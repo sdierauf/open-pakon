@@ -14,6 +14,7 @@ const n = computed(() => exported.frames.length);
 const formats = [
   { fmt: 'jpeg', name: 'JPEGs' },
   { fmt: 'tiff', name: 'TIFFs' },
+  { fmt: 'nlp', name: 'NLP TIFFs' },
   { fmt: 'raw', name: 'Raw negatives' },
   { fmt: 'planar', name: 'Pakon RAWs' },
   { fmt: 'contact', name: 'Contact sheet' },

@@ -8,8 +8,9 @@ use std::path::Path;
 use std::sync::OnceLock;
 
 use jpeg_encoder::{ColorType, Encoder, ImageBuffer, JpegColorType, SamplingFactor};
-use ndarray::{s, Array3, ArrayView2, ArrayView3, ArrayViewMut2, Axis};
+use ndarray::{s, Array3, ArrayView2, ArrayView3, ArrayViewMut2, Axis, Zip};
 
+use crate::colour::{self, Matrix};
 use crate::film::{self, Film};
 
 fn io_err(path: &Path) -> impl Fn(std::io::Error) -> String + '_ {
@@ -262,7 +263,7 @@ fn tiff16_header(pic: &Picture16, film: Option<&Film>, icc: Option<&[u8]>) -> Ve
         let x = film::xmp(f);
         tags.push((700, 1, x.len() as u32, x));
     }
-    if let Some(icc) = icc {
+    if let Some(icc) = icc.filter(|p| !p.is_empty()) {
         tags.push((34675, 7, icc.len() as u32, icc.to_vec()));
     }
 
@@ -312,6 +313,66 @@ fn write_tiff16_with_icc(path: &Path, pic: &Picture16, film: Option<&Film>, icc:
     w.write_all(&tiff16_header(pic, film, icc)).map_err(io_err(path))?;
     write_tiff16_pixels(&mut w, pic).map_err(io_err(path))?;
     w.flush().map_err(io_err(path))
+}
+
+/// Convert a flat-fielded Pakon raw negative (16-bit linear, dark = `RAW_BLACK`, open gate = `64300`) into a
+/// clean 16-bit sRGB-encoded negative TIFF tailored for Negative Lab Pro and other external inverters:
+///
+/// 1. Subtracts `RAW_BLACK` (300) so dense highlights do not carry an additive flare pedestal.
+/// 2. When `negmat` is provided (colour negative), transforms exact floating-point density through the
+///    scanner's 3×10 EEPROM `NegMatrix` (correcting the Pakon's narrowband LED crosstalk and per-channel
+///    density slopes) and converts calibrated printing density back to linear transmittance.
+/// 3. Normalizes consistently across the roll to `base` (when valid, mapping clear film base to `0.95`
+///    linear with 5% headroom so slightly clearer edges never clip, and neutralizing the base so ICC
+///    working-space conversions introduce zero cross-channel tint); otherwise normalizes to open gate.
+/// 4. Encodes with the exact sRGB transfer function so both ICC-aware apps and apps assuming gamma ~2.2
+///    recover exact linear transmittance without double-gamma contrast distortion.
+pub fn nlp_negative(raw: ArrayView3<u16>, negmat: Option<&Matrix>, base: Option<[f64; 3]>) -> Array3<u16> {
+    const OPEN_GATE: f32 = 64300.0;
+    const OPEN_SPAN: f32 = 64000.0;
+    const BASE_HEADROOM: f32 = 0.95;
+
+    let base_ok = base.filter(|b| b.iter().all(|&v| v > 4000.0 && v < 64000.0));
+    let mut out = Array3::<u16>::zeros(raw.dim());
+
+    if let Some(m) = negmat {
+        let (ref_raw, scale) = match base_ok {
+            Some(b) => ([b[0] as f32, b[1] as f32, b[2] as f32], BASE_HEADROOM),
+            None => ([OPEN_GATE; 3], 1.0f32),
+        };
+        let d_ref = ref_raw.map(colour::density_exact);
+        let rpd_ref: [f32; 3] = std::array::from_fn(|c| colour::poly(&m[c], d_ref[0], d_ref[1], d_ref[2]));
+        Zip::from(out.lanes_mut(Axis(2))).and(raw.lanes(Axis(2))).par_for_each(|mut o, p| {
+            let d = [
+                colour::density_exact(p[0] as f32),
+                colour::density_exact(p[1] as f32),
+                colour::density_exact(p[2] as f32),
+            ];
+            for c in 0..3 {
+                let d_cal = (colour::poly(&m[c], d[0], d[1], d[2]) - rpd_ref[c]) / 1000.0;
+                let t = (scale * 10.0f32.powf(-d_cal)).clamp(0.0, 1.0);
+                o[c] = linear_to_srgb(t);
+            }
+        });
+    } else {
+        let (denom, scale) = match base_ok {
+            Some(b) => ([b[0] as f32 - crate::RAW_BLACK, b[1] as f32 - crate::RAW_BLACK, b[2] as f32 - crate::RAW_BLACK], BASE_HEADROOM),
+            None => ([OPEN_SPAN; 3], 1.0f32),
+        };
+        Zip::from(out.lanes_mut(Axis(2))).and(raw.lanes(Axis(2))).par_for_each(|mut o, p| {
+            for c in 0..3 {
+                let t = (scale * (p[c] as f32 - crate::RAW_BLACK) / denom[c]).clamp(0.0, 1.0);
+                o[c] = linear_to_srgb(t);
+            }
+        });
+    }
+    out
+}
+
+/// Write an NLP-ready 16-bit sRGB-encoded negative TIFF with an embedded sRGB ICC profile and DX metadata.
+pub fn write_nlp_tiff16(path: &Path, raw: ArrayView3<u16>, negmat: Option<&Matrix>, base: Option<[f64; 3]>, film: Option<&Film>) -> Result<(), String> {
+    let prepared = nlp_negative(raw, negmat, base);
+    write_tiff16(path, &Picture16::Rgb(prepared.view()), film)
 }
 
 /// A 16-bit RGB TIFF that [`write_tiff16`] wrote (little-endian, uncompressed, one strip), read back.
@@ -1171,5 +1232,51 @@ mod tests {
         assert!(!luma_jpg.windows(11).any(|w| w == b"ICC_PROFILE"));
         let dec_luma = image::load_from_memory(&luma_jpg).unwrap().to_luma8();
         assert_eq!(dec_luma.dimensions(), (16, 16));
+    }
+
+    #[test]
+    fn nlp_negative_calibrates_and_normalizes_for_nlp() {
+        let base = [43000.0, 29200.0, 28000.0];
+        let m = colour::psi24_neg_matrix_default();
+        // Pixel 0: exact film base -> should land cleanly at linear_to_srgb(0.95) on all 3 channels
+        // Pixel 1: dark floor (RAW_BLACK = 300) -> near black (not lifted by 300 pedestal)
+        // Pixel 2: midtone negative -> sRGB encoded (much brighter than raw linear)
+        let mut raw = Array3::<u16>::zeros((1, 3, 3));
+        for c in 0..3 {
+            raw[(0, 0, c)] = base[c] as u16;
+            raw[(0, 1, c)] = 300;
+            raw[(0, 2, c)] = [16000, 12000, 11000][c];
+        }
+        let out = nlp_negative(raw.view(), Some(&m), Some(base));
+        let want_base = linear_to_srgb(0.95);
+        for c in 0..3 {
+            assert!((out[(0, 0, c)] as i32 - want_base as i32).abs() <= 2, "base ch {c}: {} vs {want_base}", out[(0, 0, c)]);
+            assert!(out[(0, 1, c)] < 200, "dark floor ch {c}: {}", out[(0, 1, c)]);
+            // sRGB encoding lifts linear ~0.35-0.45 midtones above 35000
+            assert!(out[(0, 2, c)] > 35000 && out[(0, 2, c)] < want_base, "midtone ch {c}: {}", out[(0, 2, c)]);
+        }
+
+        // Open-gate fallback (no base, no matrix): RAW_BLACK -> 0, 64300 -> 65535
+        let mut bw = Array3::<u16>::zeros((1, 2, 3));
+        for c in 0..3 {
+            bw[(0, 0, c)] = 300;
+            bw[(0, 1, c)] = 64300;
+        }
+        let bw_out = nlp_negative(bw.view(), None, None);
+        for c in 0..3 {
+            assert_eq!(bw_out[(0, 0, c)], 0);
+            assert_eq!(bw_out[(0, 1, c)], 65535);
+        }
+
+        // write_nlp_tiff16 embeds the sRGB ICC profile and round-trips pixels
+        let dir = std::env::temp_dir().join(format!("nlp_tiff_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("nlp.tif");
+        write_nlp_tiff16(&p, raw.view(), Some(&m), Some(base), None).unwrap();
+        let bytes = std::fs::read(&p).unwrap();
+        let n = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
+        assert!((0..n).any(|i| u16::from_le_bytes([bytes[10 + 12 * i], bytes[10 + 12 * i + 1]]) == 34675));
+        assert_eq!(read_tiff16_rgb(&p).unwrap(), out);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

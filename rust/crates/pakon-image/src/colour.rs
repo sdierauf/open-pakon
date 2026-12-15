@@ -52,7 +52,7 @@ pub fn psi24_neg_matrix_default() -> Matrix {
 /// `m0 R + m1 G + m2 B + m3 R² + m4 G² + m5 B² + m6 RG + m7 BR + m8 GB + m9`
 /// in numpy's order.
 #[inline]
-fn poly(k: &[f32; 10], r: f32, g: f32, b: f32) -> f32 {
+pub(crate) fn poly(k: &[f32; 10], r: f32, g: f32, b: f32) -> f32 {
     k[0] * r + k[1] * g + k[2] * b + k[3] * r * r + k[4] * g * g + k[5] * b * b + k[6] * r * g + k[7] * b * r + k[8] * g * b + k[9]
 }
 
@@ -65,7 +65,7 @@ fn density_lut(v: f32, lut: &[f32]) -> f32 {
 
 /// Density computed in floating point (slides: `oem_rpd(exact=True)`).
 #[inline]
-fn density_exact(v: f32) -> f32 {
+pub(crate) fn density_exact(v: f32) -> f32 {
     let x = ((v - RAW_BLACK) / 4.0).clamp(0.25, 16383.0);
     3500.0f32 * (16383.0f32 / x).log10()
 }
