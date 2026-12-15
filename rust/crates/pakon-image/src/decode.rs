@@ -73,8 +73,100 @@ pub fn detect_row_layout(raw: &[u16]) -> Option<Layout> {
     // KNOWN_ROW_LAYOUTS is sorted by stride: the first close to best wins.
     scores.iter().find(|s| s.1 >= best - 0.02).map(|&(lag, _)| Layout {
         row_samples: lag,
-        ir_lane: KNOWN_ROW_LAYOUTS.iter().find(|l| l.0 == lag).unwrap().1,
+        ir_lane: if lag == 6000 {
+            prefer_4ch_ir_on_6000_word_collision(raw)
+        } else {
+            KNOWN_ROW_LAYOUTS.iter().find(|l| l.0 == lag).unwrap().1
+        },
     })
+}
+
+/// Disambiguate a 6000-word stride between 2000 px RGB (3 channels × 2000) and
+/// 1500 px RGB+IR (4 channels × 1500). In 3-channel RGB, `[4500..6000)` stays
+/// interleaved R,G,B triplets (high 1-word diff relative to 3-word diff); in
+/// 4-channel RGB+IR, `[4500..6000)` is the contiguous IR lane (smooth 1-word
+/// diff relative to 3-word diff).
+pub fn prefer_4ch_ir_on_6000_word_collision(raw: &[u16]) -> bool {
+    const ROW: usize = 6000;
+    let total_rows = raw.len() / ROW;
+    if total_rows == 0 {
+        return false;
+    }
+    let (start, end) = if total_rows < 8 { (0, total_rows) } else { (total_rows / 4, 3 * total_rows / 4) };
+    let span = end - start;
+    if span == 0 {
+        return false;
+    }
+    let n_sample = span.min(64);
+    let sampled: Vec<usize> = (0..n_sample).map(|i| start + (i * span) / n_sample).collect();
+
+    let mut global_hits = vec![0usize; ROW];
+    for &r in &sampled {
+        let row = &raw[r * ROW..(r + 1) * ROW];
+        for (h, &v) in global_hits.iter_mut().zip(row) {
+            *h += (v & 1) as usize;
+        }
+    }
+    let (mut g_col, mut g_max) = (0usize, 0usize);
+    for (i, &h) in global_hits.iter().enumerate() {
+        if h > g_max {
+            g_max = h;
+            g_col = i;
+        }
+    }
+    let global_marker = (g_max as f64 / sampled.len() as f64 >= 0.6).then_some(g_col);
+
+    let mut local_hits = vec![0u16; ROW];
+    let (mut adj1, mut mod1, mut adj2, mut mod2) = (0u64, 0u64, 0u64, 0u64);
+    let (mut n_adj1, mut n_mod1, mut n_adj2, mut n_mod2) = (0usize, 0usize, 0usize, 0usize);
+
+    for &r in &sampled {
+        let w0 = r.saturating_sub(4);
+        let w1 = (r + 5).min(total_rows);
+        let w_len = w1 - w0;
+        local_hits.fill(0);
+        for wr in w0..w1 {
+            let row = &raw[wr * ROW..(wr + 1) * ROW];
+            for (h, &v) in local_hits.iter_mut().zip(row) {
+                *h += v & 1;
+            }
+        }
+        let (mut cm, mut best) = (0usize, 0u16);
+        for (i, &h) in local_hits.iter().enumerate() {
+            if h > best {
+                best = h;
+                cm = i;
+            }
+        }
+        let m = if best as f64 / w_len as f64 >= 0.6 { cm } else { global_marker.unwrap_or(0) };
+
+        let row = &raw[r * ROW..(r + 1) * ROW];
+        let at = |i: usize| -> i32 { row[(i + m) % ROW] as i32 };
+        for i in 0..4499 {
+            adj1 += (at(i + 1) - at(i)).unsigned_abs() as u64;
+        }
+        for i in 0..4497 {
+            mod1 += (at(i + 3) - at(i)).unsigned_abs() as u64;
+        }
+        for i in 4500..5999 {
+            adj2 += (at(i + 1) - at(i)).unsigned_abs() as u64;
+        }
+        for i in 4500..5997 {
+            mod2 += (at(i + 3) - at(i)).unsigned_abs() as u64;
+        }
+        n_adj1 += 4499;
+        n_mod1 += 4497;
+        n_adj2 += 1499;
+        n_mod2 += 1497;
+    }
+
+    let m_adj1 = adj1 as f64 / n_adj1 as f64;
+    let m_mod1 = mod1 as f64 / n_mod1 as f64;
+    let m_adj2 = adj2 as f64 / n_adj2 as f64;
+    let m_mod2 = mod2 as f64 / n_mod2 as f64;
+    let r1 = m_adj1 / m_mod1.max(1.0);
+    let r2 = m_adj2 / m_mod2.max(1.0);
+    m_adj1 > m_mod1 * 1.15 && m_adj1 > 20.0 && m_adj2 <= m_mod2 * 1.05 && r1 > r2 * 1.2
 }
 
 /// The column of the per-line marker bit: the word whose bit 0 is set on at
@@ -82,6 +174,9 @@ pub fn detect_row_layout(raw: &[u16]) -> Option<Layout> {
 /// start, middle, end). `None` when no column is reliably set.
 pub fn marker_column(img: ArrayView2<u16>, min_frac: f64, sample_rows: usize) -> Option<usize> {
     let (n, lw) = img.dim();
+    if n == 0 || lw == 0 {
+        return None;
+    }
     let k = (sample_rows / 3).max(1);
     let blocks: Vec<(usize, usize)> =
         if n <= 3 * k { vec![(0, n)] } else { vec![(0, k), ((n - k) / 2, k), (n - k, k)] };
@@ -241,4 +336,439 @@ pub fn register(img: ArrayView2<u16>, width: usize, marker: usize, leads: Leads)
         }
     });
     out
+}
+
+/// Result of per-row bit-0 marker tracking across a raw byte stream.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowOffsets {
+    pub offsets: Vec<usize>,
+    pub resyncs: usize,
+    pub glitches: usize,
+}
+
+#[inline]
+fn has_marker(bytes: &[u8], off: usize) -> bool {
+    (bytes[off] & 1) != 0
+}
+
+#[inline]
+fn read_u16_le(raw_bytes: &[u8], byte_off: usize) -> u16 {
+    byte_off
+        .checked_add(2)
+        .and_then(|end| raw_bytes.get(byte_off..end))
+        .map_or(0, |b| u16::from_le_bytes([b[0], b[1]]))
+}
+
+/// Walk a raw 0x86 byte stream row-by-row, verifying the bit-0 marker word at
+/// the start of each scan line and resynchronising across USB byte slips.
+pub fn build_row_offsets(raw_bytes: &[u8], row_bytes: usize, initial_marker_col: usize) -> RowOffsets {
+    if row_bytes < 2 || raw_bytes.len() < row_bytes {
+        return RowOffsets { offsets: Vec::new(), resyncs: 0, glitches: 0 };
+    }
+    let mut offsets = Vec::with_capacity(raw_bytes.len() / row_bytes);
+    let mut resyncs = 0usize;
+    let mut glitches = 0usize;
+    let mut cursor = ((initial_marker_col % row_bytes) * 2) % row_bytes;
+
+    while cursor + row_bytes <= raw_bytes.len() {
+        if has_marker(raw_bytes, cursor) {
+            offsets.push(cursor);
+            cursor += row_bytes;
+            continue;
+        }
+
+        // Isolated glitch: bit 0 dropped on this row, but downstream rows stay locked.
+        let mut downstream_avail = 0usize;
+        let mut downstream_hits = 0usize;
+        for k in 1..=3 {
+            if let Some(off) = cursor.checked_add(k * row_bytes) {
+                if off.checked_add(row_bytes).is_some_and(|e| e <= raw_bytes.len()) {
+                    downstream_avail += 1;
+                    let saturated_high = (1..=16)
+                        .filter(|&j| off + 2 * j < raw_bytes.len() && has_marker(raw_bytes, off + 2 * j))
+                        .count()
+                        > 12;
+                    if has_marker(raw_bytes, off) && !saturated_high {
+                        downstream_hits += 1;
+                    }
+                }
+            }
+        }
+        let needed = if downstream_avail == 1 { 1 } else { 2 };
+        if downstream_avail > 0 && downstream_hits >= needed {
+            glitches += 1;
+            offsets.push(cursor);
+            cursor += row_bytes;
+            continue;
+        }
+
+        let remaining = (raw_bytes.len() - cursor) / row_bytes;
+        if remaining < 2 {
+            offsets.push(cursor);
+            cursor += row_bytes;
+            continue;
+        }
+        let confirm = remaining.clamp(2, 4);
+        let prev = offsets.last().copied();
+
+        let markers_ok = |cand: usize| -> bool {
+            cand.checked_add(confirm * row_bytes).is_some_and(|e| e <= raw_bytes.len())
+                && (0..confirm).all(|k| has_marker(raw_bytes, cand + k * row_bytes))
+        };
+        let low_byte_sane = |cand: usize| -> bool {
+            (1..=16)
+                .filter(|&j| cand + 2 * j < raw_bytes.len() && has_marker(raw_bytes, cand + 2 * j))
+                .count()
+                <= 4
+        };
+        let find_slip = |check_sanity: bool| -> Option<usize> {
+            for d in (2..row_bytes).step_by(2).chain((1..row_bytes).step_by(2)) {
+                for cand in [cursor.checked_add(d), cursor.checked_sub(d)].into_iter().flatten() {
+                    if prev.is_some_and(|p| cand <= p) {
+                        continue;
+                    }
+                    if markers_ok(cand) && (!check_sanity || low_byte_sane(cand)) {
+                        return Some(cand);
+                    }
+                }
+            }
+            None
+        };
+
+        if let Some(cand) = find_slip(true).or_else(|| find_slip(false)) {
+            resyncs += 1;
+            offsets.push(cand);
+            cursor = cand + row_bytes;
+        } else {
+            offsets.push(cursor);
+            cursor += row_bytes;
+        }
+    }
+
+    RowOffsets { offsets, resyncs, glitches }
+}
+
+/// Deinterleave the three visible channels from byte offsets produced by
+/// [`build_row_offsets`].
+pub fn deinterleave_offsets(raw_bytes: &[u8], offsets: &[usize], width: usize) -> [Array2<u16>; 3] {
+    let n = offsets.len();
+    std::array::from_fn(|c| {
+        let mut out = Array2::<u16>::zeros((n, width));
+        out.axis_iter_mut(Axis(0)).into_par_iter().enumerate().for_each(|(r, mut o)| {
+            let base = offsets[r];
+            for (px, v) in o.iter_mut().enumerate() {
+                *v = read_u16_le(raw_bytes, base + 2 * (3 * px + c));
+            }
+        });
+        out
+    })
+}
+
+/// Measure G/B leads from byte offsets produced by [`build_row_offsets`].
+pub fn measure_leads_offsets(raw_bytes: &[u8], offsets: &[usize], width: usize) -> Leads {
+    let (a, b) = lead_band(offsets.len());
+    let ch = deinterleave_offsets(raw_bytes, &offsets[a..b], width);
+    let (g, b) = rayon::join(|| vlead(ch[1].view(), ch[0].view(), 40), || vlead(ch[2].view(), ch[0].view(), 40));
+    Leads { g, b }
+}
+
+/// Deinterleave and co-register rows on red from byte offsets produced by
+/// [`build_row_offsets`].
+pub fn register_offsets(raw_bytes: &[u8], offsets: &[usize], width: usize, leads: Leads) -> Array3<u16> {
+    let all = [0, leads.g, leads.b];
+    let (gm, glo) = (*all.iter().max().unwrap(), *all.iter().min().unwrap());
+    let n = offsets.len();
+    let l = (n as i32 - (gm - glo)).max(0) as usize;
+    let mut out = Array3::<u16>::zeros((l, width, 3));
+    out.axis_iter_mut(Axis(0)).into_par_iter().enumerate().for_each(|(i, mut row)| {
+        for c in 0..3 {
+            let base = offsets[(gm - leads.of(c)) as usize + i];
+            for px in 0..width {
+                row[(px, c)] = read_u16_le(raw_bytes, base + 2 * (3 * px + c));
+            }
+        }
+    });
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::flat::FlatJson;
+    use crate::{ice, RAW_BLACK};
+
+    #[test]
+    fn marker_column_empty_or_zero_width() {
+        assert_eq!(marker_column(Array2::<u16>::zeros((0, 0)).view(), 0.6, 3000), None);
+        assert_eq!(marker_column(Array2::<u16>::zeros((0, 100)).view(), 0.6, 3000), None);
+        assert_eq!(marker_column(Array2::<u16>::zeros((10, 0)).view(), 0.6, 3000), None);
+    }
+
+    fn make_6000_stream(rows: usize, marker: usize, is_4ch: bool, flat_ir: bool) -> Vec<u16> {
+        let mut raw = vec![0u16; rows * 6000];
+        for r in 0..rows {
+            let row_offset = (r % 17) as i32 * 40;
+            for i in 0..6000 {
+                let mut val: u16 = if !is_4ch {
+                    // 2000 px RGB: R, G, B triplets across all 6000 words with a non-periodic ramp.
+                    let px = i / 3;
+                    let c = i % 3;
+                    let base = match c {
+                        0 => 28000,
+                        1 => 18000,
+                        _ => 8000,
+                    };
+                    (base + row_offset + (px as i32 * 5)).clamp(0, 65534) as u16
+                } else if i < 4500 {
+                    // 1500 px RGB+IR: first 4500 words are RGB triplets with a non-periodic ramp.
+                    let px = i / 3;
+                    let c = i % 3;
+                    let base = match c {
+                        0 => 28000,
+                        1 => 18000,
+                        _ => 8000,
+                    };
+                    (base + row_offset + (px as i32 * 6)).clamp(0, 65534) as u16
+                } else if flat_ir {
+                    24000
+                } else {
+                    // Smooth contiguous IR lane across 1500 pixels.
+                    let px = i - 4500;
+                    (22000 + row_offset / 2 + (px as i32 * 4)).clamp(0, 65534) as u16
+                };
+                val &= !1;
+                if i == 0 {
+                    val |= 1;
+                }
+                let dst = (i + marker) % 6000;
+                raw[r * 6000 + dst] = val;
+            }
+        }
+        raw
+    }
+
+    #[test]
+    fn prefer_4ch_ir_6000_collision() {
+        for m in [0usize, 137usize] {
+            let rgb_2000 = make_6000_stream(20, m, false, false);
+            assert!(
+                !prefer_4ch_ir_on_6000_word_collision(&rgb_2000),
+                "2000px RGB must not look like 4ch IR (m={m})"
+            );
+
+            let ir_1500 = make_6000_stream(20, m, true, false);
+            assert!(
+                prefer_4ch_ir_on_6000_word_collision(&ir_1500),
+                "1500px RGB+IR must be detected as 4ch IR (m={m})"
+            );
+
+            let flat_ir = make_6000_stream(20, m, true, true);
+            assert!(
+                prefer_4ch_ir_on_6000_word_collision(&flat_ir),
+                "1500px RGB with flat IR must be detected as 4ch IR (m={m})"
+            );
+
+            let zeros = vec![0u16; 20 * 6000];
+            assert!(!prefer_4ch_ir_on_6000_word_collision(&zeros), "all-zero must return false");
+
+            // Integration with detect_row_layout (needs >= 400_000 samples for window_len >= 200_000).
+            let long_rgb = make_6000_stream(80, m, false, false);
+            assert_eq!(
+                detect_row_layout(&long_rgb),
+                Some(Layout { row_samples: 6000, ir_lane: false }),
+                "detect_row_layout 2000px RGB (m={m})"
+            );
+
+            let long_ir = make_6000_stream(80, m, true, false);
+            assert_eq!(
+                detect_row_layout(&long_ir),
+                Some(Layout { row_samples: 6000, ir_lane: true }),
+                "detect_row_layout 1500px RGB+IR (m={m})"
+            );
+        }
+    }
+
+    fn push_words(buf: &mut Vec<u8>, words: &[u16]) {
+        for &w in words {
+            buf.extend_from_slice(&w.to_le_bytes());
+        }
+    }
+
+    fn make_open_gate_row(words_per_row: usize, marker_col: usize, set_marker: bool) -> Vec<u16> {
+        let mut row = vec![0xFB2Cu16; words_per_row];
+        if set_marker {
+            row[marker_col] = 0xFB2D;
+        }
+        row
+    }
+
+    #[test]
+    fn build_row_offsets_recovers_slips() {
+        let words = 32usize;
+        let row_bytes = words * 2;
+
+        // 1. Isolated glitch: 10 rows, row 4 drops its marker bit while downstream rows stay locked.
+        {
+            let mut raw = Vec::new();
+            for r in 0..10 {
+                push_words(&mut raw, &make_open_gate_row(words, 0, r != 4));
+            }
+            let ro = build_row_offsets(&raw, row_bytes, 0);
+            assert_eq!(ro.resyncs, 0);
+            assert_eq!(ro.glitches, 1);
+            assert_eq!(ro.offsets, (0..10).map(|r| r * row_bytes).collect::<Vec<_>>());
+        }
+
+        // 2. -2 and +4 byte slips.
+        {
+            let mut raw = Vec::new();
+            let mut expected = Vec::new();
+            for _ in 0..5 {
+                expected.push(raw.len());
+                push_words(&mut raw, &make_open_gate_row(words, 0, true));
+            }
+            // Drop 2 bytes from end of row 4 (-2 byte slip).
+            raw.truncate(raw.len() - 2);
+            for _ in 0..6 {
+                expected.push(raw.len());
+                push_words(&mut raw, &make_open_gate_row(words, 0, true));
+            }
+            // Insert 4 zero bytes before row 11 (+4 byte slip).
+            raw.extend_from_slice(&[0x2C; 4]);
+            for _ in 0..6 {
+                expected.push(raw.len());
+                push_words(&mut raw, &make_open_gate_row(words, 0, true));
+            }
+            let ro = build_row_offsets(&raw, row_bytes, 0);
+            assert_eq!(ro.resyncs, 2);
+            assert_eq!(ro.glitches, 0);
+            assert_eq!(ro.offsets, expected);
+        }
+
+        // 3. +1 and -3 odd-byte slips on 0xFB2C open-gate data (tests low-byte lane sanity).
+        {
+            let mut raw = Vec::new();
+            let mut expected = Vec::new();
+            for _ in 0..5 {
+                expected.push(raw.len());
+                push_words(&mut raw, &make_open_gate_row(words, 0, true));
+            }
+            // Insert 1 low-byte 0x2C (+1 byte slip).
+            raw.push(0x2C);
+            for _ in 0..6 {
+                expected.push(raw.len());
+                push_words(&mut raw, &make_open_gate_row(words, 0, true));
+            }
+            // Drop 3 bytes from end of previous row (-3 byte slip); word 1 uses 0xFA2C
+            // so `cursor` lands on 0xFA (bit 0 == 0) while `cursor - 2` is 0xFB (high-byte trap).
+            raw.truncate(raw.len() - 3);
+            for _ in 0..6 {
+                expected.push(raw.len());
+                let mut row = make_open_gate_row(words, 0, true);
+                row[1] = 0xFA2C;
+                push_words(&mut raw, &row);
+            }
+            let ro = build_row_offsets(&raw, row_bytes, 0);
+            assert_eq!(ro.resyncs, 2, "must recover both odd-byte slips without false high-byte lock");
+            assert_eq!(ro.glitches, 0);
+            assert_eq!(ro.offsets, expected);
+        }
+
+        // 4. Corrupt gap preserves strict monotonicity.
+        {
+            let mut raw = Vec::new();
+            for _ in 0..4 {
+                push_words(&mut raw, &make_open_gate_row(words, 0, true));
+            }
+            // Corrupt region of 6 rows with all-zero bytes, followed by valid rows shifted by +6 bytes.
+            raw.extend(std::iter::repeat_n(0u8, 6 * row_bytes + 6));
+            for _ in 0..6 {
+                push_words(&mut raw, &make_open_gate_row(words, 0, true));
+            }
+            let ro = build_row_offsets(&raw, row_bytes, 0);
+            assert!(ro.offsets.windows(2).all(|w| w[1] > w[0]), "offsets must be strictly monotonic");
+        }
+
+        // 5. register_offsets and ir_plane_offsets accuracy across slipped stream.
+        {
+            let width = 16usize;
+            let row_samples = 4 * width; // 64 words
+            let rb = row_samples * 2; // 128 bytes
+            let marker_col = 5usize;
+            let total_rows = 18usize;
+            let leads = Leads { g: -1, b: -2 };
+
+            let r_val = |y: usize, px: usize| -> u16 { ((2000 + y * 100 + px * 10) as u16) & !1 };
+            let g_val = |y: usize, px: usize| -> u16 { ((4000 + y * 100 + px * 10) as u16) & !1 };
+            let b_val = |y: usize, px: usize| -> u16 { ((6000 + y * 100 + px * 10) as u16) & !1 };
+            let ir_val = |y: usize, px: usize| -> u16 { ((10000 + y * 50 + px * 20) as u16) & !1 };
+
+            let mut raw = vec![0u8; marker_col * 2];
+            let mut expected_offsets = Vec::new();
+            for y in 0..total_rows {
+                if y == 6 {
+                    raw.extend_from_slice(&[0x2C; 4]); // +4 byte slip
+                } else if y == 12 {
+                    raw.truncate(raw.len() - 2); // -2 byte slip
+                }
+                expected_offsets.push(raw.len());
+                let mut row = vec![0u16; row_samples];
+                for px in 0..width {
+                    row[3 * px] = r_val(y, px);
+                    row[3 * px + 1] = g_val(y, px);
+                    row[3 * px + 2] = b_val(y, px);
+                    row[3 * width + px] = ir_val(y, px);
+                }
+                row[0] |= 1; // Marker bit on word 0 of the aligned scan line.
+                push_words(&mut raw, &row);
+            }
+            // Trailing bytes so the last row has a complete row_bytes after marker_col.
+            raw.extend(std::iter::repeat_n(0u8, rb));
+
+            let ro = build_row_offsets(&raw, rb, marker_col);
+            assert_eq!(ro.resyncs, 2);
+            assert_eq!(&ro.offsets[..total_rows], &expected_offsets[..]);
+
+            let rgb = register_offsets(&raw, &ro.offsets[..total_rows], width, leads);
+            assert_eq!(rgb.dim(), (total_rows - 2, width, 3));
+            // gm = 0, glo = -2 -> R reads row i, G reads row i+1, B reads row i+2.
+            for i in 0..rgb.len_of(Axis(0)) {
+                for px in 0..width {
+                    let want_r = r_val(i, px) | u16::from(px == 0);
+                    let want_g = g_val(i + 1, px);
+                    let want_b = b_val(i + 2, px);
+                    assert_eq!(rgb[(i, px, 0)], want_r, "R mismatch at ({i}, {px})");
+                    assert_eq!(rgb[(i, px, 1)], want_g, "G mismatch at ({i}, {px})");
+                    assert_eq!(rgb[(i, px, 2)], want_b, "B mismatch at ({i}, {px})");
+                }
+            }
+
+            let flat = FlatJson {
+                line_px: width,
+                px0: 0,
+                black_px: 0,
+                dark: vec![vec![RAW_BLACK as f64; width]; 3],
+                bright: vec![vec![32300.0; width]; 4],
+                film: None,
+                duties: None,
+                scan_duties: None,
+                row_samples: Some(row_samples),
+                ir_lane: Some(true),
+            };
+            let ir_rows = rgb.len_of(Axis(0));
+            let ir = ice::ir_plane_offsets(&raw, &ro.offsets[..total_rows], width, &flat, ir_rows, 0.9).unwrap();
+            assert_eq!(ir.dim(), (ir_rows, width));
+            let gain = (0.9 * ice::M) as f32 / (32300.0 - RAW_BLACK);
+            for i in 0..ir.nrows() {
+                for px in 0..width {
+                    // Row 11 was truncated by 2 bytes at its tail to inject the -2 byte slip.
+                    if i == 11 && px == width - 1 {
+                        continue;
+                    }
+                    let want = ((ir_val(i, px) as f32 - RAW_BLACK) * gain).clamp(0.0, 65535.0);
+                    assert!((ir[(i, px)] - want).abs() < 1e-2, "IR mismatch at ({i}, {px}): got {}, want {want}", ir[(i, px)]);
+                }
+            }
+        }
+    }
 }

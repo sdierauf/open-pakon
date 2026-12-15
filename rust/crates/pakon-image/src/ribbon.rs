@@ -32,6 +32,11 @@ impl Raw {
         const { assert!(cfg!(target_endian = "little"), "raws are little-endian") };
         mid
     }
+
+    /// The raw byte stream.
+    pub fn bytes(&self) -> &[u8] {
+        &self.map
+    }
 }
 
 /// What the ribbon was built with, for logs and metadata.
@@ -89,12 +94,31 @@ pub fn build(raw_path: &Path, opt: &Options, progress: &mut dyn FnMut(&str, f64)
     let img = ArrayView2::from_shape((lines, lw), &samples[..lines * lw]).map_err(|e| e.to_string())?;
 
     progress("Aligning rows", 0.10);
-    let marker = decode::marker_column(img, 0.6, 3000);
+    let marker = decode::marker_column(img.slice(ndarray::s![..lines.min(500), ..]), 0.6, 500)
+        .or_else(|| decode::marker_column(img, 0.6, 3000));
     let m = marker.unwrap_or(0);
+    let row_offsets = marker.map(|m| decode::build_row_offsets(raw.bytes(), lw * 2, m));
+    let resync_offsets = row_offsets.as_ref().filter(|ro| ro.resyncs > 0);
+    if let Some(ro) = resync_offsets {
+        eprintln!(
+            "ribbon: recovered {} stream slip(s) ({} isolated glitch(es)) across {} rows",
+            ro.resyncs,
+            ro.glitches,
+            ro.offsets.len()
+        );
+    }
 
     progress("Registering channels", 0.30);
-    let (leads, leads_measured) = decode::validated_leads(decode::measure_leads(img, width, m), width);
-    let mut rgb = decode::register(img, width, m, leads);
+    let (leads, leads_measured) = if let Some(ro) = resync_offsets {
+        decode::validated_leads(decode::measure_leads_offsets(raw.bytes(), &ro.offsets, width), width)
+    } else {
+        decode::validated_leads(decode::measure_leads(img, width, m), width)
+    };
+    let mut rgb = if let Some(ro) = resync_offsets {
+        decode::register_offsets(raw.bytes(), &ro.offsets, width, leads)
+    } else {
+        decode::register(img, width, m, leads)
+    };
 
     let found = if opt.no_flat { None } else { flat::find_flat_field(raw_path, opt.eeprom_dir.as_deref(), Some(width)) };
     let mut applied = None;
@@ -115,7 +139,12 @@ pub fn build(raw_path: &Path, opt: &Options, progress: &mut dyn FnMut(&str, f64)
     // reference, so ribbon row y is raw row y.
     let mut ir = None;
     if let (true, Some(f)) = (layout.ir_lane, &flat_json) {
-        match ice::ir_plane(img, m, f, rgb.len_of(ndarray::Axis(0)), 0.9) {
+        let ir_res = if let Some(ro) = resync_offsets {
+            ice::ir_plane_offsets(raw.bytes(), &ro.offsets, width, f, rgb.len_of(ndarray::Axis(0)), 0.9)
+        } else {
+            ice::ir_plane(img, m, f, rgb.len_of(ndarray::Axis(0)), 0.9)
+        };
+        match ir_res {
             Ok(p) => ir = Some(ice::ir_to_u16(&p)),
             Err(e) => eprintln!("no IR plane for dust removal: {e}"),
         }
