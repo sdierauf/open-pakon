@@ -44,10 +44,20 @@ class Telemetry extends ChangeNotifier {
   /// Names to take out of messages: the open roll's folder and raw file names.
   List<String> private = [];
 
-  static String get _home => Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'] ?? '';
-  static File get _file => Platform.isWindows
-      ? File('${Platform.environment['LOCALAPPDATA'] ?? _home}\\pakon-invert\\settings.json')
-      : File('$_home/Library/Application Support/dev.pakon.pakonInvert/settings.json');
+  static String get _home =>
+      (Platform.isWindows
+          ? (Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'])
+          : (Platform.environment['HOME'] ?? Platform.environment['USERPROFILE'])) ??
+      '';
+
+  static File get _file {
+    if (Platform.isWindows) {
+      final base = Platform.environment['LOCALAPPDATA'] ?? (_home.isNotEmpty ? _home : Directory.systemTemp.path);
+      return File('$base\\pakon-invert\\settings.json');
+    }
+    final base = _home.isNotEmpty ? '$_home/Library/Application Support/dev.pakon.pakonInvert' : '${Directory.systemTemp.path}/pakon-invert';
+    return File('$base/settings.json');
+  }
 
   void _load() {
     try {
@@ -107,10 +117,18 @@ class Telemetry extends ChangeNotifier {
   /// No home folder, no folder or raw names; the tail when it is too long.
   String scrub(String text, int limit) {
     for (final p in [...private.where((p) => p.length > 2)]..sort((a, b) => b.length - a.length)) {
-      text = text.replaceAll(p, p.contains('/') || p.contains('\\') ? '<folder>' : '<raw>');
+      final tag = p.contains('/') || p.contains('\\') ? '<folder>' : '<raw>';
+      if (Platform.isWindows) {
+        final pattern = p.split(RegExp(r'[/\\]')).map(RegExp.escape).join(r'[/\\]');
+        text = text.replaceAll(RegExp(pattern, caseSensitive: false), tag);
+      } else {
+        text = text.replaceAll(p, tag);
+      }
     }
     // Windows's paths ignore case: C:\Users\Name and c:\users\name are the same folder
-    if (_home.isNotEmpty) text = text.replaceAll(Platform.isWindows ? RegExp(RegExp.escape(_home), caseSensitive: false) : _home, '~');
+    if (_home.isNotEmpty) {
+      text = text.replaceAll(Platform.isWindows ? RegExp(RegExp.escape(_home), caseSensitive: false) : _home, '~');
+    }
     return text.length <= limit ? text : '…${text.substring(text.length - (limit - 1))}';
   }
 
@@ -150,9 +168,9 @@ class Telemetry extends ChangeNotifier {
   void event(String name, [Map<String, Object?> props = const {}]) {
     _send('usage', {
       'type': 'custom_event',
-      'event_name': name,
+      'event_name': _cut(name, 256),
       'pathname': '/$page',
-      'properties': _cut(jsonEncode({...props, 'version': version}), 2048),
+      'properties': _encodeProps({...props, 'version': version}, 2048, valueLimit: 500),
     });
   }
 
@@ -162,7 +180,7 @@ class Telemetry extends ChangeNotifier {
       'type': 'error',
       'event_name': _cut(kind, 256),
       'pathname': '/$page',
-      'properties': _cut(jsonEncode({'message': scrub(message, 500), 'stack': scrub(stack, 2000), 'version': version}), 4096),
+      'properties': _encodeProps({'message': scrub(message, 500), 'stack': scrub(stack, 2000), 'version': version}, 4096, valueLimit: 2000),
     });
   }
 
@@ -189,6 +207,27 @@ class Telemetry extends ChangeNotifier {
   }();
 
   static String _cut(String s, int limit) => s.length <= limit ? s : s.substring(0, limit);
+
+  static String _encodeProps(Map<String, Object?> props, int jsonLimit, {int valueLimit = 2000}) {
+    final out = <String, Object?>{
+      for (final e in props.entries) e.key: e.value is String ? _cut(e.value as String, valueLimit) : e.value,
+    };
+    var json = jsonEncode(out);
+    while (json.length > jsonLimit) {
+      String? longestKey;
+      var longestLen = 0;
+      for (final e in out.entries) {
+        if (e.value case final String s when s.length > longestLen && e.key != 'version') {
+          longestKey = e.key;
+          longestLen = s.length;
+        }
+      }
+      if (longestKey == null || longestLen <= 1) break;
+      out[longestKey] = _cut(out[longestKey] as String, longestLen ~/ 2);
+      json = jsonEncode(out);
+    }
+    return json;
+  }
 
   static final String _macos = () {
     if (!Platform.isMacOS) return '';

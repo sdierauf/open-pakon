@@ -3,7 +3,8 @@
 // takes them from there.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { post } from '../api';
-import { app, showSpace } from '../state/app';
+import { asking } from '../ask';
+import { app, browse, showSpace } from '../state/app';
 import { roll } from '../state/roll';
 import Btn from '../ui/Btn.vue';
 import Card from '../ui/Card.vue';
@@ -106,11 +107,13 @@ function addFrame() {
   const m = meta.value;
   if (!m) return;
   const w = boxSize(), last = roll.crops[roll.crops.length - 1];
-  const c = last ? Math.min(m.rows, last.c + Math.round((last.w + w) / 2)) : leadStart.value + Math.round(w / 2);
+  const rawC = last ? last.c + Math.round((last.w + w) / 2) : leadStart.value + Math.round(w / 2);
+  const c = Math.max(0, Math.min(m.rows, rawC));
   roll.crops.push({ c, w });
   roll.cur = roll.crops.length - 1;
 }
 function delFrame() {
+  dragEnd();
   if (!roll.crops.length) return;
   roll.crops.splice(roll.cur, 1);
   roll.cur = Math.max(0, Math.min(roll.cur, roll.crops.length - 1));
@@ -125,11 +128,13 @@ function formatChanged() {
 // A click on the strip starts the current box there (its leading edge, not
 // its centre, lands on the click).
 function stripClick(e: MouseEvent) {
-  if (!inner.value) return;
+  const m = meta.value;
+  if (!m || !inner.value) return;
   const rect = inner.value.getBoundingClientRect();
   if (!roll.crops.length) { roll.crops.push({ c: 0, w: boxSize() }); roll.cur = 0; }
   const cp = roll.crops[roll.cur];
-  cp.c = Math.round((e.clientX - rect.left) / pxPerRow() + cp.w / 2);
+  const rawC = Math.round((e.clientX - rect.left) / pxPerRow() + cp.w / 2);
+  cp.c = Math.max(0, Math.min(m.rows, rawC));
 }
 
 // Drag a box to move it; drag either end to make it narrower or wider (the
@@ -182,6 +187,7 @@ async function autoFrame() {
   roll.framesError = '';
   try {
     const { data: d, error } = await post('/api/autoframe', { format: format.value }, 'auto-frame failed');
+    if (meta.value !== m) return;
     if (error) throw new Error(error);
     m.format = d.format;
     m.pitch = d.pitch;
@@ -189,9 +195,10 @@ async function autoFrame() {
     roll.cur = 0;
     if (!roll.crops.length) roll.framesError = 'No frames found in this format — place them by hand';
   } catch (err) {
-    roll.framesError = (err as Error).message;
+    if (meta.value === m) roll.framesError = (err as Error).message;
+  } finally {
+    autoBusy.value = false;
   }
-  autoBusy.value = false;
   wrap.value?.focus({ preventScroll: true });
 }
 
@@ -199,8 +206,10 @@ async function autoFrame() {
 // box, Delete/Backspace removes the current one
 function onKey(e: KeyboardEvent) {
   if (!shown.value || e.defaultPrevented) return;
+  if (browse.open || asking.open) return;
   const t = e.target as HTMLElement | null;
   if (t?.closest?.('select, input, textarea, [role="dialog"]')) return;   // a form control has the keys
+  if (e.key === 'Enter' && t?.closest?.('button, a')) return;
   const k = e.key;
   if (k === 'ArrowLeft') nudge(-step());
   else if (k === 'ArrowRight') nudge(step());

@@ -32,34 +32,62 @@ export interface StreamEvent {
 }
 
 // POST `body` and read the server-sent events until the job ends. A request
-// refused before the stream starts (400 etc.) arrives as one error event.
+// refused before the stream starts (400 etc.), a network error, or a premature
+// close arrives as one error event.
 export async function postSSE(url: string, body: unknown, onEvent: (ev: StreamEvent) => void): Promise<void> {
-  const resp = await postJSON(url, body);
-  if (!resp.ok || !resp.body) {
-    const d = await resp.json().catch(() => ({}));
-    onEvent({ type: 'error', message: errorOf(d, `${resp.status} ${resp.statusText}`) });
-    return;
-  }
-  const reader = resp.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
-    const parts = buf.split('\n\n');
-    buf = parts.pop() ?? '';
-    for (const part of parts) {
-      const line = part.trim();
-      if (line.startsWith('data: ')) {
-        try { onEvent(JSON.parse(line.slice(6))); } catch { /* a partial or foreign line */ }
+  let ended = false;
+  const emit = (ev: StreamEvent) => {
+    if (ev.type === 'done' || ev.type === 'error') ended = true;
+    onEvent(ev);
+  };
+  const emitPart = (part: string) => {
+    for (const rawLine of part.split(/\r?\n/)) {
+      const line = rawLine.trim();
+      if (line.startsWith('data:')) {
+        try { emit(JSON.parse(line.slice(5).trimStart())); } catch { /* a partial or foreign line */ }
       }
     }
+  };
+  let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+  try {
+    const resp = await postJSON(url, body);
+    if (!resp.ok || !resp.body) {
+      const d = await resp.json().catch(() => ({}));
+      emit({ type: 'error', message: errorOf(d, `${resp.status} ${resp.statusText}`) });
+      return;
+    }
+    reader = resp.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      const parts = buf.split(/\r?\n\r?\n/);
+      buf = parts.pop() ?? '';
+      for (const part of parts) emitPart(part);
+    }
+    buf += dec.decode();
+    if (buf.trim()) {
+      for (const part of buf.split(/\r?\n\r?\n/)) emitPart(part);
+    }
+    if (!ended) emit({ type: 'error', message: 'Connection closed before the job finished' });
+  } catch (err) {
+    if (!ended) emit({ type: 'error', message: err instanceof Error ? err.message : String(err) });
+  } finally {
+    reader?.releaseLock();
   }
 }
 
 // GET JSON.
-export const getJSON = <T = any>(url: string): Promise<T> => fetch(url).then(r => r.json());
+export async function getJSON<T = any>(url: string): Promise<T> {
+  const r = await fetch(url);
+  if (!r.ok) {
+    const d = await r.json().catch(() => ({}));
+    throw new Error(errorOf(d, `${r.status} ${r.statusText}`));
+  }
+  return r.json();
+}
 
 // localStorage that never throws (private windows, blocked storage).
 export const store = {

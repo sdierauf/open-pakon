@@ -78,8 +78,7 @@ class _ShellState extends State<Shell> {
   /// the roll, which deletes its files in the work folder.
   late final _life = AppLifecycleListener(
     onExitRequested: () async {
-      roll.saveSession();
-      native.close();
+      await roll.close();
       return AppExitResponse.exit;
     },
   );
@@ -99,7 +98,10 @@ class _ShellState extends State<Shell> {
   @override
   void dispose() {
     _life.dispose();
-    roll.dispose();
+    roll.removeListener(_onRoll);
+    if (widget.roll == null) {
+      roll.dispose();
+    }
     super.dispose();
   }
 
@@ -148,9 +150,9 @@ class _ShellState extends State<Shell> {
               Expanded(
                 child: CallbackShortcuts(
                   bindings: {
-                    const SingleActivator(LogicalKeyboardKey.enter, meta: true): () => roll.busy == null && !_settings ? _main?.call() : null,
-                    const SingleActivator(LogicalKeyboardKey.keyO, meta: true): () => roll.busy == null ? pickFolder(roll) : null,
-                    const SingleActivator(LogicalKeyboardKey.comma, meta: true): () => _showSettings(!_settings),
+                    SingleActivator(LogicalKeyboardKey.enter, meta: isMac, control: !isMac): () => roll.busy == null && !_settings ? _main?.call() : null,
+                    SingleActivator(LogicalKeyboardKey.keyO, meta: isMac, control: !isMac): () => roll.busy == null ? pickFolder(roll) : null,
+                    SingleActivator(LogicalKeyboardKey.comma, meta: isMac, control: !isMac): () => _showSettings(!_settings),
                   },
                   child: _settings ? const SettingsPage() : step,
                 ),

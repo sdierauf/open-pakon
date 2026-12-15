@@ -22,9 +22,18 @@ const FEEDS = ['roll', 'strips'] as const;
 const film = rememberedRef<Film>('pakon-scan-film', 'c41', FILMS.map(f => f.id));
 const base = rememberedRef('pakon-scan-base', '16', BASES);
 const feedSel = rememberedRef('pakon-scan-feed', 'roll', FEEDS);
-const stripMode = computed(() => feedSel.value === 'strips');
-
 const st = computed(() => app.status);
+const hasEeprom = computed(() => !!st.value?.eeprom);
+const effectiveBase = computed({
+  get: () => (hasEeprom.value ? base.value : '16'),
+  set: v => { base.value = v; },
+});
+const effectiveFeed = computed({
+  get: () => (hasEeprom.value ? feedSel.value : 'roll'),
+  set: v => { feedSel.value = v; },
+});
+const stripMode = computed(() => effectiveFeed.value === 'strips');
+const advanceBlocked = computed(() => !hasEeprom.value && st.value?.eeprom_unit?.model === 'F-135');
 const next = computed(() => st.value?.next_order ?? '');
 
 // Where the order is saved: its folder in the work folder.
@@ -37,7 +46,7 @@ const savedTo = computed(() => {
 });
 const summary = computed(() => [
   FILMS.find(f => f.id === film.value)?.name,
-  `Base ${base.value}`,
+  `Base ${effectiveBase.value}`,
   stripMode.value ? 'Cut strips' : 'Full roll',
 ].join(' · '));
 
@@ -59,9 +68,9 @@ const nextStrip = ref(0);          // the strip to feed (0 = none waiting)
 const runStrips = ref(false);      // this scan is in strip mode
 const stripTip = 'Press Finish roll after the last strip. With no new strip for 5 minutes the roll ends by itself.';
 function onStrip(n: number, state: string) {
+  if (state === 'feed') { nextStrip.value = n; feed.value = ''; return; }
   const list = strips.value;
   while (list.length < n) list.push('scanning');
-  if (state === 'feed') { nextStrip.value = n; feed.value = ''; return; }
   if (state === 'scanning') nextStrip.value = 0;
   if (state === 'long' || list[n - 1] !== 'long') list[n - 1] = state as StripState;
 }
@@ -101,46 +110,49 @@ async function scan(ignoreLamp = false) {
   runStrips.value = stripMode.value;
   // A roll's raw shrinks with the pixel count: 56% at Base 8, 25% at Base 4,
   // and by a quarter for silver B&W, which scans without the IR channel.
-  const b = Number(base.value) as 16 | 8 | 4;
+  const b = Number(effectiveBase.value) as 16 | 8 | 4;
   prog.value = { show: true, value: 0, label: '',
     max: Math.round(2200 * { 16: 1, 8: 0.5625, 4: 0.25 }[b] * (film.value === 'bw' ? 0.75 : 1)) };
   const wanted = order.custom;
   const scanFilm = film.value;
-  await postSSE('/api/scan', { film: scanFilm, base: b, strips: stripMode.value, ignore_lamp: ignoreLamp, order: wanted }, ev => {
-    if (ev.type === 'order') {
-      log(`Order ${ev.order}: ${ev.path}`);
-      order.custom = '';
-      if (wanted && ev.order !== wanted) log(`Order ${wanted} already has a folder; this scan is ${ev.order}`);
-    } else if (ev.type === 'log') {
-      log(ev.message ?? '');
-    } else if (ev.type === 'feed') {
-      if (runStrips.value) nextStrip.value = 1;
-      else feed.value = ev.message ?? '';
-      log(ev.message ?? '');
-    } else if (ev.type === 'strip') {
-      onStrip(ev.strip, ev.state);
-    } else if (ev.type === 'progress') {
-      prog.value.value = ev.mb;
-      prog.value.label = `${ev.mb} MB`;
-      app.scanMsg = msg();
-    } else if (ev.type === 'done') {
-      prog.value.show = false;       // the message says it
-      app.scanMsg = msg(`Done · ${ev.mb} MB`, 'ok');
-      if (ev.path) {
-        showRaw(ev.path, ev.dx, ev.film || scanFilm);
-        showSpace('frames');
-        processRaw();
+  try {
+    await postSSE('/api/scan', { film: scanFilm, base: b, strips: stripMode.value, ignore_lamp: ignoreLamp, order: wanted }, ev => {
+      if (ev.type === 'order') {
+        log(`Order ${ev.order}: ${ev.path}`);
+        order.custom = '';
+        if (wanted && ev.order !== wanted) log(`Order ${wanted} already has a folder; this scan is ${ev.order}`);
+      } else if (ev.type === 'log') {
+        log(ev.message ?? '');
+      } else if (ev.type === 'feed') {
+        if (runStrips.value) nextStrip.value = 1;
+        else feed.value = ev.message ?? '';
+        log(ev.message ?? '');
+      } else if (ev.type === 'strip') {
+        onStrip(ev.strip, ev.state);
+      } else if (ev.type === 'progress') {
+        prog.value.value = ev.mb;
+        prog.value.label = `${ev.mb} MB`;
+        app.scanMsg = msg();
+      } else if (ev.type === 'done') {
+        prog.value.show = false;       // the message says it
+        app.scanMsg = msg(`Done · ${ev.mb} MB`, 'ok');
+        if (ev.path) {
+          showRaw(ev.path, ev.dx, ev.film || scanFilm);
+          showSpace('frames');
+          processRaw();
+        }
+      } else if (ev.type === 'error') {
+        // a lamp failure is said once, in its banner
+        if (ev.lamp) { lampFailed.value = true; app.scanMsg = msg(); }
+        else app.scanMsg = msg(ev.message, 'err');
       }
-    } else if (ev.type === 'error') {
-      // a lamp failure is said once, in its banner
-      if (ev.lamp) { lampFailed.value = true; app.scanMsg = msg(); }
-      else app.scanMsg = msg(ev.message, 'err');
-    }
-  });
-  feed.value = '';
-  nextStrip.value = 0;
-  scanning.value = false;
-  setBusy('scan', false);
+    });
+  } finally {
+    feed.value = '';
+    nextStrip.value = 0;
+    scanning.value = false;
+    setBusy('scan', false);
+  }
 }
 
 // End the roll now: the last strip in strip mode, or a strip the
@@ -153,9 +165,11 @@ async function stop() {
     if (!r.ok) {
       const d = await r.json().catch(() => ({}));
       log(`Stop: ${errorOf(d, String(r.status))}`);
+      stopping.value = false;
     }
   } catch (e) {
     log(`Stop failed: ${e}`);
+    stopping.value = false;
   }
 }
 
@@ -164,17 +178,20 @@ async function advance() {
   ejecting.value = true;
   app.scanMsg = msg('Advancing film…');
   lines.value = [];
-  await postSSE('/api/eject', {}, ev => {
-    if (ev.type === 'log') {
-      log(ev.message ?? '');
-      if (ev.message?.startsWith('eject:')) app.scanMsg = msg(ev.message.slice(7), 'ok');
-    } else if (ev.type === 'done') {
-      if (app.scanMsg.text === 'Advancing film…') app.scanMsg = msg('Transport stopped', 'ok');
-    } else if (ev.type === 'error') {
-      app.scanMsg = msg(ev.message, 'err');
-    }
-  });
-  ejecting.value = false;
+  try {
+    await postSSE('/api/eject', {}, ev => {
+      if (ev.type === 'log') {
+        log(ev.message ?? '');
+        if (ev.message?.startsWith('eject:')) app.scanMsg = msg(ev.message.slice(7), 'ok');
+      } else if (ev.type === 'done') {
+        if (app.scanMsg.text === 'Advancing film…') app.scanMsg = msg('Transport stopped', 'ok');
+      } else if (ev.type === 'error') {
+        app.scanMsg = msg(ev.message, 'err');
+      }
+    });
+  } finally {
+    ejecting.value = false;
+  }
 }
 
 const pencil = '<path d="M4 20h4L19 9l-4-4L4 16z"/><path d="M13 7l4 4"/>';
@@ -226,19 +243,21 @@ const grid3 = cells + ' min-[761px]:grid-cols-3';
       <div>
         <label :class="label" for="scan-base">Resolution</label>
         <div :class="body">
-          <select id="scan-base" v-model="base" class="w-full">
+          <select id="scan-base" v-model="effectiveBase" class="w-full"
+                  :title="hasEeprom ? undefined : 'Base 8 and Base 4 need the scanner’s EEPROM archive'">
             <option value="16">Base 16 · 2000 × 3000</option>
-            <option value="8">Base 8 · 1500 × 2250</option>
-            <option value="4">Base 4 · 1000 × 1500</option>
+            <option value="8" :disabled="!hasEeprom">Base 8 · 1500 × 2250</option>
+            <option value="4" :disabled="!hasEeprom">Base 4 · 1000 × 1500</option>
           </select>
         </div>
       </div>
       <div>
         <label :class="label" for="scan-feed">Feed</label>
         <div :class="body">
-          <select id="scan-feed" v-model="feedSel" class="w-full">
+          <select id="scan-feed" v-model="effectiveFeed" class="w-full"
+                  :title="hasEeprom ? undefined : 'Cut strips needs the scanner’s EEPROM archive'">
             <option value="roll">Full roll</option>
-            <option value="strips">Cut strips</option>
+            <option value="strips" :disabled="!hasEeprom">Cut strips</option>
           </select>
         </div>
       </div>
@@ -247,7 +266,8 @@ const grid3 = cells + ' min-[761px]:grid-cols-3';
     <div class="mt-4 flex flex-wrap items-center gap-2.5">
       <Btn class="px-7! py-2.5!" :disabled="scanning || ejecting" @click="scan()">Scan</Btn>
       <!-- while the scan runs, Stop takes Advance film's place -->
-      <Btn v-if="!scanning" variant="ghost" :disabled="ejecting" @click="advance">Advance film</Btn>
+      <Btn v-if="!scanning" variant="ghost" :disabled="ejecting || advanceBlocked"
+           :title="advanceBlocked ? 'Advance film on F-135 needs the scanner’s EEPROM archive' : undefined" @click="advance">Advance film</Btn>
       <Btn v-else variant="stop" :title="runStrips ? 'End the roll after the last strip' : 'Stop and keep what was scanned'" :disabled="stopping" @click="stop">
         {{ stopping ? 'Stopping…' : runStrips ? 'Finish roll' : 'Stop' }}
       </Btn>

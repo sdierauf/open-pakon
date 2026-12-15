@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // The one-line text dialog (ask.ts): just the input, Cancel and the action.
-import { nextTick, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { asking, finishAsk } from '../ask';
 import Btn from '../ui/Btn.vue';
 import Modal from '../ui/Modal.vue';
@@ -24,9 +24,11 @@ function submit() {
 }
 
 // capture, so Esc closes this dialog and not the folder browser under it
-window.addEventListener('keydown', e => {
+function onKey(e: KeyboardEvent) {
   if (e.key === 'Escape' && asking.open) { e.stopImmediatePropagation(); finishAsk(null); }
-}, true);
+}
+onMounted(() => window.addEventListener('keydown', onKey, true));
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey, true));
 </script>
 
 <template>

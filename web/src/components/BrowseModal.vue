@@ -1,9 +1,9 @@
 <script setup lang="ts">
 // The page's folder browser (/api/browse), for a plain browser: picks the
 // work folder, a .raw to open, or a folder of planar RAWs. The app window uses the system's dialog.
-import { ref, watch } from 'vue';
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { getJSON, post } from '../api';
-import { ask } from '../ask';
+import { ask, asking } from '../ask';
 import { app, browse, useWorkDir } from '../state/app';
 import { openRaw } from '../state/roll';
 import Btn from '../ui/Btn.vue';
@@ -16,18 +16,43 @@ interface Listing {
 
 const list = ref<Listing | null>(null);
 const error = ref('');
+let reqId = 0;
 
 async function go(path?: string | null) {
+  const id = ++reqId;
   error.value = '';
   const q = new URLSearchParams();
   if (path) q.set('path', path);
   if (browse.raws) q.set('raws', 'true');
-  list.value = await getJSON<Listing>('/api/browse?' + q);
+  try {
+    const data = await getJSON<Listing>('/api/browse?' + q);
+    if (id !== reqId || !browse.open) return;
+    list.value = data;
+  } catch (err) {
+    if (id !== reqId || !browse.open) return;
+    error.value = (err as Error).message || 'Could not open folder';
+  }
 }
 
-watch(() => browse.open, open => { if (open) go(app.status?.work_dir); else list.value = null; });
+watch(() => browse.open, open => {
+  if (open) go(app.status?.work_dir);
+  else {
+    reqId++;
+    list.value = null;
+    error.value = '';
+  }
+});
 
 const close = () => { browse.open = false; };
+
+function onKey(e: KeyboardEvent) {
+  if (e.key === 'Escape' && browse.open && !asking.open) {
+    e.preventDefault();
+    close();
+  }
+}
+onMounted(() => window.addEventListener('keydown', onKey));
+onBeforeUnmount(() => window.removeEventListener('keydown', onKey));
 
 async function useThis() {
   if (!list.value) return;

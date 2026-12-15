@@ -276,7 +276,10 @@ class _BoxEditorState extends State<BoxEditor> {
             onPanStart: (d) => _down(d.localPosition - m, size),
             onPanUpdate: (d) => _drag(d.localPosition - m, size),
             onPanEnd: (_) => _up(),
-            onPanCancel: _up,
+            onPanCancel: () => setState(() {
+              _live = null;
+              _grip = null;
+            }),
             child: Padding(
               padding: const EdgeInsets.all(_margin),
               child: SizedBox.fromSize(

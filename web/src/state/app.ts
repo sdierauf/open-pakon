@@ -53,17 +53,23 @@ export function setBusy(name: Space, on: boolean) { app.busy[name] = on; }
 watch(() => app.space, (name, prev) => { if (name !== prev) report('page', { page: name }); }, { immediate: true });
 
 // ── Status, every 2 s ────────────────────────────────────────────────────
+let pollTimer: ReturnType<typeof setTimeout> | null = null;
+let polling = false;
 async function pollStatus() {
   try {
     app.status = await getJSON<Status>('/api/status');
     app.statusFailed = false;
   } catch {
     app.statusFailed = true;
+  } finally {
+    if (polling) pollTimer = setTimeout(pollStatus, 2000);
   }
 }
 export function startPolling() {
+  if (polling) return;
+  polling = true;
+  if (pollTimer) { clearTimeout(pollTimer); pollTimer = null; }
   pollStatus();
-  setInterval(pollStatus, 2000);
 }
 
 export async function useWorkDir(path: string): Promise<string | null> {

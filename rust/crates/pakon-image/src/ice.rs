@@ -48,7 +48,6 @@ const DETAIL_GAIN: f32 = 1.25;
 /// Row spans (dy, dx_lo, dx_hi) of the 9x9 and 5x5 octagons.
 const LEVEL0: [(i32, i32, i32); 9] = [(-4, -2, 2), (-3, -3, 3), (-2, -4, 4), (-1, -4, 4), (0, -4, 4), (1, -4, 4), (2, -4, 4), (3, -3, 3), (4, -2, 2)];
 const LEVEL1: [(i32, i32, i32); 5] = [(-2, -1, 1), (-1, -2, 2), (0, -2, 2), (1, -2, 2), (2, -1, 1)];
-const TENT: [f64; 3] = [1.0, 2.0, 1.0];
 
 /// Scan resolution for a line `width` px across the 24 mm frame height.
 pub fn pakon_dpi(width: usize) -> u32 {
@@ -217,12 +216,20 @@ impl Params {
 // ----- steps 3-5
 
 fn shift_cols<T: Copy>(a: &Array2<T>, k: i32) -> Array2<T> {
-    let w = a.ncols() as i32;
+    let (h, w) = a.dim();
+    if h == 0 || w == 0 {
+        return a.clone();
+    }
+    let w = w as i32;
     Array2::from_shape_fn(a.dim(), |(y, x)| a[(y, (x as i32 + k).clamp(0, w - 1) as usize)])
 }
 
 fn shift_rows<T: Copy>(a: &Array2<T>, k: i32) -> Array2<T> {
-    let h = a.nrows() as i32;
+    let (h, w) = a.dim();
+    if h == 0 || w == 0 {
+        return a.clone();
+    }
+    let h = h as i32;
     Array2::from_shape_fn(a.dim(), |(y, x)| a[((y as i32 + k).clamp(0, h - 1) as usize, x)])
 }
 
@@ -243,7 +250,7 @@ fn gate(red: ArrayView2<f32>, ir: ArrayView2<f32>, p: &Params) -> Array2<f32> {
 
 fn confidence(g: &Array2<f32>, p: &Params) -> Array2<f32> {
     let m = if p.min3 { min3_rows(&min3_cols(g)) } else { g.clone() };
-    Array2::from_shape_fn(m.dim(), |(y, x)| p.weight(m[(y, x)] + p.col_extra[x]))
+    Array2::from_shape_fn(m.dim(), |(y, x)| p.weight(m[(y, x)] + p.col_extra.get(x).copied().unwrap_or(0.0)))
 }
 
 fn and3_cols(a: &Array2<bool>, k: i32) -> Array2<bool> {
@@ -272,7 +279,10 @@ fn decide(g: &Array2<f32>, w: &Array2<f32>, p: &Params) -> Array2<bool> {
 /// f64 (np.cumsum into an f64 out accumulates in f64), f32 result.
 fn octagon_sum(a: &Array2<f32>, spans: &[(i32, i32, i32)]) -> Array2<f32> {
     let (h, w) = a.dim();
-    let pad = spans.iter().map(|&(_, lo, hi)| (-lo).max(hi)).max().unwrap() as usize;
+    if h == 0 || w == 0 || spans.is_empty() {
+        return Array2::<f32>::zeros((h, w));
+    }
+    let pad = spans.iter().map(|&(_, lo, hi)| (-lo).max(hi)).max().unwrap_or(0).max(0) as usize;
     let cs: Vec<Vec<f64>> = (0..h)
         .into_par_iter()
         .map(|y| {
@@ -307,20 +317,57 @@ fn octagon_sum(a: &Array2<f32>, spans: &[(i32, i32, i32)]) -> Array2<f32> {
     out.mapv(|v| v as f32)
 }
 
-/// 3x3 binomial tent / 16, cells past any edge add nothing.
+/// 3x3 binomial tent / 16, cells past any edge add nothing (separable [1, 2, 1] x [1, 2, 1] / 16).
 fn tent_sum(a: &Array2<f32>) -> Array2<f32> {
     let (h, w) = a.dim();
-    let mut out = Array2::<f32>::zeros((h, w));
-    for dy in -1i64..=1 {
-        for dx in -1i64..=1 {
-            let k = (TENT[(dy + 1) as usize] * TENT[(dx + 1) as usize] / 16.0) as f32;
-            Zip::indexed(&mut out).par_for_each(|(y, x), o| {
-                let (sy, sx) = (y as i64 + dy, x as i64 + dx);
-                let v = if sy < 0 || sx < 0 || sy >= h as i64 || sx >= w as i64 { 0.0 } else { a[(sy as usize, sx as usize)] };
-                *o += k * v;
-            });
-        }
+    if h == 0 || w == 0 {
+        return Array2::<f32>::zeros((h, w));
     }
+    // Pass 1: horizontal [1, 2, 1] into tmp
+    let mut tmp = Array2::<f32>::zeros((h, w));
+    tmp.axis_iter_mut(Axis(0)).into_par_iter().enumerate().for_each(|(y, mut dst)| {
+        let src = a.row(y);
+        if w == 1 {
+            dst[0] = 2.0 * src[0];
+        } else {
+            dst[0] = 2.0 * src[0] + src[1];
+            for x in 1..w - 1 {
+                dst[x] = src[x - 1] + 2.0 * src[x] + src[x + 1];
+            }
+            dst[w - 1] = src[w - 2] + 2.0 * src[w - 1];
+        }
+    });
+    // Pass 2: vertical [1, 2, 1] / 16 into out
+    let mut out = Array2::<f32>::zeros((h, w));
+    out.axis_iter_mut(Axis(0)).into_par_iter().enumerate().for_each(|(y, mut dst)| {
+        let mid = tmp.row(y);
+        match (y > 0, y + 1 < h) {
+            (true, true) => {
+                let up = tmp.row(y - 1);
+                let down = tmp.row(y + 1);
+                for x in 0..w {
+                    dst[x] = (up[x] + 2.0 * mid[x] + down[x]) * (1.0 / 16.0);
+                }
+            }
+            (false, true) => {
+                let down = tmp.row(y + 1);
+                for x in 0..w {
+                    dst[x] = (2.0 * mid[x] + down[x]) * (1.0 / 16.0);
+                }
+            }
+            (true, false) => {
+                let up = tmp.row(y - 1);
+                for x in 0..w {
+                    dst[x] = (up[x] + 2.0 * mid[x]) * (1.0 / 16.0);
+                }
+            }
+            (false, false) => {
+                for x in 0..w {
+                    dst[x] = (2.0 * mid[x]) * (1.0 / 16.0);
+                }
+            }
+        }
+    });
     out
 }
 
@@ -465,7 +512,7 @@ pub fn clean_frame(raw: ArrayView3<u16>, ir: ArrayView2<u16>, ir_noise: &[f32], 
     let ir = ir.mapv(|v| v as f32);
     let f = raw.mapv(|v| (v as f32 - RAW_BLACK).clamp(0.0, MF));
     let tail = ir_tail_factor(&ir);
-    let k: Vec<f32> = ir_noise.iter().zip(&tail).map(|(a, b)| a.max(*b)).collect();
+    let k: Vec<f32> = (0..tail.len()).map(|x| ir_noise.get(x).copied().unwrap_or(1.0).max(tail[x])).collect();
     let (out, mask) = clean(&f, &ir, dpi, PAKON_METERING, &k);
     (out.mapv(|v| (v + RAW_BLACK + 0.5).clamp(0.0, 65535.0) as u16), mask)
 }
@@ -479,10 +526,18 @@ pub fn clean_frame(raw: ArrayView3<u16>, ir: ArrayView2<u16>, ir_noise: &[f32], 
 pub fn ir_plane(img: ArrayView2<u16>, marker: usize, flat: &FlatJson, rows: usize, metering: f64) -> Result<Array2<f32>, String> {
     let lw = img.ncols();
     let w = lw / 4;
+    let n = img.nrows();
+    if n == 0 || w == 0 {
+        return Err("ir_plane: empty image".into());
+    }
     if flat.row_samples.unwrap_or(4 * w) != 4 * w || !flat.ir_lane.unwrap_or(true) {
         return Err("ir_plane: the raw has no IR lane (scanned with IR off?)".into());
     }
     let bright = flat.bright.get(3).ok_or("ir_plane: no IR table")?;
+    let end = flat.px0.checked_add(w).ok_or("ir_plane: px0 + width overflow")?;
+    if end > bright.len() {
+        return Err(format!("ir_plane: IR bright table too short ({} < {end})", bright.len()));
+    }
     let ratio = match (&flat.duties, &flat.scan_duties) {
         (Some(d), Some(s)) if d.len() > 3 && s.len() > 3 && s[3] > 0.0 => Some((d[3] / s[3]) as f32),
         _ => None,
@@ -495,7 +550,6 @@ pub fn ir_plane(img: ArrayView2<u16>, marker: usize, flat: &FlatJson, rows: usiz
             ratio.map_or(g, |r| g * r)
         })
         .collect();
-    let n = img.nrows();
     let mut out = Array2::<f32>::zeros((rows, w));
     out.axis_iter_mut(Axis(0)).into_par_iter().enumerate().for_each(|(y, mut o)| {
         let src = img.row(y.min(n - 1));
@@ -510,7 +564,19 @@ pub fn ir_plane(img: ArrayView2<u16>, marker: usize, flat: &FlatJson, rows: usiz
 /// Per-column noise factor from the calibration's open-gate IR: 0.9 /
 /// (open gate / its 90th percentile), at least 1.
 pub fn ir_noise_factor(flat: &FlatJson, width: usize) -> Vec<f32> {
-    let b: Vec<f32> = flat.bright[3][flat.px0..flat.px0 + width].iter().map(|&v| v as f32 - RAW_BLACK).collect();
+    if width == 0 {
+        return vec![];
+    }
+    let Some(bright) = flat.bright.get(3) else {
+        return vec![1.0; width];
+    };
+    let Some(end) = flat.px0.checked_add(width) else {
+        return vec![1.0; width];
+    };
+    if end > bright.len() {
+        return vec![1.0; width];
+    }
+    let b: Vec<f32> = bright[flat.px0..end].iter().map(|&v| v as f32 - RAW_BLACK).collect();
     let top = stats::percentile(&mut b.clone(), 90.0);
     b.iter()
         .map(|&v| {
@@ -575,5 +641,86 @@ mod tests {
         for v in [0.0f32, 1.0, 100.0, 30000.0, 65535.0] {
             assert!((from_density(density(v)) - v).abs() <= v * 1e-5 + 1e-3, "{v}");
         }
+    }
+
+    #[test]
+    fn tent_sum_separable_matches_nine_pass_reference() {
+        const TENT: [f64; 3] = [1.0, 2.0, 1.0];
+        fn ref_tent(a: &Array2<f32>) -> Array2<f32> {
+            let (h, w) = a.dim();
+            let mut out = Array2::<f32>::zeros((h, w));
+            for dy in -1i64..=1 {
+                for dx in -1i64..=1 {
+                    let k = (TENT[(dy + 1) as usize] * TENT[(dx + 1) as usize] / 16.0) as f32;
+                    for y in 0..h {
+                        for x in 0..w {
+                            let (sy, sx) = (y as i64 + dy, x as i64 + dx);
+                            let v = if sy < 0 || sx < 0 || sy >= h as i64 || sx >= w as i64 { 0.0 } else { a[(sy as usize, sx as usize)] };
+                            out[(y, x)] += k * v;
+                        }
+                    }
+                }
+            }
+            out
+        }
+
+        for (h, w) in [(0, 0), (0, 5), (5, 0), (1, 1), (1, 5), (5, 1), (2, 2), (17, 23)] {
+            let a = Array2::from_shape_fn((h, w), |(y, x)| ((y * 37 + x * 13) % 97) as f32 * 0.25 - 5.0);
+            let got = tent_sum(&a);
+            let want = ref_tent(&a);
+            assert_eq!(got.dim(), want.dim());
+            for (g, w) in got.iter().zip(want.iter()) {
+                assert!((g - w).abs() <= 1e-5, "({h}x{w}): got {g}, want {w}");
+            }
+        }
+    }
+
+    #[test]
+    fn empty_and_bounds_guards_do_not_panic() {
+        let empty = Array2::<f32>::zeros((0, 0));
+        assert_eq!(shift_cols(&empty, 1).dim(), (0, 0));
+        assert_eq!(shift_rows(&empty, -1).dim(), (0, 0));
+        assert_eq!(octagon_sum(&empty, &LEVEL0).dim(), (0, 0));
+        assert_eq!(octagon_sum(&Array2::<f32>::zeros((4, 4)), &[]).dim(), (4, 4));
+
+        let mut flat = FlatJson {
+            line_px: 4,
+            px0: 0,
+            black_px: 0,
+            dark: vec![vec![300.0; 4]; 3],
+            bright: vec![vec![32000.0; 4]; 4],
+            film: None,
+            duties: None,
+            scan_duties: None,
+            row_samples: None,
+            ir_lane: None,
+        };
+        // Short bright table / missing channel 3 in ir_noise_factor
+        assert_eq!(ir_noise_factor(&flat, 8), vec![1.0; 8]);
+        assert!(ir_noise_factor(&flat, 0).is_empty());
+
+        // Empty image in ir_plane returns Err instead of panicking
+        let empty_img = Array2::<u16>::zeros((0, 16));
+        assert!(ir_plane(empty_img.view(), 0, &flat, 4, 0.9).is_err());
+
+        // Short bright table in ir_plane returns Err
+        let img = Array2::<u16>::from_elem((2, 16), 32000);
+        flat.px0 = 2;
+        assert!(ir_plane(img.view(), 0, &flat, 2, 0.9).is_err());
+
+        // flat.dark[3] holds active IR during Pakon's dark-table capture, so ir_plane
+        // must keep using RAW_BLACK rather than subtracting flat.dark[3].
+        flat.px0 = 0;
+        flat.dark.push(vec![15000.0; 4]);
+        let half_img = Array2::<u16>::from_elem((2, 16), 16150);
+        let ir = ir_plane(half_img.view(), 0, &flat, 2, 0.9).unwrap();
+        let expected = ((16150.0 - RAW_BLACK) / (32000.0 - RAW_BLACK)) * (0.9 * 65535.0);
+        assert!((ir[(0, 0)] - expected).abs() < 1.0, "expected {expected}, got {}", ir[(0, 0)]);
+
+        // Short ir_noise slice in clean_frame does not panic
+        let raw = Array3::<u16>::from_elem((8, 8, 3), 20000);
+        let ir_u16 = Array2::<u16>::from_elem((8, 8), 20000);
+        let (_out, mask) = clean_frame(raw.view(), ir_u16.view(), &[], 1600);
+        assert_eq!(mask.dim(), (8, 8));
     }
 }

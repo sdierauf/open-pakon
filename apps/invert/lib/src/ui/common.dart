@@ -107,7 +107,7 @@ class KeyHints extends StatelessWidget {
   const KeyHints(this.hints, {super.key});
   final List<Hint> hints;
 
-  static const _everywhere = [
+  static final _everywhere = [
     Hint([mod, '↩'], 'the button at the bottom right'),
     Hint([mod, 'O'], 'open a folder'),
   ];
@@ -178,8 +178,11 @@ class KeyHints extends StatelessWidget {
 /// Adjust's key for each slider: the letter raises it, with ⇧ lowers it.
 const sliderKeys = {'cr': 'R', 'mg': 'G', 'yb': 'B', 'dn': 'D', 'ct': 'C', 'sat': 'S'};
 
-/// The modifier key for shortcuts: ⌘ on a Mac.
-const mod = '⌘';
+/// Whether this platform uses macOS shortcuts (⌘) rather than Ctrl.
+final bool isMac = Platform.isMacOS;
+
+/// The modifier key for shortcuts: ⌘ on a Mac, Ctrl elsewhere.
+final String mod = isMac ? '⌘' : 'Ctrl';
 
 /// Shift or ⌘ held right now (a click extends the selection).
 bool get shiftHeld => HardwareKeyboard.instance.isShiftPressed;
