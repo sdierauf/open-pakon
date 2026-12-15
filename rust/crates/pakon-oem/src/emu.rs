@@ -188,13 +188,18 @@ const HEAP_SIZE: u32 = 0x1000_0000;
 const RET_MAGIC: u32 = 0x7F7F_FFF0;
 /// The f64 a floor/ceil/atof stub loads.
 pub(crate) const SCRATCH: u32 = STUB_BASE + 0x00F0_1000;
+/// Persistent pool inside `STUB_SPAN` for permanent allocations (e.g. cached RTTI strings)
+/// that must survive `set_heap` rewinds.
+const PERM_BASE: u32 = STUB_BASE + 0x00F0_2000;
+const PERM_END: u32 = STUB_BASE + STUB_SPAN;
 
 /// What every `PakonIMAu.dll` host keeps: the import stubs, the bump heap's
-/// top and a fault to report.
+/// top, the persistent pool's top, and a fault to report.
 #[derive(Default)]
 pub(crate) struct AnselState {
     stubs: HashMap<u32, String>,
     heap: u32,
+    perm: u32,
     fault: Option<String>,
 }
 
@@ -255,21 +260,85 @@ fn stub_code(name: &str) -> Vec<u8> {
     }
 }
 
-/// `n` bytes (at least 1) from the bump heap, zeroed or holding `data`.
-/// Nothing is freed: one machine per roll.
-pub(crate) fn bump<D: AnselHost>(uc: &mut Unicorn<D>, n: u32, data: Option<&[u8]>) -> Result<u32, String> {
-    let st = uc.get_data_mut().ansel_mut();
-    let p = (st.heap + 15) & !15;
-    st.heap = p + n.max(1);
-    if st.heap > HEAP_BASE + HEAP_SIZE - 0x40000 {
-        return Err("emulated heap exhausted".into());
-    }
+fn bump_into<D: AnselHost>(
+    uc: &mut Unicorn<D>,
+    n: u32,
+    data: Option<&[u8]>,
+    limit: u64,
+    err_msg: &str,
+    get: impl Fn(&AnselState) -> u32,
+    set: impl Fn(&mut AnselState, u32),
+) -> Result<u32, String> {
+    let size = (n as u64).max(1);
+    let (p, next) = {
+        let cur = get(uc.get_data().ansel()) as u64;
+        let p = cur.checked_add(15).ok_or_else(|| err_msg.to_string())? & !15u64;
+        let next = p.checked_add(size).ok_or_else(|| err_msg.to_string())?;
+        if next > limit || next > u32::MAX as u64 {
+            return Err(err_msg.to_string());
+        }
+        (p as u32, next as u32)
+    };
     match data {
-        Some(d) => uc.mem_write(p as u64, d),
-        None => uc.mem_write(p as u64, &vec![0u8; n.max(1) as usize]),
+        Some(d) => {
+            if (d.len() as u64) > size {
+                return Err("emulated allocation data exceeds size".into());
+            }
+            uc.mem_write(p as u64, d).map_err(uc_err)?;
+        }
+        None => uc.mem_write(p as u64, &vec![0u8; size as usize]).map_err(uc_err)?,
     }
-    .map_err(uc_err)?;
+    set(uc.get_data_mut().ansel_mut(), next);
     Ok(p)
+}
+
+/// `n` bytes (at least 1) from the bump heap, zeroed or holding `data`.
+pub(crate) fn bump<D: AnselHost>(uc: &mut Unicorn<D>, n: u32, data: Option<&[u8]>) -> Result<u32, String> {
+    bump_into(
+        uc,
+        n,
+        data,
+        HEAP_BASE as u64 + HEAP_SIZE as u64 - 0x40000,
+        "emulated heap exhausted",
+        |st| st.heap,
+        |st, next| st.heap = next,
+    )
+}
+
+/// `n` bytes (at least 1) from the persistent pool (never rewound by `set_heap`).
+pub(crate) fn bump_perm<D: AnselHost>(uc: &mut Unicorn<D>, n: u32, data: Option<&[u8]>) -> Result<u32, String> {
+    bump_into(
+        uc,
+        n,
+        data,
+        PERM_END as u64,
+        "emulated persistent pool exhausted",
+        |st| if st.perm == 0 { PERM_BASE } else { st.perm },
+        |st, next| st.perm = next,
+    )
+}
+
+fn is_mapped<D>(uc: &Unicorn<D>, addr: u32, n: u32) -> Result<bool, String> {
+    if n == 0 {
+        return Ok(true);
+    }
+    let start = addr as u64;
+    let end_incl = start + (n as u64) - 1;
+    if end_incl > u32::MAX as u64 {
+        return Ok(false);
+    }
+    let regions = uc.mem_regions().map_err(uc_err)?;
+    let mut cur = start;
+    while cur <= end_incl {
+        let Some(r) = regions.iter().find(|r| r.begin <= cur && cur <= r.end) else {
+            return Ok(false);
+        };
+        if r.end >= end_incl {
+            return Ok(true);
+        }
+        cur = r.end + 1;
+    }
+    Ok(true)
 }
 
 /// What a C runtime stub did.
@@ -286,10 +355,16 @@ pub(crate) enum Crt {
 /// x87 maths helpers. `who` names the code in a longjmp error.
 pub(crate) fn crt_stub<D: AnselHost>(uc: &mut Unicorn<D>, name: &str, who: &str) -> Crt {
     let r = match name {
-        "calloc" => match bump(uc, arg(uc, 0).wrapping_mul(arg(uc, 1)), None) {
-            Ok(p) => p,
-            Err(e) => {
-                fail(uc, e);
+        "calloc" => match arg(uc, 0).checked_mul(arg(uc, 1)) {
+            Some(total) => match bump(uc, total, None) {
+                Ok(p) => p,
+                Err(e) => {
+                    fail(uc, e);
+                    return Crt::Done;
+                }
+            },
+            None => {
+                fail(uc, "calloc size overflow".into());
                 return Crt::Done;
             }
         },
@@ -303,13 +378,53 @@ pub(crate) fn crt_stub<D: AnselHost>(uc: &mut Unicorn<D>, name: &str, who: &str)
         "free" | "??3@YAXPAX@Z" => 0,
         "memset" => {
             let (d, c, n) = (arg(uc, 0), arg(uc, 1), arg(uc, 2));
-            let _ = uc.mem_write(d as u64, &vec![c as u8; n as usize]);
+            if n > 0 {
+                match is_mapped(uc, d, n) {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        fail(uc, format!("memset out of bounds: {d:#x} + {n:#x}"));
+                        return Crt::Done;
+                    }
+                    Err(e) => {
+                        fail(uc, e);
+                        return Crt::Done;
+                    }
+                }
+                if let Err(e) = uc.mem_write(d as u64, &vec![c as u8; n as usize]) {
+                    fail(uc, uc_err(e));
+                    return Crt::Done;
+                }
+            }
             d
         }
         "memcpy" | "memmove" => {
             let (d, s, n) = (arg(uc, 0), arg(uc, 1), arg(uc, 2));
-            let b = read(uc, s, n as usize);
-            let _ = uc.mem_write(d as u64, &b);
+            if n > 0 {
+                for (label, addr) in [("dst", d), ("src", s)] {
+                    match is_mapped(uc, addr, n) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            fail(uc, format!("{name} {label} out of bounds: {addr:#x} + {n:#x}"));
+                            return Crt::Done;
+                        }
+                        Err(e) => {
+                            fail(uc, e);
+                            return Crt::Done;
+                        }
+                    }
+                }
+                let b = match uc.mem_read_as_vec(s as u64, n as usize) {
+                    Ok(b) => b,
+                    Err(e) => {
+                        fail(uc, uc_err(e));
+                        return Crt::Done;
+                    }
+                };
+                if let Err(e) = uc.mem_write(d as u64, &b) {
+                    fail(uc, uc_err(e));
+                    return Crt::Done;
+                }
+            }
             d
         }
         "_setjmp3" => 0, // the normal path
@@ -371,6 +486,7 @@ impl<D: AnselHost> Machine<D> {
         let st = uc.get_data_mut().ansel_mut();
         st.stubs = stubs;
         st.heap = HEAP_BASE;
+        st.perm = PERM_BASE;
         uc.mem_write(RET_MAGIC as u64, &[0xF4]).map_err(uc_err)?; // hlt
         uc.add_code_hook(STUB_BASE as u64, (STUB_BASE + STUB_SPAN - 1) as u64, move |uc, addr, _| stub(uc, addr as u32))
             .map_err(uc_err)?;
@@ -465,4 +581,67 @@ pub(crate) fn le_i16s(v: &[i16]) -> Vec<u8> {
 
 pub(crate) fn le_u32s(v: &[u32]) -> Vec<u8> {
     v.iter().flat_map(|x| x.to_le_bytes()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_uc() -> Unicorn<'static, AnselState> {
+        let mut uc = Unicorn::new_with_data(Arch::X86, Mode::MODE_32, AnselState::default()).unwrap();
+        uc.mem_map((STACK_TOP - STACK_SIZE) as u64, STACK_SIZE as u64, Prot::ALL).unwrap();
+        uc.mem_map(HEAP_BASE as u64, HEAP_SIZE as u64, Prot::ALL).unwrap();
+        uc.mem_map(STUB_BASE as u64, STUB_SPAN as u64, Prot::ALL).unwrap();
+        let st = uc.get_data_mut();
+        st.heap = HEAP_BASE;
+        st.perm = PERM_BASE;
+        uc
+    }
+
+    #[test]
+    fn bump_rejects_overflow_without_mutating_heap() {
+        let mut uc = test_uc();
+        let before = uc.get_data().heap();
+        assert!(bump(&mut uc, u32::MAX, None).is_err());
+        assert_eq!(uc.get_data().heap(), before);
+        assert!(bump(&mut uc, HEAP_SIZE, None).is_err());
+        assert_eq!(uc.get_data().heap(), before);
+    }
+
+    #[test]
+    fn bump_perm_survives_set_heap() {
+        let mut uc = test_uc();
+        let mark = uc.get_data().heap();
+        let p = bump_perm(&mut uc, 8, Some(b"rtti!\0\0\0")).unwrap();
+        assert!(p >= PERM_BASE && p < PERM_END);
+        uc.get_data_mut().set_heap(mark);
+        let _ = bump(&mut uc, 64, Some(&[0xAA; 64])).unwrap();
+        assert_eq!(read(&uc, p, 5), b"rtti!");
+    }
+
+    #[test]
+    fn crt_stub_checks_calloc_and_mem_bounds() {
+        let mut uc = test_uc();
+        let sp = STACK_TOP - 0x1000;
+        uc.reg_write(RegisterX86::ESP, sp as u64).unwrap();
+        // calloc(0x10000, 0x10001) overflows u32
+        uc.mem_write((sp + 4) as u64, &0x10000u32.to_le_bytes()).unwrap();
+        uc.mem_write((sp + 8) as u64, &0x10001u32.to_le_bytes()).unwrap();
+        assert!(matches!(crt_stub(&mut uc, "calloc", "test"), Crt::Done));
+        assert!(uc.get_data_mut().fault().take().unwrap().contains("overflow"));
+
+        // memset with huge size outside mapped memory faults cleanly
+        uc.mem_write((sp + 4) as u64, &HEAP_BASE.to_le_bytes()).unwrap();
+        uc.mem_write((sp + 8) as u64, &0u32.to_le_bytes()).unwrap();
+        uc.mem_write((sp + 12) as u64, &0x4000_0000u32.to_le_bytes()).unwrap();
+        assert!(matches!(crt_stub(&mut uc, "memset", "test"), Crt::Done));
+        assert!(uc.get_data_mut().fault().take().unwrap().contains("out of bounds"));
+
+        // memcpy with unmapped src faults cleanly
+        uc.mem_write((sp + 4) as u64, &HEAP_BASE.to_le_bytes()).unwrap();
+        uc.mem_write((sp + 8) as u64, &0x0100_0000u32.to_le_bytes()).unwrap();
+        uc.mem_write((sp + 12) as u64, &16u32.to_le_bytes()).unwrap();
+        assert!(matches!(crt_stub(&mut uc, "memcpy", "test"), Crt::Done));
+        assert!(uc.get_data_mut().fault().take().unwrap().contains("out of bounds"));
+    }
 }

@@ -106,24 +106,45 @@ fn gdt_entry(base: u32, limit: u32, access: u8, flags: u8) -> [u8; 8] {
 }
 
 fn alloc(uc: &mut Unicorn<State>, n: u32, data: Option<&[u8]>) -> Result<u32, String> {
-    let n = align(n.max(1) as u64, 16) as u32;
-    let st = uc.get_data_mut();
-    let p = match st.free_lists.get_mut(&n).and_then(|l| l.pop()) {
-        Some(p) => p,
-        None => {
-            let p = st.heap;
-            if (p as u64 + n as u64) > HEAP_BASE as u64 + HEAP_SIZE as u64 {
-                return Err("emulated heap exhausted".into());
+    let aligned = align((n as u64).max(1), 16);
+    if aligned > HEAP_SIZE as u64 {
+        return Err("emulated heap exhausted".into());
+    }
+    let n = aligned as u32;
+    if let Some(d) = data {
+        if d.len() > n as usize {
+            return Err("emulated allocation data exceeds size".into());
+        }
+    }
+    let (p, from_free) = {
+        let st = uc.get_data_mut();
+        match st.free_lists.get_mut(&n).and_then(|l| l.pop()) {
+            Some(p) => (p, true),
+            None => {
+                let p = st.heap;
+                let next = (p as u64).checked_add(n as u64).ok_or_else(|| "emulated heap exhausted".to_string())?;
+                if next > HEAP_BASE as u64 + HEAP_SIZE as u64 {
+                    return Err("emulated heap exhausted".into());
+                }
+                (p, false)
             }
-            st.heap += n;
-            p
         }
     };
-    st.sizes.insert(p, n);
-    match data {
-        Some(d) => uc.mem_write(p as u64, d).map_err(uc_err)?,
-        None => uc.mem_write(p as u64, &vec![0u8; n as usize]).map_err(uc_err)?,
+    let write_res = match data {
+        Some(d) => uc.mem_write(p as u64, d),
+        None => uc.mem_write(p as u64, &vec![0u8; n as usize]),
+    };
+    if let Err(e) = write_res {
+        if from_free {
+            uc.get_data_mut().free_lists.entry(n).or_default().push(p);
+        }
+        return Err(uc_err(e));
     }
+    let st = uc.get_data_mut();
+    if !from_free {
+        st.heap += n;
+    }
+    st.sizes.insert(p, n);
     Ok(p)
 }
 
@@ -175,7 +196,11 @@ fn stub(uc: &mut Unicorn<State>, addr: u32) {
             if a(uc, 0) != 0 {
                 a(uc, 0)
             } else {
-                match alloc(uc, align(a(uc, 1) as u64, 0x1000) as u32, None) {
+                let sz = align(a(uc, 1) as u64, 0x1000);
+                let Ok(sz32) = u32::try_from(sz) else {
+                    return fail(uc, "emulated heap exhausted".into());
+                };
+                match alloc(uc, sz32, None) {
                     Ok(p) => p,
                     Err(e) => return fail(uc, e),
                 }
@@ -454,4 +479,24 @@ pub fn with_thread_dice<R>(dll: &Path, f: impl FnOnce(&mut Dice) -> Result<R, St
         }
         f(slot.as_mut().unwrap())
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn alloc_rejects_align_wraparound_and_oob_without_mutating_heap() {
+        let mut uc: Uc = Unicorn::new_with_data(Arch::X86, Mode::MODE_32, State::default()).unwrap();
+        uc.mem_map(HEAP_BASE as u64, HEAP_SIZE as u64, Prot::ALL).unwrap();
+        uc.get_data_mut().heap = HEAP_BASE;
+        let before = uc.get_data().heap;
+
+        // `0xFFFF_FFF5` previously wrapped `align(n, 16) as u32` to `0`!
+        assert!(alloc(&mut uc, 0xFFFF_FFF5, None).is_err());
+        assert_eq!(uc.get_data().heap, before);
+        assert!(alloc(&mut uc, HEAP_SIZE + 1, None).is_err());
+        assert_eq!(uc.get_data().heap, before);
+        assert!(alloc(&mut uc, 16, None).is_ok());
+    }
 }

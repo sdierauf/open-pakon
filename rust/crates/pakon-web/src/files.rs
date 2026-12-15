@@ -21,11 +21,17 @@ use crate::{error, fields, missing, update, App};
 const DRIVES: &str = "This PC";
 
 pub async fn api_status(State(app): State<Arc<App>>) -> Response {
-    let (state, state_error) = tokio::task::spawn_blocking(scanner_state).await.unwrap_or(("unknown", None));
-    let scan_path = app.roll().scan_path.clone();
-    let (frame_count, processing) = {
+    let me = app.clone();
+    let (state, state_error, foreign_firmware) = tokio::task::spawn_blocking(move || {
+        let (state, state_error) = scanner_state();
+        let foreign = if state == "warm" { me.loads.foreign() } else { None };
+        (state, state_error, foreign)
+    })
+    .await
+    .unwrap_or(("unknown", None, None));
+    let (scan_path, frame_count, processing) = {
         let roll = app.roll();
-        (roll.frames.len(), roll.processing)
+        (roll.scan_path.clone(), roll.frames.len(), roll.processing)
     };
     let update = app.update_status();
     if let Some(latest) = update.as_ref().and_then(|u| u["latest"].as_str()) {
@@ -52,7 +58,7 @@ pub async fn api_status(State(app): State<Arc<App>>) -> Response {
         "native_picker": app.picker().is_some(), // /api/pick shows the system's dialog
         "logs": log_dir().is_some() && reveal_label().is_some(), // Settings › Show log
         // a warm scanner Pakon did not start (TLX, PakonScan, another computer)
-        "foreign_firmware": if state == "warm" { app.loads.foreign() } else { None },
+        "foreign_firmware": foreign_firmware,
     }))
     .into_response()
 }

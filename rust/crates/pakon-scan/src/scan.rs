@@ -30,6 +30,9 @@ pub const WHITE_THRESH_CODE: u16 = 55000;
 pub const WHITE_FRAC_CODE_PCT: usize = 45;
 /// Consecutive open-gate chunks after film => the roll is done.
 const TRAIL_WHITE: u32 = 24;
+/// Consecutive non-white chunks that count as film even without bright samples
+/// (exceeds a short dim leader, catches dark/dense strips).
+const SUSTAINED_NON_WHITE: u32 = 16;
 /// Empty read windows (~5 s each) after film => end of roll.
 const MAX_EMPTY: u32 = 2;
 /// Empty windows before film => nobody fed the film (~2 min).
@@ -176,13 +179,15 @@ impl Lead {
         self.buf.drain(..excess - excess % self.row);
     }
     /// Write what is kept into the raw.
-    fn flush(&mut self, img: &mut dyn Write, s: &mut LoopStats) {
+    fn flush(&mut self, img: &mut dyn Write, s: &mut LoopStats) -> std::io::Result<()> {
         self.trim();
-        if img.write_all(&self.buf).is_err() {
+        if let Err(e) = img.write_all(&self.buf) {
             s.errors += 1;
+            return Err(e);
         }
         s.written += self.buf.len() as u64;
         self.buf.clear();
+        Ok(())
     }
 }
 
@@ -212,10 +217,31 @@ pub fn scan_loop(
     roll: &mut dx::Roll,
     strips: Option<StripMode>,
     out: Out,
-) -> LoopStats {
+) -> Result<LoopStats, ScanError> {
+    scan_loop_inner(link, st, img, row_bytes, timeout, max_bytes, white, stop, roll, strips, FEED_WAIT, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn scan_loop_inner(
+    link: &mut dyn Link,
+    st: &SetupState,
+    img: &mut dyn Write,
+    row_bytes: usize,
+    timeout: Duration,
+    max_bytes: u64,
+    white: (u16, usize),
+    stop: &AtomicBool,
+    roll: &mut dx::Roll,
+    strips: Option<StripMode>,
+    feed_wait: Duration,
+    out: Out,
+) -> Result<LoopStats, ScanError> {
     let mut s = LoopStats::default();
     let mut buf = vec![0u8; CHUNK];
     let (mut trail_white, mut idle) = (0u32, 0u32);
+    let mut non_white_run = 0u32;
+    let mut non_white_row = 0usize;
+    let mut io_err: Option<std::io::Error> = None;
     let started = std::time::Instant::now();
     // strip mode: the strip being scanned (film seen in it), waiting for
     // the next one, and where the current strip's DX codes begin
@@ -230,6 +256,7 @@ pub fn scan_loop(
     // film, and between strips while `waiting`
     let mut holding = true;
     let mut lead = Lead::new(LEAD_ROWS * row, row);
+    let mut pending_dark: Vec<u8> = Vec::new();
     let rows_written = |s: &LoopStats| s.written as usize / row;
     out(&format!(
         "  [sm] driven image phase: read 0x86 + event service (no re-arm); stop on {TRAIL_WHITE} trailing open-gate chunks, {MAX_EMPTY} empty windows after film, {} MB cap, or Ctrl-C / SIGTERM",
@@ -259,40 +286,83 @@ pub fn scan_loop(
             idle = 0;
             let white_chunk = chunk_is_white(chunk, white.0, white.1);
             let film_chunk = !white_chunk && chunk_has_film(chunk);
-            // the film (anything but open gate) or the next strip (film):
-            // the held lead goes into the raw first
-            let arrived = if waiting.is_some() { film_chunk } else { !white_chunk };
+            if white_chunk {
+                non_white_run = 0;
+                pending_dark.clear();
+            } else {
+                if non_white_run == 0 {
+                    non_white_row = rows_written(&s);
+                }
+                non_white_run += 1;
+            }
+            // Before strip 1, any non-white chunk ends the held open gate so a dim leader
+            // is written immediately. Between strips (`waiting.is_some()`), keep holding
+            // until film is confirmed (`film_chunk` or `SUSTAINED_NON_WHITE` non-white
+            // chunks) so brief shadows/transients cannot drop `waiting` and wedge the loop;
+            // preceding dark chunks stay in `pending_dark` and flush right after `lead`.
+            let sustained = non_white_run >= SUSTAINED_NON_WHITE && !in_strip && (strips.is_some() || !s.film_seen);
+            let arrived = if waiting.is_some() { film_chunk || sustained } else { !white_chunk };
             if holding && arrived {
                 holding = false;
                 let next_strip = waiting.take().is_some();
                 if next_strip {
                     strip_start = rows_written(&s);
                 }
-                lead.flush(img, &mut s);
+                if let Err(e) = lead.flush(img, &mut s) {
+                    out(&format!("  [sm] image write error: {e}"));
+                    io_err = Some(e);
+                    break;
+                }
+                if next_strip {
+                    non_white_row = rows_written(&s);
+                }
+                if !pending_dark.is_empty() {
+                    if let Err(e) = img.write_all(&pending_dark) {
+                        s.errors += 1;
+                        out(&format!("  [sm] image write error: {e}"));
+                        io_err = Some(e);
+                        break;
+                    }
+                    s.written += pending_dark.len() as u64;
+                    pending_dark.clear();
+                }
                 if next_strip {
                     panel(link, st, PANEL_FEED, timeout, out);
                 }
             }
             let pre = rows_written(&s);
             if holding {
-                lead.push(chunk);
+                if waiting.is_some() && !white_chunk {
+                    pending_dark.extend_from_slice(chunk);
+                } else {
+                    lead.push(chunk);
+                }
             } else {
-                if img.write_all(chunk).is_err() {
+                if let Err(e) = img.write_all(chunk) {
                     s.errors += 1;
+                    out(&format!("  [sm] image write error: {e}"));
+                    io_err = Some(e);
+                    break;
                 }
                 s.written += got as u64;
             }
             // the OEM polls every 1 ms while scanning
-            match cmd::service_events(link, st.low, st.scn, timeout, Some(roll)) {
+            let ev_res = cmd::service_events(link, st.low, st.scn, timeout, Some(roll));
+            s.cmds += 1;
+            match ev_res {
                 Ok(ev) => {
                     s.events += ev.serviced;
                     if ev.host_flags & HOST_FLAG_OVERFLOW != 0 {
                         s.overflows += 1;
                     }
                 }
+                Err(ScanError::NoDevice) => {
+                    s.errors += 1;
+                    out("  [sm] scanner disconnected -> aborting");
+                    break;
+                }
                 Err(_) => s.errors += 1,
             }
-            s.cmds += 1;
             if white_chunk {
                 if in_strip || (strips.is_none() && s.film_seen) {
                     trail_white += 1;
@@ -327,17 +397,22 @@ pub fn scan_loop(
                         holding = true;
                     }
                 }
-            } else if film_chunk {
-                if !in_strip && strips.is_some() {
-                    film_row = pre;
-                    warned_long = false;
-                    out(&format!("  [sm] film detected · strip {} at {} bytes", s.strips.len() + 1, s.bytes));
-                } else if !s.film_seen {
-                    out(&format!("  [sm] film detected at {} bytes", s.bytes));
+            } else {
+                if in_strip || s.film_seen {
+                    trail_white = 0;
                 }
-                s.film_seen = true;
-                in_strip = true;
-                trail_white = 0;
+                if film_chunk || sustained {
+                    if !in_strip && strips.is_some() {
+                        film_row = if film_chunk { pre } else { non_white_row };
+                        warned_long = false;
+                        out(&format!("  [sm] film detected · strip {} at {} bytes", s.strips.len() + 1, s.bytes));
+                    } else if !s.film_seen {
+                        out(&format!("  [sm] film detected at {} bytes", s.bytes));
+                    }
+                    s.film_seen = true;
+                    in_strip = true;
+                    trail_white = 0;
+                }
             }
             if let (Some(m), true) = (strips, in_strip) {
                 let len = rows_written(&s).saturating_sub(film_row);
@@ -350,27 +425,47 @@ pub fn scan_loop(
                 out(&format!("  [sm] hit safety cap {} MB -> stopping", max_bytes >> 20));
                 break;
             }
-            if !s.film_seen && started.elapsed() >= FEED_WAIT {
-                out(&format!("  [sm] no film fed within {} s -> aborting", FEED_WAIT.as_secs()));
+            if !s.film_seen && started.elapsed() >= feed_wait {
+                out(&format!("  [sm] no film fed within {} s -> aborting", feed_wait.as_secs()));
                 break;
             }
             continue;
         }
-        if !matches!(r, Ok(_) | Err(ScanError::Timeout)) {
-            s.errors += 1;
+        match r {
+            Ok(_) | Err(ScanError::Timeout) => {}
+            Err(ScanError::NoDevice) => {
+                s.errors += 1;
+                out("  [sm] scanner disconnected -> aborting");
+                break;
+            }
+            Err(_) => {
+                s.errors += 1;
+            }
         }
         // An empty window: poll the host (read-only). No re-arm: kicking 8a
         // into a live stream wedges the bus.
-        let mut hf = 0xFF;
-        match cmd::service_events(link, st.low, st.scn, timeout, Some(roll)) {
+        let mut hf = 0u8;
+        let mut event_pending = false;
+        let ev_res = cmd::service_events(link, st.low, st.scn, timeout, Some(roll));
+        s.cmds += 1;
+        match ev_res {
             Ok(ev) => {
                 hf = ev.host_flags;
                 s.events += ev.serviced;
+                event_pending = hf & HOST_FLAG_EVENT != 0;
+            }
+            Err(ScanError::NoDevice) => {
+                s.errors += 1;
+                out("  [sm] scanner disconnected -> aborting");
+                break;
             }
             Err(_) => s.errors += 1,
         }
-        s.cmds += 1;
-        if hf & HOST_FLAG_EVENT != 0 {
+        if !s.film_seen && started.elapsed() >= feed_wait {
+            out(&format!("  [sm] no film fed within {} s -> aborting", feed_wait.as_secs()));
+            break;
+        }
+        if event_pending {
             continue;
         }
         idle += 1;
@@ -393,8 +488,10 @@ pub fn scan_loop(
         }
     }
     // no film came: the open gate's tail, so the raw is not empty
-    if !s.film_seen {
-        lead.flush(img, &mut s);
+    if !s.film_seen && io_err.is_none() {
+        if let Err(e) = lead.flush(img, &mut s) {
+            io_err = Some(e);
+        }
     }
     // a strip cut short by Stop, the cap or the stream: keep what came
     if strips.is_some() && in_strip {
@@ -403,9 +500,18 @@ pub fn scan_loop(
         out(&format!("  [sm] strip {} ended early: rows {strip_start}-{end}", s.strips.len() + 1));
         s.strips.push(StripRec { start: strip_start, film: film_row, end, dx });
     }
+    if let Err(e) = img.flush() {
+        s.errors += 1;
+        if io_err.is_none() {
+            io_err = Some(e);
+        }
+    }
     out(&format!("  [sm] event service: {} events acknowledged, {} FIFO-overflow flags", s.events, s.overflows));
     out(&format!("  [sm] dx: {roll}"));
-    s
+    if let Some(e) = io_err {
+        return Err(ScanError::Usb(format!("image write: {e}")));
+    }
+    Ok(s)
 }
 
 /// The sidecar's `strips` section: each strip's raw rows and the DX frame
@@ -499,8 +605,8 @@ fn scan_body(link: &mut dyn Link, s: &crate::session::Session, eeprom_dir: &Path
             _ => "colour negative",
         }
     ));
-    calib::lamp_wait(link, &s.st, t, opt.ignore_lamp, "scan-code", out)?;
-    let res = calib::scan_calibrate(link, s, t, eeprom_dir, opt.film, opt.recalibrate, out).inspect_err(|_| out("scan-code: calibration failed"))?;
+    calib::lamp_wait_with_stop(link, &s.st, t, opt.ignore_lamp, "scan-code", stop, out)?;
+    let res = calib::scan_calibrate_with_stop(link, s, t, eeprom_dir, opt.film, opt.recalibrate, stop, out).inspect_err(|_| out("scan-code: calibration failed"))?;
     let density = opt.film.density();
     let scan_duty: [u16; 4] = std::array::from_fn(|c| lc::scan_duty(res.duty[c], density[c], period));
     record(image, Section::Flat, &calib::flat_json(s.eeprom.serial, offset, opt.base, opt.film, &res, Some(scan_duty)), out).map_err(ScanError::Usb)?;
@@ -525,8 +631,8 @@ fn scan_body(link: &mut dyn Link, s: &crate::session::Session, eeprom_dir: &Path
     let mut roll = dx::Roll::new();
     let row_samples = lc::blocks(res.ir) * (res.line_px - res.px0);
     let strips = opt.strips.then_some(StripMode { pitch: pitch_rows(opt.base), trigger: s.mode.trigger });
-    let stats = scan_loop(link, &st, &mut img, row_samples * 2, opt.timeout, opt.max_bytes, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), stop, &mut roll, strips, out);
-    let _ = img.flush();
+    let stats = scan_loop(link, &st, &mut img, row_samples * 2, opt.timeout, opt.max_bytes, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), stop, &mut roll, strips, out)?;
+    img.flush().map_err(|e| ScanError::Usb(format!("image flush: {e}")))?;
     if strips.is_some() {
         let _ = record(image, Section::Strips, &strips_json(row_samples, &stats.strips), out);
     }
@@ -560,5 +666,61 @@ mod tests {
         assert!(chunk_has_film(&chunk(15000, 0.2)));
         assert!(!chunk_has_film(&chunk(2400, 1.0)));
         assert!(!chunk_is_white(&[], 1, 1));
+    }
+
+    struct EmptyEventLink {
+        pending: Vec<Vec<u8>>,
+    }
+
+    impl Link for EmptyEventLink {
+        fn send_cmd(&mut self, wire: &[u8], _: Duration) -> Result<usize, ScanError> {
+            let r = match wire[0] {
+                3 if wire[2] == 0x10 => vec![3, 2, 0x10, HOST_FLAG_EVENT],
+                1 => vec![1, 3, wire[2], 0x00, 0x00],
+                3 => vec![3, 2, wire[2], 0],
+                _ => vec![7, 2, wire[2], 0],
+            };
+            self.pending.push(r);
+            Ok(wire.len())
+        }
+        fn recv_cmd(&mut self, buf: &mut [u8], _: Duration) -> Result<usize, ScanError> {
+            let r = self.pending.remove(0);
+            buf[..r.len()].copy_from_slice(&r);
+            Ok(r.len())
+        }
+        fn recv_image(&mut self, _: &mut [u8], _: Duration) -> Result<usize, ScanError> {
+            std::thread::sleep(Duration::from_millis(2));
+            Err(ScanError::Timeout)
+        }
+        fn control(&mut self, _: &pakon_usb::device::Control, _: Duration) -> Result<Vec<u8>, ScanError> {
+            Ok(vec![])
+        }
+    }
+
+    #[test]
+    fn feed_wait_aborts_even_when_recv_empty_and_events_pending() {
+        let mut seq = Seq::new();
+        let st = setup::init(&mut seq, 0x20, 0x24, setup::LED_PERIOD_F135);
+        let mut link = EmptyEventLink { pending: Vec::new() };
+        let stop = AtomicBool::new(false);
+        let mut roll = dx::Roll::new();
+        let mut lines = Vec::new();
+        let s = scan_loop_inner(
+            &mut link,
+            &st,
+            &mut Vec::new(),
+            4096,
+            Duration::from_millis(50),
+            0,
+            (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT),
+            &stop,
+            &mut roll,
+            None,
+            Duration::from_millis(10),
+            &mut |l| lines.push(l.to_string()),
+        )
+        .unwrap();
+        assert!(!s.film_seen);
+        assert!(lines.iter().any(|l| l.contains("no film fed")));
     }
 }

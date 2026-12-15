@@ -210,8 +210,55 @@ fn menu(updates: bool) -> muda::Menu {
 }
 
 /// Links to elsewhere (the update page, Rybbit) open in the browser.
+fn allowed_external_url(url: &str) -> bool {
+    let u = url.trim();
+    u.get(..8).is_some_and(|s| s.eq_ignore_ascii_case("https://"))
+        || u.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("http://"))
+        || u.get(..7).is_some_and(|s| s.eq_ignore_ascii_case("mailto:"))
+}
+
 fn open_in_browser(url: &str) {
-    paths::open(url.as_ref());
+    if allowed_external_url(url) {
+        paths::open(url.as_ref());
+    }
+}
+
+fn safe_download_name(url: &str) -> &str {
+    let path = url.split(['?', '#']).next().unwrap_or("");
+    let name = path.rsplit('/').next().unwrap_or("");
+    if name.is_empty()
+        || name == "."
+        || name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || name.contains('\0')
+        || name.contains(':')
+    {
+        "pakon-download"
+    } else {
+        name
+    }
+}
+
+fn unique_download_path(dir: &Path, name: &str) -> PathBuf {
+    let candidate = dir.join(name);
+    if !candidate.exists() {
+        return candidate;
+    }
+    let p = Path::new(name);
+    let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or(name);
+    let ext = p.extension().and_then(|e| e.to_str());
+    for i in 1u32.. {
+        let numbered = match ext {
+            Some(e) if !e.is_empty() => format!("{stem} ({i}).{e}"),
+            _ => format!("{stem} ({i})"),
+        };
+        let path = dir.join(numbered);
+        if !path.exists() {
+            return path;
+        }
+    }
+    candidate
 }
 
 /// The system's dialog, attached to the window: the chosen path, or None.
@@ -248,10 +295,11 @@ fn error_page(log: &Option<PathBuf>, why: &str) -> String {
 
 /// The service on its own runtime thread: (port, a sender that stops it).
 /// The thread sends `Stopped` once the scanner is torn down.
-fn start_service(root: PathBuf, proxy: EventLoopProxy<UserEvent>) -> Result<(u16, tokio::sync::oneshot::Sender<()>, Arc<App>), String> {
+fn start_service(root: PathBuf, run_dir: &Path, proxy: EventLoopProxy<UserEvent>) -> Result<(u16, tokio::sync::oneshot::Sender<()>, Arc<App>), String> {
     let rt = tokio::runtime::Builder::new_multi_thread().enable_all().build().map_err(|e| e.to_string())?;
     let listener = rt.block_on(tokio::net::TcpListener::bind(("127.0.0.1", 0))).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
+    let _ = std::fs::write(run_dir.join("app.port"), port.to_string());
     let app = App::new(root);
     let focus = proxy.clone();
     app.set_focus(move || {
@@ -340,7 +388,7 @@ fn main() {
         .expect("a window");
 
     let service = match &root {
-        Some(r) => start_service(r.clone(), event_loop.create_proxy()),
+        Some(r) => start_service(r.clone(), &run, event_loop.create_proxy()),
         None => Err("its files (web/static) were not found".to_string()),
     };
     #[cfg(target_os = "macos")]
@@ -378,19 +426,18 @@ fn main() {
     let builder = WebViewBuilder::new()
         // the frame and zip links save to Downloads
         .with_download_started_handler(move |url, dest| {
-            let name = url.rsplit('/').next().filter(|n| !n.is_empty()).unwrap_or("pakon-download");
-            *dest = downloads.join(name);
+            let name = safe_download_name(&url);
+            *dest = unique_download_path(&downloads, name);
             true
         })
         .with_new_window_req_handler(|url, _| {
-            open_in_browser(&url);
+            if allowed_external_url(&url) {
+                open_in_browser(&url);
+            }
             NewWindowResponse::Deny
         });
     let (builder, mut stop, app) = match service {
-        Ok((port, stop, app)) => {
-            let _ = std::fs::write(run.join("app.port"), port.to_string());
-            (builder.with_url(format!("http://127.0.0.1:{port}/")), Some(stop), Some(app))
-        }
+        Ok((port, stop, app)) => (builder.with_url(format!("http://127.0.0.1:{port}/")), Some(stop), Some(app)),
         Err(e) => {
             eprintln!("Pakon could not start its scanner service: {e}");
             (builder.with_html(error_page(&logs, &e)), None, None)
@@ -399,15 +446,16 @@ fn main() {
     // On Linux the page goes into tao's GTK box (under the menu bar); built
     // on the window itself it is never shown there, and the window stays blank.
     #[cfg(target_os = "linux")]
-    let _webview = {
+    let mut webview = Some({
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         builder.build_gtk(window.default_vbox().expect("tao's GTK box")).expect("a webview")
-    };
+    });
     #[cfg(not(target_os = "linux"))]
-    let _webview = builder.build(&window).expect("a webview");
+    let mut webview = Some(builder.build(&window).expect("a webview"));
 
     let mut closing: Option<Instant> = None;
+    let mut timed_out = false;
     event_loop.run(move |event, _, flow| {
         *flow = match closing {
             // waiting for the teardown: check the time limit every second
@@ -423,27 +471,42 @@ fn main() {
             Event::UserEvent(UserEvent::Update) => {
                 #[cfg(any(target_os = "macos", windows))]
                 if let Some(u) = &updater {
-                    u.check();
+                    if !app.as_ref().is_some_and(|a| a.device_busy()) {
+                        u.check();
+                    }
                 }
             }
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } | Event::UserEvent(UserEvent::Quit) => match stop.take() {
                 // end a scan as at the end of the roll, wait for the
                 // teardown (Stopped), then quit
                 Some(s) => {
+                    if let Some(wv) = webview.take() {
+                        let _ = wv.load_url("about:blank");
+                        drop(wv);
+                    }
                     window.set_visible(false);
                     closing = Some(Instant::now());
                     *flow = ControlFlow::WaitUntil(Instant::now() + Duration::from_secs(1));
                     let _ = s.send(());
                 }
-                None if closing.is_none() => *flow = ControlFlow::Exit,
+                None if closing.is_none() => {
+                    if let Some(wv) = webview.take() {
+                        let _ = wv.load_url("about:blank");
+                        drop(wv);
+                    }
+                    *flow = ControlFlow::Exit;
+                }
                 None => {}
             },
             // however the loop ends (the system quitting the app too), the
             // scanner is torn down before the process exits
             Event::LoopDestroyed => {
-                if let Some(app) = &app {
-                    app.shutdown();
+                if !timed_out {
+                    if let Some(app) = &app {
+                        app.shutdown();
+                    }
                 }
+                let _ = std::fs::remove_file(run.join("app.port"));
                 // WinSparkle's own threads stop with it
                 #[cfg(windows)]
                 if let Some(u) = &updater {
@@ -454,7 +517,53 @@ fn main() {
         }
         if closing.is_some_and(|t| t.elapsed() > Duration::from_secs(120)) {
             eprintln!("the scanner did not stop within 2 minutes; quitting anyway");
+            timed_out = true;
             *flow = ControlFlow::Exit;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn external_url_allows_only_safe_schemes() {
+        assert!(allowed_external_url("https://github.com/jorshhh/open-pakon"));
+        assert!(allowed_external_url("http://127.0.0.1:8080/"));
+        assert!(allowed_external_url("mailto:jorsh@jor.sh?subject=Test"));
+        assert!(allowed_external_url("HTTPS://EXAMPLE.COM"));
+        assert!(!allowed_external_url("file:///etc/passwd"));
+        assert!(!allowed_external_url("javascript:alert(1)"));
+        assert!(!allowed_external_url("smb://server/share"));
+        assert!(!allowed_external_url(""));
+    }
+
+    #[test]
+    fn download_filename_strips_query_and_rejects_traversal() {
+        assert_eq!(safe_download_name("http://127.0.0.1:8080/frame_01.jpg?t=123#frag"), "frame_01.jpg");
+        assert_eq!(safe_download_name("http://127.0.0.1:8080/roll.zip#part"), "roll.zip");
+        assert_eq!(safe_download_name("http://127.0.0.1:8080/.."), "pakon-download");
+        assert_eq!(safe_download_name("http://127.0.0.1:8080/."), "pakon-download");
+        assert_eq!(safe_download_name("http://127.0.0.1:8080/a..b"), "pakon-download");
+        assert_eq!(safe_download_name("http://127.0.0.1:8080/a\\b.jpg"), "pakon-download");
+        assert_eq!(safe_download_name("http://127.0.0.1:8080/"), "pakon-download");
+        assert_eq!(safe_download_name("C:evil.exe"), "pakon-download");
+    }
+
+    #[test]
+    fn download_path_avoids_clobbering_existing() {
+        let dir = std::env::temp_dir().join(format!("pakon-app-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p1 = unique_download_path(&dir, "frame.jpg");
+        assert_eq!(p1, dir.join("frame.jpg"));
+        std::fs::write(&p1, b"1").unwrap();
+        let p2 = unique_download_path(&dir, "frame.jpg");
+        assert_eq!(p2, dir.join("frame (1).jpg"));
+        std::fs::write(&p2, b"2").unwrap();
+        let p3 = unique_download_path(&dir, "frame.jpg");
+        assert_eq!(p3, dir.join("frame (2).jpg"));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }

@@ -493,3 +493,37 @@ fn safety_check() {
     seq.push(PacketType::Write, &[]);
     assert_eq!(seq.check_safe(), Err(SetupError::Unsafe(0)));
 }
+
+#[test]
+fn reconfigure_clears_ir_and_dual_tap() {
+    let mut seq = Seq::new();
+    let mut st = setup::init(&mut seq, LOW, SCN, setup::LED_PERIOD_F135);
+
+    // Base 4 + IR on: sets both IR (0x100) and dual-tap (0x002).
+    let b4_ir = setup::scan_mode(Model::F135, 4, true, 21).unwrap();
+    setup::configure(&mut seq, &mut st, &b4_ir).unwrap();
+    assert_ne!(st.reg0 & 0x100, 0);
+    assert_ne!(st.reg0 & 0x002, 0);
+
+    // Reconfigure to Base 16 with IR off: must clear both bits and write BANK_CCD reg 0.
+    let mut reconf = Seq::new();
+    let b16_noir = setup::scan_mode(Model::F135, 16, false, 43).unwrap();
+    setup::configure(&mut reconf, &mut st, &b16_noir).unwrap();
+    assert_eq!(st.reg0 & 0x100, 0);
+    assert_eq!(st.reg0 & 0x002, 0);
+    assert_eq!(st.reg0, 0x0060);
+
+    let reg0_writes: Vec<u16> = reconf
+        .frames()
+        .iter()
+        .filter_map(|f| {
+            let d = f.data();
+            if f.packet_type() == Some(PacketType::Write) && d.len() == 6 && d[0] == SCN && d[2] == 0x82 && d[3] == 0x00 {
+                Some(u16::from_le_bytes([d[4], d[5]]))
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(reg0_writes, vec![0x0062, 0x0060]);
+}

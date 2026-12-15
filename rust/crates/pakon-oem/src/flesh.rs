@@ -543,7 +543,7 @@ fn stub(uc: &mut Uc, addr: u32) {
             }
             let mut v = undecorate(&cstr(uc, t + 8));
             v.push(0);
-            match emu::bump(uc, v.len() as u32, Some(&v)) {
+            match emu::bump_perm(uc, v.len() as u32, Some(&v)) {
                 Ok(p) => {
                     let _ = uc.mem_write((t + 4) as u64, &p.to_le_bytes());
                     ret(uc, p, 0)
@@ -799,5 +799,60 @@ mod tests {
         for (f, why) in &e.uc.get_data().skipped {
             eprintln!("skipped {f:#x}: {why}");
         }
+    }
+
+    #[test]
+    fn type_info_name_survives_set_heap_and_repeated_analyze() {
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let flesh_dir = flesh_dir(&root);
+        let (h, w) = (128, 192);
+        let mut f = Flesh::new(&dll(), &flesh_dir, h * w).unwrap();
+
+        let skin = ndarray::Array3::from_shape_fn((h, w, 3), |(y, x, c)| {
+            let inside = (32..96).contains(&y) && (64..128).contains(&x);
+            let v = if inside { [1825, 1616, 1587][c] } else { 1400 };
+            (v + ((x + y) % 7) as i32 * 5) as i16
+        });
+
+        let r1 = f.analyze(skin.view(), [0, 0, 0]).unwrap();
+        // Trash the bump heap above `heap_mark` (simulating large transient allocations between frames)
+        // before resetting to `heap_mark` and running again.
+        let mark = f.heap_mark;
+        f.e.uc.get_data_mut().ansel_mut().set_heap(mark);
+        let _ = emu::bump(&mut f.e.uc, 128 * 1024, Some(&vec![0xCC; 128 * 1024])).unwrap();
+        f.e.uc.get_data_mut().ansel_mut().set_heap(mark);
+
+        let r2 = f.analyze(skin.view(), [0, 0, 0]).unwrap();
+        assert_eq!(r1, r2);
+
+        // Also check direct `type_info::name` caching into the persistent pool: the pointer at `t + 4`
+        // must survive `set_heap` + overwriting the bump heap.
+        let t = f.e.alloc(32, None).unwrap();
+        f.e.write(t + 8, b".?AVFooTest@@\0").unwrap();
+        // Point ESP at a return address (not executed here; we call `stub` directly with ECX = t)
+        let sp = 0x7DFF_0000u32;
+        f.e.uc.reg_write(RegisterX86::ESP, sp as u64).unwrap();
+        f.e.uc.reg_write(RegisterX86::ECX, t as u64).unwrap();
+        let stub_addr = *f
+            .e
+            .uc
+            .get_data()
+            .ansel()
+            .stub_names()
+            .iter()
+            .find(|(_, n)| n == "?name@type_info@@QBEPBDXZ")
+            .map(|(a, _)| a)
+            .expect("type_info::name stub");
+        stub(&mut f.e.uc, stub_addr);
+        let p1 = f.e.u32(t + 4);
+        assert_ne!(p1, 0);
+        assert_eq!(cstr(&f.e.uc, p1), b"class FooTest");
+
+        // Rewind bump heap and overwrite the heap at `mark`
+        f.e.uc.get_data_mut().ansel_mut().set_heap(mark);
+        let _ = emu::bump(&mut f.e.uc, 4096, Some(&vec![0x55; 4096])).unwrap();
+
+        // Cached pointer at `t + 4` must still hold the intact string!
+        assert_eq!(cstr(&f.e.uc, p1), b"class FooTest");
     }
 }

@@ -83,7 +83,11 @@ pub struct Flat {
 
 /// Mean of a short f64 slice (calibration tables).
 fn mean(v: &[f64]) -> f64 {
-    v.iter().sum::<f64>() / v.len() as f64
+    if v.is_empty() {
+        0.0
+    } else {
+        v.iter().sum::<f64>() / v.len() as f64
+    }
 }
 
 /// The flat field for scan columns `0..width`. A slide scan runs its LEDs
@@ -93,6 +97,9 @@ pub fn load_flat_field(ff: &FlatJson, width: usize) -> Result<Flat, String> {
     let (lp, px0, nb) = (ff.line_px, ff.px0, ff.black_px);
     if lp.checked_sub(px0) != Some(width) {
         return Err(format!("flat field covers {} columns, the scan has {width}", lp as i64 - px0 as i64));
+    }
+    if nb > lp {
+        return Err(format!("flat field black_px ({nb}) exceeds line_px ({lp})"));
     }
     if ff.dark.len() < 3 || ff.bright.len() < 3 || (0..3).any(|c| ff.dark[c].len() != lp || ff.bright[c].len() != lp) {
         return Err(format!("flat field tables are not 3 x {lp}"));
@@ -109,7 +116,7 @@ pub fn load_flat_field(ff: &FlatJson, width: usize) -> Result<Flat, String> {
     let mut gain = Array2::<f32>::zeros((width, 3));
     for c in 0..3 {
         let (d, b) = (&ff.dark[c], &ff.bright[c]);
-        let drift = mean(&b[..nb]) - mean(&d[..nb]);
+        let drift = if nb == 0 { 0.0 } else { mean(&b[..nb]) - mean(&d[..nb]) };
         for x in 0..width {
             let i = px0 + x;
             let den = (b[i] - d[i]) - drift;
@@ -125,6 +132,9 @@ pub fn load_flat_field(ff: &FlatJson, width: usize) -> Result<Flat, String> {
 /// In place on (rows, width, 3): `black + (raw - dark) * gain`, clipped to
 /// 0..65535, rounded (the same f32 steps as numpy).
 pub fn apply_flat_field(rgb: &mut Array3<u16>, flat: &Flat) {
+    assert_eq!(rgb.len_of(Axis(1)), flat.dark.nrows(), "flat field width {} != image width {}", flat.dark.nrows(), rgb.len_of(Axis(1)));
+    assert_eq!(rgb.len_of(Axis(2)), 3, "expected 3 channels, got {}", rgb.len_of(Axis(2)));
+    assert_eq!(flat.dark.dim(), flat.gain.dim());
     rgb.axis_iter_mut(Axis(0)).into_par_iter().for_each(|mut row| {
         for ((px, c), v) in row.indexed_iter_mut() {
             let mut x = *v as f32;
@@ -135,4 +145,51 @@ pub fn apply_flat_field(rgb: &mut Array3<u16>, flat: &Flat) {
             *v = (x + 0.5) as u16;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::Array3;
+
+    fn sample_flat_json(line_px: usize, black_px: usize) -> FlatJson {
+        FlatJson {
+            line_px,
+            px0: 0,
+            black_px,
+            dark: vec![vec![500.0; line_px]; 3],
+            bright: vec![vec![32500.0; line_px]; 3],
+            film: None,
+            duties: None,
+            scan_duties: None,
+            row_samples: None,
+            ir_lane: None,
+        }
+    }
+
+    #[test]
+    fn load_flat_field_handles_zero_black_px_without_nan() {
+        let ff = sample_flat_json(8, 0);
+        let flat = load_flat_field(&ff, 8).unwrap();
+        assert!(flat.gain.iter().all(|&g| g.is_finite() && g > 0.0), "expected finite positive gain, got {:?}", flat.gain);
+        let mut rgb = Array3::from_elem((2, 8, 3), 16500u16);
+        apply_flat_field(&mut rgb, &flat);
+        assert!(rgb.iter().all(|&v| v > RAW_BLACK as u16), "expected non-black output, got {:?}", rgb);
+    }
+
+    #[test]
+    fn load_flat_field_rejects_black_px_exceeding_line_px() {
+        let ff = sample_flat_json(8, 9);
+        let err = load_flat_field(&ff, 8).unwrap_err();
+        assert!(err.contains("black_px"), "unexpected error: {err}");
+    }
+
+    #[test]
+    #[should_panic(expected = "flat field width")]
+    fn apply_flat_field_checks_width() {
+        let ff = sample_flat_json(8, 2);
+        let flat = load_flat_field(&ff, 8).unwrap();
+        let mut rgb = Array3::from_elem((2, 6, 3), 1000u16);
+        apply_flat_field(&mut rgb, &flat);
+    }
 }

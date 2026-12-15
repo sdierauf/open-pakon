@@ -541,6 +541,9 @@ pub struct Kcdfs {
     e: Emulator,
     pcode: u32,
     sfs: u32,
+    /// Bump heap top after initialization (`pcode`, `sfs`); per-chunk and per-stage
+    /// scratch is rewound here so large rolls do not exhaust the 256 MB heap.
+    heap_mark: u32,
 }
 
 impl Kcdfs {
@@ -576,7 +579,8 @@ impl Kcdfs {
         e.write(G_GEOMETRY, &le_u32s(&geom))?;
         e.write(G_MINDMIN, &le_i16s(&mindmin))?;
 
-        Ok(Kcdfs { e, pcode, sfs })
+        let heap_mark = e.uc.get_data().ansel().heap();
+        Ok(Kcdfs { e, pcode, sfs, heap_mark })
     }
 
     fn zero_fos_globals(&mut self) -> Result<(), String> {
@@ -801,6 +805,7 @@ impl Kcdfs {
         let mut scp_luts = None;
 
         if do_scp_pass {
+            self.e.uc.get_data_mut().ansel_mut().set_heap(self.heap_mark);
             self.zero_fos_globals()?;
             let mut slots = Vec::with_capacity(working.len().min(40));
             for f in working.iter().take(40) {
@@ -830,6 +835,7 @@ impl Kcdfs {
         // Stage 2: final per-frame shifts in batches of up to 40 (matching TLB.dll 10034870).
         let mut all_shifts = Vec::with_capacity(working.len());
         for chunk in working.chunks(40) {
+            self.e.uc.get_data_mut().ansel_mut().set_heap(self.heap_mark);
             self.zero_fos_globals()?;
             let mut slots = Vec::with_capacity(chunk.len());
             for f in chunk {
@@ -878,6 +884,7 @@ impl Kcdfs {
         };
 
         if do_scp_pass {
+            self.e.uc.get_data_mut().ansel_mut().set_heap(self.heap_mark);
             self.zero_fos_globals()?;
             let mut slots = Vec::with_capacity(roll_work.len());
             for f in &roll_work {
@@ -895,6 +902,7 @@ impl Kcdfs {
         }
 
         // Compute FOS over the roll (populates G_FOS_OUT), then balance each requested frame.
+        self.e.uc.get_data_mut().ansel_mut().set_heap(self.heap_mark);
         self.zero_fos_globals()?;
         let mut roll_slots = Vec::with_capacity(roll_work.len());
         for f in &roll_work {
@@ -917,8 +925,10 @@ impl Kcdfs {
 
         let pref_mode: u32 = if pref_flag { 5 } else { 0 };
         let pref_out = self.e.alloc(0x1A0, None)?;
+        let frame_mark = self.e.uc.get_data().ansel().heap();
         let mut shifts = Vec::with_capacity(frame_work.len());
         for f in &frame_work {
+            self.e.uc.get_data_mut().ansel_mut().set_heap(frame_mark);
             let slot = self.step1(f.view(), cur_dmin)?;
             check(
                 self.e.call(
@@ -1047,5 +1057,23 @@ mod tests {
             }
             assert!(ours.iter().any(|lut| lut.iter().enumerate().any(|(i, &v)| v as usize != i)), "{p:?}: identity");
         }
+    }
+
+    #[test]
+    fn balance_roll_handles_large_roll_without_heap_exhaustion() {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let dll = default_dll(&root);
+        if !dll.is_file() {
+            eprintln!("skipped: no OEM DLL");
+            return;
+        }
+        let mut k = Kcdfs::new(&dll, &kcdfs_dir(&root), [0, 0, 0]).unwrap();
+        let base = Array3::from_shape_fn((sba::KCDFS_H, sba::KCDFS_W, 3), |(y, x, c)| {
+            (600 + c as i32 * 300 + ((x + y) % 50) as i32 * 10) as i16
+        });
+        let frames = vec![base; 450];
+        let res = k.balance_roll(&frames, [350, 750, 1000], true, false).unwrap();
+        assert_eq!(res.shifts.len(), 450);
+        assert!(res.shifts.iter().all(|&s| s == res.shifts[0]));
     }
 }

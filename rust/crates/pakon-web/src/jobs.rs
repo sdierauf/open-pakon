@@ -191,6 +191,9 @@ pub(crate) fn is_planar_roll(raw: &Path) -> bool {
 /// Make a .raw on the host the file Process decodes (in place, no copy), or a folder of a Pakon's planar
 /// raws the roll (every planar raw in it, one frame each; nothing else in it).
 pub async fn api_open(State(app): State<Arc<App>>, body: Bytes) -> Response {
+    if app.roll().processing {
+        return error(StatusCode::CONFLICT, "Already processing");
+    }
     let f = fields(&body);
     let Some(path) = f.get("path").and_then(Value::as_str) else { return missing("path") };
     let raw = expand_user(path);
@@ -215,6 +218,10 @@ pub async fn api_open(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Err(e) => println!("metadata files not folded: {e}"),
     }
     let mut roll = app.roll();
+    if roll.processing {
+        return error(StatusCode::CONFLICT, "Already processing");
+    }
+    roll.generation += 1;
     roll.scan_path = Some(raw.clone());
     roll.forget_outputs();
     drop(roll);
@@ -235,7 +242,7 @@ pub async fn api_open(State(app): State<Arc<App>>, body: Bytes) -> Response {
 /// places new ones when the operator asks.
 pub async fn api_process(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let f = fields(&body);
-    let raw = {
+    let (raw, job_gen) = {
         let mut roll = app.roll();
         if roll.processing {
             return refuse("Already processing");
@@ -243,9 +250,10 @@ pub async fn api_process(State(app): State<Arc<App>>, body: Bytes) -> Response {
         let Some(raw) = roll.scan_path.clone().filter(|p| p.exists()) else {
             return refuse("No raw file — run a scan or open a .raw file");
         };
+        roll.generation += 1;
         roll.forget_outputs();
         roll.processing = true;
-        raw
+        (raw, roll.generation)
     };
     let film = match f.get("film").and_then(Value::as_str) {
         None => raw_film(&raw),
@@ -272,7 +280,10 @@ pub async fn api_process(State(app): State<Arc<App>>, body: Bytes) -> Response {
                 for key in ["rows", "cols", "pitch", "frame_w", "box_w", "preview_w", "preview_h", "scale", "film", "format", "ice", "strips", "dx_order", "adjustable", "engines", "first_frame"] {
                     event[key] = all[key].clone();
                 }
-                app.roll().prescan = Some(meta);
+                let mut roll = app.roll();
+                if roll.generation == job_gen {
+                    roll.prescan = Some(meta);
+                }
                 (event, json!({"film": film, "planar": true}))
             },
         );
@@ -292,7 +303,10 @@ pub async fn api_process(State(app): State<Arc<App>>, body: Bytes) -> Response {
             for key in ["rows", "cols", "pitch", "frame_w", "box_w", "preview_w", "preview_h", "scale", "film", "format", "ice", "strips", "dx_order", "adjustable", "engines", "first_frame"] {
                 event[key] = all[key].clone();
             }
-            app.roll().prescan = Some(meta);
+            let mut roll = app.roll();
+            if roll.generation == job_gen {
+                roll.prescan = Some(meta);
+            }
             (event, json!({"film": film}))
         },
     )
@@ -304,7 +318,7 @@ pub async fn api_process(State(app): State<Arc<App>>, body: Bytes) -> Response {
 pub async fn api_autoframe(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let f = fields(&body);
     let format = f.get("format").and_then(Value::as_str).unwrap_or("full").to_string();
-    let (ribbon, film, raw, strips) = {
+    let (ribbon, film, raw, strips, job_gen) = {
         let roll = app.roll();
         let Some(meta) = &roll.prescan else {
             return error(StatusCode::BAD_REQUEST, "Process a roll first");
@@ -319,7 +333,7 @@ pub async fn api_autoframe(State(app): State<Arc<App>>, body: Bytes) -> Response
         if roll.scan_path.as_deref().is_some_and(is_planar_roll) {
             return Json(json!({"centres": meta.centres, "frame_w": meta.frame_w, "pitch": meta.pitch, "format": meta.format})).into_response();
         }
-        (PathBuf::from(&meta.ribbon), meta.film, roll.scan_path.clone(), meta.strips.clone())
+        (PathBuf::from(&meta.ribbon), meta.film, roll.scan_path.clone(), meta.strips.clone(), roll.generation)
     };
     let (me, fmt) = (app.clone(), frame_format(&format));
     let found = tokio::task::spawn_blocking(move || {
@@ -333,14 +347,24 @@ pub async fn api_autoframe(State(app): State<Arc<App>>, body: Bytes) -> Response
         Err(_) => return error(StatusCode::INTERNAL_SERVER_ERROR, "internal error, see the app's log"),
     };
     // the scene balance weighs exported frames against these (export_frames)
-    if let Some(meta) = &mut app.roll().prescan {
-        meta.centres = found.centres.clone();
-        meta.frame_w = found.frame_w;
-        meta.pitch = found.pitch;
-        meta.format = found.format;
-    }
-    if let Some(raw) = raw {
-        save_format(&raw, &format);
+    let matched_gen = {
+        let mut roll = app.roll();
+        if roll.generation == job_gen {
+            if let Some(meta) = &mut roll.prescan {
+                meta.centres = found.centres.clone();
+                meta.frame_w = found.frame_w;
+                meta.pitch = found.pitch;
+                meta.format = found.format;
+            }
+            true
+        } else {
+            false
+        }
+    };
+    if matched_gen {
+        if let Some(raw) = raw {
+            save_format(&raw, &format);
+        }
     }
     app.telemetry.event("autoframe", "frames", json!({"format": format, "frames": found.centres.len()}));
     Json(found).into_response()
@@ -463,7 +487,7 @@ pub async fn api_adjust_open(State(app): State<Arc<App>>, body: Bytes) -> Respon
     let Some((centres, widths)) = boxes(&f) else { return missing("centres") };
     let color_engine_of = |film| color_engine_from(&body, film);
     let key = json!([centres, widths, f.get("color_engine")]).to_string();
-    let (meta, raw, kept) = {
+    let (meta, raw, kept, job_gen) = {
         let mut roll = app.roll();
         let meta = match roll.processed() {
             Ok(m) => m,
@@ -471,7 +495,7 @@ pub async fn api_adjust_open(State(app): State<Arc<App>>, body: Bytes) -> Respon
         };
         roll.previews = None;
         let kept = roll.previews_kept.iter().find(|(k, _)| *k == key).map(|(_, p)| p.clone());
-        (meta, roll.scan_path.clone(), kept)
+        (meta, roll.scan_path.clone(), kept, roll.generation)
     };
     let color_engine = color_engine_of(meta.film);
     let cached = kept.is_some();
@@ -494,7 +518,7 @@ pub async fn api_adjust_open(State(app): State<Arc<App>>, body: Bytes) -> Respon
         move |app, p| {
             let n = p.len();
             let mut roll = app.roll();
-            if roll.prescan.is_some() {
+            if roll.generation == job_gen && roll.prescan.is_some() {
                 // newest first; the others give back what they keep beyond their crops
                 roll.previews_kept.retain(|(k, _)| *k != key);
                 for (_, old) in &roll.previews_kept {
@@ -540,7 +564,7 @@ pub async fn api_export_frames(State(app): State<Arc<App>>, body: Bytes) -> Resp
     let edits: Vec<Value> = f.get("edits").and_then(Value::as_array).cloned().unwrap_or_default();
     let edits: Vec<Value> = (0..centres.len()).map(|i| edits.get(i).cloned().unwrap_or_else(|| json!({}))).collect();
 
-    let (meta, raw) = {
+    let (meta, raw, job_gen) = {
         let mut roll = app.roll();
         let meta = match roll.processed() {
             Ok(m) => m,
@@ -552,7 +576,7 @@ pub async fn api_export_frames(State(app): State<Arc<App>>, body: Bytes) -> Resp
         if let Some(p) = &roll.previews {
             p.release_kept();
         }
-        (meta, roll.scan_path.clone())
+        (meta, roll.scan_path.clone(), roll.generation)
     };
     let color_engine = color_engine_from(&body, meta.film);
     let ice = ice && meta.ice;
@@ -572,10 +596,20 @@ pub async fn api_export_frames(State(app): State<Arc<App>>, body: Bytes) -> Resp
         move |progress| pakon_roll::export_frames(&env, &req, Some(progress)),
         move |app, frames: Vec<FrameFiles>| {
             let n = frames.len();
-            app.roll().frames = frames;
-            if let Some(raw) = &raw {
-                let widths = widths.unwrap_or_else(|| vec![meta.frame_w; centres.len()]);
-                save_crops(raw, meta.rows, &centres, &widths, &edits, color_engine);
+            let matched_gen = {
+                let mut roll = app.roll();
+                if roll.generation == job_gen {
+                    roll.frames = frames;
+                    true
+                } else {
+                    false
+                }
+            };
+            if matched_gen {
+                if let Some(raw) = &raw {
+                    let widths = widths.unwrap_or_else(|| vec![meta.frame_w; centres.len()]);
+                    save_crops(raw, meta.rows, &centres, &widths, &edits, color_engine);
+                }
             }
             (json!({"type": "done", "count": n}), json!({"frames": n, "film": meta.film, "color_engine": color_engine, "ice": ice, "sharpen": sharpen, "adjusted": edited, "turned": turned}))
         },
@@ -821,6 +855,25 @@ mod tests {
         assert_eq!(std::fs::read_to_string(out.join("raw").join("frame_01.tif")).unwrap(), "1_raw.tif");
         assert_eq!(steps.lock().unwrap().last().unwrap(), &("Saved".to_string(), 1.0));
         assert!(save_frames(&env, &out, &frames, "bmp", &progress).is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn api_open_rejects_while_processing_and_bumps_generation() {
+        let d = temp("open-gen");
+        let raw = d.join("roll.raw");
+        std::fs::write(&raw, vec![0u8; 64]).unwrap();
+        let app = App::new(d.clone());
+
+        assert_eq!(app.roll().generation, 0);
+        let resp = api_open(State(app.clone()), Bytes::from(json!({"path": raw.to_string_lossy()}).to_string())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        assert_eq!(app.roll().generation, 1);
+
+        app.roll().processing = true;
+        let resp = api_open(State(app.clone()), Bytes::from(json!({"path": raw.to_string_lossy()}).to_string())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+        assert_eq!(app.roll().generation, 1);
         let _ = std::fs::remove_dir_all(&d);
     }
 }

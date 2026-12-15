@@ -132,11 +132,12 @@ fn claim(dev: &nusb::Device, ifc: u8) -> Result<nusb::Interface, UsbError> {
     r.map_err(|e| UsbError::Usb(format!("claim interface {ifc}: {e}")))
 }
 
-fn control_type(bm: u8) -> (ControlType, Recipient) {
+fn control_type(bm: u8) -> Result<(ControlType, Recipient), UsbError> {
     let ct = match (bm >> 5) & 3 {
         0 => ControlType::Standard,
         1 => ControlType::Class,
-        _ => ControlType::Vendor,
+        2 => ControlType::Vendor,
+        _ => return Err(UsbError::Refused(format!("reserved request type {bm:#04x}"))),
     };
     let rc = match bm & 0x1F {
         0 => Recipient::Device,
@@ -144,11 +145,15 @@ fn control_type(bm: u8) -> (ControlType, Recipient) {
         2 => Recipient::Endpoint,
         _ => Recipient::Other,
     };
-    (ct, rc)
+    Ok((ct, rc))
 }
 
 fn check_request(bm: u8, request: u8) -> Result<(), UsbError> {
-    if (bm >> 5) & 3 == 2 && request == FORBIDDEN_REQUEST {
+    let ty = (bm >> 5) & 3;
+    if ty == 3 {
+        return Err(UsbError::Refused(format!("reserved request type {bm:#04x}")));
+    }
+    if ty == 2 && request == FORBIDDEN_REQUEST {
         return Err(UsbError::Refused(format!("vendor request {FORBIDDEN_REQUEST:#04x}")));
     }
     Ok(())
@@ -158,7 +163,7 @@ fn check_request(bm: u8, request: u8) -> Result<(), UsbError> {
 /// bytes, OUT sends `data`.
 fn control(intf: &nusb::Interface, x: &Control, timeout: Duration) -> Result<Vec<u8>, UsbError> {
     check_request(x.request_type, x.request)?;
-    let (control_type, recipient) = control_type(x.request_type);
+    let (control_type, recipient) = control_type(x.request_type)?;
     let (request, value, index) = (x.request, x.value, x.index);
     if x.request_type & 0x80 != 0 {
         intf.control_in(ControlIn { control_type, recipient, request, value, index, length: x.length }, timeout).wait().map_err(transfer_err)
@@ -173,7 +178,7 @@ fn control(intf: &nusb::Interface, x: &Control, timeout: Duration) -> Result<Vec
 #[cfg(not(windows))]
 fn control_dev(dev: &nusb::Device, x: &Control, timeout: Duration) -> Result<Vec<u8>, UsbError> {
     check_request(x.request_type, x.request)?;
-    let (control_type, recipient) = control_type(x.request_type);
+    let (control_type, recipient) = control_type(x.request_type)?;
     let (request, value, index) = (x.request, x.value, x.index);
     if x.request_type & 0x80 != 0 {
         dev.control_in(ControlIn { control_type, recipient, request, value, index, length: x.length }, timeout).wait().map_err(transfer_err)
@@ -369,32 +374,43 @@ impl Device {
             EP_IMAGE_IN => self.image_in.as_mut().ok_or(UsbError::Refused("no image endpoint".into()))?,
             _ => return Err(UsbError::Refused(format!("no IN endpoint {ep:#04x}"))),
         };
+        if buf.is_empty() {
+            return Ok(0);
+        }
         let mps = endpoint.max_packet_size().max(1);
         let want = buf.len().div_ceil(mps).max(1) * mps;
         let c = endpoint.transfer_blocking(Buffer::new(want), timeout);
-        match c.status {
-            Ok(()) => {
-                let n = c.actual_len;
-                if n > buf.len() {
-                    return Err(UsbError::Usb(format!("endpoint {ep:#04x}: {n} bytes for a {} byte buffer", buf.len())));
-                }
-                buf[..n].copy_from_slice(&c.buffer[..n]);
-                if n > 0 {
-                    tracing_hex_level(4, "recv", &buf[..n.min(64)]);
-                }
-                Ok(n)
-            }
-            Err(TransferError::Stall) => {
-                let _ = endpoint.clear_halt().wait();
-                Err(UsbError::Stall)
-            }
-            Err(e) => Err(transfer_err(e)),
+        if matches!(c.status, Err(TransferError::Stall)) {
+            let _ = endpoint.clear_halt().wait();
         }
+        finish_recv(ep, buf, c.status, c.actual_len, &c.buffer)
     }
 
     /// An EP0 control transfer; IN returns up to `length` bytes.
     pub fn control(&self, x: &Control, timeout: Duration) -> Result<Vec<u8>, UsbError> {
         control(&self.intf, x, timeout)
+    }
+}
+
+fn finish_recv(ep: u8, buf: &mut [u8], status: Result<(), TransferError>, actual_len: usize, src: &[u8]) -> Result<usize, UsbError> {
+    match status {
+        Ok(()) => {
+            if actual_len > buf.len() {
+                return Err(UsbError::Usb(format!("endpoint {ep:#04x}: {actual_len} bytes for a {} byte buffer", buf.len())));
+            }
+            buf[..actual_len].copy_from_slice(&src[..actual_len]);
+            if actual_len > 0 {
+                tracing_hex_level(4, "recv", &buf[..actual_len.min(64)]);
+            }
+            Ok(actual_len)
+        }
+        Err(TransferError::Cancelled) if actual_len > 0 => {
+            let n = actual_len.min(buf.len());
+            buf[..n].copy_from_slice(&src[..n]);
+            tracing_hex_level(4, "recv", &buf[..n.min(64)]);
+            Ok(n)
+        }
+        Err(e) => Err(transfer_err(e)),
     }
 }
 
@@ -412,8 +428,26 @@ mod tests {
     fn forbidden_vendor_request() {
         assert!(check_request(0x40, 0xA2).is_err());
         assert!(check_request(0xC0, 0xA2).is_err());
+        assert!(matches!(check_request(0x60, 0xA2), Err(UsbError::Refused(_))));
+        assert!(matches!(check_request(0xE0, 0xA2), Err(UsbError::Refused(_))));
+        assert!(matches!(check_request(0x60, 0xA0), Err(UsbError::Refused(_))));
+        assert!(matches!(check_request(0xE0, 0x00), Err(UsbError::Refused(_))));
+        assert!(matches!(control_type(0x60), Err(UsbError::Refused(_))));
+        assert!(matches!(control_type(0xE0), Err(UsbError::Refused(_))));
         assert!(check_request(0x40, 0xA0).is_ok());
         assert!(check_request(0x00, 0xA2).is_ok()); // a standard request numbered 0xA2 is not the vendor one
+    }
+
+    #[test]
+    fn recv_keeps_partial_bytes_on_timeout() {
+        let mut buf = [0u8; 8];
+        let src = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
+        assert_eq!(finish_recv(EP_IMAGE_IN, &mut buf, Err(TransferError::Cancelled), 5, &src), Ok(5));
+        assert_eq!(&buf[..5], &[1, 2, 3, 4, 5]);
+        assert_eq!(finish_recv(EP_IMAGE_IN, &mut buf, Err(TransferError::Cancelled), 10, &src), Ok(8));
+        assert_eq!(buf, [1, 2, 3, 4, 5, 6, 7, 8]);
+        assert_eq!(finish_recv(EP_IMAGE_IN, &mut buf, Err(TransferError::Cancelled), 0, &src), Err(UsbError::Timeout));
+        assert!(matches!(finish_recv(EP_IMAGE_IN, &mut buf, Ok(()), 10, &src), Err(UsbError::Usb(_))));
     }
 
     #[test]

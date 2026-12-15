@@ -16,6 +16,7 @@
 use std::ffi::{c_char, c_int, CString};
 use std::sync::{Mutex, OnceLock};
 
+use windows_sys::Win32::Foundation::{FreeLibrary, HMODULE};
 use windows_sys::Win32::System::LibraryLoader::{GetProcAddress, LoadLibraryW};
 
 /// The release's Windows feed; PAKON_UPDATE_FEED replaces it (a test build:
@@ -37,12 +38,36 @@ struct Hooks {
 static HOOKS: OnceLock<Hooks> = OnceLock::new();
 
 extern "C" fn can_shutdown() -> c_int {
-    HOOKS.get().is_some_and(|h| (h.can_quit)()) as c_int
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        HOOKS.get().is_some_and(|h| (h.can_quit)()) as c_int
+    }))
+    .unwrap_or(0)
 }
 
 extern "C" fn shutdown_request() {
-    if let Some(h) = HOOKS.get() {
-        (h.quit.lock().unwrap_or_else(|e| e.into_inner()))();
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        if let Some(h) = HOOKS.get() {
+            (h.quit.lock().unwrap_or_else(|e| e.into_inner()))();
+        }
+    }));
+}
+
+struct DllGuard(Option<HMODULE>);
+
+impl DllGuard {
+    fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for DllGuard {
+    fn drop(&mut self) {
+        if let Some(dll) = self.0.take() {
+            // SAFETY: dll is a valid HMODULE from LoadLibraryW and has not been freed.
+            unsafe {
+                FreeLibrary(dll);
+            }
+        }
     }
 }
 
@@ -55,7 +80,10 @@ pub struct WinSparkle {
 ///
 /// # Safety
 /// `F` must be the export's real signature.
-unsafe fn proc<F: Copy>(dll: windows_sys::Win32::Foundation::HMODULE, name: &std::ffi::CStr) -> Option<F> {
+unsafe fn proc<F: Copy>(dll: HMODULE, name: &std::ffi::CStr) -> Option<F> {
+    const {
+        assert!(std::mem::size_of::<F>() == std::mem::size_of::<usize>());
+    }
     // SAFETY: GetProcAddress on a loaded module; the caller vouches for F.
     unsafe {
         let p = GetProcAddress(dll, name.as_ptr() as *const u8)?;
@@ -81,6 +109,7 @@ impl WinSparkle {
                 eprintln!("WinSparkle did not load: updates open the release page");
                 return None;
             }
+            let mut dll_guard = DllGuard(Some(dll));
             let set_url: extern "C" fn(*const c_char) = proc(dll, c"win_sparkle_set_appcast_url")?;
             let set_key: extern "C" fn(*const c_char) -> c_int = proc(dll, c"win_sparkle_set_eddsa_public_key")?;
             let set_details: extern "C" fn(*const u16, *const u16, *const u16) = proc(dll, c"win_sparkle_set_app_details")?;
@@ -107,6 +136,7 @@ impl WinSparkle {
             set_can(can_shutdown);
             set_quit(shutdown_request);
             init();
+            dll_guard.disarm();
             Some(WinSparkle { check, cleanup })
         }
     }

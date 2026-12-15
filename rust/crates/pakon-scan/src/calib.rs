@@ -5,6 +5,7 @@
 //! from the saved calibration as often as TLB.dll does (`calcache`).
 
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use pakon_proto::calcache::{self, Action, Record};
@@ -34,8 +35,23 @@ const TABLE_LINES: usize = 128;
 /// TLB.dll FN_bLampTemperatureStable.
 pub const LAMP_WAIT: Duration = Duration::from_secs(300);
 
-fn sleep(ms: u64) {
-    std::thread::sleep(Duration::from_millis(ms));
+fn check_stop(stop: &AtomicBool) -> Result<(), ScanError> {
+    if stop.load(Ordering::Relaxed) {
+        Err(ScanError::Proto("stopped".into()))
+    } else {
+        Ok(())
+    }
+}
+
+fn sleep_stop(ms: u64, stop: &AtomicBool) -> Result<(), ScanError> {
+    let mut left = ms;
+    while left > 0 {
+        check_stop(stop)?;
+        let step = left.min(50);
+        std::thread::sleep(Duration::from_millis(step));
+        left -= step;
+    }
+    check_stop(stop)
 }
 
 /// A calibration: A/D, LEDs, the calibration line and its tables.
@@ -97,10 +113,11 @@ fn rearm(link: &mut dyn Link, st: &SetupState, t: Duration) -> Result<(), ScanEr
 }
 
 /// ~51 lines of samples, serving events after every read.
-fn probe_read(link: &mut dyn Link, st: &SetupState, t: Duration, out: Out) -> Result<Vec<u16>, ScanError> {
+fn probe_read(link: &mut dyn Link, st: &SetupState, t: Duration, stop: &AtomicBool, out: Out) -> Result<Vec<u16>, ScanError> {
     let mut buf = vec![0u8; CHUNK];
     let mut s = Vec::with_capacity(PROBE_CHUNKS * CHUNK / 2);
     for i in 0..PROBE_CHUNKS {
+        check_stop(stop)?;
         let got = match link.recv_image(&mut buf, IMG_TIMEOUT) {
             Ok(n) if n > 0 => n,
             r => {
@@ -138,9 +155,10 @@ fn stats(s: &[u16], g: &Cal, out: Out) -> Result<(lc::Stats, lc::Stats), ScanErr
     black.zip(active).ok_or_else(|| ScanError::Proto("not enough data".into()))
 }
 
-fn measure(link: &mut dyn Link, st: &SetupState, t: Duration, g: &Cal, out: Out) -> Result<(lc::Stats, lc::Stats), ScanError> {
+fn measure(link: &mut dyn Link, st: &SetupState, t: Duration, g: &Cal, stop: &AtomicBool, out: Out) -> Result<(lc::Stats, lc::Stats), ScanError> {
+    check_stop(stop)?;
     rearm(link, st, t)?;
-    let s = probe_read(link, st, t, out)?;
+    let s = probe_read(link, st, t, stop, out)?;
     stats(&s, g, out)
 }
 
@@ -181,15 +199,16 @@ fn geometry(st: &SetupState, ir: bool, offset: u16, s: &[u16], res: &mut Cal, ou
 }
 
 /// Per-pixel means over >= 128 aligned lines.
-fn capture_columns(link: &mut dyn Link, st: &SetupState, ir: bool, t: Duration, line_px: usize, black_px: usize, out: Out) -> Result<(Vec<f64>, usize), ScanError> {
+fn capture_columns(link: &mut dyn Link, st: &SetupState, ir: bool, t: Duration, line_px: usize, black_px: usize, stop: &AtomicBool, out: Out) -> Result<(Vec<f64>, usize), ScanError> {
     let mut mean = vec![0.0f64; NCH * line_px];
     let mut lines = 0usize;
     for read in 0..8 {
         if lines >= TABLE_LINES {
             break;
         }
+        check_stop(stop)?;
         rearm(link, st, t)?;
-        let s = probe_read(link, st, t, out)?;
+        let s = probe_read(link, st, t, stop, out)?;
         let Some(o) = origin(&s, line_px, black_px, ir, out) else {
             let mx = s.iter().copied().max().unwrap_or(0);
             let avg = if s.is_empty() { 0.0 } else { s.iter().map(|&v| v as f64).sum::<f64>() / s.len() as f64 };
@@ -210,7 +229,13 @@ fn capture_columns(link: &mut dyn Link, st: &SetupState, ir: bool, t: Duration, 
 /// Calibrate only on a stable lamp, as the OEM does; with `ignore_fault`,
 /// on a cold lamp that has stopped warming (see [`cmd::wait_lamp`]).
 pub fn lamp_wait(link: &mut dyn Link, st: &SetupState, t: Duration, ignore_fault: bool, who: &str, out: Out) -> Result<(), ScanError> {
-    let r = cmd::wait_lamp(link, st.low, st.scn, t, LAMP_WAIT, ignore_fault, &mut |lamp, ms| {
+    let never = AtomicBool::new(false);
+    lamp_wait_with_stop(link, st, t, ignore_fault, who, &never, out)
+}
+
+/// Cancellable variant of [`lamp_wait`].
+pub fn lamp_wait_with_stop(link: &mut dyn Link, st: &SetupState, t: Duration, ignore_fault: bool, who: &str, stop: &AtomicBool, out: Out) -> Result<(), ScanError> {
+    let r = cmd::wait_lamp_with_stop(link, st.low, st.scn, t, LAMP_WAIT, ignore_fault, stop, &mut |lamp, ms| {
         if ms < 1000 || (ms / 1000) % 5 == 0 {
             out(&format!("lamp: warming up, {lamp:.1} C ({} s)", ms / 1000));
         }
@@ -243,13 +268,22 @@ pub fn lamp_wait(link: &mut dyn Link, st: &SetupState, t: Duration, ignore_fault
 /// `prior`, skips the current search and starts from its values, as TLB.dll
 /// does between full calibrations.
 pub fn light_cal_run(link: &mut dyn Link, s: &Session, t: Duration, film: Film, with_tables: bool, prior: Option<&Cal>, out: Out) -> Result<Cal, ScanError> {
+    let never = AtomicBool::new(false);
+    light_cal_run_with_stop(link, s, t, film, with_tables, prior, &never, out)
+}
+
+/// Cancellable variant of [`light_cal_run`].
+#[allow(clippy::too_many_arguments)]
+pub fn light_cal_run_with_stop(link: &mut dyn Link, s: &Session, t: Duration, film: Film, with_tables: bool, prior: Option<&Cal>, stop: &AtomicBool, out: Out) -> Result<Cal, ScanError> {
     let st = &s.st;
-    let r = light_cal_inner(link, s, t, film, with_tables, prior, out);
+    let r = light_cal_inner(link, s, t, film, with_tables, prior, stop, out);
     panel(link, st, PANEL_IDLE, t, out);
     r
 }
 
-fn light_cal_inner(link: &mut dyn Link, s: &Session, t: Duration, film: Film, with_tables: bool, prior: Option<&Cal>, out: Out) -> Result<Cal, ScanError> {
+#[allow(clippy::too_many_arguments)]
+fn light_cal_inner(link: &mut dyn Link, s: &Session, t: Duration, film: Film, with_tables: bool, prior: Option<&Cal>, stop: &AtomicBool, out: Out) -> Result<Cal, ScanError> {
+    check_stop(stop)?;
     let st = &s.st;
     let (offset, period, ir) = (s.offset(), s.led_period(), s.ir());
     let density = film.density();
@@ -276,17 +310,18 @@ fn light_cal_inner(link: &mut dyn Link, s: &Session, t: Duration, film: Film, wi
         if dark_ok {
             break;
         }
+        check_stop(stop)?;
         let mut seq = Seq::new();
         setup::afe(&mut seq, st, gain, off).map_err(bad)?;
         run(link, &seq, t)?;
-        std::thread::sleep(AFE_SETTLE);
+        sleep_stop(AFE_SETTLE.as_millis() as u64, stop)?;
         let (black, _) = if it == 1 {
             rearm(link, st, t)?;
-            let smp = probe_read(link, st, t, out)?;
+            let smp = probe_read(link, st, t, stop, out)?;
             geometry(st, ir, offset, &smp, &mut res, out)?;
             stats(&smp, &res, out)?
         } else {
-            measure(link, st, t, &res, out)?
+            measure(link, st, t, &res, stop, out)?
         };
         out(&format!(
             "dark {it}: offsets {}/{}/{} -> black means {:.0}/{:.0}/{:.0}",
@@ -331,11 +366,12 @@ fn light_cal_inner(link: &mut dyn Link, s: &Session, t: Duration, film: Film, wi
         // LED by one.
         let passes = ceilv.iter().copied().max().unwrap_or(8);
         for pass in 1..=passes {
+            check_stop(stop)?;
             let mut seq = Seq::new();
             setup::leds(&mut seq, st, lit_en, leds(curv), duty, period).map_err(bad)?;
             run(link, &seq, t)?;
-            sleep(100);
-            let (_, active) = measure(link, st, t, &res, out)?;
+            sleep_stop(100, stop)?;
+            let (_, active) = measure(link, st, t, &res, stop, out)?;
             out(&format!(
                 "current {pass}: R{} G{} B{} IR{} -> peaks {}/{}/{}/{}",
                 curv[0], curv[1], curv[2], curv[3], active.peak[0], active.peak[1], active.peak[2], active.peak[3]
@@ -367,11 +403,12 @@ fn light_cal_inner(link: &mut dyn Link, s: &Session, t: Duration, film: Film, wi
         if converged >= 2 {
             break;
         }
+        check_stop(stop)?;
         let mut seq = Seq::new();
         setup::leds(&mut seq, st, lit_en, leds(curv), duty, period).map_err(bad)?;
         run(link, &seq, t)?;
-        sleep(if converged > 0 { 200 } else { 100 });
-        let (_, active) = measure(link, st, t, &res, out)?;
+        sleep_stop(if converged > 0 { 200 } else { 100 }, stop)?;
+        let (_, active) = measure(link, st, t, &res, stop, out)?;
         out(&format!(
             "refine {it}: duties {}/{}/{}/{} -> peaks {}/{}/{}/{}",
             duty[0], duty[1], duty[2], duty[3], active.peak[0], active.peak[1], active.peak[2], active.peak[3]
@@ -411,17 +448,18 @@ fn light_cal_inner(link: &mut dyn Link, s: &Session, t: Duration, film: Film, wi
     // alignment), then bright at the calibrated values, which also leaves
     // the LEDs where the scan start expects them.
     if with_tables {
+        check_stop(stop)?;
         let line_px = res.line_px;
         let mut seq = Seq::new();
         setup::leds(&mut seq, st, dark_en, ir_only, dark_duty, period).map_err(bad)?;
         run(link, &seq, t)?;
-        sleep(200);
-        let (dark, ld) = capture_columns(link, st, ir, t, line_px, res.black_px, out).inspect_err(|_| out("light-cal: dark table capture failed"))?;
+        sleep_stop(200, stop)?;
+        let (dark, ld) = capture_columns(link, st, ir, t, line_px, res.black_px, stop, out).inspect_err(|_| out("light-cal: dark table capture failed"))?;
         let mut seq = Seq::new();
         setup::leds(&mut seq, st, lit_en, leds(curv), duty, period).map_err(bad)?;
         run(link, &seq, t)?;
-        sleep(200);
-        let (bright, lb) = capture_columns(link, st, ir, t, line_px, res.black_px, out).inspect_err(|_| out("light-cal: bright table capture failed"))?;
+        sleep_stop(200, stop)?;
+        let (bright, lb) = capture_columns(link, st, ir, t, line_px, res.black_px, stop, out).inspect_err(|_| out("light-cal: bright table capture failed"))?;
         let act0 = if res.px0 > 0 { res.px0 } else { res.black_px + 20 };
         for (c, n) in ["R", "G", "B"].iter().enumerate() {
             let bd = Cal::table_mean(&dark, line_px, c, 0, res.black_px);
@@ -447,6 +485,14 @@ fn now_s() -> i64 {
 /// older, from scratch when there is none, the last full one is over 20 h
 /// old, or `force`. Leaves the A/D and LEDs at the open-gate values.
 pub fn scan_calibrate(link: &mut dyn Link, s: &Session, t: Duration, eeprom_dir: &Path, film: Film, force: bool, out: Out) -> Result<Cal, ScanError> {
+    let never = AtomicBool::new(false);
+    scan_calibrate_with_stop(link, s, t, eeprom_dir, film, force, &never, out)
+}
+
+/// Cancellable variant of [`scan_calibrate`].
+#[allow(clippy::too_many_arguments)]
+pub fn scan_calibrate_with_stop(link: &mut dyn Link, s: &Session, t: Duration, eeprom_dir: &Path, film: Film, force: bool, stop: &AtomicBool, out: Out) -> Result<Cal, ScanError> {
+    check_stop(stop)?;
     let st = &s.st;
     let (offset, period) = (s.offset(), s.led_period());
     let line_px = if st.low89 != 0 { 0 } else { (st.reg5 - st.reg4) as usize };
@@ -473,7 +519,7 @@ pub fn scan_calibrate(link: &mut dyn Link, s: &Session, t: Duration, eeprom_dir:
         setup::afe(&mut seq, st, res.gain, res.off).map_err(bad)?;
         setup::leds(&mut seq, st, if s.ir() { 0x03 } else { 0x01 }, leds(res.cur), res.duty, period).map_err(bad)?;
         run(link, &seq, t).inspect_err(|_| out("scan-code: applying the saved calibration failed"))?;
-        sleep(200);
+        sleep_stop(200, stop)?;
         return Ok(res);
     }
 
@@ -482,18 +528,19 @@ pub fn scan_calibrate(link: &mut dyn Link, s: &Session, t: Duration, eeprom_dir:
     let (mut when, mut when_full) = (when, when_full);
     if act == Action::Refresh {
         let prior = rec.take().map(Cal::from_record);
-        match light_cal_run(link, s, t, film, true, prior.as_ref(), out) {
+        match light_cal_run_with_stop(link, s, t, film, true, prior.as_ref(), stop, out) {
             Ok(r) => {
                 result = Some(r);
                 when = now;
             }
+            Err(e) if stop.load(Ordering::Relaxed) => return Err(e),
             Err(_) => out("calibration: refresh failed, calibrating from scratch"),
         }
     }
     let res = match result {
         Some(r) => r,
         None => {
-            let r = light_cal_run(link, s, t, film, true, None, out)?;
+            let r = light_cal_run_with_stop(link, s, t, film, true, None, stop, out)?;
             when = now;
             when_full = now;
             r
