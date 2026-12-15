@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use pakon_proto::eeprom::{Base, Eeprom};
 use pakon_proto::frame::{Address, Frame, PacketType};
-use pakon_proto::setup::{self, Model, Seq, Sensor, SetupState, ADVANCE_SPEED_F135};
+use pakon_proto::setup::{self, Model, Seq, Sensor, SetupState, ADVANCE_SPEED_F135, PANEL_EJECTING};
 
 use crate::cmd::{self, Pic};
 use crate::link::Link;
@@ -173,6 +173,81 @@ pub fn transport(link: &mut dyn Link, eeprom: Eeprom, eject: bool, limit: Durati
     let r = guard.finish();
     out(&format!("motor stop: {}", if r.is_ok() { "OK" } else { "FAILED" }));
     out(&format!("{}: {}", if eject { "eject" } else { "advance" }, if eject { end.text() } else { "done" }));
+    Ok(end)
+}
+
+/// Brief post-scan tail ejection on an already-initialised session: runs the
+/// transport at [`advance_speed`] for at least 1.2 s (pushing the film tail
+/// clear of the exit rollers past the CCD gate) and stops once both optical
+/// sensors (`0x93`) read clear for 0.5 s, or on stall / Stop / 6 s cap.
+pub fn eject_tail(link: &mut dyn Link, st: &SetupState, eeprom: &Eeprom, timeout: Duration, stop: &AtomicBool, out: Out) -> Result<TransportEnd, ScanError> {
+    eject_tail_with(link, st, eeprom, timeout, Duration::from_millis(1200), Duration::from_secs(6), Duration::from_millis(100), stop, out)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn eject_tail_with(
+    link: &mut dyn Link,
+    st: &SetupState,
+    eeprom: &Eeprom,
+    timeout: Duration,
+    min_run: Duration,
+    max_run: Duration,
+    poll_interval: Duration,
+    stop: &AtomicBool,
+    out: Out,
+) -> Result<TransportEnd, ScanError> {
+    let t = timeout.max(Duration::from_millis(2000));
+    let plus = st.model() == Model::F135Plus;
+    let speed = advance_speed(eeprom, st.model());
+    session::panel(link, st, PANEL_EJECTING, t, out);
+    let guard = MotorStop { link: &mut *link, st: *st, t, armed: true };
+    let mut seq = Seq::new();
+    setup::motor_run(&mut seq, st, speed).map_err(|e| ScanError::Param(e.to_string()))?;
+    if plus {
+        setup::acquire(&mut seq, st, true);
+    }
+    cmd::run_seq(guard.link, &seq, t).inspect_err(|_| out("eject-tail: motor start failed"))?;
+    out(&format!("ejecting film tail at speed {speed}..."));
+
+    let t0 = Instant::now();
+    let (mut exit_clear, mut flat) = (0u32, 0u32);
+    let mut prev = [0u8; 4];
+    let mut end = TransportEnd::TimeLimit;
+    while t0.elapsed() < max_run {
+        if stop.load(Ordering::Relaxed) {
+            end = TransportEnd::Stopped;
+            break;
+        }
+        let _ = cmd::service_events(guard.link, st.low, st.scn, t, None);
+        if let Some(v) = read_levels(guard.link, st, t) {
+            let in_clear = setup::sense_clear(v, Sensor::Entry);
+            let out_clear = setup::sense_clear(v, Sensor::Exit);
+            exit_clear = if in_clear && out_clear { exit_clear + 1 } else { 0 };
+            let still = (v[2] as i32 - prev[2] as i32).abs() <= 4 && (v[3] as i32 - prev[3] as i32).abs() <= 4;
+            flat = if in_clear && !out_clear && still { flat + 1 } else { 0 };
+            prev = v;
+            if t0.elapsed() >= min_run {
+                if exit_clear >= 5 {
+                    end = TransportEnd::StripOut;
+                    break;
+                }
+                if flat >= 15 {
+                    end = TransportEnd::Stalled;
+                    break;
+                }
+            }
+        } else if t0.elapsed() >= min_run {
+            // If 0x93 sensor read is unavailable, finish cleanly after the minimum tail push.
+            end = TransportEnd::StripOut;
+            break;
+        }
+        if !poll_interval.is_zero() {
+            std::thread::sleep(poll_interval);
+        }
+    }
+    let r = guard.finish();
+    out(&format!("eject-tail: {} (motor stop: {})", end.text(), if r.is_ok() { "OK" } else { "FAILED" }));
+    r?;
     Ok(end)
 }
 

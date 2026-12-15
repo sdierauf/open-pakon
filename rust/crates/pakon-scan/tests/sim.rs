@@ -813,3 +813,62 @@ fn live_tap_skips_held_open_gate_and_receives_lead_plus_film_in_order() {
     expected.extend_from_slice(&drain_chunk);
     assert_eq!(tap.bytes, expected);
 }
+
+#[test]
+fn eject_tail_and_flashing_panel_leds() {
+    use pakon_proto::eeprom::{BaseValues, Eeprom, TYPE_F135_PLUS};
+    use pakon_proto::setup::{self, Seq, PANEL_EJECTING, PANEL_SCANNING, PANEL_WAIT_FILM};
+    use pakon_scan::transport::{self, TransportEnd};
+    use std::sync::atomic::AtomicBool;
+
+    // Blinking panel words match OEM captures (docs/REGISTERS.md)
+    assert_eq!(PANEL_WAIT_FILM, 0x0295);
+    assert_eq!(PANEL_SCANNING, 0x0215);
+    assert_eq!(PANEL_EJECTING, 0x0217);
+
+    // eject_tail_with on F-135+: sets PANEL_EJECTING, engages motor + acquire, stops cleanly via teardown
+    let mut seq = Seq::new();
+    let st = setup::init(&mut seq, 0x40, 0x44, setup::LED_PERIOD_F135_PLUS);
+    let mut eeprom = Eeprom::default();
+    eeprom.decodable = true;
+    eeprom.scanner_type = TYPE_F135_PLUS;
+    eeprom.base[0] = BaseValues { offset: 19, motor_speed: 25865, motor_speed_ir: 19382 };
+
+    let mut sim = Sim::default();
+    let stop = AtomicBool::new(false);
+    let end = transport::eject_tail_with(
+        &mut sim,
+        &st,
+        &eeprom,
+        T,
+        Duration::from_millis(5),
+        Duration::from_millis(200),
+        Duration::from_millis(1),
+        &stop,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(end, TransportEnd::StripOut);
+    // Panel eject word (0x0217 = 17 02) written, motor start (0xA0), and motor stop (0xA2) sent
+    assert!(sim.sent.iter().any(|w| w.as_slice() == [2, 6, 0x44, 3, 0x82, 0x09, 0x17, 0x02]));
+    assert!(sim.sent.iter().any(|w| w.as_slice() == [4, 3, 0x44, 0, 0xA0]));
+    assert!(sim.sent.iter().any(|w| w.as_slice() == [4, 3, 0x44, 0, 0xA2]));
+
+    // Stop flag ends eject immediately and still stops the motor
+    let mut sim = Sim::default();
+    let stop = AtomicBool::new(true);
+    let end = transport::eject_tail_with(
+        &mut sim,
+        &st,
+        &eeprom,
+        T,
+        Duration::from_secs(5),
+        Duration::from_secs(10),
+        Duration::from_millis(10),
+        &stop,
+        &mut |_| {},
+    )
+    .unwrap();
+    assert_eq!(end, TransportEnd::Stopped);
+    assert!(sim.sent.iter().any(|w| w.as_slice() == [4, 3, 0x44, 0, 0xA2]));
+}

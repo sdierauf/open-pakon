@@ -32,12 +32,19 @@ pub const LED_PERIOD_F135_PLUS: u16 = 0x03D6;
 pub const PANEL_IDLE: u16 = 0x0017;
 /// Right LED blinking orange/off, as TLX shows before the first scan.
 pub const PANEL_CALIBRATING: u16 = 0x00D4;
-/// Motor running, feed the film: right LED solid green.
+/// Both middle and right LEDs solid green (legacy constant without blink bits).
 pub const PANEL_FEED: u16 = 0x0015;
-/// Strip mode, waiting for the next strip: right LED blinking green (the
-/// feed word plus the right-green blink bit 0x80), the OEM film LED's
-/// "insert film" state.
-pub const PANEL_NEXT_STRIP: u16 = PANEL_FEED | 0x0080;
+/// Motor running, waiting for film (or next strip): both middle green (`0x200`)
+/// and right green (`0x80`) blinking, as captured in OEM TLX sessions (`95 02`).
+pub const PANEL_WAIT_FILM: u16 = PANEL_FEED | 0x0280;
+/// Film in gate, actively scanning: middle green (`0x200`) blinking, right green
+/// solid, as captured in OEM TLX sessions (`15 02`).
+pub const PANEL_SCANNING: u16 = PANEL_FEED | 0x0200;
+/// Ejecting film tail after scan: middle green (`0x200`) blinking, right LED off
+/// (`17 02`).
+pub const PANEL_EJECTING: u16 = PANEL_IDLE | 0x0200;
+/// Strip mode, waiting for the next strip: both green LEDs blinking (`0x0295`).
+pub const PANEL_NEXT_STRIP: u16 = PANEL_WAIT_FILM;
 
 /// Advance speed in the F-135 film-advance capture (serial 3054): 9500,
 /// the top of the F-135 range. How the OEM derives it is not known.

@@ -14,7 +14,7 @@ use pakon_sidecar::{self as sidecar, Section};
 use pakon_proto::eeprom::{Base, Eeprom};
 use pakon_proto::lightcal::{self as lc, Film};
 use pakon_proto::LEAD_ROWS;
-use pakon_proto::setup::{self, Seq, SetupState, HOST_FLAG_EVENT, HOST_FLAG_OVERFLOW, PANEL_FEED, PANEL_IDLE, PANEL_NEXT_STRIP};
+use pakon_proto::setup::{self, Seq, SetupState, HOST_FLAG_EVENT, HOST_FLAG_OVERFLOW, PANEL_IDLE, PANEL_NEXT_STRIP, PANEL_SCANNING, PANEL_WAIT_FILM};
 
 use crate::calib::{self, CHUNK, IMG_TIMEOUT};
 use crate::cmd;
@@ -372,7 +372,7 @@ fn scan_loop_inner(
                     pending_dark.clear();
                 }
                 if next_strip {
-                    panel(link, st, PANEL_FEED, timeout, out);
+                    panel(link, st, PANEL_SCANNING, timeout, out);
                 }
             }
             let pre = rows_written(&s);
@@ -448,6 +448,7 @@ fn scan_loop_inner(
                     trail_white = 0;
                 }
                 if film_chunk || sustained {
+                    let entered = !in_strip || !s.film_seen;
                     if !in_strip && strips.is_some() {
                         film_row = if film_chunk { pre } else { non_white_row };
                         warned_long = false;
@@ -458,6 +459,9 @@ fn scan_loop_inner(
                     s.film_seen = true;
                     in_strip = true;
                     trail_white = 0;
+                    if entered {
+                        panel(link, st, PANEL_SCANNING, timeout, out);
+                    }
                 }
             }
             if let (Some(m), true) = (strips, in_strip) {
@@ -640,6 +644,13 @@ pub fn scan_code_with_tap(link: &mut dyn Link, eeprom: Eeprom, eeprom_dir: &Path
     let r = scan_body(&mut *td.link, &s, eeprom_dir, image, opt, stop, tap, out);
     let fin = td.finish();
     out(&format!("teardown (code-built): {}", if fin.is_ok() { "OK" } else { "FAILED" }));
+    if let Ok(ref stats) = r {
+        if stats.film_seen && !stop.load(Ordering::Relaxed) {
+            if let Err(e) = crate::transport::eject_tail(link, &s.st, &s.eeprom, t, stop, out) {
+                out(&format!("eject-tail: {e}"));
+            }
+        }
+    }
     panel(link, &s.st, PANEL_IDLE, t, out);
     let stats = r?;
     if stats.film_seen { Ok(stats) } else { Err(ScanError::Proto("no film seen".into())) }
@@ -680,7 +691,7 @@ fn scan_body(link: &mut dyn Link, s: &crate::session::Session, eeprom_dir: &Path
     let mut seq = Seq::new();
     setup::scan_start(&mut seq, &mut st, offset, scan_duty, period, speed, s.mode.trigger).map_err(|e| ScanError::Param(e.to_string()))?;
     cmd::run_seq(link, &seq, t).inspect_err(|_| out("scan-code: scan start failed"))?;
-    panel(link, &st, PANEL_FEED, t, out); // right LED green: feed now
+    panel(link, &st, PANEL_WAIT_FILM, t, out); // both green LEDs blinking: feed film now
     out("  [sm] motor start (a0) sent -- feed the film now");
     let mut roll = dx::Roll::new();
     let width = res.line_px - res.px0;
