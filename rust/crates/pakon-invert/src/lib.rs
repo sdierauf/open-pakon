@@ -160,6 +160,7 @@ fn request(meta: &Meta, widths: &[usize], engine: ColorEngine, frames: &[usize],
         black_point: true,
         measure_inset,
         colour_lock: None,
+        raw_borders: false,
     }
 }
 

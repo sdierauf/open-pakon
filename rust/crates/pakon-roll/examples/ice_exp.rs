@@ -34,6 +34,7 @@ fn main() {
         black_point: false,
         measure_inset: 0.0,
         colour_lock: None,
+        raw_borders: false,
     };
     for fr in export_frames(&env, &req, None).unwrap() { println!("{}", fr.jpg.display()); }
 }
