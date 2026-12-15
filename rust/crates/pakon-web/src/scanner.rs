@@ -10,6 +10,7 @@ use std::time::Duration;
 
 use axum::body::Bytes;
 use axum::extract::State;
+use axum::http::header::{CACHE_CONTROL, CONTENT_TYPE};
 use axum::http::StatusCode;
 use axum::response::{IntoResponse, Response};
 use axum::Json;
@@ -22,6 +23,7 @@ use serde_json::{json, Value};
 
 use crate::jobs::{film_json, save_film, FILMS};
 use crate::paths::{env, file_size};
+use crate::preview::{HandleTap, LivePreviewHandle};
 use crate::sse::{self, Emitter};
 use crate::{error, fields, App};
 
@@ -165,6 +167,22 @@ impl Drop for LogSinkGuard {
     }
 }
 
+struct LivePreviewGuard(Arc<App>);
+
+impl LivePreviewGuard {
+    fn start(app: &Arc<App>, is_negative: bool, grey: bool) -> (Self, Arc<LivePreviewHandle>) {
+        let handle = Arc::new(LivePreviewHandle::new_auto(is_negative, grey));
+        app.set_live_preview(handle.clone());
+        (LivePreviewGuard(app.clone()), handle)
+    }
+}
+
+impl Drop for LivePreviewGuard {
+    fn drop(&mut self) {
+        self.0.clear_live_preview();
+    }
+}
+
 /// Read the connected scanner's EEPROM if not done on this connection,
 /// with a log event when a new archive was made or the read failed. Run
 /// only between device operations.
@@ -227,8 +245,9 @@ where
     // fails, since the reason is often one of them (a calibration that could
     // not align its lines, an image read that timed out).
     let mut unshown: std::collections::VecDeque<String> = std::collections::VecDeque::new();
+    let poll_ms = if scan { 250 } else { 500 };
     let ok = loop {
-        let done = match tokio::time::timeout(Duration::from_millis(500), &mut handle).await {
+        let done = match tokio::time::timeout(Duration::from_millis(poll_ms), &mut handle).await {
             Ok(Ok(ok)) => Some(ok),
             Ok(Err(_)) => {
                 // a panic: the drop guards have torn the scanner down
@@ -263,7 +282,12 @@ where
         }
         if let Some(p) = out_path {
             let size = file_size(p);
-            em.emit(json!({"type": "progress", "bytes": size, "mb": mb(size)}));
+            let pseq = app.live_preview_seq();
+            let mut ev = json!({"type": "progress", "bytes": size, "mb": mb(size)});
+            if pseq > 0 {
+                ev["preview"] = json!(pseq);
+            }
+            em.emit(ev);
         }
         if let Some(ok) = done {
             break ok;
@@ -439,6 +463,9 @@ async fn scan_stream(app: Arc<App>, mut em: Emitter, film: String, base: u32, st
     em.emit(order_event(&out));
 
     let (image, stop) = (out.clone(), app.stop.clone());
+    let is_negative = film != "slide";
+    let grey = film == "bw" || film == "bwc41";
+    let (_preview_guard, preview_handle) = LivePreviewGuard::start(&app, is_negative, grey);
     // the replayed scan's own lines are not shown, only the image size
     let ok = run_streaming(&app, &mut em, Some(&out), Some(&[]), true, move |print| {
         let lines = match pakon_proto::script::parse_file(&pakscan) {
@@ -448,7 +475,8 @@ async fn scan_stream(app: Arc<App>, mut em: Emitter, film: String, base: u32, st
         let Ok(mut dev) = Device::open() else { return false };
         let Ok(file) = std::fs::File::create(&image) else { return false };
         let mut img = std::io::BufWriter::with_capacity(1 << 20, file);
-        replay::replay_scan(&mut dev, &lines, &mut img, TIMEOUT, true, false, &stop, print).is_ok()
+        let mut tap = HandleTap(preview_handle);
+        replay::replay_scan_with_tap(&mut dev, &lines, &mut img, TIMEOUT, true, false, &stop, &mut tap, print).is_ok()
     })
     .await;
 
@@ -477,6 +505,9 @@ async fn scan_code_stream(app: &Arc<App>, em: &mut Emitter, model: Model, eeprom
 
     let (image, stop) = (out.clone(), app.stop.clone());
     let kind: Film = film.parse().unwrap_or_default();
+    let is_negative = kind != Film::Slide;
+    let grey = matches!(kind, Film::Bw | Film::BwC41);
+    let (_preview_guard, preview_handle) = LivePreviewGuard::start(app, is_negative, grey);
     if ignore_lamp {
         em.log("Lamp check ignored: the scan waits for a steady lamp temperature, not 40 C");
     }
@@ -497,7 +528,8 @@ async fn scan_code_stream(app: &Arc<App>, em: &mut Emitter, model: Model, eeprom
         };
         // B&W silver film scans without the IR channel, as pakon_replay does
         let opt = scan::ScanOptions { base, ir: kind != Film::Bw, film: kind, recalibrate: false, max_bytes: 4096 << 20, strips, ignore_lamp, timeout: TIMEOUT };
-        match scan::scan_code(&mut dev, eeprom, &eeprom_dir, &image, &opt, &stop, print) {
+        let mut tap = HandleTap(preview_handle);
+        match scan::scan_code_with_tap(&mut dev, eeprom, &eeprom_dir, &image, &opt, &stop, &mut tap, print) {
             Ok(_) => true,
             Err(e) => {
                 if matches!(e, ScanError::Lamp(_)) {
@@ -546,6 +578,19 @@ pub async fn api_scan(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let em = Emitter::reported(tx, app.telemetry.clone(), "scan", "scan", json!({"film": film, "base": base, "strips": strips, "ignore_lamp": ignore_lamp}));
     tokio::spawn(scan_stream(app, em, film, base as u32, strips, ignore_lamp, order));
     resp
+}
+
+/// Return the current live rolling preview JPEG while a scan has >= 2 columns,
+/// or 404 when idle / not enough columns yet. Never touches `device_lock()`.
+pub async fn api_live_preview(State(app): State<Arc<App>>) -> Response {
+    let Some(handle) = app.live_preview() else {
+        return error(StatusCode::NOT_FOUND, "no live preview");
+    };
+    let bytes = blocking(move || handle.render_jpeg()).await.flatten();
+    match bytes {
+        Some(jpeg) => (StatusCode::OK, [(CONTENT_TYPE, "image/jpeg"), (CACHE_CONTROL, "no-store")], jpeg).into_response(),
+        None => error(StatusCode::NOT_FOUND, "no live preview"),
+    }
 }
 
 /// End the running scan as if the end of the roll were seen: the image
