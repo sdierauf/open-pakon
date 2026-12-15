@@ -14,12 +14,14 @@ use pakon_proto::lightcal::{self as lc, Film, NCH};
 use pakon_proto::setup::{self, LedValues, Seq, SetupState, PANEL_CALIBRATING, PANEL_IDLE};
 
 use crate::cmd;
-use crate::link::Link;
+use crate::link::{ImageStream, Link};
 use crate::session::{panel, Out, Session};
 use crate::ScanError;
 
 /// Image read size (40 x 512-byte packets).
 pub const CHUNK: usize = 20480;
+/// Multi-URB ring depth for image reads.
+pub const STREAM_DEPTH: usize = pakon_usb::device::DEFAULT_RING_DEPTH;
 /// Chunks per measurement (~51 lines).
 const PROBE_CHUNKS: usize = 40;
 /// Image read window.
@@ -113,23 +115,25 @@ fn rearm(link: &mut dyn Link, st: &SetupState, t: Duration) -> Result<(), ScanEr
 }
 
 /// ~51 lines of samples, serving events after every read.
-fn probe_read(link: &mut dyn Link, st: &SetupState, t: Duration, stop: &AtomicBool, out: Out) -> Result<Vec<u16>, ScanError> {
+pub fn probe_read(link: &mut dyn Link, st: &SetupState, t: Duration, stop: &AtomicBool, out: Out) -> Result<Vec<u16>, ScanError> {
+    let stream = ImageStream::start(link, CHUNK, STREAM_DEPTH)?;
     let mut buf = vec![0u8; CHUNK];
     let mut s = Vec::with_capacity(PROBE_CHUNKS * CHUNK / 2);
     for i in 0..PROBE_CHUNKS {
         check_stop(stop)?;
-        let got = match link.recv_image(&mut buf, IMG_TIMEOUT) {
+        let got = match stream.link.recv_image(&mut buf, IMG_TIMEOUT) {
             Ok(n) if n > 0 => n,
             r => {
                 out(&format!("probe: image read {i}: {r:?}"));
                 return Err(ScanError::Timeout);
             }
         };
-        if cmd::service_events(link, st.low, st.scn, t, None).is_err() {
+        if cmd::service_events(stream.link, st.low, st.scn, t, None).is_err() {
             out(&format!("probe: event service failed at read {i}"));
         }
         s.extend(buf[..got].as_chunks::<2>().0.iter().map(|b| u16::from_le_bytes(*b)));
     }
+    stream.stop();
     Ok(s)
 }
 
