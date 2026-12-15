@@ -6,7 +6,8 @@
 // fits the window: the frames shrink to fit, it never scrolls.
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { postSSE, store } from '../api';
-import { app, rememberedRef, setBusy, showSpace } from '../state/app';
+import { asking } from '../ask';
+import { app, browse, rememberedRef, setBusy, showSpace } from '../state/app';
 import { edited, editJSON, noEdit, type Edit, type Slider } from '../state/edits';
 import { loadFrames, resetExport } from '../state/exported';
 import { roll, type ColorEngine } from '../state/roll';
@@ -143,33 +144,47 @@ const openedBoxes = ref('');
 const showImgs = computed(() => !!opened.value && openedBoxes.value === boxKey());
 
 async function openPreviews() {
+  const m = meta.value;
   const key = prepKey();
-  if (preparing.value || key === opened.value) return;
+  if (!m || preparing.value || key === opened.value) return;
   preparing.value = true;
   prepFailed.value = false;
   status.value = { busy: true, value: null, label: 'Preparing the previews', error: false };
   setBusy('adjust', true);
-  await postSSE('/api/adjust/open', {
-    centres: roll.crops.map(c => Math.round(c.c)),
-    widths: roll.crops.map(c => Math.round(c.w)),
-    color_engine: colorEngine.value,
-  }, ev => {
-    if (ev.type === 'progress') status.value = { busy: true, value: ev.pct, label: ev.step, error: false };
-    else if (ev.type === 'done') {
-      opened.value = key; openedBoxes.value = JSON.stringify(JSON.parse(key).b);
-      stamp.value = (ev.cached && stamps.get(key)) || Date.now();
-      stamps.set(key, stamp.value); status.value = { busy: false, value: null, label: '', error: false }; }
-    else if (ev.type === 'error') {
-      prepFailed.value = true;
-      status.value = { busy: false, value: null, label: ev.message ?? 'Could not prepare the previews', error: true };
+  try {
+    await postSSE('/api/adjust/open', {
+      centres: roll.crops.map(c => Math.round(c.c)),
+      widths: roll.crops.map(c => Math.round(c.w)),
+      color_engine: colorEngine.value,
+    }, ev => {
+      if (meta.value !== m) return;
+      if (ev.type === 'progress') status.value = { busy: true, value: ev.pct, label: ev.step, error: false };
+      else if (ev.type === 'done') {
+        opened.value = key; openedBoxes.value = JSON.stringify(JSON.parse(key).b);
+        stamp.value = (ev.cached && stamps.get(key)) || Date.now();
+        stamps.set(key, stamp.value); status.value = { busy: false, value: null, label: '', error: false }; }
+      else if (ev.type === 'error') {
+        prepFailed.value = true;
+        status.value = { busy: false, value: null, label: ev.message ?? 'Could not prepare the previews', error: true };
+      }
+    });
+  } finally {
+    if (meta.value === m && status.value.busy) {
+      status.value = { busy: false, value: null, label: status.value.label || 'Could not prepare the previews', error: true };
     }
-  });
-  preparing.value = false;
-  setBusy('adjust', false);
+    preparing.value = false;
+    setBusy('adjust', false);
+  }
   // the boxes or colour engine changed while these were made
   if (shown.value && !status.value.error && prepKey() !== opened.value) openPreviews();
 }
-watch(meta, () => { opened.value = ''; stamps.clear(); });   // a new roll
+watch(meta, () => {
+  opened.value = '';
+  openedBoxes.value = '';
+  prepFailed.value = false;
+  status.value = { busy: false, value: null, label: '', error: false };
+  stamps.clear();
+});   // a new roll
 watch(() => (shown.value ? prepKey() : null), k => { if (k) openPreviews(); }, { immediate: true });
 
 function src(i: number, size: number, colour = true) {
@@ -277,6 +292,7 @@ const original = ref(false);
 // keyboard: ← → previous / next frame, ⌘/Ctrl-A every frame
 function onKey(e: KeyboardEvent) {
   if (!shown.value || e.defaultPrevented) return;
+  if (browse.open || asking.open) return;
   const t = e.target as HTMLElement | null;
   if (t?.closest?.('select, input, textarea, [role="dialog"], [role="slider"]')) return;
   if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'a') selectAll();
@@ -312,22 +328,36 @@ async function exportFrames() {
   setBusy('adjust', true);
   status.value = { busy: true, value: 0, label: 'Exporting', error: false };
   resetExport();
-  await postSSE('/api/export_frames', {
-    centres: roll.crops.map(c => Math.round(c.c)),
-    widths: roll.crops.map(c => Math.round(c.w)),
-    edits: roll.crops.map(c => editJSON(c.e)),
-    ice: ice.value && iceOk.value,
-    sharpen: sharpen.value,
-    color_engine: colorEngine.value,
-  }, ev => {
-    if (ev.type === 'progress') status.value = { busy: true, value: ev.pct, label: ev.step, error: false };
-    else if (ev.type === 'done') {
-      status.value = { busy: true, value: 1, label: 'Done', error: false };
-      loadFrames().then(() => { status.value = { busy: false, value: null, label: '', error: false }; showSpace('export'); });
-    } else if (ev.type === 'error') status.value = { busy: false, value: null, label: ev.message ?? 'Export failed', error: true };
-  });
-  exporting.value = false;
-  setBusy('adjust', false);
+  let exportDone = false;
+  try {
+    await postSSE('/api/export_frames', {
+      centres: roll.crops.map(c => Math.round(c.c)),
+      widths: roll.crops.map(c => Math.round(c.w)),
+      edits: roll.crops.map(c => editJSON(c.e)),
+      ice: ice.value && iceOk.value,
+      sharpen: sharpen.value,
+      color_engine: colorEngine.value,
+    }, ev => {
+      if (ev.type === 'progress') status.value = { busy: true, value: ev.pct, label: ev.step, error: false };
+      else if (ev.type === 'done') {
+        exportDone = true;
+        status.value = { busy: true, value: 1, label: 'Done', error: false };
+      } else if (ev.type === 'error') status.value = { busy: false, value: null, label: ev.message ?? 'Export failed', error: true };
+    });
+    if (exportDone) {
+      try {
+        await loadFrames();
+        status.value = { busy: false, value: null, label: '', error: false };
+        showSpace('export');
+      } catch (err) {
+        status.value = { busy: false, value: null, label: (err as Error).message || 'Could not load exported frames', error: true };
+      }
+    }
+  } finally {
+    if (status.value.busy) status.value = { busy: false, value: null, label: status.value.label || 'Export failed', error: true };
+    exporting.value = false;
+    setBusy('adjust', false);
+  }
 }
 
 const btnCls = 'grid size-11 shrink-0 cursor-pointer place-items-center border-2 border-ink bg-surface hover:bg-accent';
@@ -379,7 +409,7 @@ const toolCls = 'grid size-[clamp(1.75rem,5vh,2.5rem)] shrink-0 cursor-pointer p
             </span>
           </div>
           <button v-if="view === '1'" type="button" class="absolute right-0 bottom-0 min-h-10 cursor-pointer border-2 border-ink bg-surface px-3.5 font-mono text-small font-bold select-none"
-                  @pointerdown="original = true" @pointerup="original = false" @pointerleave="original = false" @blur="original = false">Hold: original</button>
+                  @pointerdown="original = true" @pointerup="original = false" @pointerleave="original = false" @pointercancel="original = false" @blur="original = false">Hold: original</button>
         </div>
         <!-- the roll under the page views -->
         <div v-if="view !== 'roll'" ref="strip" class="flex shrink-0 gap-1.5 overflow-x-auto [scrollbar-color:var(--color-muted)_transparent] [scrollbar-width:thin]" :style="{ height: STRIP - GAP + 'px' }" aria-label="Roll">
@@ -410,11 +440,11 @@ const toolCls = 'grid size-[clamp(1.75rem,5vh,2.5rem)] shrink-0 cursor-pointer p
             <InfoTip :tip="premiumTip" label="About Premium colour" place="left" />
           </span>
           <label :title="iceOk ? undefined : iceOff"
-                 :class="['flex w-full items-center gap-1.5 whitespace-nowrap font-mono font-semibold', iceOk ? 'cursor-pointer' : 'cursor-not-allowed opacity-45']">
-            <input type="checkbox" :checked="ice && iceOk" :disabled="!iceOk"
+                 :class="['flex w-full items-center gap-1.5 whitespace-nowrap font-mono font-semibold', iceOk && !exporting ? 'cursor-pointer' : 'cursor-not-allowed opacity-45']">
+            <input type="checkbox" :checked="ice && iceOk" :disabled="!iceOk || exporting"
                    @change="ice = ($event.target as HTMLInputElement).checked"> Digital ICE</label>
           <label class="flex w-full items-center justify-between gap-2 font-mono font-semibold">Sharpen
-            <select class="h-8" v-model="sharpen" aria-label="Sharpening" :disabled="!adjustable">
+            <select class="h-8" v-model="sharpen" aria-label="Sharpening" :disabled="!adjustable || exporting">
               <option value="off">Off</option>
               <option value="low">Low</option>
               <option value="medium">Medium</option>

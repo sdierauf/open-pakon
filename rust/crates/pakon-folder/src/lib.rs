@@ -202,7 +202,11 @@ fn decode_tiff(path: &Path) -> Result<Array3<u16>, String> {
     use tiff::ColorType;
     let err = |e: tiff::TiffError| format!("{}: {e}", path.display());
     let f = std::fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    let mut d = Decoder::new(std::io::BufReader::new(f)).map_err(err)?.with_limits(tiff::decoder::Limits::unlimited());
+    let mut limits = tiff::decoder::Limits::default();
+    limits.decoding_buffer_size = 2 << 30;
+    limits.intermediate_buffer_size = 512 << 20;
+    limits.ifd_value_size = 16 << 20;
+    let mut d = Decoder::new(std::io::BufReader::new(f)).map_err(err)?.with_limits(limits);
     let (w, h) = d.dimensions().map_err(err)?;
     let (w, h) = (w as usize, h as usize);
     let n = match d.colortype().map_err(err)? {
@@ -211,10 +215,14 @@ fn decode_tiff(path: &Path) -> Result<Array3<u16>, String> {
         ColorType::Gray(16) => 1,
         t => return Err(format!("{}: a {t:?} TIFF; only 16-bit TIFFs of the negative (RGB or grey) can be inverted", path.display())),
     };
+    let total = w
+        .checked_mul(h)
+        .and_then(|px| px.checked_mul(n))
+        .ok_or_else(|| format!("{}: dimensions {w} x {h} overflow", path.display()))?;
     let DecodingResult::U16(v) = d.read_image().map_err(err)? else {
         return Err(format!("{}: not 16-bit samples", path.display()));
     };
-    if v.len() < w * h * n {
+    if v.len() < total {
         return Err(format!("{}: {} samples for {w} x {h}", path.display(), v.len()));
     }
     let mut out = Array3::<u16>::zeros((h, w, 3));
@@ -778,18 +786,21 @@ pub fn assemble(scans: &[Scan], boxes: &[Crop], ribbon: &Path, layout: Layout, p
     let (pivot, mid, hi) = camera_median(scans, &inner, &bases)?;
     let span = hi - mid;
 
-    // frame `i` on the ribbon: its rows of interleaved R, G, B
-    let frame = |i: usize| -> Result<Vec<u16>, String> {
+    // frame `i` on the ribbon: its rows of interleaved R, G, B (heavy CPU pixel transforms run on the global Rayon pool)
+    let transform_frame = |i: usize, full: Array3<u16>| -> Result<Vec<u16>, String> {
         let st = &scans[i];
-        let (full, _) = decode(&st.source)?;
-        if full.dim().0 != st.h || full.dim().1 != st.w {
-            return Err(format!("{}: changed since the folder was opened", st.source.display()));
-        }
         let b = boxes[i];
-        let tilted = (b.angle != 0.0).then(|| cut_turned(full.view(), b));
-        let mut v = match &tilted {
-            Some(t) => t.view(),
-            None => full.slice(s![b.y0..b.y1, b.x0..b.x1, ..]),
+        let (tilted, full_keep) = if b.angle != 0.0 {
+            let t = cut_turned(full.view(), b);
+            drop(full);
+            (Some(t), None)
+        } else {
+            (None, Some(full))
+        };
+        let mut v = match (&tilted, &full_keep) {
+            (Some(t), _) => t.view(),
+            (None, Some(f)) => f.slice(s![b.y0..b.y1, b.x0..b.x1, ..]),
+            (None, None) => unreachable!(),
         };
         if turned[i] {
             v.swap_axes(0, 1);
@@ -844,7 +855,26 @@ pub fn assemble(scans: &[Scan], boxes: &[Crop], ribbon: &Path, layout: Layout, p
         for start in (0..n).step_by(DECODERS) {
             let end = (start + DECODERS).min(n);
             emit(progress, &format!("Framing {end}/{n}"), start as f64 / n.max(1) as f64);
-            let done: Vec<Result<Vec<u16>, String>> = pool.install(|| (start..end).into_par_iter().map(frame).collect());
+            // Throttle raw decoding to DECODERS concurrent decodes so peak memory stays bounded,
+            // then run pixel transforms on the global Rayon pool to utilize all CPU cores.
+            let decoded: Vec<Array3<u16>> = pool.install(|| {
+                (start..end)
+                    .into_par_iter()
+                    .map(|i| {
+                        let st = &scans[i];
+                        let (full, _) = decode(&st.source)?;
+                        if full.dim().0 != st.h || full.dim().1 != st.w {
+                            return Err(format!("{}: changed since the folder was opened", st.source.display()));
+                        }
+                        Ok(full)
+                    })
+                    .collect::<Result<Vec<_>, String>>()
+            })?;
+            let done: Vec<Result<Vec<u16>, String>> = decoded
+                .into_par_iter()
+                .enumerate()
+                .map(|(k, full)| transform_frame(start + k, full))
+                .collect();
             for (k, buf) in done.into_iter().enumerate() {
                 if start + k > 0 && layout.gap > 0 {
                     bytes.clear();
@@ -979,7 +1009,7 @@ fn meta(env: &Env, built: &Built, base: [f32; 3], film: FilmKind, fmt: Format, i
         centres,
         preview_w: prev_w,
         preview_h: prev_h,
-        scale: prev_w as f64 / rows as f64,
+        scale: if rows == 0 { 0.0 } else { prev_w as f64 / rows as f64 },
         film,
         flare: None,
         ice: false,

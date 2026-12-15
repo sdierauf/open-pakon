@@ -37,19 +37,22 @@ async function save(fmt: string) {
   result.value = msg();
   savedPath.value = '';
   prog.value = { show: true, value: 0, label: 'Starting…' };
-  await postSSE('/api/save', { fmt }, ev => {
-    if (ev.type === 'progress') prog.value = { show: true, value: ev.pct, label: ev.step };
-    else if (ev.type === 'done') {
-      prog.value.show = false;        // the message says it
-      savedPath.value = ev.file || ev.folder || '';
-      result.value = msg(ev.count === 1 && ev.file ? `Saved the ${ev.what}` : `Saved ${ev.count} ${ev.what}`, 'ok', savedPath.value);
-    } else if (ev.type === 'error') {
-      prog.value.show = false;
-      result.value = msg(ev.message, 'err');
-    }
-  });
-  saving.value = false;
-  setBusy('export', false);
+  try {
+    await postSSE('/api/save', { fmt }, ev => {
+      if (ev.type === 'progress') prog.value = { show: true, value: ev.pct, label: ev.step };
+      else if (ev.type === 'done') {
+        prog.value.show = false;        // the message says it
+        savedPath.value = ev.file || ev.folder || '';
+        result.value = msg(ev.count === 1 && ev.file ? `Saved the ${ev.what}` : `Saved ${ev.count} ${ev.what}`, 'ok', savedPath.value);
+      } else if (ev.type === 'error') {
+        prog.value.show = false;
+        result.value = msg(ev.message, 'err');
+      }
+    });
+  } finally {
+    saving.value = false;
+    setBusy('export', false);
+  }
 }
 </script>
 

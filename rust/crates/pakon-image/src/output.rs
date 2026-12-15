@@ -2,6 +2,7 @@
 //! 16-bit TIFFs (raw negative and positive) and 8-bit JPEGs with the film's
 //! DX metadata, thumbnails, the preview strip and the contact sheet.
 
+use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
 
@@ -155,32 +156,52 @@ pub fn write_tiff16(path: &Path, pic: &Picture16, film: Option<&Film>) -> Result
 pub fn read_tiff16_rgb(path: &Path) -> Result<Array3<u16>, String> {
     let b = std::fs::read(path).map_err(io_err(path))?;
     let bad = || format!("{}: not a 16-bit RGB TIFF written by this app", path.display());
-    let u16_at = |i: usize| b.get(i..i + 2).map(|s| u16::from_le_bytes([s[0], s[1]]));
-    let u32_at = |i: usize| b.get(i..i + 4).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
+    let u16_at = |i: usize| i.checked_add(2).and_then(|end| b.get(i..end)).map(|s| u16::from_le_bytes([s[0], s[1]]));
+    let u32_at = |i: usize| i.checked_add(4).and_then(|end| b.get(i..end)).map(|s| u32::from_le_bytes([s[0], s[1], s[2], s[3]]));
     if b.get(..4) != Some(b"II*\0") {
         return Err(bad());
     }
     let ifd = u32_at(4).ok_or_else(bad)? as usize;
     let n = u16_at(ifd).ok_or_else(bad)? as usize;
-    let (mut w, mut h, mut spp, mut strip, mut compression) = (0usize, 0usize, 0usize, 0usize, 1u16);
+    let (mut w, mut h, mut spp, mut strip, mut compression, mut planar) = (0usize, 0usize, 0usize, 0usize, 1u16, 1u16);
+    let mut bps_ok = false;
     for k in 0..n {
-        let e = ifd + 2 + 12 * k;
+        let e = k.checked_mul(12).and_then(|o| ifd.checked_add(2)?.checked_add(o)).ok_or_else(bad)?;
         let (tag, kind) = (u16_at(e).ok_or_else(bad)?, u16_at(e + 2).ok_or_else(bad)?);
+        let count = u32_at(e + 4).ok_or_else(bad)? as usize;
         // a SHORT value sits in the entry's first two bytes, a LONG in all four
         let value = if kind == 3 { u16_at(e + 8).map(u32::from) } else { u32_at(e + 8) }.ok_or_else(bad)? as usize;
         match tag {
             256 => w = value,
             257 => h = value,
+            258 => {
+                bps_ok = kind == 3
+                    && match count {
+                        1 => u16_at(e + 8) == Some(16),
+                        3 => u32_at(e + 8)
+                            .map(|o| o as usize)
+                            .is_some_and(|off| [0, 2, 4].into_iter().all(|d| off.checked_add(d).and_then(u16_at) == Some(16))),
+                        _ => false,
+                    };
+            }
             259 => compression = value as u16,
-            273 => strip = value,
+            273 => {
+                if count != 1 {
+                    return Err(bad());
+                }
+                strip = value;
+            }
             277 => spp = value,
+            284 => planar = value as u16,
             _ => {}
         }
     }
-    if spp != 3 || compression != 1 || w == 0 || h == 0 || b.len() < strip + w * h * 6 {
+    let byte_len = w.checked_mul(h).and_then(|px| px.checked_mul(6)).ok_or_else(bad)?;
+    let end = strip.checked_add(byte_len).ok_or_else(bad)?;
+    if spp != 3 || compression != 1 || planar != 1 || !bps_ok || w == 0 || h == 0 || b.len() < end {
         return Err(bad());
     }
-    let px = &b[strip..strip + w * h * 6];
+    let px = &b[strip..end];
     Ok(Array3::from_shape_fn((h, w, 3), |(y, x, c)| {
         let i = 2 * ((y * w + x) * 3 + c);
         u16::from_le_bytes([px[i], px[i + 1]])
@@ -228,43 +249,113 @@ fn ycbcr(r: u8, g: u8, b: u8) -> [i32; 3] {
     ]
 }
 
+#[derive(Default)]
+struct RowPairCache {
+    y1_row: Option<usize>,
+    y1: Vec<u8>,
+    cb: Vec<u8>,
+    cr: Vec<u8>,
+}
+
 /// An RGB picture for the encoder, with the chroma averaged over each 2x2
 /// block as libjpeg does (`h2v2_downsample`: a box filter, bias 1, 2, 1, 2
 /// along the row, edges replicated). jpeg-encoder downsamples by keeping
 /// the top-left sample of each block, which aliases film grain into colour
 /// noise; with the block's average at every pixel, the sample it keeps is
 /// libjpeg's.
-struct Rgb420<'a>(ArrayView3<'a, u8>);
+struct Rgb420<'a> {
+    img: ArrayView3<'a, u8>,
+    cache: RefCell<RowPairCache>,
+}
+
+impl<'a> Rgb420<'a> {
+    fn new(img: ArrayView3<'a, u8>) -> Self {
+        Self { img, cache: RefCell::new(RowPairCache::default()) }
+    }
+}
 
 impl ImageBuffer for Rgb420<'_> {
     fn get_jpeg_color_type(&self) -> JpegColorType {
         JpegColorType::Ycbcr
     }
     fn width(&self) -> u16 {
-        self.0.dim().1 as u16
+        self.img.dim().1 as u16
     }
     fn height(&self) -> u16 {
-        self.0.dim().0 as u16
+        self.img.dim().0 as u16
     }
     fn fill_buffers(&self, y: u16, buffers: &mut [Vec<u8>; 4]) {
-        let (h, w, _) = self.0.dim();
-        let img = &self.0;
-        let y = y as usize;
-        let (y0, y1) = (y & !1, ((y & !1) + 1).min(h - 1));
+        let (h, w, _) = self.img.dim();
+        if h == 0 || w == 0 {
+            return;
+        }
+        let img = &self.img;
+        let y = (y as usize).min(h - 1);
+        let mut cache = self.cache.borrow_mut();
+        if y % 2 == 1 && cache.y1_row == Some(y) {
+            buffers[0].extend_from_slice(&cache.y1);
+            buffers[1].extend_from_slice(&cache.cb);
+            buffers[2].extend_from_slice(&cache.cr);
+            return;
+        }
         let px = |yy: usize, xx: usize| ycbcr(img[(yy, xx, 0)], img[(yy, xx, 1)], img[(yy, xx, 2)]);
-        let mut chroma = [0u8; 2];
-        for x in 0..w {
-            if x % 2 == 0 {
+        let (y0, y1) = (y & !1, ((y & !1) + 1).min(h - 1));
+        if y % 2 == 0 {
+            let has_y1 = y1 != y0;
+            cache.y1.clear();
+            cache.cb.clear();
+            cache.cr.clear();
+            for x in (0..w).step_by(2) {
                 let x1 = (x + 1).min(w - 1);
+                let has_x1 = x1 != x;
                 let bias = if (x / 2) % 2 == 0 { 1 } else { 2 };
-                let q = [px(y0, x), px(y0, x1), px(y1, x), px(y1, x1)];
-                for c in 0..2 {
-                    chroma[c] = ((q[0][c + 1] + q[1][c + 1] + q[2][c + 1] + q[3][c + 1] + bias) >> 2) as u8;
+                let a00 = px(y0, x);
+                let a01 = if has_x1 { px(y0, x1) } else { a00 };
+                let a10 = if has_y1 { px(y1, x) } else { a00 };
+                let a11 = if has_y1 { if has_x1 { px(y1, x1) } else { a10 } } else { a01 };
+                let cb = ((a00[1] + a01[1] + a10[1] + a11[1] + bias) >> 2) as u8;
+                let cr = ((a00[2] + a01[2] + a10[2] + a11[2] + bias) >> 2) as u8;
+                buffers[0].push(a00[0] as u8);
+                buffers[1].push(cb);
+                buffers[2].push(cr);
+                if has_x1 {
+                    buffers[0].push(a01[0] as u8);
+                    buffers[1].push(cb);
+                    buffers[2].push(cr);
+                }
+                if has_y1 {
+                    cache.y1.push(a10[0] as u8);
+                    cache.cb.push(cb);
+                    cache.cr.push(cr);
+                    if has_x1 {
+                        cache.y1.push(a11[0] as u8);
+                        cache.cb.push(cb);
+                        cache.cr.push(cr);
+                    }
                 }
             }
-            buffers[0].push(px(y, x)[0] as u8);
-            buffers[1].push(chroma[0]);
-            buffers[2].push(chroma[1]);
+            cache.y1_row = has_y1.then_some(y1);
+        } else {
+            // Fallback for out-of-order odd-row requests without a cached even row.
+            for x in (0..w).step_by(2) {
+                let x1 = (x + 1).min(w - 1);
+                let has_x1 = x1 != x;
+                let bias = if (x / 2) % 2 == 0 { 1 } else { 2 };
+                let a00 = px(y0, x);
+                let a01 = if has_x1 { px(y0, x1) } else { a00 };
+                let a10 = px(y, x);
+                let a11 = if has_x1 { px(y, x1) } else { a10 };
+                let cb = ((a00[1] + a01[1] + a10[1] + a11[1] + bias) >> 2) as u8;
+                let cr = ((a00[2] + a01[2] + a10[2] + a11[2] + bias) >> 2) as u8;
+                buffers[0].push(a10[0] as u8);
+                buffers[1].push(cb);
+                buffers[2].push(cr);
+                if has_x1 {
+                    buffers[0].push(a11[0] as u8);
+                    buffers[1].push(cb);
+                    buffers[2].push(cr);
+                }
+            }
         }
     }
 }
@@ -274,6 +365,12 @@ impl ImageBuffer for Rgb420<'_> {
 /// and XMP.
 pub fn jpeg_bytes(img: ArrayView3<u8>, quality: u8, film: Option<&Film>) -> Result<Vec<u8>, String> {
     let (h, w, c) = img.dim();
+    if w == 0 || h == 0 {
+        return Err(format!("cannot encode empty {w}x{h} image as JPEG"));
+    }
+    if c != 1 && c != 3 {
+        return Err(format!("JPEG requires 1 or 3 channels, got {c}"));
+    }
     if w > 65535 || h > 65535 {
         return Err(format!("{w}x{h} is too large for JPEG"));
     }
@@ -290,7 +387,7 @@ pub fn jpeg_bytes(img: ArrayView3<u8>, quality: u8, film: Option<&Film>) -> Resu
         let data: Vec<u8> = img.iter().copied().collect();
         enc.encode(&data, w as u16, h as u16, ColorType::Luma).map_err(|e| format!("{e:?}"))?;
     } else {
-        enc.encode_image(Rgb420(img)).map_err(|e| format!("{e:?}"))?;
+        enc.encode_image(Rgb420::new(img)).map_err(|e| format!("{e:?}"))?;
     }
     Ok(out)
 }
@@ -463,10 +560,15 @@ fn fit_in(w: u32, h: u32, bw: u32, bh: u32) -> (u32, u32) {
 /// frames have most (the median aspect), so a turned frame, a half frame
 /// or a panorama among them keeps its own shape inside it.
 fn cell_size(sizes: &[(u32, u32)], long: u32) -> (u32, u32) {
+    let long = long.max(1);
     let mut aspects: Vec<f64> = sizes.iter().map(|&(w, h)| w as f64 / h.max(1) as f64).collect();
     aspects.sort_by(f64::total_cmp);
     let a = aspects.get(aspects.len() / 2).copied().unwrap_or(1.5);
-    if a >= 1.0 { (long, (long as f64 / a).round() as u32) } else { ((long as f64 * a).round() as u32, long) }
+    if a >= 1.0 {
+        (long, ((long as f64 / a).round() as u32).max(1))
+    } else {
+        (((long as f64 * a).round() as u32).max(1), long)
+    }
 }
 
 /// Tile the rendered frame JPEGs (index, path, degrees clockwise to turn
@@ -686,5 +788,83 @@ mod tests {
         assert_eq!(p.dim(), (60, 40, 3));
         assert_eq!(p[(0, 0, 0)], a[(0, 59, 0)]); // rot90: out[i, j] = a[j, W - 1 - i]
         assert_eq!(thumbnail(a.view()).dim(), (40, 60, 3));
+    }
+
+    #[test]
+    fn jpeg_guards_and_odd_dims_match_reference() {
+        assert!(jpeg_bytes(Array3::<u8>::zeros((0, 4, 3)).view(), 90, None).is_err());
+        assert!(jpeg_bytes(Array3::<u8>::zeros((4, 0, 3)).view(), 90, None).is_err());
+        assert!(jpeg_bytes(Array3::<u8>::zeros((4, 4, 2)).view(), 90, None).is_err());
+
+        for (h, w) in [(1, 1), (3, 5), (5, 3), (4, 4)] {
+            let a = Array3::from_shape_fn((h, w, 3), |(y, x, c)| ((y * 53 + x * 29 + c * 97) % 256) as u8);
+            let buf = Rgb420::new(a.view());
+            let mut got = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+            for y in 0..h as u16 {
+                buf.fill_buffers(y, &mut got);
+            }
+            // Reference: original per-pixel 2x2 average
+            let mut want = [Vec::new(), Vec::new(), Vec::new()];
+            for y in 0..h {
+                let (y0, y1) = (y & !1, ((y & !1) + 1).min(h - 1));
+                let mut chroma = [0u8; 2];
+                for x in 0..w {
+                    if x % 2 == 0 {
+                        let x1 = (x + 1).min(w - 1);
+                        let bias = if (x / 2) % 2 == 0 { 1 } else { 2 };
+                        let px = |yy: usize, xx: usize| ycbcr(a[(yy, xx, 0)], a[(yy, xx, 1)], a[(yy, xx, 2)]);
+                        let q = [px(y0, x), px(y0, x1), px(y1, x), px(y1, x1)];
+                        for c in 0..2 {
+                            chroma[c] = ((q[0][c + 1] + q[1][c + 1] + q[2][c + 1] + q[3][c + 1] + bias) >> 2) as u8;
+                        }
+                    }
+                    want[0].push(ycbcr(a[(y, x, 0)], a[(y, x, 1)], a[(y, x, 2)])[0] as u8);
+                    want[1].push(chroma[0]);
+                    want[2].push(chroma[1]);
+                }
+            }
+            assert_eq!(got[0], want[0], "Y mismatch for {h}x{w}");
+            assert_eq!(got[1], want[1], "Cb mismatch for {h}x{w}");
+            assert_eq!(got[2], want[2], "Cr mismatch for {h}x{w}");
+            assert!(jpeg_bytes(a.view(), 90, None).is_ok());
+        }
+    }
+
+    #[test]
+    fn cell_size_never_zero_and_read_tiff16_validates_tags() {
+        assert_eq!(cell_size(&[(10000, 1)], 480), (480, 1));
+        assert_eq!(cell_size(&[(1, 10000)], 480), (1, 480));
+        assert_eq!(cell_size(&[(0, 100)], 480), (1, 480));
+
+        let a = Array3::<u16>::from_shape_fn((2, 3, 3), |(y, x, c)| (y * 10 + x + c) as u16);
+        let mut tiff = tiff16_bytes(&Picture16::Rgb(a.view()), None);
+        let dir = std::env::temp_dir().join(format!("tiff16_val_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("test.tif");
+
+        // Corrupt PlanarConfiguration (tag 284) to 2
+        let n = u16::from_le_bytes([tiff[8], tiff[9]]) as usize;
+        for i in 0..n {
+            let e = 10 + 12 * i;
+            if u16::from_le_bytes([tiff[e], tiff[e + 1]]) == 284 {
+                tiff[e + 8..e + 10].copy_from_slice(&2u16.to_le_bytes());
+            }
+        }
+        std::fs::write(&p, &tiff).unwrap();
+        assert!(read_tiff16_rgb(&p).is_err());
+
+        // Fix PlanarConfiguration back to 1, corrupt BitsPerSample[0] to 8
+        let mut tiff2 = tiff16_bytes(&Picture16::Rgb(a.view()), None);
+        for i in 0..n {
+            let e = 10 + 12 * i;
+            if u16::from_le_bytes([tiff2[e], tiff2[e + 1]]) == 258 {
+                let off = u32::from_le_bytes(tiff2[e + 8..e + 12].try_into().unwrap()) as usize;
+                tiff2[off..off + 2].copy_from_slice(&8u16.to_le_bytes());
+            }
+        }
+        std::fs::write(&p, &tiff2).unwrap();
+        assert!(read_tiff16_rgb(&p).is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

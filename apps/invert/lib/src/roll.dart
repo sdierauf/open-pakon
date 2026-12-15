@@ -137,20 +137,65 @@ class Roll extends ChangeNotifier {
   Edit get edit => edits[selected];
 
   void _busy(String title, String step, double pct) {
+    if (_closed || _disposed) return;
     busy = Busy(title, step, pct);
     notifyListeners();
   }
 
-  void _progress(String s, double p) => _busy(busy?.title ?? '', s, p);
+  void _progress(String s, double p) {
+    if (_closed || _disposed) return;
+    _busy(busy?.title ?? '', s, p);
+  }
 
   // ── open ──────────────────────────────────────────────────────────────────
 
+  void _clear() {
+    _saveTimer?.cancel();
+    step = Step.open;
+    folder = null;
+    scans = [];
+    boxes = [];
+    _cutWith = null;
+    measureInset = 0;
+    _cutInset = 0;
+    autoRotate = [];
+    edits = [];
+    checked = {};
+    selected = 0;
+    picked = {0};
+    _anchor = 0;
+    copied = null;
+    copiedBox = null;
+    view = AdjustView.one;
+    original = false;
+    engines = [];
+    engine = 'psi3';
+    adjustable = true;
+    sharpen = 'off';
+    picking = false;
+    pickBusy = false;
+    colourLock = false;
+    exportDir = null;
+    formats = {'tiff'};
+    exported = null;
+    _saved = null;
+    _scanCache.clear();
+    _newRenders();
+  }
+
   Future<void> open(String path) async {
+    if (_closed || _disposed) return;
+    final epoch = ++_openEpoch;
     error = note = null;
+    telemetry.private = [path];
     _busy('Opening ${native.baseName(path)}', 'Reading the raws', 0);
     final clock = Stopwatch()..start();
+    _drainDepth++;
     try {
+      await _drainPreviews();
+      if (_closed || _disposed || epoch != _openEpoch) return;
       final r = await native.openFolder(path, _progress);
+      if (_closed || _disposed || epoch != _openEpoch) return;
       folder = path;
       scans = [
         for (final s in r['scans'] as List) Scan(s['name'] as String, s['w'] as int, s['h'] as int, _box(s['box'] as List)),
@@ -159,21 +204,27 @@ class Roll extends ChangeNotifier {
       boxes = [for (final s in scans) s.found];
       _cutWith = null;
       measureInset = 0;
+      _cutInset = 0;
       autoRotate = [];
       edits = [];
       checked = {for (var i = 0; i < scans.length; i++) i};
       selected = 0;
       picked = {0};
+      _anchor = 0;
       copied = null;
       copiedBox = null;
       view = AdjustView.one;
+      original = false;
+      picking = false;
+      pickBusy = false;
       exported = null;
       exportDir = null;
       _scanCache.clear();
       _newRenders();
       step = Step.frames;
       _saved = null;
-      await _restore();
+      await _restore(epoch);
+      if (_closed || _disposed || epoch != _openEpoch) return;
       telemetry.private = [path, for (final s in scans) s.name];
       telemetry.event('open_done', {
         'frames': scans.length,
@@ -181,11 +232,17 @@ class Roll extends ChangeNotifier {
         'seconds': clock.elapsed.inSeconds,
       });
     } on native.PakonError catch (e) {
+      if (_closed || _disposed || epoch != _openEpoch) return;
+      _clear();
       error = e.message;
       telemetry.error('OpenFailed', e.message);
     } finally {
-      busy = null;
-      notifyListeners();
+      _drainDepth--;
+      _pumpWaiting();
+      if (!_disposed && epoch == _openEpoch) {
+        busy = null;
+        notifyListeners();
+      }
     }
   }
 
@@ -203,6 +260,7 @@ class Roll extends ChangeNotifier {
     if ((to == Step.adjust || to == Step.export) && boxesChanged) {
       if (!await _cut()) return;
     }
+    if (_closed || _disposed || (to != Step.open && !isOpen)) return;
     step = to;
     notifyListeners();
   }
@@ -210,12 +268,17 @@ class Roll extends ChangeNotifier {
   /// Cut every scan to its box and prepare the previews. Colour edits stay; a frame whose box turned from
   /// landscape to portrait (or back) keeps its own turn on top of the new upright one.
   Future<bool> _cut() async {
+    final epoch = _openEpoch;
     error = note = null;
     _busy('Cutting ${scans.length} frames', 'Framing', 0);
     final clock = Stopwatch()..start();
+    _drainDepth++;
     try {
+      await _drainPreviews();
+      if (_closed || _disposed || epoch != _openEpoch) return false;
       final inset = measureInset;
       final r = await native.frame([for (final b in boxes) [b.rect.left, b.rect.top, b.rect.right, b.rect.bottom, b.angle]], engine, _progress, measureInset: inset);
+      if (_closed || _disposed || epoch != _openEpoch) return false;
       final auto = [for (final f in r['frames'] as List) f['rotate'] as int];
       edits = [
         for (var i = 0; i < auto.length; i++) i < edits.length ? edits[i].turned((auto[i] - autoRotate[i] + 360) % 360) : Edit(rotate: auto[i]),
@@ -228,12 +291,19 @@ class Roll extends ChangeNotifier {
       telemetry.event('cut_done', {'frames': scans.length, 'turned': boxes.where((b) => b.angle != 0).length, 'seconds': clock.elapsed.inSeconds});
       return true;
     } on native.PakonError catch (e) {
+      if (_closed || _disposed || epoch != _openEpoch) return false;
+      _cutWith = null;
+      _newRenders();
       error = e.message;
       telemetry.error('CutFailed', e.message);
       return false;
     } finally {
-      busy = null;
-      notifyListeners();
+      _drainDepth--;
+      _pumpWaiting();
+      if (!_disposed && epoch == _openEpoch) {
+        busy = null;
+        notifyListeners();
+      }
     }
   }
 
@@ -374,40 +444,55 @@ class Roll extends ChangeNotifier {
   // ── adjust ────────────────────────────────────────────────────────────────
 
   Future<void> setEngine(String id) async {
-    if (id == engine || !isCut) return;
+    if (id == engine || !isCut || _closed || _disposed) return;
+    final epoch = _openEpoch;
     error = null;
     final name = engines.where((e) => e.id == id).map((e) => e.name).firstOrNull ?? id;
     _busy('Switching to $name', 'Scene balance', 0);
     try {
       final r = await native.setEngine(id, _progress);
+      if (_closed || _disposed || epoch != _openEpoch) return;
       engine = r['engine'] as String;
       adjustable = r['adjustable'] as bool;
       _newRenders();
       telemetry.event('engine', {'engine': engine});
     } on native.PakonError catch (e) {
+      if (_closed || _disposed || epoch != _openEpoch) return;
       error = e.message;
       telemetry.error('Error', 'engine $id: ${e.message}');
     } finally {
-      busy = null;
-      notifyListeners();
+      if (!_disposed && epoch == _openEpoch) {
+        busy = null;
+        notifyListeners();
+      }
     }
   }
 
+  Future<void> _colourLockOp = Future<void>.value();
+
   /// One colour balance for the roll ([on]) or each frame its own.
-  Future<void> setColourLock(bool on) async {
-    if (on == colourLock) return;
-    error = null;
-    try {
-      await native.setColourLock(on);
-      colourLock = on;
-      _newRenders();
-      telemetry.event('colour_lock', {'on': on});
-    } on native.PakonError catch (e) {
-      error = e.message;
-      telemetry.error('Error', 'colour lock: ${e.message}');
-    } finally {
-      notifyListeners();
-    }
+  Future<void> setColourLock(bool on) {
+    final epoch = _openEpoch;
+    final op = _colourLockOp.then((_) async {
+      if (_closed || _disposed || epoch != _openEpoch) return;
+      if (on == colourLock) return;
+      error = null;
+      try {
+        await native.setColourLock(on);
+        if (_closed || _disposed || epoch != _openEpoch) return;
+        colourLock = on;
+        _newRenders();
+        telemetry.event('colour_lock', {'on': on});
+      } on native.PakonError catch (e) {
+        if (_closed || _disposed || epoch != _openEpoch) return;
+        error = e.message;
+        telemetry.error('Error', 'colour lock: ${e.message}');
+      } finally {
+        if (!_disposed && epoch == _openEpoch) notifyListeners();
+      }
+    });
+    _colourLockOp = op.catchError((_) {});
+    return op;
   }
 
   void setEdit(Edit e, {int? frame}) {
@@ -474,7 +559,10 @@ class Roll extends ChangeNotifier {
 
   /// Make the spot at [x], [y] (0..1 across the shown picture) of the selected frame grey with the colour sliders.
   Future<void> pickNeutral(double x, double y) async {
-    if (!adjustable || pickBusy) return;
+    if (!adjustable || pickBusy || _closed || _disposed) return;
+    final epoch = _openEpoch;
+    final openFolder = folder;
+    final gen = generation;
     final i = selected, e = edits[i];
     final others = {...picked}..remove(i);
     pickBusy = true;
@@ -483,10 +571,12 @@ class Roll extends ChangeNotifier {
     notifyListeners();
     try {
       final r = await native.pickNeutral(i, _json(e), x, y);
+      if (_closed || _disposed || _openEpoch != epoch || folder != openFolder || generation != gen || i >= edits.length) return;
       final got = e.withClicks('cr', r['red'] as int).withClicks('mg', r['green'] as int).withClicks('yb', r['blue'] as int);
       edits[i] = got;
       // the other picked frames move by as much
       for (final k in others) {
+        if (k < 0 || k >= edits.length) continue;
         var o = edits[k];
         for (final s in ['cr', 'mg', 'yb']) {
           final m = sliders.firstWhere((x) => x.key == s).max;
@@ -496,25 +586,49 @@ class Roll extends ChangeNotifier {
       }
       if (r['at_limit'] == true) note = 'A colour slider reached its end: the spot is as grey as the sliders go.';
     } on native.PakonError catch (err) {
+      if (_closed || _disposed || _openEpoch != epoch || folder != openFolder) return;
       error = err.message;
       telemetry.error('Error', 'white balance pick: ${err.message}');
     } finally {
-      pickBusy = false;
-      notifyListeners();
+      if (_openEpoch == epoch && folder == openFolder) {
+        pickBusy = false;
+      }
+      if (!_disposed && _openEpoch == epoch) notifyListeners();
     }
   }
 
   // ── previews ──────────────────────────────────────────────────────────────
 
   final _cache = <String, Uint8List>{}; // insertion-ordered: least recently used first
-  final _scanCache = <String, Future<Uint8List>>{};
+  final _scanCache = <String, Future<Uint8List>>{}; // insertion-ordered: least recently used first
   final _inFlight = <String, Future<Uint8List>>{};
   static const _cacheMax = 300;
+  static const _scanCacheMax = 64;
 
   /// Renders running in the library at once; waiting ones start in order, the main view's first.
   static const _parallel = 4;
   int _running = 0;
-  final _waiting = Queue<Completer<void>>();
+  final _waiting = Queue<Completer<bool>>();
+  int _openEpoch = 0;
+  int _drainDepth = 0;
+  bool get _draining => _drainDepth > 0;
+  bool _closed = false;
+  bool _disposed = false;
+  Completer<void>? _drained;
+  Future<void>? _closing;
+
+  Future<void> _drainPreviews() async {
+    while (_running > 0) {
+      await (_drained ??= Completer<void>()).future;
+    }
+  }
+
+  void _pumpWaiting() {
+    while (!_draining && !_closed && _running < _parallel && _waiting.isNotEmpty) {
+      _running++;
+      _waiting.removeFirst().complete(true);
+    }
+  }
 
   void _newRenders() {
     generation++;
@@ -523,7 +637,30 @@ class Roll extends ChangeNotifier {
   }
 
   /// Scan [i] whole, quickly inverted (cached).
-  Future<Uint8List> scanImage(int i, int px) => _scanCache.putIfAbsent('$i|$px', () => _limited(px > 600, () => native.scanPreview(i, px)));
+  Future<Uint8List> scanImage(int i, int px) {
+    final key = '$i|$px';
+    final hit = _scanCache.remove(key);
+    if (hit != null) {
+      _scanCache[key] = hit; // most recent last
+      return hit;
+    }
+    final epoch = _openEpoch;
+    late final Future<Uint8List> fut;
+    fut = _limited(px > 600, () {
+      if (_closed || epoch != _openEpoch) throw native.PakonError('Roll closed');
+      return native.scanPreview(i, px);
+    }).catchError((Object err, StackTrace st) {
+      if (identical(_scanCache[key], fut)) {
+        _scanCache.remove(key);
+      }
+      Error.throwWithStackTrace(err, st);
+    });
+    _scanCache[key] = fut;
+    while (_scanCache.length > _scanCacheMax) {
+      _scanCache.remove(_scanCache.keys.first);
+    }
+    return fut;
+  }
 
   /// The JSON a preview or the export renders [e] with.
   Map<String, dynamic> _json(Edit e, {bool sharpened = false}) => {...e.toJson(colour: adjustable), if (sharpened && adjustable) 'sharpen': sharpen};
@@ -537,10 +674,14 @@ class Roll extends ChangeNotifier {
       return SynchronousFuture(hit);
     }
     return _inFlight[key] ??= () async {
+      final epoch = _openEpoch;
       final gen = generation;
       try {
-        final bytes = await _limited(urgent, () => native.preview(i, _json(e, sharpened: sharpened), px));
-        if (gen == generation) {
+        final bytes = await _limited(urgent, () {
+          if (_closed || epoch != _openEpoch) throw native.PakonError('Roll closed');
+          return native.preview(i, _json(e, sharpened: sharpened), px);
+        });
+        if (epoch == _openEpoch && gen == generation) {
           _cache[key] = bytes;
           while (_cache.length > _cacheMax) {
             _cache.remove(_cache.keys.first);
@@ -554,20 +695,27 @@ class Roll extends ChangeNotifier {
   }
 
   Future<T> _limited<T>(bool urgent, Future<T> Function() f) async {
-    if (_running < _parallel) {
+    if (_closed) throw native.PakonError('Roll closed');
+    if (!_draining && _running < _parallel) {
       _running++;
     } else {
-      final c = Completer<void>();
+      final c = Completer<bool>();
       urgent ? _waiting.addFirst(c) : _waiting.addLast(c);
-      await c.future; // the slot is handed over by the one finishing
+      final granted = await c.future; // true = slot in _running was handed over; false = aborted on close
+      if (!granted) throw native.PakonError('Roll closed');
     }
     try {
+      if (_closed) throw native.PakonError('Roll closed');
       return await f();
     } finally {
-      if (_waiting.isNotEmpty) {
-        _waiting.removeFirst().complete();
+      if (!_draining && !_closed && _waiting.isNotEmpty) {
+        _waiting.removeFirst().complete(true);
       } else {
         _running--;
+        if (_running == 0) {
+          _drained?.complete();
+          _drained = null;
+        }
       }
     }
   }
@@ -586,10 +734,18 @@ class Roll extends ChangeNotifier {
 
   /// Export the checked frames into [exportTo] as [formats].
   Future<void> export() async {
+    if (_closed || _disposed) return;
+    final epoch = _openEpoch;
     final out = exportTo;
     error = null;
     exported = null;
     final list = checked.toList()..sort();
+    telemetry.private = [
+      if (folder != null) folder!,
+      if (exportDir != null) exportDir!,
+      if (exportDir != null) out,
+      for (final s in scans) s.name,
+    ];
     _busy('Exporting ${list.length} frame${list.length == 1 ? '' : 's'}', 'Scene balance', 0);
     final clock = Stopwatch()..start();
     try {
@@ -600,6 +756,7 @@ class Roll extends ChangeNotifier {
         'sharpen': adjustable ? sharpen : 'off',
         'formats': formats.toList(),
       }, _progress);
+      if (_closed || _disposed || epoch != _openEpoch) return;
       exported = (r['folder'] as String, r['count'] as int);
       telemetry.event('export_done', {
         'frames': list.length,
@@ -612,11 +769,14 @@ class Roll extends ChangeNotifier {
         'seconds': clock.elapsed.inSeconds,
       });
     } on native.PakonError catch (e) {
+      if (_closed || _disposed || epoch != _openEpoch) return;
       error = e.message;
       telemetry.error('ExportFailed', e.message);
     } finally {
-      busy = null;
-      notifyListeners();
+      if (!_disposed && epoch == _openEpoch) {
+        busy = null;
+        notifyListeners();
+      }
     }
   }
 
@@ -654,9 +814,11 @@ class Roll extends ChangeNotifier {
 
   /// Nothing changed from what opening the folder gives: no reason to leave a file beside the raws.
   bool get _untouched =>
+      engine == 'psi3' &&
       !colourLock &&
       sharpen == 'off' &&
       measureInset == 0 &&
+      setEquals(formats, const {'tiff'}) &&
       exportDir == null &&
       checked.length == scans.length &&
       [for (var i = 0; i < scans.length; i++) boxes[i] == scans[i].found].every((same) => same) &&
@@ -684,11 +846,12 @@ class Roll extends ChangeNotifier {
     } on FileSystemException catch (e) {
       error = 'Could not save the session: ${e.message} (${e.path})';
       telemetry.error('SessionNotSaved', '${e.message} (${e.path}) ${e.osError ?? ''}');
+      if (!_disposed) notifyListeners();
     }
   }
 
   /// The boxes, edits and settings from the session file, for the raws that are still there.
-  Future<void> _restore() async {
+  Future<void> _restore(int epoch) async {
     var f = File(_sessionFile);
     if (!f.existsSync() && _oldSessionFile != null) f = File(_oldSessionFile!);
     if (!f.existsSync()) return;
@@ -696,6 +859,8 @@ class Roll extends ChangeNotifier {
       final m = jsonDecode(f.readAsStringSync()) as Map<String, dynamic>;
       final byName = {for (final fr in (m['frames'] as List).cast<Map<String, dynamic>>()) fr['raw'] as String: fr};
       var found = 0;
+      final newBoxes = List<Box>.of(boxes);
+      final newChecked = Set<int>.of(checked);
       final ups = <int>[], eds = <Edit>[];
       for (var i = 0; i < scans.length; i++) {
         final fr = byName[scans[i].name];
@@ -705,26 +870,36 @@ class Roll extends ChangeNotifier {
           continue;
         }
         found++;
-        boxes[i] = _box(fr['box'] as List);
-        if (fr['skip'] == true) checked.remove(i);
+        newBoxes[i] = _box(fr['box'] as List);
+        if (fr['skip'] == true) newChecked.remove(i);
         ups.add((fr['upright'] as num?)?.toInt() ?? 0);
         eds.add(fr['edit'] == null ? Edit(rotate: ups[i]) : Edit.fromSession(fr['edit'] as Map<String, dynamic>));
       }
       if (found == 0) return;
+      final hasUpright = byName.values.any((fr) => fr['upright'] != null);
+      final newEngine = m['engine'] as String? ?? engine;
+      final newSharpen = m['sharpen'] as String? ?? sharpen;
+      final newMeasureInset = ((m['measure_inset'] as num?)?.toDouble() ?? 0).clamp(0.0, 0.25);
+      final newFormats = {...((m['formats'] as List?) ?? ['tiff']).cast<String>()};
+      final newExportDir = m['export_dir'] as String?;
+      final wantColourLock = m['colour_lock'] == true;
+      if (wantColourLock) {
+        await native.setColourLock(true);
+        if (_closed || _disposed || epoch != _openEpoch) return;
+      }
+      boxes = newBoxes;
+      checked = newChecked;
       // edits on frames never cut are only kept with their upright turn, which the next cut corrects
-      if (byName.values.any((fr) => fr['upright'] != null)) {
+      if (hasUpright) {
         autoRotate = ups;
         edits = eds;
       }
-      engine = m['engine'] as String? ?? engine;
-      sharpen = m['sharpen'] as String? ?? sharpen;
-      measureInset = ((m['measure_inset'] as num?)?.toDouble() ?? 0).clamp(0.0, 0.25);
-      formats = {...((m['formats'] as List?) ?? ['tiff']).cast<String>()};
-      exportDir = m['export_dir'] as String?;
-      if (m['colour_lock'] == true) {
-        await native.setColourLock(true);
-        colourLock = true;
-      }
+      engine = newEngine;
+      sharpen = newSharpen;
+      measureInset = newMeasureInset;
+      formats = newFormats;
+      exportDir = newExportDir;
+      colourLock = wantColourLock;
       _saved = const JsonEncoder.withIndent('  ').convert(_session());
       note = 'Restored the boxes and edits of $found frame${found == 1 ? '' : 's'}';
     } on Object catch (e) {
@@ -732,10 +907,43 @@ class Roll extends ChangeNotifier {
     }
   }
 
+  Future<void> _drainAndClose() async {
+    _drainDepth++;
+    try {
+      await _drainPreviews();
+    } finally {
+      _drainDepth--;
+    }
+    while (_waiting.isNotEmpty) {
+      _waiting.removeFirst().complete(false);
+    }
+    native.close();
+  }
+
+  /// Flush the session, wait for any running preview isolates, and close the native roll once.
+  Future<void> close() => _closing ??= () async {
+        saveSession();
+        _closed = true;
+        await _drainAndClose();
+      }();
+
   @override
   void dispose() {
-    saveSession();
-    native.close();
+    _saveTimer?.cancel();
+    _disposed = true;
+    if (_closing == null) {
+      saveSession();
+      _closed = true;
+      if (_running == 0) {
+        _closing = Future<void>.value();
+        while (_waiting.isNotEmpty) {
+          _waiting.removeFirst().complete(false);
+        }
+        native.close();
+      } else {
+        _closing = _drainAndClose();
+      }
+    }
     super.dispose();
   }
 }

@@ -26,39 +26,39 @@ Future<void> pickFolder(Roll roll) async {
 /// The keys each step answers to, for the bottom bar.
 List<Hint> stepHints(Roll roll) => switch (roll.isOpen ? roll.step : Step.open) {
       Step.open => const [],
-      Step.frames => const [
-          Hint(['←', '→'], 'frame'),
-          Hint(['⌥', 'Arrows'], 'move'),
+      Step.frames => [
+          const Hint(['←', '→'], 'frame'),
+          const Hint(['⌥', 'Arrows'], 'move'),
           Hint([mod, 'Arrows'], 'size'),
-          Hint(['[', ']'], 'straighten'),
-          Hint(['⇧'], '×10'),
-          Hint(['A'], 'reset'),
+          const Hint(['[', ']'], 'straighten'),
+          const Hint(['⇧'], '×10'),
+          const Hint(['A'], 'reset'),
           Hint([mod, 'C', 'V'], 'copy box'),
-          Hint(['0'], 'level'),
-          Hint(['Home', 'End'], 'first, last'),
+          const Hint(['0'], 'level'),
+          const Hint(['Home', 'End'], 'first, last'),
         ],
-      Step.adjust => const [
-          Hint(['←', '→'], 'frame'),
-          Hint(['R', 'G', 'B'], 'colour'),
-          Hint(['D', 'C', 'S'], 'density, contrast, saturation'),
-          Hint(['⇧'], 'less'),
-          Hint(['⌥'], '×5'),
-          Hint(['W'], 'pick grey'),
-          Hint(['Space'], 'grid'),
-          Hint(['\\'], 'original'),
-          Hint(['0'], 'reset'),
-          Hint(['[', ']'], 'turn'),
-          Hint(['H', 'V'], 'mirror'),
-          Hint(['⇧', '←', '→'], 'pick a run'),
-          Hint(['⇧', 'Click'], 'a run'),
+      Step.adjust => [
+          const Hint(['←', '→'], 'frame'),
+          const Hint(['R', 'G', 'B'], 'colour'),
+          const Hint(['D', 'C', 'S'], 'density, contrast, saturation'),
+          const Hint(['⇧'], 'less'),
+          const Hint(['⌥'], '×5'),
+          const Hint(['W'], 'pick grey'),
+          const Hint(['Space'], 'grid'),
+          const Hint(['\\'], 'original'),
+          const Hint(['0'], 'reset'),
+          const Hint(['[', ']'], 'turn'),
+          const Hint(['H', 'V'], 'mirror'),
+          const Hint(['⇧', '←', '→'], 'pick a run'),
+          const Hint(['⇧', 'Click'], 'a run'),
           Hint([mod, 'Click'], 'one more'),
           Hint([mod, 'A'], 'all'),
           Hint([mod, 'C', 'V'], 'copy colour'),
-          Hint(['Home', 'End'], 'first, last'),
-          Hint(['Esc'], 'cancel picking'),
+          const Hint(['Home', 'End'], 'first, last'),
+          const Hint(['Esc'], 'cancel picking'),
         ],
-      Step.export => const [
-          Hint(['Click'], 'include or skip'),
+      Step.export => [
+          const Hint(['Click'], 'include or skip'),
           Hint([mod, 'A'], 'all'),
         ],
     };
@@ -156,17 +156,17 @@ class FramesStep extends StatelessWidget {
           SingleActivator(LogicalKeyboardKey.arrowRight, alt: true, shift: big): () => roll.nudgeBox(dx: big ? 10 : 1),
           SingleActivator(LogicalKeyboardKey.arrowUp, alt: true, shift: big): () => roll.nudgeBox(dy: big ? -10 : -1),
           SingleActivator(LogicalKeyboardKey.arrowDown, alt: true, shift: big): () => roll.nudgeBox(dy: big ? 10 : 1),
-          SingleActivator(LogicalKeyboardKey.arrowLeft, meta: true, shift: big): () => roll.nudgeBox(dw: big ? -10 : -1),
-          SingleActivator(LogicalKeyboardKey.arrowRight, meta: true, shift: big): () => roll.nudgeBox(dw: big ? 10 : 1),
-          SingleActivator(LogicalKeyboardKey.arrowUp, meta: true, shift: big): () => roll.nudgeBox(dh: big ? 10 : 1),
-          SingleActivator(LogicalKeyboardKey.arrowDown, meta: true, shift: big): () => roll.nudgeBox(dh: big ? -10 : -1),
+          SingleActivator(LogicalKeyboardKey.arrowLeft, meta: isMac, control: !isMac, shift: big): () => roll.nudgeBox(dw: big ? -10 : -1),
+          SingleActivator(LogicalKeyboardKey.arrowRight, meta: isMac, control: !isMac, shift: big): () => roll.nudgeBox(dw: big ? 10 : 1),
+          SingleActivator(LogicalKeyboardKey.arrowUp, meta: isMac, control: !isMac, shift: big): () => roll.nudgeBox(dh: big ? 10 : 1),
+          SingleActivator(LogicalKeyboardKey.arrowDown, meta: isMac, control: !isMac, shift: big): () => roll.nudgeBox(dh: big ? -10 : -1),
           SingleActivator(LogicalKeyboardKey.bracketLeft, shift: big): () => tilt(big ? -1 : -0.1),
           SingleActivator(LogicalKeyboardKey.bracketRight, shift: big): () => tilt(big ? 1 : 0.1),
         },
         const SingleActivator(LogicalKeyboardKey.digit0): () => roll.setAngle(0),
         const SingleActivator(LogicalKeyboardKey.keyA): roll.autoBox,
-        const SingleActivator(LogicalKeyboardKey.keyC, meta: true): roll.copyBox,
-        const SingleActivator(LogicalKeyboardKey.keyV, meta: true): roll.pasteBox,
+        SingleActivator(LogicalKeyboardKey.keyC, meta: isMac, control: !isMac): roll.copyBox,
+        SingleActivator(LogicalKeyboardKey.keyV, meta: isMac, control: !isMac): roll.pasteBox,
       },
       child: Focus(
         autofocus: true,
@@ -420,9 +420,9 @@ class AdjustStep extends StatelessWidget {
         const SingleActivator(LogicalKeyboardKey.arrowLeft, shift: true): () => roll.pick(roll.selected - 1, range: true),
         const SingleActivator(LogicalKeyboardKey.home): () => roll.select(0),
         const SingleActivator(LogicalKeyboardKey.end): () => roll.select(roll.scans.length - 1),
-        const SingleActivator(LogicalKeyboardKey.keyA, meta: true): roll.pickAll,
-        const SingleActivator(LogicalKeyboardKey.keyC, meta: true): roll.copyColour,
-        const SingleActivator(LogicalKeyboardKey.keyV, meta: true): roll.pasteColour,
+        SingleActivator(LogicalKeyboardKey.keyA, meta: isMac, control: !isMac): roll.pickAll,
+        SingleActivator(LogicalKeyboardKey.keyC, meta: isMac, control: !isMac): roll.copyColour,
+        SingleActivator(LogicalKeyboardKey.keyV, meta: isMac, control: !isMac): roll.pasteColour,
         // R G B D C S raise a slider, with ⇧ lower it; with ⌥ five clicks
         for (final (k, key) in _sliderKeys)
           for (final (shift, alt) in [(false, false), (true, false), (false, true), (true, true)])
@@ -645,7 +645,7 @@ class ExportStep extends StatelessWidget {
     final done = roll.exported;
     final sharpen = roll.adjustable && roll.sharpen != 'off' ? ', ${roll.sharpen} sharpening' : '';
     return CallbackShortcuts(
-      bindings: {const SingleActivator(LogicalKeyboardKey.keyA, meta: true): () => roll.checkAll(true)},
+      bindings: {SingleActivator(LogicalKeyboardKey.keyA, meta: isMac, control: !isMac): () => roll.checkAll(true)},
       child: Focus(
         autofocus: true,
         child: Row(children: [
@@ -734,7 +734,17 @@ class ExportStep extends StatelessWidget {
 
   /// [path] with the home folder as ~.
   static String _short(String path) {
-    final home = Platform.environment['HOME'];
-    return home != null && path.startsWith(home) ? '~${path.substring(home.length)}' : path;
+    final home = native.homeDir();
+    if (home == null || home.isEmpty) return path;
+    final cleanHome = home.replaceFirst(RegExp(r'[/\\]+$'), '');
+    if (cleanHome.isEmpty) return path;
+    final matches = Platform.isWindows
+        ? path.toLowerCase().startsWith(cleanHome.toLowerCase())
+        : path.startsWith(cleanHome);
+    if (!matches) return path;
+    if (path.length == cleanHome.length) return '~';
+    final next = path[cleanHome.length];
+    if (next != '/' && next != r'\') return path;
+    return '~${path.substring(cleanHome.length)}';
   }
 }

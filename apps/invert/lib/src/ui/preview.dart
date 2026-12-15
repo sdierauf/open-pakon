@@ -49,7 +49,11 @@ class _FramePreviewState extends State<FramePreview> {
   @override
   void didUpdateWidget(FramePreview old) {
     super.didUpdateWidget(old);
-    if (old.frame != widget.frame) _shown = null;
+    if (old.frame != widget.frame) {
+      _shown = null;
+      _aspect = null;
+      _error = null;
+    }
     _want();
   }
 
@@ -65,11 +69,11 @@ class _FramePreviewState extends State<FramePreview> {
   Future<void> _go() async {
     _asked = _key;
     _loading = true;
+    final w = widget;
     try {
-      final w = widget;
       final b = await w.roll.render(w.frame, w.edit, w.px, sharpened: w.sharpened, urgent: w.urgent);
       final aspect = await _aspectOf(b);
-      if (mounted) {
+      if (mounted && w.frame == widget.frame) {
         setState(() {
           _shown = b;
           _aspect = aspect;
@@ -77,7 +81,7 @@ class _FramePreviewState extends State<FramePreview> {
         });
       }
     } catch (e) {
-      if (mounted) setState(() => _error = e.toString());
+      if (mounted && w.frame == widget.frame) setState(() => _error = e.toString());
     } finally {
       _loading = false;
       if (_pending && mounted) {
@@ -88,12 +92,16 @@ class _FramePreviewState extends State<FramePreview> {
   }
 
   static Future<double> _aspectOf(Uint8List jpeg) async {
-    final buf = await ui.ImmutableBuffer.fromUint8List(jpeg);
-    final d = await ui.ImageDescriptor.encoded(buf);
-    final a = d.width / d.height;
-    d.dispose();
-    buf.dispose();
-    return a;
+    ui.ImmutableBuffer? buf;
+    ui.ImageDescriptor? d;
+    try {
+      buf = await ui.ImmutableBuffer.fromUint8List(jpeg);
+      d = await ui.ImageDescriptor.encoded(buf);
+      return d.width / d.height;
+    } finally {
+      d?.dispose();
+      buf?.dispose();
+    }
   }
 
   @override
@@ -125,7 +133,8 @@ class _FramePreviewState extends State<FramePreview> {
                 final from = _down;
                 _down = null;
                 if (from == null || (d.localPosition - from).distance > 8) return;
-                pick(Offset((d.localPosition.dx / c.maxWidth).clamp(0, 1), (d.localPosition.dy / c.maxHeight).clamp(0, 1)));
+                if (c.maxWidth <= 0 || c.maxHeight <= 0) return;
+                pick(Offset((d.localPosition.dx / c.maxWidth).clamp(0.0, 1.0), (d.localPosition.dy / c.maxHeight).clamp(0.0, 1.0)));
               },
               child: Image.memory(_shown!, fit: BoxFit.fill, gaplessPlayback: true, filterQuality: FilterQuality.medium),
             ),

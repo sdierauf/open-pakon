@@ -451,13 +451,25 @@ impl Env {
     }
 }
 
-fn total_ram() -> Option<u64> {
-    #[cfg(unix)]
+fn detect_ram() -> Option<u64> {
+    #[cfg(target_os = "macos")]
     {
-        let out = std::process::Command::new("sysctl").args(["-n", "hw.memsize"]).output().ok();
-        if let Some(v) = out.and_then(|o| String::from_utf8(o.stdout).ok()?.trim().parse().ok()) {
-            return Some(v);
+        extern "C" {
+            fn sysctlbyname(
+                name: *const std::ffi::c_char,
+                old: *mut std::ffi::c_void,
+                oldlen: *mut usize,
+                new: *mut std::ffi::c_void,
+                newlen: usize,
+            ) -> i32;
         }
+        let (mut v, mut len) = (0u64, std::mem::size_of::<u64>());
+        // SAFETY: a NUL-terminated name, and a u64 with its size for the answer.
+        let r = unsafe { sysctlbyname(c"hw.memsize".as_ptr(), (&mut v as *mut u64).cast(), &mut len, std::ptr::null_mut(), 0) };
+        (r == 0 && v > 0).then_some(v)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
         let mi = std::fs::read_to_string("/proc/meminfo").ok()?;
         let kb: u64 = mi.lines().find(|l| l.starts_with("MemTotal:"))?.split_whitespace().nth(1)?.parse().ok()?;
         Some(kb * 1024)
@@ -471,7 +483,14 @@ fn total_ram() -> Option<u64> {
         (unsafe { GlobalMemoryStatusEx(&mut s) } != 0).then_some(s.ullTotalPhys)
     }
     #[cfg(not(any(unix, windows)))]
-    None
+    {
+        None
+    }
+}
+
+fn total_ram() -> Option<u64> {
+    static RAM: std::sync::OnceLock<Option<u64>> = std::sync::OnceLock::new();
+    *RAM.get_or_init(detect_ram)
 }
 
 /// The OEM colour-negative path's inputs.
@@ -1575,6 +1594,19 @@ pub fn export_frames(env: &Env, req: &ExportRequest, progress: Option<Progress>)
     })
 }
 
+/// Cached Rayon thread pools keyed by thread count so export workers keep
+/// their thread-local [`dice::Dice`] instances and JIT caches warm across exports.
+fn export_pool(workers: usize) -> Result<std::sync::Arc<rayon::ThreadPool>, String> {
+    static POOLS: std::sync::OnceLock<Mutex<HashMap<usize, std::sync::Arc<rayon::ThreadPool>>>> = std::sync::OnceLock::new();
+    let m = POOLS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Some(p) = lock(m).get(&workers) {
+        return Ok(p.clone());
+    }
+    let built = std::sync::Arc::new(rayon::ThreadPoolBuilder::new().num_threads(workers).build().map_err(|e| e.to_string())?);
+    let mut g = lock(m);
+    Ok(g.entry(workers).or_insert_with(|| built).clone())
+}
+
 /// [`export_frames`] with each frame handed to `save` as it is rendered (on the worker that rendered it),
 /// instead of written into the work folder: the caller writes what it needs, where it needs it. Gives what
 /// `save` gave, in the request's order.
@@ -1654,10 +1686,10 @@ pub fn export_frames_with<T: Send>(
     };
 
     let cpus = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
-    let workers = n.min(cpus).min(env.export_workers(ir_rib.is_some())).max(1);
+    let workers = cpus.min(env.export_workers(ir_rib.is_some())).max(1);
     let what = if ir_rib.is_some() { " (removing dust)" } else { "" };
     emit(progress, &format!("Exporting {n} frames{what}"), 0.0);
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(workers).build().map_err(|e| e.to_string())?;
+    let pool = export_pool(workers)?;
     let done = std::sync::atomic::AtomicUsize::new(0);
     let results: Vec<Result<T, String>> = pool.install(|| {
         use rayon::prelude::*;

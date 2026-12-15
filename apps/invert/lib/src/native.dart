@@ -60,12 +60,16 @@ class PakonError implements Exception {
 }
 
 String _take(Pointer<Utf8> p) {
-  final s = p.toDartString();
-  _freeString(p);
-  return s;
+  if (p == nullptr) return '';
+  try {
+    return p.toDartString();
+  } finally {
+    _freeString(p);
+  }
 }
 
 Map<String, dynamic> _result(String json) {
+  if (json.isEmpty) throw PakonError('failed');
   final v = jsonDecode(json) as Map<String, dynamic>;
   if (v['ok'] != true) throw PakonError(v['error'] as String? ?? 'failed');
   return v;
@@ -76,15 +80,22 @@ Future<String> _off(String Function(int cb) call, int cb) => Isolate.run(() => c
 
 /// Runs [call] (given the callback's address) off this isolate, with [progress] fed meanwhile.
 Future<Map<String, dynamic>> _withProgress(Progress? progress, String Function(int cb) call) async {
+  var sawMsg = false;
   final listener = NativeCallable<_ProgressC>.listener((Pointer<Utf8> step, double pct) {
+    sawMsg = true;
     final s = _take(step);
     progress?.call(s, pct);
   });
   try {
     return _result(await _off(call, listener.nativeFunction.address));
   } finally {
-    // the listener may still have messages queued: let them run first
-    await Future<void>.delayed(Duration.zero);
+    // Let queued listener messages drain across microtask/event turns so every CString is freed before closing.
+    await Future<void>.microtask(() {});
+    for (var i = 0; i < 20; i++) {
+      sawMsg = false;
+      await Future<void>.delayed(i == 0 ? const Duration(milliseconds: 10) : const Duration(milliseconds: 5));
+      if (!sawMsg) break;
+    }
     listener.close();
   }
 }
@@ -92,8 +103,13 @@ Future<Map<String, dynamic>> _withProgress(Progress? progress, String Function(i
 /// The last part of [path], a folder or file, with / or \\ (Windows) between parts.
 String baseName(String path) => path.split(RegExp(r'[/\\]+')).lastWhere((p) => p.isNotEmpty, orElse: () => path);
 
-/// The user's home folder.
-String? homeDir() => Platform.environment[Platform.isWindows ? 'USERPROFILE' : 'HOME'];
+/// The user's home folder, or null if unset.
+String? homeDir() {
+  final h = Platform.isWindows
+      ? (Platform.environment['USERPROFILE'] ?? Platform.environment['HOME'])
+      : (Platform.environment['HOME'] ?? Platform.environment['USERPROFILE']);
+  return (h == null || h.isEmpty) ? null : h;
+}
 
 /// Where the colour engine's resources (oem/, profiles/) are: in the app's Flutter assets (the bundle's on
 /// macOS, data\ beside the .exe on Windows).
@@ -110,11 +126,16 @@ String resourcesDir() {
 /// `--dart-define=WORK=/path`.
 String workDir() {
   const override = String.fromEnvironment('WORK');
-  final dir = Directory(override.isNotEmpty
-      ? override
-      : Platform.isWindows
-          ? '${Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path}\\pakon-invert\\work'
-          : '${Platform.environment['HOME']}/Library/Caches/pakon-invert/work');
+  final String path;
+  if (override.isNotEmpty) {
+    path = override;
+  } else if (Platform.isWindows) {
+    path = '${Platform.environment['LOCALAPPDATA'] ?? Directory.systemTemp.path}\\pakon-invert\\work';
+  } else {
+    final home = homeDir();
+    path = home != null ? '$home/Library/Caches/pakon-invert/work' : '${Directory.systemTemp.path}/pakon-invert/work';
+  }
+  final dir = Directory(path);
   dir.createSync(recursive: true);
   return dir.path;
 }
@@ -165,10 +186,15 @@ Future<Map<String, dynamic>> setEngine(String engine, Progress progress) {
 
 /// Bytes the library handed out, copied and given back; or its error.
 Object _bytes(Pointer<Uint8> p, int len) {
-  if (p == nullptr) return _take(_lastError());
-  final bytes = Uint8List.fromList(p.asTypedList(len));
-  _freeBytes(p, len);
-  return bytes;
+  if (p == nullptr) {
+    final err = _take(_lastError());
+    return err.isEmpty ? 'failed' : err;
+  }
+  try {
+    return Uint8List.fromList(p.asTypedList(len));
+  } finally {
+    _freeBytes(p, len);
+  }
 }
 
 /// Frame [i] rendered with [edit] (see Edit.toJson), its long side at [px] or under, as JPEG bytes.
