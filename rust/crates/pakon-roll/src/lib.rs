@@ -1185,6 +1185,7 @@ impl ExportRequest {
 #[derive(Debug, Clone, Serialize)]
 pub struct FrameFiles {
     pub index: usize,
+    pub raw_dng: PathBuf,
     pub raw_tiff: PathBuf,
     pub tiff: PathBuf,
     pub jpg: PathBuf,
@@ -1581,12 +1582,88 @@ fn rot_k(rotate: i32) -> usize {
     rotate.div_euclid(90).rem_euclid(4) as usize
 }
 
+/// Extra ribbon rows included on each side of a frame's Linear DNG so external inverters receive real
+/// unexposed inter-frame film-base borders without crossing into adjacent frames.
+const RAW_REBATE_PX: usize = 24;
+
+/// For each box `(a, b)` on a ribbon of `rows` rows, return `((a_raw, b_raw), pad_l)` expanded into the
+/// real inter-frame gaps by up to [`RAW_REBATE_PX`] on each side, never crossing past the midpoint to a
+/// neighbouring box.
+fn expanded_raw_rows(rows: usize, frame_rows: &[(usize, usize)]) -> Vec<((usize, usize), usize)> {
+    frame_rows
+        .iter()
+        .map(|&(a, b)| {
+            let prev_end = frame_rows.iter().filter(|&&(_, eb)| eb <= a).map(|&(_, eb)| eb).max().unwrap_or(0);
+            let next_start = frame_rows.iter().filter(|&&(ea, _)| ea >= b).map(|&(ea, _)| ea).min().unwrap_or(rows);
+            let pad_l = ((a - prev_end) / 2).min(RAW_REBATE_PX);
+            let pad_r = ((next_start - b) / 2).min(RAW_REBATE_PX);
+            ((a - pad_l, b + pad_r), pad_l)
+        })
+        .collect()
+}
+
+/// Measure true clear film base (`Dmin`) directly from the unexposed inter-frame gaps between boxes
+/// (central 60% of each gap and central 60% across frame height), avoiding blown highlights or bright edges
+/// inside active frames. Returns `None` if no inter-frame gaps exist (e.g. single-frame or abutting crops).
+pub fn measure_interframe_dmin(rgb: ArrayView3<u16>, frame_rows: &[(usize, usize)]) -> Option<[f64; 3]> {
+    let (_, cols, _) = rgb.dim();
+    if frame_rows.len() < 2 || cols < 10 {
+        return None;
+    }
+    let mut sorted = frame_rows.to_vec();
+    sorted.sort_by_key(|&(a, _)| a);
+    let c0 = cols / 5;
+    let c1 = (cols - c0).max(c0 + 1);
+    let mut per_gap: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+    for pair in sorted.windows(2) {
+        let gap_start = pair[0].1;
+        let gap_end = pair[1].0;
+        if gap_end < gap_start + 6 {
+            continue;
+        }
+        let trim = ((gap_end - gap_start) / 5).max(1);
+        let r0 = gap_start + trim;
+        let r1 = gap_end - trim;
+        if r1 <= r0 {
+            continue;
+        }
+        let mut ch: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for r in r0..r1 {
+            for x in (c0..c1).step_by(4) {
+                for c in 0..3 {
+                    let v = rgb[(r, x, c)] as f32;
+                    if v > 4000.0 && v < 63000.0 {
+                        ch[c].push(v);
+                    }
+                }
+            }
+        }
+        if ch.iter().all(|v| !v.is_empty()) {
+            for c in 0..3 {
+                per_gap[c].push(pakon_image::stats::median(&mut ch[c]));
+            }
+        }
+    }
+    if per_gap[0].is_empty() {
+        return None;
+    }
+    Some(std::array::from_fn(|c| pakon_image::stats::median(&mut per_gap[c]) as f64))
+}
+
 /// One exported frame, as [`export_frames_with`] hands it over.
 pub struct Exported<'a> {
     /// 1-based, in the request's order.
     pub index: usize,
-    /// The negative as rendered (cleaned and turned, 16-bit, uninverted).
+    /// The negative as rendered (confirmed crop, cleaned and turned, 16-bit, uninverted).
     pub negative: ArrayView3<'a, u16>,
+    /// The raw negative expanded slightly into the real inter-frame film-base borders (cleaned and turned)
+    /// for Linear DNG output.
+    pub raw_negative: ArrayView3<'a, u16>,
+    /// Roll-wide clear film base (`Dmin`) measured from the real inter-frame gaps (falling back to `req.base`),
+    /// or `None` for slide film.
+    pub raw_base: Option<[f64; 3]>,
+    /// Film type of the roll.
+    pub film: FilmKind,
     /// The 16-bit positive.
     pub positive: Picture16<'a>,
     /// Its 8-bit rendering.
@@ -1598,7 +1675,7 @@ pub struct Exported<'a> {
 }
 
 /// Stage 2: crop the cached ribbon at each centre, remove dust, balance,
-/// render and write the TIFFs and JPEGs. Frames render in parallel, as many
+/// render and write the Linear DNGs, TIFFs, and JPEGs. Frames render in parallel, as many
 /// as memory allows.
 pub fn export_frames(env: &Env, req: &ExportRequest, progress: Option<Progress>) -> Result<Vec<FrameFiles>, String> {
     std::fs::create_dir_all(&env.work_dir).map_err(|e| format!("{}: {e}", env.work_dir.display()))?;
@@ -1607,13 +1684,16 @@ pub fn export_frames(env: &Env, req: &ExportRequest, progress: Option<Progress>)
         let k = f.index;
         let files = FrameFiles {
             index: k,
+            raw_dng: env.work_dir.join(format!("frame_{k:02}_raw.dng")),
             raw_tiff: env.work_dir.join(format!("frame_{k:02}_raw.tif")),
             tiff: env.work_dir.join(format!("frame_{k:02}.tif")),
             jpg: env.work_dir.join(format!("frame_{k:02}.jpg")),
             thumb: env.work_dir.join(format!("thumb_{k:02}.jpg")),
             sheet_turn: f.sheet_turn,
         };
-        // raw negative (uninverted, 16-bit), for inverting in another tool
+        // corrected 16-bit Linear DNG with real expanded inter-frame borders (default raw output for NLP/ACR)
+        output::write_linear_dng(&files.raw_dng, f.raw_negative, f.raw_base, f.film == FilmKind::C41, f.dx)?;
+        // raw negative (uninverted, 16-bit), kept for Pakon planar export and legacy workflows
         output::write_tiff16_raw(&files.raw_tiff, &Picture16::Rgb(f.negative), f.dx)?;
         output::write_tiff16(&files.tiff, &f.positive, f.dx)?;
         output::write_jpeg(&files.jpg, f.rendered, 92, f.dx)?;
@@ -1648,8 +1728,15 @@ pub fn export_frames_with<T: Send>(
     let rgb = npy.view3()?;
     let base_k = rot_k(req.rotate);
     let n = req.centres.len();
-    let frame_rows = req.frame_rows(rgb.len_of(Axis(0)));
+    let rows = rgb.len_of(Axis(0));
+    let frame_rows = req.frame_rows(rows);
     let crops = row_views(rgb, &frame_rows);
+    let raw_expanded = expanded_raw_rows(rows, &frame_rows);
+    let raw_base = if req.film == FilmKind::Slide {
+        None
+    } else {
+        measure_interframe_dmin(rgb, &frame_rows).or_else(|| Some(req.base.map(|v| v as f64)))
+    };
 
     let ir_npy = if req.ice && req.film != FilmKind::Bw && env.ir_ribbon_path().is_file() {
         Some(Npy::open(&env.ir_ribbon_path())?)
@@ -1679,10 +1766,9 @@ pub fn export_frames_with<T: Send>(
     let roll = req.roll_rows(rgb.len_of(Axis(0))).map(|r| row_views(rgb, &r));
     let renderer = Renderer::new(env, req, &crops, roll.as_deref(), progress)?;
 
-    // frame `i` with its dust removed (when there is an IR plane), None without
-    let clean = |i: usize, part: ArrayView3<u16>| -> Result<Option<Array3<u16>>, String> {
+    // ribbon range `[a, b)` with its dust removed (when there is an IR plane), None without
+    let clean = |i: usize, (a, b): (usize, usize), part: ArrayView3<u16>| -> Result<Option<Array3<u16>>, String> {
         let Some(ir_rib) = &ir_rib else { return Ok(None) };
-        let (a, b) = frame_rows[i];
         let ir = ir_rib.slice(s![a..b, ..]);
         let (out, mask) = if use_dice {
             dice::with_thread_dice(&env.dice_dll, |d| dice::clean_frame(d, part, ir, req.film != FilmKind::Slide))?
@@ -1696,16 +1782,22 @@ pub fn export_frames_with<T: Send>(
 
     let render = |i: usize| -> Result<T, String> {
         let orient = req.orient.as_ref().and_then(|o| o.get(i).copied()).unwrap_or_default();
-        // one copy of the frame: turned straight from the ribbon (or from the cleaned frame)
-        let part = match clean(i, crops[i])? {
-            Some(cleaned) => orient.apply(cleaned.view(), base_k).as_standard_layout().into_owned(),
-            None => orient.apply(crops[i], base_k).as_standard_layout().into_owned(),
-        };
+        let (a, b) = frame_rows[i];
+        let ((a_raw, b_raw), pad_l) = raw_expanded[i];
+        let raw_slice = rgb.slice(s![a_raw..b_raw, .., ..]);
+        let cleaned = clean(i, (a_raw, b_raw), raw_slice)?;
+        let raw_unturned = cleaned.as_ref().map(|c| c.view()).unwrap_or(raw_slice);
+        let inner_unturned = raw_unturned.slice(s![pad_l..pad_l + (b - a), .., ..]);
+        let raw_part = orient.apply(raw_unturned, base_k).as_standard_layout().into_owned();
+        let part = orient.apply(inner_unturned, base_k).as_standard_layout().into_owned();
         let adj = req.adjustments.as_ref().and_then(|a| a.get(i).copied().flatten());
         let (pos, rendered) = renderer.render(i, part.view(), adj.as_ref())?;
         save(&Exported {
             index: i + 1,
             negative: part.view(),
+            raw_negative: raw_part.view(),
+            raw_base,
+            film: req.film,
             positive: pos.picture(),
             rendered: rendered.view(),
             sheet_turn: orient.sheet_turn(),
@@ -2485,5 +2577,33 @@ mod tests {
         assert!(std::fs::read(&warm_frames[0].jpg).unwrap().windows(14).any(|w| w == b"ICC_PROFILE\0\x01\x01"));
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn expanded_raw_rows_and_interframe_dmin_respect_gaps() {
+        // Two 100-row frames separated by a 54-row unexposed inter-frame gap (rows 150..204)
+        let boxes = vec![(50usize, 150usize), (204usize, 304usize)];
+        let exp = expanded_raw_rows(400, &boxes);
+        // Each side expands by min(24, half_gap) = 24 without crossing the gap midpoint (177)
+        assert_eq!(exp[0], ((26, 174), 24));
+        assert_eq!(exp[1], ((180, 328), 24));
+
+        // Tight 10-row gap only expands by 5 on the shared side
+        let tight = vec![(50usize, 150usize), (160usize, 260usize)];
+        let exp_tight = expanded_raw_rows(400, &tight);
+        assert_eq!(exp_tight[0], ((26, 155), 24));
+        assert_eq!(exp_tight[1], ((155, 284), 5));
+
+        // Synthetic ribbon: bright 60000 inside frames, real clear film base [43700, 29300, 28300] in gap
+        let mut rgb = Array3::<u16>::from_elem((400, 20, 3), 20000);
+        for r in 150..204 {
+            for x in 0..20 {
+                rgb[(r, x, 0)] = 43700;
+                rgb[(r, x, 1)] = 29300;
+                rgb[(r, x, 2)] = 28300;
+            }
+        }
+        let dmin = measure_interframe_dmin(rgb.view(), &boxes).expect("inter-frame dmin");
+        assert_eq!(dmin, [43700.0, 29300.0, 28300.0]);
     }
 }

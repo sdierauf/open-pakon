@@ -673,8 +673,9 @@ fn save_format_of(fmt: &str) -> Option<(&'static str, &'static str, &'static str
     match fmt {
         "jpeg" => Some(("jpeg", "jpg", "JPEGs")),             // rendered positive
         "tiff" => Some(("tiff", "tif", "TIFFs")),             // 16-bit positive
-        "nlp" => Some(("nlp", "tif", "NLP TIFFs")),           // 16-bit calibrated sRGB negative for NLP
-        "raw" => Some(("raw", "tif", "raw negatives")),       // 16-bit, uninverted linear
+        "raw" => Some(("raw", "dng", "raw DNGs")),            // 16-bit camera-adapted Linear DNG (default raw)
+        "raw_tiff" => Some(("raw_tiff", "tif", "raw TIFFs")), // 16-bit uninverted linear raw TIFF
+        "nlp" => Some(("nlp", "tif", "NLP TIFFs")),           // 16-bit calibrated ProPhoto negative TIFF
         "planar" => Some(("planar", "raw", "Pakon raws")),    // the raw negatives as the Pakon software saves them
         _ => None,
     }
@@ -737,6 +738,7 @@ fn save_frames(env: &pakon_roll::Env, out: &Path, frames: &[FrameFiles], fmt: &s
         let from = match fmt {
             "jpeg" => &f.jpg,
             "tiff" => &f.tiff,
+            "raw" => &f.raw_dng,
             _ => &f.raw_tiff,
         };
         std::fs::copy(from, to).map_err(io)?;
@@ -896,7 +898,7 @@ mod tests {
                     std::fs::write(&p, format!("{i}{ext}")).unwrap();
                     p
                 };
-                FrameFiles { index: i, raw_tiff: file("_raw.tif"), tiff: file(".tif"), jpg: file(".jpg"), thumb: file("_t.jpg"), sheet_turn: 0 }
+                FrameFiles { index: i, raw_dng: file("_raw.dng"), raw_tiff: file("_raw.tif"), tiff: file(".tif"), jpg: file(".jpg"), thumb: file("_t.jpg"), sheet_turn: 0 }
             })
             .collect();
         let out = d.join("order");
@@ -912,12 +914,15 @@ mod tests {
         assert!(!out.join("tiff").join("frame_09.tif").exists());
         assert!(out.join("tiff").join("notes.txt").exists());
         let r = save_frames(&env, &out, &frames, "raw", None, &progress).unwrap();
-        assert_eq!(r["what"], "raw negatives");
-        assert_eq!(std::fs::read_to_string(out.join("raw").join("frame_01.tif")).unwrap(), "1_raw.tif");
+        assert_eq!(r["what"], "raw DNGs");
+        assert_eq!(std::fs::read_to_string(out.join("raw").join("frame_01.dng")).unwrap(), "1_raw.dng");
+        let r = save_frames(&env, &out, &frames, "raw_tiff", None, &progress).unwrap();
+        assert_eq!(r["what"], "raw TIFFs");
+        assert_eq!(std::fs::read_to_string(out.join("raw_tiff").join("frame_01.tif")).unwrap(), "1_raw.tif");
         assert_eq!(steps.lock().unwrap().last().unwrap(), &("Saved".to_string(), 1.0));
         assert!(save_frames(&env, &out, &frames, "bmp", None, &progress).is_err());
 
-        // NLP TIFFs transform the raw negative into a calibrated, ICC-tagged 16-bit sRGB TIFF
+        // NLP TIFFs transform the raw negative into a calibrated, ICC-tagged 16-bit ProPhoto TIFF
         let write_tiny_raw_tiff = |p: &Path, px: [u16; 3]| {
             // Minimal valid 1x1 uncompressed 16-bit RGB little-endian TIFF matching read_tiff16_rgb
             let mut b = Vec::new();

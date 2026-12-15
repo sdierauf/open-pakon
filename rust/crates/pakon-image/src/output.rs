@@ -204,6 +204,101 @@ pub fn srgb_icc_profile() -> Vec<u8> {
     PROFILE.get_or_init(build_srgb_icc_profile).clone()
 }
 
+fn icc_gamma18_curv_tag() -> Vec<u8> {
+    // ICC u8Fixed8Number: 1.8 * 256 = 460.8 -> 461 (0x01CD = 1.80078125, matching ROMM / romm.pf).
+    let mut b = Vec::with_capacity(14);
+    b.extend_from_slice(b"curv");
+    b.extend_from_slice(&[0u8; 4]);
+    b.extend_from_slice(&1u32.to_be_bytes());
+    b.extend_from_slice(&0x01CDu16.to_be_bytes());
+    b
+}
+
+fn build_prophoto_icc_profile() -> Vec<u8> {
+    let desc = icc_desc_tag(b"ProPhoto RGB (ROMM)\0");
+    let cprt = icc_text_tag(b"Public Domain\0");
+    let wtpt = icc_xyz_tag([0x0000_F6D6, 0x0001_0000, 0x0000_D32D]); // D50
+    let r_xyz = icc_xyz_tag([0.79767, 0.28804, 0.00000].map(s15_fixed16));
+    let g_xyz = icc_xyz_tag([0.13519, 0.71188, 0.00000].map(s15_fixed16));
+    let b_xyz = icc_xyz_tag([0.03134, 0.00009, 0.82491].map(s15_fixed16));
+    let trc = icc_gamma18_curv_tag();
+
+    let mut out = Vec::with_capacity(512);
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&0x0210_0000u32.to_be_bytes());
+    out.extend_from_slice(b"mntr");
+    out.extend_from_slice(b"RGB ");
+    out.extend_from_slice(b"XYZ ");
+    for v in [2026u16, 1, 1, 0, 0, 0] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    out.extend_from_slice(b"acsp");
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&[0u8; 8]);
+    out.extend_from_slice(&0u32.to_be_bytes());
+    for v in [0x0000_F6D6i32, 0x0001_0000, 0x0000_D32D] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    out.extend_from_slice(&[0u8; 4]);
+    out.extend_from_slice(&[0u8; 16]);
+    out.extend_from_slice(&[0u8; 28]);
+    debug_assert_eq!(out.len(), 128);
+
+    const TAG_COUNT: usize = 9;
+    let data_start = 128 + 4 + TAG_COUNT * 12;
+    let mut data = Vec::new();
+    let mut entries: [([u8; 4], u32, u32); TAG_COUNT] = [([0; 4], 0, 0); TAG_COUNT];
+    let mut push_data = |payload: &[u8]| -> (u32, u32) {
+        let off = (data_start + data.len()) as u32;
+        data.extend_from_slice(payload);
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+        (off, payload.len() as u32)
+    };
+
+    for (idx, (sig, payload)) in [
+        (*b"desc", desc.as_slice()),
+        (*b"cprt", cprt.as_slice()),
+        (*b"wtpt", wtpt.as_slice()),
+        (*b"rXYZ", r_xyz.as_slice()),
+        (*b"gXYZ", g_xyz.as_slice()),
+        (*b"bXYZ", b_xyz.as_slice()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (off, sz) = push_data(payload);
+        entries[idx] = (sig, off, sz);
+    }
+    let (trc_off, trc_sz) = push_data(&trc);
+    entries[6] = (*b"rTRC", trc_off, trc_sz);
+    entries[7] = (*b"gTRC", trc_off, trc_sz);
+    entries[8] = (*b"bTRC", trc_off, trc_sz);
+
+    out.extend_from_slice(&(TAG_COUNT as u32).to_be_bytes());
+    for (sig, off, sz) in entries {
+        out.extend_from_slice(&sig);
+        out.extend_from_slice(&off.to_be_bytes());
+        out.extend_from_slice(&sz.to_be_bytes());
+    }
+    out.extend_from_slice(&data);
+
+    let total = out.len() as u32;
+    out[0..4].copy_from_slice(&total.to_be_bytes());
+    out
+}
+
+/// Clean-room ProPhoto RGB (ROMM) ICC v2.1 profile (cached).
+pub fn prophoto_icc_profile() -> Vec<u8> {
+    static PROFILE: OnceLock<Vec<u8>> = OnceLock::new();
+    PROFILE.get_or_init(build_prophoto_icc_profile).clone()
+}
+
 /// An uncompressed baseline TIFF, 16 bits per sample, one strip, little
 /// endian; with a film, its name as ImageDescription and the XMP packet
 /// (tag 700), as `dx.tiff_kwargs` gives tifffile. Positive RGB pictures also
@@ -316,17 +411,16 @@ fn write_tiff16_with_icc(path: &Path, pic: &Picture16, film: Option<&Film>, icc:
 }
 
 /// Convert a flat-fielded Pakon raw negative (16-bit linear, dark = `RAW_BLACK`, open gate = `64300`) into a
-/// clean 16-bit sRGB-encoded negative TIFF tailored for Negative Lab Pro and other external inverters:
+/// clean 16-bit ProPhoto RGB (ROMM) encoded negative TIFF tailored for Negative Lab Pro and external inverters:
 ///
 /// 1. Subtracts `RAW_BLACK` (300) so dense highlights do not carry an additive flare pedestal.
 /// 2. When `negmat` is provided (colour negative), transforms exact floating-point density through the
 ///    scanner's 3×10 EEPROM `NegMatrix` (correcting the Pakon's narrowband LED crosstalk and per-channel
 ///    density slopes) and converts calibrated printing density back to linear transmittance.
-/// 3. Normalizes consistently across the roll to `base` (when valid, mapping clear film base to `0.95`
-///    linear with 5% headroom so slightly clearer edges never clip, and neutralizing the base so ICC
-///    working-space conversions introduce zero cross-channel tint); otherwise normalizes to open gate.
-/// 4. Encodes with the exact sRGB transfer function so both ICC-aware apps and apps assuming gamma ~2.2
-///    recover exact linear transmittance without double-gamma contrast distortion.
+/// 3. Normalizes consistently across the roll to `base` (mapping clear film base to `0.95` linear with 5%
+///    headroom); otherwise normalizes to open gate.
+/// 4. Encodes with the ROMM / ProPhoto RGB gamma 1.8 transfer function so ProPhoto-native inverters
+///    (such as Negative Lab Pro) avoid destructive `sRGB -> ProPhoto` cross-channel mixing before inversion.
 pub fn nlp_negative(raw: ArrayView3<u16>, negmat: Option<&Matrix>, base: Option<[f64; 3]>) -> Array3<u16> {
     const OPEN_GATE: f32 = 64300.0;
     const OPEN_SPAN: f32 = 64000.0;
@@ -351,7 +445,7 @@ pub fn nlp_negative(raw: ArrayView3<u16>, negmat: Option<&Matrix>, base: Option<
             for c in 0..3 {
                 let d_cal = (colour::poly(&m[c], d[0], d[1], d[2]) - rpd_ref[c]) / 1000.0;
                 let t = (scale * 10.0f32.powf(-d_cal)).clamp(0.0, 1.0);
-                o[c] = linear_to_srgb(t);
+                o[c] = linear_to_prophoto(t);
             }
         });
     } else {
@@ -362,17 +456,271 @@ pub fn nlp_negative(raw: ArrayView3<u16>, negmat: Option<&Matrix>, base: Option<
         Zip::from(out.lanes_mut(Axis(2))).and(raw.lanes(Axis(2))).par_for_each(|mut o, p| {
             for c in 0..3 {
                 let t = (scale * (p[c] as f32 - crate::RAW_BLACK) / denom[c]).clamp(0.0, 1.0);
-                o[c] = linear_to_srgb(t);
+                o[c] = linear_to_prophoto(t);
             }
         });
     }
     out
 }
 
-/// Write an NLP-ready 16-bit sRGB-encoded negative TIFF with an embedded sRGB ICC profile and DX metadata.
+/// Write an NLP-ready 16-bit ProPhoto RGB negative TIFF with an embedded ROMM ICC profile and DX metadata.
 pub fn write_nlp_tiff16(path: &Path, raw: ArrayView3<u16>, negmat: Option<&Matrix>, base: Option<[f64; 3]>, film: Option<&Film>) -> Result<(), String> {
     let prepared = nlp_negative(raw, negmat, base);
-    write_tiff16(path, &Picture16::Rgb(prepared.view()), film)
+    let icc = prophoto_icc_profile();
+    write_tiff16_with_icc(path, &Picture16::Rgb(prepared.view()), film, Some(&icc))
+}
+
+/// Empirical 3×3 optical-density matrix mapping Pakon F-135+ narrowband Status-M LED density (~655/530/455 nm)
+/// to broadband camera-sensor optical density, derived from paired multi-frame C-41 scans.
+const PAKON_TO_CAMERA_DENSITY: [[f64; 3]; 3] = [
+    [0.5011, 0.1671, -0.0107],
+    [0.1666, 0.4723, 0.1775],
+    [-0.0184, -0.0710, 1.0227],
+];
+
+/// D65-normalized ColorMatrix (`XYZ_D65 -> CameraRGB`) giving camera-like chroma separation with minimal
+/// green-into-red crosstalk (reproducing tungsten-balanced negative camera colorimetry at neutral `AsShotNeutral`).
+const CM_PAKON_CAM_D65: [f64; 9] = [
+    1.5885, -0.3118, -0.1819,
+    -0.4282, 1.3041, 0.0946,
+    -0.1258, 0.2979, 0.7547,
+];
+
+/// D65-normalized neutral ColorMatrix (`XYZ_D65 -> ProPhoto RGB`) for B&W / slide Linear DNGs.
+const CM_PROPHOTO_D65: [f64; 9] = [
+    1.4032, -0.2231, -0.1016,
+    -0.5263, 1.4817, 0.0170,
+    -0.0112, 0.0182, 0.9114,
+];
+
+/// Convert a flat-fielded Pakon raw frame (16-bit linear, `RAW_BLACK = 300`, open gate `64300`) into
+/// 16-bit linear camera-adapted transmittance for a 3-channel Linear DNG:
+///
+/// - For C-41 colour negatives (`c41 = true`), maps optical density relative to `base` (the roll's unexposed
+///   inter-frame film base) through [`PAKON_TO_CAMERA_DENSITY`] and back to linear transmittance with 5%
+///   headroom (`0.95` at film base), preserving full 16-bit shadow gradation without clipping.
+/// - For B&W / slide (`c41 = false`), subtracts `RAW_BLACK` and normalizes cleanly to `base` (or open gate).
+pub fn pakon_camera_dng_pixels(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool) -> Array3<u16> {
+    const OPEN_SPAN: f64 = 64000.0;
+    const BASE_HEADROOM: f64 = 0.95;
+
+    let base_ok = base.filter(|b| b.iter().all(|&v| v > 4000.0 && v < 64000.0));
+    let (denom, scale) = match base_ok {
+        Some(b) => ([b[0] - crate::RAW_BLACK as f64, b[1] - crate::RAW_BLACK as f64, b[2] - crate::RAW_BLACK as f64], BASE_HEADROOM),
+        None => ([OPEN_SPAN; 3], 1.0),
+    };
+
+    let mut out = Array3::<u16>::zeros(raw.dim());
+    if c41 {
+        Zip::from(out.lanes_mut(Axis(2))).and(raw.lanes(Axis(2))).par_for_each(|mut o, p| {
+            let dr = [
+                (denom[0] / (p[0] as f64 - crate::RAW_BLACK as f64).max(1.0)).log10(),
+                (denom[1] / (p[1] as f64 - crate::RAW_BLACK as f64).max(1.0)).log10(),
+                (denom[2] / (p[2] as f64 - crate::RAW_BLACK as f64).max(1.0)).log10(),
+            ];
+            for c in 0..3 {
+                let w = &PAKON_TO_CAMERA_DENSITY[c];
+                let dc = w[0] * dr[0] + w[1] * dr[1] + w[2] * dr[2];
+                let t = (scale * 10.0f64.powf(-dc)).clamp(0.0, 1.0);
+                o[c] = (t * 65535.0).round().clamp(0.0, 65535.0) as u16;
+            }
+        });
+    } else {
+        Zip::from(out.lanes_mut(Axis(2))).and(raw.lanes(Axis(2))).par_for_each(|mut o, p| {
+            for c in 0..3 {
+                let t = (scale * (p[c] as f64 - crate::RAW_BLACK as f64) / denom[c]).clamp(0.0, 1.0);
+                o[c] = (t * 65535.0).round().clamp(0.0, 65535.0) as u16;
+            }
+        });
+    }
+    out
+}
+
+fn dng_srats(vals: &[f64]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(vals.len() * 8);
+    for &v in vals {
+        let num = (v * 10000.0).round() as i32;
+        b.extend_from_slice(&num.to_le_bytes());
+        b.extend_from_slice(&10000i32.to_le_bytes());
+    }
+    b
+}
+
+fn dng_rats(vals: &[f64]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(vals.len() * 8);
+    for &v in vals {
+        let num = (v * 10000.0).round().max(0.0) as u32;
+        b.extend_from_slice(&num.to_le_bytes());
+        b.extend_from_slice(&10000u32.to_le_bytes());
+    }
+    b
+}
+
+fn linear_dng_header(w: usize, h: usize, c41: bool, film: Option<&Film>) -> Vec<u8> {
+    let pixels = w * h * 6;
+    let short = |v: u16| v.to_le_bytes().to_vec();
+    let shorts = |vs: &[u16]| vs.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let long = |v: u32| v.to_le_bytes().to_vec();
+    let longs = |vs: &[u32]| vs.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let ascii = |s: &str| {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    };
+
+    let cm = if c41 { &CM_PAKON_CAM_D65 } else { &CM_PROPHOTO_D65 };
+    let mut tags: Vec<Tag> = Vec::with_capacity(32);
+    tags.push((254, 4, 1, long(0))); // NewSubfileType = full-resolution
+    tags.push((256, 4, 1, long(w as u32)));
+    tags.push((257, 4, 1, long(h as u32)));
+    tags.push((258, 3, 3, shorts(&[16, 16, 16])));
+    tags.push((259, 3, 1, short(1))); // Uncompressed
+    tags.push((262, 3, 1, short(34892))); // Photometric = LinearRaw
+    if let Some(name) = film.and_then(|f| f.name.as_ref()) {
+        let b = ascii(name);
+        tags.push((270, 2, b.len() as u32, b));
+    }
+    let make = ascii("Kodak");
+    tags.push((271, 2, make.len() as u32, make));
+    let model = ascii("Pakon F-135+");
+    tags.push((272, 2, model.len() as u32, model));
+    tags.push((273, 4, 1, long(0))); // StripOffsets, patched below
+    tags.push((274, 3, 1, short(1))); // Orientation = top-left
+    tags.push((277, 3, 1, short(3))); // SamplesPerPixel = 3
+    tags.push((278, 4, 1, long(h as u32))); // RowsPerStrip
+    tags.push((279, 4, 1, long(pixels as u32))); // StripByteCounts
+    tags.push((284, 3, 1, short(1))); // PlanarConfiguration = chunky
+    let sw = ascii("OpenPakon");
+    tags.push((305, 2, sw.len() as u32, sw));
+    tags.push((339, 3, 3, shorts(&[1, 1, 1]))); // SampleFormat = unsigned int
+    if let Some(f) = film {
+        let x = film::xmp(f);
+        tags.push((700, 1, x.len() as u32, x));
+    }
+    tags.push((50706, 1, 4, vec![1, 4, 0, 0])); // DNGVersion 1.4.0.0
+    tags.push((50707, 1, 4, vec![1, 1, 0, 0])); // DNGBackwardVersion 1.1.0.0
+    let ucm = ascii("Kodak Pakon F-135+");
+    tags.push((50708, 2, ucm.len() as u32, ucm));
+    tags.push((50714, 4, 3, longs(&[0, 0, 0]))); // BlackLevel (already subtracted)
+    tags.push((50717, 4, 3, longs(&[65535, 65535, 65535]))); // WhiteLevel
+    tags.push((50718, 5, 2, dng_rats(&[1.0, 1.0]))); // DefaultScale
+    tags.push((50719, 4, 2, longs(&[0, 0]))); // DefaultCropOrigin
+    tags.push((50720, 4, 2, longs(&[w as u32, h as u32]))); // DefaultCropSize
+    tags.push((50721, 10, 9, dng_srats(cm))); // ColorMatrix1
+    tags.push((50722, 10, 9, dng_srats(cm))); // ColorMatrix2
+    tags.push((50728, 5, 3, dng_rats(&[1.0, 1.0, 1.0]))); // AsShotNeutral
+    tags.push((50778, 3, 1, short(17))); // CalibrationIlluminant1 = StdA
+    tags.push((50779, 3, 1, short(21))); // CalibrationIlluminant2 = D65
+    tags.push((50829, 4, 4, longs(&[0, 0, h as u32, w as u32]))); // ActiveArea
+
+    tags.sort_by_key(|t| t.0);
+    let ifd_at = 8usize;
+    let (mut entries, extra) = ifd_entries(&tags, ifd_at + ifd_len(tags.len()));
+    let strip_at = (ifd_at + ifd_len(tags.len()) + extra.len()) as u32;
+    if let Some(k) = tags.iter().position(|t| t.0 == 273) {
+        entries[k][8..12].copy_from_slice(&strip_at.to_le_bytes());
+    }
+    let mut out = Vec::with_capacity(strip_at as usize);
+    out.extend_from_slice(b"II*\0");
+    out.extend_from_slice(&(ifd_at as u32).to_le_bytes());
+    push_ifd(&mut out, &entries);
+    out.extend_from_slice(&extra);
+    out
+}
+
+/// Build a 16-bit 3-channel Linear DNG from a flat-fielded Pakon raw frame.
+pub fn linear_dng_bytes(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool, film: Option<&Film>) -> Vec<u8> {
+    let prepared = pakon_camera_dng_pixels(raw, base, c41);
+    let (h, w, _) = prepared.dim();
+    let mut out = linear_dng_header(w, h, c41, film);
+    out.reserve(w * h * 6);
+    write_tiff16_pixels(&mut out, &Picture16::Rgb(prepared.view())).expect("writing to a Vec does not fail");
+    out
+}
+
+/// Write a 16-bit 3-channel Linear DNG (`Photometric = LinearRaw`) tailored for Negative Lab Pro and ACR/Lightroom.
+pub fn write_linear_dng(path: &Path, raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool, film: Option<&Film>) -> Result<(), String> {
+    let prepared = pakon_camera_dng_pixels(raw, base, c41);
+    let (h, w, _) = prepared.dim();
+    let f = std::fs::File::create(path).map_err(io_err(path))?;
+    let mut buf = std::io::BufWriter::with_capacity(1 << 20, f);
+    buf.write_all(&linear_dng_header(w, h, c41, film)).map_err(io_err(path))?;
+    write_tiff16_pixels(&mut buf, &Picture16::Rgb(prepared.view())).map_err(io_err(path))?;
+    buf.flush().map_err(io_err(path))
+}
+
+/// Clean-room Adobe DNG Camera Profile (`.dcp`) for `"Kodak Pakon F-135+"` pairing [`CM_PAKON_CAM_D65`]
+/// with a linear identity `ProfileToneCurve` and a smooth 90×30×1 `ProfileLookTable` that rolls off extreme
+/// high-saturation negative green/cyan (preventing warm orange/red clipping after inversion while keeping
+/// blues and mid-saturation colours vivid).
+pub fn pakon_f135_dcp_bytes() -> Vec<u8> {
+    const HUE_DIVS: usize = 90;
+    const SAT_DIVS: usize = 30;
+    const VAL_DIVS: usize = 1;
+
+    let smoothstep = |a: f64, b: f64, x: f64| -> f64 {
+        let t = ((x - a) / (b - a)).clamp(0.0, 1.0);
+        t * t * (3.0 - 2.0 * t)
+    };
+    let ang_dist = |a: f64, b: f64| -> f64 { ((a - b + 180.0).rem_euclid(360.0) - 180.0).abs() };
+
+    let mut lut = Vec::with_capacity(HUE_DIVS * SAT_DIVS * VAL_DIVS * 3 * 4);
+    for h in 0..HUE_DIVS {
+        let hue_deg = h as f64 * (360.0 / HUE_DIVS as f64);
+        let d_gc = ang_dist(hue_deg, 145.0);
+        let w_gc = 0.5 * (1.0 + (std::f64::consts::PI * (d_gc / 70.0).min(1.0)).cos());
+        let d_mr = ang_dist(hue_deg, 330.0);
+        let w_mr = 0.5 * (1.0 + (std::f64::consts::PI * (d_mr / 55.0).min(1.0)).cos());
+        let max_cut = 0.02 + 0.22 * w_gc + 0.08 * w_mr;
+        for s in 0..SAT_DIVS {
+            let sat = s as f64 / (SAT_DIVS - 1) as f64;
+            let sat_scale = (1.0 - max_cut * smoothstep(0.42, 1.0, sat)) as f32;
+            lut.extend_from_slice(&0.0f32.to_le_bytes());
+            lut.extend_from_slice(&sat_scale.to_le_bytes());
+            lut.extend_from_slice(&1.0f32.to_le_bytes());
+        }
+    }
+
+    let ascii = |s: &str| {
+        let mut v = s.as_bytes().to_vec();
+        v.push(0);
+        v
+    };
+    let short = |v: u16| v.to_le_bytes().to_vec();
+    let longs = |vs: &[u32]| vs.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+    let floats = |vs: &[f32]| vs.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>();
+
+    let mut tags: Vec<Tag> = Vec::with_capacity(11);
+    let ucm = ascii("Kodak Pakon F-135+");
+    tags.push((50708, 2, ucm.len() as u32, ucm));
+    tags.push((50721, 10, 9, dng_srats(&CM_PAKON_CAM_D65)));
+    tags.push((50722, 10, 9, dng_srats(&CM_PAKON_CAM_D65)));
+    tags.push((50778, 3, 1, short(17)));
+    tags.push((50779, 3, 1, short(21)));
+    let name = ascii("OpenPakon Pakon F-135+");
+    tags.push((50936, 2, name.len() as u32, name));
+    tags.push((50940, 11, 4, floats(&[0.0, 0.0, 1.0, 1.0]))); // Linear identity ProfileToneCurve
+    tags.push((50941, 4, 1, longs(&[0]))); // ProfileEmbedPolicy = allow copying
+    let cprt = ascii("OpenPakon (Public Domain)");
+    tags.push((50942, 2, cprt.len() as u32, cprt));
+    tags.push((50981, 4, 3, longs(&[HUE_DIVS as u32, SAT_DIVS as u32, VAL_DIVS as u32])));
+    tags.push((50982, 11, (HUE_DIVS * SAT_DIVS * VAL_DIVS * 3) as u32, lut));
+
+    tags.sort_by_key(|t| t.0);
+    let ifd_at = 8usize;
+    let (entries, extra) = ifd_entries(&tags, ifd_at + ifd_len(tags.len()));
+    let mut out = Vec::with_capacity(ifd_at + ifd_len(tags.len()) + extra.len());
+    out.extend_from_slice(b"II");
+    out.extend_from_slice(&0x4352u16.to_le_bytes()); // Adobe DCP magic "CR"
+    out.extend_from_slice(&(ifd_at as u32).to_le_bytes());
+    push_ifd(&mut out, &entries);
+    out.extend_from_slice(&extra);
+    out
+}
+
+/// Write [`pakon_f135_dcp_bytes`] to `path`.
+pub fn write_pakon_f135_dcp(path: &Path) -> Result<(), String> {
+    std::fs::write(path, pakon_f135_dcp_bytes()).map_err(io_err(path))
 }
 
 /// A 16-bit RGB TIFF that [`write_tiff16`] wrote (little-endian, uncompressed, one strip), read back.
@@ -642,6 +990,13 @@ fn srgb_to_linear(v: u16) -> f32 {
 fn linear_to_srgb(l: f32) -> u16 {
     let l = l.clamp(0.0, 1.0);
     let s = if l <= 0.0031308 { 12.92 * l } else { 1.055 * l.powf(1.0 / 2.4) - 0.055 };
+    (s * 65535.0).round().clamp(0.0, 65535.0) as u16
+}
+
+/// Linear light 0..1 -> ProPhoto RGB (ROMM, gamma 1.8 with linear toe) 16-bit sample.
+fn linear_to_prophoto(l: f32) -> u16 {
+    let l = l.clamp(0.0, 1.0);
+    let s = if l < (1.0 / 512.0) { 16.0 * l } else { l.powf(1.0 / 1.8) };
     (s * 65535.0).round().clamp(0.0, 65535.0) as u16
 }
 
@@ -1238,9 +1593,9 @@ mod tests {
     fn nlp_negative_calibrates_and_normalizes_for_nlp() {
         let base = [43000.0, 29200.0, 28000.0];
         let m = colour::psi24_neg_matrix_default();
-        // Pixel 0: exact film base -> should land cleanly at linear_to_srgb(0.95) on all 3 channels
+        // Pixel 0: exact film base -> should land cleanly at linear_to_prophoto(0.95) on all 3 channels
         // Pixel 1: dark floor (RAW_BLACK = 300) -> near black (not lifted by 300 pedestal)
-        // Pixel 2: midtone negative -> sRGB encoded (much brighter than raw linear)
+        // Pixel 2: midtone negative -> ProPhoto gamma 1.8 encoded
         let mut raw = Array3::<u16>::zeros((1, 3, 3));
         for c in 0..3 {
             raw[(0, 0, c)] = base[c] as u16;
@@ -1248,12 +1603,11 @@ mod tests {
             raw[(0, 2, c)] = [16000, 12000, 11000][c];
         }
         let out = nlp_negative(raw.view(), Some(&m), Some(base));
-        let want_base = linear_to_srgb(0.95);
+        let want_base = linear_to_prophoto(0.95);
         for c in 0..3 {
             assert!((out[(0, 0, c)] as i32 - want_base as i32).abs() <= 2, "base ch {c}: {} vs {want_base}", out[(0, 0, c)]);
             assert!(out[(0, 1, c)] < 200, "dark floor ch {c}: {}", out[(0, 1, c)]);
-            // sRGB encoding lifts linear ~0.35-0.45 midtones above 35000
-            assert!(out[(0, 2, c)] > 35000 && out[(0, 2, c)] < want_base, "midtone ch {c}: {}", out[(0, 2, c)]);
+            assert!(out[(0, 2, c)] > 30000 && out[(0, 2, c)] < want_base, "midtone ch {c}: {}", out[(0, 2, c)]);
         }
 
         // Open-gate fallback (no base, no matrix): RAW_BLACK -> 0, 64300 -> 65535
@@ -1268,15 +1622,74 @@ mod tests {
             assert_eq!(bw_out[(0, 1, c)], 65535);
         }
 
-        // write_nlp_tiff16 embeds the sRGB ICC profile and round-trips pixels
+        // write_nlp_tiff16 embeds the ProPhoto RGB ICC profile and round-trips pixels
         let dir = std::env::temp_dir().join(format!("nlp_tiff_{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("nlp.tif");
         write_nlp_tiff16(&p, raw.view(), Some(&m), Some(base), None).unwrap();
         let bytes = std::fs::read(&p).unwrap();
-        let n = u16::from_le_bytes([bytes[8], bytes[9]]) as usize;
-        assert!((0..n).any(|i| u16::from_le_bytes([bytes[10 + 12 * i], bytes[10 + 12 * i + 1]]) == 34675));
+        let entries = parse_tiff_ifd(&bytes);
+        let icc_tag = entries.iter().find(|e| e.0 == 34675).expect("NLP TIFF missing ProPhoto ICC");
+        let pro_icc = prophoto_icc_profile();
+        assert_eq!(icc_tag.2 as usize, pro_icc.len());
+        assert_eq!(&bytes[icc_tag.3 as usize..icc_tag.3 as usize + pro_icc.len()], pro_icc.as_slice());
         assert_eq!(read_tiff16_rgb(&p).unwrap(), out);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn linear_dng_tags_and_spectral_adaptation() {
+        let base = [43759.0, 29327.0, 28277.0];
+        let mut raw = Array3::<u16>::zeros((4, 4, 3));
+        for y in 0..4 {
+            for x in 0..4 {
+                raw[(y, x, 0)] = if x == 0 { base[0] as u16 } else { 15000 };
+                raw[(y, x, 1)] = if x == 0 { base[1] as u16 } else { 12000 };
+                raw[(y, x, 2)] = if x == 0 { base[2] as u16 } else { 10000 };
+            }
+        }
+        let f = Film { name: Some("Ultramax 400".into()), iso: 400, product: 95, generation: 7 };
+        let dng = linear_dng_bytes(raw.view(), Some(base), true, Some(&f));
+        assert_eq!(&dng[0..4], b"II*\0");
+        let entries = parse_tiff_ifd(&dng);
+        assert!(entries.windows(2).all(|w| w[0].0 < w[1].0), "DNG IFD tags must be strictly ascending");
+        assert_eq!(entries.iter().find(|e| e.0 == 262).unwrap().3, 34892, "Photometric must be LinearRaw");
+        assert!(entries.iter().any(|e| e.0 == 50706), "missing DNGVersion");
+        assert!(entries.iter().any(|e| e.0 == 50708), "missing UniqueCameraModel");
+        assert!(entries.iter().any(|e| e.0 == 50721), "missing ColorMatrix1");
+        assert!(entries.iter().any(|e| e.0 == 50722), "missing ColorMatrix2");
+        assert!(entries.iter().any(|e| e.0 == 50728), "missing AsShotNeutral");
+        assert!(entries.iter().any(|e| e.0 == 700), "missing DX XMP");
+
+        // Film-base pixel should map cleanly to ~0.95 * 65535 = 62258 on all 3 channels
+        let px = pakon_camera_dng_pixels(raw.view(), Some(base), true);
+        for c in 0..3 {
+            assert!((px[(0, 0, c)] as i32 - 62258).abs() <= 5, "base ch {c}: {}", px[(0, 0, c)]);
+        }
+        // Spectral adaptation lowers red density relative to blue (higher red transmittance in midtones)
+        assert!(px[(0, 1, 0)] > px[(0, 1, 2)], "expected camera-like R > B transmittance: {:?}", [px[(0, 1, 0)], px[(0, 1, 1)], px[(0, 1, 2)]]);
+
+        // B&W / non-C41 mode preserves exact linear ratios without colour crosstalk
+        let bw_px = pakon_camera_dng_pixels(raw.view(), Some(base), false);
+        assert!((bw_px[(0, 0, 0)] as i32 - 62258).abs() <= 5);
+    }
+
+    #[test]
+    fn pakon_f135_dcp_profile_is_valid() {
+        let dcp = pakon_f135_dcp_bytes();
+        assert_eq!(&dcp[0..2], b"II");
+        assert_eq!(u16::from_le_bytes([dcp[2], dcp[3]]), 0x4352, "DCP magic must be 0x4352");
+        let ifd = u32::from_le_bytes(dcp[4..8].try_into().unwrap()) as usize;
+        let count = u16::from_le_bytes([dcp[ifd], dcp[ifd + 1]]) as usize;
+        let entries: Vec<u16> = (0..count)
+            .map(|i| {
+                let off = ifd + 2 + i * 12;
+                u16::from_le_bytes([dcp[off], dcp[off + 1]])
+            })
+            .collect();
+        assert!(entries.windows(2).all(|w| w[0] < w[1]), "DCP IFD tags must be strictly ascending");
+        for required in [50708u16, 50721, 50722, 50778, 50779, 50936, 50940, 50981, 50982] {
+            assert!(entries.contains(&required), "DCP missing tag {required}");
+        }
     }
 }
