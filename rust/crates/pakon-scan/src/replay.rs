@@ -16,7 +16,7 @@ use pakon_proto::frame::{Address, PacketType, PACKET_SIZE};
 use pakon_proto::script::Line;
 use pakon_usb::device::Control;
 
-use crate::calib::IMG_TIMEOUT;
+use crate::calib::{CHUNK, IMG_TIMEOUT, STREAM_DEPTH};
 use crate::cmd;
 use crate::link::Link;
 use crate::scan::{chunk_has_film, chunk_is_white, LiveTap, WHITE_FRAC_PCT, WHITE_THRESH};
@@ -94,6 +94,53 @@ fn is_motor_start(b: &[u8]) -> bool {
     b.len() >= 5 && b[0] == 0x04 && b[1] == 0x03 && (b[2] == Address::PicM as u8 || b[2] == Address::PicMPlus as u8) && b[3] == 0 && b[4] == 0xA0
 }
 
+fn is_reset_fifos(b: &[u8]) -> bool {
+    let low_8a = b.len() >= 5
+        && b[0] == PacketType::Command as u8
+        && b[1] == 0x03
+        && (b[2] == Address::PicL as u8 || b[2] == Address::PicLPlus as u8)
+        && b[3] == 0x00
+        && b[4] == 0x8A;
+    let host_84_02 = b.len() >= 6
+        && b[0] == PacketType::Write as u8
+        && b[1] == 0x04
+        && b[2] == Address::Host as u8
+        && b[3] == 0x01
+        && b[4] == 0x84
+        && b[5] == 0x02;
+    low_8a || host_84_02
+}
+
+struct ReplayStream<'a> {
+    link: &'a mut dyn Link,
+    active: bool,
+}
+
+impl<'a> ReplayStream<'a> {
+    fn new(link: &'a mut dyn Link) -> Self {
+        Self { link, active: false }
+    }
+    fn start(&mut self, chunk: usize, depth: usize) -> Result<(), ScanError> {
+        if !self.active {
+            self.link.start_image_stream(chunk, depth)?;
+            self.active = true;
+        }
+        Ok(())
+    }
+    fn stop(&mut self) {
+        if self.active {
+            self.active = false;
+            self.link.stop_image_stream();
+        }
+    }
+}
+
+impl Drop for ReplayStream<'_> {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
 /// Replay the captured teardown tail: every O/C line after the last image
 /// read (the stop and engine reset). Returns the commands replayed.
 pub fn replay_teardown(link: &mut dyn Link, lines: &[Line], timeout: Duration, st: &mut ReplayStats) -> u64 {
@@ -135,6 +182,7 @@ pub fn replay_scan_with_tap(
 ) -> Result<ReplayStats, ScanError> {
     check_script(lines)?;
     let mut st = ReplayStats::default();
+    let mut stream = ReplayStream::new(link);
     let mut buf = vec![0u8; MAX_READ];
     let (mut film_seen, mut armed, mut trail_white) = (false, false, 0u32);
     let mut io_err: Option<std::io::Error> = None;
@@ -150,20 +198,26 @@ pub fn replay_scan_with_tap(
         }
         match l {
             Line::Out(b) => {
+                if is_reset_fifos(b) {
+                    stream.stop();
+                }
                 if !armed && is_motor_start(b) {
                     armed = true;
                     if autostop {
                         out(&format!("  [autostop] motor started at read {} -> arming end-of-roll", st.reads));
                     }
                 }
-                if send_raw(link, b, timeout).is_err() {
+                if send_raw(stream.link, b, timeout).is_err() {
                     st.errors += 1;
+                }
+                if is_motor_start(b) {
+                    stream.start(CHUNK, STREAM_DEPTH)?;
                 }
                 st.cmds += 1;
             }
             Line::Image(want) => {
                 let want = (*want).min(MAX_READ);
-                let r = link.recv_image(&mut buf[..want], IMG_TIMEOUT);
+                let r = stream.link.recv_image(&mut buf[..want], IMG_TIMEOUT);
                 let got = *r.as_ref().unwrap_or(&0);
                 if got > 0 {
                     if let Err(e) = img.write_all(&buf[..got]) {
@@ -206,27 +260,29 @@ pub fn replay_scan_with_tap(
             }
             Line::Control(c) => {
                 let x = parse_control(c).expect("checked");
-                if link.control(&x, timeout).is_err() {
+                if stream.link.control(&x, timeout).is_err() {
                     st.errors += 1;
                 }
             }
         }
     }
     if st.stopped_early || io_err.is_some() {
+        stream.stop();
         out("  [teardown] replaying captured teardown (stop + engine reset)...");
-        let n = replay_teardown(link, lines, timeout, &mut st);
+        let n = replay_teardown(stream.link, lines, timeout, &mut st);
         out(&format!("  [teardown] {n} commands replayed"));
         st.teardown_sent = true;
     } else if drain {
         out("  [drain] script exhausted, draining 0x86 until scanner signals done...");
+        stream.start(CHUNK, STREAM_DEPTH)?;
         let poll = pakon_proto::frame::Frame::new(PacketType::ReadStatus, &[Address::Host as u8]).expect("short");
         let mut chunk = vec![0u8; 20480];
         while !stop.load(Ordering::Relaxed) {
-            if cmd::cmd(link, &poll, true, timeout).is_err() {
+            if cmd::cmd(stream.link, &poll, true, timeout).is_err() {
                 st.errors += 1;
             }
             st.cmds += 1;
-            let r = link.recv_image(&mut chunk, IMG_TIMEOUT);
+            let r = stream.link.recv_image(&mut chunk, IMG_TIMEOUT);
             let got = *r.as_ref().unwrap_or(&0);
             if got > 0 {
                 if let Err(e) = img.write_all(&chunk[..got]) {
@@ -243,13 +299,16 @@ pub fn replay_scan_with_tap(
                 break;
             }
         }
+        stream.stop();
         if stop.load(Ordering::Relaxed) {
             out("  [interrupt] Ctrl-C during drain: replaying captured teardown...");
-            let n = replay_teardown(link, lines, timeout, &mut st);
+            let n = replay_teardown(stream.link, lines, timeout, &mut st);
             out(&format!("  [teardown] {n} commands replayed"));
             st.interrupted = true;
             st.teardown_sent = true;
         }
+    } else {
+        stream.stop();
     }
     if let Err(e) = img.flush() {
         st.errors += 1;

@@ -18,7 +18,7 @@ use pakon_proto::setup::{self, Seq, SetupState, HOST_FLAG_EVENT, HOST_FLAG_OVERF
 
 use crate::calib::{self, CHUNK, IMG_TIMEOUT};
 use crate::cmd;
-use crate::link::Link;
+use crate::link::{ImageStream, Link};
 use crate::session::{self, panel, Out};
 use crate::ScanError;
 
@@ -278,6 +278,8 @@ fn scan_loop_inner(
     tap: &mut dyn LiveTap,
     out: Out,
 ) -> Result<LoopStats, ScanError> {
+    let stream = ImageStream::start(link, CHUNK, calib::STREAM_DEPTH)?;
+    let link = &mut *stream.link;
     let mut s = LoopStats::default();
     let mut buf = vec![0u8; CHUNK];
     let (mut trail_white, mut idle) = (0u32, 0u32);
@@ -552,6 +554,7 @@ fn scan_loop_inner(
     }
     out(&format!("  [sm] event service: {} events acknowledged, {} FIFO-overflow flags", s.events, s.overflows));
     out(&format!("  [sm] dx: {roll}"));
+    stream.stop();
     if let Some(e) = io_err {
         return Err(ScanError::Usb(format!("image write: {e}")));
     }

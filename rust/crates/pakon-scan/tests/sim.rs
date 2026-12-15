@@ -20,6 +20,9 @@ struct Sim {
     images: VecDeque<Vec<u8>>,
     /// Set once the images run out (the operator pressing Stop).
     stop_when_empty: Option<std::sync::Arc<std::sync::atomic::AtomicBool>>,
+    stream_starts: usize,
+    stream_stops: usize,
+    streaming: bool,
 }
 
 impl Sim {
@@ -67,6 +70,20 @@ impl Link for Sim {
     }
     fn control(&mut self, _: &pakon_usb::device::Control, _: Duration) -> Result<Vec<u8>, ScanError> {
         Ok(vec![])
+    }
+    fn start_image_stream(&mut self, _chunk: usize, _depth: usize) -> Result<(), ScanError> {
+        if self.streaming {
+            self.stream_stops += 1;
+        }
+        self.stream_starts += 1;
+        self.streaming = true;
+        Ok(())
+    }
+    fn stop_image_stream(&mut self) {
+        if self.streaming {
+            self.stream_stops += 1;
+            self.streaming = false;
+        }
     }
 }
 
@@ -200,6 +217,7 @@ fn scan_loop_stops_after_the_strip() {
     assert_eq!(sim.images.len(), 16);
     assert!(lines.iter().any(|l| l.contains("film detected")));
     assert!(lines.iter().any(|l| l.contains("end-of-roll")));
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
 }
 
 /// As the scanners send it: open gate from the motor start until the film
@@ -229,6 +247,7 @@ fn open_gate_before_the_film_is_not_written() {
         if strips.is_some() {
             assert_eq!((s.strips[0].start, s.strips[0].film), (0, 250), "film after the 200-row lead and the leader");
         }
+        assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
     }
 }
 
@@ -242,6 +261,7 @@ fn scan_loop_honours_stop_and_no_film() {
     let s = scan::scan_loop(&mut sim, &st, &mut Vec::new(), pakon_scan::calib::CHUNK / 5, T, 0, (40000, 60), &stop, &mut roll, None, &mut |_| {}).unwrap();
     assert_eq!((s.reads, s.film_seen), (0, false));
     assert!(sim.sent.is_empty());
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
 }
 
 #[test]
@@ -303,6 +323,7 @@ fn strip_mode_keeps_scanning_between_strips() {
     assert!(lines.iter().any(|l| l.contains("film detected · strip 2")));
     let json = scan::strips_json(row / 2, &s.strips);
     assert!(json.contains("\"row_samples\": 2048") && json.contains("\"start\": 210"));
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
 }
 
 #[test]
@@ -447,11 +468,15 @@ fn wait_lamp_and_calib_cancel_promptly_on_stop() {
     assert!(matches!(r, Err(ScanError::Proto(_))));
 }
 
+#[derive(Default)]
 struct DisconnectLink {
     recv_err: Option<ScanError>,
     event_err: Option<ScanError>,
     recv_calls: usize,
     event_calls: usize,
+    stream_starts: usize,
+    stream_stops: usize,
+    streaming: bool,
 }
 
 impl Link for DisconnectLink {
@@ -476,6 +501,20 @@ impl Link for DisconnectLink {
     fn control(&mut self, _: &pakon_usb::device::Control, _: Duration) -> Result<Vec<u8>, ScanError> {
         Ok(vec![])
     }
+    fn start_image_stream(&mut self, _chunk: usize, _depth: usize) -> Result<(), ScanError> {
+        if self.streaming {
+            self.stream_stops += 1;
+        }
+        self.stream_starts += 1;
+        self.streaming = true;
+        Ok(())
+    }
+    fn stop_image_stream(&mut self) {
+        if self.streaming {
+            self.stream_stops += 1;
+            self.streaming = false;
+        }
+    }
 }
 
 #[test]
@@ -486,22 +525,25 @@ fn scan_loop_breaks_on_no_device_and_event_errors() {
     let st = f135_state();
 
     // 1. NoDevice on recv_image breaks immediately on read 1.
-    let mut link = DisconnectLink { recv_err: Some(ScanError::NoDevice), event_err: None, recv_calls: 0, event_calls: 0 };
+    let mut link = DisconnectLink { recv_err: Some(ScanError::NoDevice), ..Default::default() };
     let s = scan::scan_loop(&mut link, &st, &mut Vec::new(), 4096, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {}).unwrap();
     assert_eq!(link.recv_calls, 1);
     assert_eq!(s.errors, 1);
+    assert_eq!((link.stream_starts, link.stream_stops, link.streaming), (1, 1, false));
 
     // 2. NoDevice on service_events breaks immediately on call 1.
-    let mut link = DisconnectLink { recv_err: Some(ScanError::Timeout), event_err: Some(ScanError::NoDevice), recv_calls: 0, event_calls: 0 };
+    let mut link = DisconnectLink { recv_err: Some(ScanError::Timeout), event_err: Some(ScanError::NoDevice), ..Default::default() };
     let s = scan::scan_loop(&mut link, &st, &mut Vec::new(), 4096, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {}).unwrap();
     assert_eq!(link.event_calls, 1);
     assert_eq!(s.errors, 1);
+    assert_eq!((link.stream_starts, link.stream_stops, link.streaming), (1, 1, false));
 
     // 3. Repeated non-NoDevice service_events error does not spin infinitely: exits after LOAD_WAIT (24).
-    let mut link = DisconnectLink { recv_err: Some(ScanError::Timeout), event_err: Some(ScanError::Status(9)), recv_calls: 0, event_calls: 0 };
+    let mut link = DisconnectLink { recv_err: Some(ScanError::Timeout), event_err: Some(ScanError::Status(9)), ..Default::default() };
     let s = scan::scan_loop(&mut link, &st, &mut Vec::new(), 4096, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {}).unwrap();
     assert_eq!(link.recv_calls, 24);
     assert_eq!(s.errors, 24);
+    assert_eq!((link.stream_starts, link.stream_stops, link.streaming), (1, 1, false));
 }
 
 struct FailWriter {
@@ -545,6 +587,7 @@ fn scan_loop_and_replay_propagate_write_and_flush_errors() {
     let r = scan::scan_loop(&mut sim, &st, &mut w, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {});
     assert!(matches!(r, Err(ScanError::Usb(_))));
     assert_eq!(sim.images.len(), 3, "breaks immediately on write error");
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
 
     // scan_loop flush error
     let mut sim = Sim::default();
@@ -553,6 +596,7 @@ fn scan_loop_and_replay_propagate_write_and_flush_errors() {
     let mut w = FailWriter { fail_after_writes: 100, writes: 0, fail_flush: true, written: Vec::new() };
     let r = scan::scan_loop(&mut sim, &st, &mut w, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {});
     assert!(matches!(r, Err(ScanError::Usb(_))));
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
 
     // replay_scan write error runs teardown and returns Err
     let mut sim = Sim::default();
@@ -568,6 +612,7 @@ fn scan_loop_and_replay_propagate_write_and_flush_errors() {
     let r = replay::replay_scan(&mut sim, &lines, &mut w, T, false, false, &stop, &mut |_| {});
     assert!(matches!(r, Err(ScanError::Usb(_))));
     assert!(sim.sent.iter().any(|f| f == &[4, 3, 0x24, 0, 0xA2]), "teardown must still run on write error");
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
 
     // replay_scan flush error returns Err
     let mut sim = Sim::default();
@@ -635,6 +680,70 @@ fn strip_mode_preserves_dark_first_frames_and_whole_dense_strips() {
     let s = scan::scan_loop(&mut sim, &f135_state(), &mut img, row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), Some(m), &mut |_| {}).unwrap();
     assert_eq!(s.strips.len(), 1);
     assert_eq!(s.written, chunks(34));
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
+}
+
+#[test]
+fn probe_read_balances_image_stream_on_success_and_error() {
+    use pakon_scan::calib;
+    use std::sync::atomic::AtomicBool;
+
+    let st = f135_state();
+    let stop = AtomicBool::new(false);
+
+    // 1. Normal 40-chunk probe_read starts and stops the image stream cleanly.
+    let mut sim = Sim::default();
+    sim.images.extend((0..40).map(|_| image_chunk(12000)));
+    let samples = calib::probe_read(&mut sim, &st, T, &stop, &mut |_| {}).unwrap();
+    assert_eq!(samples.len(), 40 * calib::CHUNK / 2);
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
+
+    // 2. Timeout / empty read mid-probe stops the image stream via Drop.
+    let mut sim = Sim::default();
+    sim.images.extend((0..5).map(|_| image_chunk(12000)));
+    let r = calib::probe_read(&mut sim, &st, T, &stop, &mut |_| {});
+    assert!(matches!(r, Err(ScanError::Timeout)));
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
+
+    // 3. Stop mid-probe also stops the image stream via Drop.
+    let mut sim = Sim::default();
+    let stop_now = AtomicBool::new(true);
+    let r = calib::probe_read(&mut sim, &st, T, &stop_now, &mut |_| {});
+    assert!(matches!(r, Err(ScanError::Proto(_))));
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
+}
+
+#[test]
+fn replay_scan_manages_image_stream_lifecycle() {
+    use pakon_proto::script::Line;
+    use pakon_scan::replay;
+    use std::sync::atomic::AtomicBool;
+
+    let stop = AtomicBool::new(false);
+
+    // 1. Motor start starts stream; ResetFifos (0x84 0x02 / 0x8A) stops it before teardown.
+    let mut sim = Sim::default();
+    sim.images.extend((0..2).map(|_| image_chunk(15000)));
+    let lines = vec![
+        Line::Out(vec![4, 3, 0x24, 0, 0xA0]),
+        Line::Image(pakon_scan::calib::CHUNK),
+        Line::Image(pakon_scan::calib::CHUNK),
+        Line::Out(vec![2, 4, 0x10, 1, 0x84, 0x02]),
+        Line::Out(vec![4, 3, 0x20, 0, 0x8A]),
+    ];
+    let mut img = Vec::new();
+    let st = replay::replay_scan(&mut sim, &lines, &mut img, T, false, false, &stop, &mut |_| {}).unwrap();
+    assert_eq!(st.reads, 2);
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
+
+    // 2. Drain mode starts and stops stream cleanly when script has no motor start.
+    let mut sim = Sim::default();
+    sim.images.push_back(image_chunk(15000));
+    let lines = vec![Line::Out(vec![4, 3, 0x20, 0, 0x85])];
+    let mut img = Vec::new();
+    let st = replay::replay_scan(&mut sim, &lines, &mut img, T, false, true, &stop, &mut |_| {}).unwrap();
+    assert_eq!(st.bytes, pakon_scan::calib::CHUNK as u64);
+    assert_eq!((sim.stream_starts, sim.stream_stops, sim.streaming), (1, 1, false));
 }
 
 #[test]

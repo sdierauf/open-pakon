@@ -28,10 +28,13 @@ pub const EP_CMD_OUT: u8 = 0x01;
 pub const EP_CMD_IN: u8 = 0x81;
 /// Bulk image stream device -> host.
 pub const EP_IMAGE_IN: u8 = 0x86;
+/// Default number of concurrent IN URBs kept in flight for image streaming.
+pub const DEFAULT_RING_DEPTH: usize = 8;
 
 /// The vendor request never to issue (pakon-reference safety rules).
 const FORBIDDEN_REQUEST: u8 = 0xA2;
 const FX2_TIMEOUT: Duration = Duration::from_millis(1000);
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum UsbError {
@@ -297,6 +300,226 @@ pub struct EndpointInfo {
     pub altsetting: u8,
 }
 
+/// Round `chunk_size` up to a non-zero multiple of `max_packet_size`.
+pub fn align_chunk_size(chunk_size: usize, max_packet_size: usize) -> usize {
+    let mps = max_packet_size.max(1);
+    chunk_size.div_ceil(mps).max(1) * mps
+}
+
+fn drain_endpoint(ep: &mut nusb::Endpoint<Bulk, In>) {
+    if ep.pending() == 0 {
+        return;
+    }
+    ep.cancel_all();
+    let deadline = Instant::now() + DRAIN_TIMEOUT;
+    while ep.pending() > 0 {
+        let rem = deadline.saturating_duration_since(Instant::now());
+        if ep.wait_next_complete(rem).is_none() {
+            break;
+        }
+    }
+}
+
+/// Remaining bytes from a completion larger than the caller's read slice,
+/// plus an optional deferred error (e.g. `UsbError::Stall` after partial data).
+#[derive(Debug)]
+struct Leftover {
+    buf: Buffer,
+    pos: usize,
+    len: usize,
+    pending_err: Option<UsbError>,
+}
+
+#[derive(Debug)]
+enum LeftoverStep {
+    Data { n: usize, resubmit: Option<Buffer> },
+    Err(UsbError),
+}
+
+impl Leftover {
+    /// Drain as many bytes as fit into `dst`, returning the step and the updated
+    /// leftover state. When bytes are exhausted and no error is pending, the
+    /// underlying `Buffer` is returned in `resubmit` so the ring can reuse it.
+    fn drain_into(mut self, dst: &mut [u8]) -> (LeftoverStep, Option<Self>) {
+        if self.pos < self.len {
+            let n = (self.len - self.pos).min(dst.len());
+            dst[..n].copy_from_slice(&self.buf[self.pos..self.pos + n]);
+            self.pos += n;
+            if self.pos < self.len || self.pending_err.is_some() {
+                return (LeftoverStep::Data { n, resubmit: None }, Some(self));
+            }
+            return (LeftoverStep::Data { n, resubmit: Some(self.buf) }, None);
+        }
+        if let Some(err) = self.pending_err.take() {
+            (LeftoverStep::Err(err), None)
+        } else {
+            (LeftoverStep::Data { n: 0, resubmit: Some(self.buf) }, None)
+        }
+    }
+}
+
+/// Split a completed IN buffer into `dst` and optional `Leftover`.
+fn slice_completion(
+    buf_in: Buffer,
+    actual_len: usize,
+    pending_err: Option<UsbError>,
+    dst: &mut [u8],
+) -> (usize, Option<Leftover>, Option<Buffer>) {
+    let actual = actual_len.min(buf_in.len());
+    let take = actual.min(dst.len());
+    dst[..take].copy_from_slice(&buf_in[..take]);
+    if take < actual || pending_err.is_some() {
+        let lo = Leftover { buf: buf_in, pos: take, len: actual, pending_err };
+        (take, Some(lo), None)
+    } else {
+        (take, None, Some(buf_in))
+    }
+}
+
+/// Multi-URB bulk IN ring on `nusb::Endpoint<Bulk, In>`. Keeps `depth` URBs
+/// submitted in the host controller queue so the scanner's FX2 FIFO never
+/// stalls waiting for the next host transfer between reads.
+pub struct RingStream {
+    ep: Option<nusb::Endpoint<Bulk, In>>,
+    aligned_chunk: usize,
+    depth: usize,
+    leftover: Option<Leftover>,
+}
+
+impl RingStream {
+    /// Create a new `RingStream` and prime `depth` URBs of `chunk_size` (rounded
+    /// up to whole packets).
+    pub fn new(mut ep: nusb::Endpoint<Bulk, In>, chunk_size: usize, depth: usize) -> Self {
+        drain_endpoint(&mut ep);
+        let aligned_chunk = align_chunk_size(chunk_size, ep.max_packet_size());
+        let depth = depth.max(1);
+        let mut ring = Self { ep: Some(ep), aligned_chunk, depth, leftover: None };
+        ring.refill();
+        ring
+    }
+
+    fn refill(&mut self) {
+        let Some(ep) = self.ep.as_mut() else { return };
+        while ep.pending() < self.depth {
+            let buf = ep.allocate(self.aligned_chunk);
+            ep.submit(buf);
+        }
+    }
+
+    fn finish_completion(&mut self, buf_in: Buffer, actual_len: usize, pending_err: Option<UsbError>, dst: &mut [u8]) -> usize {
+        let (n, lo, resubmit) = slice_completion(buf_in, actual_len, pending_err, dst);
+        self.leftover = lo;
+        if let Some(mut b) = resubmit {
+            b.clear();
+            if let Some(ep) = self.ep.as_mut() {
+                ep.submit(b);
+            }
+            self.refill();
+        }
+        tracing_hex_level(4, "recv", &dst[..n.min(64)]);
+        n
+    }
+
+    /// Read up to `buf.len()` bytes from the ring, waiting up to `timeout`.
+    /// On timeout, pending URBs stay queued to keep the pipeline warm.
+    pub fn read(&mut self, buf: &mut [u8], timeout: Duration) -> Result<usize, UsbError> {
+        if buf.is_empty() {
+            return Ok(0);
+        }
+        if let Some(lo) = self.leftover.take() {
+            let (step, next) = lo.drain_into(buf);
+            self.leftover = next;
+            match step {
+                LeftoverStep::Data { n, resubmit } => {
+                    if let Some(mut b) = resubmit {
+                        b.clear();
+                        if let Some(ep) = self.ep.as_mut() {
+                            ep.submit(b);
+                        }
+                        self.refill();
+                    }
+                    if n > 0 {
+                        tracing_hex_level(4, "recv", &buf[..n.min(64)]);
+                    }
+                    return Ok(n);
+                }
+                LeftoverStep::Err(e) => return Err(e),
+            }
+        }
+        self.refill();
+        let deadline = Instant::now() + timeout;
+        loop {
+            let rem = deadline.saturating_duration_since(Instant::now());
+            let Some(mut c) = self.ep.as_mut().and_then(|ep| ep.wait_next_complete(rem)) else {
+                // Do not cancel pending URBs: keep pipeline warm.
+                return Err(UsbError::Timeout);
+            };
+            match c.status {
+                Ok(()) => {
+                    if c.actual_len == 0 {
+                        c.buffer.clear();
+                        if let Some(ep) = self.ep.as_mut() {
+                            ep.submit(c.buffer);
+                        }
+                        continue;
+                    }
+                    return Ok(self.finish_completion(c.buffer, c.actual_len, None, buf));
+                }
+                Err(TransferError::Cancelled) => {
+                    if c.actual_len > 0 {
+                        return Ok(self.finish_completion(c.buffer, c.actual_len, None, buf));
+                    }
+                    return Err(UsbError::Timeout);
+                }
+                Err(TransferError::Stall) => {
+                    let c_buf = c.buffer;
+                    let actual_len = c.actual_len;
+                    self.drain();
+                    if let Some(ep) = self.ep.as_mut() {
+                        if ep.pending() == 0 {
+                            let _ = ep.clear_halt().wait();
+                        }
+                    }
+                    if actual_len > 0 {
+                        return Ok(self.finish_completion(c_buf, actual_len, Some(UsbError::Stall), buf));
+                    }
+                    return Err(UsbError::Stall);
+                }
+                Err(e) => {
+                    self.drain();
+                    return Err(transfer_err(e));
+                }
+            }
+        }
+    }
+
+    /// Cancel and drain all pending URBs and discard any leftover bytes.
+    pub fn drain(&mut self) {
+        self.leftover = None;
+        if let Some(ep) = self.ep.as_mut() {
+            drain_endpoint(ep);
+        }
+    }
+
+    /// Drain pending URBs and return the underlying endpoint.
+    pub fn stop(mut self) -> nusb::Endpoint<Bulk, In> {
+        self.drain();
+        self.ep.take().expect("RingStream endpoint already taken")
+    }
+}
+
+impl Drop for RingStream {
+    fn drop(&mut self) {
+        self.drain();
+    }
+}
+
+enum ImageEp {
+    Idle(nusb::Endpoint<Bulk, In>),
+    Streaming(RingStream),
+    None,
+}
+
 /// The open warm scanner, interface 0 claimed.
 pub struct Device {
     dev: nusb::Device,
@@ -305,7 +528,7 @@ pub struct Device {
     pid: u16,
     cmd_out: nusb::Endpoint<Bulk, Out>,
     cmd_in: nusb::Endpoint<Bulk, In>,
-    image_in: Option<nusb::Endpoint<Bulk, In>>,
+    image_in: ImageEp,
 }
 
 impl Device {
@@ -324,8 +547,30 @@ impl Device {
         intf.set_alt_setting(0).wait().map_err(|e| UsbError::Usb(format!("set alt setting 0: {e}")))?;
         let cmd_out = intf.endpoint::<Bulk, Out>(EP_CMD_OUT).map_err(usb)?;
         let cmd_in = intf.endpoint::<Bulk, In>(EP_CMD_IN).map_err(usb)?;
-        let image_in = intf.endpoint::<Bulk, In>(EP_IMAGE_IN).ok();
+        let image_in = match intf.endpoint::<Bulk, In>(EP_IMAGE_IN) {
+            Ok(ep) => ImageEp::Idle(ep),
+            Err(_) => ImageEp::None,
+        };
         Ok(Device { dev, intf, vid, pid, cmd_out, cmd_in, image_in })
+    }
+
+    /// Start (or restart) multi-URB streaming on `EP_IMAGE_IN`.
+    pub fn start_image_stream(&mut self, chunk_size: usize, depth: usize) -> Result<(), UsbError> {
+        let ep = match std::mem::replace(&mut self.image_in, ImageEp::None) {
+            ImageEp::Idle(ep) => ep,
+            ImageEp::Streaming(ring) => ring.stop(),
+            ImageEp::None => return Err(UsbError::Refused("no image endpoint".into())),
+        };
+        self.image_in = ImageEp::Streaming(RingStream::new(ep, chunk_size, depth));
+        Ok(())
+    }
+
+    /// Stop multi-URB streaming on `EP_IMAGE_IN` and drain any pending URBs.
+    pub fn stop_image_stream(&mut self) {
+        self.image_in = match std::mem::replace(&mut self.image_in, ImageEp::None) {
+            ImageEp::Streaming(ring) => ImageEp::Idle(ring.stop()),
+            other => other,
+        };
     }
 
     pub fn ids(&self) -> (u16, u16) {
@@ -371,14 +616,18 @@ impl Device {
     pub fn recv(&mut self, ep: u8, buf: &mut [u8], timeout: Duration) -> Result<usize, UsbError> {
         let endpoint = match ep {
             EP_CMD_IN => &mut self.cmd_in,
-            EP_IMAGE_IN => self.image_in.as_mut().ok_or(UsbError::Refused("no image endpoint".into()))?,
+            EP_IMAGE_IN => match &mut self.image_in {
+                ImageEp::Streaming(ring) => return ring.read(buf, timeout),
+                ImageEp::Idle(endpoint) => endpoint,
+                ImageEp::None => return Err(UsbError::Refused("no image endpoint".into())),
+            },
             _ => return Err(UsbError::Refused(format!("no IN endpoint {ep:#04x}"))),
         };
         if buf.is_empty() {
             return Ok(0);
         }
-        let mps = endpoint.max_packet_size().max(1);
-        let want = buf.len().div_ceil(mps).max(1) * mps;
+        drain_endpoint(endpoint);
+        let want = align_chunk_size(buf.len(), endpoint.max_packet_size());
         let c = endpoint.transfer_blocking(Buffer::new(want), timeout);
         if matches!(c.status, Err(TransferError::Stall)) {
             let _ = endpoint.clear_halt().wait();
@@ -454,5 +703,95 @@ mod tests {
     fn listing_does_not_fail() {
         // No scanner needed: the bus listing itself must work.
         let _ = list();
+    }
+
+    #[test]
+    fn packet_size_alignment() {
+        assert_eq!(align_chunk_size(0, 512), 512);
+        assert_eq!(align_chunk_size(1, 512), 512);
+        assert_eq!(align_chunk_size(512, 512), 512);
+        assert_eq!(align_chunk_size(513, 512), 1024);
+        assert_eq!(align_chunk_size(20480, 512), 20480);
+        assert_eq!(align_chunk_size(100, 64), 128);
+        assert_eq!(align_chunk_size(100, 0), 100);
+    }
+
+    #[test]
+    fn leftover_split_reads_and_drain() {
+        // Exact fit returns buffer for immediate resubmission and no leftover.
+        let mut dst = [0u8; 4];
+        let (n, lo, resubmit) = slice_completion(Buffer::from(vec![10, 20, 30, 40]), 4, None, &mut dst);
+        assert_eq!(n, 4);
+        assert_eq!(dst, [10, 20, 30, 40]);
+        assert!(lo.is_none());
+        assert!(resubmit.is_some());
+
+        // Oversized completion splits across multiple smaller reads, resubmitting only when exhausted.
+        let src: Vec<u8> = (1..=10).collect();
+        let mut dst4 = [0u8; 4];
+        let (n, mut lo, resubmit) = slice_completion(Buffer::from(src), 10, None, &mut dst4);
+        assert_eq!(n, 4);
+        assert_eq!(dst4, [1, 2, 3, 4]);
+        assert!(resubmit.is_none());
+
+        let (step, next) = lo.take().unwrap().drain_into(&mut dst4);
+        lo = next;
+        match step {
+            LeftoverStep::Data { n, resubmit } => {
+                assert_eq!(n, 4);
+                assert_eq!(dst4, [5, 6, 7, 8]);
+                assert!(resubmit.is_none());
+            }
+            LeftoverStep::Err(e) => panic!("unexpected err: {e}"),
+        }
+
+        let mut dst4 = [0u8; 4];
+        let (step, next) = lo.take().unwrap().drain_into(&mut dst4);
+        lo = next;
+        match step {
+            LeftoverStep::Data { n, resubmit } => {
+                assert_eq!(n, 2);
+                assert_eq!(&dst4[..2], &[9, 10]);
+                assert!(resubmit.is_some(), "exhausted leftover returns buffer for resubmit");
+            }
+            LeftoverStep::Err(e) => panic!("unexpected err: {e}"),
+        }
+        assert!(lo.is_none());
+    }
+
+    #[test]
+    fn leftover_delivers_pending_error_after_partial_bytes() {
+        // Case 1: partial bytes span multiple reads before pending Stall is delivered.
+        let mut dst3 = [0u8; 3];
+        let (n, mut lo, resubmit) = slice_completion(Buffer::from(vec![1, 2, 3, 4, 5]), 5, Some(UsbError::Stall), &mut dst3);
+        assert_eq!(n, 3);
+        assert_eq!(dst3, [1, 2, 3]);
+        assert!(resubmit.is_none());
+
+        let (step, next) = lo.take().unwrap().drain_into(&mut dst3);
+        lo = next;
+        match step {
+            LeftoverStep::Data { n, resubmit } => {
+                assert_eq!(n, 2);
+                assert_eq!(&dst3[..2], &[4, 5]);
+                assert!(resubmit.is_none(), "must not resubmit buffer while error is pending");
+            }
+            LeftoverStep::Err(e) => panic!("unexpected err before bytes drained: {e}"),
+        }
+        assert!(lo.is_some(), "pending_err stays armed for next read");
+
+        let (step, next) = lo.take().unwrap().drain_into(&mut dst3);
+        assert!(next.is_none());
+        assert!(matches!(step, LeftoverStep::Err(UsbError::Stall)));
+
+        // Case 2: all partial bytes fit in the first read; pending Stall is delivered on next read.
+        let mut dst8 = [0u8; 8];
+        let (n, mut lo, resubmit) = slice_completion(Buffer::from(vec![7, 8, 9]), 3, Some(UsbError::Stall), &mut dst8);
+        assert_eq!(n, 3);
+        assert_eq!(&dst8[..3], &[7, 8, 9]);
+        assert!(resubmit.is_none());
+        let (step, next) = lo.take().unwrap().drain_into(&mut dst8);
+        assert!(next.is_none());
+        assert!(matches!(step, LeftoverStep::Err(UsbError::Stall)));
     }
 }
