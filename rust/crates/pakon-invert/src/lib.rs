@@ -20,6 +20,7 @@ mod alloc;
 use std::ffi::{c_char, CStr, CString};
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use pakon_image::framing::Format;
@@ -43,6 +44,8 @@ struct Roll {
     framed: Option<Framed>,
     /// One colour balance for the whole roll ([`pf_set_colour_lock`]).
     colour_lock: bool,
+    /// Generation assigned when opened; checked before committing async/unlocked stages.
+    gen: u64,
 }
 
 /// The roll cut to its boxes.
@@ -54,7 +57,12 @@ struct Framed {
     previews: Arc<Previewer>,
     /// [`pakon_folder::Layout::measure_inset`]: what each frame's measurements leave off its sides.
     measure_inset: f32,
+    /// Generation of this framing run.
+    gen: u64,
 }
+
+static ROLL_GEN: AtomicU64 = AtomicU64::new(0);
+static FRAME_GEN: AtomicU64 = AtomicU64::new(0);
 
 /// The framed roll's measure inset (0 when it is not framed).
 fn framed_inset() -> f32 {
@@ -63,10 +71,15 @@ fn framed_inset() -> f32 {
 
 /// The framed roll's parts (cloned out of the lock), or why there are none.
 fn framed() -> Result<(Env, Vec<Scan>, Meta, Vec<usize>, ColorEngine, Arc<Previewer>), String> {
+    let (env, scans, meta, widths, engine, previews, _, _, _) = framed_with_gen()?;
+    Ok((env, scans, meta, widths, engine, previews))
+}
+
+fn framed_with_gen() -> Result<(Env, Vec<Scan>, Meta, Vec<usize>, ColorEngine, Arc<Previewer>, f32, u64, u64), String> {
     let r = roll();
     let r = r.as_ref().ok_or("no roll open")?;
     let f = r.framed.as_ref().ok_or("the frames are not placed yet")?;
-    Ok((r.env.clone(), r.scans.clone(), f.meta.clone(), f.widths.clone(), f.engine, f.previews.clone()))
+    Ok((r.env.clone(), r.scans.clone(), f.meta.clone(), f.widths.clone(), f.engine, f.previews.clone(), f.measure_inset, r.gen, f.gen))
 }
 
 static ROLL: Mutex<Option<Roll>> = Mutex::new(None);
@@ -193,7 +206,12 @@ pub extern "C" fn pf_open(repo: *const c_char, work: *const c_char, folder: *con
         }
         let env = folder_env(&repo, &work);
         std::fs::create_dir_all(&work).map_err(|e| format!("{}: {e}", work.display()))?;
-        *roll() = None; // the old roll's previews hold memory and its files are about to be replaced
+        let open_gen = {
+            let mut r = roll();
+            let g = ROLL_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            *r = None; // the old roll's previews hold memory and its files are about to be replaced
+            g
+        };
         // the old roll's files and ribbon go first (several GB), not as they are overwritten
         env.clear_work(true);
         let progress = progress_fn(cb);
@@ -207,7 +225,12 @@ pub extern "C" fn pf_open(repo: *const c_char, work: *const c_char, folder: *con
             "camera": s.camera,
             "pakon": s.pakon,
         })).collect::<Vec<_>>()});
-        *roll() = Some(Roll { env, scans, framed: None, colour_lock: false });
+        let mut r = roll();
+        if ROLL_GEN.load(Ordering::SeqCst) != open_gen {
+            env.clear_work(true);
+            return Err("roll closed or replaced while opening".into());
+        }
+        *r = Some(Roll { env, scans, framed: None, colour_lock: false, gen: open_gen });
         Ok(v)
     })
 }
@@ -248,11 +271,15 @@ pub extern "C" fn pf_frame(boxes_json: *const c_char, engine: *const c_char, cb:
         let measure_inset = v.get("measure_inset").and_then(Value::as_f64).unwrap_or(0.0).clamp(0.0, 0.45) as f32;
         let boxes: Vec<Vec<f64>> = serde_json::from_value(v.get("boxes").cloned().unwrap_or(v)).map_err(|e| e.to_string())?;
         let engine = engine_of(&cstr(engine)?);
-        let (env, scans, lock) = {
+        let (env, scans, lock, roll_gen, frame_gen) = {
             let mut r = roll();
             let r = r.as_mut().ok_or("no roll open")?;
+            if ROLL_GEN.load(Ordering::SeqCst) != r.gen {
+                return Err("roll was closed or replaced".into());
+            }
             r.framed = None; // its previews read the ribbon about to be rewritten
-            (r.env.clone(), r.scans.clone(), r.colour_lock)
+            let fg = FRAME_GEN.fetch_add(1, Ordering::SeqCst) + 1;
+            (r.env.clone(), r.scans.clone(), r.colour_lock, r.gen, fg)
         };
         if boxes.len() != scans.len() {
             return Err(format!("{} boxes for {} scans", boxes.len(), scans.len()));
@@ -271,6 +298,9 @@ pub extern "C" fn pf_frame(boxes_json: *const c_char, engine: *const c_char, cb:
         let progress = progress_fn(cb);
         let framing = |s: &str, p: f64| progress(s, p * 0.8);
         let (meta, built) = pakon_folder::prescan(&env, &scans, &crops, FilmKind::C41, Format::Full, pakon_folder::Layout { measure_inset, ..Default::default() }, Some(&framing))?;
+        if ROLL_GEN.load(Ordering::SeqCst) != roll_gen || FRAME_GEN.load(Ordering::SeqCst) != frame_gen {
+            return Err("roll was closed or replaced while framing".into());
+        }
         let widths = built.widths();
         let balancing = |s: &str, p: f64| progress(s, 0.8 + p * 0.2);
         let all: Vec<usize> = (0..scans.len()).collect();
@@ -283,7 +313,14 @@ pub extern "C" fn pf_frame(boxes_json: *const c_char, engine: *const c_char, cb:
             "engine": engine,
         });
         let mut r = roll();
-        r.as_mut().ok_or("no roll open")?.framed = Some(Framed { meta, widths, engine, previews, measure_inset });
+        if ROLL_GEN.load(Ordering::SeqCst) != roll_gen || FRAME_GEN.load(Ordering::SeqCst) != frame_gen {
+            return Err("roll was closed or replaced while framing".into());
+        }
+        let r = r.as_mut().ok_or("no roll open")?;
+        if r.gen != roll_gen {
+            return Err("roll was closed or replaced while framing".into());
+        }
+        r.framed = Some(Framed { meta, widths, engine, previews, measure_inset, gen: frame_gen });
         Ok(v)
     })
 }
@@ -293,14 +330,24 @@ pub extern "C" fn pf_frame(boxes_json: *const c_char, engine: *const c_char, cb:
 pub extern "C" fn pf_set_engine(engine: *const c_char, cb: Option<ProgressCb>) -> *mut c_char {
     guarded(|| {
         let engine = engine_of(&cstr(engine)?);
-        let (env, scans, meta, widths, _, _) = framed()?;
+        let (env, scans, meta, widths, _, _, inset, roll_gen, frame_gen) = framed_with_gen()?;
         let progress = progress_fn(cb);
         let all: Vec<usize> = (0..scans.len()).collect();
-        let previews = Arc::new(pakon_roll::previewer(&env, &request(&meta, &widths, engine, &all, framed_inset()), Some(&progress))?);
+        let previews = Arc::new(pakon_roll::previewer(&env, &request(&meta, &widths, engine, &all, inset), Some(&progress))?);
         let mut r = roll();
-        let lock = r.as_ref().is_some_and(|r| r.colour_lock);
+        if ROLL_GEN.load(Ordering::SeqCst) != roll_gen || FRAME_GEN.load(Ordering::SeqCst) != frame_gen {
+            return Err("roll was closed or replaced while switching engine".into());
+        }
+        let r = r.as_mut().ok_or("no roll open")?;
+        if r.gen != roll_gen {
+            return Err("roll was closed or replaced while switching engine".into());
+        }
+        let lock = r.colour_lock;
         previews.set_colour_lock(lock);
-        let f = r.as_mut().and_then(|r| r.framed.as_mut()).ok_or("the frames are not placed yet")?;
+        let f = r.framed.as_mut().ok_or("the frames are not placed yet")?;
+        if f.gen != frame_gen {
+            return Err("framing was replaced while switching engine".into());
+        }
         f.engine = engine;
         f.previews = previews;
         Ok(json!({"engine": engine, "adjustable": env.adjustable(engine)}))
@@ -309,11 +356,17 @@ pub extern "C" fn pf_set_engine(engine: *const c_char, cb: Option<ProgressCb>) -
 
 /// `f`'s bytes handed out (`*len` set), or null with the error kept for [`pf_last_error`].
 fn bytes_out(len: *mut usize, f: impl FnOnce() -> Result<Vec<u8>, String>) -> *mut u8 {
+    if len.is_null() {
+        let _ = catch_unwind(AssertUnwindSafe(|| {
+            LAST_ERROR.with(|l| *l.borrow_mut() = "null length pointer".into());
+        }));
+        return std::ptr::null_mut();
+    }
     let r = catch_unwind(AssertUnwindSafe(f)).unwrap_or_else(|_| Err("internal error while rendering".into()));
     match r {
         Ok(bytes) => {
             let mut b = bytes.into_boxed_slice();
-            // SAFETY: `len` is a valid pointer from the caller.
+            // SAFETY: `len` is a non-null valid pointer from the caller.
             unsafe { *len = b.len() };
             let p = b.as_mut_ptr();
             std::mem::forget(b);
@@ -348,7 +401,10 @@ pub extern "C" fn pf_preview(i: usize, edit_json: *const c_char, px: usize, len:
 /// Why the last [`pf_preview`] or [`pf_scan_preview`] on this thread failed.
 #[no_mangle]
 pub extern "C" fn pf_last_error() -> *mut c_char {
-    CString::new(LAST_ERROR.with(|l| l.borrow().clone())).unwrap_or_default().into_raw()
+    catch_unwind(AssertUnwindSafe(|| {
+        CString::new(LAST_ERROR.with(|l| l.borrow().clone())).unwrap_or_default().into_raw()
+    }))
+    .unwrap_or_else(|_| std::ptr::null_mut())
 }
 
 /// TLX units of one colour slider click (the app's sliders step by it).
@@ -594,26 +650,56 @@ pub extern "C" fn pf_set_colour_lock(on: bool) -> *mut c_char {
 /// GB, and the scans' small copies; the session beside the raws stays).
 #[no_mangle]
 pub extern "C" fn pf_close() {
-    let closed = roll().take();
-    if let Some(r) = closed {
-        let env = r.env.clone();
-        drop(r); // its previews map the ribbon
-        env.clear_work(true);
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        ROLL_GEN.fetch_add(1, Ordering::SeqCst);
+        let closed = roll().take();
+        if let Some(r) = closed {
+            let env = r.env.clone();
+            drop(r); // its previews map the ribbon
+            env.clear_work(true);
+        }
+    }));
 }
 
 #[no_mangle]
 pub extern "C" fn pf_free_string(s: *mut c_char) {
-    if !s.is_null() {
-        // SAFETY: `s` came from `CString::into_raw` here.
-        drop(unsafe { CString::from_raw(s) });
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !s.is_null() {
+            // SAFETY: `s` came from `CString::into_raw` here.
+            drop(unsafe { CString::from_raw(s) });
+        }
+    }));
 }
 
 #[no_mangle]
 pub extern "C" fn pf_free_bytes(p: *mut u8, len: usize) {
-    if !p.is_null() {
-        // SAFETY: `p` and `len` came from a boxed slice leaked by `pf_preview`.
-        drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, len)) });
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if !p.is_null() {
+            // SAFETY: `p` and `len` came from a boxed slice leaked by `pf_preview`.
+            drop(unsafe { Box::from_raw(std::ptr::slice_from_raw_parts_mut(p, len)) });
+        }
+    }));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bytes_out_rejects_null_len_pointer_and_records_error() {
+        let p = bytes_out(std::ptr::null_mut(), || Ok(vec![1, 2, 3]));
+        assert!(p.is_null());
+        let err_ptr = pf_last_error();
+        assert!(!err_ptr.is_null());
+        let msg = unsafe { CStr::from_ptr(err_ptr) }.to_string_lossy().into_owned();
+        pf_free_string(err_ptr);
+        assert!(msg.contains("null length pointer"), "unexpected error: {msg}");
+    }
+
+    #[test]
+    fn ffi_free_and_close_tolerate_nulls_without_unwinding() {
+        pf_free_string(std::ptr::null_mut());
+        pf_free_bytes(std::ptr::null_mut(), 0);
+        pf_close();
     }
 }

@@ -91,6 +91,7 @@ pub struct Roll {
     /// ([`PREVIEWS_KEPT`]): switching back to one shows it at once.
     pub previews_kept: Vec<(String, Arc<pakon_roll::Previewer>)>,
     pub processing: bool,
+    pub generation: u64,
 }
 
 /// Preview sets kept per roll: one per colour engine.
@@ -242,6 +243,7 @@ impl App {
     pub fn shutdown(&self) {
         self.shutdown_begin();
         drop(device_lock());
+        self.env().clear_work(true);
     }
 
     /// Ask a running scan, eject or advance to end now, as at the end of

@@ -6,7 +6,7 @@
 use std::path::Path;
 use std::time::Duration;
 
-use pakon_proto::eeprom::{self, Base, Eeprom, TYPE_F135};
+use pakon_proto::eeprom::{self, Base, Eeprom, TYPE_F135, TYPE_F135_PLUS};
 use pakon_proto::frame::{Address, Frame, PacketType};
 use pakon_proto::setup::{self, Model, ScanMode, Seq, SetupState, LED_PERIOD_F135, LED_PERIOD_F135_PLUS};
 
@@ -130,9 +130,17 @@ impl Session {
 /// Detect the model, check it against the archive and send the code-built
 /// setup for `base` (F-135: IR as asked; F-135+: IR off, the captured modes).
 pub fn setup_session(link: &mut dyn Link, eeprom: Eeprom, base: u32, ir: bool, timeout: Duration, out: Out) -> Result<Session, ScanError> {
+    if !eeprom.decodable {
+        return Err(ScanError::Param("EEPROM archive is not decodable".into()));
+    }
     let eb = Base::from_base(base).ok_or_else(|| ScanError::Param("--base must be 4, 8 or 16".into()))?;
     out(&format!("eeprom: {} serial {}, Base {base} Offset {}", eeprom.model_name(), eeprom.serial, eeprom.base(eb).offset));
     cmd::bridge_open(link, timeout);
+    if cmd::probe_pic(link, Address::BootPicMPlus as u8, timeout) == Pic::Present
+        || cmd::probe_pic(link, Address::BootPicM as u8, timeout) == Pic::Present
+    {
+        return Err(ScanError::Proto("PIC bootloader answered — device in firmware-update state, not driving it".into()));
+    }
     let plus = cmd::probe_pic(link, Address::PicMPlus as u8, timeout);
     let plain = cmd::probe_pic(link, Address::PicM as u8, timeout);
     let (low, scn, led_period) = match (plus, plain) {
@@ -147,7 +155,9 @@ pub fn setup_session(link: &mut dyn Link, eeprom: Eeprom, base: u32, ir: bool, t
         _ => return Err(ScanError::Proto(format!("model detection failed (plus={plus:?} base={plain:?})"))),
     };
     let model = if low == Address::PicL as u8 { Model::F135 } else { Model::F135Plus };
-    if (model == Model::F135) != (eeprom.scanner_type == TYPE_F135) {
+    let eeprom_matches = (model == Model::F135 && eeprom.scanner_type == TYPE_F135)
+        || (model == Model::F135Plus && eeprom.scanner_type == TYPE_F135_PLUS);
+    if !eeprom_matches {
         return Err(ScanError::Param(format!("EEPROM archive is for a {}, scanner is not", eeprom.model_name())));
     }
     let mode = setup::scan_mode(model, base, ir, eeprom.base(eb).offset)

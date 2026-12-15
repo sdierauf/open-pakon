@@ -227,7 +227,7 @@ fn do_setup(a: &Args, dev: &mut Device, e: Eeprom, ir: bool) -> i32 {
     code(r)
 }
 
-fn do_light_cal(a: &Args, dev: &mut Device, e: Eeprom, dir: &Path, ir: bool) -> i32 {
+fn do_light_cal(a: &Args, dev: &mut Device, e: Eeprom, dir: &Path, ir: bool, stop: &AtomicBool) -> i32 {
     let mut out = out_fn();
     let t = Duration::from_millis(a.timeout_ms.max(2000));
     let s = match session::setup_session(dev, e, a.base, ir, Duration::from_millis(a.timeout_ms), &mut out) {
@@ -236,8 +236,8 @@ fn do_light_cal(a: &Args, dev: &mut Device, e: Eeprom, dir: &Path, ir: bool) -> 
     };
     let td = scan::Teardown::new(dev, s.st, t);
     let mut rc = 1;
-    if calib::lamp_wait(&mut *td.link, &s.st, t, a.ignore_lamp, "light-cal", &mut out).is_ok() {
-        if let Ok(res) = calib::light_cal_run(&mut *td.link, &s, t, Film::C41, true, None, &mut out) {
+    if calib::lamp_wait_with_stop(&mut *td.link, &s.st, t, a.ignore_lamp, "light-cal", stop, &mut out).is_ok() {
+        if let Ok(res) = calib::light_cal_run_with_stop(&mut *td.link, &s, t, Film::C41, true, None, stop, &mut out) {
             let period = s.led_period();
             say(&format!("\n=== light calibration (serial {}, Base {}{}) ===", s.eeprom.serial, a.base, if s.mode.ir { " + IR" } else { ", IR off" }));
             say("        current  open-gate duty  scan duty (C-41)");
@@ -292,7 +292,7 @@ fn run() -> i32 {
     if a.light_cal {
         let Ok((e, dir)) = archive(&a) else { return 1 };
         let Ok(mut dev) = open_device() else { return 1 };
-        return do_light_cal(&a, &mut dev, e, &dir, ir);
+        return do_light_cal(&a, &mut dev, e, &dir, ir, &stop);
     }
     if a.setup {
         let Ok((e, _)) = archive(&a) else { return 1 };

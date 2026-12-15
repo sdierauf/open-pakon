@@ -55,7 +55,11 @@ pub fn check_script(lines: &[Line]) -> Result<(), ScanError> {
             Line::Out(b) if !frame_is_safe(b) => return Err(ScanError::Param(format!("script line {i}: unsafe frame {b:02x?}"))),
             Line::Control(c) => {
                 let x = parse_control(c).ok_or_else(|| ScanError::Param(format!("script line {i}: bad C line")))?;
-                if (x.request_type >> 5) & 3 == 2 && x.request == 0xA2 {
+                let ty = (x.request_type >> 5) & 3;
+                if ty == 3 {
+                    return Err(ScanError::Param(format!("script line {i}: reserved request type {:#04x}", x.request_type)));
+                }
+                if ty == 2 && x.request == 0xA2 {
                     return Err(ScanError::Param(format!("script line {i}: vendor request 0xa2")));
                 }
             }
@@ -114,6 +118,7 @@ pub fn replay_scan(link: &mut dyn Link, lines: &[Line], img: &mut dyn Write, tim
     let mut st = ReplayStats::default();
     let mut buf = vec![0u8; MAX_READ];
     let (mut film_seen, mut armed, mut trail_white) = (false, false, 0u32);
+    let mut io_err: Option<std::io::Error> = None;
     if autostop {
         out(&format!("  [autostop] will arm at motor-start, then stop at end-of-roll white ({TRAIL_WHITE} trailing-white chunks after film)"));
     }
@@ -140,8 +145,11 @@ pub fn replay_scan(link: &mut dyn Link, lines: &[Line], img: &mut dyn Write, tim
                 let r = link.recv_image(&mut buf[..want], IMG_TIMEOUT);
                 let got = *r.as_ref().unwrap_or(&0);
                 if got > 0 {
-                    if img.write_all(&buf[..got]).is_err() {
+                    if let Err(e) = img.write_all(&buf[..got]) {
                         st.errors += 1;
+                        io_err = Some(e);
+                        st.reads += 1;
+                        break;
                     }
                     st.bytes += got as u64;
                 }
@@ -180,7 +188,7 @@ pub fn replay_scan(link: &mut dyn Link, lines: &[Line], img: &mut dyn Write, tim
             }
         }
     }
-    if st.stopped_early {
+    if st.stopped_early || io_err.is_some() {
         out("  [teardown] replaying captured teardown (stop + engine reset)...");
         let n = replay_teardown(link, lines, timeout, &mut st);
         out(&format!("  [teardown] {n} commands replayed"));
@@ -197,7 +205,12 @@ pub fn replay_scan(link: &mut dyn Link, lines: &[Line], img: &mut dyn Write, tim
             let r = link.recv_image(&mut chunk, IMG_TIMEOUT);
             let got = *r.as_ref().unwrap_or(&0);
             if got > 0 {
-                let _ = img.write_all(&chunk[..got]);
+                if let Err(e) = img.write_all(&chunk[..got]) {
+                    st.errors += 1;
+                    io_err = Some(e);
+                    st.reads += 1;
+                    break;
+                }
                 st.bytes += got as u64;
             }
             st.reads += 1;
@@ -213,7 +226,12 @@ pub fn replay_scan(link: &mut dyn Link, lines: &[Line], img: &mut dyn Write, tim
             st.teardown_sent = true;
         }
     }
-    let _ = img.flush();
+    if let Err(e) = img.flush() {
+        st.errors += 1;
+        if io_err.is_none() {
+            io_err = Some(e);
+        }
+    }
     out(&format!(
         "\nscan replay done: {} commands, {} image reads, {} image bytes ({} transfer errors){}",
         st.cmds,
@@ -228,6 +246,9 @@ pub fn replay_scan(link: &mut dyn Link, lines: &[Line], img: &mut dyn Write, tim
             " [interrupted by Ctrl-C]"
         }
     ));
+    if let Some(e) = io_err {
+        return Err(ScanError::Usb(format!("image write: {e}")));
+    }
     if st.interrupted {
         return Err(ScanError::Proto("interrupted: the raw is truncated".into()));
     }
@@ -261,5 +282,21 @@ mod tests {
             }
         }
         assert!(n >= 6, "{n} scripts");
+    }
+
+    #[test]
+    fn check_script_rejects_vendor_0xa2_and_reserved_control_types() {
+        for line in [
+            "40 A2 0000 0000 0000",
+            "C0 A2 0000 0000 0001",
+            "60 A2 0000 0000 0000",
+            "E0 A2 0000 0000 0001",
+            "60 A0 0000 0000 0000",
+            "E0 00 0000 0000 0001",
+        ] {
+            let lines = [Line::Control(line.into())];
+            assert!(matches!(check_script(&lines), Err(ScanError::Param(_))), "should reject {line}");
+        }
+        assert!(check_script(&[Line::Control("40 A0 0000 0000 0001 00".into())]).is_ok());
     }
 }

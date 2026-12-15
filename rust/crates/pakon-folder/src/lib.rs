@@ -291,9 +291,18 @@ fn longest_good(bad: &[bool]) -> (usize, usize) {
 /// cut 2 % further in. The film base is the median of the clear-film pixels beside it (None: none in view).
 fn find_frame(rgb: ArrayView3<u16>) -> ((usize, usize, usize, usize), Option<[f32; 3]>) {
     let ((y0, y1, x0, x1), base) = find_in_small(rgb.slice(s![..;STEP, ..;STEP, ..]));
-    let full = |v: usize, n: usize| (v * STEP).min(n);
     let (fh, fw, _) = rgb.dim();
-    ((full(y0, fh), full(y1, fh).max(full(y0, fh) + 1), full(x0, fw), full(x1, fw).max(full(x0, fw) + 1)), base)
+    let span = |a: usize, b: usize, n: usize| {
+        if n == 0 {
+            return (0, 0);
+        }
+        let a = (a * STEP).min(n - 1);
+        let b = (b * STEP).clamp(a + 1, n);
+        (a, b)
+    };
+    let (y0, y1) = span(y0, y1, fh);
+    let (x0, x1) = span(x0, x1, fw);
+    ((y0, y1, x0, x1), base)
 }
 
 /// The scans are looked at shrunk this many times.
@@ -421,10 +430,11 @@ fn film_tilt(small: ArrayView3<u16>) -> f32 {
 
 /// A camera photo's picture as a box turned with the film ([`film_tilt`]), and the film base.
 fn find_frame_turned(rgb: ArrayView3<u16>) -> (Crop, Option<[f32; 3]>) {
+    let (fh, fw, _) = rgb.dim();
     let tilt = film_tilt(rgb.slice(s![..;STEP, ..;STEP, ..]));
     if tilt == 0.0 {
         let ((y0, y1, x0, x1), base) = find_frame(rgb);
-        return (Crop::straight(y0, y1, x0, x1), base);
+        return (Crop::straight(y0, y1, x0, x1).clamp(fh, fw), base);
     }
     // the scan shrunk along the film's axes, then framed as if it lay straight
     let (fh, fw, _) = rgb.dim();
@@ -820,32 +830,44 @@ pub fn assemble(scans: &[Scan], boxes: &[Crop], ribbon: &Path, layout: Layout, p
         Ok(buf)
     };
 
-    let f = std::fs::File::create(ribbon).map_err(|e| format!("{}: {e}", ribbon.display()))?;
-    let mut out = std::io::BufWriter::with_capacity(1 << 22, f);
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let seq = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = ribbon.file_name().and_then(|s| s.to_str()).unwrap_or("ribbon.npy");
+    let tmp = ribbon.with_file_name(format!(".{name}.{}.{seq}.tmp", std::process::id()));
     let io = |e: std::io::Error| format!("{}: {e}", ribbon.display());
-    out.write_all(&npy_header(&[rows, cols, 3])).map_err(io)?;
-    let pool = rayon::ThreadPoolBuilder::new().num_threads(DECODERS).build().map_err(|e| e.to_string())?;
-    let mut bytes = vec![];
-    for start in (0..n).step_by(DECODERS) {
-        let end = (start + DECODERS).min(n);
-        emit(progress, &format!("Framing {end}/{n}"), start as f64 / n as f64);
-        let done: Vec<Result<Vec<u16>, String>> = pool.install(|| (start..end).into_par_iter().map(frame).collect());
-        for (k, buf) in done.into_iter().enumerate() {
-            if start + k > 0 && layout.gap > 0 {
-                bytes.clear();
-                for _ in 0..layout.gap * cols {
-                    bytes.extend(fill.iter().flat_map(|v| v.to_le_bytes()));
+    let write_res = (|| -> Result<(), String> {
+        let f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let mut out = std::io::BufWriter::with_capacity(1 << 22, f);
+        out.write_all(&npy_header(&[rows, cols, 3])).map_err(io)?;
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(DECODERS).build().map_err(|e| e.to_string())?;
+        let mut bytes = vec![];
+        for start in (0..n).step_by(DECODERS) {
+            let end = (start + DECODERS).min(n);
+            emit(progress, &format!("Framing {end}/{n}"), start as f64 / n.max(1) as f64);
+            let done: Vec<Result<Vec<u16>, String>> = pool.install(|| (start..end).into_par_iter().map(frame).collect());
+            for (k, buf) in done.into_iter().enumerate() {
+                if start + k > 0 && layout.gap > 0 {
+                    bytes.clear();
+                    for _ in 0..layout.gap * cols {
+                        bytes.extend(fill.iter().flat_map(|v| v.to_le_bytes()));
+                    }
+                    out.write_all(&bytes).map_err(io)?;
                 }
-                out.write_all(&bytes).map_err(io)?;
-            }
-            for chunk in buf?.chunks(1 << 20) {
-                bytes.clear();
-                bytes.extend(chunk.iter().flat_map(|v| v.to_le_bytes()));
-                out.write_all(&bytes).map_err(io)?;
+                for chunk in buf?.chunks(1 << 20) {
+                    bytes.clear();
+                    bytes.extend(chunk.iter().flat_map(|v| v.to_le_bytes()));
+                    out.write_all(&bytes).map_err(io)?;
+                }
             }
         }
+        out.flush().map_err(io)?;
+        drop(out);
+        std::fs::rename(&tmp, ribbon).map_err(io)
+    })();
+    if write_res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
     }
-    out.flush().map_err(io)?;
+    write_res?;
     // the turn that puts each frame upright: across the ribbon, back from portrait; along it, the export's 90
     // does that for a frame laid there, and one already along it (portrait, square) needs a turn back
     let turns = turned
@@ -1131,5 +1153,27 @@ mod tests {
     fn clamp_limits_the_angle() {
         assert_eq!(Crop { angle: 80.0, ..Crop::straight(0, 10, 0, 10) }.clamp(100, 100).angle, 45.0);
         assert_eq!(Crop { angle: f32::NAN, ..Crop::straight(0, 10, 0, 10) }.clamp(100, 100).angle, 0.0);
+    }
+
+    #[test]
+    fn find_frame_and_turned_stay_within_scan_bounds() {
+        for (fh, fw) in [(16, 16), (17, 25), (33, 41), (100, 120)] {
+            // All-uniform and edge-bright scans test longest_good / inset / STEP scaling boundaries.
+            for fill in [1000u16, 50000u16] {
+                let rgb = Array3::from_elem((fh, fw, 3), fill);
+                let ((y0, y1, x0, x1), _) = find_frame(rgb.view());
+                assert!(y0 < y1 && y1 <= fh, "find_frame y out of bounds for {fh}x{fw}: {y0}..{y1}");
+                assert!(x0 < x1 && x1 <= fw, "find_frame x out of bounds for {fh}x{fw}: {x0}..{x1}");
+                let (found, _) = find_frame_turned(rgb.view());
+                assert!(found.y0 < found.y1 && found.y1 <= fh, "found y out of bounds: {found:?}");
+                assert!(found.x0 < found.x1 && found.x1 <= fw, "found x out of bounds: {found:?}");
+                let _ = rgb.slice(s![found.y0..found.y1, found.x0..found.x1, ..]);
+            }
+            // Scan where all clear pixels are at the top/left and only the last row/col is dark
+            let rgb = Array3::from_shape_fn((fh, fw, 3), |(y, x, _)| if y + 1 == fh && x + 1 == fw { 5000 } else { 50000 });
+            let (found, _) = find_frame_turned(rgb.view());
+            assert!(found.y1 <= fh && found.x1 <= fw, "edge dark pixel out of bounds: {found:?}");
+            let _ = rgb.slice(s![found.y0..found.y1, found.x0..found.x1, ..]);
+        }
     }
 }

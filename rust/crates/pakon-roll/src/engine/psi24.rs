@@ -66,6 +66,27 @@ impl Engine for Psi24 {
         let opts = pakon_image::ebp::HqOptions { noise_filter: r.ebp_noise, ..Default::default() };
         let mut img = match decisions {
             Some(d) => psi24::render_hq_given_with(&field, d, opts),
+            None if r.measure_inset > 0.0 => {
+                let (h, w, _) = part.dim();
+                let dy = pakon_image::output::inset_px(h, r.measure_inset);
+                let dx = pakon_image::output::inset_px(w, r.measure_inset);
+                if (dy > 0 || dx > 0)
+                    && h > 2 * dy
+                    && w > 2 * dx
+                    && field.len() == h
+                    && field.first().is_some_and(|row| row.len() == 3 * w)
+                {
+                    let inset: Vec<Vec<f32>> = field[dy..h - dy]
+                        .iter()
+                        .map(|row| row[3 * dx..3 * (w - dx)].to_vec())
+                        .collect();
+                    let mut q = psi24::pre_ebp(&inset);
+                    let params = pakon_image::ebp::hq_params(&mut q, GAMMA);
+                    psi24::render_hq_given_with(&field, &params, opts)
+                } else {
+                    psi24::render_hq_with(&field, GAMMA, opts).0
+                }
+            }
             None => psi24::render_hq_with(&field, GAMMA, opts).0,
         };
         psi24::apply_contrast(&mut img, adj.map_or(0, |a| a.contrast));
@@ -116,5 +137,48 @@ fn kcdfs_balance(env: &Env, crops: &[ArrayView3<u16>], oem: Option<&Oem>, roll: 
             eprintln!("OEM KCDFS failed: {e}");
             None
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ndarray::s;
+
+    #[test]
+    fn psi24_full_res_render_respects_measure_inset() {
+        let mut r = crate::tests::psi24_test_renderer(1);
+        r.measure_inset = 0.2;
+        let oem = r.oem.as_ref().unwrap();
+
+        // 100x120 frame with a bright rebate border outside the 20% inset and a textured middle
+        let (h, w) = (100usize, 120usize);
+        let part = Array3::from_shape_fn((h, w, 3), |(y, x, c)| {
+            if y < 20 || y >= 80 || x < 24 || x >= 96 {
+                100u16 // dense border (bright highlight in positive) outside inset
+            } else {
+                (12000 + ((y * 13 + x * 7 + c * 31) % 8000)) as u16
+            }
+        });
+
+        let (pos_inset, _) = Psi24.render(&r, oem, 0, part.view(), None, None).unwrap();
+        let Picture16Owned::Rgb(img_inset) = pos_inset else { panic!("expected RGB") };
+
+        // Compare the interior (past the 5x5 noise-filter + 3x3 black-print border) against
+        // rendering the inner rectangle alone with measure_inset = 0.0: it must match bit-for-bit
+        // because EBP decisions come from the inset!
+        let mut r_no_inset = crate::tests::psi24_test_renderer(1);
+        r_no_inset.measure_inset = 0.0;
+        let inner = part.slice(s![20..80, 24..96, ..]).to_owned();
+        let (pos_inner, _) = Psi24.render(&r_no_inset, oem, 0, inner.view(), None, None).unwrap();
+        let Picture16Owned::Rgb(img_inner) = pos_inner else { panic!("expected RGB") };
+
+        assert_eq!(img_inset.slice(s![24..76, 28..92, ..]), img_inner.slice(s![4..56, 4..68, ..]));
+
+        // And with measure_inset = 0.0 on the bordered image, the dense border pulls EBP decisions
+        // and changes the inner render.
+        let (pos_full, _) = Psi24.render(&r_no_inset, oem, 0, part.view(), None, None).unwrap();
+        let Picture16Owned::Rgb(img_full) = pos_full else { panic!("expected RGB") };
+        assert_ne!(img_inset.slice(s![24..76, 28..92, ..]), img_full.slice(s![24..76, 28..92, ..]));
     }
 }

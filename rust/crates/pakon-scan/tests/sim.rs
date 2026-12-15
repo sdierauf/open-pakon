@@ -193,7 +193,7 @@ fn scan_loop_stops_after_the_strip() {
     let mut roll = pakon_proto::dx::Roll::new();
     let mut lines = Vec::new();
     let st = f135_state();
-    let s = scan::scan_loop(&mut sim, &st, &mut img, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut roll, None, &mut |l| lines.push(l.to_string()));
+    let s = scan::scan_loop(&mut sim, &st, &mut img, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut roll, None, &mut |l| lines.push(l.to_string())).unwrap();
     assert!(s.film_seen);
     assert_eq!(s.reads, 5 + 3 + 10 + 24, "stops on the 24th open-gate chunk after film");
     assert_eq!(img.len() as u64, s.bytes);
@@ -220,7 +220,7 @@ fn open_gate_before_the_film_is_not_written() {
         sim.images.extend((0..30).map(|_| image_chunk(60000)));
         let mut img = Vec::new();
         let st = f135_state();
-        let s = scan::scan_loop(&mut sim, &st, &mut img, row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), strips, &mut |_| {});
+        let s = scan::scan_loop(&mut sim, &st, &mut img, row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), strips, &mut |_| {}).unwrap();
         assert!(s.film_seen);
         assert_eq!(s.bytes, (300 + 20 + if strips.is_some() { 30 } else { 24 }) as u64 * chunk as u64);
         assert_eq!(s.written, (40 + 20 + 24) as u64 * chunk as u64, "the gate's last 200 rows, the leader, the film, the tail");
@@ -239,7 +239,7 @@ fn scan_loop_honours_stop_and_no_film() {
     let stop = std::sync::atomic::AtomicBool::new(true);
     let mut roll = pakon_proto::dx::Roll::new();
     let st = f135_state();
-    let s = scan::scan_loop(&mut sim, &st, &mut Vec::new(), pakon_scan::calib::CHUNK / 5, T, 0, (40000, 60), &stop, &mut roll, None, &mut |_| {});
+    let s = scan::scan_loop(&mut sim, &st, &mut Vec::new(), pakon_scan::calib::CHUNK / 5, T, 0, (40000, 60), &stop, &mut roll, None, &mut |_| {}).unwrap();
     assert_eq!((s.reads, s.film_seen), (0, false));
     assert!(sim.sent.is_empty());
 }
@@ -283,7 +283,7 @@ fn strip_mode_keeps_scanning_between_strips() {
     let mut roll = pakon_proto::dx::Roll::new();
     let mut lines = Vec::new();
     let st = f135_state();
-    let s = scan::scan_loop(&mut sim, &st, &mut img, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut roll, Some(m), &mut |l| lines.push(l.to_string()));
+    let s = scan::scan_loop(&mut sim, &st, &mut img, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut roll, Some(m), &mut |l| lines.push(l.to_string())).unwrap();
     assert!(s.film_seen);
     assert_eq!(s.reads, 148, "every chunk read: the strip end does not stop it");
     // written: up to strip 1's end (5+3+10+24), the lead (200 rows = 40
@@ -316,7 +316,7 @@ fn strip_mode_warns_on_a_long_strip_and_keeps_a_cut_one() {
     // a pitch of 20 rows: 6 frames = 125 rows at most
     let m = StripMode { pitch: 20, trigger: 1 };
     let mut lines = Vec::new();
-    let s = scan::scan_loop(&mut sim, &f135_state(), &mut Vec::new(), row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), Some(m), &mut |l| lines.push(l.to_string()));
+    let s = scan::scan_loop(&mut sim, &f135_state(), &mut Vec::new(), row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), Some(m), &mut |l| lines.push(l.to_string())).unwrap();
     assert_eq!(lines.iter().filter(|l| l.contains("longer than 6 frames")).count(), 1);
     assert_eq!(s.strips.len(), 1, "Stop mid-strip keeps it");
     assert_eq!((s.strips[0].film, s.strips[0].end), (0, 200));
@@ -361,4 +361,278 @@ fn ignored_lamp_fault_waits_for_a_steady_cold_lamp() {
     assert_eq!(r, Ok(()));
     assert_eq!(seen.len(), 3 + cmd::LAMP_STEADY_READS, "goes on only after the steady reads");
     assert!(sim.replies[&(1, 0x20)].is_empty());
+}
+
+#[test]
+fn cmd_rejects_empty_and_bootloader_non_probes() {
+    let mut sim = Sim::default();
+    let empty = pakon_proto::frame::Frame::new(PacketType::Command, &[]).unwrap();
+    assert!(matches!(cmd::cmd(&mut sim, &empty, true, T), Err(ScanError::Param(_))));
+    assert!(sim.sent.is_empty());
+
+    for addr in [0x22u8, 0x26, 0x42, 0x46] {
+        let before = sim.sent.len();
+        let flash = pakon_proto::frame::Frame::new(PacketType::Command, &[addr, 0x00, 0x0C]).unwrap();
+        assert!(matches!(cmd::cmd(&mut sim, &flash, true, T), Err(ScanError::Param(_))));
+        let write = pakon_proto::frame::Frame::new(PacketType::Write, &[addr, 0x01, 0x80, 0x00]).unwrap();
+        assert!(matches!(cmd::cmd(&mut sim, &write, true, T), Err(ScanError::Param(_))));
+        assert_eq!(sim.sent.len(), before);
+
+        let probe = pakon_proto::frame::Frame::new(PacketType::Command, &[addr, 0x00, 0x00]).unwrap();
+        assert!(cmd::cmd(&mut sim, &probe, true, T).is_ok());
+    }
+    assert_eq!(sim.sent.len(), 4);
+}
+
+#[test]
+fn setup_session_rejects_undecodable_mismatched_and_bootloader() {
+    use pakon_proto::eeprom::{Eeprom, TYPE_F135, TYPE_F135_PLUS};
+    use pakon_scan::session;
+
+    let sim_plus = || {
+        let mut s = Sim::default();
+        // F-135+ present (0x44=0), bootloaders absent (0x46=1, 0x26=1), F-135 absent (0x24=1)
+        s.queue_status(4, 0x46, &[1]);
+        s.queue_status(4, 0x26, &[1]);
+        s.queue_status(4, 0x24, &[1]);
+        s
+    };
+
+    // 1. Undecodable EEPROM (scanner_type = 0) must be rejected even on F-135+.
+    let bad = Eeprom::default();
+    assert!(!bad.decodable);
+    assert!(matches!(session::setup_session(&mut sim_plus(), bad, 16, false, T, &mut |_| {}), Err(ScanError::Param(_))));
+
+    // 2. Decodable flag set but unknown scanner_type must be rejected on F-135+.
+    let mut unknown = Eeprom { decodable: true, scanner_type: 9999, ..Default::default() };
+    assert!(matches!(session::setup_session(&mut sim_plus(), unknown.clone(), 16, false, T, &mut |_| {}), Err(ScanError::Param(_))));
+
+    // 3. F-135 EEPROM on F-135+ hardware must be rejected.
+    unknown.scanner_type = TYPE_F135;
+    assert!(matches!(session::setup_session(&mut sim_plus(), unknown, 16, false, T, &mut |_| {}), Err(ScanError::Param(_))));
+
+    // 4. Bootloader PIC answering Present refuses driving.
+    let plus_eeprom = Eeprom { decodable: true, scanner_type: TYPE_F135_PLUS, ..Default::default() };
+    let mut sim_boot = Sim::default(); // 0x46 defaults to status 0 (Present)
+    assert!(matches!(session::setup_session(&mut sim_boot, plus_eeprom.clone(), 16, false, T, &mut |_| {}), Err(ScanError::Proto(_))));
+
+    let mut sim_boot2 = Sim::default();
+    sim_boot2.queue_status(4, 0x46, &[1]); // 0x26 defaults to status 0 (Present)
+    assert!(matches!(session::setup_session(&mut sim_boot2, plus_eeprom.clone(), 16, false, T, &mut |_| {}), Err(ScanError::Proto(_))));
+
+    // 5. Healthy F-135+ with matching EEPROM succeeds.
+    assert!(session::setup_session(&mut sim_plus(), plus_eeprom, 16, false, T, &mut |_| {}).is_ok());
+}
+
+#[test]
+fn wait_lamp_and_calib_cancel_promptly_on_stop() {
+    use pakon_proto::eeprom::{Eeprom, TYPE_F135};
+    use pakon_proto::lightcal::Film;
+    use pakon_scan::{calib, session::Session};
+    use std::sync::atomic::AtomicBool;
+
+    let mut sim = Sim::default();
+    let stop = AtomicBool::new(true);
+    let r = cmd::wait_lamp_with_stop(&mut sim, 0x20, 0x24, T, Duration::from_secs(300), false, &stop, &mut |_, _| {});
+    assert!(matches!(r, Err(ScanError::Proto(_))));
+    assert!(sim.sent.is_empty());
+
+    let sess = Session {
+        eeprom: Eeprom { decodable: true, scanner_type: TYPE_F135, ..Default::default() },
+        st: f135_state(),
+        mode: setup::scan_mode(setup::Model::F135, 16, true, 43).unwrap(),
+        base: 16,
+    };
+    let r = calib::light_cal_run_with_stop(&mut sim, &sess, T, Film::C41, true, None, &stop, &mut |_| {});
+    assert!(matches!(r, Err(ScanError::Proto(_))));
+}
+
+struct DisconnectLink {
+    recv_err: Option<ScanError>,
+    event_err: Option<ScanError>,
+    recv_calls: usize,
+    event_calls: usize,
+}
+
+impl Link for DisconnectLink {
+    fn send_cmd(&mut self, wire: &[u8], _: Duration) -> Result<usize, ScanError> {
+        self.event_calls += 1;
+        if let Some(e) = &self.event_err {
+            return Err(e.clone());
+        }
+        Ok(wire.len())
+    }
+    fn recv_cmd(&mut self, buf: &mut [u8], _: Duration) -> Result<usize, ScanError> {
+        if let Some(e) = &self.event_err {
+            return Err(e.clone());
+        }
+        buf[..4].copy_from_slice(&[3, 2, 0x10, 0]);
+        Ok(4)
+    }
+    fn recv_image(&mut self, _: &mut [u8], _: Duration) -> Result<usize, ScanError> {
+        self.recv_calls += 1;
+        Err(self.recv_err.clone().unwrap_or(ScanError::Timeout))
+    }
+    fn control(&mut self, _: &pakon_usb::device::Control, _: Duration) -> Result<Vec<u8>, ScanError> {
+        Ok(vec![])
+    }
+}
+
+#[test]
+fn scan_loop_breaks_on_no_device_and_event_errors() {
+    use pakon_scan::scan::{self, WHITE_FRAC_CODE_PCT, WHITE_THRESH_CODE};
+    use std::sync::atomic::AtomicBool;
+    let stop = AtomicBool::new(false);
+    let st = f135_state();
+
+    // 1. NoDevice on recv_image breaks immediately on read 1.
+    let mut link = DisconnectLink { recv_err: Some(ScanError::NoDevice), event_err: None, recv_calls: 0, event_calls: 0 };
+    let s = scan::scan_loop(&mut link, &st, &mut Vec::new(), 4096, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {}).unwrap();
+    assert_eq!(link.recv_calls, 1);
+    assert_eq!(s.errors, 1);
+
+    // 2. NoDevice on service_events breaks immediately on call 1.
+    let mut link = DisconnectLink { recv_err: Some(ScanError::Timeout), event_err: Some(ScanError::NoDevice), recv_calls: 0, event_calls: 0 };
+    let s = scan::scan_loop(&mut link, &st, &mut Vec::new(), 4096, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {}).unwrap();
+    assert_eq!(link.event_calls, 1);
+    assert_eq!(s.errors, 1);
+
+    // 3. Repeated non-NoDevice service_events error does not spin infinitely: exits after LOAD_WAIT (24).
+    let mut link = DisconnectLink { recv_err: Some(ScanError::Timeout), event_err: Some(ScanError::Status(9)), recv_calls: 0, event_calls: 0 };
+    let s = scan::scan_loop(&mut link, &st, &mut Vec::new(), 4096, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {}).unwrap();
+    assert_eq!(link.recv_calls, 24);
+    assert_eq!(s.errors, 24);
+}
+
+struct FailWriter {
+    fail_after_writes: usize,
+    writes: usize,
+    fail_flush: bool,
+    written: Vec<u8>,
+}
+
+impl std::io::Write for FailWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.writes += 1;
+        if self.writes > self.fail_after_writes {
+            return Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "disk full"));
+        }
+        self.written.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        if self.fail_flush {
+            Err(std::io::Error::new(std::io::ErrorKind::StorageFull, "flush failed"))
+        } else {
+            Ok(())
+        }
+    }
+}
+
+#[test]
+fn scan_loop_and_replay_propagate_write_and_flush_errors() {
+    use pakon_proto::script::Line;
+    use pakon_scan::{replay, scan::{self, WHITE_FRAC_CODE_PCT, WHITE_THRESH_CODE}};
+    use std::sync::atomic::AtomicBool;
+
+    let stop = AtomicBool::new(false);
+    let st = f135_state();
+
+    // scan_loop write error
+    let mut sim = Sim::default();
+    sim.images.extend((0..5).map(|_| image_chunk(15000)));
+    let mut w = FailWriter { fail_after_writes: 1, writes: 0, fail_flush: false, written: Vec::new() };
+    let r = scan::scan_loop(&mut sim, &st, &mut w, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {});
+    assert!(matches!(r, Err(ScanError::Usb(_))));
+    assert_eq!(sim.images.len(), 3, "breaks immediately on write error");
+
+    // scan_loop flush error
+    let mut sim = Sim::default();
+    sim.images.extend((0..2).map(|_| image_chunk(15000)));
+    sim.images.extend((0..24).map(|_| image_chunk(60000)));
+    let mut w = FailWriter { fail_after_writes: 100, writes: 0, fail_flush: true, written: Vec::new() };
+    let r = scan::scan_loop(&mut sim, &st, &mut w, pakon_scan::calib::CHUNK / 5, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), None, &mut |_| {});
+    assert!(matches!(r, Err(ScanError::Usb(_))));
+
+    // replay_scan write error runs teardown and returns Err
+    let mut sim = Sim::default();
+    sim.images.extend((0..3).map(|_| image_chunk(15000)));
+    let lines = vec![
+        Line::Out(vec![4, 3, 0x24, 0, 0xA0]),
+        Line::Image(pakon_scan::calib::CHUNK),
+        Line::Image(pakon_scan::calib::CHUNK),
+        Line::Image(pakon_scan::calib::CHUNK),
+        Line::Out(vec![4, 3, 0x24, 0, 0xA2]),
+    ];
+    let mut w = FailWriter { fail_after_writes: 1, writes: 0, fail_flush: false, written: Vec::new() };
+    let r = replay::replay_scan(&mut sim, &lines, &mut w, T, false, false, &stop, &mut |_| {});
+    assert!(matches!(r, Err(ScanError::Usb(_))));
+    assert!(sim.sent.iter().any(|f| f == &[4, 3, 0x24, 0, 0xA2]), "teardown must still run on write error");
+
+    // replay_scan flush error returns Err
+    let mut sim = Sim::default();
+    sim.images.push_back(image_chunk(15000));
+    let lines = vec![Line::Image(pakon_scan::calib::CHUNK)];
+    let mut w = FailWriter { fail_after_writes: 100, writes: 0, fail_flush: true, written: Vec::new() };
+    let r = replay::replay_scan(&mut sim, &lines, &mut w, T, false, false, &stop, &mut |_| {});
+    assert!(matches!(r, Err(ScanError::Usb(_))));
+}
+
+#[test]
+fn strip_mode_preserves_dark_first_frames_and_whole_dense_strips() {
+    use pakon_scan::scan::{self, StripMode, WHITE_FRAC_CODE_PCT, WHITE_THRESH_CODE};
+    use std::sync::{atomic::AtomicBool, Arc};
+
+    const CHUNKS_ROW: usize = 5;
+    let row = pakon_scan::calib::CHUNK / CHUNKS_ROW;
+    let m = StripMode { pitch: 3206, trigger: 0x1234 };
+    let chunks = |n: usize| (n * pakon_scan::calib::CHUNK) as u64;
+
+    // 1. Strip 2 starts with 5 dark first frames (2400) before bright film (15000): none dropped.
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut sim = Sim { stop_when_empty: Some(stop.clone()), ..Default::default() };
+    let push = |sim: &mut Sim, n: usize, level: u16| sim.images.extend((0..n).map(|_| image_chunk(level)));
+    push(&mut sim, 10, 15000); // strip 1
+    push(&mut sim, 30, 60000); // tail + gap
+    push(&mut sim, 50, 60000); // waiting
+    push(&mut sim, 5, 2400); // strip 2 dark first frames
+    push(&mut sim, 10, 15000); // strip 2 bright frames
+    push(&mut sim, 30, 60000); // tail
+    let mut img = Vec::new();
+    let s = scan::scan_loop(&mut sim, &f135_state(), &mut img, row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), Some(m), &mut |_| {}).unwrap();
+    assert_eq!(s.strips.len(), 2);
+    assert_eq!(s.written, chunks(34 + 40 + 5 + 10 + 24));
+    assert_eq!(s.strips[1].start, 34 * CHUNKS_ROW);
+    assert_eq!(s.strips[1].film, (34 + 40 + 5) * CHUNKS_ROW);
+    assert_eq!(s.strips[1].end, (34 + 40 + 5 + 10 + 24) * CHUNKS_ROW);
+
+    // 2. Strip 2 is an entire dense/dark strip (20 chunks of 3000, no >8000 samples): recorded & written.
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut sim = Sim { stop_when_empty: Some(stop.clone()), ..Default::default() };
+    push(&mut sim, 10, 15000); // strip 1
+    push(&mut sim, 30, 60000); // tail + gap
+    push(&mut sim, 50, 60000); // waiting
+    push(&mut sim, 20, 3000); // strip 2 wholly dark/dense
+    push(&mut sim, 30, 60000); // tail
+    let mut img = Vec::new();
+    let s = scan::scan_loop(&mut sim, &f135_state(), &mut img, row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), Some(m), &mut |_| {}).unwrap();
+    assert_eq!(s.strips.len(), 2);
+    assert_eq!(s.written, chunks(34 + 40 + 20 + 24));
+    assert_eq!(s.strips[1].start, 34 * CHUNKS_ROW);
+    assert_eq!(s.strips[1].film, (34 + 40) * CHUNKS_ROW);
+    assert_eq!(s.strips[1].end, (34 + 40 + 20 + 24) * CHUNKS_ROW);
+
+    // 3. A brief non-white transient (< SUSTAINED_NON_WHITE) between strips must not drop
+    //    `waiting` or leak open-gate chunks into the raw.
+    let stop = Arc::new(AtomicBool::new(false));
+    let mut sim = Sim { stop_when_empty: Some(stop.clone()), ..Default::default() };
+    push(&mut sim, 10, 15000); // strip 1
+    push(&mut sim, 30, 60000); // tail + gap
+    push(&mut sim, 20, 60000); // waiting
+    push(&mut sim, 4, 2400); // brief shadow/finger transient
+    push(&mut sim, 40, 60000); // back to open gate
+    let mut img = Vec::new();
+    let s = scan::scan_loop(&mut sim, &f135_state(), &mut img, row, T, 0, (WHITE_THRESH_CODE, WHITE_FRAC_CODE_PCT), &stop, &mut pakon_proto::dx::Roll::new(), Some(m), &mut |_| {}).unwrap();
+    assert_eq!(s.strips.len(), 1);
+    assert_eq!(s.written, chunks(34));
 }

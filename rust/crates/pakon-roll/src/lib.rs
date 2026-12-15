@@ -848,8 +848,23 @@ impl Npy {
 }
 
 fn write_npy<A: WriteNpyExt>(path: &Path, a: &A) -> Result<(), String> {
-    let f = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
-    a.write_npy(std::io::BufWriter::new(f)).map_err(|e| format!("{}: {e}", path.display()))
+    static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("out.npy");
+    let tmp = path.with_file_name(format!(".{name}.{}.{n}.tmp", std::process::id()));
+    let res = (|| -> Result<(), String> {
+        let f = std::fs::File::create(&tmp).map_err(|e| format!("{}: {e}", tmp.display()))?;
+        let mut w = std::io::BufWriter::new(f);
+        a.write_npy(&mut w).map_err(|e| format!("{}: {e}", path.display()))?;
+        use std::io::Write;
+        w.flush().map_err(|e| format!("{}: {e}", tmp.display()))?;
+        drop(w);
+        std::fs::rename(&tmp, path).map_err(|e| format!("{}: {e}", path.display()))
+    })();
+    if res.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    res
 }
 
 /// Stage 1: build the ribbon, measure the film base, find the frames, cache
@@ -1343,6 +1358,31 @@ fn cached<K: std::hash::Hash + Eq + Copy, V: Clone, E>(cache: &Mutex<Lru<K, V>>,
     Ok(v)
 }
 
+/// [`cached`] with an epoch check before inserting, so a concurrent invalidation (e.g.
+/// [`Previewer::set_colour_lock`]) cannot have an in-flight stale value written back into `cache`.
+fn cached_epoch<K: std::hash::Hash + Eq + Copy, V: Clone, E>(
+    cache: &Mutex<Lru<K, V>>,
+    busy: &InFlight<K>,
+    current_epoch: &std::sync::atomic::AtomicU64,
+    epoch: u64,
+    k: K,
+    compute: impl FnOnce() -> Result<V, E>,
+) -> Result<V, E> {
+    if let Some(v) = lock(cache).get(&k) {
+        return Ok(v);
+    }
+    let _claim = busy.claim(k);
+    if let Some(v) = lock(cache).get(&k) {
+        return Ok(v);
+    }
+    let v = compute()?;
+    let mut g = lock(cache);
+    if current_epoch.load(std::sync::atomic::Ordering::SeqCst) == epoch {
+        g.insert(k, v.clone());
+    }
+    Ok(v)
+}
+
 impl Renderer {
     /// `crops`: the frames to render; the scene balance weighs them against
     /// `roll` (the prescan's frames).
@@ -1551,10 +1591,24 @@ pub fn export_frames_with<T: Send>(
     let frame_rows = req.frame_rows(rgb.len_of(Axis(0)));
     let crops = row_views(rgb, &frame_rows);
 
-    let ir_npy = if req.ice && env.ir_ribbon_path().is_file() { Some(Npy::open(&env.ir_ribbon_path())?) } else { None };
+    let ir_npy = if req.ice && req.film != FilmKind::Bw && env.ir_ribbon_path().is_file() {
+        Some(Npy::open(&env.ir_ribbon_path())?)
+    } else {
+        None
+    };
     let ir_rib = ir_npy.as_ref().map(|n| n.view2()).transpose()?;
+    if let Some(ir) = &ir_rib {
+        let want = (rgb.len_of(Axis(0)), rgb.len_of(Axis(1)));
+        if ir.dim() != want {
+            return Err(format!("IR ribbon dimensions {:?} do not match RGB ribbon {:?}", ir.dim(), want));
+        }
+    }
     let ir_noise: Vec<f32> = if ir_rib.is_some() {
-        ndarray_npy::read_npy::<_, ndarray::Array1<f32>>(env.ir_noise_path()).map_err(|e| e.to_string())?.to_vec()
+        let v = ndarray_npy::read_npy::<_, ndarray::Array1<f32>>(env.ir_noise_path()).map_err(|e| e.to_string())?.to_vec();
+        if v.len() != rgb.len_of(Axis(1)) {
+            return Err(format!("IR noise length {} does not match RGB ribbon width {}", v.len(), rgb.len_of(Axis(1))));
+        }
+        v
     } else {
         vec![]
     };
@@ -1713,6 +1767,9 @@ pub struct Previewer {
     /// and KCDFS shift: the slow part, and the ribbon read), for the last [`fields_kept`] frames.
     fields: Mutex<Lru<usize, Option<Field>>>,
     fields_busy: InFlight<usize>,
+    /// Incremented whenever [`Previewer::set_colour_lock`] flips the lock, so in-flight field/decision
+    /// computations from the previous setting cannot poison the cleared caches.
+    colour_epoch: std::sync::atomic::AtomicU64,
 }
 
 /// The previews of `req`'s frames.
@@ -1745,6 +1802,7 @@ pub fn previewer(env: &Env, req: &ExportRequest, progress: Option<Progress>) -> 
         decisions_busy: InFlight::new(),
         fields: Mutex::new(Lru::new(fields_kept(total_ram()))),
         fields_busy: InFlight::new(),
+        colour_epoch: std::sync::atomic::AtomicU64::new(0),
     })
 }
 
@@ -1765,9 +1823,12 @@ impl Previewer {
     /// Render every frame with the roll's colour balance ([`ExportRequest::colour_lock`]) or each with its own.
     /// What was kept from the other setting is dropped.
     pub fn set_colour_lock(&self, on: bool) {
+        let mut fields = lock(&self.fields);
+        let mut decisions = lock(&self.decisions);
         if self.renderer.colour_locked.swap(on, std::sync::atomic::Ordering::SeqCst) != on {
-            lock(&self.fields).clear();
-            lock(&self.decisions).clear();
+            self.colour_epoch.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            fields.clear();
+            decisions.clear();
         }
     }
 
@@ -1812,18 +1873,19 @@ impl Previewer {
             .filter(|a| *a != Adjust::default());
         let adj = adj.as_ref();
         let key = (i, adj.copied().unwrap_or_default());
+        let epoch = self.colour_epoch.load(std::sync::atomic::Ordering::SeqCst);
         // A decision is ~160 bytes: keep many, and drop the least recently used first (a settled frame stays
         // while drag steps age out). The main pane and the filmstrip ask for the same key at once: one computes.
-        cached(&self.decisions, &self.decisions_busy, key, || {
-            let Some(base) = self.field_for(i)? else { return Ok(None) };
+        cached_epoch(&self.decisions, &self.decisions_busy, &self.colour_epoch, epoch, key, || {
+            let Some(base) = self.field_for_epoch(i, epoch)? else { return Ok(None) };
             Ok(self.renderer.decisions_from(&base, adj))
         })
     }
 
     /// Frame `i`'s full-resolution PSI 2.4 RPD field with no adjustment, which [`Previewer::decisions_for`]
     /// shifts by the sliders' offsets: read from the ribbon once per frame (while kept).
-    fn field_for(&self, i: usize) -> Result<Option<Field>, String> {
-        cached(&self.fields, &self.fields_busy, i, || {
+    fn field_for_epoch(&self, i: usize, epoch: u64) -> Result<Option<Field>, String> {
+        cached_epoch(&self.fields, &self.fields_busy, &self.colour_epoch, epoch, i, || {
             let (a, b) = self.rows[i];
             let npy = Npy::open(&self.ribbon)?;
             let rgb = npy.view3()?;
@@ -1953,7 +2015,7 @@ mod tests {
 
     /// A PSI 2.4 renderer on made-up OEM data (a curved matrix, SCP LUTs, per-frame KCDFS shifts), enough
     /// to run its field and decisions.
-    fn psi24_test_renderer(frames: usize) -> Renderer {
+    pub(crate) fn psi24_test_renderer(frames: usize) -> Renderer {
         let mut negmat: Matrix = [[0.0; 10]; 3];
         for c in 0..3 {
             negmat[c][c] = 0.55 + 0.05 * c as f32;
@@ -2029,6 +2091,7 @@ mod tests {
             decisions_busy: InFlight::new(),
             fields: Mutex::new(Lru::new(2)),
             fields_busy: InFlight::new(),
+            colour_epoch: std::sync::atomic::AtomicU64::new(0),
         };
         let adjs = [
             None,
@@ -2193,5 +2256,90 @@ mod tests {
         assert_eq!((a.red, a.blue, a.saturation, a.tone), (12, -30, 5, Tone::None));
         assert_eq!(adjust_from_json(&serde_json::json!({"red": 0.4})), None);
         assert_eq!(adjust_from_json(&serde_json::Value::Null), None);
+    }
+
+    #[test]
+    fn cached_epoch_rejects_stale_insert_after_epoch_bump() {
+        use std::sync::atomic::{AtomicU64, Ordering::SeqCst};
+        use std::sync::mpsc;
+
+        let cache = Mutex::new(Lru::new(4));
+        let busy = InFlight::new();
+        let epoch = AtomicU64::new(0);
+        let (started_tx, started_rx) = mpsc::channel();
+        let (go_tx, go_rx) = mpsc::channel();
+
+        let (cache, busy, epoch) = (&cache, &busy, &epoch);
+        std::thread::scope(|s| {
+            let e0 = epoch.load(SeqCst);
+            let h = s.spawn(move || {
+                cached_epoch(cache, busy, epoch, e0, 1usize, || {
+                    started_tx.send(()).unwrap();
+                    go_rx.recv().unwrap();
+                    Ok::<_, String>("stale")
+                })
+            });
+            started_rx.recv().unwrap();
+            // Simulate set_colour_lock bumping the epoch and clearing cache while compute is in flight
+            {
+                let mut g = lock(&cache);
+                epoch.fetch_add(1, SeqCst);
+                g.clear();
+            }
+            go_tx.send(()).unwrap();
+            assert_eq!(h.join().unwrap(), Ok("stale"));
+        });
+        assert!(lock(&cache).get(&1usize).is_none(), "stale computation must not poison cache");
+
+        // Fresh epoch computes and caches normally
+        let e1 = epoch.load(SeqCst);
+        assert_eq!(cached_epoch(&cache, &busy, &epoch, e1, 1usize, || Ok::<_, String>("fresh")), Ok("fresh"));
+        assert_eq!(lock(&cache).get(&1usize), Some("fresh"));
+    }
+
+    #[test]
+    fn export_frames_with_guards_bw_ice_and_ir_dimensions() {
+        let dir = std::env::temp_dir().join(format!("pakon-roll-test-{}-ice-guard", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut env = Env::from_env(&repo, None);
+        env.work_dir = dir.clone();
+        env.eeprom_dir = None;
+        env.dice = false;
+
+        let rgb = Array3::<u16>::from_elem((8, 12, 3), 20000);
+        write_npy(&env.ribbon_path(), &rgb).unwrap();
+        // Mismatched IR ribbon (4x12 instead of 8x12) and mismatched IR noise (5 instead of 12)
+        write_npy(&env.ir_ribbon_path(), &Array2::<u16>::zeros((4, 12))).unwrap();
+        write_npy(&env.ir_noise_path(), &ndarray::Array1::<f32>::zeros(5)).unwrap();
+
+        let base_req = ExportRequest {
+            ribbon: env.ribbon_path(),
+            base: [20000.0; 3],
+            centres: vec![4],
+            frame_w: 8,
+            film: FilmKind::Bw,
+            ice: true,
+            ..Default::default()
+        };
+
+        // 1. B&W with ice=true ignores IR files completely (even mismatched ones) and succeeds
+        let res = export_frames_with(&env, &base_req, None, |f| Ok(f.index)).unwrap();
+        assert_eq!(res, vec![1]);
+
+        // 2. C41 with ice=true and mismatched IR ribbon dimensions returns a clear error
+        let mut c41_req = base_req.clone();
+        c41_req.film = FilmKind::C41;
+        let err = export_frames_with(&env, &c41_req, None, |f| Ok(f.index)).unwrap_err();
+        assert!(err.contains("IR ribbon dimensions"), "unexpected error: {err}");
+
+        // 3. Matching IR ribbon dimensions but mismatched IR noise length returns a clear error
+        write_npy(&env.ir_ribbon_path(), &Array2::<u16>::zeros((8, 12))).unwrap();
+        let err = export_frames_with(&env, &c41_req, None, |f| Ok(f.index)).unwrap_err();
+        assert!(err.contains("IR noise length"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

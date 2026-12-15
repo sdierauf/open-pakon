@@ -1,6 +1,7 @@
 //! Commands with the OEM reply rules (port of `pakon_cmd.c`): the one place
 //! that uses both the protocol and the transport, through [`Link`].
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use pakon_proto::dx;
@@ -26,10 +27,20 @@ fn is_bootloader(a: u8) -> bool {
     Address::from_u8(a).is_some_and(|a| a.is_bootloader())
 }
 
+fn is_presence_probe(f: &Frame) -> bool {
+    f.raw_type() == PacketType::Command as u8 && f.data() == [f.addr(), 0x00, 0x00]
+}
+
 /// Send `cmd` on EP1 OUT and, with `reply`, read and parse the reply.
 pub fn cmd(link: &mut dyn Link, f: &Frame, reply: bool, timeout: Duration) -> Result<Option<Frame>, ScanError> {
     if f.raw_type() == 0 {
         return Err(ScanError::Param("frame type 0".into()));
+    }
+    if f.count() == 0 {
+        return Err(ScanError::Param("empty frame".into()));
+    }
+    if is_bootloader(f.addr()) && !is_presence_probe(f) {
+        return Err(ScanError::Param(format!("refused bootloader address {:#04x}", f.addr())));
     }
     let wire = f.to_bytes();
     let sent = link.send_cmd(&wire, timeout)?;
@@ -259,11 +270,21 @@ pub fn lamp_temps(link: &mut dyn Link, low: u8, timeout: Duration) -> Result<(f6
 /// [`LAMP_STEADY_READS`] seconds (or at the limit), so calibration and scan
 /// see the same temperature. Nothing extra is sent to the scanner.
 pub fn wait_lamp(link: &mut dyn Link, low: u8, scn: u8, timeout: Duration, limit: Duration, ignore_fault: bool, progress: &mut dyn FnMut(f64, u64)) -> Result<(), ScanError> {
+    let never = AtomicBool::new(false);
+    wait_lamp_with_stop(link, low, scn, timeout, limit, ignore_fault, &never, progress)
+}
+
+/// Cancellable variant of [`wait_lamp`]: stops promptly when `stop` becomes true.
+#[allow(clippy::too_many_arguments)]
+pub fn wait_lamp_with_stop(link: &mut dyn Link, low: u8, scn: u8, timeout: Duration, limit: Duration, ignore_fault: bool, stop: &AtomicBool, progress: &mut dyn FnMut(f64, u64)) -> Result<(), ScanError> {
     let t0 = Instant::now();
     let mut next_flags = 0u64;
     let mut recent: std::collections::VecDeque<f64> = std::collections::VecDeque::new();
     let mut fault_logged = false;
     loop {
+        if stop.load(Ordering::Relaxed) {
+            return Err(ScanError::Proto("stopped".into()));
+        }
         let ev = service_events(link, low, scn, timeout, None)?;
         if ev.low_status & LAMP_STABLE != 0 {
             log(1, &format!("lamp: stable (event status {:#04x})", ev.low_status));
@@ -318,7 +339,12 @@ pub fn wait_lamp(link: &mut dyn Link, low: u8, scn: u8, timeout: Duration, limit
             }
             return Err(ScanError::Lamp(None));
         }
-        std::thread::sleep(Duration::from_millis(200)); // the OEM's idle poll
+        for _ in 0..4 {
+            if stop.load(Ordering::Relaxed) {
+                return Err(ScanError::Proto("stopped".into()));
+            }
+            std::thread::sleep(Duration::from_millis(50)); // the OEM's 200 ms idle poll
+        }
     }
 }
 

@@ -257,9 +257,12 @@ impl Eeprom {
         let _reading = self.reading.lock().unwrap_or_else(|e| e.into_inner());
         let dev = match crate::loads::warm_device() {
             Ok(Some(d)) => d,
-            Ok(None) => return self.status(),
+            Ok(None) => {
+                *self.session() = Session::default();
+                return self.status();
+            }
             Err(e) => {
-                self.session().error = Some(format!("USB detection failed: {e}"));
+                *self.session() = Session { error: Some(format!("USB detection failed: {e}")), ..Session::default() };
                 return self.status();
             }
         };
@@ -284,7 +287,7 @@ impl Eeprom {
             Ok(rep) => rep,
             Err(e) => {
                 let _ = std::fs::remove_dir_all(&tmp);
-                self.session().error = Some(format!("EEPROM read failed: {e}"));
+                *self.session() = Session { error: Some(format!("EEPROM read failed: {e}")), ..Session::default() };
                 return self.status();
             }
         };
@@ -297,10 +300,7 @@ impl Eeprom {
                 Some(e) => e.to_string(),
                 None => rep["warnings"].as_array().map(|w| w.iter().filter_map(Value::as_str).collect::<Vec<_>>().join("; ")).unwrap_or_default(),
             };
-            let mut s = self.session();
-            s.key = Some(key);
-            s.error = Some(format!("EEPROM read incomplete or not decodable: {why}"));
-            drop(s);
+            *self.session() = Session { error: Some(format!("EEPROM read incomplete or not decodable: {why}")), ..Session::default() };
             return self.status();
         };
 
@@ -315,7 +315,7 @@ impl Eeprom {
                 let archive = self.root.join(format!("{tag}-{serial}-{}", now.format("%Y%m%d-%H%M%S")));
                 if let Err(e) = std::fs::rename(&tmp, &archive) {
                     let _ = std::fs::remove_dir_all(&tmp);
-                    self.session().error = Some(format!("EEPROM read failed: {e}"));
+                    *self.session() = Session { error: Some(format!("EEPROM read failed: {e}")), ..Session::default() };
                     return self.status();
                 }
                 (archive, true)

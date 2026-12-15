@@ -381,16 +381,16 @@ pub fn configure(seq: &mut Seq, st: &mut SetupState, mode: &ScanMode) -> Result<
 
     // Order as captured: IR bit, integration, dual-tap bit, pixel window.
     // Unchanged registers are not rewritten.
-    if mode.ir && st.reg0 & 0x100 == 0 {
-        st.reg0 |= 0x100;
+    if mode.ir != (st.reg0 & 0x100 != 0) {
+        st.reg0 = if mode.ir { st.reg0 | 0x100 } else { st.reg0 & !0x100 };
         seq.write_fpga(scn, BANK_CCD, 0x0, st.reg0);
     }
     if st.reg6 != mode.integration {
         st.reg6 = mode.integration;
         seq.write_fpga(scn, BANK_CCD, 0x6, st.reg6);
     }
-    if mode.dual_tap && st.reg0 & 0x002 == 0 {
-        st.reg0 |= 0x002;
+    if mode.dual_tap != (st.reg0 & 0x002 != 0) {
+        st.reg0 = if mode.dual_tap { st.reg0 | 0x002 } else { st.reg0 & !0x002 };
         seq.write_fpga(scn, BANK_CCD, 0x0, st.reg0);
     }
     if st.reg4 != mode.pixel_start {

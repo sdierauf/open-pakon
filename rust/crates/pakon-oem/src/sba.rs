@@ -302,6 +302,7 @@ pub struct Sba {
     pcode: u32,
     sfs: u32,
     block: u32,
+    heap_mark: u32,
 }
 
 fn pack(src: &[u8], layout: &[(usize, usize, usize)], size: usize) -> Vec<u8> {
@@ -353,7 +354,8 @@ impl Sba {
             }
         }
         let block = e.alloc(56, Some(&pack(&b, SBA_BLOCK, 56)))?;
-        Ok(Sba { e, dpi, dpi_bytes: b, pcode, sfs, block })
+        let heap_mark = e.uc.get_data().heap();
+        Ok(Sba { e, dpi, dpi_bytes: b, pcode, sfs, block, heap_mark })
     }
 
     fn dpi_short(&self, off: usize) -> i16 {
@@ -527,6 +529,7 @@ pub struct RollBalance {
     dmin: Option<[i64; 3]>,
     fos_out: Option<u32>,
     scp: Option<ScpLuts>,
+    frame_mark: u32,
 }
 
 impl RollBalance {
@@ -536,20 +539,30 @@ impl RollBalance {
         let (mff, max_fos) = (s.dpi_short(0x3C), s.dpi_short(0x3E));
         let take = max_fos.max(0) as usize;
         if (roll.len() as i64) < (mff as i64).max(1) {
-            return Ok(RollBalance { s, dmin, fos_out: None, scp: None });
+            let frame_mark = s.heap_mark;
+            return Ok(RollBalance { s, dmin, fos_out: None, scp: None, frame_mark });
         }
         fn fos(s: &mut Sba, imgs: impl Iterator<Item = Array3<i16>>, dmin: Option<[i64; 3]>) -> Result<u32, String> {
             let impls = imgs.map(|f| s.pass1(f.view(), true, dmin)).collect::<Result<Vec<_>, _>>()?;
             s.fos(&impls)
         }
         let fos_out = fos(&mut s, roll.iter().take(take).cloned(), dmin)?;
-        let Some(p) = scp.filter(|p| p.use_scp) else {
-            return Ok(RollBalance { s, dmin, fos_out: Some(fos_out), scp: None });
+        let (dmin, fos_out, scp_luts) = if let Some(p) = scp.filter(|p| p.use_scp) {
+            let luts = s.scp_luts(fos_out, p)?;
+            let dmin = if p.modify_dmin { dmin.map(|d| std::array::from_fn(|c| luts[c][d[c].clamp(0, 4095) as usize] as i64)) } else { dmin };
+            s.e.uc.get_data_mut().set_heap(s.heap_mark);
+            let fos_out = fos(&mut s, roll.iter().take(take).map(|f| apply_scp(f.view(), &luts)), dmin)?;
+            (dmin, fos_out, Some(luts))
+        } else {
+            (dmin, fos_out, None)
         };
-        let luts = s.scp_luts(fos_out, p)?;
-        let dmin = if p.modify_dmin { dmin.map(|d| std::array::from_fn(|c| luts[c][d[c].clamp(0, 4095) as usize] as i64)) } else { dmin };
-        let fos_out = fos(&mut s, roll.iter().take(take).map(|f| apply_scp(f.view(), &luts)), dmin)?;
-        Ok(RollBalance { s, dmin, fos_out: Some(fos_out), scp: Some(luts) })
+        // Copy the 64-byte FOS result out to Rust, rewind the roll-stage bump heap, and
+        // re-place `fos_out` right at `heap_mark` so `shift` can rewind per frame.
+        let fos_bytes = emu::read(&s.e.uc, fos_out, 0x40);
+        s.e.uc.get_data_mut().set_heap(s.heap_mark);
+        let fos_out = s.e.alloc(0x40, Some(&fos_bytes))?;
+        let frame_mark = s.e.uc.get_data().heap();
+        Ok(RollBalance { s, dmin, fos_out: Some(fos_out), scp: scp_luts, frame_mark })
     }
 
     /// The roll's SCP LUTs, when the stage ran.
@@ -559,6 +572,7 @@ impl RollBalance {
 
     /// The frame's RPD shift (R, G, B) for its analysis image (before the SCP LUTs).
     pub fn shift(&mut self, frame: ArrayView3<i16>) -> Result<[i16; 3], String> {
+        self.s.e.uc.get_data_mut().set_heap(self.frame_mark);
         let mapped = match &self.scp {
             Some(l) => apply_scp(frame, l),
             None => frame.to_owned(),
@@ -666,6 +680,9 @@ pub const KCDFS_W: usize = 375;
 
 /// [`analysis_image`] at an explicit landscape size `h x w`.
 pub fn analysis_image_sized(raw: ArrayView3<u16>, negmat: &Matrix, lut: &[f32], h: usize, w: usize) -> Array3<i16> {
+    if h == 0 || w == 0 {
+        return Array3::<i16>::zeros((h, w, 3));
+    }
     // np.rot90: out[i, j] = a[j, W - 1 - i]
     let a = if raw.len_of(Axis(0)) > raw.len_of(Axis(1)) {
         let mut v = raw;
@@ -675,23 +692,96 @@ pub fn analysis_image_sized(raw: ArrayView3<u16>, negmat: &Matrix, lut: &[f32], 
     } else {
         raw
     };
-    let (sy, sx) = (a.len_of(Axis(0)) / h, a.len_of(Axis(1)) / w);
-    let (y0, x0) = ((a.len_of(Axis(0)) - sy * h) / 2, (a.len_of(Axis(1)) - sx * w) / 2);
-    let count = (sy * sx) as f32;
+    let (ah, aw, _) = a.dim();
     let mut small = Array3::<u16>::zeros((h, w, 3));
-    for i in 0..h {
-        for j in 0..w {
-            for c in 0..3 {
-                // reshape(h, sy, w, sx, 3).mean(axis=(1, 3)): f32, y then x
-                let mut s = 0.0f32;
-                for y in 0..sy {
-                    for x in 0..sx {
-                        s += a[(y0 + i * sy + y, x0 + j * sx + x, c)] as f32;
+    if ah > 0 && aw > 0 {
+        let (sy, sx) = (ah / h, aw / w);
+        if sy == 0 || sx == 0 {
+            let (sy_f, sx_f) = (ah as f32 / h as f32, aw as f32 / w as f32);
+            for i in 0..h {
+                let fy = ((i as f32 + 0.5) * sy_f - 0.5).clamp(0.0, (ah - 1) as f32);
+                let (ya, ty) = (fy as usize, fy.fract());
+                let yb = (ya + 1).min(ah - 1);
+                for j in 0..w {
+                    let fx = ((j as f32 + 0.5) * sx_f - 0.5).clamp(0.0, (aw - 1) as f32);
+                    let (xa, tx) = (fx as usize, fx.fract());
+                    let xb = (xa + 1).min(aw - 1);
+                    for c in 0..3 {
+                        let v = |yy: usize, xx: usize| a[(yy, xx, c)] as f32;
+                        let top = v(ya, xa) * (1.0 - tx) + v(ya, xb) * tx;
+                        let bot = v(yb, xa) * (1.0 - tx) + v(yb, xb) * tx;
+                        small[(i, j, c)] = rint(top * (1.0 - ty) + bot * ty).clamp(0.0, 65535.0) as u16;
                     }
                 }
-                small[(i, j, c)] = rint(s / count).clamp(0.0, 65535.0) as u16;
+            }
+        } else {
+            let (y0, x0) = ((ah - sy * h) / 2, (aw - sx * w) / 2);
+            let count = (sy * sx) as f32;
+            for i in 0..h {
+                for j in 0..w {
+                    for c in 0..3 {
+                        // reshape(h, sy, w, sx, 3).mean(axis=(1, 3)): f32, y then x
+                        let mut s = 0.0f32;
+                        for y in 0..sy {
+                            for x in 0..sx {
+                                s += a[(y0 + i * sy + y, x0 + j * sx + x, c)] as f32;
+                            }
+                        }
+                        small[(i, j, c)] = rint(s / count).clamp(0.0, 65535.0) as u16;
+                    }
+                }
             }
         }
     }
     colour::rpd_image(small.view(), negmat, lut).mapv(|v| rint(v) as i16)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn analysis_image_sized_handles_small_64x64_crop() {
+        let mut negmat: Matrix = [[0.0; 10]; 3];
+        for c in 0..3 {
+            negmat[c][c] = 1.0;
+        }
+        let lut = colour::c41_lut();
+        let px = [12000u16, 15000, 18000];
+        let raw = Array3::from_shape_fn((64, 64, 3), |(_, _, c)| px[c]);
+        let got = analysis_image_sized(raw.view(), &negmat, &lut, ANALYSIS_H, ANALYSIS_W);
+        assert_eq!(got.dim(), (ANALYSIS_H, ANALYSIS_W, 3));
+        let want = colour::rpd(px.map(|v| v as f32), &negmat, &lut, false).map(|v| rint(v) as i16);
+        assert!(got.iter().any(|&v| v != 0), "64x64 crop must not produce an all-zero thumbnail");
+        for y in 0..ANALYSIS_H {
+            for x in 0..ANALYSIS_W {
+                for c in 0..3 {
+                    assert_eq!(got[(y, x, c)], want[c], "mismatch at ({y}, {x}, {c})");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn roll_balance_handles_large_roll_without_heap_exhaustion() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let dll = default_dll(&root);
+        if !dll.is_file() {
+            eprintln!("skipped: no OEM DLL");
+            return;
+        }
+        let dir = sba_dir(&root);
+        let p = ScpParams::read(&scp_dpi(&dir)).unwrap();
+        let frame = Array3::from_shape_fn((ANALYSIS_H, ANALYSIS_W, 3), |(y, x, c)| {
+            let d = ((x as i16 - 96) * 6 + (y as i16 - 64) * 4) as f32;
+            ([700.0f32, 1050.0, 1250.0][c] + d * [1.0, 1.0, 1.4][c]).clamp(200.0, 3800.0) as i16
+        });
+        let frames = vec![frame; 450];
+        let mut rb = RollBalance::new(Sba::new(&dll, &dir, "sba-CN-default.dpi").unwrap(), &frames, Some([380, 760, 1020]), Some(&p)).unwrap();
+        let first = rb.shift(frames[0].view()).unwrap();
+        for (i, f) in frames.iter().enumerate() {
+            let s = rb.shift(f.view()).unwrap();
+            assert_eq!(s, first, "frame {i} diverged");
+        }
+    }
 }

@@ -140,6 +140,31 @@ impl Drop for Busy {
     }
 }
 
+struct ScanGuard(Arc<App>);
+
+impl ScanGuard {
+    fn start(app: &Arc<App>) -> Self {
+        app.stop.store(false, Ordering::SeqCst);
+        app.scan_stop.store(false, Ordering::SeqCst);
+        app.scan_active.store(true, Ordering::SeqCst);
+        ScanGuard(app.clone())
+    }
+}
+
+impl Drop for ScanGuard {
+    fn drop(&mut self) {
+        self.0.scan_active.store(false, Ordering::SeqCst);
+    }
+}
+
+struct LogSinkGuard;
+
+impl Drop for LogSinkGuard {
+    fn drop(&mut self) {
+        pakon_scan::set_log_sink(None);
+    }
+}
+
 /// Read the connected scanner's EEPROM if not done on this connection,
 /// with a log event when a new archive was made or the read failed. Run
 /// only between device operations.
@@ -179,17 +204,19 @@ async fn run_streaming<F>(app: &Arc<App>, em: &mut Emitter, out_path: Option<&Pa
 where
     F: FnOnce(&mut dyn FnMut(&str)) -> bool + Send + 'static,
 {
-    let (ltx, lrx) = std::sync::mpsc::channel::<String>();
-    app.stop.store(false, Ordering::SeqCst);
-    if scan {
-        app.scan_stop.store(false, Ordering::SeqCst);
-        app.scan_active.store(true, Ordering::SeqCst);
+    if scan && app.scan_stop.load(Ordering::SeqCst) {
+        return false;
     }
+    if !scan {
+        app.stop.store(false, Ordering::SeqCst);
+    }
+    let (ltx, lrx) = std::sync::mpsc::channel::<String>();
     // the command layer's own errors (stderr in the tools)
     let sink = ltx.clone();
     pakon_scan::set_log_sink(Some(Arc::new(move |l: &str| {
         let _ = sink.send(l.to_string());
     })));
+    let _log_sink_guard = LogSinkGuard;
     let mut handle = tokio::task::spawn_blocking(move || {
         let _device = crate::device_lock();
         job(&mut |l: &str| {
@@ -248,10 +275,6 @@ where
         for line in unshown {
             em.log(line);
         }
-    }
-    pakon_scan::set_log_sink(None);
-    if scan {
-        app.scan_active.store(false, Ordering::SeqCst);
     }
     ok
 }
@@ -325,10 +348,17 @@ pub async fn api_firmware(State(app): State<Arc<App>>) -> Response {
 /// Open the order (the operator's, else the next ID) and make its raw the
 /// current roll.
 fn prepare_out(app: &App, order: Option<&str>) -> Result<PathBuf, String> {
+    if app.roll().processing {
+        return Err("Already processing".into());
+    }
     let (_, out) = app.settings.new_order(order).map_err(|e| format!("cannot create the order folder in {}: {e}", app.settings.work_dir().display()))?;
     let mut roll = app.roll();
+    if roll.processing {
+        return Err("Already processing".into());
+    }
+    roll.generation += 1;
     roll.scan_path = Some(out.clone());
-    roll.frames.clear();
+    roll.forget_outputs();
     Ok(out)
 }
 
@@ -347,7 +377,11 @@ fn done_event(app: &App, out: &Path, film: &str) -> Value {
 
 async fn scan_stream(app: Arc<App>, mut em: Emitter, film: String, base: u32, strips: bool, ignore_lamp: bool, order: Option<String>) {
     let Some(_busy) = Busy::take(&app, &mut em) else { return };
+    let _scan_guard = ScanGuard::start(&app);
     eeprom_sync_events(&app, &mut em).await;
+    if app.scan_stop.load(Ordering::SeqCst) {
+        return em.error("scan stopped");
+    }
     // In the log, and so in a failed scan's report: whether a foreign start
     // goes with calibration failures (#82).
     let me = app.clone();
@@ -360,6 +394,9 @@ async fn scan_stream(app: Arc<App>, mut em: Emitter, film: String, base: u32, st
     if over.is_none() {
         em.log("Detecting scanner model...");
         model = detect_model().await;
+    }
+    if app.scan_stop.load(Ordering::SeqCst) {
+        return em.error("scan stopped");
     }
     if let (Some(m), Some(dir)) = (model, &eeprom_dir) {
         return scan_code_stream(&app, &mut em, m, dir.clone(), film, base, strips, ignore_lamp, order.as_deref()).await;
@@ -607,6 +644,45 @@ mod tests {
         assert_eq!(mb(0), 0.0);
         assert_eq!(mb(1_048_576), 1.0);
         assert_eq!(mb(1_600_000_000), 1525.9);
+    }
+
+    #[tokio::test]
+    async fn scan_guard_enables_early_stop_and_resets_on_drop() {
+        let d = std::env::temp_dir().join(format!("pakon-web-scan-guard-{}", std::process::id()));
+        let app = App::new(d.clone());
+        let resp = api_scan_stop(State(app.clone())).await;
+        assert_eq!(resp.status(), StatusCode::CONFLICT);
+
+        {
+            let _guard = ScanGuard::start(&app);
+            assert!(app.scan_active.load(Ordering::SeqCst));
+            let resp = api_scan_stop(State(app.clone())).await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            assert!(app.stop.load(Ordering::SeqCst));
+            assert!(app.scan_stop.load(Ordering::SeqCst));
+        }
+        assert!(!app.scan_active.load(Ordering::SeqCst));
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[test]
+    fn prepare_out_rejects_while_processing_and_bumps_generation() {
+        let d = std::env::temp_dir().join(format!("pakon-web-prepare-out-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        let work = d.join("work");
+        std::fs::create_dir_all(&work).unwrap();
+        let app = App::new(d.clone());
+        app.settings.set_work_dir(&work).unwrap();
+
+        let out = prepare_out(&app, Some("custom-1")).unwrap();
+        assert!(out.parent().unwrap().is_dir());
+        assert_eq!(app.roll().generation, 1);
+
+        app.roll().processing = true;
+        assert!(prepare_out(&app, Some("custom-2")).is_err());
+        assert!(!work.join("custom-2").exists());
+        assert_eq!(app.roll().generation, 1);
+        let _ = std::fs::remove_dir_all(&d);
     }
 }
 
