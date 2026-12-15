@@ -5,6 +5,7 @@
 use std::cell::RefCell;
 use std::io::Write;
 use std::path::Path;
+use std::sync::OnceLock;
 
 use jpeg_encoder::{ColorType, Encoder, ImageBuffer, JpegColorType, SamplingFactor};
 use ndarray::{s, Array3, ArrayView2, ArrayView3, ArrayViewMut2, Axis};
@@ -65,11 +66,159 @@ pub(crate) fn push_ifd(out: &mut Vec<u8>, entries: &[[u8; 12]]) {
     out.extend_from_slice(&0u32.to_le_bytes());
 }
 
+fn s15_fixed16(v: f64) -> i32 {
+    (v * 65536.0).round() as i32
+}
+
+fn icc_xyz_tag(xyz: [i32; 3]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(20);
+    b.extend_from_slice(b"XYZ ");
+    b.extend_from_slice(&[0u8; 4]);
+    for v in xyz {
+        b.extend_from_slice(&v.to_be_bytes());
+    }
+    b
+}
+
+fn icc_desc_tag(ascii: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(38 + ascii.len() + 70);
+    b.extend_from_slice(b"desc");
+    b.extend_from_slice(&[0u8; 4]);
+    b.extend_from_slice(&(ascii.len() as u32).to_be_bytes());
+    b.extend_from_slice(ascii);
+    b.extend_from_slice(&0u32.to_be_bytes()); // Unicode language code
+    b.extend_from_slice(&0u32.to_be_bytes()); // Unicode count
+    b.extend_from_slice(&0u16.to_be_bytes()); // ScriptCode code
+    b.push(0); // ScriptCode count
+    b.extend_from_slice(&[0u8; 67]); // ScriptCode string (fixed 67 bytes in ICC v2.1)
+    b
+}
+
+fn icc_text_tag(ascii: &[u8]) -> Vec<u8> {
+    let mut b = Vec::with_capacity(8 + ascii.len());
+    b.extend_from_slice(b"text");
+    b.extend_from_slice(&[0u8; 4]);
+    b.extend_from_slice(ascii);
+    b
+}
+
+fn icc_srgb_curv_tag() -> Vec<u8> {
+    const N: usize = 41;
+    let mut b = Vec::with_capacity(12 + N * 2);
+    b.extend_from_slice(b"curv");
+    b.extend_from_slice(&[0u8; 4]);
+    b.extend_from_slice(&(N as u32).to_be_bytes());
+    for i in 0..N {
+        let s = i as f64 / (N - 1) as f64;
+        let lin = if s <= 0.04045 { s / 12.92 } else { ((s + 0.055) / 1.055).powf(2.4) };
+        let v = (lin * 65535.0).round().clamp(0.0, 65535.0) as u16;
+        b.extend_from_slice(&v.to_be_bytes());
+    }
+    b
+}
+
+fn build_srgb_icc_profile() -> Vec<u8> {
+    let desc = icc_desc_tag(b"sRGB IEC61966-2.1\0");
+    let cprt = icc_text_tag(b"Public Domain\0");
+    let wtpt = icc_xyz_tag([0x0000_F351, 0x0001_0000, 0x0001_16CC]);
+    let r_xyz = icc_xyz_tag([0.43607, 0.22250, 0.01393].map(s15_fixed16));
+    let g_xyz = icc_xyz_tag([0.38515, 0.71688, 0.09710].map(s15_fixed16));
+    let b_xyz = icc_xyz_tag([0.14308, 0.06062, 0.71417].map(s15_fixed16));
+    let trc = icc_srgb_curv_tag();
+
+    let mut out = Vec::with_capacity(548);
+    // 128-byte big-endian ICC v2.1 header
+    out.extend_from_slice(&0u32.to_be_bytes()); // profile size, patched below
+    out.extend_from_slice(&[0u8; 4]); // preferred CMM type
+    out.extend_from_slice(&0x0210_0000u32.to_be_bytes()); // ICC v2.1.0
+    out.extend_from_slice(b"mntr"); // display device class
+    out.extend_from_slice(b"RGB "); // colour space
+    out.extend_from_slice(b"XYZ "); // PCS
+    for v in [2026u16, 1, 1, 0, 0, 0] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    out.extend_from_slice(b"acsp"); // magic
+    out.extend_from_slice(&[0u8; 4]); // primary platform
+    out.extend_from_slice(&0u32.to_be_bytes()); // flags
+    out.extend_from_slice(&[0u8; 4]); // device manufacturer
+    out.extend_from_slice(&[0u8; 4]); // device model
+    out.extend_from_slice(&[0u8; 8]); // device attributes
+    out.extend_from_slice(&0u32.to_be_bytes()); // perceptual intent
+    for v in [0x0000_F6D6i32, 0x0001_0000, 0x0000_D32D] {
+        out.extend_from_slice(&v.to_be_bytes()); // PCS D50 illuminant
+    }
+    out.extend_from_slice(&[0u8; 4]); // creator
+    out.extend_from_slice(&[0u8; 16]); // profile ID
+    out.extend_from_slice(&[0u8; 28]); // reserved
+    debug_assert_eq!(out.len(), 128);
+
+    const TAG_COUNT: usize = 9;
+    let data_start = 128 + 4 + TAG_COUNT * 12;
+    let mut data = Vec::with_capacity(548 - data_start);
+    let mut entries: [([u8; 4], u32, u32); TAG_COUNT] = [([0; 4], 0, 0); TAG_COUNT];
+    let mut push_data = |payload: &[u8]| -> (u32, u32) {
+        let off = (data_start + data.len()) as u32;
+        data.extend_from_slice(payload);
+        while data.len() % 4 != 0 {
+            data.push(0);
+        }
+        (off, payload.len() as u32)
+    };
+
+    for (idx, (sig, payload)) in [
+        (*b"desc", desc.as_slice()),
+        (*b"cprt", cprt.as_slice()),
+        (*b"wtpt", wtpt.as_slice()),
+        (*b"rXYZ", r_xyz.as_slice()),
+        (*b"gXYZ", g_xyz.as_slice()),
+        (*b"bXYZ", b_xyz.as_slice()),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (off, sz) = push_data(payload);
+        entries[idx] = (sig, off, sz);
+    }
+    let (trc_off, trc_sz) = push_data(&trc);
+    entries[6] = (*b"rTRC", trc_off, trc_sz);
+    entries[7] = (*b"gTRC", trc_off, trc_sz);
+    entries[8] = (*b"bTRC", trc_off, trc_sz);
+
+    out.extend_from_slice(&(TAG_COUNT as u32).to_be_bytes());
+    for (sig, off, sz) in entries {
+        out.extend_from_slice(&sig);
+        out.extend_from_slice(&off.to_be_bytes());
+        out.extend_from_slice(&sz.to_be_bytes());
+    }
+    out.extend_from_slice(&data);
+
+    let total = out.len() as u32;
+    out[0..4].copy_from_slice(&total.to_be_bytes());
+    out
+}
+
+/// Clean-room sRGB IEC61966-2.1 ICC v2.1 profile (cached).
+pub fn srgb_icc_profile() -> Vec<u8> {
+    static PROFILE: OnceLock<Vec<u8>> = OnceLock::new();
+    PROFILE.get_or_init(build_srgb_icc_profile).clone()
+}
+
 /// An uncompressed baseline TIFF, 16 bits per sample, one strip, little
 /// endian; with a film, its name as ImageDescription and the XMP packet
-/// (tag 700), as `dx.tiff_kwargs` gives tifffile.
+/// (tag 700), as `dx.tiff_kwargs` gives tifffile. Positive RGB pictures also
+/// carry the sRGB ICC profile (tag 34675); 1-channel grey pictures do not.
 pub fn tiff16_bytes(pic: &Picture16, film: Option<&Film>) -> Vec<u8> {
-    let mut out = tiff16_header(pic, film);
+    let icc = matches!(pic, Picture16::Rgb(_)).then(srgb_icc_profile);
+    tiff16_bytes_with_icc(pic, film, icc.as_deref())
+}
+
+/// [`tiff16_bytes`] without an ICC profile (for linear raw negatives).
+pub fn tiff16_bytes_raw(pic: &Picture16, film: Option<&Film>) -> Vec<u8> {
+    tiff16_bytes_with_icc(pic, film, None)
+}
+
+fn tiff16_bytes_with_icc(pic: &Picture16, film: Option<&Film>, icc: Option<&[u8]>) -> Vec<u8> {
+    let mut out = tiff16_header(pic, film, icc);
     out.reserve(tiff16_pixel_len(pic));
     write_tiff16_pixels(&mut out, pic).expect("writing to a Vec does not fail");
     out
@@ -84,7 +233,7 @@ fn tiff16_pixel_len(pic: &Picture16) -> usize {
 }
 
 /// [`tiff16_bytes`] up to its pixels (the header, the IFD and its values).
-fn tiff16_header(pic: &Picture16, film: Option<&Film>) -> Vec<u8> {
+fn tiff16_header(pic: &Picture16, film: Option<&Film>, icc: Option<&[u8]>) -> Vec<u8> {
     let (h, w, spp, photometric) = match pic {
         Picture16::Rgb(a) => (a.len_of(Axis(0)), a.len_of(Axis(1)), 3u16, 2u16),
         Picture16::Grey(a) => (a.nrows(), a.ncols(), 1, 1),
@@ -112,6 +261,9 @@ fn tiff16_header(pic: &Picture16, film: Option<&Film>) -> Vec<u8> {
     if let Some(f) = film {
         let x = film::xmp(f);
         tags.push((700, 1, x.len() as u32, x));
+    }
+    if let Some(icc) = icc {
+        tags.push((34675, 7, icc.len() as u32, icc.to_vec()));
     }
 
     let ifd_at = 8usize;
@@ -145,9 +297,19 @@ fn write_tiff16_pixels(out: &mut impl Write, pic: &Picture16) -> std::io::Result
 
 /// [`tiff16_bytes`] into `path`, streamed: no copy of the picture is made.
 pub fn write_tiff16(path: &Path, pic: &Picture16, film: Option<&Film>) -> Result<(), String> {
+    let icc = matches!(pic, Picture16::Rgb(_)).then(srgb_icc_profile);
+    write_tiff16_with_icc(path, pic, film, icc.as_deref())
+}
+
+/// [`tiff16_bytes_raw`] into `path`, streamed without an ICC profile.
+pub fn write_tiff16_raw(path: &Path, pic: &Picture16, film: Option<&Film>) -> Result<(), String> {
+    write_tiff16_with_icc(path, pic, film, None)
+}
+
+fn write_tiff16_with_icc(path: &Path, pic: &Picture16, film: Option<&Film>, icc: Option<&[u8]>) -> Result<(), String> {
     let f = std::fs::File::create(path).map_err(io_err(path))?;
     let mut w = std::io::BufWriter::with_capacity(1 << 20, f);
-    w.write_all(&tiff16_header(pic, film)).map_err(io_err(path))?;
+    w.write_all(&tiff16_header(pic, film, icc)).map_err(io_err(path))?;
     write_tiff16_pixels(&mut w, pic).map_err(io_err(path))?;
     w.flush().map_err(io_err(path))
 }
@@ -387,6 +549,7 @@ pub fn jpeg_bytes(img: ArrayView3<u8>, quality: u8, film: Option<&Film>) -> Resu
         let data: Vec<u8> = img.iter().copied().collect();
         enc.encode(&data, w as u16, h as u16, ColorType::Luma).map_err(|e| format!("{e:?}"))?;
     } else {
+        enc.add_icc_profile(&srgb_icc_profile()).map_err(|e| format!("{e:?}"))?;
         enc.encode_image(Rgb420::new(img)).map_err(|e| format!("{e:?}"))?;
     }
     Ok(out)
@@ -866,5 +1029,147 @@ mod tests {
         assert!(read_tiff16_rgb(&p).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    fn parse_tiff_ifd(b: &[u8]) -> Vec<(u16, u16, u32, u32)> {
+        assert_eq!(&b[..4], b"II*\0");
+        let ifd = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+        let n = u16::from_le_bytes([b[ifd], b[ifd + 1]]) as usize;
+        (0..n)
+            .map(|i| {
+                let e = ifd + 2 + 12 * i;
+                (
+                    u16::from_le_bytes([b[e], b[e + 1]]),
+                    u16::from_le_bytes([b[e + 2], b[e + 3]]),
+                    u32::from_le_bytes(b[e + 4..e + 8].try_into().unwrap()),
+                    u32::from_le_bytes(b[e + 8..e + 12].try_into().unwrap()),
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn srgb_icc_profile_is_valid_v21() {
+        let icc = srgb_icc_profile();
+        assert_eq!(icc, srgb_icc_profile());
+        assert_eq!(icc.len() % 4, 0);
+        assert_eq!(icc.len(), 548);
+
+        let be_u32 = |o: usize| u32::from_be_bytes(icc[o..o + 4].try_into().unwrap());
+        let be_i32 = |o: usize| i32::from_be_bytes(icc[o..o + 4].try_into().unwrap());
+        let be_u16 = |o: usize| u16::from_be_bytes(icc[o..o + 2].try_into().unwrap());
+
+        assert_eq!(be_u32(0) as usize, icc.len());
+        assert_eq!(be_u32(8), 0x0210_0000);
+        assert_eq!(&icc[12..16], b"mntr");
+        assert_eq!(&icc[16..20], b"RGB ");
+        assert_eq!(&icc[20..24], b"XYZ ");
+        assert_eq!((be_u16(24), be_u16(26), be_u16(28)), (2026, 1, 1));
+        assert_eq!(&icc[36..40], b"acsp");
+        assert_eq!(be_u32(64), 0); // Perceptual
+        assert_eq!([be_i32(68), be_i32(72), be_i32(76)], [0x0000_F6D6, 0x0001_0000, 0x0000_D32D]);
+
+        let tag_count = be_u32(128) as usize;
+        assert_eq!(tag_count, 9);
+        let mut tags = std::collections::HashMap::new();
+        for i in 0..tag_count {
+            let e = 132 + 12 * i;
+            let sig: [u8; 4] = icc[e..e + 4].try_into().unwrap();
+            let off = be_u32(e + 4) as usize;
+            let sz = be_u32(e + 8) as usize;
+            assert_eq!(off % 4, 0, "tag {:?} offset not 4-byte aligned", std::str::from_utf8(&sig));
+            assert!(off + sz <= icc.len());
+            tags.insert(sig, (off, sz));
+        }
+
+        let (desc_off, desc_sz) = tags[b"desc"];
+        assert_eq!(desc_sz, 108);
+        assert_eq!(&icc[desc_off..desc_off + 4], b"desc");
+        assert!(icc[desc_off..desc_off + desc_sz].windows(18).any(|w| w == b"sRGB IEC61966-2.1\0"));
+
+        let (cprt_off, cprt_sz) = tags[b"cprt"];
+        assert_eq!(&icc[cprt_off..cprt_off + 4], b"text");
+        assert!(icc[cprt_off..cprt_off + cprt_sz].windows(14).any(|w| w == b"Public Domain\0"));
+
+        let read_xyz = |sig: &[u8; 4]| -> [f64; 3] {
+            let (off, sz) = tags[sig];
+            assert_eq!(sz, 20);
+            assert_eq!(&icc[off..off + 4], b"XYZ ");
+            [
+                be_i32(off + 8) as f64 / 65536.0,
+                be_i32(off + 12) as f64 / 65536.0,
+                be_i32(off + 16) as f64 / 65536.0,
+            ]
+        };
+        let r = read_xyz(b"rXYZ");
+        let g = read_xyz(b"gXYZ");
+        let b = read_xyz(b"bXYZ");
+        let d50 = [0x0000_F6D6 as f64 / 65536.0, 1.0, 0x0000_D32D as f64 / 65536.0];
+        for c in 0..3 {
+            let sum = r[c] + g[c] + b[c];
+            assert!((sum - d50[c]).abs() < 1e-3, "channel {c}: sum={sum} vs D50={}", d50[c]);
+        }
+
+        assert_eq!(tags[b"rTRC"], tags[b"gTRC"]);
+        assert_eq!(tags[b"gTRC"], tags[b"bTRC"]);
+        let (trc_off, trc_sz) = tags[b"rTRC"];
+        assert_eq!(&icc[trc_off..trc_off + 4], b"curv");
+        assert_eq!(be_u32(trc_off + 8), 41);
+        assert_eq!(trc_sz, 12 + 41 * 2);
+        assert_eq!(be_u16(trc_off + 12), 0);
+        assert_eq!(be_u16(trc_off + 12 + 40 * 2), 65535);
+    }
+
+    #[test]
+    fn tiff16_icc_only_on_positive_rgb() {
+        let a = Array3::<u16>::from_elem((3, 4, 3), 1000);
+        let f = Film { name: Some("Portra 400".into()), iso: 400, product: 1, generation: 1 };
+        let icc = srgb_icc_profile();
+
+        let pos_rgb = tiff16_bytes(&Picture16::Rgb(a.view()), Some(&f));
+        let entries = parse_tiff_ifd(&pos_rgb);
+        assert!(entries.windows(2).all(|w| w[0].0 < w[1].0), "IFD tags not strictly ascending: {entries:?}");
+        let icc_tag = entries.iter().find(|e| e.0 == 34675).expect("RGB TIFF missing tag 34675");
+        assert_eq!(icc_tag.1, 7);
+        assert_eq!(icc_tag.2 as usize, icc.len());
+        let off = icc_tag.3 as usize;
+        assert_eq!(&pos_rgb[off..off + icc.len()], icc.as_slice());
+
+        let raw_rgb = tiff16_bytes_raw(&Picture16::Rgb(a.view()), Some(&f));
+        let raw_entries = parse_tiff_ifd(&raw_rgb);
+        assert!(raw_entries.windows(2).all(|w| w[0].0 < w[1].0));
+        assert!(!raw_entries.iter().any(|e| e.0 == 34675), "raw TIFF must not carry tag 34675");
+
+        let dir = std::env::temp_dir().join(format!("tiff16_raw_{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let raw_path = dir.join("raw.tif");
+        write_tiff16_raw(&raw_path, &Picture16::Rgb(a.view()), Some(&f)).unwrap();
+        assert_eq!(std::fs::read(&raw_path).unwrap(), raw_rgb);
+        let _ = std::fs::remove_dir_all(&dir);
+
+        let g = Array2::<u16>::from_elem((3, 4), 2000);
+        let grey = tiff16_bytes(&Picture16::Grey(g.view()), Some(&f));
+        let grey_entries = parse_tiff_ifd(&grey);
+        assert!(grey_entries.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(grey_entries.iter().find(|e| e.0 == 277).unwrap().3, 1);
+        assert_eq!(grey_entries.iter().find(|e| e.0 == 262).unwrap().3, 1);
+        assert!(!grey_entries.iter().any(|e| e.0 == 34675), "grey TIFF must not carry tag 34675");
+    }
+
+    #[test]
+    fn jpeg_icc_only_on_rgb() {
+        let rgb = Array3::<u8>::from_shape_fn((16, 16, 3), |(y, x, c)| ((y * 13 + x * 7 + c * 40) % 256) as u8);
+        let rgb_jpg = jpeg_bytes(rgb.view(), 90, None).unwrap();
+        assert!(rgb_jpg.windows(14).any(|w| w == b"ICC_PROFILE\0\x01\x01"));
+        let icc = srgb_icc_profile();
+        assert!(rgb_jpg.windows(icc.len()).any(|w| w == icc.as_slice()));
+        let dec = image::load_from_memory(&rgb_jpg).unwrap().to_rgb8();
+        assert_eq!(dec.dimensions(), (16, 16));
+
+        let luma = Array3::<u8>::from_shape_fn((16, 16, 1), |(y, x, _)| ((y * 13 + x * 7) % 256) as u8);
+        let luma_jpg = jpeg_bytes(luma.view(), 90, None).unwrap();
+        assert!(!luma_jpg.windows(11).any(|w| w == b"ICC_PROFILE"));
+        let dec_luma = image::load_from_memory(&luma_jpg).unwrap().to_luma8();
+        assert_eq!(dec_luma.dimensions(), (16, 16));
     }
 }

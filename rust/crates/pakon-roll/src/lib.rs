@@ -1586,7 +1586,7 @@ pub fn export_frames(env: &Env, req: &ExportRequest, progress: Option<Progress>)
             sheet_turn: f.sheet_turn,
         };
         // raw negative (uninverted, 16-bit), for inverting in another tool
-        output::write_tiff16(&files.raw_tiff, &Picture16::Rgb(f.negative), f.dx)?;
+        output::write_tiff16_raw(&files.raw_tiff, &Picture16::Rgb(f.negative), f.dx)?;
         output::write_tiff16(&files.tiff, &f.positive, f.dx)?;
         output::write_jpeg(&files.jpg, f.rendered, 92, f.dx)?;
         output::write_jpeg(&files.thumb, output::thumbnail(f.rendered).view(), 85, None)?;
@@ -2371,6 +2371,90 @@ mod tests {
         write_npy(&env.ir_ribbon_path(), &Array2::<u16>::zeros((8, 12))).unwrap();
         let err = export_frames_with(&env, &c41_req, None, |f| Ok(f.index)).unwrap_err();
         assert!(err.contains("IR noise length"), "unexpected error: {err}");
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn export_frames_icc_and_gray16_rules() {
+        let dir = std::env::temp_dir().join(format!("pakon-roll-icc-gray16-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+
+        let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../..");
+        let mut env = Env::from_env(&repo, None);
+        env.work_dir = dir.clone();
+        env.eeprom_dir = None;
+        env.dice = false;
+        env.sba = false;
+
+        let rgb = Array3::<u16>::from_shape_fn((12, 16, 3), |(y, x, c)| 15000 + ((y * 17 + x * 31 + c * 7) % 10000) as u16);
+        write_npy(&env.ribbon_path(), &rgb).unwrap();
+
+        let tiff_tags = |path: &Path| -> Vec<(u16, u16, u32, u32)> {
+            let b = std::fs::read(path).unwrap();
+            assert_eq!(&b[..4], b"II*\0");
+            let ifd = u32::from_le_bytes(b[4..8].try_into().unwrap()) as usize;
+            let n = u16::from_le_bytes([b[ifd], b[ifd + 1]]) as usize;
+            (0..n)
+                .map(|i| {
+                    let e = ifd + 2 + 12 * i;
+                    (
+                        u16::from_le_bytes([b[e], b[e + 1]]),
+                        u16::from_le_bytes([b[e + 2], b[e + 3]]),
+                        u32::from_le_bytes(b[e + 4..e + 8].try_into().unwrap()),
+                        u32::from_le_bytes(b[e + 8..e + 12].try_into().unwrap()),
+                    )
+                })
+                .collect()
+        };
+        let tag_val = |tags: &[(u16, u16, u32, u32)], id: u16| tags.iter().find(|t| t.0 == id).copied();
+
+        let base_req = ExportRequest {
+            ribbon: env.ribbon_path(),
+            base: [20000.0; 3],
+            centres: vec![6],
+            frame_w: 12,
+            film: FilmKind::C41,
+            color_engine: ColorEngine::Psi24,
+            ..Default::default()
+        };
+
+        // 1. Color positive: raw_tiff has no 34675, positive tiff has 34675, jpg has ICC_PROFILE
+        let c41_frames = export_frames(&env, &base_req, None).unwrap();
+        assert_eq!(c41_frames.len(), 1);
+        let raw_tags = tiff_tags(&c41_frames[0].raw_tiff);
+        assert!(tag_val(&raw_tags, 34675).is_none(), "raw_tiff must not contain tag 34675");
+        let pos_tags = tiff_tags(&c41_frames[0].tiff);
+        assert!(pos_tags.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(tag_val(&pos_tags, 277).unwrap().3, 3);
+        assert_eq!(tag_val(&pos_tags, 34675).unwrap().1, 7);
+        assert!(std::fs::read(&c41_frames[0].jpg).unwrap().windows(14).any(|w| w == b"ICC_PROFILE\0\x01\x01"));
+
+        // 2. Untoned B&W: positive tiff is 1-channel BlackIsZero (spp=1, photometric=1) without 34675, jpg has no ICC
+        let bw_req = ExportRequest { film: FilmKind::Bw, ..base_req.clone() };
+        let bw_frames = export_frames(&env, &bw_req, None).unwrap();
+        let bw_raw_tags = tiff_tags(&bw_frames[0].raw_tiff);
+        assert!(tag_val(&bw_raw_tags, 34675).is_none());
+        let bw_tags = tiff_tags(&bw_frames[0].tiff);
+        assert!(bw_tags.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(tag_val(&bw_tags, 277).unwrap().3, 1);
+        assert_eq!(tag_val(&bw_tags, 262).unwrap().3, 1);
+        assert!(tag_val(&bw_tags, 34675).is_none(), "untoned B&W tiff must not contain tag 34675");
+        assert!(!std::fs::read(&bw_frames[0].jpg).unwrap().windows(11).any(|w| w == b"ICC_PROFILE"));
+
+        // 3. Toned B&W (Tone::Warm): positive tiff is RGB (spp=3) with tag 34675, jpg has ICC
+        let warm_req = ExportRequest {
+            film: FilmKind::Bw,
+            adjustments: Some(vec![Some(Adjust { tone: Tone::Warm, ..Default::default() })]),
+            ..base_req
+        };
+        let warm_frames = export_frames(&env, &warm_req, None).unwrap();
+        let warm_tags = tiff_tags(&warm_frames[0].tiff);
+        assert!(warm_tags.windows(2).all(|w| w[0].0 < w[1].0));
+        assert_eq!(tag_val(&warm_tags, 277).unwrap().3, 3);
+        assert_eq!(tag_val(&warm_tags, 34675).unwrap().1, 7);
+        assert!(std::fs::read(&warm_frames[0].jpg).unwrap().windows(14).any(|w| w == b"ICC_PROFILE\0\x01\x01"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }
