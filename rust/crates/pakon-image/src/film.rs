@@ -382,16 +382,36 @@ pub fn infer_film_kind_from_raw(raw_path: &Path) -> Option<InferredFilm> {
         return None;
     }
     let img = ndarray::ArrayView2::from_shape((lines, lw), &samples[..lines * lw]).ok()?;
-    let marker = decode::marker_column(img, 0.6, 300).unwrap_or(0);
+    let head = lines.min(500);
+    let marker = decode::marker_column(img.slice(ndarray::s![..head, ..]), 0.6, head)
+        .or_else(|| decode::marker_column(img, 0.6, 3000));
+    let raw_bytes = raw.bytes();
+    let resynced = marker.and_then(|m| {
+        let ro = decode::build_row_offsets(raw_bytes, lw * 2, m);
+        (ro.resyncs > 0 && !ro.offsets.is_empty()).then_some(ro.offsets)
+    });
 
-    let row_indices = sample_row_indices(lines);
-    let n_sampled = row_indices.len();
-    let mut sampled_img = Array2::<u16>::zeros((n_sampled, lw));
-    for (dst_y, &src_y) in row_indices.iter().enumerate() {
-        sampled_img.row_mut(dst_y).assign(&img.row(src_y));
+    let (ch, sampled_offsets, sampled_img) = if let Some(offsets) = resynced {
+        let row_indices = sample_row_indices(offsets.len());
+        let picked: Vec<usize> = row_indices.into_iter().map(|i| offsets[i]).collect();
+        let ch = decode::deinterleave_offsets(raw_bytes, &picked, width);
+        (ch, Some(picked), None)
+    } else {
+        let m = marker.unwrap_or(0);
+        let row_indices = sample_row_indices(lines);
+        let n_sampled = row_indices.len();
+        let mut s_img = Array2::<u16>::zeros((n_sampled, lw));
+        for (dst_y, &src_y) in row_indices.iter().enumerate() {
+            s_img.row_mut(dst_y).assign(&img.row(src_y));
+        }
+        let ch = decode::deinterleave(s_img.view(), width, m);
+        (ch, None, Some((s_img, m)))
+    };
+
+    let n_sampled = ch[0].nrows();
+    if n_sampled == 0 {
+        return None;
     }
-
-    let ch = decode::deinterleave(sampled_img.view(), width, marker);
     let mut rgb = Array3::<u16>::zeros((n_sampled, width, 3));
     for y in 0..n_sampled {
         for x in 0..width {
@@ -410,15 +430,29 @@ pub fn infer_film_kind_from_raw(raw_path: &Path) -> Option<InferredFilm> {
     }
 
     let ir = if layout.ir_lane {
-        flat_json
-            .as_ref()
-            .and_then(|fj| ice::ir_plane(sampled_img.view(), marker, fj, n_sampled, 0.9).ok())
-            .map(|p| ice::ir_to_u16(&p))
-            .or_else(|| {
-                Some(Array2::from_shape_fn((n_sampled, width), |(y, x)| {
-                    sampled_img[(y, (3 * width + x + marker) % lw)]
-                }))
-            })
+        if let Some(ref picked) = sampled_offsets {
+            flat_json
+                .as_ref()
+                .and_then(|fj| ice::ir_plane_offsets(raw_bytes, picked, width, fj, n_sampled, 0.9).ok())
+                .map(|p| ice::ir_to_u16(&p))
+                .or_else(|| {
+                    Some(Array2::from_shape_fn((n_sampled, width), |(y, x)| {
+                        let off = picked[y] + 2 * (3 * width + x);
+                        u16::from_le_bytes([raw_bytes[off], raw_bytes[off + 1]])
+                    }))
+                })
+        } else {
+            let (ref s_img, m) = sampled_img.expect("non-resync path populated sampled_img");
+            flat_json
+                .as_ref()
+                .and_then(|fj| ice::ir_plane(s_img.view(), m, fj, n_sampled, 0.9).ok())
+                .map(|p| ice::ir_to_u16(&p))
+                .or_else(|| {
+                    Some(Array2::from_shape_fn((n_sampled, width), |(y, x)| {
+                        s_img[(y, (3 * width + x + m) % lw)]
+                    }))
+                })
+        }
     } else {
         None
     };
