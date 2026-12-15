@@ -81,6 +81,13 @@ const lampTip = 'The lamp should reach 40 °C before calibrating. Scan anyway wa
 const prog = ref({ show: false, value: 0, max: 2200, label: '' });
 const previewSeq = ref(0);
 const previewSrc = ref('');
+const liveStripEl = ref<HTMLDivElement | null>(null);
+function scrollLiveStrip() {
+  requestAnimationFrame(() => {
+    const el = liveStripEl.value;
+    if (el) el.scrollLeft = el.scrollWidth;
+  });
+}
 const log = (s: string) => lines.value.push(s);
 
 // ── The order number (#95): the next number, or one the operator sets ──
@@ -316,8 +323,10 @@ const grid3 = cells + ' min-[761px]:grid-cols-3';
       </ol>
       <InfoTip :tip="stripTip" label="About strips" place="left" />
     </div>
-    <div v-if="scanning && previewSrc" class="strip mt-3.5 overflow-x-auto overflow-y-hidden border-2 border-ink bg-ink px-2.5 py-2.5">
-      <LatestImg :src="previewSrc" alt="Live scan preview" class="my-2 block max-h-44 w-auto max-w-full" />
+    <div v-if="scanning && previewSrc" class="strip mt-3.5 overflow-hidden border-2 border-ink bg-ink px-2.5 py-2.5">
+      <div ref="liveStripEl" class="my-2 flex h-44 w-full overflow-x-auto overflow-y-hidden">
+        <LatestImg :src="previewSrc" alt="Live scan preview" class="block h-full w-auto max-w-none shrink-0" @shown="scrollLiveStrip" />
+      </div>
     </div>
     <ProgressBar :show="prog.show" :value="prog.value" :max="prog.max" :label="prog.label" />
     <LogBox :lines="lines" />

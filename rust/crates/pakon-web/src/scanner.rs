@@ -519,6 +519,7 @@ async fn scan_code_stream(app: &Arc<App>, em: &mut Emitter, model: Model, eeprom
             print(&format!("scan-code: the EEPROM archive {} does not decode", eeprom_dir.display()));
             return false;
         };
+        preview_handle.set_neg_matrix(Some(eeprom.neg_matrix));
         let mut dev = match Device::open_for_use() {
             Ok(d) => d,
             Err(m) => {

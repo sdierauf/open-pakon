@@ -3,9 +3,10 @@
 // last one until it is ready: quick clicks skip the renders in between and
 // the picture never blanks. A `src` that fails is not asked for again
 // until another one comes.
-import { onBeforeUnmount, ref, watch } from 'vue';
+import { nextTick, onBeforeUnmount, ref, watch } from 'vue';
 
 const props = defineProps<{ src: string; alt?: string }>();
+const emit = defineEmits<{ shown: [] }>();
 const shown = ref('');
 let alive = true;
 let loading = '';
@@ -33,6 +34,7 @@ function next() {
       failed = '';
       retries = 0;
       shown.value = s;
+      nextTick(() => emit('shown'));
     })
     .catch(() => {
       if (!alive) return;

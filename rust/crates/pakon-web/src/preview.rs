@@ -4,6 +4,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
+use pakon_image::colour::Matrix;
 use pakon_image::flat::{self, FlatJson};
 use pakon_image::live::{LiveConfig, LiveStrip};
 use pakon_proto::lightcal::Film;
@@ -27,6 +28,11 @@ impl LivePreviewHandle {
 
     pub fn new_configured(cfg: LiveConfig) -> Self {
         Self::new(LiveStrip::new(cfg))
+    }
+
+    pub fn set_neg_matrix(&self, mat: Option<Matrix>) {
+        let mut strip = self.strip.lock().unwrap_or_else(|e| e.into_inner());
+        strip.set_neg_matrix(mat);
     }
 
     pub fn seq(&self) -> u64 {
@@ -60,6 +66,8 @@ impl LivePreviewHandle {
                 flat_gain = (0..info.width).map(|x| [flat.gain[(x, 0)], flat.gain[(x, 1)], flat.gain[(x, 2)]]).collect();
             }
         }
+        let mut strip = self.strip.lock().unwrap_or_else(|e| e.into_inner());
+        let neg_matrix = strip.neg_matrix();
         let cfg = LiveConfig {
             row_samples: info.row_samples,
             ir_lane: info.ir,
@@ -67,8 +75,8 @@ impl LivePreviewHandle {
             grey: matches!(info.film, Film::Bw | Film::BwC41),
             flat_dark,
             flat_gain,
+            neg_matrix,
         };
-        let mut strip = self.strip.lock().unwrap_or_else(|e| e.into_inner());
         *strip = LiveStrip::new(cfg);
         self.seq.store(0, Ordering::Release);
     }
@@ -85,12 +93,12 @@ impl LivePreviewHandle {
 
     /// Copy the current snapshot under the mutex, then encode JPEG outside the lock.
     pub fn render_jpeg(&self) -> Option<Vec<u8>> {
-        let (snap, is_negative, grey) = {
+        let (snap, is_negative, grey, neg_matrix) = {
             let strip = self.strip.lock().unwrap_or_else(|e| e.into_inner());
-            (strip.snapshot_u16(), strip.is_negative(), strip.grey())
+            (strip.snapshot_strip_u16(), strip.is_negative(), strip.grey(), strip.neg_matrix())
         };
-        let (h, cols, data) = snap?;
-        LiveStrip::render_snapshot_jpeg(h, cols, data, is_negative, grey).ok()
+        let (cols, h, data) = snap?;
+        LiveStrip::render_strip_jpeg(cols, h, data, is_negative, grey, neg_matrix).ok()
     }
 }
 
