@@ -86,6 +86,34 @@ impl FilmKind {
     pub fn grey(self) -> bool {
         matches!(self, FilmKind::Bw | FilmKind::Bwc41)
     }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            FilmKind::C41 => "c41",
+            FilmKind::Bw => "bw",
+            FilmKind::Bwc41 => "bwc41",
+            FilmKind::Slide => "slide",
+        }
+    }
+}
+
+fn from_inferred(f: film::InferredFilm) -> FilmKind {
+    match f {
+        film::InferredFilm::C41 => FilmKind::C41,
+        film::InferredFilm::Bw => FilmKind::Bw,
+        film::InferredFilm::Bwc41 => FilmKind::Bwc41,
+        film::InferredFilm::Slide => FilmKind::Slide,
+    }
+}
+
+/// Infer the film kind from a registered `(rows, cols, 3)` RGB image and optional IR plane.
+pub fn infer_film_kind(rgb: ArrayView3<u16>, ir_lane: bool, ir: Option<ArrayView2<u16>>) -> FilmKind {
+    from_inferred(film::infer_film_kind(rgb, ir_lane, ir))
+}
+
+/// Infer the film kind by fast-sampling a `.raw` scan file.
+pub fn infer_film_kind_from_raw(raw_path: &Path) -> Option<FilmKind> {
+    film::infer_film_kind_from_raw(raw_path).map(from_inferred)
 }
 
 /// Colour rendering engine: PSI 3.x (Kodak Ansel + PSI 3 rpd.pf), the same with
