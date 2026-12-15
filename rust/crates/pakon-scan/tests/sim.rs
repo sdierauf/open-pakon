@@ -835,6 +835,14 @@ fn eject_tail_and_flashing_panel_leds() {
     eeprom.base[0] = BaseValues { offset: 19, motor_speed: 25865, motor_speed_ir: 19382 };
 
     let mut sim = Sim::default();
+    // Simulate exit sensor covered (80) for 2 polls, then clear (240) until StripOut
+    let q = sim.replies.entry((PacketType::Read as u8, 0x40)).or_default();
+    for _ in 0..2 {
+        q.push_back(vec![1, 6, 0x40, 0x88, 240, 240, 80, 80]);
+    }
+    for _ in 0..40 {
+        q.push_back(vec![1, 6, 0x40, 0x88, 240, 240, 240, 240]);
+    }
     let stop = AtomicBool::new(false);
     let end = transport::eject_tail_with(
         &mut sim,
