@@ -510,6 +510,7 @@ fn export_request(
         black_point: false,
         measure_inset: 0.0,
         colour_lock: None,
+        raw_borders: false,
     }
 }
 
@@ -593,6 +594,7 @@ pub async fn api_export_frames(State(app): State<Arc<App>>, body: Bytes) -> Resp
     let f = fields(&body);
     let Some((centres, widths)) = boxes(&f) else { return missing("centres") };
     let ice = f.get("ice").and_then(Value::as_bool).unwrap_or(false);
+    let raw_borders = f.get("raw_borders").and_then(Value::as_bool).unwrap_or(false);
     let sharpen = sharpen_amount(f.get("sharpen").and_then(Value::as_str));
     let edits: Vec<Value> = f.get("edits").and_then(Value::as_array).cloned().unwrap_or_default();
     let edits: Vec<Value> = (0..centres.len()).map(|i| edits.get(i).cloned().unwrap_or_else(|| json!({}))).collect();
@@ -614,6 +616,7 @@ pub async fn api_export_frames(State(app): State<Arc<App>>, body: Bytes) -> Resp
     let color_engine = color_engine_from(&body, meta.film);
     let ice = ice && meta.ice;
     let mut req = export_request(&app, &meta, raw.as_deref(), centres.clone(), widths.clone(), ice, color_engine);
+    req.raw_borders = raw_borders;
     let (adjustments, orient): (Vec<Option<Adjust>>, Vec<Orient>) = edits.iter().map(frame_edit).unzip();
     let edited = adjustments.iter().filter(|a| a.is_some()).count();
     let adjustments: Vec<Option<Adjust>> = adjustments.into_iter().map(|a| with_sharpen(a, sharpen)).collect();

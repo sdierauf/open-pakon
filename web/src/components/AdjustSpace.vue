@@ -315,6 +315,9 @@ const iceOff = computed(() => meta.value?.film === 'bw'
   : 'This scan has no infrared channel to find dust with.');
 const ice = ref(store.get('pakon-ice') !== '0');
 watch(ice, v => store.set('pakon-ice', v ? '1' : '0'));
+const rawBorders = ref(store.get('pakon-raw-borders') === '1');
+watch(rawBorders, v => store.set('pakon-raw-borders', v ? '1' : '0'));
+const rawBordersTip = 'Expand Raw DNGs slightly into the inter-frame gap on left and right so external inverters can sample unexposed film base.';
 // Sharpening for the whole roll: the OEM's unsharp mask at 1 / 2 / 3 TLX
 // clicks; on the export only (the previews are for colour).
 const SHARPEN = ['off', 'low', 'medium', 'high'] as const;
@@ -335,6 +338,7 @@ async function exportFrames() {
       widths: roll.crops.map(c => Math.round(c.w)),
       edits: roll.crops.map(c => editJSON(c.e)),
       ice: ice.value && iceOk.value,
+      raw_borders: rawBorders.value,
       sharpen: sharpen.value,
       color_engine: colorEngine.value,
     }, ev => {
@@ -443,6 +447,11 @@ const toolCls = 'grid size-[clamp(1.75rem,5vh,2.5rem)] shrink-0 cursor-pointer p
                  :class="['flex w-full items-center gap-1.5 whitespace-nowrap font-mono font-semibold', iceOk && !exporting ? 'cursor-pointer' : 'cursor-not-allowed opacity-45']">
             <input type="checkbox" :checked="ice && iceOk" :disabled="!iceOk || exporting"
                    @change="ice = ($event.target as HTMLInputElement).checked"> Digital ICE</label>
+          <span class="flex w-full items-center gap-1.5">
+            <label :class="['inline-flex items-center gap-1.5 whitespace-nowrap font-mono font-semibold', !exporting ? 'cursor-pointer' : 'cursor-not-allowed opacity-45']">
+              <input v-model="rawBorders" type="checkbox" :disabled="exporting"> DNG film borders</label>
+            <InfoTip :tip="rawBordersTip" label="About DNG film borders" place="left" />
+          </span>
           <label class="flex w-full items-center justify-between gap-2 font-mono font-semibold">Sharpen
             <select class="h-8" v-model="sharpen" aria-label="Sharpening" :disabled="!adjustable || exporting">
               <option value="off">Off</option>

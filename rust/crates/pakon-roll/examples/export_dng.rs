@@ -1,7 +1,7 @@
-//! Export all frames of a Pakon `.raw` roll as camera-adapted 16-bit Linear DNGs with real expanded
-//! left/right inter-frame film-base borders, using the exact OpenPakon production pipeline:
+//! Export all frames of a Pakon `.raw` roll as camera-adapted 16-bit Linear DNGs using the exact
+//! OpenPakon production pipeline:
 //!
-//!   cargo run --release -p pakon-roll --example export_dng -- <SCAN_RAW> <OUT_DIR> [REPO_ROOT]
+//!   cargo run --release -p pakon-roll --example export_dng -- <SCAN_RAW> <OUT_DIR> [REPO_ROOT] [--borders]
 use std::path::PathBuf;
 
 use pakon_image::framing::Format;
@@ -10,8 +10,17 @@ use pakon_roll::{Env, ExportRequest, FilmKind};
 use pakon_sidecar::{self as sidecar, Section};
 
 fn main() -> Result<(), String> {
-    let mut args = std::env::args().skip(1);
-    let raw = PathBuf::from(args.next().ok_or("usage: export_dng <SCAN_RAW> <OUT_DIR> [REPO_ROOT]")?);
+    let mut raw_borders = false;
+    let mut pos = Vec::new();
+    for a in std::env::args().skip(1) {
+        if a == "--borders" {
+            raw_borders = true;
+        } else {
+            pos.push(a);
+        }
+    }
+    let mut args = pos.into_iter();
+    let raw = PathBuf::from(args.next().ok_or("usage: export_dng <SCAN_RAW> <OUT_DIR> [REPO_ROOT] [--borders]")?);
     let out_dir = PathBuf::from(args.next().ok_or("missing OUT_DIR")?);
     let repo = args.next().map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
 
@@ -53,6 +62,7 @@ fn main() -> Result<(), String> {
         ice: meta.ice,
         sba_dpi: meta.sba_dpi.clone(),
         scene_dmin: meta.scene_dmin,
+        raw_borders,
         ..Default::default()
     };
 

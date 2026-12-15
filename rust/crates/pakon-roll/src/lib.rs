@@ -1164,6 +1164,9 @@ pub struct ExportRequest {
     /// three shifts) and takes this colour (RPD, per channel, summing to 0) instead of its own. None: each
     /// frame its own ([`Previewer::roll_colour`] gives the roll's, so an export of some frames matches).
     pub colour_lock: Option<[f32; 3]>,
+    /// Expand each Linear DNG (`raw_dng`) slightly into the real inter-frame film-base gaps on left and
+    /// right (up to `RAW_REBATE_PX` per side, never crossing into adjacent frames). Default `false`.
+    pub raw_borders: bool,
 }
 
 impl ExportRequest {
@@ -1731,7 +1734,11 @@ pub fn export_frames_with<T: Send>(
     let rows = rgb.len_of(Axis(0));
     let frame_rows = req.frame_rows(rows);
     let crops = row_views(rgb, &frame_rows);
-    let raw_expanded = expanded_raw_rows(rows, &frame_rows);
+    let raw_expanded = if req.raw_borders {
+        expanded_raw_rows(rows, &frame_rows)
+    } else {
+        frame_rows.iter().map(|&r| (r, 0)).collect()
+    };
     let raw_base = if req.film == FilmKind::Slide {
         None
     } else {
@@ -2581,6 +2588,7 @@ mod tests {
 
     #[test]
     fn expanded_raw_rows_and_interframe_dmin_respect_gaps() {
+        assert!(!ExportRequest::default().raw_borders, "raw_borders must default off");
         // Two 100-row frames separated by a 54-row unexposed inter-frame gap (rows 150..204)
         let boxes = vec![(50usize, 150usize), (204usize, 304usize)];
         let exp = expanded_raw_rows(400, &boxes);
