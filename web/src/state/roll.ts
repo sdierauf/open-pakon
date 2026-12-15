@@ -52,6 +52,7 @@ export const roll = reactive({
   path: '',
   dx: null as Dx | null,
   film: 'c41' as Film,
+  filmInferred: false,
   colorEngine: 'psi3' as ColorEngine,  // set from the roll's engines when it opens
   processing: false,
   // opened, not processed yet: a folder of planar RAWs waits for its film to be chosen
@@ -74,6 +75,7 @@ export function showRaw(path: string, dx?: Dx | null, film?: Film | null, planar
   roll.path = path;
   roll.planar = planar;
   roll.dx = dx ?? null;
+  roll.filmInferred = false;
   if (film) roll.film = film;
 }
 
@@ -83,6 +85,7 @@ let again = false;
 
 export async function processRaw() {
   roll.pending = false;
+  roll.filmInferred = false;
   if (roll.processing) { again = true; return; }
   again = false;
   roll.processing = true;
@@ -146,6 +149,7 @@ export async function openRaw(path: string): Promise<string | null> {
   if (error) return error;
   if (roll.processing) return 'Wait for processing to finish first.';
   showRaw(d.path, d.dx, d.film, !!d.planar);
+  roll.filmInferred = !!d.film_inferred;
   browse.open = false;
   showSpace('process');      // the progress is there; Frames opens when done
   // an opened roll waits for its film to be confirmed (the one saved with it, if any, is chosen); a scan's

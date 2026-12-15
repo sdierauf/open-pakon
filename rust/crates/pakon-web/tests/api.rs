@@ -126,7 +126,7 @@ async fn routes_without_a_scanner() {
     std::fs::write(work.join("roll.raw.film"), "slide\n").unwrap();
     std::fs::write(work.join("roll.raw.format"), "half\n").unwrap();
     let (s, v) = call(&r, "POST", "/api/open", Some(json!({"path": raw}))).await;
-    assert_eq!((s, v), (StatusCode::OK, json!({"path": raw, "film": "slide", "format": "half", "dx": null, "planar": false})));
+    assert_eq!((s, v), (StatusCode::OK, json!({"path": raw, "film": "slide", "film_inferred": false, "format": "half", "dx": null, "planar": false})));
     assert!(!work.join("roll.raw.film").exists() && !work.join("roll.raw.format").exists());
     let sidecar: Value = serde_json::from_str(&std::fs::read_to_string(work.join("roll.raw.json")).unwrap()).unwrap();
     assert_eq!(sidecar, json!({"version": 1, "film": "slide", "format": "half"}));

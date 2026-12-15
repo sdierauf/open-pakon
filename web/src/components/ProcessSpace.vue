@@ -36,11 +36,14 @@ const changeTip = computed(() => (roll.planar ? 'Open another folder of planar R
       <Btn variant="ghost" icon :title="changeTip" :aria-label="changeTip" :disabled="roll.processing" @click="change">
         <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="square" aria-hidden="true" v-html="pencil"></svg>
       </Btn>
-      <label class="flex items-center gap-2 font-mono text-body font-semibold">Film
-        <select v-model="roll.film" aria-label="Film type of the raw" :disabled="roll.processing">
-          <option v-for="f in FILMS" :key="f.id" :value="f.id">{{ f.name }}</option>
-        </select>
-      </label>
+      <div class="flex items-center gap-2">
+        <label class="flex items-center gap-2 font-mono text-body font-semibold">Film
+          <select v-model="roll.film" aria-label="Film type of the raw" :disabled="roll.processing" @change="roll.filmInferred = false">
+            <option v-for="f in FILMS" :key="f.id" :value="f.id">{{ f.name }}</option>
+          </select>
+        </label>
+        <span v-if="roll.filmInferred" class="font-mono text-small text-muted">Auto-detected</span>
+      </div>
       <Btn :disabled="roll.processing || !roll.path" @click="processRaw">Process</Btn>
     </div>
     <ProgressBar :show="roll.processing" :value="roll.pct" :label="roll.step" />

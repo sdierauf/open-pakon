@@ -55,14 +55,31 @@ fn read_choice(raw: &Path, section: Section, allowed: &[&str]) -> Option<String>
     sidecar::get_str(raw, section).filter(|c| allowed.contains(&c.as_str()))
 }
 
-pub(crate) fn raw_film(raw: &Path) -> String {
+/// Explicit film recorded in the raw's sidecar (`film` section, else `flat.film`).
+fn sidecar_film(raw: &Path) -> Option<String> {
     if let Some(f) = read_choice(raw, Section::Film, &FILMS) {
-        return f;
+        return Some(f);
     }
     match sidecar::get(raw, Section::Flat).as_ref().and_then(|f| f["film"].as_str()) {
-        Some(f) if FILMS.contains(&f) => f.to_string(),
-        _ => "c41".to_string(),
+        Some(f) if FILMS.contains(&f) => Some(f.to_string()),
+        _ => None,
     }
+}
+
+/// Resolve a raw's film type (`(film, inferred)`), checking `Section::Film`,
+/// then `Section::Flat["film"]`, then raw-pixel inference, else `"c41"`.
+pub(crate) fn resolve_raw_film(raw: &Path) -> (String, bool) {
+    if let Some(f) = sidecar_film(raw) {
+        return (f, false);
+    }
+    if let Some(kind) = pakon_roll::infer_film_kind_from_raw(raw) {
+        return (kind.as_str().to_string(), true);
+    }
+    ("c41".to_string(), false)
+}
+
+pub(crate) fn raw_film(raw: &Path) -> String {
+    resolve_raw_film(raw).0
 }
 
 /// Record `value` as the raw's `section`; `what` names it when that fails.
@@ -217,20 +234,31 @@ pub async fn api_open(State(app): State<Arc<App>>, body: Bytes) -> Response {
         Ok(n) => println!("{n} metadata files folded into {}", sidecar::path(&raw).display()),
         Err(e) => println!("metadata files not folded: {e}"),
     }
-    let mut roll = app.roll();
-    if roll.processing {
-        return error(StatusCode::CONFLICT, "Already processing");
+    {
+        let mut roll = app.roll();
+        if roll.processing {
+            return error(StatusCode::CONFLICT, "Already processing");
+        }
+        roll.generation += 1;
+        roll.scan_path = Some(raw.clone());
+        roll.forget_outputs();
     }
-    roll.generation += 1;
-    roll.scan_path = Some(raw.clone());
-    roll.forget_outputs();
-    drop(roll);
+    let planar = is_planar_roll(&raw);
+    let raw_for_film = raw.clone();
+    let (film, inferred) = if planar {
+        (sidecar_film(&raw).unwrap_or_else(|| "c41".to_string()), false)
+    } else {
+        tokio::task::spawn_blocking(move || resolve_raw_film(&raw_for_film))
+            .await
+            .unwrap_or_else(|_| ("c41".to_string(), false))
+    };
     Json(json!({
         "path": raw.to_string_lossy(),
-        "film": raw_film(&raw),
+        "film": film,
+        "film_inferred": inferred,
         "format": raw_format(&raw),
         // a folder of planar raws: the page asks for the film before processing
-        "planar": is_planar_roll(&raw),
+        "planar": planar,
         "dx": film_json(pakon_roll::dx_for_raw(&app.paths.root, &raw)),
     }))
     .into_response()
@@ -256,7 +284,12 @@ pub async fn api_process(State(app): State<Arc<App>>, body: Bytes) -> Response {
         (raw, roll.generation)
     };
     let film = match f.get("film").and_then(Value::as_str) {
-        None => raw_film(&raw),
+        None => {
+            let r = raw.clone();
+            tokio::task::spawn_blocking(move || raw_film(&r))
+                .await
+                .unwrap_or_else(|_| "c41".to_string())
+        }
         Some(f) if !FILMS.contains(&f) => "c41".to_string(),
         Some(f) => {
             save_film(&raw, f);
@@ -874,6 +907,70 @@ mod tests {
         let resp = api_open(State(app.clone()), Bytes::from(json!({"path": raw.to_string_lossy()}).to_string())).await;
         assert_eq!(resp.status(), StatusCode::CONFLICT);
         assert_eq!(app.roll().generation, 1);
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    fn write_synthetic_slide_raw(path: &Path) {
+        let (rows, lw, width, marker) = (160usize, 3000usize, 1000usize, 3usize);
+        let mut bytes = Vec::with_capacity(rows * lw * 2);
+        let mut row_buf = vec![0u16; lw];
+        for y in 0..rows {
+            row_buf.fill(0);
+            for px in 0..width {
+                let (r, g, b) = if y < 25 {
+                    (500u16, 500u16, 500u16)
+                } else {
+                    let ramp = (px * 30) as u16;
+                    (12000 + ramp, 22000 + ramp / 2, 16000)
+                };
+                row_buf[(3 * px + marker) % lw] = r & !1;
+                row_buf[(3 * px + 1 + marker) % lw] = g & !1;
+                row_buf[(3 * px + 2 + marker) % lw] = b & !1;
+            }
+            row_buf[marker] |= 1;
+            for &s in &row_buf {
+                bytes.extend_from_slice(&s.to_le_bytes());
+            }
+        }
+        std::fs::write(path, bytes).unwrap();
+    }
+
+    #[test]
+    fn resolve_raw_film_respects_sidecar_and_does_not_override() {
+        let d = temp("resolve-film");
+        let raw = d.join("slide_pixels.raw");
+        write_synthetic_slide_raw(&raw);
+
+        // No sidecar -> infers from pixels
+        assert_eq!(resolve_raw_film(&raw), ("slide".to_string(), true));
+        assert!(!sidecar::path(&raw).exists());
+
+        // Flat["film"] takes precedence without overriding
+        sidecar::set(&raw, Section::Flat, json!({"film": "bw"})).unwrap();
+        assert_eq!(resolve_raw_film(&raw), ("bw".to_string(), false));
+
+        // Section::Film takes highest precedence without overriding
+        save_film(&raw, "c41");
+        assert_eq!(resolve_raw_film(&raw), ("c41".to_string(), false));
+
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn api_open_infers_film_without_creating_sidecar() {
+        let d = temp("open-infer");
+        let raw = d.join("slide.raw");
+        write_synthetic_slide_raw(&raw);
+        let app = App::new(d.clone());
+
+        let resp = api_open(State(app), Bytes::from(json!({"path": raw.to_string_lossy()}).to_string())).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+        let body = axum::body::to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(v["film"], json!("slide"));
+        assert_eq!(v["film_inferred"], json!(true));
+        assert!(!sidecar::path(&raw).exists(), "api_open must not create a sidecar when inferring film");
+
         let _ = std::fs::remove_dir_all(&d);
     }
 }
