@@ -519,6 +519,30 @@ pub fn clean_frame(raw: ArrayView3<u16>, ir: ArrayView2<u16>, ir_noise: &[f32], 
 
 // ----- the Pakon side: the IR plane
 
+fn ir_gain(w: usize, flat: &FlatJson, metering: f64, caller: &str) -> Result<Vec<f32>, String> {
+    let row_samples = 4usize.checked_mul(w).ok_or_else(|| format!("{caller}: width overflow"))?;
+    if flat.row_samples.unwrap_or(row_samples) != row_samples || !flat.ir_lane.unwrap_or(true) {
+        return Err(format!("{caller}: the raw has no IR lane (scanned with IR off?)"));
+    }
+    let bright = flat.bright.get(3).ok_or_else(|| format!("{caller}: no IR table"))?;
+    let end = flat.px0.checked_add(w).ok_or_else(|| format!("{caller}: px0 + width overflow"))?;
+    if end > bright.len() {
+        return Err(format!("{caller}: IR bright table too short ({} < {end})", bright.len()));
+    }
+    let ratio = match (&flat.duties, &flat.scan_duties) {
+        (Some(d), Some(s)) if d.len() > 3 && s.len() > 3 && s[3] > 0.0 => Some((d[3] / s[3]) as f32),
+        _ => None,
+    };
+    let num = (metering * M) as f32;
+    Ok((0..w)
+        .map(|x| {
+            let b = bright[flat.px0 + x] as f32 - RAW_BLACK;
+            let g = if b > 0.0 { num / b.max(1.0) } else { 0.0 };
+            ratio.map_or(g, |r| g * r)
+        })
+        .collect())
+}
+
 /// The IR block of marker-aligned rows (the last quarter of each row) for
 /// ribbon rows `0..rows`, flat-fielded per column against the calibration's
 /// open-gate IR and scaled so the open gate reads `metering` x M; the IR duty
@@ -530,31 +554,40 @@ pub fn ir_plane(img: ArrayView2<u16>, marker: usize, flat: &FlatJson, rows: usiz
     if n == 0 || w == 0 {
         return Err("ir_plane: empty image".into());
     }
-    if flat.row_samples.unwrap_or(4 * w) != 4 * w || !flat.ir_lane.unwrap_or(true) {
-        return Err("ir_plane: the raw has no IR lane (scanned with IR off?)".into());
-    }
-    let bright = flat.bright.get(3).ok_or("ir_plane: no IR table")?;
-    let end = flat.px0.checked_add(w).ok_or("ir_plane: px0 + width overflow")?;
-    if end > bright.len() {
-        return Err(format!("ir_plane: IR bright table too short ({} < {end})", bright.len()));
-    }
-    let ratio = match (&flat.duties, &flat.scan_duties) {
-        (Some(d), Some(s)) if d.len() > 3 && s.len() > 3 && s[3] > 0.0 => Some((d[3] / s[3]) as f32),
-        _ => None,
-    };
-    let num = (metering * M) as f32;
-    let gain: Vec<f32> = (0..w)
-        .map(|x| {
-            let b = bright[flat.px0 + x] as f32 - RAW_BLACK;
-            let g = if b > 0.0 { num / b.max(1.0) } else { 0.0 };
-            ratio.map_or(g, |r| g * r)
-        })
-        .collect();
+    let gain = ir_gain(w, flat, metering, "ir_plane")?;
     let mut out = Array2::<f32>::zeros((rows, w));
     out.axis_iter_mut(Axis(0)).into_par_iter().enumerate().for_each(|(y, mut o)| {
         let src = img.row(y.min(n - 1));
         for (x, v) in o.iter_mut().enumerate() {
             let ir = src[(3 * w + x + marker) % lw] as f32 - RAW_BLACK;
+            *v = (ir * gain[x]).clamp(0.0, MF);
+        }
+    });
+    Ok(out)
+}
+
+/// The IR block of resynchronised rows (`offsets` from
+/// [`crate::decode::build_row_offsets`]), flat-fielded per column against the
+/// calibration's open-gate IR and scaled identically to [`ir_plane`].
+pub fn ir_plane_offsets(raw_bytes: &[u8], offsets: &[usize], width: usize, flat: &FlatJson, rows: usize, metering: f64) -> Result<Array2<f32>, String> {
+    let n = offsets.len();
+    if n == 0 || width == 0 {
+        return Err("ir_plane_offsets: empty image".into());
+    }
+    let gain = ir_gain(width, flat, metering, "ir_plane_offsets")?;
+    let row_bytes = width.checked_mul(8).ok_or_else(|| "ir_plane_offsets: width overflow".to_string())?;
+    for (idx, &off) in offsets.iter().enumerate() {
+        let end = off.checked_add(row_bytes).ok_or_else(|| format!("ir_plane_offsets: row {idx} offset overflow"))?;
+        if end > raw_bytes.len() {
+            return Err(format!("ir_plane_offsets: row {idx} out of bounds ({end} > {})", raw_bytes.len()));
+        }
+    }
+    let mut out = Array2::<f32>::zeros((rows, width));
+    out.axis_iter_mut(Axis(0)).into_par_iter().enumerate().for_each(|(y, mut o)| {
+        let base = offsets[y.min(n - 1)];
+        for (x, v) in o.iter_mut().enumerate() {
+            let off = base + 2 * (3 * width + x);
+            let ir = u16::from_le_bytes([raw_bytes[off], raw_bytes[off + 1]]) as f32 - RAW_BLACK;
             *v = (ir * gain[x]).clamp(0.0, MF);
         }
     });
@@ -716,6 +749,14 @@ mod tests {
         let ir = ir_plane(half_img.view(), 0, &flat, 2, 0.9).unwrap();
         let expected = ((16150.0 - RAW_BLACK) / (32000.0 - RAW_BLACK)) * (0.9 * 65535.0);
         assert!((ir[(0, 0)] - expected).abs() < 1.0, "expected {expected}, got {}", ir[(0, 0)]);
+
+        // Bounds guards in ir_plane_offsets
+        assert!(ir_plane_offsets(&[], &[], 4, &flat, 2, 0.9).is_err());
+        assert!(ir_plane_offsets(&[0u8; 64], &[0], 0, &flat, 2, 0.9).is_err());
+        assert!(ir_plane_offsets(&[0u8; 32], &[0, 16], 4, &flat, 2, 0.9).is_err());
+        let bytes: Vec<u8> = half_img.iter().flat_map(|&v| v.to_le_bytes()).collect();
+        let ir_off = ir_plane_offsets(&bytes, &[0, 32], 4, &flat, 2, 0.9).unwrap();
+        assert!((ir_off[(0, 0)] - expected).abs() < 1.0);
 
         // Short ir_noise slice in clean_frame does not panic
         let raw = Array3::<u16>::from_elem((8, 8, 3), 20000);
