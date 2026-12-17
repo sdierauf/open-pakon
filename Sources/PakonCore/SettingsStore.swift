@@ -4,6 +4,7 @@ import PakonProto
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public var workDir: String
+    public var exportDir: String?
     public var lastFilm: String
     public var lastFormat: String
     public var lastEngine: String
@@ -16,6 +17,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public init(
         workDir: String = "",
+        exportDir: String? = nil,
         lastFilm: String = "c41",
         lastFormat: String = "full",
         lastEngine: String = "psi3",
@@ -27,6 +29,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         logLevel: String = "debug"
     ) {
         self.workDir = workDir
+        self.exportDir = exportDir
         self.lastFilm = lastFilm
         self.lastFormat = lastFormat
         self.lastEngine = lastEngine
@@ -40,6 +43,16 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public var resolvedWorkDir: URL {
         workDir.isEmpty ? AppPaths.live().defaultWorkDir : URL(fileURLWithPath: workDir)
+    }
+
+    public var resolvedExportDir: URL {
+        let trimmed = exportDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return trimmed.isEmpty ? resolvedWorkDir : URL(fileURLWithPath: trimmed)
+    }
+
+    public var hasCustomExportDir: Bool {
+        let trimmed = exportDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return !trimmed.isEmpty && URL(fileURLWithPath: trimmed).standardizedFileURL != resolvedWorkDir.standardizedFileURL
     }
 
     public var filmKind: FilmKind {

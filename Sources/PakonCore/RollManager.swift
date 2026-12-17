@@ -505,13 +505,13 @@ public final class RollManager: ObservableObject {
         return out
     }
 
-    public func runExport(requestedOrderName: String?, formats: Set<ExportFormat>) {
+    public func runExport(requestedOrderName: String?, formats: Set<ExportFormat>, destinationRoot: URL? = nil) {
         guard let m = meta, !isExporting else { return }
         lastError = nil
-        let workDir = settingsStore.loadSettings().resolvedWorkDir
+        let destRoot = destinationRoot ?? settingsStore.loadSettings().resolvedExportDir
         let outDir: URL
         do {
-            outDir = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: requestedOrderName)
+            outDir = try OrderManager.resolveOrderDirectory(in: destRoot, requestedName: requestedOrderName)
             OrderManager.cleanupStaleFrames(in: outDir)
         } catch {
             lastError = error.localizedDescription

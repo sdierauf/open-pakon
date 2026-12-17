@@ -84,10 +84,14 @@ struct AppTests {
         let store = SettingsStore(paths: paths)
 
         var s = store.loadSettings()
+        #expect(s.resolvedExportDir == s.resolvedWorkDir)
+        #expect(!s.hasCustomExportDir)
         s.lastFilm = "bw"
         s.lastFormat = "half"
         s.lastEngine = "psi24"
         s.colourLock = true
+        let customExport = root.appendingPathComponent("exports")
+        s.exportDir = customExport.path
         try store.saveSettings(s)
 
         let reloaded = store.loadSettings()
@@ -95,6 +99,8 @@ struct AppTests {
         #expect(reloaded.frameFormat == .half)
         #expect(reloaded.colorEngine == .psi24)
         #expect(reloaded.colourLock == true)
+        #expect(reloaded.hasCustomExportDir)
+        #expect(reloaded.resolvedExportDir.standardizedFileURL == customExport.standardizedFileURL)
 
         try store.appendFirmwareLoad(FirmwareLoadRecord(scannerModel: "F-135+", serial: 12345, source: "Pakon_F135_64.hex", kind: "hex", sha256: "deadbeef"))
         let hist = store.loadFirmwareHistory()

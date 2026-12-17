@@ -38,9 +38,39 @@ public struct ExportView: View {
                                 .frame(width: 110, alignment: .leading)
                             BrutalTextField("Leave blank for sequential (e.g. 000001)", text: $local.orderName)
                         }
-                        Text("Destination root: \(app.settings.resolvedWorkDir.path)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                        HStack(spacing: 8) {
+                            Text("DESTINATION")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                                .frame(width: 110, alignment: .leading)
+                            Text(app.settings.resolvedExportDir.path)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 6)
+                                .background(BrutalTheme.surface2)
+                                .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
+                            BrutalButton("Change...", disabled: app.roll.isExporting) {
+                                let panel = NSOpenPanel()
+                                panel.canChooseFiles = false
+                                panel.canChooseDirectories = true
+                                panel.canCreateDirectories = true
+                                panel.directoryURL = app.settings.resolvedExportDir
+                                if panel.runModal() == .OK, let u = panel.url {
+                                    app.settings.exportDir = u.path
+                                    app.saveSettings()
+                                }
+                            }
+                            if app.settings.hasCustomExportDir {
+                                BrutalButton("Reset", disabled: app.roll.isExporting) {
+                                    app.settings.exportDir = nil
+                                    app.saveSettings()
+                                }
+                            }
+                        }
                     }
                 }
 
@@ -86,7 +116,11 @@ public struct ExportView: View {
                         ) {
                             app.settings.rawBorders = app.roll.rawBorders
                             app.saveSettings()
-                            app.roll.runExport(requestedOrderName: local.orderName, formats: local.selectedFormats)
+                            app.roll.runExport(
+                                requestedOrderName: local.orderName,
+                                formats: local.selectedFormats,
+                                destinationRoot: app.settings.resolvedExportDir
+                            )
                         }
 
                         if let outDir = app.roll.exportedOrderDir {
