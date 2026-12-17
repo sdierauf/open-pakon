@@ -497,13 +497,17 @@ const CM_PROPHOTO_D65: [f64; 9] = [
 /// 16-bit linear camera-adapted transmittance for a 3-channel Linear DNG:
 ///
 /// - For C-41 colour negatives (`c41 = true`), maps optical density relative to `base` (the roll's unexposed
-///   inter-frame film base) through [`PAKON_TO_CAMERA_DENSITY`] and back to linear transmittance with 5%
-///   headroom (`0.95` at film base), preserving full 16-bit shadow gradation without clipping.
+///   inter-frame film base) through `PAKON_TO_CAMERA_DENSITY * diag([red_scale, 1, 1])` and back to linear
+///   transmittance with 5% headroom (`0.95` at film base), preserving full 16-bit shadow gradation without
+///   clipping. `red_scale` (`1.0` for Kodak C-41; `> 1.0` for non-Kodak emulsions with weak 655 nm cyan-dye
+///   absorption) normalizes raw Red density before the camera-adaptation matrix so both Red contrast and
+///   Red→Green crosstalk stay balanced while leaving the film base neutral.
 /// - For B&W / slide (`c41 = false`), subtracts `RAW_BLACK` and normalizes cleanly to `base` (or open gate).
-pub fn pakon_camera_dng_pixels(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool) -> Array3<u16> {
+pub fn pakon_camera_dng_pixels(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool, red_scale: f64) -> Array3<u16> {
     const OPEN_SPAN: f64 = 64000.0;
     const BASE_HEADROOM: f64 = 0.95;
 
+    let s_r = if red_scale.is_finite() && red_scale > 0.0 { red_scale } else { 1.0 };
     let base_ok = base.filter(|b| b.iter().all(|&v| v > 4000.0 && v < 64000.0));
     let (denom, scale) = match base_ok {
         Some(b) => ([b[0] - crate::RAW_BLACK as f64, b[1] - crate::RAW_BLACK as f64, b[2] - crate::RAW_BLACK as f64], BASE_HEADROOM),
@@ -514,7 +518,7 @@ pub fn pakon_camera_dng_pixels(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41
     if c41 {
         Zip::from(out.lanes_mut(Axis(2))).and(raw.lanes(Axis(2))).par_for_each(|mut o, p| {
             let dr = [
-                (denom[0] / (p[0] as f64 - crate::RAW_BLACK as f64).max(1.0)).log10(),
+                s_r * (denom[0] / (p[0] as f64 - crate::RAW_BLACK as f64).max(1.0)).log10(),
                 (denom[1] / (p[1] as f64 - crate::RAW_BLACK as f64).max(1.0)).log10(),
                 (denom[2] / (p[2] as f64 - crate::RAW_BLACK as f64).max(1.0)).log10(),
             ];
@@ -629,8 +633,8 @@ fn linear_dng_header(w: usize, h: usize, c41: bool, film: Option<&Film>) -> Vec<
 }
 
 /// Build a 16-bit 3-channel Linear DNG from a flat-fielded Pakon raw frame.
-pub fn linear_dng_bytes(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool, film: Option<&Film>) -> Vec<u8> {
-    let prepared = pakon_camera_dng_pixels(raw, base, c41);
+pub fn linear_dng_bytes(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool, red_scale: f64, film: Option<&Film>) -> Vec<u8> {
+    let prepared = pakon_camera_dng_pixels(raw, base, c41, red_scale);
     let (h, w, _) = prepared.dim();
     let mut out = linear_dng_header(w, h, c41, film);
     out.reserve(w * h * 6);
@@ -639,8 +643,8 @@ pub fn linear_dng_bytes(raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool,
 }
 
 /// Write a 16-bit 3-channel Linear DNG (`Photometric = LinearRaw`) tailored for Negative Lab Pro and ACR/Lightroom.
-pub fn write_linear_dng(path: &Path, raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool, film: Option<&Film>) -> Result<(), String> {
-    let prepared = pakon_camera_dng_pixels(raw, base, c41);
+pub fn write_linear_dng(path: &Path, raw: ArrayView3<u16>, base: Option<[f64; 3]>, c41: bool, red_scale: f64, film: Option<&Film>) -> Result<(), String> {
+    let prepared = pakon_camera_dng_pixels(raw, base, c41, red_scale);
     let (h, w, _) = prepared.dim();
     let f = std::fs::File::create(path).map_err(io_err(path))?;
     let mut buf = std::io::BufWriter::with_capacity(1 << 20, f);
@@ -1649,7 +1653,7 @@ mod tests {
             }
         }
         let f = Film { name: Some("Ultramax 400".into()), iso: 400, product: 95, generation: 7 };
-        let dng = linear_dng_bytes(raw.view(), Some(base), true, Some(&f));
+        let dng = linear_dng_bytes(raw.view(), Some(base), true, 1.0, Some(&f));
         assert_eq!(&dng[0..4], b"II*\0");
         let entries = parse_tiff_ifd(&dng);
         assert!(entries.windows(2).all(|w| w[0].0 < w[1].0), "DNG IFD tags must be strictly ascending");
@@ -1662,16 +1666,25 @@ mod tests {
         assert!(entries.iter().any(|e| e.0 == 700), "missing DX XMP");
 
         // Film-base pixel should map cleanly to ~0.95 * 65535 = 62258 on all 3 channels
-        let px = pakon_camera_dng_pixels(raw.view(), Some(base), true);
+        let px = pakon_camera_dng_pixels(raw.view(), Some(base), true, 1.0);
         for c in 0..3 {
             assert!((px[(0, 0, c)] as i32 - 62258).abs() <= 5, "base ch {c}: {}", px[(0, 0, c)]);
         }
         // Spectral adaptation lowers red density relative to blue (higher red transmittance in midtones)
         assert!(px[(0, 1, 0)] > px[(0, 1, 2)], "expected camera-like R > B transmittance: {:?}", [px[(0, 1, 0)], px[(0, 1, 1)], px[(0, 1, 2)]]);
 
-        // B&W / non-C41 mode preserves exact linear ratios without colour crosstalk
-        let bw_px = pakon_camera_dng_pixels(raw.view(), Some(base), false);
+        // Pre-matrix Red scaling (>1.0) deepens Red density (lower transmittance) while keeping film base neutral
+        let px_boost = pakon_camera_dng_pixels(raw.view(), Some(base), true, 1.8);
+        for c in 0..3 {
+            assert!((px_boost[(0, 0, c)] as i32 - 62258).abs() <= 5, "boosted base ch {c}: {}", px_boost[(0, 0, c)]);
+        }
+        assert!(px_boost[(0, 1, 0)] < px[(0, 1, 0)], "red_scale > 1.0 should increase Red optical density");
+        assert!(px_boost[(0, 1, 1)] < px[(0, 1, 1)], "red_scale > 1.0 should preserve R->G crosstalk");
+
+        // B&W / non-C41 mode preserves exact linear ratios without colour crosstalk (and ignores red_scale)
+        let bw_px = pakon_camera_dng_pixels(raw.view(), Some(base), false, 1.8);
         assert!((bw_px[(0, 0, 0)] as i32 - 62258).abs() <= 5);
+        assert_eq!(bw_px, pakon_camera_dng_pixels(raw.view(), Some(base), false, 1.0));
     }
 
     #[test]

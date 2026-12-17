@@ -70,13 +70,17 @@ fn main() -> Result<(), String> {
     let out = &out_dir;
     let written = pakon_roll::export_frames_with(&env, &req, Some(&log_prog), |f| {
         let dst = out.join(format!("frame_{:02}.dng", f.index));
-        output::write_linear_dng(&dst, f.raw_negative, f.raw_base, f.film == FilmKind::C41, f.dx)?;
+        output::write_linear_dng(&dst, f.raw_negative, f.raw_base, f.film == FilmKind::C41, f.raw_red_scale, f.dx)?;
         let (h, w, _) = f.raw_negative.dim();
-        Ok((f.index, dst, w, h, f.raw_base))
+        Ok((f.index, dst, w, h, f.raw_base, f.raw_red_scale))
     })?;
 
-    if let Some((_, _, w, h, base)) = written.first() {
-        eprintln!("Exported {} Linear DNGs to {} ({w}x{h}, raw_base={base:?})", written.len(), out_dir.display());
+    if let Some((_, _, w, h, base, red_scale)) = written.first() {
+        eprintln!(
+            "Exported {} Linear DNGs to {} ({w}x{h}, raw_base={base:?}, raw_red_scale={red_scale:.3})",
+            written.len(),
+            out_dir.display()
+        );
     }
     let _ = std::fs::remove_dir_all(&work_dir);
     Ok(())

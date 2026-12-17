@@ -1653,6 +1653,85 @@ pub fn measure_interframe_dmin(rgb: ArrayView3<u16>, frame_rows: &[(usize, usize
     Some(std::array::from_fn(|c| pakon_image::stats::median(&mut per_gap[c]) as f64))
 }
 
+/// Measure a roll-wide pre-matrix Red optical-density normalization factor for C-41 Linear DNG adaptation.
+///
+/// The Pakon F-135+ reads the red channel through a narrow ~655 nm Status-M LED. Kodak C-41 cyan dyes peak
+/// right near 655 nm (raw `R / avg(G, B)` density span ≈ `0.95–0.98`), whereas some non-Kodak emulsions
+/// (e.g., ORWO/Inoviscoat NC200 / Opticolor 200) have weaker cyan-dye absorption at 655 nm (`R / avg(G, B) ≈ 0.52`).
+/// Normalizing raw Red density up to Kodak's `0.95` target before applying `PAKON_TO_CAMERA_DENSITY` leaves
+/// Kodak stocks untouched (`1.0`) while restoring natural Red contrast and Red→Green coupling on low-655 nm stocks.
+pub fn measure_roll_red_density_scale(rgb: ArrayView3<u16>, frame_rows: &[(usize, usize)]) -> f64 {
+    const TARGET_RED_SPAN_RATIO: f64 = 0.95;
+    const MAX_RED_DENSITY_SCALE: f64 = 2.2;
+    const MIN_REF_SPAN: f64 = 0.15;
+    const MIN_RED_SPAN: f64 = 0.05;
+
+    let (rows, cols, _) = rgb.dim();
+    if frame_rows.is_empty() || cols < 10 {
+        return 1.0;
+    }
+    let c0 = cols / 10;
+    let c1 = (cols - c0).max(c0 + 1);
+    let step_c = ((c1 - c0) / 64).max(1);
+
+    let mut spans_r: Vec<f32> = Vec::with_capacity(frame_rows.len());
+    let mut spans_ref: Vec<f32> = Vec::with_capacity(frame_rows.len());
+
+    for &(raw_a, raw_b) in frame_rows {
+        let a = raw_a.min(rows);
+        let b = raw_b.min(rows);
+        if b <= a + 10 {
+            continue;
+        }
+        let h = b - a;
+        let r0 = a + h / 10;
+        let r1 = (b - h / 10).max(r0 + 1);
+        let step_r = ((r1 - r0) / 64).max(1);
+
+        let mut ch: [Vec<f32>; 3] = [Vec::new(), Vec::new(), Vec::new()];
+        for r in (r0..r1).step_by(step_r) {
+            for x in (c0..c1).step_by(step_c) {
+                let p0 = rgb[(r, x, 0)];
+                let p1 = rgb[(r, x, 1)];
+                let p2 = rgb[(r, x, 2)];
+                if p0 >= 63000 || p1 >= 63000 || p2 >= 63000 {
+                    continue;
+                }
+                ch[0].push((p0 as f32 - pakon_image::RAW_BLACK).max(1.0));
+                ch[1].push((p1 as f32 - pakon_image::RAW_BLACK).max(1.0));
+                ch[2].push((p2 as f32 - pakon_image::RAW_BLACK).max(1.0));
+            }
+        }
+        let n = ch[0].len();
+        if n < 16 {
+            continue;
+        }
+        let lo_idx = (n * 2) / 100;
+        let hi_idx = ((n - 1) * 98) / 100;
+        let mut span = [0.0f64; 3];
+        for c in 0..3 {
+            let v = &mut ch[c];
+            let lo = *v.select_nth_unstable_by(lo_idx, |a, b| a.total_cmp(b)).1 as f64;
+            let hi = *v.select_nth_unstable_by(hi_idx, |a, b| a.total_cmp(b)).1 as f64;
+            span[c] = (hi / lo.max(1.0)).log10();
+        }
+        let ref_span = 0.5 * (span[1] + span[2]);
+        if ref_span >= MIN_REF_SPAN && span[0] >= MIN_RED_SPAN {
+            spans_r.push(span[0] as f32);
+            spans_ref.push(ref_span as f32);
+        }
+    }
+    if spans_r.is_empty() {
+        return 1.0;
+    }
+    let med_r = pakon_image::stats::median(&mut spans_r) as f64;
+    let med_ref = pakon_image::stats::median(&mut spans_ref) as f64;
+    if med_r <= 0.0 || med_ref <= 0.0 {
+        return 1.0;
+    }
+    (TARGET_RED_SPAN_RATIO / (med_r / med_ref)).clamp(1.0, MAX_RED_DENSITY_SCALE)
+}
+
 /// One exported frame, as [`export_frames_with`] hands it over.
 pub struct Exported<'a> {
     /// 1-based, in the request's order.
@@ -1665,6 +1744,9 @@ pub struct Exported<'a> {
     /// Roll-wide clear film base (`Dmin`) measured from the real inter-frame gaps (falling back to `req.base`),
     /// or `None` for slide film.
     pub raw_base: Option<[f64; 3]>,
+    /// Roll-wide pre-matrix Red density scale for C-41 Linear DNG spectral adaptation (`1.0` for Kodak C-41,
+    /// B&W, and slide; `> 1.0` for non-Kodak emulsions with weak 655 nm cyan-dye density).
+    pub raw_red_scale: f64,
     /// Film type of the roll.
     pub film: FilmKind,
     /// The 16-bit positive.
@@ -1694,8 +1776,8 @@ pub fn export_frames(env: &Env, req: &ExportRequest, progress: Option<Progress>)
             thumb: env.work_dir.join(format!("thumb_{k:02}.jpg")),
             sheet_turn: f.sheet_turn,
         };
-        // corrected 16-bit Linear DNG with real expanded inter-frame borders (default raw output for NLP/ACR)
-        output::write_linear_dng(&files.raw_dng, f.raw_negative, f.raw_base, f.film == FilmKind::C41, f.dx)?;
+        // corrected 16-bit Linear DNG (default raw output for NLP/ACR)
+        output::write_linear_dng(&files.raw_dng, f.raw_negative, f.raw_base, f.film == FilmKind::C41, f.raw_red_scale, f.dx)?;
         // raw negative (uninverted, 16-bit), kept for Pakon planar export and legacy workflows
         output::write_tiff16_raw(&files.raw_tiff, &Picture16::Rgb(f.negative), f.dx)?;
         output::write_tiff16(&files.tiff, &f.positive, f.dx)?;
@@ -1733,6 +1815,8 @@ pub fn export_frames_with<T: Send>(
     let n = req.centres.len();
     let rows = rgb.len_of(Axis(0));
     let frame_rows = req.frame_rows(rows);
+    let roll_frame_rows = req.roll_rows(rows);
+    let measure_rows = roll_frame_rows.as_deref().unwrap_or(&frame_rows);
     let crops = row_views(rgb, &frame_rows);
     let raw_expanded = if req.raw_borders {
         expanded_raw_rows(rows, &frame_rows)
@@ -1742,7 +1826,12 @@ pub fn export_frames_with<T: Send>(
     let raw_base = if req.film == FilmKind::Slide {
         None
     } else {
-        measure_interframe_dmin(rgb, &frame_rows).or_else(|| Some(req.base.map(|v| v as f64)))
+        measure_interframe_dmin(rgb, measure_rows).or_else(|| Some(req.base.map(|v| v as f64)))
+    };
+    let raw_red_scale = if req.film == FilmKind::C41 {
+        measure_roll_red_density_scale(rgb, measure_rows)
+    } else {
+        1.0
     };
 
     let ir_npy = if req.ice && req.film != FilmKind::Bw && env.ir_ribbon_path().is_file() {
@@ -1770,7 +1859,7 @@ pub fn export_frames_with<T: Send>(
     let use_dice = ir_rib.is_some() && env.dice_on();
 
     // OEM scene balance of the confirmed frames against the whole roll.
-    let roll = req.roll_rows(rgb.len_of(Axis(0))).map(|r| row_views(rgb, &r));
+    let roll = roll_frame_rows.as_ref().map(|r| row_views(rgb, r));
     let renderer = Renderer::new(env, req, &crops, roll.as_deref(), progress)?;
 
     // ribbon range `[a, b)` with its dust removed (when there is an IR plane), None without
@@ -1804,6 +1893,7 @@ pub fn export_frames_with<T: Send>(
             negative: part.view(),
             raw_negative: raw_part.view(),
             raw_base,
+            raw_red_scale,
             film: req.film,
             positive: pos.picture(),
             rendered: rendered.view(),
@@ -2613,5 +2703,44 @@ mod tests {
         }
         let dmin = measure_interframe_dmin(rgb.view(), &boxes).expect("inter-frame dmin");
         assert_eq!(dmin, [43700.0, 29300.0, 28300.0]);
+    }
+
+    #[test]
+    fn roll_red_density_scale_preserves_kodak_and_lifts_weak_red_emulsions() {
+        let make_roll = |span_r: f64, span_g: f64, span_b: f64| -> (Array3<u16>, Vec<(usize, usize)>) {
+            let base = [45000.0f64, 30000.0, 29000.0];
+            let mut rgb = Array3::<u16>::from_elem((220, 40, 3), 45000);
+            let boxes = vec![(10usize, 100usize), (110usize, 200usize)];
+            for &(a, b) in &boxes {
+                for r in a..b {
+                    let t = (r - a) as f64 / (b - a - 1) as f64;
+                    let dens = [t * span_r, t * span_g, t * span_b];
+                    for x in 0..40 {
+                        for c in 0..3 {
+                            let v = 300.0 + (base[c] - 300.0) * 10.0f64.powf(-dens[c]);
+                            rgb[(r, x, c)] = v.round().clamp(301.0, 62000.0) as u16;
+                        }
+                    }
+                }
+            }
+            (rgb, boxes)
+        };
+
+        // Kodak-like emulsion (R/avg(G,B) ≈ 0.98) stays completely untouched at 1.0
+        let (kodak_rgb, boxes) = make_roll(1.20, 1.22, 1.24);
+        assert_eq!(measure_roll_red_density_scale(kodak_rgb.view(), &boxes), 1.0);
+
+        // Low-655 nm emulsion (like Opticolor 200 / ORWO NC200: R ≈ 0.62, G ≈ 1.20, B ≈ 1.18 -> ratio ≈ 0.521)
+        let (nc200_rgb, boxes) = make_roll(0.62, 1.20, 1.18);
+        let scale = measure_roll_red_density_scale(nc200_rgb.view(), &boxes);
+        assert!((scale - 0.95 / (0.62 / 1.19)).abs() < 0.08, "unexpected NC200 red_scale: {scale}");
+
+        // Extreme weak-red case is clamped cleanly to 2.2
+        let (extreme_rgb, boxes) = make_roll(0.20, 1.20, 1.20);
+        assert_eq!(measure_roll_red_density_scale(extreme_rgb.view(), &boxes), 2.2);
+
+        // Blank / unexposed roll returns 1.0 safely
+        let blank = Array3::<u16>::from_elem((220, 40, 3), 40000);
+        assert_eq!(measure_roll_red_density_scale(blank.view(), &boxes), 1.0);
     }
 }
