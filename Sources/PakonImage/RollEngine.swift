@@ -488,18 +488,6 @@ final class RollRenderer {
 
         self.flare = nil
 
-        if req.film.isNegative, let o = self.oem {
-            if let rf = rollFrames?.first {
-                self.rpdBalance = BalanceEngine.rollBalance(rgb: rf, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
-            } else if let c0 = crops.first {
-                self.rpdBalance = BalanceEngine.rollBalance(rgb: c0, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
-            } else {
-                self.rpdBalance = nil
-            }
-        } else {
-            self.rpdBalance = nil
-        }
-
         if req.film.isNegative && env.useSba, let o = self.oem, !crops.isEmpty {
             let sb = BalanceEngine.nativeSceneBalance(
                 crops: crops,
@@ -513,12 +501,24 @@ final class RollRenderer {
             self.scpSmooth = sb.scpLuts.map { Colour.smoothScp($0, width: 9) }
             self.tones = sb.tones
             self.aggr = sb.aggr
+            self.rpdBalance = nil
         } else {
             self.shifts = nil
             self.scpLuts = nil
             self.scpSmooth = nil
             self.tones = nil
             self.aggr = nil
+            if req.film.isNegative, let o = self.oem {
+                if let rf = rollFrames?.first {
+                    self.rpdBalance = BalanceEngine.rollBalance(rgb: rf, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
+                } else if let c0 = crops.first {
+                    self.rpdBalance = BalanceEngine.rollBalance(rgb: c0, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
+                } else {
+                    self.rpdBalance = nil
+                }
+            } else {
+                self.rpdBalance = nil
+            }
         }
 
         if let lock = req.colourLock, lock.count == 3 {
@@ -753,11 +753,13 @@ final class RollRenderer {
 }
 
 public final class RollPreviewer {
+    public static let smallPreviewMaxPx = 640
     public static let previewMaxPx = 1000
 
     private let meta: RollMeta
     private let film: FilmKind
     private let ribbonURL: URL
+    private let mappedRibbon: NpyArray?
     private let irRibbonURL: URL?
     private let irNoise: [Float]
     private let baseK: Int
@@ -773,6 +775,7 @@ public final class RollPreviewer {
         meta: RollMeta,
         film: FilmKind,
         ribbonURL: URL,
+        mappedRibbon: NpyArray?,
         irRibbonURL: URL?,
         irNoise: [Float],
         baseK: Int,
@@ -785,6 +788,7 @@ public final class RollPreviewer {
         self.meta = meta
         self.film = film
         self.ribbonURL = ribbonURL
+        self.mappedRibbon = mappedRibbon
         self.irRibbonURL = irRibbonURL
         self.irNoise = irNoise
         self.baseK = baseK
@@ -854,9 +858,8 @@ public final class RollPreviewer {
         if sameBox, i < smallParts.count {
             return smallParts[i]
         }
-        let full = try RollEngine.extractCleanedCrop(ribbonURL: ribbonURL, irURL: useICE ? irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: crop, useICE: useICE)
-        let step = max(full.rows / Self.previewMaxPx, full.cols / Self.previewMaxPx, 1)
-        return RollEngine.downsample(full, step: step)
+        let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
+        return try rib.shrinkCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1, maxPx: Self.smallPreviewMaxPx)
     }
 
     private func loadBigPart(index i: Int, crop: FrameCrop) throws -> (ImageU16, [Float]?) {
@@ -867,16 +870,10 @@ public final class RollPreviewer {
         }
         lock.unlock()
 
-        let full = try RollEngine.extractCleanedCrop(ribbonURL: ribbonURL, irURL: useICE ? irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: crop, useICE: useICE)
-        let maxSide = max(full.rows, full.cols)
-        let resized: ImageU16
-        if maxSide > Self.previewMaxPx {
-            let step = max(full.rows / Self.previewMaxPx, full.cols / Self.previewMaxPx, 1)
-            resized = RollEngine.downsample(full, step: step)
-        } else {
-            resized = full
-        }
-        let baseF = renderer.field(frameIndex: i, part: resized, adj: nil)
+        // Interactive previews skip dust removal (ICE runs at full resolution during export).
+        let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
+        let resized = try rib.shrinkCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1, maxPx: Self.previewMaxPx)
+        let baseF = (renderer.engine == .psi24 && !renderer.grey) ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
         lock.lock()
         bigCache.put(i, (resized, nil, baseF))
         lock.unlock()
@@ -1266,6 +1263,140 @@ public enum RollEngine {
         return part
     }
 
+    public static func measureInterframeDmin(mapped: NpyArray, frameRows: [(Int, Int)]) -> [Double]? {
+        guard mapped.shape.count == 3, mapped.descr == "<u2" || mapped.descr == "|u2" else { return nil }
+        let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
+        guard frameRows.count >= 2, cols >= 10, chs == 3 else { return nil }
+        let sorted = frameRows.sorted { $0.0 < $1.0 }
+        let c0 = cols / 5
+        let c1 = max(c0 + 1, cols - c0)
+        var perGap: [[Float]] = [[], [], []]
+        mapped.data.withUnsafeBytes { raw in
+            let src = raw.baseAddress!.advanced(by: mapped.payloadOffset).assumingMemoryBound(to: UInt16.self)
+            for idx in 0..<(sorted.count - 1) {
+                let gapStart = sorted[idx].1
+                let gapEnd = sorted[idx + 1].0
+                if gapEnd < gapStart + 6 { continue }
+                let trim = max((gapEnd - gapStart) / 5, 1)
+                let r0 = max(0, gapStart + trim)
+                let r1 = min(rows, gapEnd - trim)
+                if r1 <= r0 { continue }
+                var ch: [[Float]] = [[], [], []]
+                for r in r0..<r1 {
+                    let rowOff = r * cols * 3
+                    var x = c0
+                    while x < c1 {
+                        let p = rowOff + x * 3
+                        for c in 0..<3 {
+                            let v = Float(src[p + c])
+                            if v > 4000.0 && v < 63000.0 { ch[c].append(v) }
+                        }
+                        x += 4
+                    }
+                }
+                if ch.allSatisfy({ !$0.isEmpty }) {
+                    for c in 0..<3 { perGap[c].append(Stats.median(&ch[c])) }
+                }
+            }
+        }
+        if perGap[0].isEmpty { return nil }
+        return (0..<3).map { Double(Stats.median(&perGap[$0])) }
+    }
+
+    public static func measureRollRedDensityScale(mapped: NpyArray, frameRows: [(Int, Int)]) -> Double {
+        guard mapped.shape.count == 3, mapped.descr == "<u2" || mapped.descr == "|u2" else { return 1.0 }
+        let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
+        guard !frameRows.isEmpty, cols >= 10, chs == 3 else { return 1.0 }
+        let targetRedSpanRatio = 0.95
+        let maxRedDensityScale = 2.2
+        let minRefSpan = 0.15
+        let minRedSpan = 0.05
+        let c0 = cols / 10, c1 = max(c0 + 1, cols - c0)
+        let stepC = max((c1 - c0) / 64, 1)
+        var spansR: [Float] = []
+        var spansRef: [Float] = []
+
+        mapped.data.withUnsafeBytes { raw in
+            let src = raw.baseAddress!.advanced(by: mapped.payloadOffset).assumingMemoryBound(to: UInt16.self)
+            for (rawA, rawB) in frameRows {
+                let a = max(0, min(rawA, rows)), b = max(a, min(rawB, rows))
+                if b <= a + 10 { continue }
+                let h = b - a
+                let r0 = a + h / 10, r1 = max(r0 + 1, b - h / 10)
+                let stepR = max((r1 - r0) / 64, 1)
+                var ch: [[Float]] = [[], [], []]
+                var r = r0
+                while r < r1 {
+                    let rowOff = r * cols * 3
+                    var x = c0
+                    while x < c1 {
+                        let p = rowOff + x * 3
+                        let p0 = src[p], p1 = src[p + 1], p2 = src[p + 2]
+                        if p0 < 63000 && p1 < 63000 && p2 < 63000 {
+                            ch[0].append(max(Float(p0) - rawBlack, 1.0))
+                            ch[1].append(max(Float(p1) - rawBlack, 1.0))
+                            ch[2].append(max(Float(p2) - rawBlack, 1.0))
+                        }
+                        x += stepC
+                    }
+                    r += stepR
+                }
+                let n = ch[0].count
+                if n < 16 { continue }
+                let loIdx = (n * 2) / 100
+                let hiIdx = ((n - 1) * 98) / 100
+                var span = [0.0, 0.0, 0.0]
+                for c in 0..<3 {
+                    let lo = Double(Stats.kth(&ch[c], loIdx))
+                    let hi = Double(Stats.kth(&ch[c], hiIdx))
+                    span[c] = max(0.0, log10(max(hi, 1.0) / max(lo, 1.0)))
+                }
+                let refSpan = 0.5 * (span[1] + span[2])
+                if refSpan >= minRefSpan && span[0] >= minRedSpan {
+                    spansR.append(Float(span[0]))
+                    spansRef.append(Float(refSpan))
+                }
+            }
+        }
+        if spansR.isEmpty { return 1.0 }
+        let medR = Double(Stats.median(&spansR))
+        let medRef = Double(Stats.median(&spansRef))
+        if medRef <= 0.0 || medR <= 0.0 { return 1.0 }
+        return min(max(targetRedSpanRatio / (medR / medRef), 1.0), maxRedDensityScale)
+    }
+
+    private static func shrinkFramesParallel(
+        mapped: NpyArray,
+        frames: [FrameCrop],
+        maxPx: Int,
+        progress: ((Int, Int) -> Void)? = nil
+    ) throws -> [ImageU16] {
+        guard !frames.isEmpty else { return [] }
+        let count = frames.count
+        var out = [ImageU16?](repeating: nil, count: count)
+        let lock = NSLock()
+        var firstError: Error?
+        var done = 0
+        DispatchQueue.concurrentPerform(iterations: count) { i in
+            let f = frames[i]
+            do {
+                let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
+                lock.lock()
+                out[i] = shrunk
+                done += 1
+                let cur = done
+                lock.unlock()
+                progress?(cur, count)
+            } catch {
+                lock.lock()
+                if firstError == nil { firstError = error }
+                lock.unlock()
+            }
+        }
+        if let err = firstError { throw err }
+        return out.map { $0 ?? ImageU16(rows: 0, cols: 0, channels: 3) }
+    }
+
     public static func previewer(
         env: RollEnv,
         req: ExportRequest,
@@ -1280,19 +1411,17 @@ public enum RollEngine {
             irNoise = []
         }
 
-        let ribHeader = try Npy.mapRead(req.ribbonURL)
-        let ribbonCols = ribHeader.shape.count >= 2 ? ribHeader.shape[1] : meta.cols
+        let ribArr = try Npy.mapRead(req.ribbonURL)
+        let ribbonCols = ribArr.shape.count >= 2 ? ribArr.shape[1] : meta.cols
         let dpi = ICE.pakonDpi(width: ribbonCols)
 
-        var smallParts: [ImageU16] = []
-        smallParts.reserveCapacity(req.frames.count)
-        for (i, f) in req.frames.enumerated() {
-            let full = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: f, useICE: req.useICE, preferGPU: env.preferGPU)
-            let step = max(full.rows / RollPreviewer.previewMaxPx, full.cols / RollPreviewer.previewMaxPx, 1)
-            smallParts.append(downsample(full, step: step))
-            progress?("Prepared \(i + 1)/\(req.frames.count)", 0.4 * Double(i + 1) / Double(max(1, req.frames.count)))
+        // Interactive previews skip dust removal (ICE runs at full resolution during export)
+        // and block-average directly from the memory-mapped ribbon in parallel.
+        let smallParts = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: RollPreviewer.smallPreviewMaxPx) { done, total in
+            progress?("Prepared \(done)/\(total)", 0.5 * Double(done) / Double(max(1, total)))
         }
 
+        progress?("Balancing roll", 0.6)
         let renderer = try RollRenderer(env: env, req: req, crops: smallParts, rollFrames: smallParts)
         let fullDecisions = [HqParams?](repeating: nil, count: req.frames.count)
 
@@ -1301,6 +1430,7 @@ public enum RollEngine {
             meta: meta,
             film: req.film,
             ribbonURL: req.ribbonURL,
+            mappedRibbon: ribArr,
             irRibbonURL: req.irRibbonURL,
             irNoise: irNoise,
             baseK: req.baseK,
@@ -1325,29 +1455,22 @@ public enum RollEngine {
         let dpi = ICE.pakonDpi(width: ribbonCols)
 
         progress?("Balancing roll", 0.05)
-        var cropsForBalance: [ImageU16] = []
-        cropsForBalance.reserveCapacity(req.frames.count)
-        for f in req.frames {
-            let full = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: f, useICE: req.useICE, preferGPU: env.preferGPU)
-            let step = max(full.rows / 600, full.cols / 600, 1)
-            cropsForBalance.append(downsample(full, step: step))
-        }
+        let cropsForBalance = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600)
 
         let renderer = try RollRenderer(env: env, req: req, crops: cropsForBalance, rollFrames: cropsForBalance)
         let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot))
         let dxFilm = req.rawURL.flatMap { FilmMetadata.codeForRaw($0).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) } }
 
-        // Optional interframe Dmin & C-41 red density scale for linear DNG / NLP
+        // Optional interframe Dmin & C-41 red density scale for linear DNG / NLP (zero-copy over mapped ribbon)
         var interframeDmin: [Double]? = (req.film == .slide) ? nil : req.dmin
         var redScale = 1.0
         if req.formats.contains(.raw) || req.formats.contains(.nlp) {
-            let fullRib = try Npy.readImageU16(req.ribbonURL)
             let rowPairs = req.frames.map { ($0.r0, $0.r1) }
-            if req.film != .slide, let ifd = measureInterframeDmin(rgb: fullRib, frameRows: rowPairs) {
+            if req.film != .slide, let ifd = measureInterframeDmin(mapped: ribArr, frameRows: rowPairs) {
                 interframeDmin = ifd
             }
             if req.film == .c41 {
-                redScale = measureRollRedDensityScale(rgb: fullRib, frameRows: rowPairs)
+                redScale = measureRollRedDensityScale(mapped: ribArr, frameRows: rowPairs)
             }
         }
 

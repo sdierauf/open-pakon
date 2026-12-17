@@ -16,6 +16,108 @@ public struct NpyArray {
     public var payloadCountBytes: Int {
         data.count - payloadOffset
     }
+
+    /// Reads and block-averages a `(r0..<r1, c0..<c1)` crop directly from a mapped 3D `<u2` array
+    /// so the long side is at most `maxPx`, without allocating a full-resolution intermediate buffer.
+    public func shrinkCropU16(r0: Int, c0: Int, r1: Int, c1: Int, maxPx: Int) throws -> ImageU16 {
+        guard descr == "<u2" || descr == "|u2" else {
+            throw PakonImageError.message("npy: expected <u2, got \(descr)")
+        }
+        guard shape.count == 3 else {
+            throw PakonImageError.message("npy: expected 3D shape, got \(shape)")
+        }
+        let (h, w, ch) = (shape[0], shape[1], shape[2])
+        let y0 = max(0, min(r0, h))
+        let y1 = max(y0, min(r1, h))
+        let x0 = max(0, min(c0, w))
+        let x1 = max(x0, min(c1, w))
+        let chH = y1 - y0
+        let chW = x1 - x0
+        guard chH > 0, chW > 0, ch > 0 else {
+            return ImageU16(rows: 0, cols: 0, channels: max(ch, 3))
+        }
+        let targetMax = max(1, maxPx)
+        let f = max(1, (max(chH, chW) + targetMax - 1) / targetMax)
+        let rowStride = w * ch
+        let needBytes = payloadOffset + y1 * rowStride * 2
+        guard data.count >= needBytes else {
+            throw PakonImageError.message("npy: truncated payload")
+        }
+
+        if f <= 1 {
+            var out = ImageU16(rows: chH, cols: chW, channels: ch)
+            data.withUnsafeBytes { raw in
+                let srcBase = raw.baseAddress!.advanced(by: payloadOffset).assumingMemoryBound(to: UInt16.self)
+                out.data.withUnsafeMutableBufferPointer { dst in
+                    guard let dstBase = dst.baseAddress else { return }
+                    let copyWords = chW * ch
+                    for y in 0..<chH {
+                        let sOff = (y0 + y) * rowStride + x0 * ch
+                        let dOff = y * copyWords
+                        memcpy(dstBase.advanced(by: dOff), srcBase.advanced(by: sOff), copyWords * 2)
+                    }
+                }
+            }
+            return out
+        }
+
+        let oh = max(1, chH / f)
+        let ow = max(1, chW / f)
+        let fy = min(f, chH)
+        let fx = min(f, chW)
+        let area = UInt32(fy * fx)
+        let halfArea = area / 2
+        var out = ImageU16(rows: oh, cols: ow, channels: ch)
+        data.withUnsafeBytes { raw in
+            let srcBase = raw.baseAddress!.advanced(by: payloadOffset).assumingMemoryBound(to: UInt16.self)
+            out.data.withUnsafeMutableBufferPointer { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                if ch == 3 {
+                    for oy in 0..<oh {
+                        let sy0 = y0 + oy * f
+                        let dRow = oy * ow * 3
+                        for ox in 0..<ow {
+                            let sx0 = x0 + ox * f
+                            var s0: UInt32 = 0
+                            var s1: UInt32 = 0
+                            var s2: UInt32 = 0
+                            for dy in 0..<fy {
+                                let rowOff = (sy0 + dy) * rowStride + sx0 * 3
+                                for dx in 0..<fx {
+                                    let p = rowOff + dx * 3
+                                    s0 &+= UInt32(srcBase[p])
+                                    s1 &+= UInt32(srcBase[p + 1])
+                                    s2 &+= UInt32(srcBase[p + 2])
+                                }
+                            }
+                            let dp = dRow + ox * 3
+                            dstBase[dp] = UInt16((s0 &+ halfArea) / area)
+                            dstBase[dp + 1] = UInt16((s1 &+ halfArea) / area)
+                            dstBase[dp + 2] = UInt16((s2 &+ halfArea) / area)
+                        }
+                    }
+                } else {
+                    for oy in 0..<oh {
+                        let sy0 = y0 + oy * f
+                        for ox in 0..<ow {
+                            let sx0 = x0 + ox * f
+                            for k in 0..<ch {
+                                var s: UInt32 = 0
+                                for dy in 0..<fy {
+                                    let rowOff = (sy0 + dy) * rowStride + sx0 * ch + k
+                                    for dx in 0..<fx {
+                                        s &+= UInt32(srcBase[rowOff + dx * ch])
+                                    }
+                                }
+                                dstBase[(oy * ow + ox) * ch + k] = UInt16((s &+ halfArea) / area)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
 }
 
 public enum Npy {

@@ -431,4 +431,193 @@ struct ImageTests {
         #expect(FileManager.default.fileExists(atPath: exported[0].planarURL!.path))
         #expect(FileManager.default.fileExists(atPath: req.outDir.appendingPathComponent("contact_sheet.jpg").path))
     }
+
+    @Test func shrinkCropBlockAveragesMappedNpy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-shrink-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        var img = ImageU16(rows: 120, cols: 80, channels: 3)
+        for y in 0..<120 {
+            for x in 0..<80 {
+                img[y, x, 0] = UInt16((y / 4) * 1000)
+                img[y, x, 1] = UInt16((x / 4) * 1500)
+                img[y, x, 2] = 40000
+            }
+        }
+        let url = dir.appendingPathComponent("rib.npy")
+        try Npy.writeImageU16(url, img)
+        let mapped = try Npy.mapRead(url)
+
+        // Crop 80x80 shrunk to maxPx 20 -> factor = 4 -> 20x20
+        let shrunk = try mapped.shrinkCropU16(r0: 20, c0: 0, r1: 100, c1: 80, maxPx: 20)
+        #expect(shrunk.rows == 20)
+        #expect(shrunk.cols == 20)
+        #expect(shrunk[0, 0, 0] == 5000) // row 20..23 -> y/4 == 5
+        #expect(shrunk[0, 10, 1] == 15000) // col 40..43 -> x/4 == 10
+        #expect(shrunk[10, 10, 2] == 40000)
+    }
+
+    @Test func nativeSceneBalanceHandlesShiftedEmulsionAndSnowRoll() {
+        let matrix = Colour.psi24NegMatrixDefault()
+        let lut = Colour.cachedC41Lut
+
+        // Helper: create a synthetic negative crop with given raw RGB (low raw = bright scene)
+        func makeFrame(dark: (UInt16, UInt16, UInt16), mid: (UInt16, UInt16, UInt16), bright: (UInt16, UInt16, UInt16), brightFrac: Double) -> ImageU16 {
+            var im = ImageU16(rows: 64, cols: 96, channels: 3)
+            let total = 64 * 96
+            let brightCut = Int(Double(total) * (1.0 - brightFrac))
+            let darkCut = total / 6
+            for i in 0..<total {
+                let y = i / 96, x = i % 96
+                let px: (UInt16, UInt16, UInt16)
+                if i < darkCut {
+                    px = dark
+                } else if i >= brightCut {
+                    px = bright
+                } else {
+                    px = mid
+                }
+                im[y, x, 0] = px.0
+                im[y, x, 1] = px.1
+                im[y, x, 2] = px.2
+            }
+            return im
+        }
+
+        // Emulate real C-41 roll with red shifted lower & blue higher in RPD (snow-heavy roll + dark indoor frame)
+        let darkPx: (UInt16, UInt16, UInt16) = (32000, 27000, 35000)
+        let snowPx: (UInt16, UInt16, UInt16) = (1600, 1100, 1200)
+        let midSnow: (UInt16, UInt16, UInt16) = (3500, 2400, 2500)
+        let indoorMid: (UInt16, UInt16, UInt16) = (11000, 11500, 13000)
+
+        var crops: [ImageU16] = [
+            makeFrame(dark: darkPx, mid: indoorMid, bright: snowPx, brightFrac: 0.15)
+        ]
+        for _ in 0..<8 {
+            crops.append(makeFrame(dark: darkPx, mid: midSnow, bright: snowPx, brightFrac: 0.55))
+        }
+
+        let sb = BalanceEngine.nativeSceneBalance(crops: crops, matrix: matrix, lut: lut, premium: true)
+        guard let scp = sb.scpLuts, let shifts = sb.shifts, let tones = sb.tones else {
+            Issue.record("expected scpLuts, shifts, tones")
+            return
+        }
+        #expect(scp.count == 3)
+        #expect(shifts.count == crops.count)
+        #expect(tones.count == crops.count)
+
+        // Zero-pivot SCP LUT starts at 0 and lifts weaker Red relative to stronger Blue
+        #expect(scp[0][0] == 0 && scp[1][0] == 0 && scp[2][0] == 0)
+        #expect(scp[0][2000] > scp[2][2000])
+
+        // Verify bright snow highlight lands clean and unclipped (< 2180 RPD) and near neutral
+        let snowRpd = Colour.rpd((Float(snowPx.0), Float(snowPx.1), Float(snowPx.2)), matrix, lut)
+        let s1 = shifts[1]
+        let outSnow = [
+            Float(scp[0][Int(snowRpd.0)]) + s1[0],
+            Float(scp[1][Int(snowRpd.1)]) + s1[1],
+            Float(scp[2][Int(snowRpd.2)]) + s1[2],
+        ]
+        #expect(outSnow.allSatisfy { $0 < 2180 && $0 > 1650 })
+        #expect(abs(outSnow[0] - outSnow[1]) < 140)
+        #expect(abs(outSnow[2] - outSnow[1]) < 140)
+
+        // Verify indoor frame highlight window does not blow out past 2180 RPD
+        let s0 = shifts[0]
+        let outWin = [
+            Float(scp[0][Int(snowRpd.0)]) + s0[0],
+            Float(scp[1][Int(snowRpd.1)]) + s0[1],
+            Float(scp[2][Int(snowRpd.2)]) + s0[2],
+        ]
+        #expect(outWin.allSatisfy { $0 < 2180 })
+    }
+
+    @Test func optionalRealRollPreviewBenchmark() throws {
+        let envMap = ProcessInfo.processInfo.environment
+        guard let ribPath = envMap["PAKON_BENCH_RIBBON"],
+              let eepromPath = envMap["PAKON_BENCH_EEPROM"],
+              let outPath = envMap["PAKON_BENCH_OUT"] else {
+            return
+        }
+        let ribURL = URL(fileURLWithPath: ribPath)
+        let eepromURL = URL(fileURLWithPath: eepromPath)
+        let outURL = URL(fileURLWithPath: outPath)
+        try FileManager.default.createDirectory(at: outURL, withIntermediateDirectories: true)
+
+        let mapped = try Npy.mapRead(ribURL)
+        let rows = mapped.shape[0], cols = mapped.shape[1]
+        let auto = try RollEngine.autoframe(ribbonURL: ribURL, film: .c41, format: .full, strips: [])
+        let crops = auto.boxes.map { FrameCrop(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
+        let meta = RollMeta(
+            ribbon: ribURL,
+            irRibbon: nil,
+            irNoise: nil,
+            ir: false,
+            rows: rows,
+            cols: cols,
+            previewScale: 1,
+            previewRows: 1,
+            previewCols: 1,
+            dmin: [33945, 28271, 37761],
+            strips: [],
+            boxes: auto.boxes,
+            moved: false,
+            oem: true,
+            oemNote: nil,
+            dx: nil,
+            engines: [],
+            baseK: 1,
+            preview: outURL.appendingPathComponent("preview.jpg")
+        )
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let env = RollEnv(
+            repoRoot: repoRoot,
+            tempDir: outURL,
+            eepromDir: eepromURL
+        )
+
+        for engine in [ColorEngineKind.psi3, .psi3premium, .psi24] {
+            let req = ExportRequest(
+                ribbonURL: ribURL,
+                outDir: outURL,
+                film: .c41,
+                engine: engine,
+                frames: crops,
+                dmin: meta.dmin,
+                formats: [.jpeg],
+                useICE: true,
+                baseK: 1
+            )
+            let t0 = Date()
+            let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
+            let tPrep = Date().timeIntervalSince(t0)
+
+            let t1 = Date()
+            let lock = NSLock()
+            var countOk = 0
+            DispatchQueue.concurrentPerform(iterations: crops.count) { i in
+                if (try? prev.frameCGImage(index: i, size: "small", crop: crops[i])) != nil {
+                    lock.lock()
+                    countOk += 1
+                    lock.unlock()
+                }
+            }
+            let tRender = Date().timeIntervalSince(t1)
+            print(String(format: "[BENCH] engine=%@ frames=%d/%d prepare=%.3fs renderAll36=%.3fs", engine.rawValue, countOk, crops.count, tPrep, tRender))
+
+            // Save contact sheet of representative frames for visual inspection
+            let sampleIndices = [0, 3, 5, 8, 9, 10, 16, 22, 29, 34, 35].filter { $0 < crops.count }
+            var tileURLs: [(Int, URL, Int)] = []
+            for idx in sampleIndices {
+                let data = try prev.frameJpeg(index: idx, size: "small", crop: crops[idx])
+                let u = outURL.appendingPathComponent("\(engine.rawValue)_f\(idx + 1).jpg")
+                try data.write(to: u)
+                tileURLs.append((idx + 1, u, 0))
+            }
+            let sheetURL = outURL.appendingPathComponent("sheet_\(engine.rawValue).jpg")
+            _ = try Output.writeContactSheet(url: sheetURL, frames: tileURLs)
+        }
+    }
 }

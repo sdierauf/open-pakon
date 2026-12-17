@@ -401,15 +401,19 @@ public final class RollManager: ObservableObject {
         let counter = previewGen
         let gen = counter.next()
         bgQueue.async { [weak self] in
+            let count = snapCrops.count
+            let lock = NSLock()
             var rendered: [Int: CGImage] = [:]
-            for (i, c) in snapCrops.enumerated() {
-                if counter.current() != gen {
-                    return
-                }
-                if let cg = try? prev.frameCGImage(index: i, size: "small", crop: c, original: isOrig) {
+            rendered.reserveCapacity(count)
+            DispatchQueue.concurrentPerform(iterations: count) { i in
+                if counter.current() != gen { return }
+                if let cg = try? prev.frameCGImage(index: i, size: "small", crop: snapCrops[i], original: isOrig) {
+                    lock.lock()
                     rendered[i] = cg
+                    lock.unlock()
                 }
             }
+            if counter.current() != gen { return }
             Task { @MainActor [weak self] in
                 guard let self, counter.current() == gen else { return }
                 self.adjustImages = rendered
@@ -419,21 +423,27 @@ public final class RollManager: ObservableObject {
 
     public func refreshSelectedPreviews() {
         guard let prev = previewer else { return }
-        let indices = Array(selectedFrameIndices)
+        let indices = Array(selectedFrameIndices).sorted()
         let snapCrops = makeFrameCrops(forAll: true)
+        let valid = indices.filter { $0 >= 0 && $0 < snapCrops.count }
         let isOrig = showOriginal
+        let size = valid.count == 1 ? "big" : "small"
         let counter = previewGen
         let gen = counter.next()
         bgQueue.async { [weak self] in
+            let lock = NSLock()
             var updates: [Int: CGImage] = [:]
-            for i in indices where i >= 0 && i < snapCrops.count {
-                if counter.current() != gen {
-                    return
-                }
-                if let cg = try? prev.frameCGImage(index: i, size: indices.count == 1 ? "big" : "small", crop: snapCrops[i], original: isOrig) {
+            updates.reserveCapacity(valid.count)
+            DispatchQueue.concurrentPerform(iterations: valid.count) { k in
+                if counter.current() != gen { return }
+                let i = valid[k]
+                if let cg = try? prev.frameCGImage(index: i, size: size, crop: snapCrops[i], original: isOrig) {
+                    lock.lock()
                     updates[i] = cg
+                    lock.unlock()
                 }
             }
+            if counter.current() != gen { return }
             Task { @MainActor [weak self] in
                 guard let self, counter.current() == gen else { return }
                 for (k, v) in updates { self.adjustImages[k] = v }

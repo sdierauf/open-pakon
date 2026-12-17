@@ -97,121 +97,211 @@ public enum BalanceEngine {
         return Balance(gain: gain, offset: offset)
     }
 
-    /// Pure-Swift native scene balance replacing external Windows/Unicorn x86 emulation:
-    /// computes smooth roll-level SCP mapping tables (pinning film-base black to target black RPD
-    /// and gently normalizing channel contrast), plus damped per-frame opponent-space neutral shifts,
-    /// optional adaptive frame tone curves (for PSI 3 Premium), and PFD/AST aggressiveness flags.
+    /// Pure-Swift native scene balance inspired by Kodak Ansel FOS + SCP + SBA:
+    /// 1. Computes roll-wide zero-pivot grey-axis SCP LUTs using iteratively reweighted
+    ///    chroma-weighted regression across all frames (preserving the unbalanced film base
+    ///    that `rpd.pf` expects while correcting per-channel emulsion slope/mask mismatch).
+    /// 2. Computes highlight-safe, chroma-weighted per-frame RPD shifts so normal frames land
+    ///    cleanly around middle grey (~1565 RPD), dark frames lift without clipping highlights,
+    ///    and bright snow/sky scenes stay crisp white and blue instead of turning cyan/magenta.
+    /// 3. Optionally builds post-SBA adaptive tone curves for PSI 3 Premium.
     public static func nativeSceneBalance(
         crops: [ImageU16],
         matrix: Matrix3x10,
         lut: [Float],
         sceneDmin: [Double]? = nil,
         premium: Bool = false,
-        targetMidRpd: Float = 1650.0,
+        targetMidRpd: Float = 1565.0,
         baseTargetRpd: Float = 380.0
     ) -> SceneBalanceResult {
+        _ = sceneDmin
+        _ = baseTargetRpd
         guard !crops.isEmpty else { return SceneBalanceResult() }
 
-        var rollC0: [Float] = [], rollC1: [Float] = [], rollC2: [Float] = []
-        var frameMeds: [[Float]] = []
-        var frameSpans: [(p10: Float, p50: Float, p90: Float)] = []
+        // 1. Sample an inset ~64x96 RPD grid directly from each crop (avoiding full-image RPD allocation).
+        var frameSamples: [[(Float, Float, Float)]] = []
+        frameSamples.reserveCapacity(crops.count)
+        var rollSamples: [(Float, Float, Float)] = []
+        rollSamples.reserveCapacity(crops.count * 4096)
 
         for crop in crops {
-            let rpd = Colour.rpdImage(crop, matrix, lut)
-            let count = rpd.rows * rpd.cols
-            var lums = [Float](repeating: 0, count: count)
-            var c0: [Float] = [], c1: [Float] = [], c2: [Float] = []
-            c0.reserveCapacity(count); c1.reserveCapacity(count); c2.reserveCapacity(count)
-
-            let yStep = max(1, rpd.rows / 64)
-            let xStep = max(1, rpd.cols / 96)
-            for y in stride(from: 0, to: rpd.rows, by: yStep) {
-                for x in stride(from: 0, to: rpd.cols, by: xStep) {
-                    let p = (y * rpd.cols + x) * 3
-                    let r = rpd.data[p], g = rpd.data[p + 1], b = rpd.data[p + 2]
-                    if max(r, max(g, b)) < 4050 {
-                        c0.append(r); c1.append(g); c2.append(b)
-                        lums.append(Stats.mean3(r, g, b))
-                    }
-                }
-            }
-            if c0.isEmpty {
-                frameMeds.append([targetMidRpd, targetMidRpd, targetMidRpd])
-                frameSpans.append((1000, targetMidRpd, 2300))
+            let h = crop.rows, w = crop.cols
+            guard h > 0, w > 0 else {
+                frameSamples.append([])
                 continue
             }
-            rollC0.append(contentsOf: c0)
-            rollC1.append(contentsOf: c1)
-            rollC2.append(contentsOf: c2)
+            let dy = h / 20
+            let dx = w / 20
+            let y0 = dy, y1 = max(y0 + 1, h - dy)
+            let x0 = dx, x1 = max(x0 + 1, w - dx)
+            let yStep = max(1, (y1 - y0) / 64)
+            let xStep = max(1, (x1 - x0) / 96)
 
-            var s0 = c0, s1 = c1, s2 = c2
-            frameMeds.append([Stats.median(&s0), Stats.median(&s1), Stats.median(&s2)])
-            var nl = (0..<c0.count).map { Stats.mean3(c0[$0], c1[$0], c2[$0]) }
-            let p10 = Stats.percentile(&nl, 10.0)
-            let p50 = Stats.percentile(&nl, 50.0)
-            let p90 = Stats.percentile(&nl, 90.0)
-            frameSpans.append((p10, p50, p90))
+            var samples: [(Float, Float, Float)] = []
+            samples.reserveCapacity(((y1 - y0) / yStep + 1) * ((x1 - x0) / xStep + 1))
+            var y = y0
+            while y < y1 {
+                let rowOff = y * w * 3
+                var x = x0
+                while x < x1 {
+                    let p = rowOff + x * 3
+                    let v = Colour.rpd((Float(crop.data[p]), Float(crop.data[p + 1]), Float(crop.data[p + 2])), matrix, lut)
+                    if max(v.0, max(v.1, v.2)) < 4000.0 {
+                        samples.append(v)
+                    }
+                    x += xStep
+                }
+                y += yStep
+            }
+            frameSamples.append(samples)
+            rollSamples.append(contentsOf: samples)
         }
 
-        // Roll SCP LUTs: align per-channel Dmin / median linearly with soft roll highlight roll-off
-        let baseRpd: [Float]
-        if let dm = sceneDmin, dm.count == 3 {
-            let t = Colour.rpd((Float(dm[0]), Float(dm[1]), Float(dm[2])), matrix, lut)
-            baseRpd = [t.0, t.1, t.2]
-        } else if !rollC0.isEmpty {
-            var r0 = rollC0, r1 = rollC1, r2 = rollC2
-            baseRpd = [Stats.percentile(&r0, 1.0), Stats.percentile(&r1, 1.0), Stats.percentile(&r2, 1.0)]
-        } else {
-            baseRpd = [300, 300, 300]
+        // 2. Roll-level zero-pivot grey-axis SCP LUTs (IRLS chroma-weighted, geom-mean = 1).
+        var scpGain: [Float] = [1.0, 1.0, 1.0]
+        if rollSamples.count >= 64 {
+            var rollLums = rollSamples.map { Stats.mean3($0.0, $0.1, $0.2) }
+            let lum20 = Stats.percentile(&rollLums, 20.0)
+            var active: [(Float, Float, Float)] = []
+            active.reserveCapacity(rollSamples.count)
+            for s in rollSamples {
+                if Stats.mean3(s.0, s.1, s.2) > lum20 {
+                    active.append(s)
+                }
+            }
+            if active.count >= 32 {
+                var a0 = active.map(\.0)
+                var a1 = active.map(\.1)
+                var a2 = active.map(\.2)
+                let med0 = [Stats.median(&a0), Stats.median(&a1), Stats.median(&a2)]
+                let medMean = Stats.mean3(med0[0], med0[1], med0[2])
+                var k = [
+                    medMean / max(med0[0], 100.0),
+                    medMean / max(med0[1], 100.0),
+                    medMean / max(med0[2], 100.0),
+                ]
+
+                let invSigmaSq: Float = 1.0 / (150.0 * 150.0)
+                for _ in 0..<3 {
+                    var num0: Double = 0, num1: Double = 0, num2: Double = 0
+                    var den0: Double = 0, den1: Double = 0, den2: Double = 0
+                    for s in active {
+                        let rr = s.0 * k[0], gg = s.1 * k[1], bb = s.2 * k[2]
+                        let n = Double((rr + gg + bb) / 3.0)
+                        let c1 = (rr - bb) * 0.70710678
+                        let c2 = (2.0 * gg - rr - bb) * 0.40824829
+                        let chromaSq = c1 * c1 + c2 * c2
+                        let w = Double(1.0 / (1.0 + chromaSq * invSigmaSq))
+                        let rD = Double(s.0), gD = Double(s.1), bD = Double(s.2)
+                        num0 += w * rD * n; den0 += w * rD * rD
+                        num1 += w * gD * n; den1 += w * gD * gD
+                        num2 += w * bD * n; den2 += w * bD * bD
+                    }
+                    let raw0 = num0 / max(den0, 1.0)
+                    let raw1 = num1 / max(den1, 1.0)
+                    let raw2 = num2 / max(den2, 1.0)
+                    let gm = pow(max(raw0 * raw1 * raw2, 1e-6), 1.0 / 3.0)
+                    k = [Float(raw0 / gm), Float(raw1 / gm), Float(raw2 / gm)]
+                }
+
+                // Proportional correction (0.85) with safe optical bounds
+                let prop: Float = 0.85
+                for c in 0..<3 {
+                    let g = 1.0 + prop * (k[c] - 1.0)
+                    scpGain[c] = min(max(g, 0.72), 1.38)
+                }
+            }
         }
 
         var scpLuts = [[UInt16]](repeating: [UInt16](repeating: 0, count: 4096), count: 3)
-        let rollMeds: [Float]
-        if !rollC0.isEmpty {
-            var r0 = rollC0, r1 = rollC1, r2 = rollC2
-            rollMeds = [Stats.median(&r0), Stats.median(&r1), Stats.median(&r2)]
-        } else {
-            rollMeds = [targetMidRpd, targetMidRpd, targetMidRpd]
-        }
-        let rollMeanMed = Stats.mean3(rollMeds[0], rollMeds[1], rollMeds[2])
         for c in 0..<3 {
-            let inLo = baseRpd[c]
-            let inMid = max(rollMeds[c], inLo + 150.0)
-            let tgtMid = rollMeanMed + (1.0 - 0.65) * (rollMeds[c] - rollMeanMed)
-            let slope = min(max((tgtMid - baseTargetRpd) / (inMid - inLo), 0.5), 1.8)
+            let g = scpGain[c]
             for i in 0..<4096 {
-                let y = baseTargetRpd + (Float(i) - inLo) * slope
+                let y = Float(i) * g
                 scpLuts[c][i] = UInt16(min(max(y + 0.5, 0.0), 4095.0))
             }
         }
 
-        // Per-frame shifts in RPD after SCP
-        @inline(__always) func applyScp(_ v: Float, _ c: Int) -> Float {
-            Float(scpLuts[c][min(max(Int(v), 0), 4095)])
-        }
-
+        // 3. Highlight-safe, chroma-weighted per-frame SBA shifts (and optional Premium tone curves).
         var shifts: [[Float]] = []
+        shifts.reserveCapacity(crops.count)
         var tones: [[Float]]? = premium ? [] : nil
         var aggr: [UInt8]? = premium ? [] : nil
 
-        let clampedTargetMid = min(max(rollMeanMed, 1350.0), 1850.0)
-        for (idx, med) in frameMeds.enumerated() {
-            let sm = [applyScp(med[0], 0), applyScp(med[1], 1), applyScp(med[2], 2)]
-            let meanNeutral = Stats.mean3(sm[0], sm[1], sm[2])
-            // Keep 35% of genuine scene warmth/cast so sunset or tungsten mood survives
-            let s = (0..<3).map { c in
-                let targetCh = clampedTargetMid + 0.35 * (sm[c] - meanNeutral)
-                return min(max(targetCh - sm[c], -550.0), 550.0)
+        let hiCap: Float = 2090.0
+        let expStrength: Float = 0.50
+        let colStrength: Float = 0.28
+        let invColSigmaSq: Float = 1.0 / (135.0 * 135.0)
+
+        for samples in frameSamples {
+            if samples.isEmpty {
+                shifts.append([0, 0, 0])
+                if premium {
+                    tones?.append((0..<4096).map { Float($0) })
+                    aggr?.append(2)
+                }
+                continue
             }
-            shifts.append(s)
+
+            var lums: [Float] = []
+            lums.reserveCapacity(samples.count)
+            var wSum: Double = 0
+            var wR: Double = 0, wG: Double = 0, wB: Double = 0
+
+            for s in samples {
+                let rr = min(s.0 * scpGain[0], 4095.0)
+                let gg = min(s.1 * scpGain[1], 4095.0)
+                let bb = min(s.2 * scpGain[2], 4095.0)
+                let n = (rr + gg + bb) / 3.0
+                lums.append(n)
+                if n > 750.0 && max(rr, max(gg, bb)) < 3600.0 {
+                    let c1 = (rr - bb) * 0.70710678
+                    let c2 = (2.0 * gg - rr - bb) * 0.40824829
+                    let chromaSq = c1 * c1 + c2 * c2
+                    let w = Double(1.0 / (1.0 + chromaSq * invColSigmaSq))
+                    wSum += w
+                    wR += w * Double(rr)
+                    wG += w * Double(gg)
+                    wB += w * Double(bb)
+                }
+            }
+
+            let lum50 = Stats.percentile(&lums, 50.0)
+            let lum95 = Stats.percentile(&lums, 95.0)
+            let lum10 = Stats.percentile(&lums, 10.0)
+            let lum90 = Stats.percentile(&lums, 90.0)
+
+            var expShift = expStrength * (targetMidRpd - lum50)
+            if lum95 + expShift > hiCap {
+                expShift = min(expShift, hiCap - lum95)
+            }
+            expShift = min(max(expShift, -260.0), 300.0)
+
+            var colShift: [Float] = [0, 0, 0]
+            if wSum > 10.0 {
+                let mr = Float(wR / wSum)
+                let mg = Float(wG / wSum)
+                let mb = Float(wB / wSum)
+                let mMean = Stats.mean3(mr, mg, mb)
+                colShift = [
+                    min(max(colStrength * (mMean - mr), -110.0), 110.0),
+                    min(max(colStrength * (mMean - mg), -110.0), 110.0),
+                    min(max(colStrength * (mMean - mb), -110.0), 110.0),
+                ]
+                let colMean = Stats.mean3(colShift[0], colShift[1], colShift[2])
+                colShift[0] -= colMean
+                colShift[1] -= colMean
+                colShift[2] -= colMean
+            }
+
+            let shift = [expShift + colShift[0], expShift + colShift[1], expShift + colShift[2]]
+            shifts.append(shift)
 
             if premium {
-                let sp = frameSpans[idx]
-                let span = max(sp.p90 - sp.p10, 200.0)
-                // Adaptive S-curve strength based on frame contrast
-                let lowContrast = span < 1200.0
-                let boost: Float = lowContrast ? 1.18 : 0.94
-                let pivot: Float = min(max(sp.p50, 1200.0), 2000.0)
+                let span = max(lum90 - lum10, 200.0)
+                let lowContrast = span < 900.0
+                let boost: Float = lowContrast ? 1.12 : 0.96
+                let pivot = Colour.contrastPivot
                 let curve: [Float] = (0..<4096).map { i in
                     let x = Float(i)
                     let y = pivot + (x - pivot) * boost
