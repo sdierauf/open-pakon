@@ -1,0 +1,1008 @@
+import Foundation
+
+public struct EbpPlanes {
+    public var w: Int
+    public var h: Int
+    public var p: [[UInt16]]
+
+    public init(w: Int, h: Int) {
+        self.w = w
+        self.h = h
+        self.p = (0..<3).map { _ in [UInt16](repeating: 0, count: w * h) }
+    }
+
+    public init(w: Int, h: Int, p: [[UInt16]]) {
+        self.w = w
+        self.h = h
+        self.p = p
+    }
+}
+
+public struct EbpFPlanes {
+    public var w: Int
+    public var h: Int
+    public var p: [[Float]]
+
+    public init(w: Int, h: Int) {
+        self.w = w
+        self.h = h
+        self.p = (0..<3).map { _ in [Float](repeating: 0, count: w * h) }
+    }
+
+    public init(w: Int, h: Int, p: [[Float]]) {
+        self.w = w
+        self.h = h
+        self.p = p
+    }
+}
+
+public struct GainInfo: Equatable {
+    public var lo: [Int32]
+    public var hi: [Int32]
+    public var lo2: Int32
+    public var hi2: Int32
+    public var k1: Double
+    public var p: Double
+    public var off: [Int32]
+    public var s: [Double]
+    public var knee: [Double]?
+}
+
+public enum EbpGamma {
+    case auto(cap: Double)
+    case fixed(Double)
+}
+
+public struct GammaEstimate {
+    public var gamma: Double
+    public var mean: Double
+    public var median: Int32
+}
+
+public struct HqParams {
+    public var gain: GainInfo
+    public var gamma: Double
+    public var nv: Double
+    public var bpMean: Double
+}
+
+public struct HqOptions {
+    public var lossModel: Bool
+    public var noiseFilter: Bool
+
+    public init(lossModel: Bool = true, noiseFilter: Bool = true) {
+        self.lossModel = lossModel
+        self.noiseFilter = noiseFilter
+    }
+}
+
+public enum EBP {
+    private static let maxV = 4095
+    private static let blackPct = 0.10
+    private static let whitePct = 0.15
+    private static let meanLoPct = 39.06
+    private static let meanHiPct = 48.82
+    private static let citras = 0.5
+    private static let shPct = 0.06
+    private static let shadowThr: Int32 = 5
+    private static let highlightThr: Int32 = 250
+    private static let gLo = 0.7
+    private static let gHi = 2.0
+    private static let edgeThr = 0.75
+    private static let bpLuma = 0.5
+    private static let bpChroma = 0.25
+    private static let bpLumaMax = 50.0
+    private static let bpChromaMax = 20.0
+    private static let bpRatio = 0.4
+
+    private static let k5: [Int32] = [1, 4, 6, 4, 1]
+    private static let k3: [Int32] = [1, 2, 1]
+
+    @inline(__always)
+    private static func blurLine(_ line: [Int32], k: [Int32], shift: Int32, acc: inout [Int32]) {
+        let w = line.count
+        let r = k.count / 2
+        acc.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
+        if w > 2 * r {
+            let limit = w - 2 * r
+            for (i, wt) in k.enumerated() {
+                for idx in 0..<limit {
+                    acc[r + idx] += wt * line[i + idx]
+                }
+            }
+        }
+        for x in 0..<w where x < r || x + r >= w {
+            var s: Int32 = 0
+            for (i, wt) in k.enumerated() {
+                let xx = min(max(x + i - r, 0), w - 1)
+                s += wt * line[xx]
+            }
+            acc[x] = s
+        }
+        for x in 0..<w { acc[x] >>= shift }
+    }
+
+    private static func blurHInt(_ w: Int, _ h: Int, k: [Int32], shift: Int32, fill: (Int, inout [Int32]) -> Void) -> [Int32] {
+        var out = [Int32](repeating: 0, count: w * h)
+        out.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                var line = [Int32](repeating: 0, count: w)
+                var acc = [Int32](repeating: 0, count: w)
+                fill(y, &line)
+                blurLine(line, k: k, shift: shift, acc: &acc)
+                let off = y * w
+                for x in 0..<w { dst[off + x] = acc[x] }
+            }
+        }
+        return out
+    }
+
+    private static func blurVRow(_ tmp: [Int32], w: Int, h: Int, k: [Int32], shift: Int32, y: Int, acc: inout [Int32]) {
+        let r = k.count / 2
+        acc.withUnsafeMutableBufferPointer { $0.initialize(repeating: 0) }
+        for (i, wt) in k.enumerated() {
+            let yy = min(max(y + i - r, 0), h - 1)
+            let off = yy * w
+            for x in 0..<w {
+                acc[x] += wt * tmp[off + x]
+            }
+        }
+        for x in 0..<w { acc[x] >>= shift }
+    }
+
+    private static func blurVInt(_ tmp: [Int32], w: Int, h: Int, k: [Int32], shift: Int32) -> [Int32] {
+        var out = [Int32](repeating: 0, count: w * h)
+        out.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                var acc = [Int32](repeating: 0, count: w)
+                blurVRow(tmp, w: w, h: h, k: k, shift: shift, y: y, acc: &acc)
+                let off = y * w
+                for x in 0..<w { dst[off + x] = acc[x] }
+            }
+        }
+        return out
+    }
+
+    private static func blurVHist(_ tmp: [Int32], w: Int, h: Int, k: [Int32], shift: Int32) -> [UInt64] {
+        var rowHists = [[UInt64]](repeating: [UInt64](repeating: 0, count: 256), count: h)
+        rowHists.withUnsafeMutableBufferPointer { rhBuf in
+            parallelRows(h) { y in
+                var acc = [Int32](repeating: 0, count: w)
+                blurVRow(tmp, w: w, h: h, k: k, shift: shift, y: y, acc: &acc)
+                for x in 0..<w {
+                    let b = min(max(Int(acc[x]), 0), 255)
+                    rhBuf[y][b] += 1
+                }
+            }
+        }
+        var hist = [UInt64](repeating: 0, count: 256)
+        for rh in rowHists {
+            for i in 0..<256 { hist[i] += rh[i] }
+        }
+        return hist
+    }
+
+    public static func gainAndOffset(_ img: inout EbpPlanes) -> GainInfo {
+        let w = img.w, h = img.h
+        let n = w * h
+        var hist = [[UInt64]](repeating: [UInt64](repeating: 0, count: 256), count: 3)
+        for c in 0..<3 {
+            let p = img.p[c]
+            let tmp = blurHInt(w, h, k: k5, shift: 4) { y, line in
+                let off = y * w
+                for x in 0..<w { line[x] = Int32(p[off + x] >> 4) }
+            }
+            hist[c] = blurVHist(tmp, w: w, h: h, k: k5, shift: 4)
+        }
+
+        let nb = UInt64(Double(n) * blackPct * 0.01 + 0.5)
+        let nw = UInt64(Double(n) * whitePct * 0.01 + 0.5)
+        var lo = [Int32](repeating: 0, count: 3)
+        var hi = [Int32](repeating: 0, count: 3)
+        var valid = [Bool](repeating: false, count: 3)
+
+        for c in 0..<3 {
+            if nb > 0 {
+                var acc: UInt64 = 0
+                var found: Int32 = 256
+                for i in 0..<256 {
+                    acc += hist[c][i]
+                    if acc >= nb { found = Int32(i); break }
+                }
+                lo[c] = found
+            } else {
+                lo[c] = 0
+            }
+            if nw > 0 {
+                var acc: UInt64 = 0
+                var found: Int32 = 256
+                for k in 0..<256 {
+                    acc += hist[c][255 - k]
+                    if acc >= nw { found = Int32(k); break }
+                }
+                hi[c] = 255 - found
+            } else {
+                hi[c] = 255
+            }
+            valid[c] = hi[c] > lo[c]
+        }
+
+        let avgHi = (hi[0] + hi[1] + hi[2]) / 3
+        var bvar2 = false
+        if hi[0] <= avgHi {
+            for c in 0..<3 where valid[c] {
+                hi[c] = (hi[c] + avgHi) / 2
+            }
+        } else {
+            bvar2 = true
+            let h0 = hi[0]
+            for c in 0..<3 where valid[c] {
+                hi[c] = ((hi[c] + h0) / 2 + 255) / 2
+            }
+        }
+        let tVal = ((lo[0] + lo[2]) >> 1) & 0xFF
+        if tVal < lo[1] && valid[1] {
+            lo[1] = tVal
+        }
+
+        let r: [Int32] = (0..<3).map { c in hi[c] <= lo[c] ? 0 : (hi[c] - lo[c]) }
+        let tot = r[0] + r[1] + r[2]
+        let gainAvg = tot > 0 ? (3.0 * 255.0 / Double(tot)) : 1.0
+        let minr = r.min()!
+        let r2: [Int32]
+        if minr < 128 {
+            if minr <= 0 {
+                r2 = [0, 0, 0]
+            } else {
+                r2 = (0..<3).map { c in min((r[c] * 128 + (minr >> 1)) / minr, 255) }
+            }
+        } else {
+            r2 = r
+        }
+
+        let s: [Double] = (0..<3).map { c in r2[c] > 0 ? 255.0 / Double(r2[c]) : 1.0 }
+        let off: [Int32] = (0..<3).map { c in r2[c] > 0 ? lo[c] : 0 }
+        let lut8: [[Int32]] = (0..<3).map { c in
+            (0..<256).map { v in
+                let y = Int32(floor((Double(Int32(v) - off[c]) * s[c]) + 0.5))
+                return min(max(y, 0), 255)
+            }
+        }
+
+        var h2 = [UInt64](repeating: 0, count: 256)
+        for i in 0..<n {
+            let m = lut8[0][Int(img.p[0][i] >> 4)] + lut8[1][Int(img.p[1][i] >> 4)] + lut8[2][Int(img.p[2][i] >> 4)]
+            h2[Int((3 + 2 * m) / 6)] += 1
+        }
+
+        let cnt2 = UInt64(Double(n) * shPct * 0.03 + 0.5)
+        var b = 3
+        var acc = h2[2] + h2[3] + h2[4]
+        while acc < cnt2 && b < 255 {
+            b += 1
+            if b < 255 {
+                acc = h2[b - 1] + h2[b] + h2[b + 1]
+            }
+        }
+        let lo2 = Int32(b)
+        let cnt2h = bvar2 ? cnt2 / 2 : cnt2
+        var u = 0xFC
+        acc = h2[0xFB] + h2[0xFC] + h2[0xFD]
+        while acc < cnt2h && u > 3 {
+            u -= 1
+            acc = h2[u - 1] + h2[u] + h2[u + 1]
+        }
+        let hi2 = Int32(u)
+
+        var k1 = 1.0
+        var knee: [Double]?
+        var luts = [[UInt16]](repeating: [], count: 3)
+        let stage1Only = (lo2 <= shadowThr && highlightThr <= hi2) || (Double(hi2) < Double(lo2) + 63.75)
+        if stage1Only {
+            for c in 0..<3 {
+                luts[c] = (0...maxV).map { x in
+                    let v = floor((Double(x) - Double(off[c] << 4)) * s[c])
+                    return UInt16(min(max(v, 0.0), Double(maxV)))
+                }
+            }
+        } else {
+            let tgtLo = lo2 > shadowThr ? (lo2 * 2 / 3) : lo2
+            let tgtHi = bvar2 ? ((hi2 * 3 + 255) >> 2) : ((hi2 + 255) / 2)
+            let l2 = Double(lo2 << 4), h2f = Double(hi2 << 4)
+            let tl = Double(tgtLo << 4), th = Double(tgtHi << 4)
+            k1 = h2f > l2 ? (th - tl) / (h2f - l2) : 1.0
+            let top = 4080.0
+            let k2 = top > h2f ? (top - th) / (top - h2f) : 1.0
+            knee = [l2, h2f, tl, th, k1, k2]
+
+            let l2s = Double(lo2), h2s = Double(hi2), tls = Double(tgtLo), ths = Double(tgtHi)
+            let k2s = 255.0 > h2s ? (255.0 - ths) / (255.0 - h2s) : 1.0
+            for c in 0..<3 {
+                luts[c] = (0...maxV).map { x in
+                    let y1 = (Double(x) / 16.0 - Double(off[c])) * s[c]
+                    let y: Double
+                    if y1 < l2s {
+                        y = y1 * (l2s != 0.0 ? tls / l2s : 1.0)
+                    } else if y1 <= h2s {
+                        y = tls + (y1 - l2s) * k1
+                    } else {
+                        y = ths + (y1 - h2s) * k2s
+                    }
+                    let q = UInt16(min(max(floor(y + 0.5), 0.0), 255.0))
+                    return q << 4
+                }
+            }
+        }
+
+        for c in 0..<3 {
+            let finalLut: [UInt16] = luts[c].map { UInt16(min((UInt32($0) + 8) >> 4, 255) << 4) }
+            img.p[c].withUnsafeMutableBufferPointer { buf in
+                parallelRows(h) { y in
+                    let offRow = y * w
+                    for x in 0..<w {
+                        buf[offRow + x] = finalLut[min(Int(buf[offRow + x]), maxV)]
+                    }
+                }
+            }
+        }
+        return GainInfo(lo: lo, hi: hi, lo2: lo2, hi2: hi2, k1: k1, p: k1 * gainAvg, off: off, s: s, knee: knee)
+    }
+
+    public static func estimateGamma(_ img: EbpPlanes) -> GammaEstimate {
+        let w = img.w, h = img.h, n = w * h
+        let tLo = ceil(meanLoPct * 2.56)
+        let tHi = ceil(meanHiPct * 2.56)
+
+        let tmp = blurHInt(w, h, k: k5, shift: 4) { y, line in
+            let off = y * w
+            for x in 0..<w {
+                let i = off + x
+                let l8 = (Int32(img.p[0][i] >> 4) + Int32(img.p[1][i] >> 4) + Int32(img.p[2][i] >> 4) + 1) / 3
+                line[x] = l8 << 7
+            }
+        }
+        let b5 = blurVInt(tmp, w: w, h: h, k: k5, shift: 4)
+
+        var hist = [Int64](repeating: 0, count: 256)
+        for i in 0..<n {
+            let bin = min(max(Int((b5[i] + 64) >> 7), 0), 255)
+            hist[bin] += 1
+        }
+
+        var i = 0, seen = 0, cntLo: Int64 = 0, sumLo: Int64 = 0
+        while i < 255 && seen < 2 {
+            if hist[i] > 0 {
+                cntLo += hist[i]
+                seen += 1
+                sumLo += hist[i] * Int64(i)
+            }
+            i += 1
+        }
+        let loEnd = Int64(i)
+
+        var j: Int64 = 255, seenHi = 0, cntHi: Int64 = 0, sumHi: Int64 = 0
+        while j >= 0 && seenHi < 2 {
+            if hist[Int(j)] > 0 {
+                cntHi += hist[Int(j)]
+                seenHi += 1
+                sumHi += hist[Int(j)] * j
+            }
+            j -= 1
+        }
+
+        let inner = Int64(n) - cntHi - cntLo
+        let half = Int64(ceil(Double(inner) * 0.5))
+        var est = GammaEstimate(gamma: 1.0, mean: 0.0, median: 0)
+        if half >= 1 && Double(j - (loEnd - 1) - 1) > 63.75 {
+            var cum: Int64 = 0
+            var k = 0
+            while cum - cntLo < half && k < 256 {
+                cum += hist[k]
+                k += 1
+            }
+            let med = Int32(k - 1)
+            var tot: Int64 = 0
+            for idx in 0..<256 { tot += hist[idx] * Int64(idx) }
+            let mean = Double(tot - sumLo - sumHi) / Double(max(inner, 1))
+
+            var g1 = 1.0
+            if mean >= tLo {
+                let tmp3 = blurHInt(w, h, k: k3, shift: 2) { y, line in
+                    let off = y * w
+                    for x in 0..<w { line[x] = b5[off + x] }
+                }
+                let b35 = blurVInt(tmp3, w: w, h: h, k: k3, shift: 2)
+                var ss: UInt64 = 0
+                for idx in 0..<n {
+                    let d = Int64(b35[idx]) - Int64(b5[idx])
+                    ss += UInt64(d * d)
+                }
+                let sig = sqrt(Double(ss) / Double(max(n, 2) - 1))
+                let thr = Int32(sig * edgeThr + 0.5)
+                var sum: UInt64 = 0, cnt: UInt64 = 0
+                for idx in 0..<n where abs(b35[idx] - b5[idx]) > thr {
+                    sum += UInt64((b5[idx] + 64) >> 7)
+                    cnt += 1
+                }
+                if cnt > 0 {
+                    let e = Double(sum) / Double(cnt) / 255.0
+                    let le = log(e)
+                    if le != 0.0 {
+                        g1 = log((meanHiPct * 0.01 + e) * 0.5) / le
+                    }
+                }
+            }
+
+            let g2: Double? = mean < tHi
+                ? log(((Double(med) * 3.0 + tHi) * mean / (Double(med) * 3.0 + mean)) / 255.0) / log(mean / 255.0)
+                : nil
+            let g: Double
+            if let g2 = g2 {
+                if mean <= tLo { g = g2 } else { g = ((mean - tLo) * g1 + (tHi - mean) * g2) / (tHi - tLo) }
+            } else {
+                g = g1
+            }
+            est = GammaEstimate(gamma: min(max(g, gLo), gHi), mean: mean, median: med)
+        }
+        return est
+    }
+
+    public static func gammaCorrection(_ img: inout EbpPlanes, p: Double, mode: EbpGamma) -> Double {
+        let g: Double
+        switch mode {
+        case .fixed(let v): g = v
+        case .auto(let cap): g = min(estimateGamma(img).gamma, cap)
+        }
+        let m8 = 255
+        let lut8: [Int32] = (0...m8).map { i in
+            let v = Int32(floor(Double(m8) * pow(Double(i) / Double(m8), g) + 0.5))
+            return min(max(v, 0), Int32(m8))
+        }
+        let gain8: [Int32] = (0...m8).map { i in
+            let t = Double(i) / (Double(m8) * p)
+            var slope = pow(t, g - 1.0) * pow(p, g) * g
+            if !slope.isFinite { slope = 1.0 }
+            return Int32(floor(((slope - 1.0) * citras + 1.0) * (1.0 / p) * 4096.0 + 0.5))
+        }
+        let h = img.h, w = img.w
+        var p0 = img.p[0], p1 = img.p[1], p2 = img.p[2]
+        img.p = [[], [], []]
+        p0.withUnsafeMutableBufferPointer { b0 in
+            p1.withUnsafeMutableBufferPointer { b1 in
+                p2.withUnsafeMutableBufferPointer { b2 in
+                    parallelRows(h) { y in
+                        let off = y * w
+                        for x in 0..<w {
+                            let i = off + x
+                            let r8 = Int32(b0[i] >> 4)
+                            let g8 = Int32(b1[i] >> 4)
+                            let b8 = Int32(b2[i] >> 4)
+                            let l = (r8 + g8 + b8 + 1) / 3
+                            let ln = lut8[Int(l)]
+                            let gk = gain8[Int(l)]
+                            b0[i] = UInt16(min(max(ln + ((r8 - l) * gk) / 4096, 0), 255)) << 4
+                            b1[i] = UInt16(min(max(ln + ((g8 - l) * gk) / 4096, 0), 255)) << 4
+                            b2[i] = UInt16(min(max(ln + ((b8 - l) * gk) / 4096, 0), 255)) << 4
+                        }
+                    }
+                }
+            }
+        }
+        img.p = [p0, p1, p2]
+        return g
+    }
+
+    private static func convSepV(_ src: [Int32], w: Int, h: Int, co: [Int32], cv: [Int32], norm: (Int32) -> Int32) -> [Int32] {
+        let l = (co.count - 1) / 2
+        var tmp = [Int32](repeating: 0, count: w * h)
+        tmp.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                let rOff = y * w
+                for x in 0..<w {
+                    var acc: Int32 = 0
+                    for (i, c) in co.enumerated() {
+                        let xx = min(max(x + i - l, 0), w - 1)
+                        acc += c * src[rOff + xx]
+                    }
+                    dst[rOff + x] = norm(acc)
+                }
+            }
+        }
+        var out = [Int32](repeating: 0, count: w * h)
+        out.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                let rOff = y * w
+                for x in 0..<w {
+                    var acc: Int32 = 0
+                    for (i, c) in cv.enumerated() {
+                        let yy = min(max(y + i - l, 0), h - 1)
+                        acc += c * tmp[yy * w + x]
+                    }
+                    dst[rOff + x] = norm(acc)
+                }
+            }
+        }
+        return out
+    }
+
+    private static func binomRow(_ k: Int) -> [Int32] {
+        var r: [Int32] = [1]
+        if k <= 1 { return r }
+        for _ in 1..<k {
+            var n = [Int32](repeating: 1, count: r.count + 1)
+            for i in 1..<r.count { n[i] = r[i - 1] + r[i] }
+            r = n
+        }
+        return r
+    }
+
+    private static func blurBpTrunc(_ src: [Int32], w: Int, h: Int) -> [Int32] {
+        var o = [Int32](repeating: 0, count: w * h)
+        o.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                let ya = max(0, y - 1), yb = min(h - 1, y + 1)
+                let rOff = y * w
+                for x in 0..<w {
+                    let xa = max(0, x - 1), xb = min(w - 1, x + 1)
+                    let s = src[ya * w + xa] + src[ya * w + x] + src[ya * w + xb]
+                        + src[y * w + xa] + src[y * w + xb]
+                        + src[yb * w + xa] + src[yb * w + x] + src[yb * w + xb]
+                    dst[rOff + x] = (s + 8 * src[rOff + x]) >> 4
+                }
+            }
+        }
+        return o
+    }
+
+    public static func noiseLevelOfDiff(_ d: [Int32], w: Int, h: Int) -> Float {
+        if w < 3 || h < 3 || (w - 2) * (h - 2) < 2 { return 0.0 }
+        var sum: Int64 = 0
+        for y in 1..<(h - 1) {
+            for x in 1..<(w - 1) {
+                let i = y * w + x
+                let nb = d[i - w - 1] + d[i - w] + d[i - w + 1]
+                    + d[i - 1] + d[i + 1]
+                    + d[i + w - 1] + d[i + w] + d[i + w + 1]
+                let v = 8 * d[i] - nb
+                sum += Int64((v * v + 32) >> 6)
+            }
+        }
+        return Float(Double(sum) / (Double((w - 2) * (h - 2)) * 64.0 - 64.0))
+    }
+
+    public static func noiseFilter(_ img: inout EbpPlanes) {
+        let w = img.w, h = img.h
+        if w < 3 || h < 3 { return }
+        let n = w * h
+        let raw: [[Int32]] = (0..<3).map { c in img.p[c].map { min(Int32($0 >> 4), 255) } }
+        let diff = (0..<n).map { raw[0][$0] - raw[2][$0] }
+        let nv = Double(noiseLevelOfDiff(diff, w: w, h: h))
+        let xThr = min(Int32(20.0 * nv + 0.5), 10)
+        let m = Int32(10.0 * nv + 0.5)
+        let a = min(0.4 + 2.0 * nv, 1.5)
+        let b = min(0.2 + 2.0 * nv, 1.0)
+
+        var y = (0..<n).map { (raw[0][$0] + raw[1][$0] + raw[2][$0]) / 3 }
+        let c1 = (0..<n).map { ((2 * raw[1][$0] - raw[2][$0] - raw[0][$0]) / 4 + 128) & 255 }
+        let c2 = (0..<n).map { ((raw[2][$0] - raw[0][$0]) / 2 + 128) & 255 }
+        if nv > 0.25 {
+            y = blurBpTrunc(y, w: w, h: h)
+        }
+        let lp3 = convSepV(y, w: w, h: h, co: [1, 3, 1], cv: [1, 2, 2]) { $0 / 5 }
+        let lp5 = convSepV(y, w: w, h: h, co: [1, 4, 6, 4, 1], cv: [1, 4, 6, 4, 1]) { $0 >> 4 }
+        func nfTable(_ x: Int32, _ gain: Double) -> [Int32] {
+            (0..<256).map { k in
+                let d = Int32(k) - 128
+                let v = d >= x ? d - x : (d < -x ? d + x : 0)
+                return v == 0 ? 0 : Int32(Double(v) * gain + 0.5)
+            }
+        }
+        let ta = nfTable(xThr, a), tb = nfTable(xThr, b)
+        for i in 0..<n {
+            let h3 = (y[i] - lp3[i] + 128) & 255
+            let h5 = (y[i] - lp5[i] + 128) & 255
+            y[i] = min(max(y[i] + ta[Int(h3)] + tb[Int(h5)], 0), 255)
+        }
+
+        func smooth(_ src: [Int32]) -> [Int32] {
+            let p = blurBpTrunc(src, w: w, h: h)
+            switch m {
+            case ...2:
+                return convSepV(p, w: w, h: h, co: [1, 3, 1], cv: [1, 3, 1]) { $0 / 5 }
+            case 3:
+                let k = binomRow(3)
+                return convSepV(p, w: w, h: h, co: k, cv: k) { $0 >> 2 }
+            case 4, 5:
+                let k = binomRow(5)
+                return convSepV(p, w: w, h: h, co: k, cv: k) { $0 >> 4 }
+            default:
+                let k = binomRow(9)
+                return convSepV(p, w: w, h: h, co: k, cv: k) { $0 >> 8 }
+            }
+        }
+        let sc1 = smooth(c1), sc2 = smooth(c2)
+        var p0 = img.p[0], p1 = img.p[1], p2 = img.p[2]
+        img.p = [[], [], []]
+        p0.withUnsafeMutableBufferPointer { b0 in
+            p1.withUnsafeMutableBufferPointer { b1 in
+                p2.withUnsafeMutableBufferPointer { b2 in
+                    parallelRows(h) { ry in
+                        let off = ry * w
+                        for rx in 0..<w {
+                            let i = off + rx
+                            let u = sc1[i] - 128
+                            let v = sc2[i] - 128
+                            let t = (u * 4 + 3) / 6
+                            b0[i] = UInt16(min(max(y[i] - t - v, 0), 255)) << 4
+                            b1[i] = UInt16(min(max(y[i] + (u * 8 + 3) / 6, 0), 255)) << 4
+                            b2[i] = UInt16(min(max(y[i] - t + v, 0), 255)) << 4
+                        }
+                    }
+                }
+            }
+        }
+        img.p = [p0, p1, p2]
+    }
+
+    public static func blackPrint(_ img: inout EbpPlanes) {
+        let w = img.w, h = img.h
+        if w < 2 || h < 2 { return }
+        let raw: [[Int32]] = (0..<3).map { c in img.p[c].map { min((Int32($0) + 8) >> 4, 255) } }
+        var totalSum: Int64 = 0
+        for c in 0..<3 {
+            for v in raw[c] { totalSum += Int64(v) }
+        }
+        let m = Double(totalSum) / Double(3 * w * h)
+        let lt = Double(min(max(Int32(m * bpLuma + 0.5), 1), Int32(bpLumaMax)))
+        let ct = Double(min(max(Int32(m * bpChroma + 0.5), 1), Int32(bpChromaMax)))
+        let lut1: [Int32] = (0..<256).map { v in
+            min(max(Int32(floor((lt - Double(v)) * 4096.0 / (lt * bpRatio) + 0.5)), 0), 4096)
+        }
+        let n2 = Int(255.0 * 1.5) + 1
+        let lut2: [Int32] = (0..<n2).map { v in
+            min(max(Int32(floor((ct - Double(v)) * 4096.0 / (ct * bpRatio) + 0.5)), 0), 4096)
+        }
+        let blur: [[Int32]] = (0..<3).map { c in
+            let p = raw[c]
+            var o = [Int32](repeating: 0, count: w * h)
+            o.withUnsafeMutableBufferPointer { dst in
+                parallelRows(h) { y in
+                    let ya = max(0, y - 1), yb = min(h - 1, y + 1)
+                    let off = y * w
+                    for x in 0..<w {
+                        let xa = max(0, x - 1), xb = min(w - 1, x + 1)
+                        let s = p[ya * w + xa] + p[ya * w + x] + p[ya * w + xb]
+                            + p[y * w + xa] + p[y * w + xb]
+                            + p[yb * w + xa] + p[yb * w + x] + p[yb * w + xb]
+                        dst[off + x] = (s + 8 * p[off + x] + 8) >> 4
+                    }
+                }
+            }
+            return o
+        }
+
+        var p0 = img.p[0], p1 = img.p[1], p2 = img.p[2]
+        img.p = [[], [], []]
+        p0.withUnsafeMutableBufferPointer { b0 in
+            p1.withUnsafeMutableBufferPointer { b1 in
+                p2.withUnsafeMutableBufferPointer { b2 in
+                    parallelRows(h) { y in
+                        let off = y * w
+                        for x in 0..<w {
+                            let i = off + x
+                            let l = (blur[0][i] + blur[1][i] + blur[2][i]) / 3
+                            let wgt = lut1[min(max(Int(l), 0), 255)]
+                            if wgt == 0 { continue }
+                            let e = abs(l - raw[0][i]) + abs(l - raw[1][i]) + abs(l - raw[2][i])
+                            let q = lut2[min(Int(e), n2 - 1)]
+                            let i13 = ((4096 - q) * wgt + 0x800) >> 12
+                            let s2 = (((q * l + 0x800) >> 12) * wgt + 0x800) >> 12
+                            b0[i] = UInt16(min(max(((raw[0][i] * (4096 - wgt) + 0x800) >> 12) + s2 + ((blur[0][i] * i13 + 0x800) >> 12), 0), 255)) << 4
+                            b1[i] = UInt16(min(max(((raw[1][i] * (4096 - wgt) + 0x800) >> 12) + s2 + ((blur[1][i] * i13 + 0x800) >> 12), 0), 255)) << 4
+                            b2[i] = UInt16(min(max(((raw[2][i] * (4096 - wgt) + 0x800) >> 12) + s2 + ((blur[2][i] * i13 + 0x800) >> 12), 0), 255)) << 4
+                        }
+                    }
+                }
+            }
+        }
+        img.p = [p0, p1, p2]
+    }
+
+    public static func enhancedBlackPrinting(_ img: inout EbpPlanes, gamma: EbpGamma) -> (GainInfo, Double) {
+        let gi = gainAndOffset(&img)
+        let g = gammaCorrection(&img, p: gi.p, mode: gamma)
+        noiseFilter(&img)
+        blackPrint(&img)
+        return (gi, g)
+    }
+
+    private static func hqGainGammaNoise(_ q8: inout EbpPlanes, gamma: EbpGamma) -> (GainInfo, Double, Double) {
+        let gain = gainAndOffset(&q8)
+        let g = gammaCorrection(&q8, p: gain.p, mode: gamma)
+        let w = q8.w, h = q8.h
+        let nv: Double
+        if w >= 3 && h >= 3 {
+            let n = w * h
+            var d = [Int32](repeating: 0, count: n)
+            for i in 0..<n {
+                d[i] = min(Int32(q8.p[0][i] >> 4), 255) - min(Int32(q8.p[2][i] >> 4), 255)
+            }
+            nv = Double(noiseLevelOfDiff(d, w: w, h: h))
+        } else {
+            nv = 0.0
+        }
+        return (gain, g, nv)
+    }
+
+    private static func mean8(_ q8: EbpPlanes) -> Double {
+        var tot: Int64 = 0
+        for p in q8.p {
+            for v in p { tot += Int64(min((Int32(v) + 8) >> 4, 255)) }
+        }
+        return Double(tot) / Double(max(3 * q8.w * q8.h, 1))
+    }
+
+    public static func hqParams(_ q8: inout EbpPlanes, gamma: EbpGamma) -> HqParams {
+        let (gain, g, nv) = hqGainGammaNoise(&q8, gamma: gamma)
+        noiseFilter(&q8)
+        return HqParams(gain: gain, gamma: g, nv: nv, bpMean: mean8(q8))
+    }
+
+    public static func hqParamsFast(_ q8: inout EbpPlanes, gamma: EbpGamma) -> HqParams {
+        let (gain, g, nv) = hqGainGammaNoise(&q8, gamma: gamma)
+        return HqParams(gain: gain, gamma: g, nv: nv, bpMean: mean8(q8))
+    }
+
+    private static func convSepF(_ src: [Float], w: Int, h: Int, co: [Float]) -> [Float] {
+        let l = (co.count - 1) / 2
+        let norm = 1.0 / co.reduce(0, +)
+        var tmp = [Float](repeating: 0, count: w * h)
+        tmp.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                let off = y * w
+                for x in 0..<w {
+                    var a: Float = 0
+                    for (i, c) in co.enumerated() {
+                        a += c * src[off + min(max(x + i - l, 0), w - 1)]
+                    }
+                    dst[off + x] = a * norm
+                }
+            }
+        }
+        var out = [Float](repeating: 0, count: w * h)
+        out.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                let off = y * w
+                for (i, c) in co.enumerated() {
+                    let yy = min(max(y + i - l, 0), h - 1)
+                    let tOff = yy * w
+                    for x in 0..<w {
+                        dst[off + x] += c * tmp[tOff + x] * norm
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private static func blurBpF(_ src: [Float], w: Int, h: Int) -> [Float] {
+        var o = [Float](repeating: 0, count: w * h)
+        o.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                let ya = max(0, y - 1), yb = min(h - 1, y + 1)
+                let off = y * w
+                for x in 0..<w {
+                    let xa = max(0, x - 1), xb = min(w - 1, x + 1)
+                    let s = src[ya * w + xa] + src[ya * w + x] + src[ya * w + xb]
+                        + src[y * w + xa] + src[y * w + xb]
+                        + src[yb * w + xa] + src[yb * w + x] + src[yb * w + xb]
+                    dst[off + x] = (s + 8.0 * src[off + x]) * (1.0 / 16.0)
+                }
+            }
+        }
+        return o
+    }
+
+    public static func hqApply(_ f: inout EbpFPlanes, params p: HqParams, opts: HqOptions = HqOptions()) {
+        // 1. Gain and Offset
+        for c in 0..<3 {
+            let off = Double(p.gain.off[c]), s = p.gain.s[c]
+            let knee = p.gain.knee
+            f.p[c].withUnsafeMutableBufferPointer { buf in
+                parallelRows(f.h) { rowY in
+                    let rOff = rowY * f.w
+                    for x in 0..<f.w {
+                        let y1 = (Double(buf[rOff + x]) - off) * s * 16.0
+                        let y: Double
+                        if let kn = knee {
+                            let (l2, h2, tl, th, k1, k2) = (kn[0], kn[1], kn[2], kn[3], kn[4], kn[5])
+                            if y1 < l2 {
+                                y = y1 * (l2 != 0.0 ? tl / l2 : 1.0)
+                            } else if y1 <= h2 {
+                                y = tl + (y1 - l2) * k1
+                            } else {
+                                y = th + (y1 - h2) * k2
+                            }
+                        } else {
+                            y = y1
+                        }
+                        buf[rOff + x] = Float(min(max(y / 16.0, 0.0), 255.0))
+                    }
+                }
+            }
+        }
+
+        // 2. Gamma
+        let pv = p.gain.p
+        let g = p.gamma
+        let shrink = opts.lossModel
+        let w = f.w, h = f.h
+        var gp0 = f.p[0], gp1 = f.p[1], gp2 = f.p[2]
+        f.p = [[], [], []]
+        gp0.withUnsafeMutableBufferPointer { b0 in
+            gp1.withUnsafeMutableBufferPointer { b1 in
+                gp2.withUnsafeMutableBufferPointer { b2 in
+                    parallelRows(h) { rowY in
+                        let off = rowY * w
+                        for x in 0..<w {
+                            let i = off + x
+                            let r = Double(b0[i]), gg = Double(b1[i]), b = Double(b2[i])
+                            let l = max((r + gg + b) / 3.0, 0.0)
+                            let ln = 255.0 * pow(l / 255.0, g)
+                            var slope = pow(max(l, 1.0) / (255.0 * pv), g - 1.0) * pow(pv, g) * g
+                            if !slope.isFinite { slope = 1.0 }
+                            let gk = ((slope - 1.0) * citras + 1.0) / pv
+                            var ch0 = (r - l) * gk, ch1 = (gg - l) * gk, ch2 = (b - l) * gk
+                            if shrink {
+                                ch0 -= 0.5 * min(max(ch0, -1.0), 1.0)
+                                ch1 -= 0.5 * min(max(ch1, -1.0), 1.0)
+                                ch2 -= 0.5 * min(max(ch2, -1.0), 1.0)
+                            }
+                            b0[i] = Float(min(max(ln + ch0, 0.0), 255.0))
+                            b1[i] = Float(min(max(ln + ch1, 0.0), 255.0))
+                            b2[i] = Float(min(max(ln + ch2, 0.0), 255.0))
+                        }
+                    }
+                }
+            }
+        }
+        f.p = [gp0, gp1, gp2]
+
+        // 3. Noise Filter
+        if opts.noiseFilter && w >= 3 && h >= 3 {
+            let nv = p.nv
+            let xThr = Float(min(Int32(20.0 * nv + 0.5), 10))
+            let m = Int32(10.0 * nv + 0.5)
+            let a = Float(min(0.4 + 2.0 * nv, 1.5))
+            let b = Float(min(0.2 + 2.0 * nv, 1.0))
+            let n = w * h
+            var y = (0..<n).map { (f.p[0][$0] + f.p[1][$0] + f.p[2][$0]) / 3.0 }
+            var c1 = (0..<n).map { (2.0 * f.p[1][$0] - f.p[2][$0] - f.p[0][$0]) / 4.0 }
+            var c2 = (0..<n).map { (f.p[2][$0] - f.p[0][$0]) / 2.0 }
+            if opts.lossModel {
+                for i in 0..<n {
+                    c1[i] -= min(max(c1[i], -1.0), 1.0) * 0.375
+                    c2[i] -= min(max(c2[i], -1.0), 1.0) * 0.25
+                }
+            }
+            if nv > 0.25 { y = blurBpF(y, w: w, h: h) }
+            let lp3 = convSepF(y, w: w, h: h, co: [1, 3, 1])
+            let lp5 = convSepF(y, w: w, h: h, co: [1, 4, 6, 4, 1])
+            @inline(__always) func core(_ d: Float) -> Float {
+                d >= xThr ? d - xThr : (d < -xThr ? d + xThr : 0)
+            }
+            for i in 0..<n {
+                y[i] = min(max(y[i] + core(y[i] - lp3[i]) * a + core(y[i] - lp5[i]) * b, 0), 255)
+            }
+            func sm(_ src: [Float]) -> [Float] {
+                let bp = blurBpF(src, w: w, h: h)
+                let co: [Float]
+                switch m {
+                case ...2: co = [1, 3, 1]
+                case 3: co = binomRow(3).map(Float.init)
+                case 4, 5: co = binomRow(5).map(Float.init)
+                default: co = binomRow(9).map(Float.init)
+                }
+                return convSepF(bp, w: w, h: h, co: co)
+            }
+            let u = sm(c1), v = sm(c2)
+            let diff = (0..<n).map { abs(c1[$0] - u[$0]) + abs(c2[$0] - v[$0]) }
+            let tw = blurBpF(diff, w: w, h: h).map { min(max($0 / 0.75, 0.0), 1.0) }
+            let wt = Float(min(nv / 0.1, 1.0))
+            let kLoss: Float
+            switch m {
+            case ...2: kLoss = 0.4
+            case 3: kLoss = 3.0 / 8.0
+            case 4, 5: kLoss = 15.0 / 32.0
+            default: kLoss = 255.0 / 512.0
+            }
+            let yFlat = opts.lossModel ? wt / 3.0 : 0.0
+            let yBlur = opts.lossModel ? (wt * (nv > 0.25 ? Float(15.0 / 32.0) : 0.0)) : 0.0
+            let uvBlur = opts.lossModel ? wt * (Float(15.0 / 32.0) + 2.0 * kLoss) : 0.0
+            var np0 = f.p[0], np1 = f.p[1], np2 = f.p[2]
+            f.p = [[], [], []]
+            np0.withUnsafeMutableBufferPointer { b0 in
+                np1.withUnsafeMutableBufferPointer { b1 in
+                    np2.withUnsafeMutableBufferPointer { b2 in
+                        parallelRows(h) { ry in
+                            let off = ry * w
+                            for rx in 0..<w {
+                                let i = off + rx
+                                let yy = y[i] - yFlat - yBlur * tw[i]
+                                let uu = u[i] - uvBlur * tw[i]
+                                let vv = v[i] - uvBlur * tw[i]
+                                let sn: Float = opts.lossModel ? min(max(-uu, 0.0), 1.0) : 0.0
+                                let t = uu * (4.0 / 6.0) + sn
+                                b0[i] = min(max(yy - t - vv, 0.0), 255.0)
+                                b1[i] = min(max(yy + uu * (8.0 / 6.0) + sn, 0.0), 255.0)
+                                b2[i] = min(max(yy - t + vv, 0.0), 255.0)
+                            }
+                        }
+                    }
+                }
+            }
+            f.p = [np0, np1, np2]
+        }
+
+        // 4. Black Print
+        if w >= 2 && h >= 2 {
+            let m = p.bpMean
+            let lt = Float(min(max(Int32(m * bpLuma + 0.5), 1), Int32(bpLumaMax)))
+            let ct = Float(min(max(Int32(m * bpChroma + 0.5), 1), Int32(bpChromaMax)))
+            let blur = (0..<3).map { blurBpF(f.p[$0], w: w, h: h) }
+            let raw = f.p
+            var bp0 = f.p[0], bp1 = f.p[1], bp2 = f.p[2]
+            f.p = [[], [], []]
+            bp0.withUnsafeMutableBufferPointer { b0 in
+                bp1.withUnsafeMutableBufferPointer { b1 in
+                    bp2.withUnsafeMutableBufferPointer { b2 in
+                        parallelRows(h) { y in
+                            let off = y * w
+                            for x in 0..<w {
+                                let i = off + x
+                                let l = (blur[0][i] + blur[1][i] + blur[2][i]) / 3.0
+                                let wgt = min(max((lt - l) / (lt * Float(bpRatio)), 0.0), 1.0)
+                                if wgt == 0.0 { continue }
+                                let e = abs(l - raw[0][i]) + abs(l - raw[1][i]) + abs(l - raw[2][i])
+                                let q = min(max((ct - e) / (ct * Float(bpRatio)), 0.0), 1.0)
+                                let i13 = (1.0 - q) * wgt
+                                let s2 = q * l * wgt
+                                b0[i] = min(max(raw[0][i] * (1.0 - wgt) + s2 + blur[0][i] * i13, 0.0), 255.0)
+                                b1[i] = min(max(raw[1][i] * (1.0 - wgt) + s2 + blur[1][i] * i13, 0.0), 255.0)
+                                b2[i] = min(max(raw[2][i] * (1.0 - wgt) + s2 + blur[2][i] * i13, 0.0), 255.0)
+                            }
+                        }
+                    }
+                }
+            }
+            f.p = [bp0, bp1, bp2]
+        }
+    }
+
+    public static func applyToSrgb16(_ img: inout ImageU16, gamma: EbpGamma) -> HqParams {
+        let w = img.cols, h = img.rows
+        var q = EbpPlanes(w: w, h: h)
+        var f = EbpFPlanes(w: w, h: h)
+        for i in 0..<(w * h) {
+            for c in 0..<3 {
+                let val = img.data[3 * i + c]
+                q.p[c][i] = UInt16(min((UInt32(val) + 128) / 257, 255)) << 4
+                f.p[c][i] = Float(val) / 257.0
+            }
+        }
+        let params = hqParams(&q, gamma: gamma)
+        hqApply(&f, params: params, opts: HqOptions())
+        img.data.withUnsafeMutableBufferPointer { dst in
+            parallelRows(h) { y in
+                let off = y * w
+                for x in 0..<w {
+                    let i = off + x
+                    for c in 0..<3 {
+                        dst[3 * i + c] = UInt16(min(max(f.p[c][i] * 257.0 + 0.5, 0.0), 65535.0))
+                    }
+                }
+            }
+        }
+        return params
+    }
+}

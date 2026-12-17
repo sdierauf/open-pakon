@@ -1,0 +1,652 @@
+import Foundation
+import CoreGraphics
+import Combine
+import PakonProto
+import PakonUSB
+import PakonScan
+import PakonImage
+import PakonSidecar
+
+public enum ScannerPresence: Equatable, Sendable {
+    case disconnected
+    case cold(bus: String, address: UInt8)
+    case warm(bus: String, address: UInt8, model: ScannerModel?, serial: UInt32?, foreignFirmware: Bool)
+
+    public var isConnected: Bool {
+        if case .disconnected = self { return false }
+        return true
+    }
+
+    public var isWarm: Bool {
+        if case .warm = self { return true }
+        return false
+    }
+
+    public var isCold: Bool {
+        if case .cold = self { return true }
+        return false
+    }
+
+    public var label: String {
+        switch self {
+        case .disconnected:
+            return "No scanner"
+        case .cold:
+            return "Cold bootloader"
+        case .warm(_, _, let model, let serial, let foreign):
+            let m = model?.name ?? "Pakon"
+            let s = serial.map { " #\($0)" } ?? ""
+            return foreign ? "\(m)\(s) (foreign fw)" : "\(m)\(s)"
+        }
+    }
+}
+
+public enum ScannerOperationKind: String, Sendable {
+    case idle
+    case firmware
+    case scanning
+    case ejecting
+    case calibrating
+    case readingEeprom
+}
+
+@MainActor
+public final class ScannerManager: ObservableObject {
+    @Published public private(set) var presence: ScannerPresence = .disconnected
+    @Published public private(set) var operation: ScannerOperationKind = .idle
+    @Published public private(set) var logs: [String] = []
+    @Published public private(set) var liveImage: CGImage?
+    @Published public private(set) var liveSeq: UInt64 = 0
+    @Published public private(set) var statusText: String = "Scanner not connected"
+    @Published public private(set) var lastScanURL: URL?
+    @Published public private(set) var eepromArchives: [URL] = []
+
+    public let paths: AppPaths
+    public let settingsStore: SettingsStore
+
+    private let usbQueue = DispatchQueue(label: "pakon.usb.ops", qos: .userInitiated)
+    private var hotplug: USBHotplugMonitor?
+    private var pollTimer: Timer?
+    private var liveTimer: Timer?
+    private var stopFlag = AtomicFlag(false)
+    private var checkedWarmKeys: Set<String> = []
+    private var lastLiveSeq: UInt64 = 0
+    private var lastDeviceSig: String = "<uninitialized>"
+    private var opSemaphore = DispatchSemaphore(value: 0)
+    private var opActive = false
+
+    public var hasActiveHardwareOperation: Bool {
+        operation != .idle
+    }
+
+    public init(paths: AppPaths, settingsStore: SettingsStore) {
+        self.paths = paths
+        self.settingsStore = settingsStore
+        reloadArchives()
+    }
+
+    public func startMonitoring() {
+        AppLogger.shared.info("usb monitoring started", category: "usb")
+        hotplug = USBHotplugMonitor { [weak self] in
+            AppLogger.shared.debug("usb hotplug event received", category: "usb")
+            Task { @MainActor [weak self] in
+                self?.refreshDevices(verbose: true)
+            }
+        }
+        pollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.refreshDevices(verbose: false)
+            }
+        }
+        refreshDevices(verbose: true)
+    }
+
+    public func stopMonitoring() {
+        AppLogger.shared.info("usb monitoring stopped", category: "usb")
+        pollTimer?.invalidate()
+        pollTimer = nil
+        hotplug = nil
+    }
+
+    public func reloadArchives() {
+        eepromArchives = RollEnv.archives(in: paths.eepromDir)
+    }
+
+    public func appendLog(_ line: String) {
+        logs.append(line)
+        if logs.count > 400 {
+            logs.removeFirst(logs.count - 400)
+        }
+        settingsStore.appendLog(line)
+    }
+
+    public func clearLogs() {
+        logs.removeAll()
+    }
+
+    public func refreshDevices(verbose: Bool = false) {
+        guard operation == .idle else {
+            if verbose {
+                AppLogger.shared.debug("usb rescan deferred: operation \(operation.rawValue) active", category: "usb")
+            }
+            return
+        }
+        let eepromRoot = paths.eepromDir
+        usbQueue.async { [weak self] in
+            let devs: [DevInfo]
+            do {
+                devs = try USBDevice.list()
+            } catch {
+                AppLogger.shared.error("USBDevice.list() failed: \(error.localizedDescription)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "USB enumeration error: \(error.localizedDescription)"
+                }
+                return
+            }
+
+            let sig = devs.map { String(format: "%04x:%04x@%@:%u", $0.vid, $0.pid, $0.bus, $0.address) }.joined(separator: ",")
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                let changed = sig != self.lastDeviceSig
+                self.lastDeviceSig = sig
+                if changed || verbose {
+                    if devs.isEmpty {
+                        AppLogger.shared.info("usb enumerate: 0 Pakon devices", category: "usb")
+                    } else {
+                        AppLogger.shared.info("usb enumerate: \(devs.count) device(s) [\(sig)]", category: "usb")
+                    }
+                }
+            }
+
+            guard let first = devs.first else {
+                Task { @MainActor [weak self] in
+                    self?.presence = .disconnected
+                    self?.statusText = "No Pakon scanner connected"
+                    self?.checkedWarmKeys.removeAll()
+                }
+                return
+            }
+
+            if first.isCold {
+                Task { @MainActor [weak self] in
+                    self?.presence = .cold(bus: first.bus, address: first.address)
+                    self?.statusText = "Bootloader detected — load firmware"
+                }
+                return
+            }
+
+            if first.isWarm {
+                let key = "\(first.bus):\(first.address)"
+                let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
+                let eep = dir.flatMap { SessionOps.loadEepromArchive($0) }
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    let model = eep?.scannerType == EepromLayout.typeF135 ? ScannerModel.f135 : (eep != nil ? .f135Plus : nil)
+                    self.presence = .warm(
+                        bus: first.bus,
+                        address: first.address,
+                        model: model,
+                        serial: eep?.serial,
+                        foreignFirmware: false
+                    )
+                    self.statusText = "Ready"
+                    if !self.checkedWarmKeys.contains(key) {
+                        self.checkedWarmKeys.insert(key)
+                        self.autoCheckAndArchiveWarmDevice(bus: first.bus, address: first.address)
+                    }
+                }
+            }
+        }
+    }
+
+    private func autoCheckAndArchiveWarmDevice(bus: String, address: UInt8) {
+        guard operation == .idle else { return }
+        operation = .readingEeprom
+        opActive = true
+        let eepromRoot = paths.eepromDir
+        let existingDir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
+        AppLogger.shared.info("warm probe + EEPROM check for \(bus):\(address)", category: "usb")
+
+        usbQueue.async { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.operation = .idle
+                    self?.opActive = false
+                    self?.opSemaphore.signal()
+                }
+            }
+            let dev: USBDevice
+            do {
+                dev = try USBDevice.openWarm()
+            } catch {
+                AppLogger.shared.error("autoCheck openWarm failed: \(error.localizedDescription)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.appendLog("Warm probe failed: \(error.localizedDescription)")
+                    self?.statusText = "USB open failed: \(error.localizedDescription)"
+                }
+                return
+            }
+            defer { dev.close() }
+            let link = dev.link()
+            let report = SessionOps.openCheck(link, timeoutMs: 2000) { msg in
+                Task { @MainActor [weak self] in self?.appendLog(msg) }
+            }
+            AppLogger.shared.info("openCheck model=\(report.model?.name ?? "nil") failures=\(report.failures)", category: "usb")
+            let foreign = report.failures > 0 && report.model == nil
+            if let existingDir = existingDir, let eep = SessionOps.loadEepromArchive(existingDir), eep.decodable {
+                Task { @MainActor [weak self] in
+                    self?.presence = .warm(
+                        bus: bus,
+                        address: address,
+                        model: report.model ?? (eep.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus),
+                        serial: eep.serial,
+                        foreignFirmware: foreign
+                    )
+                }
+                return
+            }
+
+            // Archive EEPROM on first sight using standard eeprom_0x52_<section>.bin filenames
+            let sections = EEPROMReader.readSections(link, timeoutMs: 2000)
+            if let err = sections.error {
+                AppLogger.shared.warn("EEPROM read partial/error: \(err)", category: "usb")
+                Task { @MainActor [weak self] in self?.appendLog("EEPROM read warning: \(err)") }
+            }
+            let decoded = EepromLayout.decode(sections.data.map { Optional($0.1) })
+            if decoded.decodable {
+                let tag = decoded.scannerType == EepromLayout.typeF135 ? "F135" : "F135plus"
+                let fmt = DateFormatter()
+                fmt.dateFormat = "yyyyMMdd-HHmmss"
+                let stamp = fmt.string(from: Date())
+                let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(stamp)")
+                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                for (name, bytes) in sections.data {
+                    try? Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)))
+                }
+                AppLogger.shared.info("archived EEPROM \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.reloadArchives()
+                    self?.appendLog("Archived EEPROM to \(dir.lastPathComponent)")
+                    self?.presence = .warm(
+                        bus: bus,
+                        address: address,
+                        model: decoded.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
+                        serial: decoded.serial,
+                        foreignFirmware: foreign
+                    )
+                }
+            } else {
+                AppLogger.shared.warn("EEPROM not decodable: \(decoded.warnings.joined(separator: "; "))", category: "usb")
+            }
+        }
+    }
+
+    public func readEEPROM() {
+        guard operation == .idle else { return }
+        operation = .readingEeprom
+        statusText = "Reading scanner EEPROM..."
+        opActive = true
+        let eepromRoot = paths.eepromDir
+        let curPresence = presence
+        AppLogger.shared.info("manual readEEPROM started", category: "usb")
+
+        usbQueue.async { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.operation = .idle
+                    self?.opActive = false
+                    self?.opSemaphore.signal()
+                }
+            }
+            do {
+                let dev = try USBDevice.openWarm()
+                defer { dev.close() }
+                let link = dev.link()
+                let sections = EEPROMReader.readSections(link, timeoutMs: 2000)
+                if let err = sections.error {
+                    AppLogger.shared.warn("readEEPROM section warning: \(err)", category: "usb")
+                    Task { @MainActor [weak self] in self?.appendLog("EEPROM read warning: \(err)") }
+                }
+                let decoded = EepromLayout.decode(sections.data.map { Optional($0.1) })
+                guard decoded.decodable else {
+                    let msg = decoded.warnings.joined(separator: "; ")
+                    AppLogger.shared.error("readEEPROM undecodable: \(msg)", category: "usb")
+                    Task { @MainActor [weak self] in
+                        self?.statusText = "EEPROM undecodable"
+                        self?.appendLog("ERROR: EEPROM undecodable (\(msg))")
+                    }
+                    return
+                }
+                let tag = decoded.scannerType == EepromLayout.typeF135 ? "F135" : "F135plus"
+                let fmt = DateFormatter()
+                fmt.dateFormat = "yyyyMMdd-HHmmss"
+                let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(fmt.string(from: Date()))")
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                for (name, bytes) in sections.data {
+                    try Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)))
+                }
+                AppLogger.shared.info("readEEPROM archived \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.reloadArchives()
+                    self?.appendLog("Read & archived EEPROM \(tag) #\(decoded.serial) -> \(dir.lastPathComponent)")
+                    self?.statusText = "EEPROM archived (\(tag) #\(decoded.serial))"
+                    if case .warm(let bus, let addr, _, _, let foreign) = curPresence {
+                        self?.presence = .warm(
+                            bus: bus,
+                            address: addr,
+                            model: decoded.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
+                            serial: decoded.serial,
+                            foreignFirmware: foreign
+                        )
+                    }
+                }
+            } catch {
+                AppLogger.shared.error("readEEPROM failed: \(error.localizedDescription)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "EEPROM read failed: \(error.localizedDescription)"
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func loadDefaultFirmware(pakfwURL: URL? = nil, hexPair: (URL, URL)? = nil) {
+        guard operation == .idle else { return }
+        operation = .firmware
+        statusText = "Loading firmware..."
+        opActive = true
+
+        let store = settingsStore
+        let usePakfw = pakfwURL
+        let useHex = hexPair ?? (
+            paths.firmwareURL("PknLdr.hex"),
+            paths.firmwareURL("Pakon7.hex")
+        )
+        let t0 = Date()
+        AppLogger.shared.info(
+            usePakfw != nil ? "firmware load start pakfw=\(usePakfw!.path)" : "firmware load start hex=(\(useHex.0.lastPathComponent), \(useHex.1.lastPathComponent))",
+            category: "usb"
+        )
+
+        usbQueue.async { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.operation = .idle
+                    self?.opActive = false
+                    self?.opSemaphore.signal()
+                    self?.refreshDevices(verbose: true)
+                }
+            }
+            do {
+                if let fw = usePakfw {
+                    try USBDevice.loadFirmwarePakfwFile(fw) { line in
+                        Task { @MainActor [weak self] in self?.appendLog(line) }
+                    }
+                    let sha = (try? Data(contentsOf: fw)).map(EEPROMReader.sha256Hex) ?? ""
+                    try? store.appendFirmwareLoad(FirmwareLoadRecord(source: fw.lastPathComponent, kind: "pakfw", sha256: sha))
+                } else {
+                    try USBDevice.loadFirmwareHexFiles(stage1URL: useHex.0, mainURL: useHex.1) { line in
+                        Task { @MainActor [weak self] in self?.appendLog(line) }
+                    }
+                    let sha = (try? Data(contentsOf: useHex.1)).map(EEPROMReader.sha256Hex) ?? ""
+                    try? store.appendFirmwareLoad(FirmwareLoadRecord(source: "\(useHex.0.lastPathComponent)+\(useHex.1.lastPathComponent)", kind: "hex", sha256: sha))
+                }
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(String(format: "firmware load succeeded in %.2fs", dt), category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Firmware loaded — scanner ready"
+                }
+            } catch {
+                AppLogger.shared.error("firmware load failed: \(error.localizedDescription)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Firmware load failed: \(error.localizedDescription)"
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func startScan(
+        film: FilmKind,
+        base: UInt32,
+        ir: Bool,
+        strips: Bool,
+        recalibrate: Bool = false,
+        ignoreLamp: Bool = false,
+        outputURL: URL? = nil,
+        onComplete: ((URL) -> Void)? = nil
+    ) {
+        guard operation == .idle else { return }
+        operation = .scanning
+        stopFlag = AtomicFlag(false)
+        liveImage = nil
+        lastLiveSeq = 0
+        statusText = "Preparing scan..."
+        opActive = true
+
+        let targetURL = outputURL ?? defaultRawDestination(film: film, base: base)
+        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
+        let flag = self.stopFlag
+        let t0 = Date()
+        AppLogger.shared.info(
+            "scan start film=\(film.name) base=\(base) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
+            category: "scan"
+        )
+
+        // Live strip polling timer on main actor
+        liveTimer?.invalidate()
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+            guard let snap = tap.renderCGImage() else { return }
+            Task { @MainActor [weak self] in
+                guard let self, snap.seq != self.lastLiveSeq else { return }
+                self.lastLiveSeq = snap.seq
+                self.liveSeq = snap.seq
+                self.liveImage = snap.image
+            }
+        }
+
+        usbQueue.async { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.liveTimer?.invalidate()
+                    self?.liveTimer = nil
+                    self?.operation = .idle
+                    self?.opActive = false
+                    self?.opSemaphore.signal()
+                }
+            }
+            guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
+                AppLogger.shared.error("scan aborted: no EEPROM archive found in \(self?.paths.eepromDir.path ?? "")", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "No EEPROM archive found; click Read EEPROM or reconnect scanner"
+                }
+                return
+            }
+            do {
+                let dev = try USBDevice.openWarm()
+                defer { dev.close() }
+                let link = dev.link()
+                let opt = ScanOptions(
+                    base: base,
+                    ir: ir,
+                    film: film,
+                    recalibrate: recalibrate,
+                    maxBytes: 0,
+                    strips: strips,
+                    ignoreLamp: ignoreLamp,
+                    timeoutMs: 2000
+                )
+                try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let stats = try Scanner.scanCodeWithTap(
+                    link,
+                    eeprom: eep,
+                    eepromDir: dir,
+                    image: targetURL,
+                    opt: opt,
+                    stop: flag,
+                    tap: tap
+                ) { line in
+                    Task { @MainActor [weak self] in
+                        self?.appendLog(line)
+                        self?.statusText = line
+                    }
+                }
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(
+                    String(format: "scan finished in %.2fs written=%llu reads=%llu cmds=%llu errors=%llu strips=%d",
+                           dt, stats.written, stats.reads, stats.cmds, stats.errors, stats.strips.count),
+                    category: "scan"
+                )
+                Task { @MainActor [weak self] in
+                    self?.lastScanURL = targetURL
+                    self?.statusText = "Scan complete (\(stats.written) bytes)"
+                    onComplete?(targetURL)
+                }
+            } catch {
+                AppLogger.shared.error("scan failed: \(error.localizedDescription)", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Scan failed: \(error.localizedDescription)"
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func calibrate(film: FilmKind, base: UInt32, ir: Bool, ignoreLamp: Bool = false) {
+        guard operation == .idle else { return }
+        operation = .calibrating
+        stopFlag = AtomicFlag(false)
+        statusText = "Calibrating (\(film.name), base \(base)\(ir ? "+IR" : ""))..."
+        opActive = true
+
+        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let flag = self.stopFlag
+        let t0 = Date()
+        AppLogger.shared.info("calibration start film=\(film.name) base=\(base) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
+
+        usbQueue.async { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.operation = .idle
+                    self?.opActive = false
+                    self?.opSemaphore.signal()
+                }
+            }
+            guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
+                AppLogger.shared.error("calibration aborted: no EEPROM archive found", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "No EEPROM archive found; click Read EEPROM first"
+                }
+                return
+            }
+            do {
+                let dev = try USBDevice.openWarm()
+                defer { dev.close() }
+                let link = dev.link()
+                let logOut: ScanOut = { msg in
+                    Task { @MainActor [weak self] in
+                        self?.appendLog(msg)
+                        self?.statusText = msg
+                    }
+                }
+                let session = try SessionOps.setupSession(link, eeprom: eep, base: base, ir: ir, timeoutMs: 2000, out: logOut)
+                let td = TeardownGuard(link: link, st: session.st, timeoutMs: 2000)
+                defer {
+                    _ = try? td.finish()
+                    SessionOps.panel(link, st: session.st, word: PakonConstants.panelIdle, timeoutMs: 2000, out: logOut)
+                }
+                try Calib.lampWaitWithStop(link, st: session.st, timeoutMs: 2000, ignoreFault: ignoreLamp, who: "calibrate", stop: flag, out: logOut)
+                let cal = try Calib.scanCalibrateWithStop(link, session: session, timeoutMs: 2000, eepromDir: dir, film: film, force: true, stop: flag, out: logOut)
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(
+                    String(format: "calibration succeeded in %.2fs gains=%@ offsets=%@ cur=%@ duty=%@",
+                           dt, "\(cal.gain)", "\(cal.off)", "\(cal.cur)", "\(cal.duty)"),
+                    category: "scan"
+                )
+                Task { @MainActor [weak self] in
+                    self?.appendLog("Calibration saved (\(film.name) base \(base)\(ir ? "+IR" : ""))")
+                    self?.statusText = "Calibration saved"
+                }
+            } catch {
+                AppLogger.shared.error("calibration failed: \(error.localizedDescription)", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Calibration failed: \(error.localizedDescription)"
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func stopActiveOperation() {
+        stopFlag.value = true
+        statusText = "Stopping scanner..."
+        AppLogger.shared.warn("stop requested for operation \(operation.rawValue)", category: "usb")
+    }
+
+    public func ejectFilm() {
+        guard operation == .idle else { return }
+        operation = .ejecting
+        stopFlag = AtomicFlag(false)
+        statusText = "Ejecting film..."
+        opActive = true
+
+        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let flag = self.stopFlag
+        let t0 = Date()
+        AppLogger.shared.info("ejectFilm start", category: "usb")
+        usbQueue.async { [weak self] in
+            defer {
+                Task { @MainActor [weak self] in
+                    self?.operation = .idle
+                    self?.opActive = false
+                    self?.opSemaphore.signal()
+                }
+            }
+            guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
+                AppLogger.shared.error("ejectFilm aborted: no EEPROM archive", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "No EEPROM archive available for eject"
+                }
+                return
+            }
+            do {
+                let dev = try USBDevice.openWarm()
+                defer { dev.close() }
+                let link = dev.link()
+                let end = try Transport.transport(link, eeprom: eep, eject: true, limitSeconds: 60.0, timeoutMs: 2000, stop: flag) { msg in
+                    Task { @MainActor [weak self] in self?.appendLog(msg) }
+                }
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(String(format: "ejectFilm finished in %.2fs: %@", dt, end.text), category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Eject: \(end.text)"
+                }
+            } catch {
+                AppLogger.shared.error("ejectFilm failed: \(error.localizedDescription)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.statusText = "Eject failed: \(error.localizedDescription)"
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
+    public func beginTeardownWait() -> DispatchSemaphore? {
+        guard opActive else { return nil }
+        stopFlag.value = true
+        return opSemaphore
+    }
+
+    public func waitForTeardownOnQuit(timeoutSeconds: TimeInterval = 120.0) {
+        guard let sem = beginTeardownWait() else { return }
+        _ = sem.wait(timeout: .now() + timeoutSeconds)
+    }
+
+    private func defaultRawDestination(film: FilmKind, base: UInt32) -> URL {
+        let fmt = DateFormatter()
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        let name = "scan-\(film.name)-base\(base)-\(fmt.string(from: Date())).raw"
+        return settingsStore.loadSettings().resolvedWorkDir.appendingPathComponent(name)
+    }
+}

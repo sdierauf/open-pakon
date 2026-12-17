@@ -1,5 +1,7 @@
 # build output (rust/target is ignored in rust/; /build/ is the old C tools')
 /build/
+/.build/
+/.swiftpm/
 *.o
 *.a
 

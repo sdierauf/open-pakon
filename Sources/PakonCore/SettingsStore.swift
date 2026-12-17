@@ -1,0 +1,135 @@
+import Foundation
+import PakonImage
+import PakonProto
+
+public struct AppSettings: Codable, Equatable, Sendable {
+    public var workDir: String
+    public var lastFilm: String
+    public var lastFormat: String
+    public var lastEngine: String
+    public var lastBase: Int
+    public var lastIce: Bool
+    public var lastExportFormats: [String]
+    public var rawBorders: Bool
+    public var colourLock: Bool
+    public var logLevel: String
+
+    public init(
+        workDir: String = "",
+        lastFilm: String = "c41",
+        lastFormat: String = "full",
+        lastEngine: String = "psi3",
+        lastBase: Int = 8,
+        lastIce: Bool = true,
+        lastExportFormats: [String] = ["jpeg", "contact"],
+        rawBorders: Bool = false,
+        colourLock: Bool = false,
+        logLevel: String = "debug"
+    ) {
+        self.workDir = workDir
+        self.lastFilm = lastFilm
+        self.lastFormat = lastFormat
+        self.lastEngine = lastEngine
+        self.lastBase = lastBase
+        self.lastIce = lastIce
+        self.lastExportFormats = lastExportFormats
+        self.rawBorders = rawBorders
+        self.colourLock = colourLock
+        self.logLevel = logLevel
+    }
+
+    public var resolvedWorkDir: URL {
+        workDir.isEmpty ? AppPaths.live().defaultWorkDir : URL(fileURLWithPath: workDir)
+    }
+
+    public var filmKind: FilmKind {
+        FilmKind(name: lastFilm) ?? .c41
+    }
+
+    public var frameFormat: FrameFormat {
+        FrameFormat(rawValue: lastFormat) ?? .full
+    }
+
+    public var colorEngine: ColorEngineKind {
+        ColorEngineKind(rawValue: lastEngine) ?? .psi3
+    }
+
+    public var exportFormatSet: Set<ExportFormat> {
+        let s = Set(lastExportFormats.compactMap(ExportFormat.init(rawValue:)))
+        return s.isEmpty ? [.jpeg] : s
+    }
+
+    public var parsedLogLevel: LogLevel {
+        LogLevel(name: logLevel) ?? .debug
+    }
+}
+
+public struct FirmwareLoadRecord: Codable, Equatable, Sendable {
+    public var timestamp: Date
+    public var scannerModel: String?
+    public var serial: UInt32?
+    public var source: String
+    public var kind: String // "hex" or "pakfw"
+    public var sha256: String
+
+    public init(timestamp: Date = Date(), scannerModel: String? = nil, serial: UInt32? = nil, source: String, kind: String, sha256: String) {
+        self.timestamp = timestamp
+        self.scannerModel = scannerModel
+        self.serial = serial
+        self.source = source
+        self.kind = kind
+        self.sha256 = sha256
+    }
+}
+
+public final class SettingsStore: @unchecked Sendable {
+    public let paths: AppPaths
+    private let fm: FileManager
+
+    public init(paths: AppPaths = .live(), fileManager: FileManager = .default) {
+        self.paths = paths
+        self.fm = fileManager
+    }
+
+    public func loadSettings() -> AppSettings {
+        guard let data = try? Data(contentsOf: paths.settingsURL),
+              var s = try? JSONDecoder().decode(AppSettings.self, from: data) else {
+            var def = AppSettings()
+            def.workDir = paths.defaultWorkDir.path
+            return def
+        }
+        if s.workDir.isEmpty { s.workDir = paths.defaultWorkDir.path }
+        return s
+    }
+
+    public func saveSettings(_ settings: AppSettings) throws {
+        try fm.createDirectory(at: paths.settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try enc.encode(settings)
+        try data.write(to: paths.settingsURL, options: .atomic)
+    }
+
+    public func loadFirmwareHistory() -> [FirmwareLoadRecord] {
+        guard let data = try? Data(contentsOf: paths.firmwareLoadsURL) else { return [] }
+        let dec = JSONDecoder()
+        dec.dateDecodingStrategy = .iso8601
+        return (try? dec.decode([FirmwareLoadRecord].self, from: data)) ?? []
+    }
+
+    public func appendFirmwareLoad(_ rec: FirmwareLoadRecord) throws {
+        var list = loadFirmwareHistory()
+        list.insert(rec, at: 0)
+        if list.count > 50 { list.removeLast(list.count - 50) }
+        try fm.createDirectory(at: paths.firmwareLoadsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let enc = JSONEncoder()
+        enc.dateEncodingStrategy = .iso8601
+        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+        let data = try enc.encode(list)
+        try data.write(to: paths.firmwareLoadsURL, options: .atomic)
+    }
+
+    public func appendLog(_ message: String) {
+        AppLogger.shared.info(message, category: "hw")
+    }
+}

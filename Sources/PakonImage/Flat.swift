@@ -1,0 +1,172 @@
+import Foundation
+import PakonSidecar
+
+public struct FlatJson: Codable, Equatable {
+    public var line_px: Int
+    public var px0: Int
+    public var black_px: Int
+    public var dark: [[Double]]
+    public var bright: [[Double]]
+    public var film: String?
+    public var duties: [Double]?
+    public var scan_duties: [Double]?
+    public var row_samples: Int?
+    public var ir_lane: Bool?
+
+    public init(
+        line_px: Int,
+        px0: Int,
+        black_px: Int,
+        dark: [[Double]],
+        bright: [[Double]],
+        film: String? = nil,
+        duties: [Double]? = nil,
+        scan_duties: [Double]? = nil,
+        row_samples: Int? = nil,
+        ir_lane: Bool? = nil
+    ) {
+        self.line_px = line_px
+        self.px0 = px0
+        self.black_px = black_px
+        self.dark = dark
+        self.bright = bright
+        self.film = film
+        self.duties = duties
+        self.scan_duties = scan_duties
+        self.row_samples = row_samples
+        self.ir_lane = ir_lane
+    }
+
+    public static func read(url: URL) throws -> FlatJson {
+        let data = try Data(contentsOf: url)
+        return try JSONDecoder().decode(FlatJson.self, from: data)
+    }
+
+    public static func from(sidecarValue v: Any) throws -> FlatJson {
+        let data = try JSONSerialization.data(withJSONObject: v, options: [])
+        return try JSONDecoder().decode(FlatJson.self, from: data)
+    }
+}
+
+public struct FlatField: Equatable {
+    public let width: Int
+    /// (width * 3) dark offsets: `dark[x * 3 + c]`
+    public let dark: [Float]
+    /// (width * 3) gains: `gain[x * 3 + c]`
+    public let gain: [Float]
+
+    public init(width: Int, dark: [Float], gain: [Float]) {
+        self.width = width
+        self.dark = dark
+        self.gain = gain
+    }
+}
+
+public enum Flat {
+    private static func ownFlat(_ raw: URL) -> Result<FlatJson, Error>? {
+        guard let v = Sidecar.get(raw, section: .flat) else { return nil }
+        do {
+            return .success(try FlatJson.from(sidecarValue: v))
+        } catch {
+            return .failure(error)
+        }
+    }
+
+    public static func findFlatField(raw: URL, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
+        switch ownFlat(raw) {
+        case .some(.success(let f)):
+            return (Sidecar.path(for: raw), f)
+        case .some(.failure(let e)):
+            fputs("flat field not used: \(e.localizedDescription)\n", stderr)
+        case .none:
+            break
+        }
+        guard let dir = eepromDir else { return nil }
+        for name in ["flatfield.json", "flatfield-base8.json", "flatfield-base4.json"] {
+            let candidate = dir.appendingPathComponent(name)
+            if let f = try? FlatJson.read(url: candidate) {
+                if width == nil || (f.line_px - f.px0) == width {
+                    return (candidate, f)
+                }
+            }
+        }
+        return nil
+    }
+
+    public static func flatRowLayout(_ raw: URL) -> (Int, Bool)? {
+        guard case .some(.success(let f)) = ownFlat(raw), let rs = f.row_samples else {
+            return nil
+        }
+        return (rs, f.ir_lane ?? true)
+    }
+
+    private static func mean(_ v: ArraySlice<Double>) -> Double {
+        v.isEmpty ? 0.0 : v.reduce(0.0, +) / Double(v.count)
+    }
+
+    public static func loadFlatField(_ ff: FlatJson, width: Int) throws -> FlatField {
+        let lp = ff.line_px
+        let px0 = ff.px0
+        let nb = ff.black_px
+        guard lp >= px0, lp - px0 == width else {
+            throw PakonImageError.message("flat field covers \(lp - px0) columns, the scan has \(width)")
+        }
+        guard nb <= lp else {
+            throw PakonImageError.message("flat field black_px (\(nb)) exceeds line_px (\(lp))")
+        }
+        guard ff.dark.count >= 3, ff.bright.count >= 3,
+              (0..<3).allSatisfy({ ff.dark[$0].count == lp && ff.bright[$0].count == lp }) else {
+            throw PakonImageError.message("flat field tables are not 3 x \(lp)")
+        }
+
+        var scale: [Double] = [1.0, 1.0, 1.0]
+        if ff.film == "slide",
+           let cal = ff.duties, let scan = ff.scan_duties,
+           cal.count >= 3, scan.count >= 3,
+           (0..<3).allSatisfy({ cal[$0] > 0.0 && scan[$0] > 0.0 }) {
+            scale = (0..<3).map { cal[$0] / scan[$0] }
+        }
+
+        var dark = [Float](repeating: 0, count: width * 3)
+        var gain = [Float](repeating: 0, count: width * 3)
+        let maxGain = Double(0x3FFFF) / 65536.0
+        for c in 0..<3 {
+            let d = ff.dark[c]
+            let b = ff.bright[c]
+            let drift = nb == 0 ? 0.0 : (mean(b[..<nb]) - mean(d[..<nb]))
+            for x in 0..<width {
+                let i = px0 + x
+                let den = (b[i] - d[i]) - drift
+                let g0 = den > 0.0 ? 64000.0 / max(den, 1e-9) : 0.0
+                let g = min(g0, maxGain) * scale[c]
+                dark[x * 3 + c] = Float(d[i])
+                gain[x * 3 + c] = Float(g)
+            }
+        }
+        return FlatField(width: width, dark: dark, gain: gain)
+    }
+
+    public static func applyFlatField(_ rgb: inout ImageU16, flat: FlatField) {
+        precondition(rgb.cols == flat.width, "flat field width \(flat.width) != image width \(rgb.cols)")
+        precondition(rgb.channels == 3, "expected 3 channels, got \(rgb.channels)")
+        let cols = rgb.cols
+        let rows = rgb.rows
+        rgb.data.withUnsafeMutableBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            parallelRows(rows) { y in
+                let rowOff = y * cols * 3
+                for x in 0..<cols {
+                    let colOff = x * 3
+                    for c in 0..<3 {
+                        var v = Float(base[rowOff + colOff + c])
+                        v -= flat.dark[colOff + c]
+                        v *= flat.gain[colOff + c]
+                        v += rawBlack
+                        if v < 0 { v = 0 } else if v > 65535 { v = 65535 }
+                        base[rowOff + colOff + c] = UInt16(v + 0.5)
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,311 @@
+import Foundation
+import PakonProto
+
+public enum PicState: Equatable, Sendable {
+    case present
+    case absent
+    case error(UInt8)
+}
+
+public struct ScanEvents: Equatable, Sendable {
+    public var hostFlags: UInt8 = 0
+    public var serviced: UInt32 = 0
+    public var lowStatus: UInt8 = 0
+}
+
+public enum ScanCommand {
+    public static let hostAddr: UInt8 = BusAddress.host.rawValue
+    public static let busyPollTries = 44
+    public static let replyTries = 3
+
+    private static let psSuccess: UInt8 = 0
+    private static let psNotAcked: UInt8 = 1
+    private static let psBadChecksum: UInt8 = 3
+    private static let psUsb6: UInt8 = 6
+    private static let psSuccess8: UInt8 = 8
+    private static let psBusError: UInt8 = 9
+
+    public static let lampIgnoreMax: Double = 42.0
+    public static let lampSteadyReads = 10
+    public static let lampSteadySpan: Double = 0.25
+
+    private static func isBootloader(_ a: UInt8) -> Bool {
+        BusAddress(rawValue: a)?.isBootloader ?? false
+    }
+
+    private static func isPresenceProbe(_ f: Frame) -> Bool {
+        f.rawType == PacketType.command.rawValue && f.data == [f.addr, 0x00, 0x00]
+    }
+
+    @discardableResult
+    public static func cmd(_ link: PakonLink, frame f: Frame, reply: Bool, timeoutMs: UInt32) throws -> Frame? {
+        if f.rawType == 0 {
+            throw ScanError.param("frame type 0")
+        }
+        if f.count == 0 {
+            throw ScanError.param("empty frame")
+        }
+        if isBootloader(f.addr) && !isPresenceProbe(f) {
+            throw ScanError.param(String(format: "refused bootloader address 0x%02x", f.addr))
+        }
+        let wire = f.toData()
+        let sent = try link.sendCmd(wire, timeoutMs: timeoutMs)
+        if sent != wire.count {
+            throw ScanError.usb("sent \(sent) of \(wire.count) bytes")
+        }
+        guard reply else { return nil }
+        let raw = try link.recvCmd(maxLength: pakonPacketSize, timeoutMs: timeoutMs)
+        do {
+            return try Frame.parse(raw)
+        } catch {
+            throw ScanError.proto(error.localizedDescription)
+        }
+    }
+
+    public static func cmdReply(_ link: PakonLink, frame f: Frame, timeoutMs: UInt32) throws -> Frame {
+        try cmd(link, frame: f, reply: true, timeoutMs: timeoutMs)!
+    }
+
+    public static func bridgeOpen(_ link: PakonLink, timeoutMs: UInt32) {
+        _ = try? cmd(link, frame: Frame(type: .command, data: [hostAddr, 0x00, 0x85]), reply: true, timeoutMs: timeoutMs)
+        _ = try? cmd(link, frame: Frame(type: .write, data: [hostAddr, 0x01, 0x8F, 0x00]), reply: true, timeoutMs: timeoutMs)
+    }
+
+    public static func probePic(_ link: PakonLink, addr: UInt8, timeoutMs: UInt32) -> PicState {
+        guard let f = try? Frame(type: .command, data: [addr, 0x00, 0x00]),
+              let r = try? cmdReply(link, frame: f, timeoutMs: timeoutMs) else {
+            return .error(0xFF)
+        }
+        guard r.rawType == PacketType.response.rawValue, r.count >= 2, r.addr == addr else {
+            return .error(0xFF)
+        }
+        switch r.data[1] {
+        case psSuccess: return .present
+        case psNotAcked: return .absent
+        case let s: return .error(s)
+        }
+    }
+
+    private static func flagsError(addr: UInt8, flags: UInt8) -> Bool {
+        (flags & 0x20) != 0 || (addr != hostAddr && (flags & 0x04) != 0)
+    }
+
+    private static func runOne(_ link: PakonLink, frame f: Frame, timeoutMs: UInt32) throws -> Frame {
+        let addr = f.addr
+        if f.rawType == PacketType.readStatus.rawValue {
+            for t in 1...busyPollTries {
+                let r = try cmdReply(link, frame: f, timeoutMs: timeoutMs)
+                guard r.rawType == PacketType.readStatus.rawValue, r.count >= 2, r.addr == addr else {
+                    throw ScanError.proto(String(format: "busy poll 0x%02x: reply %@", addr, String(describing: r)))
+                }
+                let flags = r.data[1]
+                if flagsError(addr: addr, flags: flags) {
+                    throw ScanError.status(flags)
+                }
+                if (flags & 0x01) == 0 {
+                    return r
+                }
+                Thread.sleep(forTimeInterval: Double(t) / 1000.0)
+            }
+            ScanLogger.log(0, String(format: "busy poll 0x%02x: still busy after %d tries", addr, busyPollTries))
+            throw ScanError.timeout
+        }
+
+        var last: UInt8 = 0
+        for t in 1...replyTries {
+            let r = try cmdReply(link, frame: f, timeoutMs: timeoutMs)
+            guard r.count >= 2, r.addr == addr else {
+                throw ScanError.proto(String(format: "frame to 0x%02x: reply %@", addr, String(describing: r)))
+            }
+            let st = r.data[1]
+            last = st
+            if f.rawType == PacketType.read.rawValue {
+                guard r.rawType == PacketType.read.rawValue else {
+                    throw ScanError.proto(String(format: "read 0x%02x: reply %@", addr, String(describing: r)))
+                }
+                if flagsError(addr: addr, flags: st) {
+                    throw ScanError.status(st)
+                }
+                if (st & 0x11) == 0 {
+                    return r
+                }
+            } else {
+                guard r.rawType == PacketType.response.rawValue else {
+                    throw ScanError.proto(String(format: "frame to 0x%02x: reply %@", addr, String(describing: r)))
+                }
+                if st == psSuccess || st == psSuccess8 {
+                    return r
+                }
+                if st != psBadChecksum && st != psUsb6 && st != psBusError {
+                    throw ScanError.status(st)
+                }
+            }
+            ScanLogger.log(1, String(format: "frame to 0x%02x: status 0x%02x, retry %d", addr, st, t))
+        }
+        throw ScanError.status(last)
+    }
+
+    private static func isDxRead(_ f: Frame, low: UInt8) -> Bool {
+        let d = f.data
+        return f.rawType == PacketType.read.rawValue && d.count >= 3 && d[0] == low && Int(d[1]) == DX.replyLen && d[2] == 0x90
+    }
+
+    private static func takeDxBlock(_ reply: Frame, roll: inout DxRoll?) {
+        let d = reply.data
+        if d.count >= 2 + DX.replyLen, let b = DX.parse(Array(d[2...])) {
+            ScanLogger.log(2, "dx: \(b)")
+            roll?.add(b)
+        } else {
+            ScanLogger.log(1, "dx: unparsed sensor block \(d)")
+        }
+    }
+
+    public static func runSeqDx(_ link: PakonLink, seq: FrameSeq, timeoutMs: UInt32, low: UInt8, roll: inout DxRoll?) throws {
+        do {
+            try seq.checkSafe()
+        } catch {
+            throw ScanError.param(error.localizedDescription)
+        }
+        if seq.frames.contains(where: { $0.rawType == 0 || $0.count == 0 || isBootloader($0.addr) }) {
+            throw ScanError.param("unsafe frame in sequence")
+        }
+        for i in 0..<seq.count {
+            let delay = seq.delayMs(at: i)
+            if delay > 0 {
+                Thread.sleep(forTimeInterval: Double(delay) / 1000.0)
+            }
+            let f = seq.frames[i]
+            do {
+                let r = try runOne(link, frame: f, timeoutMs: timeoutMs)
+                if low != 0 && isDxRead(f, low: low) {
+                    takeDxBlock(r, roll: &roll)
+                }
+            } catch {
+                ScanLogger.log(0, "sequence stopped at frame \(i): \(error.localizedDescription)")
+                throw error
+            }
+        }
+    }
+
+    public static func runSeq(_ link: PakonLink, seq: FrameSeq, timeoutMs: UInt32) throws {
+        var none: DxRoll? = nil
+        try runSeqDx(link, seq: seq, timeoutMs: timeoutMs, low: 0, roll: &none)
+    }
+
+    public static func serviceEvents(_ link: PakonLink, low: UInt8, scn: UInt8, timeoutMs: UInt32, roll: inout DxRoll?) throws -> ScanEvents {
+        var ev = ScanEvents()
+        let hostPoll = try Frame(type: .readStatus, data: [hostAddr])
+        let r = try cmdReply(link, frame: hostPoll, timeoutMs: timeoutMs)
+        guard r.rawType == PacketType.readStatus.rawValue, r.count >= 2, r.addr == hostAddr else {
+            throw ScanError.proto("host poll: reply \(r)")
+        }
+        ev.hostFlags = r.data[1]
+        if (ev.hostFlags & PakonConstants.hostFlagOverflow) != 0 {
+            ScanLogger.log(1, "event service: host reports FIFO overflow")
+        }
+        if (ev.hostFlags & PakonConstants.hostFlagEvent) == 0 {
+            return ev
+        }
+        for addr in [low, scn] {
+            let er = try cmdReply(link, frame: Setup.eventReadFrame(addr: addr), timeoutMs: timeoutMs)
+            guard let status = Setup.eventParse(er, addr: addr) else { continue }
+            var seq = FrameSeq()
+            Setup.eventFollowup(&seq, addr: addr, status: status, isLow: addr == low)
+            try runSeqDx(link, seq: seq, timeoutMs: timeoutMs, low: low, roll: &roll)
+            ScanLogger.log(2, String(format: "event service: 0x%02x status 0x%02x acknowledged", addr, status))
+            ev.serviced += 1
+            if addr == low {
+                ev.lowStatus |= status
+            }
+        }
+        return ev
+    }
+
+    public static func lampTemps(_ link: PakonLink, low: UInt8, timeoutMs: UInt32) throws -> (Double, Double) {
+        let r = try cmdReply(link, frame: Setup.lampTempsFrame(low: low), timeoutMs: timeoutMs)
+        guard let temps = Setup.lampTempsParse(r, low: low) else {
+            throw ScanError.proto("lamp temperatures: reply \(r)")
+        }
+        return temps
+    }
+
+    public static func waitLampWithStop(
+        _ link: PakonLink,
+        low: UInt8,
+        scn: UInt8,
+        timeoutMs: UInt32,
+        limitSeconds: TimeInterval,
+        ignoreFault: Bool,
+        stop: AtomicFlag,
+        progress: (Double, UInt64) -> Void
+    ) throws {
+        let start = Date()
+        var nextFlagsMs: UInt64 = 0
+        var recent: [Double] = []
+        var faultLogged = false
+
+        while true {
+            if stop.value {
+                throw ScanError.proto("stopped")
+            }
+            var none: DxRoll? = nil
+            let ev = try serviceEvents(link, low: low, scn: scn, timeoutMs: timeoutMs, roll: &none)
+            if (ev.lowStatus & PakonConstants.lampStable) != 0 {
+                ScanLogger.log(1, String(format: "lamp: stable (event status 0x%02x)", ev.lowStatus))
+                return
+            }
+            let ms = UInt64(max(0, Date().timeIntervalSince(start) * 1000.0))
+            if ms >= nextFlagsMs {
+                nextFlagsMs = ms + 1000
+                let fr = try cmdReply(link, frame: Setup.lampFlagsFrame(low: low), timeoutMs: timeoutMs)
+                guard let flags = Setup.lampFlagsParse(fr, low: low) else {
+                    throw ScanError.proto("lamp flags: reply \(fr)")
+                }
+                let temps = try? lampTemps(link, low: low, timeoutMs: timeoutMs)
+                if let (lamp, board) = temps {
+                    ScanLogger.log(1, String(format: "lamp: %.2f degC, board %.2f degC, flags 0x%02x", lamp, board, flags))
+                    progress(lamp, ms)
+                }
+                if (flags & PakonConstants.lampFault) != 0 {
+                    let cold = temps.map { $0.0 < lampIgnoreMax } ?? false
+                    if !(ignoreFault && cold) {
+                        ScanLogger.log(0, String(format: "lamp: fault (flags 0x%02x)", flags))
+                        throw ScanError.lamp(flags)
+                    }
+                    if !faultLogged {
+                        faultLogged = true
+                        ScanLogger.log(0, String(format: "lamp: fault (flags 0x%02x) ignored; waiting for a steady temperature", flags))
+                    }
+                } else if (flags & PakonConstants.lampStable) != 0 {
+                    ScanLogger.log(1, String(format: "lamp: stable (flags 0x%02x)", flags))
+                    return
+                }
+                if ignoreFault, let (lamp, _) = temps {
+                    if lamp >= lampIgnoreMax {
+                        ScanLogger.log(0, String(format: "lamp: %.1f degC is too hot to go on", lamp))
+                        throw ScanError.lamp(flags)
+                    }
+                    recent.append(lamp)
+                    if recent.count > lampSteadyReads {
+                        recent.removeFirst()
+                    }
+                    if recent.count >= lampSteadyReads, let lo = recent.min(), let hi = recent.max(), hi - lo <= lampSteadySpan {
+                        ScanLogger.log(0, String(format: "lamp: steady at %.1f degC; going on without the lamp check", lamp))
+                        return
+                    }
+                }
+            }
+            if Double(ms) >= limitSeconds * 1000.0 {
+                if ignoreFault {
+                    ScanLogger.log(0, "lamp: time limit; going on without the lamp check")
+                    return
+                }
+                throw ScanError.lamp(nil)
+            }
+            for _ in 0..<4 {
+                if stop.value { throw ScanError.proto("stopped") }
+                Thread.sleep(forTimeInterval: 0.05)
+            }
+        }
+    }
+}

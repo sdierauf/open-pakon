@@ -1,0 +1,232 @@
+import Foundation
+
+public enum EepromCopyId: Int, CaseIterable, Sendable {
+    case aPrimary = 0
+    case aBackup = 1
+    case bPrimary = 2
+    case bBackup = 3
+
+    public var offset: UInt16 {
+        [0x000, 0x400, 0x800, 0xA00][rawValue]
+    }
+
+    public var size: Int {
+        switch self {
+        case .aPrimary, .aBackup: return EepromLayout.aLen
+        case .bPrimary, .bBackup: return EepromLayout.bLen
+        }
+    }
+
+    public var name: String {
+        ["sectionA_primary", "sectionA_backup", "sectionB_primary", "sectionB_backup"][rawValue]
+    }
+}
+
+public enum EepromBase: Int, CaseIterable, Sendable {
+    case b4 = 0
+    case b8 = 1
+    case b16 = 2
+
+    public init?(base: UInt32) {
+        switch base {
+        case 4: self = .b4
+        case 8: self = .b8
+        case 16: self = .b16
+        default: return nil
+        }
+    }
+}
+
+public struct EepromBaseValues: Equatable, Sendable {
+    public var offset: UInt16 = 0
+    public var motorSpeed: UInt16 = 0
+    public var motorSpeedIr: UInt16 = 0
+
+    public init(offset: UInt16 = 0, motorSpeed: UInt16 = 0, motorSpeedIr: UInt16 = 0) {
+        self.offset = offset
+        self.motorSpeed = motorSpeed
+        self.motorSpeedIr = motorSpeedIr
+    }
+}
+
+public struct EepromMotorAdjust: Equatable, Sendable {
+    public var normal: UInt16 = 0
+    public var drag: UInt16 = 0
+    public var ir: UInt16 = 0
+    public var dragIr: UInt16 = 0
+
+    public init(normal: UInt16 = 0, drag: UInt16 = 0, ir: UInt16 = 0, dragIr: UInt16 = 0) {
+        self.normal = normal
+        self.drag = drag
+        self.ir = ir
+        self.dragIr = dragIr
+    }
+}
+
+public struct Eeprom: Equatable, Sendable {
+    public var valid: [Bool] = [false, false, false, false]
+    public var copiesEqual: [Bool?] = [nil, nil]
+    public var selected: [EepromCopyId?] = [nil, nil]
+    public var warnings: [String] = []
+    public var decodable: Bool = false
+
+    public var hardwareVersion: UInt32 = 0
+    public var scannerType: UInt32 = 0
+    public var serial: UInt32 = 0
+    public var base: [EepromBaseValues] = [EepromBaseValues(), EepromBaseValues(), EepromBaseValues()]
+    public var negMatrix: [[Float]] = Array(repeating: Array(repeating: 0, count: 10), count: 3)
+    public var posMatrix: [[Float]] = Array(repeating: Array(repeating: 0, count: 10), count: 3)
+
+    public var adjust: [EepromMotorAdjust] = [EepromMotorAdjust(), EepromMotorAdjust(), EepromMotorAdjust()]
+    public var sectionBUnknown: UInt32 = 0
+
+    public init() {}
+
+    public func base(_ b: EepromBase) -> EepromBaseValues { base[b.rawValue] }
+    public func adjust(_ b: EepromBase) -> EepromMotorAdjust { adjust[b.rawValue] }
+    public var modelName: String { EepromLayout.modelName(scannerType) }
+}
+
+public enum EepromLayout {
+    public static let aLen = 398
+    public static let bLen = 36
+    public static let typeF135: UInt32 = 1350
+    public static let typeF135Plus: UInt32 = 1351
+
+    private static let aBaseAt = [0x14, 0x1A, 0x20]
+    private static let aNegMatrixAt = 0x26
+    private static let aPosMatrixAt = 0x9E
+    private static let bAdjustAt = [8, 16, 24]
+    private static let bUnknownAt = 32
+
+    public static func modelName(_ scannerType: UInt32) -> String {
+        switch scannerType {
+        case typeF135: return "F-135"
+        case typeF135Plus: return "F-135+"
+        default: return "unknown"
+        }
+    }
+
+    public static func crc32(_ data: ArraySlice<UInt8>) -> UInt32 {
+        var crc: UInt32 = 0xFFFF_FFFF
+        for b in data {
+            crc ^= UInt32(b)
+            for _ in 0..<8 {
+                let mask: UInt32 = (crc & 1) != 0 ? 0xFFFF_FFFF : 0
+                crc = (crc >> 1) ^ (0xEDB8_8320 & mask)
+            }
+        }
+        return ~crc
+    }
+
+    public static func crc32(_ data: [UInt8]) -> UInt32 {
+        crc32(data[...])
+    }
+
+    public static func copyValid(_ which: EepromCopyId, data: [UInt8]) -> Bool {
+        let n = which.size
+        guard data.count == n else { return false }
+        return Int(le32(data, 0)) == n && le32(data, 4) == crc32(data[8...])
+    }
+
+    private static func le16(_ p: [UInt8], _ at: Int) -> UInt16 {
+        UInt16(p[at]) | (UInt16(p[at + 1]) << 8)
+    }
+
+    private static func le32(_ p: [UInt8], _ at: Int) -> UInt32 {
+        UInt32(p[at])
+            | (UInt32(p[at + 1]) << 8)
+            | (UInt32(p[at + 2]) << 16)
+            | (UInt32(p[at + 3]) << 24)
+    }
+
+    private static func readMatrix(_ p: [UInt8], _ at: Int) -> [[Float]] {
+        var m = Array(repeating: Array(repeating: Float(0), count: 10), count: 3)
+        for r in 0..<3 {
+            for c in 0..<10 {
+                m[r][c] = Float(bitPattern: le32(p, at + 4 * (10 * r + c)))
+            }
+        }
+        return m
+    }
+
+    public static func decode(_ data: [[UInt8]?]) -> Eeprom {
+        precondition(data.count == 4)
+        var e = Eeprom()
+        for c in EepromCopyId.allCases {
+            e.valid[c.rawValue] = data[c.rawValue].map { copyValid(c, data: $0) } ?? false
+        }
+
+        for s in 0..<2 {
+            let pri = EepromCopyId.allCases[2 * s]
+            let bak = EepromCopyId.allCases[2 * s + 1]
+            let n = pri.size
+            let sName = s == 0 ? "A" : "B"
+            if let p = data[pri.rawValue], let b = data[bak.rawValue], p.count == n, b.count == n {
+                e.copiesEqual[s] = (p == b)
+            } else {
+                e.copiesEqual[s] = nil
+            }
+            let vp = e.valid[pri.rawValue]
+            let vb = e.valid[bak.rawValue]
+            e.selected[s] = vp ? pri : (vb ? bak : nil)
+            if !vp && !vb {
+                e.warnings.append("section \(sName): neither copy validates")
+            } else if !vp || !vb {
+                let bad = vp ? "backup" : "primary"
+                let used = vp ? "primary" : "backup"
+                e.warnings.append("section \(sName): \(bad) invalid, \(used) selected")
+            } else if e.copiesEqual[s] == false {
+                e.warnings.append("section \(sName): valid copies differ, primary selected")
+            }
+        }
+
+        var ok = e.selected[0] != nil && e.selected[1] != nil
+
+        if let c = e.selected[0], let a = data[c.rawValue] {
+            e.hardwareVersion = le32(a, 0x08)
+            e.scannerType = le32(a, 0x0C)
+            e.serial = le32(a, 0x10)
+            if e.scannerType != typeF135 && e.scannerType != typeF135Plus {
+                e.warnings.append("unknown scanner type \(e.scannerType)")
+                ok = false
+            }
+            for (bIdx, at) in aBaseAt.enumerated() {
+                e.base[bIdx] = EepromBaseValues(
+                    offset: le16(a, at),
+                    motorSpeed: le16(a, at + 2),
+                    motorSpeedIr: le16(a, at + 4)
+                )
+            }
+            e.negMatrix = readMatrix(a, aNegMatrixAt)
+            e.posMatrix = readMatrix(a, aPosMatrixAt)
+            let allFinite = (e.negMatrix + e.posMatrix).joined().allSatisfy { $0.isFinite }
+            if !allFinite {
+                e.warnings.append("nonfinite matrix coefficients")
+                ok = false
+            }
+        }
+
+        if let c = e.selected[1], let b = data[c.rawValue] {
+            for (i, at) in bAdjustAt.enumerated() {
+                e.adjust[i] = EepromMotorAdjust(
+                    normal: le16(b, at),
+                    drag: le16(b, at + 2),
+                    ir: le16(b, at + 4),
+                    dragIr: le16(b, at + 6)
+                )
+            }
+            e.sectionBUnknown = le32(b, bUnknownAt)
+        }
+
+        e.decodable = ok
+        return e
+    }
+
+    public static func loadDir(_ dir: URL) -> [[UInt8]?] {
+        EepromCopyId.allCases.map { c in
+            let url = dir.appendingPathComponent("eeprom_0x52_\(c.name).bin")
+            return (try? Data(contentsOf: url)).map { [UInt8]($0) }
+        }
+    }
+}

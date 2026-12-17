@@ -1,0 +1,677 @@
+#include "pakon_iokit.h"
+
+#include <CoreFoundation/CoreFoundation.h>
+#include <IOKit/IOCFPlugIn.h>
+#include <IOKit/IOKitLib.h>
+#include <IOKit/usb/IOUSBLib.h>
+#include <pthread.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define PAKON_VID 0x0F05
+
+struct pakon_usb_handle {
+    IOUSBDeviceInterface650 **dev;
+    IOUSBInterfaceInterface650 **intf;
+    bool dev_open;
+    bool intf_open;
+
+    uint8_t pipe_cmd_out;
+    uint16_t mps_cmd_out;
+    uint8_t pipe_cmd_in;
+    uint16_t mps_cmd_in;
+    uint8_t pipe_img_in;
+    uint16_t mps_img_in;
+
+    // Async event loop state
+    pthread_t async_thread;
+    bool async_running;
+    pthread_mutex_t async_mu;
+    pthread_cond_t async_cv;
+    CFRunLoopRef async_rl;
+    CFRunLoopSourceRef async_src;
+    bool async_ready;
+    IOReturn async_init_ret;
+};
+
+typedef struct pakon_async_req {
+    pakon_async_read_cb cb;
+    void *ctx;
+    void *buf_ctx;
+} pakon_async_req_t;
+
+static void set_err(char *buf, size_t len, const char *fmt, ...) {
+    if (!buf || len == 0) return;
+    va_list ap;
+    va_start(ap, fmt);
+    vsnprintf(buf, len, fmt, ap);
+    va_end(ap);
+}
+
+static pakon_usb_status_t map_ioreturn(IOReturn kr) {
+    if (kr == kIOReturnSuccess) return PAKON_USB_OK;
+    if (kr == kIOUSBTransactionTimeout || kr == kIOReturnTimeout) return PAKON_USB_TIMEOUT;
+    if (kr == kIOUSBPipeStalled) return PAKON_USB_STALL;
+    if (kr == kIOReturnAborted) return PAKON_USB_CANCELLED;
+    if (kr == kIOReturnNoDevice || kr == kIOReturnNotResponding) return PAKON_USB_DISCONNECTED;
+    return PAKON_USB_ERROR;
+}
+
+static IOUSBDeviceInterface650 **query_device_interface(io_service_t service) {
+    IOCFPlugInInterface **plug = NULL;
+    SInt32 score = 0;
+    IOReturn kr = IOCreatePlugInInterfaceForService(
+        service, kIOUSBDeviceUserClientTypeID, kIOCFPlugInInterfaceID, &plug, &score);
+    if (kr != kIOReturnSuccess || !plug) return NULL;
+    IOUSBDeviceInterface650 **dev = NULL;
+    HRESULT hr = (*plug)->QueryInterface(
+        plug, CFUUIDGetUUIDBytes(kIOUSBDeviceInterfaceID650), (LPVOID *)&dev);
+    (*plug)->Release(plug);
+    if (hr != S_OK || !dev) return NULL;
+    return dev;
+}
+
+static IOUSBInterfaceInterface650 **query_interface_interface(io_service_t service) {
+    IOCFPlugInInterface **plug = NULL;
+    SInt32 score = 0;
+    IOReturn kr = IOCreatePlugInInterfaceForService(
+        service, kIOUSBInterfaceUserClientTypeID, kIOCFPlugInInterfaceID, &plug, &score);
+    if (kr != kIOReturnSuccess || !plug) return NULL;
+    IOUSBInterfaceInterface650 **intf = NULL;
+    HRESULT hr = (*plug)->QueryInterface(
+        plug, CFUUIDGetUUIDBytes(kIOUSBInterfaceInterfaceID650), (LPVOID *)&intf);
+    (*plug)->Release(plug);
+    if (hr != S_OK || !intf) return NULL;
+    return intf;
+}
+
+static bool fill_dev_info(IOUSBDeviceInterface650 **dev, pakon_usb_dev_info_t *info) {
+    memset(info, 0, sizeof(*info));
+    if ((*dev)->GetDeviceVendor(dev, &info->vid) != kIOReturnSuccess) return false;
+    if ((*dev)->GetDeviceProduct(dev, &info->pid) != kIOReturnSuccess) return false;
+    (void)(*dev)->GetLocationID(dev, &info->location_id);
+    USBDeviceAddress addr = 0;
+    if ((*dev)->GetDeviceAddress(dev, &addr) == kIOReturnSuccess) {
+        info->address = (uint8_t)(addr & 0xFF);
+    }
+    (void)(*dev)->GetDeviceClass(dev, &info->dev_class);
+    (void)(*dev)->GetDeviceReleaseNumber(dev, &info->bcd_device);
+    return true;
+}
+
+int32_t pakon_usb_list(pakon_usb_dev_info_t *out_list, size_t max_count) {
+    CFMutableDictionaryRef match = IOServiceMatching(kIOUSBDeviceClassName);
+    if (!match) return -1;
+    io_iterator_t iter = IO_OBJECT_NULL;
+    kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, match, &iter);
+    if (kr != KERN_SUCCESS) return -1;
+
+    int32_t found = 0;
+    io_service_t service;
+    while ((service = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+        IOUSBDeviceInterface650 **dev = query_device_interface(service);
+        IOObjectRelease(service);
+        if (!dev) continue;
+        pakon_usb_dev_info_t info;
+        if (fill_dev_info(dev, &info) && info.vid == PAKON_VID) {
+            if (out_list && (size_t)found < max_count) {
+                out_list[found] = info;
+            }
+            found++;
+        }
+        (*dev)->Release(dev);
+    }
+    IOObjectRelease(iter);
+    return found;
+}
+
+static bool resolve_pipes(pakon_usb_handle_t *h, char *err_buf, size_t err_len) {
+    UInt8 numEndpoints = 0;
+    IOReturn kr = (*h->intf)->GetNumEndpoints(h->intf, &numEndpoints);
+    if (kr != kIOReturnSuccess) {
+        set_err(err_buf, err_len, "GetNumEndpoints failed: 0x%08x", kr);
+        return false;
+    }
+    for (UInt8 pipeRef = 1; pipeRef <= numEndpoints; pipeRef++) {
+        UInt8 dir = 0, num = 0, xferType = 0, interval = 0;
+        UInt16 mps = 0;
+        kr = (*h->intf)->GetPipeProperties(h->intf, pipeRef, &dir, &num, &xferType, &mps, &interval);
+        if (kr != kIOReturnSuccess || xferType != kUSBBulk) continue;
+        uint8_t ep = (uint8_t)(((dir == kUSBIn) ? 0x80 : 0x00) | (num & 0x0F));
+        if (ep == 0x01) {
+            h->pipe_cmd_out = pipeRef;
+            h->mps_cmd_out = mps;
+        } else if (ep == 0x81) {
+            h->pipe_cmd_in = pipeRef;
+            h->mps_cmd_in = mps;
+        } else if (ep == 0x86) {
+            h->pipe_img_in = pipeRef;
+            h->mps_img_in = mps;
+        }
+    }
+    if (h->pipe_cmd_out == 0 || h->pipe_cmd_in == 0) {
+        set_err(err_buf, err_len, "missing bulk command pipes (0x01/0x81)");
+        return false;
+    }
+    return true;
+}
+
+pakon_usb_status_t pakon_usb_open(
+    uint16_t vid,
+    uint16_t pid,
+    bool claim_interface,
+    pakon_usb_handle_t **out_handle,
+    pakon_usb_dev_info_t *out_info,
+    char *err_buf,
+    size_t err_len
+) {
+    if (!out_handle) return PAKON_USB_ERROR;
+    *out_handle = NULL;
+
+    CFMutableDictionaryRef match = IOServiceMatching(kIOUSBDeviceClassName);
+    if (!match) {
+        set_err(err_buf, err_len, "IOServiceMatching failed");
+        return PAKON_USB_ERROR;
+    }
+    io_iterator_t iter = IO_OBJECT_NULL;
+    kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, match, &iter);
+    if (kr != KERN_SUCCESS) {
+        set_err(err_buf, err_len, "IOServiceGetMatchingServices failed: 0x%08x", kr);
+        return PAKON_USB_ERROR;
+    }
+
+    io_service_t service;
+    IOUSBDeviceInterface650 **matched_dev = NULL;
+    pakon_usb_dev_info_t matched_info;
+    memset(&matched_info, 0, sizeof(matched_info));
+
+    while ((service = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+        IOUSBDeviceInterface650 **dev = query_device_interface(service);
+        IOObjectRelease(service);
+        if (!dev) continue;
+        pakon_usb_dev_info_t info;
+        if (fill_dev_info(dev, &info) && info.vid == vid && info.pid == pid) {
+            matched_dev = dev;
+            matched_info = info;
+            break;
+        }
+        (*dev)->Release(dev);
+    }
+    IOObjectRelease(iter);
+
+    if (!matched_dev) {
+        set_err(err_buf, err_len, "no Pakon scanner found (0x%04x:0x%04x)", vid, pid);
+        return PAKON_USB_NO_DEVICE;
+    }
+
+    pakon_usb_handle_t *h = (pakon_usb_handle_t *)calloc(1, sizeof(pakon_usb_handle_t));
+    if (!h) {
+        (*matched_dev)->Release(matched_dev);
+        return PAKON_USB_ERROR;
+    }
+    pthread_mutex_init(&h->async_mu, NULL);
+    pthread_cond_init(&h->async_cv, NULL);
+    h->dev = matched_dev;
+
+    IOReturn ret = (*h->dev)->USBDeviceOpen(h->dev);
+    if (ret != kIOReturnSuccess) {
+        set_err(err_buf, err_len, "USBDeviceOpen failed: 0x%08x", ret);
+        pakon_usb_close(h);
+        return map_ioreturn(ret);
+    }
+    h->dev_open = true;
+
+    // Following libpakon PakonDevice.cpp: check active config and set config 1 if needed.
+    // Tolerate failure on cold boot (claim_interface == false) since EP0 works unconfigured.
+    UInt8 num_cfg = 0, active_cfg = 0;
+    if ((*h->dev)->GetNumberOfConfigurations(h->dev, &num_cfg) == kIOReturnSuccess &&
+        (*h->dev)->GetConfiguration(h->dev, &active_cfg) == kIOReturnSuccess &&
+        active_cfg != 1 && num_cfg > 0) {
+        IOReturn cfg_ret = (*h->dev)->SetConfiguration(h->dev, 1);
+        if (cfg_ret != kIOReturnSuccess && claim_interface) {
+            set_err(err_buf, err_len, "SetConfiguration(1) failed: 0x%08x", cfg_ret);
+            pakon_usb_close(h);
+            return map_ioreturn(cfg_ret);
+        }
+    }
+
+    if (claim_interface) {
+        IOUSBFindInterfaceRequest req;
+        req.bInterfaceClass = kIOUSBFindInterfaceDontCare;
+        req.bInterfaceSubClass = kIOUSBFindInterfaceDontCare;
+        req.bInterfaceProtocol = kIOUSBFindInterfaceDontCare;
+        req.bAlternateSetting = kIOUSBFindInterfaceDontCare;
+
+        io_iterator_t intf_iter = IO_OBJECT_NULL;
+        ret = (*h->dev)->CreateInterfaceIterator(h->dev, &req, &intf_iter);
+        if (ret != kIOReturnSuccess) {
+            set_err(err_buf, err_len, "CreateInterfaceIterator failed: 0x%08x", ret);
+            pakon_usb_close(h);
+            return map_ioreturn(ret);
+        }
+
+        io_service_t intf_service = IOIteratorNext(intf_iter);
+        IOObjectRelease(intf_iter);
+        if (intf_service == IO_OBJECT_NULL) {
+            set_err(err_buf, err_len, "interface 0 not found");
+            pakon_usb_close(h);
+            return PAKON_USB_ERROR;
+        }
+        h->intf = query_interface_interface(intf_service);
+        IOObjectRelease(intf_service);
+        if (!h->intf) {
+            set_err(err_buf, err_len, "failed to acquire IOUSBInterfaceInterface650");
+            pakon_usb_close(h);
+            return PAKON_USB_ERROR;
+        }
+
+        ret = (*h->intf)->USBInterfaceOpen(h->intf);
+        if (ret != kIOReturnSuccess) {
+            set_err(err_buf, err_len, "USBInterfaceOpen failed: 0x%08x", ret);
+            pakon_usb_close(h);
+            return map_ioreturn(ret);
+        }
+        h->intf_open = true;
+
+        (void)(*h->intf)->SetAlternateInterface(h->intf, 0);
+        if (!resolve_pipes(h, err_buf, err_len)) {
+            pakon_usb_close(h);
+            return PAKON_USB_ERROR;
+        }
+    }
+
+    if (out_info) *out_info = matched_info;
+    *out_handle = h;
+    return PAKON_USB_OK;
+}
+
+void pakon_usb_close(pakon_usb_handle_t *h) {
+    if (!h) return;
+    pakon_usb_async_stop(h);
+    if (h->intf) {
+        if (h->intf_open) {
+            (*h->intf)->USBInterfaceClose(h->intf);
+            h->intf_open = false;
+        }
+        (*h->intf)->Release(h->intf);
+        h->intf = NULL;
+    }
+    if (h->dev) {
+        if (h->dev_open) {
+            (*h->dev)->USBDeviceClose(h->dev);
+            h->dev_open = false;
+        }
+        (*h->dev)->Release(h->dev);
+        h->dev = NULL;
+    }
+    pthread_mutex_destroy(&h->async_mu);
+    pthread_cond_destroy(&h->async_cv);
+    free(h);
+}
+
+bool pakon_usb_has_image_pipe(const pakon_usb_handle_t *h) {
+    return h && h->pipe_img_in != 0;
+}
+
+uint16_t pakon_usb_max_packet_size(const pakon_usb_handle_t *h, uint8_t ep) {
+    if (!h) return 0;
+    if (ep == 0x01) return h->mps_cmd_out;
+    if (ep == 0x81) return h->mps_cmd_in;
+    if (ep == 0x86) return h->mps_img_in;
+    return 0;
+}
+
+static uint8_t pipe_for_ep(const pakon_usb_handle_t *h, uint8_t ep) {
+    if (!h) return 0;
+    if (ep == 0x01) return h->pipe_cmd_out;
+    if (ep == 0x81) return h->pipe_cmd_in;
+    if (ep == 0x86) return h->pipe_img_in;
+    return 0;
+}
+
+pakon_usb_status_t pakon_usb_control(
+    pakon_usb_handle_t *h,
+    uint8_t request_type,
+    uint8_t request,
+    uint16_t value,
+    uint16_t index,
+    uint8_t *data,
+    uint16_t length,
+    uint32_t timeout_ms,
+    uint32_t *out_actual_len,
+    char *err_buf,
+    size_t err_len
+) {
+    if (!h || !h->dev) return PAKON_USB_NO_DEVICE;
+    uint8_t ty = (request_type >> 5) & 3;
+    if (ty == 3) {
+        set_err(err_buf, err_len, "refused reserved request type 0x%02x", request_type);
+        return PAKON_USB_REFUSED;
+    }
+    if (ty == 2 && request == 0xA2) {
+        set_err(err_buf, err_len, "refused vendor request 0xA2");
+        return PAKON_USB_REFUSED;
+    }
+
+    IOUSBDevRequestTO req;
+    memset(&req, 0, sizeof(req));
+    req.bmRequestType = request_type;
+    req.bRequest = request;
+    req.wValue = value;
+    req.wIndex = index;
+    req.wLength = length;
+    req.pData = data;
+    req.noDataTimeout = timeout_ms;
+    req.completionTimeout = timeout_ms;
+
+    IOReturn ret = (*h->dev)->DeviceRequestTO(h->dev, &req);
+    if (out_actual_len) *out_actual_len = req.wLenDone;
+    if (ret != kIOReturnSuccess) {
+        set_err(err_buf, err_len, "DeviceRequestTO failed: 0x%08x", ret);
+        return map_ioreturn(ret);
+    }
+    return PAKON_USB_OK;
+}
+
+pakon_usb_status_t pakon_usb_bulk_write(
+    pakon_usb_handle_t *h,
+    uint8_t ep,
+    const uint8_t *data,
+    uint32_t length,
+    uint32_t timeout_ms,
+    uint32_t *out_actual_len,
+    char *err_buf,
+    size_t err_len
+) {
+    if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
+    uint8_t pipe = pipe_for_ep(h, ep);
+    if (pipe == 0) {
+        set_err(err_buf, err_len, "no pipe for endpoint 0x%02x", ep);
+        return PAKON_USB_ERROR;
+    }
+    IOReturn ret = (*h->intf)->WritePipeTO(h->intf, pipe, (void *)data, length, timeout_ms, timeout_ms);
+    if (ret == kIOUSBPipeStalled) {
+        (void)(*h->intf)->ClearPipeStallBothEnds(h->intf, pipe);
+        if (out_actual_len) *out_actual_len = 0;
+        set_err(err_buf, err_len, "endpoint 0x%02x stalled", ep);
+        return PAKON_USB_STALL;
+    }
+    if (ret != kIOReturnSuccess) {
+        if (out_actual_len) *out_actual_len = 0;
+        set_err(err_buf, err_len, "WritePipeTO(0x%02x) failed: 0x%08x", ep, ret);
+        return map_ioreturn(ret);
+    }
+    if (out_actual_len) *out_actual_len = length;
+    return PAKON_USB_OK;
+}
+
+pakon_usb_status_t pakon_usb_bulk_read(
+    pakon_usb_handle_t *h,
+    uint8_t ep,
+    uint8_t *data,
+    uint32_t length,
+    uint32_t timeout_ms,
+    uint32_t *out_actual_len,
+    char *err_buf,
+    size_t err_len
+) {
+    if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
+    uint8_t pipe = pipe_for_ep(h, ep);
+    if (pipe == 0) {
+        set_err(err_buf, err_len, "no pipe for endpoint 0x%02x", ep);
+        return PAKON_USB_ERROR;
+    }
+    UInt32 size = length;
+    IOReturn ret = (*h->intf)->ReadPipeTO(h->intf, pipe, data, &size, timeout_ms, timeout_ms);
+    if (out_actual_len) *out_actual_len = size;
+    if (ret == kIOUSBPipeStalled) {
+        (void)(*h->intf)->ClearPipeStallBothEnds(h->intf, pipe);
+        set_err(err_buf, err_len, "endpoint 0x%02x stalled", ep);
+        return PAKON_USB_STALL;
+    }
+    if (ret != kIOReturnSuccess) {
+        set_err(err_buf, err_len, "ReadPipeTO(0x%02x) failed: 0x%08x", ep, ret);
+        return map_ioreturn(ret);
+    }
+    return PAKON_USB_OK;
+}
+
+pakon_usb_status_t pakon_usb_clear_halt(pakon_usb_handle_t *h, uint8_t ep) {
+    if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
+    uint8_t pipe = pipe_for_ep(h, ep);
+    if (pipe == 0) return PAKON_USB_ERROR;
+    return map_ioreturn((*h->intf)->ClearPipeStallBothEnds(h->intf, pipe));
+}
+
+pakon_usb_status_t pakon_usb_abort_pipe(pakon_usb_handle_t *h, uint8_t ep) {
+    if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
+    uint8_t pipe = pipe_for_ep(h, ep);
+    if (pipe == 0) return PAKON_USB_ERROR;
+    return map_ioreturn((*h->intf)->AbortPipe(h->intf, pipe));
+}
+
+static void *async_thread_main(void *arg) {
+    pakon_usb_handle_t *h = (pakon_usb_handle_t *)arg;
+    CFRunLoopSourceRef src = NULL;
+    IOReturn ret = (*h->intf)->CreateInterfaceAsyncEventSource(h->intf, &src);
+
+    pthread_mutex_lock(&h->async_mu);
+    h->async_init_ret = ret;
+    if (ret == kIOReturnSuccess && src) {
+        h->async_rl = CFRunLoopGetCurrent();
+        CFRetain(h->async_rl);
+        h->async_src = src;
+        CFRunLoopAddSource(h->async_rl, src, kCFRunLoopDefaultMode);
+    }
+    h->async_ready = true;
+    pthread_cond_signal(&h->async_cv);
+    pthread_mutex_unlock(&h->async_mu);
+
+    if (ret == kIOReturnSuccess && src) {
+        CFRunLoopRun();
+        CFRunLoopRemoveSource(h->async_rl, src, kCFRunLoopDefaultMode);
+        CFRelease(src);
+        CFRelease(h->async_rl);
+        h->async_src = NULL;
+        h->async_rl = NULL;
+    }
+    return NULL;
+}
+
+pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, size_t err_len) {
+    if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
+    if (h->async_running) return PAKON_USB_OK;
+
+    h->async_ready = false;
+    h->async_init_ret = kIOReturnSuccess;
+    if (pthread_create(&h->async_thread, NULL, async_thread_main, h) != 0) {
+        set_err(err_buf, err_len, "pthread_create failed");
+        return PAKON_USB_ERROR;
+    }
+
+    pthread_mutex_lock(&h->async_mu);
+    while (!h->async_ready) {
+        pthread_cond_wait(&h->async_cv, &h->async_mu);
+    }
+    IOReturn init_ret = h->async_init_ret;
+    pthread_mutex_unlock(&h->async_mu);
+
+    if (init_ret != kIOReturnSuccess) {
+        pthread_join(h->async_thread, NULL);
+        set_err(err_buf, err_len, "CreateInterfaceAsyncEventSource failed: 0x%08x", init_ret);
+        return map_ioreturn(init_ret);
+    }
+    h->async_running = true;
+    return PAKON_USB_OK;
+}
+
+void pakon_usb_async_stop(pakon_usb_handle_t *h) {
+    if (!h || !h->async_running) return;
+    if (h->pipe_img_in != 0 && h->intf) {
+        (void)(*h->intf)->AbortPipe(h->intf, h->pipe_img_in);
+    }
+    pthread_mutex_lock(&h->async_mu);
+    CFRunLoopRef rl = h->async_rl;
+    pthread_mutex_unlock(&h->async_mu);
+    if (rl) {
+        CFRunLoopStop(rl);
+    }
+    pthread_join(h->async_thread, NULL);
+    h->async_running = false;
+}
+
+static void async_read_trampoline(void *refcon, IOReturn result, void *arg0) {
+    pakon_async_req_t *req = (pakon_async_req_t *)refcon;
+    uint32_t actual = (uint32_t)(uintptr_t)arg0;
+    pakon_usb_status_t st = map_ioreturn(result);
+    if (req) {
+        pakon_async_read_cb cb = req->cb;
+        void *ctx = req->ctx;
+        void *buf_ctx = req->buf_ctx;
+        free(req);
+        if (cb) {
+            cb(ctx, (int32_t)st, actual, buf_ctx);
+        }
+    }
+}
+
+pakon_usb_status_t pakon_usb_async_read(
+    pakon_usb_handle_t *h,
+    uint8_t ep,
+    uint8_t *buf,
+    uint32_t length,
+    uint32_t timeout_ms,
+    pakon_async_read_cb cb,
+    void *ctx,
+    void *buf_ctx
+) {
+    if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
+    uint8_t pipe = pipe_for_ep(h, ep);
+    if (pipe == 0) return PAKON_USB_ERROR;
+
+    pakon_async_req_t *req = (pakon_async_req_t *)malloc(sizeof(pakon_async_req_t));
+    if (!req) return PAKON_USB_ERROR;
+    req->cb = cb;
+    req->ctx = ctx;
+    req->buf_ctx = buf_ctx;
+
+    IOReturn ret = (*h->intf)->ReadPipeAsyncTO(
+        h->intf, pipe, buf, length, timeout_ms, timeout_ms, async_read_trampoline, req);
+    if (ret != kIOReturnSuccess) {
+        free(req);
+        return map_ioreturn(ret);
+    }
+    return PAKON_USB_OK;
+}
+
+// MARK: - Hotplug Monitor
+
+struct pakon_usb_monitor {
+    pakon_hotplug_cb cb;
+    void *ctx;
+    pthread_t thread;
+    pthread_mutex_t mu;
+    pthread_cond_t cv;
+    bool ready;
+    CFRunLoopRef rl;
+    IONotificationPortRef port;
+    io_iterator_t match_iter;
+    io_iterator_t term_iter;
+};
+
+static void drain_iter_and_notify(void *refcon, io_iterator_t iter) {
+    pakon_usb_monitor_t *m = (pakon_usb_monitor_t *)refcon;
+    io_service_t obj;
+    bool any = false;
+    while ((obj = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
+        IOObjectRelease(obj);
+        any = true;
+    }
+    if (any && m && m->cb) {
+        m->cb(m->ctx);
+    }
+}
+
+static void *monitor_thread_main(void *arg) {
+    pakon_usb_monitor_t *m = (pakon_usb_monitor_t *)arg;
+    m->port = IONotificationPortCreate(kIOMainPortDefault);
+    CFRunLoopRef rl = CFRunLoopGetCurrent();
+
+    if (m->port) {
+        CFRunLoopSourceRef src = IONotificationPortGetRunLoopSource(m->port);
+        CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
+
+        int vid = PAKON_VID;
+        CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid);
+
+        CFMutableDictionaryRef match1 = IOServiceMatching(kIOUSBDeviceClassName);
+        if (match1 && vid_num) {
+            CFDictionarySetValue(match1, CFSTR(kUSBVendorID), vid_num);
+            IOServiceAddMatchingNotification(
+                m->port, kIOMatchedNotification, match1, drain_iter_and_notify, m, &m->match_iter);
+            if (m->match_iter) {
+                io_service_t obj;
+                while ((obj = IOIteratorNext(m->match_iter)) != IO_OBJECT_NULL) IOObjectRelease(obj);
+            }
+        }
+
+        CFMutableDictionaryRef match2 = IOServiceMatching(kIOUSBDeviceClassName);
+        if (match2 && vid_num) {
+            CFDictionarySetValue(match2, CFSTR(kUSBVendorID), vid_num);
+            IOServiceAddMatchingNotification(
+                m->port, kIOTerminatedNotification, match2, drain_iter_and_notify, m, &m->term_iter);
+            if (m->term_iter) {
+                io_service_t obj;
+                while ((obj = IOIteratorNext(m->term_iter)) != IO_OBJECT_NULL) IOObjectRelease(obj);
+            }
+        }
+        if (vid_num) CFRelease(vid_num);
+    }
+
+    pthread_mutex_lock(&m->mu);
+    m->rl = rl;
+    CFRetain(m->rl);
+    m->ready = true;
+    pthread_cond_signal(&m->cv);
+    pthread_mutex_unlock(&m->mu);
+
+    CFRunLoopRun();
+
+    if (m->match_iter) { IOObjectRelease(m->match_iter); m->match_iter = IO_OBJECT_NULL; }
+    if (m->term_iter) { IOObjectRelease(m->term_iter); m->term_iter = IO_OBJECT_NULL; }
+    if (m->port) { IONotificationPortDestroy(m->port); m->port = NULL; }
+    if (m->rl) { CFRelease(m->rl); m->rl = NULL; }
+    return NULL;
+}
+
+pakon_usb_monitor_t *pakon_usb_monitor_start(pakon_hotplug_cb cb, void *ctx) {
+    pakon_usb_monitor_t *m = (pakon_usb_monitor_t *)calloc(1, sizeof(pakon_usb_monitor_t));
+    if (!m) return NULL;
+    m->cb = cb;
+    m->ctx = ctx;
+    pthread_mutex_init(&m->mu, NULL);
+    pthread_cond_init(&m->cv, NULL);
+    if (pthread_create(&m->thread, NULL, monitor_thread_main, m) != 0) {
+        pthread_mutex_destroy(&m->mu);
+        pthread_cond_destroy(&m->cv);
+        free(m);
+        return NULL;
+    }
+    pthread_mutex_lock(&m->mu);
+    while (!m->ready) pthread_cond_wait(&m->cv, &m->mu);
+    pthread_mutex_unlock(&m->mu);
+    return m;
+}
+
+void pakon_usb_monitor_stop(pakon_usb_monitor_t *m) {
+    if (!m) return;
+    pthread_mutex_lock(&m->mu);
+    CFRunLoopRef rl = m->rl;
+    pthread_mutex_unlock(&m->mu);
+    if (rl) CFRunLoopStop(rl);
+    pthread_join(m->thread, NULL);
+    pthread_mutex_destroy(&m->mu);
+    pthread_cond_destroy(&m->cv);
+    free(m);
+}

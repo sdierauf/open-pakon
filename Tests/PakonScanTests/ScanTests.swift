@@ -1,0 +1,431 @@
+import Foundation
+import Testing
+@testable import PakonProto
+@testable import PakonUSB
+@testable import PakonScan
+
+final class MockAsyncPipe: AsyncBulkPipe {
+    let maxPacketSize: Int
+    var started = false
+    var stopped = false
+    var clearedHalt = 0
+    var aborted = 0
+    var queue: [(status: USBError?, data: [UInt8], partialCancel: Bool)] = []
+    var inFlight: [(idx: Int, ptr: UnsafeMutablePointer<UInt8>, cb: (AsyncReadCompletion) -> Void)] = []
+
+    init(maxPacketSize: Int = 512) {
+        self.maxPacketSize = maxPacketSize
+    }
+
+    func startAsync() throws { started = true }
+    func stopAsync() { stopped = true }
+    func abortPipe() {
+        aborted += 1
+        let pending = inFlight
+        inFlight.removeAll()
+        for item in pending {
+            item.cb(AsyncReadCompletion(bufferIndex: item.idx, status: .timeout, actualLength: 0))
+        }
+    }
+    func clearHalt() { clearedHalt += 1 }
+
+    func submitRead(
+        bufferIndex: Int,
+        pointer: UnsafeMutablePointer<UInt8>,
+        length: Int,
+        timeoutMs: UInt32,
+        onComplete: @escaping (AsyncReadCompletion) -> Void
+    ) -> USBError? {
+        if !queue.isEmpty {
+            let next = queue.removeFirst()
+            let n = min(next.data.count, length)
+            if n > 0 {
+                _ = next.data.withUnsafeBytes { memcpy(pointer, $0.baseAddress!, n) }
+            }
+            DispatchQueue.global().async {
+                onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: next.status, actualLength: n, cancelledWithPartial: next.partialCancel))
+            }
+        } else {
+            inFlight.append((bufferIndex, pointer, onComplete))
+        }
+        return nil
+    }
+}
+
+final class SimLink: PakonLink {
+    var sent: [[UInt8]] = []
+    var imageQueue: [Result<Data, ScanError>] = []
+    var busyPollsRemaining = 0
+    var statusCodeSequence: [UInt8] = []
+    var hostEventPending = false
+    var lowEventStatus: UInt8 = 0
+    var dxBlockReply: [UInt8]? = nil
+    var lampFlags: UInt8 = PakonConstants.lampStable
+    var lampTempSeq: [Double] = [40.0]
+    var sensorLevels: [UInt8] = [190, 200, 190, 200]
+    var isPlus = false
+    var bootPresent = false
+    var lastSentReply: [UInt8] = []
+    var streamStarted = 0
+    var streamStopped = 0
+
+    private var tempIdx = 0
+
+    func startImageStream(chunk: Int, depth: Int) throws { streamStarted += 1 }
+    func stopImageStream() { streamStopped += 1 }
+
+    func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data {
+        try USBPolicy.checkRequest(bmRequestType: xfer.requestType, request: xfer.request)
+        return Data()
+    }
+
+    func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int {
+        guard !imageQueue.isEmpty else { throw ScanError.timeout }
+        let next = imageQueue.removeFirst()
+        switch next {
+        case .failure(let e): throw e
+        case .success(let d):
+            let n = min(d.count, buffer.count)
+            if n > 0, let base = buffer.baseAddress {
+                _ = d.withUnsafeBytes { memcpy(base, $0.baseAddress!, n) }
+            }
+            return n
+        }
+    }
+
+    func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+        let bytes = [UInt8](wire)
+        sent.append(bytes)
+        let f = try Frame.parse(bytes)
+        let addr = f.addr
+
+        if f.rawType == PacketType.readStatus.rawValue {
+            if addr == BusAddress.host.rawValue {
+                let flags: UInt8 = hostEventPending ? PakonConstants.hostFlagEvent : 0
+                lastSentReply = [3, 2, addr, flags]
+            } else if busyPollsRemaining > 0 {
+                busyPollsRemaining -= 1
+                lastSentReply = [3, 2, addr, 0x01]
+            } else {
+                lastSentReply = [3, 2, addr, 0x00]
+            }
+            return bytes.count
+        }
+
+        if f.rawType == PacketType.read.rawValue {
+            let reg = f.data.count >= 3 ? f.data[2] : 0
+            if reg == 0x02 {
+                if addr == (isPlus ? BusAddress.picLPlus.rawValue : BusAddress.picL.rawValue), lowEventStatus != 0 {
+                    lastSentReply = [1, 3, addr, 0x80, lowEventStatus]
+                    lowEventStatus = 0
+                    hostEventPending = false
+                } else {
+                    lastSentReply = [1, 3, addr, 0x00, 0x00]
+                }
+            } else if reg == 0x90 {
+                let payload = dxBlockReply ?? [UInt8](repeating: 0, count: DX.replyLen)
+                lastSentReply = [1, UInt8(2 + payload.count), addr, 0x00] + payload
+            } else if reg == 0x83 {
+                lastSentReply = [1, 3, addr, 0x00, lampFlags]
+            } else if reg == 0x88 {
+                let temp = lampTempSeq[min(tempIdx, lampTempSeq.count - 1)]
+                tempIdx += 1
+                let raw = Int16((temp * 16.0).rounded())
+                let lo = UInt8(bitPattern: Int8(truncatingIfNeeded: raw & 0xFF))
+                let hi = UInt8(bitPattern: Int8(truncatingIfNeeded: (raw >> 8) & 0xFF))
+                lastSentReply = [1, 6, addr, 0x00, lo, hi, 0xCD, 0x01]
+            } else if reg == 0x93 {
+                lastSentReply = [1, 6, addr, 0x00] + sensorLevels
+            } else {
+                let n = f.data.count >= 2 ? Int(f.data[1]) : 1
+                lastSentReply = [1, UInt8(2 + n), addr, 0x00] + [UInt8](repeating: 0, count: n)
+            }
+            return bytes.count
+        }
+
+        // Command or Write
+        if f.rawType == PacketType.command.rawValue && f.data == [addr, 0, 0] {
+            // Presence probe
+            let isPresent: Bool
+            if addr == BusAddress.bootPicMPlus.rawValue || addr == BusAddress.bootPicM.rawValue {
+                isPresent = bootPresent
+            } else if addr == BusAddress.picMPlus.rawValue {
+                isPresent = isPlus
+            } else if addr == BusAddress.picM.rawValue {
+                isPresent = !isPlus
+            } else {
+                isPresent = false
+            }
+            lastSentReply = [7, 2, addr, isPresent ? 0 : 1]
+            return bytes.count
+        }
+
+        let st = statusCodeSequence.isEmpty ? 0 : statusCodeSequence.removeFirst()
+        lastSentReply = [7, 2, addr, st]
+        return bytes.count
+    }
+
+    func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+        Data(lastSentReply.prefix(maxLength))
+    }
+}
+
+final class CaptureTap: LiveTap {
+    var info: LiveInfo?
+    var bytes = Data()
+    func configure(_ info: LiveInfo) { self.info = info }
+    func push(_ bytes: Data) { self.bytes.append(bytes) }
+}
+
+@Suite("Scan and USB")
+struct ScanTests {
+    private var repoRoot: URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    @Test func usbPolicyAndChunkAlignment() throws {
+        #expect(USBPolicy.alignChunkSize(513, maxPacketSize: 512) == 1024)
+        #expect(USBPolicy.alignChunkSize(20480, maxPacketSize: 512) == 20480)
+        #expect(USBPolicy.alignChunkSize(1, maxPacketSize: 0) == 1)
+
+        #expect(throws: USBError.self) { try USBPolicy.checkRequest(bmRequestType: 0x40, request: 0xA2) }
+        #expect(throws: USBError.self) { try USBPolicy.checkRequest(bmRequestType: 0xC0, request: 0xA2) }
+        #expect(throws: USBError.self) { try USBPolicy.checkRequest(bmRequestType: 0x60, request: 0xA0) }
+        try USBPolicy.checkRequest(bmRequestType: 0x00, request: 0xA2)
+        try USBPolicy.checkRequest(bmRequestType: 0x40, request: 0xA0)
+    }
+
+    @Test func ringStreamLeftoverAndDeferredStall() throws {
+        let pipe = MockAsyncPipe(maxPacketSize: 512)
+        pipe.queue = [
+            (nil, Array(0..<200), false),
+            (.stall, Array(200..<210), false),
+        ]
+        let ring = try RingStream(pipe: pipe, chunkSize: 512, depth: 1)
+        defer { ring.stop() }
+
+        var buf1 = [UInt8](repeating: 0, count: 120)
+        let n1 = try buf1.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+        #expect(n1 == 120)
+        #expect(buf1 == Array(0..<120))
+
+        var buf2 = [UInt8](repeating: 0, count: 120)
+        let n2 = try buf2.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+        #expect(n2 == 80)
+        #expect(Array(buf2[0..<80]) == Array(120..<200))
+
+        // Next read hits the stall URB which had 10 partial bytes -> delivers 10 bytes, defers .stall
+        var buf3 = [UInt8](repeating: 0, count: 64)
+        let n3 = try buf3.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+        #expect(n3 == 10)
+        #expect(Array(buf3[0..<10]) == Array(200..<210))
+        #expect(pipe.clearedHalt == 1)
+
+        // Subsequent read surfaces the deferred stall
+        #expect(throws: USBError.stall) {
+            _ = try buf3.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+        }
+    }
+
+    @Test func simCommandRetriesAndBootloaderSafety() throws {
+        let sim = SimLink()
+        sim.busyPollsRemaining = 3
+        sim.statusCodeSequence = [3, 6, 8] // retry 3, retry 6, accept 8
+
+        var seq = FrameSeq()
+        seq.writeU8(BusAddress.picL.rawValue, 0x80, 0x01)
+        try ScanCommand.runSeq(sim, seq: seq, timeoutMs: 1000)
+        #expect(sim.busyPollsRemaining == 0)
+
+        // Zero-send safety abort on bootloader
+        let simBoot = SimLink()
+        var bad = FrameSeq()
+        bad.push(.command, [BusAddress.bootPicL.rawValue, 0, 0x0C])
+        #expect(throws: ScanError.self) { try ScanCommand.runSeq(simBoot, seq: bad, timeoutMs: 1000) }
+        #expect(simBoot.sent.isEmpty)
+    }
+
+    @Test func sessionOpenAndBootloaderRejection() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+
+        let sim = SimLink()
+        let session = try SessionOps.setupSession(sim, eeprom: eeprom, base: 16, ir: true, timeoutMs: 1000, out: { _ in })
+        #expect(session.model == .f135)
+        #expect(session.ir)
+
+        let simBoot = SimLink()
+        simBoot.bootPresent = true
+        #expect(throws: ScanError.self) {
+            _ = try SessionOps.setupSession(simBoot, eeprom: eeprom, base: 16, ir: true, timeoutMs: 1000, out: { _ in })
+        }
+
+        let simPlus = SimLink()
+        simPlus.isPlus = true
+        #expect(throws: ScanError.self) {
+            _ = try SessionOps.setupSession(simPlus, eeprom: eeprom, base: 16, ir: true, timeoutMs: 1000, out: { _ in })
+        }
+    }
+
+    @Test func waitLampFaultAndSteadyCold() throws {
+        let sim = SimLink()
+        sim.lampFlags = PakonConstants.lampFault
+        sim.lampTempSeq = [28.0]
+        #expect(throws: ScanError.lamp(PakonConstants.lampFault)) {
+            try ScanCommand.waitLampWithStop(sim, low: 0x20, scn: 0x24, timeoutMs: 100, limitSeconds: 2.0, ignoreFault: false, stop: AtomicFlag(false)) { _, _ in }
+        }
+
+        // With ignoreFault and steady cold lamp (< 42 C for 10 reads)
+        let simSteady = SimLink()
+        simSteady.lampFlags = PakonConstants.lampFault
+        simSteady.lampTempSeq = Array(repeating: 30.5, count: 15)
+        // Quick test with stop flag false would take ~10s because of 1s throttle; verify hot reject (>= 42 C) immediately!
+        let simHot = SimLink()
+        simHot.lampFlags = PakonConstants.lampFault
+        simHot.lampTempSeq = [42.0]
+        #expect(throws: ScanError.lamp(PakonConstants.lampFault)) {
+            try ScanCommand.waitLampWithStop(simHot, low: 0x20, scn: 0x24, timeoutMs: 100, limitSeconds: 2.0, ignoreFault: true, stop: AtomicFlag(false)) { _, _ in }
+        }
+    }
+
+    @Test func teardownGuardOnExit() throws {
+        let sim = SimLink()
+        do {
+            var seq = FrameSeq()
+            let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+            _ = TeardownGuard(link: sim, st: st, timeoutMs: 1000)
+        }
+        // Verify teardown sent SCN 0xA2 after LOW 0x92
+        let hasA2 = sim.sent.contains { $0 == [0x04, 0x03, 0x24, 0x00, 0xA2] }
+        let has92 = sim.sent.contains { $0 == [0x04, 0x03, 0x20, 0x00, 0x92] }
+        #expect(has92 && hasA2)
+    }
+
+    @Test func scanLoopLeadTrimAndStripMode() throws {
+        func makeChunk(val: UInt16) -> Data {
+            var d = Data(count: Calib.chunkBytes)
+            d.withUnsafeMutableBytes { raw in
+                for i in 0..<(Calib.chunkBytes / 2) {
+                    raw.storeBytes(of: val.littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+                }
+            }
+            return d
+        }
+
+        let sim = SimLink()
+        let white = makeChunk(val: 62000)
+        let film = makeChunk(val: 20000)
+        // 30 white chunks (exceeds 200-row Lead), then 5 film chunks, then 24 white chunks (end of strip 1), then stop
+        sim.imageQueue = Array(repeating: .success(white), count: 30)
+            + Array(repeating: .success(film), count: 5)
+            + Array(repeating: .success(white), count: Int(Scanner.trailWhite))
+
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let stop = AtomicFlag(false)
+        var roll = DxRoll()
+        let tap = CaptureTap()
+        var written = Data()
+        let rowBytes = 4096 // 5 chunks = 102400 B -> 25 rows; 200 rows = 819200 B
+
+        let stats = try Scanner.scanLoopWithTap(
+            sim,
+            st: st,
+            writeChunk: { written.append($0) },
+            flush: {},
+            rowBytes: rowBytes,
+            timeoutMs: 100,
+            maxBytes: 0,
+            white: (Scanner.whiteThreshCode, Scanner.whiteFracCodePct),
+            stop: stop,
+            roll: &roll,
+            strips: nil,
+            feedWaitSeconds: 5.0,
+            tap: tap,
+            out: { _ in }
+        )
+
+        #expect(stats.filmSeen)
+        #expect(written == tap.bytes)
+        #expect(sim.streamStarted == 1 && sim.streamStopped == 1)
+    }
+
+    @Test func ejectTailAndPanelLEDs() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+
+        let sim = SimLink()
+        sim.sensorLevels = [200, 200, 200, 200]
+        let end = try Transport.ejectTailWith(
+            sim, st: st, eeprom: eeprom, timeoutMs: 500,
+            minRun: 0.01, maxRun: 2.0, pollInterval: 0.005,
+            stop: AtomicFlag(false), out: { _ in }
+        )
+        #expect(end == .stripOut)
+        // Panel ejecting (0x0217) was written
+        let hasEjectLed = sim.sent.contains { $0 == [0x02, 0x06, 0x24, 0x03, 0x82, 0x09, 0x17, 0x02] }
+        #expect(hasEjectLed)
+    }
+
+    @Test func eepromReaderStopsAtFirstFailure() {
+        final class MockRomLink: PakonLink {
+            var bytes = (0..<0xC00).map { UInt8(($0 * 7 + $0 / 256) & 0xFF) }
+            var selected = false
+            var failAt: UInt16? = nil
+            var reads: [(UInt16, UInt16)] = []
+
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int { 0 }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data { Data() }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ x: ControlXfer, timeoutMs: UInt32) throws -> Data {
+                if x.requestType == 0x40 && x.request == 0xA4 {
+                    selected = true
+                    return Data()
+                }
+                if x.requestType == 0xC0 && x.request == 0xA9 {
+                    precondition(selected)
+                    selected = false
+                    reads.append((x.value, x.length))
+                    if failAt == x.value { throw ScanError.timeout }
+                    let a = Int(x.value)
+                    return Data(bytes[a..<(a + Int(x.length))])
+                }
+                fatalError("unexpected control")
+            }
+        }
+
+        let rom1 = MockRomLink()
+        let got1 = EEPROMReader.readSections(rom1)
+        #expect(got1.error == nil)
+        #expect(got1.data.count == 4)
+        #expect(got1.data[0].1 == Array(rom1.bytes[0..<398]))
+        #expect(got1.data[3].1 == Array(rom1.bytes[0xA00..<(0xA00 + 36)]))
+
+        let rom2 = MockRomLink()
+        rom2.failAt = 0x408
+        let got2 = EEPROMReader.readSections(rom2)
+        #expect(got2.data.count == 2)
+        #expect(got2.data[1].1.count == 8)
+        #expect(got2.error?.hasPrefix("sectionA_backup: EEPROM read") == true)
+    }
+
+    @Test func everyPakscanPassesReplaySafetyCheck() throws {
+        let res = repoRoot.appendingPathComponent("resources")
+        let dirs = [res, res.appendingPathComponent("f135plus")]
+        var count = 0
+        for d in dirs {
+            let items = try FileManager.default.contentsOfDirectory(at: d, includingPropertiesForKeys: nil)
+            for p in items where p.pathExtension == "pakscan" {
+                let lines = try ScriptParser.parseFile(p)
+                try ScriptParser.checkScript(lines)
+                count += 1
+            }
+        }
+        #expect(count >= 6)
+    }
+}

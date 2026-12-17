@@ -1,0 +1,1431 @@
+import Foundation
+import CoreGraphics
+import PakonProto
+import PakonSidecar
+
+public enum ColorEngineKind: String, Codable, CaseIterable, Sendable, Hashable {
+    case psi3
+    case psi3premium
+    case psi24
+
+    public var displayName: String {
+        switch self {
+        case .psi3: return "PSI 3"
+        case .psi3premium: return "PSI 3 Premium"
+        case .psi24: return "PSI 2.4"
+        }
+    }
+
+    public var about: String {
+        switch self {
+        case .psi3: return "Scene balance per frame. Same as TLX with Color Correction and Scene Balance on."
+        case .psi3premium: return "Contrast and range fitted to each frame."
+        case .psi24: return "Better for non traditional rolls like Phoenix or expired film."
+        }
+    }
+
+    public var rpdProfileFilename: String {
+        switch self {
+        case .psi3, .psi3premium: return "rpd.pf"
+        case .psi24: return "rpd_24.pf"
+        }
+    }
+
+    public var rpdTableResource: String {
+        switch self {
+        case .psi3, .psi3premium: return "rpd.srgb52.u8"
+        case .psi24: return "rpd_24.srgb52.u8"
+        }
+    }
+}
+
+public struct EngineInfo: Codable, Equatable, Sendable {
+    public var id: String
+    public var name: String
+    public var about: String
+    public var available: Bool
+    public var reason: String?
+}
+
+public struct RollEnv: Sendable {
+    public var repoRoot: URL
+    public var tempDir: URL
+    public var eepromDir: URL?
+    public var rowLayout: RowLayout?
+    public var noFlat: Bool
+    public var useSba: Bool
+    public var useFalloff: Bool
+    public var useNra: Bool
+    public var useCitras: Bool
+    public var usePfd: Bool
+    public var psi3Ebp: Bool
+    public var ebpNoise: Bool
+    public var preferGPU: Bool
+
+    public init(
+        repoRoot: URL,
+        tempDir: URL,
+        eepromDir: URL? = nil,
+        rowLayout: RowLayout? = nil,
+        noFlat: Bool = false,
+        useSba: Bool = true,
+        useFalloff: Bool = true,
+        useNra: Bool = true,
+        useCitras: Bool = true,
+        usePfd: Bool = true,
+        psi3Ebp: Bool = false,
+        ebpNoise: Bool = true,
+        preferGPU: Bool = true
+    ) {
+        self.repoRoot = repoRoot
+        self.tempDir = tempDir
+        self.eepromDir = eepromDir
+        self.rowLayout = rowLayout
+        self.noFlat = noFlat
+        self.useSba = useSba
+        self.useFalloff = useFalloff
+        self.useNra = useNra
+        self.useCitras = useCitras
+        self.usePfd = usePfd
+        self.psi3Ebp = psi3Ebp
+        self.ebpNoise = ebpNoise
+        self.preferGPU = preferGPU
+    }
+
+    public var profilesDir: URL { repoRoot.appendingPathComponent("profiles") }
+    public var anselDir: URL { repoRoot.appendingPathComponent("oem/ansel") }
+    public var resourcesDir: URL { repoRoot.appendingPathComponent("resources") }
+
+    public static func archives(in root: URL) -> [URL] {
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else {
+            return []
+        }
+        return entries.filter { u in
+            let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
+            guard isDir else { return false }
+            let fm = FileManager.default
+            return fm.fileExists(atPath: u.appendingPathComponent("eeprom_0x52_sectionA_primary.bin").path)
+                || fm.fileExists(atPath: u.appendingPathComponent("eeprom_0x52_sectionA_backup.bin").path)
+                || fm.fileExists(atPath: u.appendingPathComponent("0.bin").path)
+        }.sorted { $0.lastPathComponent > $1.lastPathComponent }
+    }
+
+    public static func archiveSerial(of dir: URL) -> UInt64? {
+        let data = EepromLayout.loadDir(dir)
+        let decoded = EepromLayout.decode(data)
+        guard decoded.decodable else { return nil }
+        return UInt64(decoded.serial)
+    }
+
+    public static func findEepromDir(eepromRoot: URL, connectedSerial: UInt64? = nil) -> URL? {
+        let dirs = archives(in: eepromRoot)
+        guard !dirs.isEmpty else { return nil }
+        if let serial = connectedSerial,
+           let matched = dirs.first(where: { archiveSerial(of: $0) == serial }) {
+            return matched
+        }
+        return dirs.first
+    }
+}
+
+public struct RollMeta: Codable, Equatable {
+    public var ribbon: URL
+    public var irRibbon: URL?
+    public var irNoise: URL?
+    public var ir: Bool
+    public var rows: Int
+    public var cols: Int
+    public var previewScale: Int
+    public var previewRows: Int
+    public var previewCols: Int
+    public var dmin: [Double]
+    public var strips: [StripInfo]
+    public var boxes: [[Int]]
+    public var moved: Bool?
+    public var oem: Bool
+    public var oemNote: String?
+    public var dx: FilmInfo?
+    public var engines: [EngineInfo]
+    public var baseK: Int
+    public var preview: URL
+}
+
+public struct AutoframeResult: Equatable {
+    public var boxes: [[Int]]
+    public var length: Int
+    public var pitch: Int
+}
+
+public struct Orient: Codable, Equatable, Hashable, Sendable {
+    public var rotate: Int32
+    public var flipH: Bool
+    public var flipV: Bool
+
+    public init(rotate: Int32 = 0, flipH: Bool = false, flipV: Bool = false) {
+        self.rotate = rotate
+        self.flipH = flipH
+        self.flipV = flipV
+    }
+
+    public var sheetTurn: Int32 {
+        let m = posMod(Int(rotate), 360)
+        let undo: Int32
+        switch m {
+        case 90: undo = -90
+        case 270: undo = 90
+        default: undo = 0
+        }
+        let signed = (flipH != flipV) ? -undo : undo
+        return Int32(posMod(Int(signed), 360))
+    }
+
+    public func apply(_ a: ImageU16, baseK: Int) -> ImageU16 {
+        let cw = posMod(floorDiv(Int(rotate), 90), 4)
+        let k = posMod(baseK + 4 - cw, 4)
+        var out = RollEngine.rot90(a, k: k)
+        if flipH {
+            out = RollEngine.flipHorizontal(out)
+        }
+        if flipV {
+            out = RollEngine.flipVertical(out)
+        }
+        return out
+    }
+
+    public func applyU8(_ a: ImageU8, baseK: Int) -> ImageU8 {
+        let cw = posMod(floorDiv(Int(rotate), 90), 4)
+        let k = posMod(baseK + 4 - cw, 4)
+        var out = RollEngine.rot90U8(a, k: k)
+        if flipH {
+            out = RollEngine.flipHorizontalU8(out)
+        }
+        if flipV {
+            out = RollEngine.flipVerticalU8(out)
+        }
+        return out
+    }
+}
+
+public struct FrameCrop: Codable, Equatable, Sendable {
+    public var r0: Int
+    public var c0: Int
+    public var r1: Int
+    public var c1: Int
+    public var orient: Orient
+    public var adj: Adjust?
+
+    public init(r0: Int, c0: Int, r1: Int, c1: Int, orient: Orient = Orient(), adj: Adjust? = nil) {
+        self.r0 = r0
+        self.c0 = c0
+        self.r1 = r1
+        self.c1 = c1
+        self.orient = orient
+        self.adj = adj
+    }
+}
+
+public enum ExportFormat: String, Codable, CaseIterable, Sendable, Hashable {
+    case jpeg
+    case tiff
+    case raw
+    case nlp
+    case rawTiff = "raw_tiff"
+    case planar
+    case contact
+}
+
+public struct ExportRequest {
+    public var ribbonURL: URL
+    public var irRibbonURL: URL?
+    public var irNoiseURL: URL?
+    public var outDir: URL
+    public var film: FilmKind
+    public var engine: ColorEngineKind
+    public var frames: [FrameCrop]
+    public var dmin: [Double]?
+    public var formats: Set<ExportFormat>
+    public var useICE: Bool
+    public var blackPoint: Bool
+    public var rawBorders: Bool
+    public var measureInset: Float
+    public var colourLock: [Float]?
+    public var rawURL: URL?
+    public var baseK: Int
+
+    public init(
+        ribbonURL: URL,
+        irRibbonURL: URL? = nil,
+        irNoiseURL: URL? = nil,
+        outDir: URL,
+        film: FilmKind,
+        engine: ColorEngineKind = .psi3,
+        frames: [FrameCrop],
+        dmin: [Double]? = nil,
+        formats: Set<ExportFormat> = [.jpeg],
+        useICE: Bool = true,
+        blackPoint: Bool = false,
+        rawBorders: Bool = false,
+        measureInset: Float = 0.0,
+        colourLock: [Float]? = nil,
+        rawURL: URL? = nil,
+        baseK: Int = 1
+    ) {
+        self.ribbonURL = ribbonURL
+        self.irRibbonURL = irRibbonURL
+        self.irNoiseURL = irNoiseURL
+        self.outDir = outDir
+        self.film = film
+        self.engine = engine
+        self.frames = frames
+        self.dmin = dmin
+        self.formats = formats
+        self.useICE = useICE
+        self.blackPoint = blackPoint
+        self.rawBorders = rawBorders
+        self.measureInset = measureInset
+        self.colourLock = colourLock
+        self.rawURL = rawURL
+        self.baseK = baseK
+    }
+}
+
+public struct FrameFiles: Equatable, Sendable {
+    public let index: Int
+    public let jpegURL: URL?
+    public let previewURL: URL?
+    public let thumbURL: URL?
+    public let tiffURL: URL?
+    public let rawURL: URL?
+    public let nlpURL: URL?
+    public let rawTiffURL: URL?
+    public let planarURL: URL?
+    public let turnDeg: Int
+}
+
+public struct OemData {
+    public let negMatrix: Matrix3x10
+    public let posMatrix: Matrix3x10
+    public let lut: [Float]
+    public let table: Table3D
+}
+
+private final class LruCache<Key: Hashable, Value> {
+    private let capacity: Int
+    private var dict: [Key: Value] = [:]
+    private var order: [Key] = []
+
+    init(capacity: Int) {
+        self.capacity = max(1, capacity)
+    }
+
+    func get(_ key: Key) -> Value? {
+        guard let v = dict[key] else { return nil }
+        order.removeAll { $0 == key }
+        order.append(key)
+        return v
+    }
+
+    func put(_ key: Key, _ value: Value) {
+        if dict[key] != nil {
+            order.removeAll { $0 == key }
+        } else if order.count >= capacity, let oldest = order.first {
+            order.removeFirst()
+            dict.removeValue(forKey: oldest)
+        }
+        dict[key] = value
+        order.append(key)
+    }
+}
+
+final class RollRenderer {
+    let engine: ColorEngineKind
+    let grey: Bool
+    let base: [Float]
+    let flare: [Float]?
+    let rpdBalance: Balance?
+    let profilesDir: URL
+    let slide: SlidePath?
+    let oem: OemData?
+    let lut: [Float]
+    let rpdJpeg: Table3D
+    let shifts: [[Float]]?
+    let rollColour: [Float]?
+    private let lock = NSLock()
+    var colourLocked: Bool = false
+    let scpLuts: [[UInt16]]?
+    let scpSmooth: [[Float]]?
+    let tones: [[Float]]?
+    let aggr: [UInt8]?
+    let citras: Bool
+    let pfd: Bool
+    let falloff: Falloff?
+    let nra: Nra?
+    let psi3Ebp: Bool
+    let ebpNoise: Bool
+    let blackPoint: Bool
+    let measureInset: Float
+    private let tablesCache = LruCache<String, Table3D>(capacity: 16)
+    private let srgbTablesCache = LruCache<String, Table3D>(capacity: 16)
+
+    init(
+        env: RollEnv,
+        req: ExportRequest,
+        crops: [ImageU16],
+        rollFrames: [ImageU16]?
+    ) throws {
+        self.engine = req.engine
+        self.grey = req.film.isGrey
+        self.profilesDir = env.profilesDir
+        self.citras = env.useCitras
+        self.pfd = env.usePfd
+        self.psi3Ebp = env.psi3Ebp
+        self.ebpNoise = env.ebpNoise
+        self.blackPoint = req.blackPoint
+        self.measureInset = req.measureInset
+        self.lut = Colour.cachedC41Lut
+
+        let rpdJpegBytes = try PakonImageResources.loadData("rpd.srgb52.u8")
+        self.rpdJpeg = try Table3D.fromU8(n: 52, bytes: rpdJpegBytes)
+
+        var eepromDecoded: Eeprom?
+        if let dir = env.eepromDir {
+            let bins = EepromLayout.loadDir(dir)
+            let dec = EepromLayout.decode(bins)
+            if dec.decodable { eepromDecoded = dec }
+        }
+
+        let engineTableBytes = try PakonImageResources.loadData(req.engine.rpdTableResource)
+        let engineTable = try Table3D.fromU8(n: 52, bytes: engineTableBytes)
+
+        if req.film == .slide {
+            let posMat = eepromDecoded?.posMatrix ?? Colour.posMatrixDefault()
+            self.slide = try? SlidePath.load(posMatrix: posMat, profilesDir: env.profilesDir)
+            self.oem = nil
+        } else {
+            self.slide = nil
+            if let negMat = eepromDecoded?.negMatrix {
+                self.oem = OemData(negMatrix: negMat, posMatrix: eepromDecoded?.posMatrix ?? Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
+            } else if req.engine == .psi24 {
+                self.oem = OemData(negMatrix: Colour.psi24NegMatrixDefault(), posMatrix: Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
+            } else {
+                self.oem = nil
+            }
+        }
+
+        if let dm = req.dmin, dm.count == 3 {
+            self.base = dm.map(Float.init)
+        } else if let first = crops.first {
+            self.base = BalanceEngine.dmin(rgb: first)
+        } else {
+            self.base = [64000, 64000, 64000]
+        }
+
+        self.flare = nil
+
+        if req.film.isNegative, let o = self.oem {
+            if let rf = rollFrames?.first {
+                self.rpdBalance = BalanceEngine.rollBalance(rgb: rf, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
+            } else if let c0 = crops.first {
+                self.rpdBalance = BalanceEngine.rollBalance(rgb: c0, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
+            } else {
+                self.rpdBalance = nil
+            }
+        } else {
+            self.rpdBalance = nil
+        }
+
+        if req.film.isNegative && env.useSba, let o = self.oem, !crops.isEmpty {
+            let sb = BalanceEngine.nativeSceneBalance(
+                crops: crops,
+                matrix: o.negMatrix,
+                lut: self.lut,
+                sceneDmin: req.dmin,
+                premium: req.engine == .psi3premium
+            )
+            self.shifts = sb.shifts
+            self.scpLuts = sb.scpLuts
+            self.scpSmooth = sb.scpLuts.map { Colour.smoothScp($0, width: 9) }
+            self.tones = sb.tones
+            self.aggr = sb.aggr
+        } else {
+            self.shifts = nil
+            self.scpLuts = nil
+            self.scpSmooth = nil
+            self.tones = nil
+            self.aggr = nil
+        }
+
+        if let lock = req.colourLock, lock.count == 3 {
+            self.rollColour = lock
+            self.colourLocked = true
+        } else if let shifts = self.shifts, !shifts.isEmpty {
+            var s0: Float = 0, s1: Float = 0, s2: Float = 0
+            for sh in shifts {
+                let m = (sh[0] + sh[1] + sh[2]) / 3.0
+                s0 += sh[0] - m
+                s1 += sh[1] - m
+                s2 += sh[2] - m
+            }
+            let nf = Float(shifts.count)
+            self.rollColour = [s0 / nf, s1 / nf, s2 / nf]
+            self.colourLocked = false
+        } else {
+            self.rollColour = nil
+            self.colourLocked = false
+        }
+
+        if env.useFalloff && req.film.isNegative && (req.engine == .psi3 || req.engine == .psi3premium) {
+            self.falloff = Self.loadFalloff(repoRoot: env.repoRoot)
+        } else {
+            self.falloff = nil
+        }
+
+        if env.useNra && req.film.isNegative && (req.engine == .psi3 || req.engine == .psi3premium) {
+            self.nra = try? Nra.load(anselDir: env.anselDir)
+        } else {
+            self.nra = nil
+        }
+    }
+
+    private static func loadFalloff(repoRoot: URL) -> Falloff? {
+        let p = repoRoot.appendingPathComponent("oem/ansel/falloff/falloff-srcType-SUC-NEGATIVE_35-NO.dpi")
+        guard let text = try? String(contentsOf: p, encoding: .utf8) else {
+            return nil
+        }
+        var scale: Float?
+        var maxV: Float?
+        var stops: Float?
+        for rawLine in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard parts.count == 2 else { continue }
+            let key = parts[0].lowercased()
+            if key == "scale" { scale = Float(parts[1]) }
+            if key == "max" { maxV = Float(parts[1]) }
+            if key == "stops" { stops = Float(parts[1]) }
+        }
+        if let sc = scale, let mx = maxV, let st = stops {
+            return Falloff(scale: sc, max: mx, stops: st)
+        }
+        return nil
+    }
+
+    func setColourLock(_ on: Bool) {
+        lock.lock()
+        colourLocked = on
+        lock.unlock()
+    }
+
+    func isColourLocked() -> Bool {
+        lock.lock()
+        let v = colourLocked
+        lock.unlock()
+        return v
+    }
+
+    func tableFor(base: Table3D, profileURL: URL, adj: Adjust) throws -> Table3D {
+        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)"
+        lock.lock()
+        if let cached = tablesCache.get(key) {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone)
+        lock.lock()
+        tablesCache.put(key, built)
+        lock.unlock()
+        return built
+    }
+
+    func srgbTableFor(adj: Adjust) throws -> Table3D {
+        let key = "srgb_\(adj.saturation)_\(adj.tone.rawValue)"
+        lock.lock()
+        if let cached = srgbTablesCache.get(key) {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let built = try ICC.srgbAdjustTable(folder: profilesDir, saturation: adj.saturation, tone: adj.tone, n: 33)
+        lock.lock()
+        srgbTablesCache.put(key, built)
+        lock.unlock()
+        return built
+    }
+
+    func balanceOf(frameIndex i: Int) -> Balance? {
+        if let shifts = shifts, i < shifts.count {
+            var o = shifts[i]
+            if isColourLocked(), let c = rollColour {
+                let n = (o[0] + o[1] + o[2]) / 3.0
+                o = [n + c[0], n + c[1], n + c[2]]
+            }
+            return Balance(gain: [1, 1, 1], offset: o)
+        }
+        return rpdBalance
+    }
+
+    func toneOf(frameIndex i: Int) -> ToneScale? {
+        guard let tones = tones, i < tones.count else { return nil }
+        let t = tones[i]
+        if !citras { return .point(t) }
+        let low = aggr.flatMap { i < $0.count ? $0[i] < 2 : nil } ?? false
+        if low { return .ast(t) }
+        return pfd ? .pfd(t) : .citras(t)
+    }
+
+    func field(frameIndex i: Int, part: ImageU16, adj: Adjust?) -> [Float]? {
+        guard let o = oem else { return nil }
+        var a = adj ?? Adjust()
+        a.contrast = 0
+        return Colour.rpdField(rgb: part, matrix: o.negMatrix, lut: o.lut, scpF: scpSmooth, bal: balanceOf(frameIndex: i), adj: a.cleaned)
+    }
+
+    func decisionsFrom(baseField: [Float], width: Int, height: Int, adj: Adjust?) -> HqParams? {
+        guard engine == .psi24 && !grey else { return nil }
+        return PSI24.hqDecisionsShifted(base: baseField, width: width, height: height, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
+    }
+
+    func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind) throws -> (Picture16, ImageU8) {
+        if film == .slide {
+            if let sp = slide {
+                let out: ImageU16
+                if let a = adj?.cleaned {
+                    let rommProfile = profilesDir.appendingPathComponent("romm.pf")
+                    let tbl = (a.saturation != 0 || a.tone != .none)
+                        ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
+                        : sp.romm
+                    out = Slide.renderSlideAdjusted(rgb: part, slidePath: sp, flare: flare, adj: a, table: tbl)
+                } else {
+                    out = Slide.renderSlide(rgb: part, slidePath: sp, flare: flare)
+                }
+                let pic = Picture16.rgb(out)
+                return (pic, Output.toU8(pic))
+            }
+            let pic = Picture16.rgb(part)
+            return (pic, Output.toU8(pic))
+        }
+
+        guard let o = oem else {
+            let pos = Fallback.invertC41(rgb: part, base: base, lut: lut)
+            let pic: Picture16 = grey ? .grey(Colour.toGrey(pos)) : .rgb(pos)
+            let u8 = grey ? Output.toU8(pic) : Fallback.renderJpeg(rgb: pos, rpdTable: rpdJpeg)
+            return (pic, u8)
+        }
+
+        if engine == .psi24 && !grey {
+            let f = field(frameIndex: i, part: part, adj: adj) ?? []
+            let w = part.cols, h = part.rows
+            let opts = HqOptions(lossModel: true, noiseFilter: ebpNoise)
+            var img: ImageU16
+            if let d = decisions {
+                img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: d, opts: opts)
+            } else if measureInset > 0.0 {
+                let dy = Output.insetPx(h, inset: measureInset)
+                let dx = Output.insetPx(w, inset: measureInset)
+                if (dy > 0 || dx > 0) && h > 2 * dy && w > 2 * dx {
+                    let iw = w - 2 * dx, ih = h - 2 * dy
+                    var insetF = [Float](repeating: 0, count: ih * iw * 3)
+                    for y in 0..<ih {
+                        let sOff = ((y + dy) * w + dx) * 3
+                        let dOff = y * iw * 3
+                        insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: f[sOff..<(sOff + iw * 3)])
+                    }
+                    var q = PSI24.preEbp(rpd: insetF, width: iw, height: ih)
+                    let params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
+                    img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: params, opts: opts)
+                } else {
+                    img = PSI24.renderHq(rpd: f, width: w, height: h, gamma: .auto(cap: PSI24.gammaCap), opts: opts).0
+                }
+            } else {
+                img = PSI24.renderHq(rpd: f, width: w, height: h, gamma: .auto(cap: PSI24.gammaCap), opts: opts).0
+            }
+
+            if let c = adj?.contrast, c != 0 {
+                PSI24.applyContrast(&img, contrast: c)
+            }
+            if let a = adj, (a.saturation != 0 || a.tone != .none) {
+                let tbl = try srgbTableFor(adj: a)
+                ICC.applySrgbTable(&img, table: tbl)
+            }
+            let u8Data = img.data.map { UInt8((UInt32($0) + 128) / 257) }
+            let u8 = ImageU8(rows: img.rows, cols: img.cols, channels: 3, data: u8Data)
+            return (.rgb(img), u8)
+        }
+
+        // PSI 3 / PSI 3 Premium / B&W table render
+        let tbl: Table3D
+        if let a = adj, (a.saturation != 0 || a.tone != .none) {
+            tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
+        } else {
+            tbl = o.table
+        }
+        var out = Colour.renderOemScp(
+            rgb: part,
+            matrix: o.negMatrix,
+            lut: o.lut,
+            table: tbl,
+            scpU: scpLuts,
+            bal: balanceOf(frameIndex: i),
+            falloff: falloff,
+            tone: toneOf(frameIndex: i),
+            nra: nra,
+            adj: adj,
+            grey: grey
+        )
+        if psi3Ebp && !grey {
+            _ = EBP.applyToSrgb16(&out, gamma: .auto(cap: PSI24.gammaCap))
+            let u8Data = out.data.map { UInt8((UInt32($0) + 128) / 257) }
+            return (.rgb(out), ImageU8(rows: out.rows, cols: out.cols, channels: 3, data: u8Data))
+        }
+        let keepColour = (adj?.tone ?? .none) != Tone.none
+        let pic: Picture16 = (grey && !keepColour) ? .grey(Colour.toGrey(out)) : .rgb(out)
+        return (pic, Output.toU8(pic))
+    }
+}
+
+public final class RollPreviewer {
+    public static let previewMaxPx = 1000
+
+    private let meta: RollMeta
+    private let film: FilmKind
+    private let ribbonURL: URL
+    private let irRibbonURL: URL?
+    private let irNoise: [Float]
+    private let baseK: Int
+    private let useICE: Bool
+    private let dpi: UInt32
+    private let renderer: RollRenderer
+    private let lock = NSLock()
+    private let bigCache = LruCache<Int, (ImageU16, ImageU8?, [Float]?)>(capacity: 8)
+    private var smallParts: [ImageU16] = []
+    private var fullDecisions: [HqParams?] = []
+
+    fileprivate init(
+        meta: RollMeta,
+        film: FilmKind,
+        ribbonURL: URL,
+        irRibbonURL: URL?,
+        irNoise: [Float],
+        baseK: Int,
+        useICE: Bool,
+        dpi: UInt32,
+        renderer: RollRenderer,
+        smallParts: [ImageU16],
+        fullDecisions: [HqParams?]
+    ) {
+        self.meta = meta
+        self.film = film
+        self.ribbonURL = ribbonURL
+        self.irRibbonURL = irRibbonURL
+        self.irNoise = irNoise
+        self.baseK = baseK
+        self.useICE = useICE
+        self.dpi = dpi
+        self.renderer = renderer
+        self.smallParts = smallParts
+        self.fullDecisions = fullDecisions
+    }
+
+    public func setColourLock(_ on: Bool) {
+        renderer.setColourLock(on)
+    }
+
+    public func frameJpeg(index i: Int, size: String, crop: FrameCrop, original: Bool = false) throws -> Data {
+        let imgU8: ImageU8
+        if original {
+            let part = try loadSmallPart(index: i, crop: crop)
+            let rawTurned = crop.orient.apply(part, baseK: baseK)
+            imgU8 = Output.toU8(.rgb(rawTurned))
+        } else if size == "big" {
+            let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
+            let decisions: HqParams?
+            if let bf = origBase, renderer.engine == .psi24 && !renderer.grey {
+                decisions = renderer.decisionsFrom(baseField: bf, width: fullPart.cols, height: fullPart.rows, adj: crop.adj)
+            } else {
+                decisions = fullDecisions[safe: i] ?? nil
+            }
+            let (_, rendered) = try renderer.render(frameIndex: i, part: fullPart, adj: crop.adj, decisions: decisions, film: film)
+            imgU8 = crop.orient.applyU8(rendered, baseK: baseK)
+        } else {
+            let part = try loadSmallPart(index: i, crop: crop)
+            let dec = fullDecisions[safe: i] ?? nil
+            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: crop.adj, decisions: dec, film: film)
+            imgU8 = crop.orient.applyU8(rendered, baseK: baseK)
+        }
+        return try Output.jpegBytes(img: imgU8, quality: 88, film: nil)
+    }
+
+    public func frameCGImage(index i: Int, size: String, crop: FrameCrop, original: Bool = false) throws -> CGImage? {
+        let imgU8: ImageU8
+        if original {
+            let part = try loadSmallPart(index: i, crop: crop)
+            imgU8 = Output.toU8(.rgb(crop.orient.apply(part, baseK: baseK)))
+        } else if size == "big" {
+            let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
+            let decisions: HqParams?
+            if let bf = origBase, renderer.engine == .psi24 && !renderer.grey {
+                decisions = renderer.decisionsFrom(baseField: bf, width: fullPart.cols, height: fullPart.rows, adj: crop.adj)
+            } else {
+                decisions = fullDecisions[safe: i] ?? nil
+            }
+            let (_, rendered) = try renderer.render(frameIndex: i, part: fullPart, adj: crop.adj, decisions: decisions, film: film)
+            imgU8 = crop.orient.applyU8(rendered, baseK: baseK)
+        } else {
+            let part = try loadSmallPart(index: i, crop: crop)
+            let dec = fullDecisions[safe: i] ?? nil
+            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: crop.adj, decisions: dec, film: film)
+            imgU8 = crop.orient.applyU8(rendered, baseK: baseK)
+        }
+        return Output.cgImage(fromRGB8: imgU8)
+    }
+
+    private func loadSmallPart(index i: Int, crop: FrameCrop) throws -> ImageU16 {
+        let rawBox = meta.boxes[safe: i]
+        let sameBox = rawBox.map { $0[0] == crop.r0 && $0[1] == crop.c0 && $0[2] == crop.r1 && $0[3] == crop.c1 } ?? false
+        if sameBox, i < smallParts.count {
+            return smallParts[i]
+        }
+        let full = try RollEngine.extractCleanedCrop(ribbonURL: ribbonURL, irURL: useICE ? irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: crop, useICE: useICE)
+        let step = max(full.rows / Self.previewMaxPx, full.cols / Self.previewMaxPx, 1)
+        return RollEngine.downsample(full, step: step)
+    }
+
+    private func loadBigPart(index i: Int, crop: FrameCrop) throws -> (ImageU16, [Float]?) {
+        lock.lock()
+        if let cached = bigCache.get(i) {
+            lock.unlock()
+            return (cached.0, cached.2)
+        }
+        lock.unlock()
+
+        let full = try RollEngine.extractCleanedCrop(ribbonURL: ribbonURL, irURL: useICE ? irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: crop, useICE: useICE)
+        let maxSide = max(full.rows, full.cols)
+        let resized: ImageU16
+        if maxSide > Self.previewMaxPx {
+            let step = max(full.rows / Self.previewMaxPx, full.cols / Self.previewMaxPx, 1)
+            resized = RollEngine.downsample(full, step: step)
+        } else {
+            resized = full
+        }
+        let baseF = renderer.field(frameIndex: i, part: resized, adj: nil)
+        lock.lock()
+        bigCache.put(i, (resized, nil, baseF))
+        lock.unlock()
+        return (resized, baseF)
+    }
+}
+
+public enum RollEngine {
+    public static func engines(env: RollEnv, film: FilmKind) -> [EngineInfo] {
+        let hasEeprom = env.eepromDir != nil
+        return ColorEngineKind.allCases.map { kind in
+            let avail: Bool
+            let reason: String?
+            if film == .slide {
+                avail = true; reason = nil
+            } else if kind == .psi24 {
+                avail = true; reason = nil
+            } else {
+                avail = hasEeprom
+                reason = hasEeprom ? nil : "Needs scanner calibration (EEPROM archive)"
+            }
+            return EngineInfo(id: kind.rawValue, name: kind.displayName, about: kind.about, available: avail, reason: reason)
+        }
+    }
+
+    public static func downsample(_ img: ImageU16, step: Int) -> ImageU16 {
+        if step <= 1 { return img }
+        let ny = stride(from: 0, to: img.rows, by: step).map { $0 }
+        let nx = stride(from: 0, to: img.cols, by: step).map { $0 }
+        var out = ImageU16(rows: ny.count, cols: nx.count, channels: img.channels)
+        for (dy, sy) in ny.enumerated() {
+            for (dx, sx) in nx.enumerated() {
+                for c in 0..<img.channels {
+                    out[dy, dx, c] = img[sy, sx, c]
+                }
+            }
+        }
+        return out
+    }
+
+    public static func rot90(_ a: ImageU16, k: Int) -> ImageU16 {
+        let kk = posMod(k, 4)
+        let h = a.rows, w = a.cols, c = a.channels
+        switch kk {
+        case 0: return a
+        case 1:
+            var out = ImageU16(rows: w, cols: h, channels: c)
+            for y in 0..<h {
+                for x in 0..<w {
+                    for ch in 0..<c { out[w - 1 - x, y, ch] = a[y, x, ch] }
+                }
+            }
+            return out
+        case 2:
+            var out = ImageU16(rows: h, cols: w, channels: c)
+            for y in 0..<h {
+                for x in 0..<w {
+                    for ch in 0..<c { out[h - 1 - y, w - 1 - x, ch] = a[y, x, ch] }
+                }
+            }
+            return out
+        default:
+            var out = ImageU16(rows: w, cols: h, channels: c)
+            for y in 0..<h {
+                for x in 0..<w {
+                    for ch in 0..<c { out[x, h - 1 - y, ch] = a[y, x, ch] }
+                }
+            }
+            return out
+        }
+    }
+
+    public static func rot90U8(_ a: ImageU8, k: Int) -> ImageU8 {
+        let kk = posMod(k, 4)
+        let h = a.rows, w = a.cols, c = a.channels
+        switch kk {
+        case 0: return a
+        case 1:
+            var out = ImageU8(rows: w, cols: h, channels: c)
+            for y in 0..<h {
+                for x in 0..<w {
+                    for ch in 0..<c { out[w - 1 - x, y, ch] = a[y, x, ch] }
+                }
+            }
+            return out
+        case 2:
+            var out = ImageU8(rows: h, cols: w, channels: c)
+            for y in 0..<h {
+                for x in 0..<w {
+                    for ch in 0..<c { out[h - 1 - y, w - 1 - x, ch] = a[y, x, ch] }
+                }
+            }
+            return out
+        default:
+            var out = ImageU8(rows: w, cols: h, channels: c)
+            for y in 0..<h {
+                for x in 0..<w {
+                    for ch in 0..<c { out[x, h - 1 - y, ch] = a[y, x, ch] }
+                }
+            }
+            return out
+        }
+    }
+
+    public static func flipHorizontal(_ a: ImageU16) -> ImageU16 {
+        var out = ImageU16(rows: a.rows, cols: a.cols, channels: a.channels)
+        for y in 0..<a.rows {
+            for x in 0..<a.cols {
+                for c in 0..<a.channels { out[y, a.cols - 1 - x, c] = a[y, x, c] }
+            }
+        }
+        return out
+    }
+
+    public static func flipVertical(_ a: ImageU16) -> ImageU16 {
+        var out = ImageU16(rows: a.rows, cols: a.cols, channels: a.channels)
+        for y in 0..<a.rows {
+            for x in 0..<a.cols {
+                for c in 0..<a.channels { out[a.rows - 1 - y, x, c] = a[y, x, c] }
+            }
+        }
+        return out
+    }
+
+    public static func flipHorizontalU8(_ a: ImageU8) -> ImageU8 {
+        var out = ImageU8(rows: a.rows, cols: a.cols, channels: a.channels)
+        for y in 0..<a.rows {
+            for x in 0..<a.cols {
+                for c in 0..<a.channels { out[y, a.cols - 1 - x, c] = a[y, x, c] }
+            }
+        }
+        return out
+    }
+
+    public static func flipVerticalU8(_ a: ImageU8) -> ImageU8 {
+        var out = ImageU8(rows: a.rows, cols: a.cols, channels: a.channels)
+        for y in 0..<a.rows {
+            for x in 0..<a.cols {
+                for c in 0..<a.channels { out[a.rows - 1 - y, x, c] = a[y, x, c] }
+            }
+        }
+        return out
+    }
+
+    public static func prescan(
+        env: RollEnv,
+        rawURL: URL,
+        film: FilmKind,
+        format: FrameFormat,
+        progress: ((String, Double) -> Void)? = nil
+    ) throws -> RollMeta {
+        let emit: (String, Double) -> Void = { step, pct in
+            progress?(step, roundTiesEven(pct * 1000.0) / 1000.0)
+        }
+        let ribOpts = RibbonOptions(layout: env.rowLayout, eepromDir: env.eepromDir, noFlat: env.noFlat)
+        var rib = try RibbonBuilder.build(rawURL: rawURL, options: ribOpts) { step, frac in
+            emit(step, 0.55 * frac)
+        }
+
+        let plan = Strips.planForRaw(rawURL, rows: rib.rgb.rows, rowSamples: rib.info.layout.rowSamples)
+        var strips = plan?.strips ?? []
+        if let pl = plan, pl.repacked {
+            var packedRgb = ImageU16(rows: 0, cols: rib.rgb.cols, channels: 3)
+            var totalRows = 0
+            for r in pl.ranges { totalRows += r.count }
+            packedRgb.data.reserveCapacity(totalRows * rib.rgb.cols * 3)
+            for r in pl.ranges {
+                let sl = rib.rgb.sliceRows(r)
+                packedRgb.data.append(contentsOf: sl.data)
+            }
+            packedRgb.rows = totalRows
+            rib.rgb = packedRgb
+
+            if let ir = rib.ir {
+                var packedIr = PlaneU16(rows: totalRows, cols: ir.cols)
+                var pos = 0
+                for r in pl.ranges {
+                    for y in r {
+                        let sOff = y * ir.cols
+                        let dOff = pos * ir.cols
+                        packedIr.data.replaceSubrange(dOff..<(dOff + ir.cols), with: ir.data[sOff..<(sOff + ir.cols)])
+                        pos += 1
+                    }
+                }
+                rib.ir = packedIr
+            }
+        } else if let pl = plan {
+            strips = pl.strips
+        }
+
+        emit("Framing", 0.65)
+        let (starts, length, _) = Strips.frameStrips(rgb: rib.rgb, strips: strips, positive: !film.isNegative, format: format)
+        let cols = rib.rgb.cols
+        let boxes = starts.map { [$0, 0, min($0 + length, rib.rgb.rows), cols] }
+
+        let dmin = BalanceEngine.dmin(rgb: rib.rgb)
+
+        try FileManager.default.createDirectory(at: env.tempDir, withIntermediateDirectories: true)
+        emit("Saving ribbon", 0.72)
+        let ribbonFile = env.tempDir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribbonFile, rib.rgb)
+
+        var irFile: URL?
+        var irNoiseFile: URL?
+        if let ir = rib.ir, let fj = rib.flat {
+            let irF = env.tempDir.appendingPathComponent("ir_ribbon.npy")
+            try Npy.writePlaneU16(irF, ir)
+            let noiseF = env.tempDir.appendingPathComponent("ir_noise.npy")
+            try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
+            irFile = irF
+            irNoiseFile = noiseF
+        }
+
+        emit("Rendering preview strip", 0.85)
+        let previewScale = max(rib.rgb.rows / 3000, cols / 400, 1)
+        let small = downsample(rib.rgb, step: previewScale)
+        let previewRGB: ImageU8
+        let rpdTable = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+        if film.isNegative {
+            let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
+            let j = Fallback.renderJpeg(rgb: inv, rpdTable: rpdTable)
+            if film.isGrey {
+                var gData = [UInt8](repeating: 0, count: j.rows * j.cols * 3)
+                for i in 0..<(j.rows * j.cols) {
+                    let yVal = UInt8(min(max(0.2126 * Float(j.data[3 * i]) + 0.7152 * Float(j.data[3 * i + 1]) + 0.0722 * Float(j.data[3 * i + 2]), 0), 255))
+                    gData[3 * i] = yVal; gData[3 * i + 1] = yVal; gData[3 * i + 2] = yVal
+                }
+                previewRGB = ImageU8(rows: j.rows, cols: j.cols, channels: 3, data: gData)
+            } else {
+                previewRGB = j
+            }
+        } else {
+            previewRGB = Output.toU8(.rgb(small))
+        }
+        let previewURL = env.tempDir.appendingPathComponent("preview.jpg")
+        try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
+
+        let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot))
+        let dxFilm: FilmInfo? = FilmMetadata.codeForRaw(rawURL).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) }
+
+        emit("Done", 1.0)
+        return RollMeta(
+            ribbon: ribbonFile,
+            irRibbon: irFile,
+            irNoise: irNoiseFile,
+            ir: rib.ir != nil,
+            rows: rib.rgb.rows,
+            cols: rib.rgb.cols,
+            previewScale: previewScale,
+            previewRows: previewRGB.rows,
+            previewCols: previewRGB.cols,
+            dmin: dmin.map(Double.init),
+            strips: strips,
+            boxes: boxes,
+            moved: plan?.moved != nil,
+            oem: env.eepromDir != nil,
+            oemNote: env.eepromDir == nil ? "No EEPROM archive found" : nil,
+            dx: dxFilm,
+            engines: engines(env: env, film: film),
+            baseK: 1,
+            preview: previewURL
+        )
+    }
+
+    public static func autoframe(ribbonURL: URL, film: FilmKind, format: FrameFormat, strips: [StripInfo]) throws -> AutoframeResult {
+        let rib = try Npy.readImageU16(ribbonURL)
+        let (starts, length, pitch) = Strips.frameStrips(rgb: rib, strips: strips, positive: !film.isNegative, format: format)
+        let cols = rib.cols
+        let boxes = starts.map { [$0, 0, min($0 + length, rib.rows), cols] }
+        return AutoframeResult(boxes: boxes, length: length, pitch: pitch)
+    }
+
+    public static func measureInterframeDmin(rgb: ImageU16, frameRows: [(Int, Int)]) -> [Double]? {
+        let cols = rgb.cols
+        guard frameRows.count >= 2, cols >= 10 else { return nil }
+        let sorted = frameRows.sorted { $0.0 < $1.0 }
+        let c0 = cols / 5
+        let c1 = max(c0 + 1, cols - c0)
+        var perGap: [[Float]] = [[], [], []]
+        for idx in 0..<(sorted.count - 1) {
+            let gapStart = sorted[idx].1
+            let gapEnd = sorted[idx + 1].0
+            if gapEnd < gapStart + 6 { continue }
+            let trim = max((gapEnd - gapStart) / 5, 1)
+            let r0 = gapStart + trim
+            let r1 = gapEnd - trim
+            if r1 <= r0 { continue }
+            var ch: [[Float]] = [[], [], []]
+            for r in r0..<r1 {
+                var x = c0
+                while x < c1 {
+                    for c in 0..<3 {
+                        let v = Float(rgb[r, x, c])
+                        if v > 4000.0 && v < 63000.0 { ch[c].append(v) }
+                    }
+                    x += 4
+                }
+            }
+            if ch.allSatisfy({ !$0.isEmpty }) {
+                for c in 0..<3 { perGap[c].append(Stats.median(&ch[c])) }
+            }
+        }
+        if perGap[0].isEmpty { return nil }
+        return (0..<3).map { Double(Stats.median(&perGap[$0])) }
+    }
+
+    public static func measureRollRedDensityScale(rgb: ImageU16, frameRows: [(Int, Int)]) -> Double {
+        let targetRedSpanRatio = 0.95
+        let maxRedDensityScale = 2.2
+        let minRefSpan = 0.15
+        let minRedSpan = 0.05
+        let rows = rgb.rows, cols = rgb.cols
+        if frameRows.isEmpty || cols < 10 { return 1.0 }
+        let c0 = cols / 10, c1 = max(c0 + 1, cols - c0)
+        let stepC = max((c1 - c0) / 64, 1)
+        var spansR: [Float] = []
+        var spansRef: [Float] = []
+
+        for (rawA, rawB) in frameRows {
+            let a = min(rawA, rows), b = min(rawB, rows)
+            if b <= a + 10 { continue }
+            let h = b - a
+            let r0 = a + h / 10, r1 = max(r0 + 1, b - h / 10)
+            let stepR = max((r1 - r0) / 64, 1)
+            var ch: [[Float]] = [[], [], []]
+            var r = r0
+            while r < r1 {
+                var x = c0
+                while x < c1 {
+                    let p0 = rgb[r, x, 0], p1 = rgb[r, x, 1], p2 = rgb[r, x, 2]
+                    if p0 < 63000 && p1 < 63000 && p2 < 63000 {
+                        ch[0].append(max(Float(p0) - rawBlack, 1.0))
+                        ch[1].append(max(Float(p1) - rawBlack, 1.0))
+                        ch[2].append(max(Float(p2) - rawBlack, 1.0))
+                    }
+                    x += stepC
+                }
+                r += stepR
+            }
+            let n = ch[0].count
+            if n < 16 { continue }
+            let loIdx = (n * 2) / 100
+            let hiIdx = ((n - 1) * 98) / 100
+            var span = [0.0, 0.0, 0.0]
+            for c in 0..<3 {
+                let lo = Double(Stats.kth(&ch[c], loIdx))
+                let hi = Double(Stats.kth(&ch[c], hiIdx))
+                span[c] = max(0.0, log10(max(hi, 1.0) / max(lo, 1.0)))
+            }
+            let refSpan = 0.5 * (span[1] + span[2])
+            if refSpan >= minRefSpan && span[0] >= minRedSpan {
+                spansR.append(Float(span[0]))
+                spansRef.append(Float(refSpan))
+            }
+        }
+        if spansR.isEmpty { return 1.0 }
+        let medR = Double(Stats.median(&spansR))
+        let medRef = Double(Stats.median(&spansRef))
+        if medRef <= 0.0 || medR <= 0.0 { return 1.0 }
+        return min(max(targetRedSpanRatio / (medR / medRef), 1.0), maxRedDensityScale)
+    }
+
+    public static func extractCleanedCrop(
+        ribbonURL: URL,
+        irURL: URL?,
+        irNoise: [Float],
+        dpi: UInt32,
+        crop: FrameCrop,
+        useICE: Bool,
+        preferGPU: Bool = true
+    ) throws -> ImageU16 {
+        let rawSlice = try Npy.readImageU16Rows(ribbonURL, rows: crop.r0..<crop.r1)
+        let part = rawSlice.slice(yRange: 0..<rawSlice.rows, xRange: crop.c0..<crop.c1)
+        if useICE, let irURL = irURL {
+            let irSlice = try Npy.readPlaneU16Rows(irURL, rows: crop.r0..<crop.r1)
+            var irPart = PlaneU16(rows: irSlice.rows, cols: max(0, min(crop.c1, irSlice.cols) - max(0, crop.c0)))
+            let xc0 = max(0, crop.c0)
+            for y in 0..<irPart.rows {
+                for x in 0..<irPart.cols {
+                    irPart[y, x] = irSlice[y, xc0 + x]
+                }
+            }
+            let noiseSlice = Array(irNoise[xc0..<min(irNoise.count, xc0 + irPart.cols)])
+            let (cleaned, _) = ICE.cleanFrame(raw: part, ir: irPart, irNoise: noiseSlice, dpi: dpi, preferGPU: preferGPU)
+            return cleaned
+        }
+        return part
+    }
+
+    public static func previewer(
+        env: RollEnv,
+        req: ExportRequest,
+        meta: RollMeta,
+        progress: ((String, Double) -> Void)? = nil
+    ) throws -> RollPreviewer {
+        progress?("Preparing previews", 0.0)
+        let irNoise: [Float]
+        if let u = req.irNoiseURL {
+            irNoise = (try? Npy.readF32(u)) ?? []
+        } else {
+            irNoise = []
+        }
+
+        let ribHeader = try Npy.mapRead(req.ribbonURL)
+        let ribbonCols = ribHeader.shape.count >= 2 ? ribHeader.shape[1] : meta.cols
+        let dpi = ICE.pakonDpi(width: ribbonCols)
+
+        var smallParts: [ImageU16] = []
+        smallParts.reserveCapacity(req.frames.count)
+        for (i, f) in req.frames.enumerated() {
+            let full = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: f, useICE: req.useICE, preferGPU: env.preferGPU)
+            let step = max(full.rows / RollPreviewer.previewMaxPx, full.cols / RollPreviewer.previewMaxPx, 1)
+            smallParts.append(downsample(full, step: step))
+            progress?("Prepared \(i + 1)/\(req.frames.count)", 0.4 * Double(i + 1) / Double(max(1, req.frames.count)))
+        }
+
+        let renderer = try RollRenderer(env: env, req: req, crops: smallParts, rollFrames: smallParts)
+        let fullDecisions = [HqParams?](repeating: nil, count: req.frames.count)
+
+        progress?("Ready", 1.0)
+        return RollPreviewer(
+            meta: meta,
+            film: req.film,
+            ribbonURL: req.ribbonURL,
+            irRibbonURL: req.irRibbonURL,
+            irNoise: irNoise,
+            baseK: req.baseK,
+            useICE: req.useICE,
+            dpi: dpi,
+            renderer: renderer,
+            smallParts: smallParts,
+            fullDecisions: fullDecisions
+        )
+    }
+
+    public static func exportFrames(
+        env: RollEnv,
+        req: ExportRequest,
+        progress: ((String, Double) -> Void)? = nil
+    ) throws -> [FrameFiles] {
+        try FileManager.default.createDirectory(at: req.outDir, withIntermediateDirectories: true)
+        let irNoise: [Float] = req.irNoiseURL.flatMap { try? Npy.readF32($0) } ?? []
+        let ribArr = try Npy.mapRead(req.ribbonURL)
+        let ribbonCols = ribArr.shape.count >= 2 ? ribArr.shape[1] : 2000
+        let dpi = ICE.pakonDpi(width: ribbonCols)
+
+        progress?("Balancing roll", 0.05)
+        var cropsForBalance: [ImageU16] = []
+        cropsForBalance.reserveCapacity(req.frames.count)
+        for f in req.frames {
+            let full = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: f, useICE: req.useICE, preferGPU: env.preferGPU)
+            let step = max(full.rows / 600, full.cols / 600, 1)
+            cropsForBalance.append(downsample(full, step: step))
+        }
+
+        let renderer = try RollRenderer(env: env, req: req, crops: cropsForBalance, rollFrames: cropsForBalance)
+        let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot))
+        let dxFilm = req.rawURL.flatMap { FilmMetadata.codeForRaw($0).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) } }
+
+        // Optional interframe Dmin & C-41 red density scale for linear DNG / NLP
+        var interframeDmin = req.dmin
+        var redScale = 1.0
+        if req.formats.contains(.raw) || req.formats.contains(.nlp) {
+            let fullRib = try Npy.readImageU16(req.ribbonURL)
+            let rowPairs = req.frames.map { ($0.r0, $0.r1) }
+            if let ifd = measureInterframeDmin(rgb: fullRib, frameRows: rowPairs) {
+                interframeDmin = ifd
+            }
+            if req.film == .c41 {
+                redScale = measureRollRedDensityScale(rgb: fullRib, frameRows: rowPairs)
+            }
+        }
+
+        let fmtDirs: [ExportFormat: String] = [
+            .jpeg: "jpeg", .tiff: "tiff", .raw: "raw", .nlp: "nlp", .rawTiff: "raw_tiff", .planar: "planar"
+        ]
+        for (fmt, sub) in fmtDirs where req.formats.contains(fmt) {
+            try FileManager.default.createDirectory(at: req.outDir.appendingPathComponent(sub), withIntermediateDirectories: true)
+        }
+        if req.formats.contains(.raw) {
+            let dcpURL = req.outDir.appendingPathComponent("raw/Pakon_F135_NegativeLabPro.dcp")
+            try Output.writePakonF135Dcp(url: dcpURL)
+        }
+
+        let total = req.frames.count
+        var results = [FrameFiles?](repeating: nil, count: total)
+        let memBudget: Int64 = req.useICE ? 750 * 1024 * 1024 : 500 * 1024 * 1024
+        let physMem = Int64(ProcessInfo.processInfo.physicalMemory)
+        let maxWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, Int(max(1, (physMem / 2) / memBudget))))
+        let sem = DispatchSemaphore(value: maxWorkers)
+        let queue = DispatchQueue(label: "pakon.export", attributes: .concurrent)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var firstError: Error?
+        var finished = 0
+
+        for (i, crop) in req.frames.enumerated() {
+            sem.wait()
+            group.enter()
+            queue.async {
+                defer {
+                    sem.signal()
+                    group.leave()
+                }
+                do {
+                    let full = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: crop, useICE: req.useICE, preferGPU: env.preferGPU)
+                    let (pos16, u8) = try renderer.render(frameIndex: i, part: full, adj: crop.adj, film: req.film)
+                    let numStr = String(format: "frame_%02d", i + 1)
+
+                    var jpegURL: URL?
+                    if req.formats.contains(.jpeg) || req.formats.contains(.contact) {
+                        let turnedU8 = crop.orient.applyU8(u8, baseK: req.baseK)
+                        if req.formats.contains(.jpeg) {
+                            let url = req.outDir.appendingPathComponent("jpeg/\(numStr).jpg")
+                            try Output.writeJpeg(url: url, img: turnedU8, quality: 92, film: dxFilm)
+                            jpegURL = url
+                        } else {
+                            let tmpJpg = env.tempDir.appendingPathComponent("cs_\(numStr).jpg")
+                            try Output.writeJpeg(url: tmpJpg, img: turnedU8, quality: 92, film: dxFilm)
+                            jpegURL = tmpJpg
+                        }
+                    }
+
+                    var tiffURL: URL?
+                    if req.formats.contains(.tiff) {
+                        let turned16: Picture16
+                        switch pos16 {
+                        case .rgb(let im): turned16 = .rgb(crop.orient.apply(im, baseK: req.baseK))
+                        case .grey(let p):
+                            let rgbG = Picture16.grey(p).imageU16RGB
+                            let t = crop.orient.apply(rgbG, baseK: req.baseK)
+                            var pl = PlaneU16(rows: t.rows, cols: t.cols)
+                            for k in 0..<pl.data.count { pl.data[k] = t.data[3 * k] }
+                            turned16 = .grey(pl)
+                        }
+                        let url = req.outDir.appendingPathComponent("tiff/\(numStr).tif")
+                        try Output.writeTiff16(url: url, pic: turned16, film: dxFilm)
+                        tiffURL = url
+                    }
+
+                    let turnedRaw = crop.orient.apply(full, baseK: req.baseK)
+
+                    var rawOutURL: URL?
+                    if req.formats.contains(.raw) {
+                        let url = req.outDir.appendingPathComponent("raw/\(numStr).dng")
+                        try Output.writeLinearDng(url: url, raw: turnedRaw, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm)
+                        rawOutURL = url
+                    }
+
+                    var nlpURL: URL?
+                    if req.formats.contains(.nlp) {
+                        let url = req.outDir.appendingPathComponent("nlp/\(numStr).tif")
+                        try Output.writeNlpTiff16(url: url, raw: turnedRaw, negmat: renderer.oem?.negMatrix, base: interframeDmin, film: dxFilm)
+                        nlpURL = url
+                    }
+
+                    var rawTiffURL: URL?
+                    if req.formats.contains(.rawTiff) {
+                        let url = req.outDir.appendingPathComponent("raw_tiff/\(numStr).tif")
+                        try Output.writeTiff16Raw(url: url, pic: .rgb(turnedRaw), film: dxFilm)
+                        rawTiffURL = url
+                    }
+
+                    var planarURL: URL?
+                    if req.formats.contains(.planar) {
+                        let url = req.outDir.appendingPathComponent("planar/\(numStr).raw")
+                        try Output.writePlanarRaw(url: url, rgb: turnedRaw)
+                        planarURL = url
+                    }
+
+                    let ff = FrameFiles(
+                        index: i + 1,
+                        jpegURL: jpegURL,
+                        previewURL: nil,
+                        thumbURL: nil,
+                        tiffURL: tiffURL,
+                        rawURL: rawOutURL,
+                        nlpURL: nlpURL,
+                        rawTiffURL: rawTiffURL,
+                        planarURL: planarURL,
+                        turnDeg: Int(crop.orient.sheetTurn)
+                    )
+                    lock.lock()
+                    results[i] = ff
+                    finished += 1
+                    let frac = 0.1 + 0.85 * Double(finished) / Double(max(1, total))
+                    lock.unlock()
+                    progress?("Exported \(finished)/\(total)", frac)
+                } catch {
+                    lock.lock()
+                    if firstError == nil { firstError = error }
+                    lock.unlock()
+                }
+            }
+        }
+
+        group.wait()
+        if let err = firstError { throw err }
+
+        let outFrames = results.compactMap { $0 }
+        if req.formats.contains(.contact) {
+            let csURL = req.outDir.appendingPathComponent("contact_sheet.jpg")
+            let csInput = outFrames.compactMap { f -> (Int, URL, Int)? in
+                guard let jpg = f.jpegURL else { return nil }
+                return (f.index, jpg, f.turnDeg)
+            }
+            _ = try Output.writeContactSheet(url: csURL, frames: csInput)
+        }
+        progress?("Done", 1.0)
+        return outFrames
+    }
+}
+
+private extension Array {
+    subscript(safe idx: Int) -> Element? {
+        indices.contains(idx) ? self[idx] : nil
+    }
+}
