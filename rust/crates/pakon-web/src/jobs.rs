@@ -674,25 +674,14 @@ pub async fn api_thumb(State(app): State<Arc<App>>, UrlPath(n): UrlPath<usize>) 
 /// fmt -> (subfolder, file extension, what the page calls them).
 fn save_format_of(fmt: &str) -> Option<(&'static str, &'static str, &'static str)> {
     match fmt {
-        "jpeg" => Some(("jpeg", "jpg", "JPEGs")),             // rendered positive
-        "tiff" => Some(("tiff", "tif", "TIFFs")),             // 16-bit positive
-        "raw" => Some(("raw", "dng", "raw DNGs")),            // 16-bit camera-adapted Linear DNG (default raw)
-        "raw_tiff" => Some(("raw_tiff", "tif", "raw TIFFs")), // 16-bit uninverted linear raw TIFF
-        "nlp" => Some(("nlp", "tif", "NLP TIFFs")),           // 16-bit calibrated ProPhoto negative TIFF
-        "planar" => Some(("planar", "raw", "Pakon raws")),    // the raw negatives as the Pakon software saves them
+        "jpeg" => Some(("jpeg", "jpg", "JPEGs")),  // rendered positive
+        "tiff" => Some(("tiff", "tif", "TIFFs")),  // 16-bit positive
+        "raw" => Some(("raw", "dng", "raw DNGs")), // 16-bit camera-adapted Linear DNG for NLP/ACR
         _ => None,
     }
 }
 
-/// Roll context used when saving calibrated NLP negative TIFFs.
-#[derive(Debug, Clone, Default)]
-struct NlpSave {
-    film: FilmKind,
-    base: Option<[f64; 3]>,
-    dx: Option<pakon_image::film::Film>,
-}
-
-fn save_frames(env: &pakon_roll::Env, out: &Path, frames: &[FrameFiles], fmt: &str, nlp: Option<&NlpSave>, progress: Progress) -> Result<Value, String> {
+fn save_frames(env: &pakon_roll::Env, out: &Path, frames: &[FrameFiles], fmt: &str, progress: Progress) -> Result<Value, String> {
     let io = |e: std::io::Error| e.to_string();
     if fmt == "contact" {
         progress("Making the contact sheet", 0.1);
@@ -713,36 +702,14 @@ fn save_frames(env: &pakon_roll::Env, out: &Path, frames: &[FrameFiles], fmt: &s
             let _ = std::fs::remove_file(old.path());
         }
     }
-    let nlp_ctx = (fmt == "nlp").then(|| {
-        let film = nlp.map_or(FilmKind::C41, |n| n.film);
-        let negmat = if film == FilmKind::C41 {
-            env.oem_path().map(|o| o.negmat).or_else(|| Some(pakon_image::colour::psi24_neg_matrix_default()))
-        } else {
-            None
-        };
-        let base = if film == FilmKind::Slide { None } else { nlp.and_then(|n| n.base) };
-        let dx = nlp.and_then(|n| n.dx.as_ref());
-        (negmat, base, dx)
-    });
     let n = frames.len();
     for (i, f) in frames.iter().enumerate() {
         progress(&format!("Saving frame {}/{n}", i + 1), i as f64 / n as f64);
         let to = folder.join(format!("frame_{:02}.{ext}", f.index));
-        if fmt == "planar" {
-            let negative = pakon_image::output::read_tiff16_rgb(&f.raw_tiff)?;
-            pakon_image::output::write_planar_raw(&to, negative.view())?;
-            continue;
-        }
-        if let Some((ref negmat, base, dx)) = nlp_ctx {
-            let negative = pakon_image::output::read_tiff16_rgb(&f.raw_tiff)?;
-            pakon_image::output::write_nlp_tiff16(&to, negative.view(), negmat.as_ref(), base, dx)?;
-            continue;
-        }
         let from = match fmt {
             "jpeg" => &f.jpg,
             "tiff" => &f.tiff,
-            "raw" => &f.raw_dng,
-            _ => &f.raw_tiff,
+            _ => &f.raw_dng,
         };
         std::fs::copy(from, to).map_err(io)?;
     }
@@ -754,7 +721,7 @@ fn save_frames(env: &pakon_roll::Env, out: &Path, frames: &[FrameFiles], fmt: &s
 pub async fn api_save(State(app): State<Arc<App>>, body: Bytes) -> Response {
     let f = fields(&body);
     let Some(fmt) = f.get("fmt").and_then(Value::as_str).map(str::to_string) else { return missing("fmt") };
-    let (frames, raw, film, base) = {
+    let (frames, raw) = {
         let mut roll = app.roll();
         if fmt != "contact" && save_format_of(&fmt).is_none() {
             return refuse(&format!("unknown format: {fmt}"));
@@ -766,19 +733,16 @@ pub async fn api_save(State(app): State<Arc<App>>, body: Bytes) -> Response {
             return refuse("Already processing");
         }
         roll.processing = true;
-        let film = roll.prescan.as_ref().map_or_else(|| film_kind(&raw_film(&raw)), |m| m.film);
-        let base = roll.prescan.as_ref().map(|m| m.base);
-        (roll.frames.clone(), raw, film, base)
+        (roll.frames.clone(), raw)
     };
     let (env, out) = (app.env(), app.settings.export_dir(&raw));
-    let nlp = NlpSave { film, base, dx: pakon_roll::dx_for_raw(&env.repo, &raw) };
     let job_fmt = fmt.clone();
     run_job(
         app,
         "save",
         "export",
         true,
-        move |progress| save_frames(&env, &out, &frames, &job_fmt, Some(&nlp), progress),
+        move |progress| save_frames(&env, &out, &frames, &job_fmt, progress),
         move |_, result: Value| {
             let stats = json!({"format": fmt, "frames": result["count"]});
             let mut event = result;
@@ -901,7 +865,7 @@ mod tests {
                     std::fs::write(&p, format!("{i}{ext}")).unwrap();
                     p
                 };
-                FrameFiles { index: i, raw_dng: file("_raw.dng"), raw_tiff: file("_raw.tif"), tiff: file(".tif"), jpg: file(".jpg"), thumb: file("_t.jpg"), sheet_turn: 0 }
+                FrameFiles { index: i, raw_dng: file("_raw.dng"), tiff: file(".tif"), jpg: file(".jpg"), thumb: file("_t.jpg"), sheet_turn: 0 }
             })
             .collect();
         let out = d.join("order");
@@ -911,55 +875,18 @@ mod tests {
         let env = pakon_roll::Env::from_env(&d, None);
         let steps = std::sync::Mutex::new(vec![]);
         let progress = |s: &str, p: f64| steps.lock().unwrap().push((s.to_string(), p));
-        let r = save_frames(&env, &out, &frames, "tiff", None, &progress).unwrap();
+        let r = save_frames(&env, &out, &frames, "tiff", &progress).unwrap();
         assert_eq!(r, json!({"folder": out.join("tiff").to_string_lossy(), "count": 2, "what": "TIFFs"}));
         assert_eq!(std::fs::read_to_string(out.join("tiff").join("frame_02.tif")).unwrap(), "2.tif");
         assert!(!out.join("tiff").join("frame_09.tif").exists());
         assert!(out.join("tiff").join("notes.txt").exists());
-        let r = save_frames(&env, &out, &frames, "raw", None, &progress).unwrap();
+        let r = save_frames(&env, &out, &frames, "raw", &progress).unwrap();
         assert_eq!(r["what"], "raw DNGs");
         assert_eq!(std::fs::read_to_string(out.join("raw").join("frame_01.dng")).unwrap(), "1_raw.dng");
-        let r = save_frames(&env, &out, &frames, "raw_tiff", None, &progress).unwrap();
-        assert_eq!(r["what"], "raw TIFFs");
-        assert_eq!(std::fs::read_to_string(out.join("raw_tiff").join("frame_01.tif")).unwrap(), "1_raw.tif");
         assert_eq!(steps.lock().unwrap().last().unwrap(), &("Saved".to_string(), 1.0));
-        assert!(save_frames(&env, &out, &frames, "bmp", None, &progress).is_err());
-
-        // NLP TIFFs transform the raw negative into a calibrated, ICC-tagged 16-bit ProPhoto TIFF
-        let write_tiny_raw_tiff = |p: &Path, px: [u16; 3]| {
-            // Minimal valid 1x1 uncompressed 16-bit RGB little-endian TIFF matching read_tiff16_rgb
-            let mut b = Vec::new();
-            b.extend_from_slice(b"II*\0");
-            b.extend_from_slice(&8u32.to_le_bytes()); // IFD at 8
-            b.extend_from_slice(&7u16.to_le_bytes()); // 7 tags: 256, 257, 258, 259, 273, 277, 284
-            let entry = |b: &mut Vec<u8>, tag: u16, ty: u16, cnt: u32, val: u32| {
-                b.extend_from_slice(&tag.to_le_bytes());
-                b.extend_from_slice(&ty.to_le_bytes());
-                b.extend_from_slice(&cnt.to_le_bytes());
-                b.extend_from_slice(&val.to_le_bytes());
-            };
-            let strip_off = (8 + 2 + 7 * 12 + 4) as u32;
-            entry(&mut b, 256, 4, 1, 1);
-            entry(&mut b, 257, 4, 1, 1);
-            entry(&mut b, 258, 3, 1, 16);
-            entry(&mut b, 259, 3, 1, 1);
-            entry(&mut b, 273, 4, 1, strip_off);
-            entry(&mut b, 277, 3, 1, 3);
-            entry(&mut b, 284, 3, 1, 1);
-            b.extend_from_slice(&0u32.to_le_bytes());
-            for v in px {
-                b.extend_from_slice(&v.to_le_bytes());
-            }
-            std::fs::write(p, b).unwrap();
-        };
-        write_tiny_raw_tiff(&frames[0].raw_tiff, [43000, 29200, 28000]);
-        write_tiny_raw_tiff(&frames[1].raw_tiff, [43000, 29200, 28000]);
-        let nlp = NlpSave { film: FilmKind::C41, base: Some([43000.0, 29200.0, 28000.0]), dx: None };
-        let r = save_frames(&env, &out, &frames, "nlp", Some(&nlp), &progress).unwrap();
-        assert_eq!(r["what"], "NLP TIFFs");
-        let saved = pakon_image::output::read_tiff16_rgb(&out.join("nlp").join("frame_01.tif")).unwrap();
-        assert_eq!(saved.dim(), (1, 1, 3));
-        assert!(saved[(0, 0, 0)] > 63000 && saved[(0, 0, 1)] > 63000 && saved[(0, 0, 2)] > 63000);
+        for unsupported in ["raw_tiff", "nlp", "planar", "bmp"] {
+            assert!(save_frames(&env, &out, &frames, unsupported, &progress).is_err(), "{unsupported} should be rejected");
+        }
         let _ = std::fs::remove_dir_all(&d);
     }
 
