@@ -90,8 +90,7 @@ fn roll_matches_python(gold: &Path) {
     eprintln!("export of {} frames in {:?}", frames.len(), t.elapsed());
     assert_eq!(frames.len() as u64, j["n"].as_u64().unwrap());
     for f in &frames {
-        let w: Array3<u16> = read_npy(py.join(format!("rawt_{:02}.npy", f.index))).unwrap();
-        assert_eq!(tiff_pixels(&f.raw_tiff), w.iter().copied().collect::<Vec<_>>(), "raw tiff {}", f.index);
+        assert!(f.raw_dng.is_file(), "raw dng {}", f.index);
         let w: Array3<u16> = read_npy(py.join(format!("pos_{:02}.npy", f.index))).unwrap();
         let g = tiff_pixels(&f.tiff);
         let bad = g.iter().zip(w.iter()).filter(|(a, b)| a != b).count();

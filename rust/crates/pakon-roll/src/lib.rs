@@ -1189,7 +1189,6 @@ impl ExportRequest {
 pub struct FrameFiles {
     pub index: usize,
     pub raw_dng: PathBuf,
-    pub raw_tiff: PathBuf,
     pub tiff: PathBuf,
     pub jpg: PathBuf,
     pub thumb: PathBuf,
@@ -1770,16 +1769,13 @@ pub fn export_frames(env: &Env, req: &ExportRequest, progress: Option<Progress>)
         let files = FrameFiles {
             index: k,
             raw_dng: env.work_dir.join(format!("frame_{k:02}_raw.dng")),
-            raw_tiff: env.work_dir.join(format!("frame_{k:02}_raw.tif")),
             tiff: env.work_dir.join(format!("frame_{k:02}.tif")),
             jpg: env.work_dir.join(format!("frame_{k:02}.jpg")),
             thumb: env.work_dir.join(format!("thumb_{k:02}.jpg")),
             sheet_turn: f.sheet_turn,
         };
-        // corrected 16-bit Linear DNG (default raw output for NLP/ACR)
+        // corrected 16-bit Linear DNG (the raw output for NLP/ACR)
         output::write_linear_dng(&files.raw_dng, f.raw_negative, f.raw_base, f.film == FilmKind::C41, f.raw_red_scale, f.dx)?;
-        // raw negative (uninverted, 16-bit), kept for Pakon planar export and legacy workflows
-        output::write_tiff16_raw(&files.raw_tiff, &Picture16::Rgb(f.negative), f.dx)?;
         output::write_tiff16(&files.tiff, &f.positive, f.dx)?;
         output::write_jpeg(&files.jpg, f.rendered, 92, f.dx)?;
         output::write_jpeg(&files.thumb, output::thumbnail(f.rendered).view(), 85, None)?;
@@ -2637,11 +2633,12 @@ mod tests {
             ..Default::default()
         };
 
-        // 1. Color positive: raw_tiff has no 34675, positive tiff has 34675, jpg has ICC_PROFILE
+        // 1. Color positive: raw_dng is LinearRaw without 34675, positive tiff has 34675, jpg has ICC_PROFILE
         let c41_frames = export_frames(&env, &base_req, None).unwrap();
         assert_eq!(c41_frames.len(), 1);
-        let raw_tags = tiff_tags(&c41_frames[0].raw_tiff);
-        assert!(tag_val(&raw_tags, 34675).is_none(), "raw_tiff must not contain tag 34675");
+        let raw_tags = tiff_tags(&c41_frames[0].raw_dng);
+        assert_eq!(tag_val(&raw_tags, 262).unwrap().3, 34892, "raw_dng must be LinearRaw");
+        assert!(tag_val(&raw_tags, 34675).is_none(), "raw_dng must not contain tag 34675");
         let pos_tags = tiff_tags(&c41_frames[0].tiff);
         assert!(pos_tags.windows(2).all(|w| w[0].0 < w[1].0));
         assert_eq!(tag_val(&pos_tags, 277).unwrap().3, 3);
@@ -2651,7 +2648,8 @@ mod tests {
         // 2. Untoned B&W: positive tiff is 1-channel BlackIsZero (spp=1, photometric=1) without 34675, jpg has no ICC
         let bw_req = ExportRequest { film: FilmKind::Bw, ..base_req.clone() };
         let bw_frames = export_frames(&env, &bw_req, None).unwrap();
-        let bw_raw_tags = tiff_tags(&bw_frames[0].raw_tiff);
+        let bw_raw_tags = tiff_tags(&bw_frames[0].raw_dng);
+        assert_eq!(tag_val(&bw_raw_tags, 262).unwrap().3, 34892);
         assert!(tag_val(&bw_raw_tags, 34675).is_none());
         let bw_tags = tiff_tags(&bw_frames[0].tiff);
         assert!(bw_tags.windows(2).all(|w| w[0].0 < w[1].0));
