@@ -308,11 +308,55 @@ struct UIScreenshotTests {
         #expect(mProcess.darkInkRatio > 0.02)
         #expect(mProcess.accentRatio > 0.008)
 
-        // 5. Frames
+        // 5. Frames (test realistic 36-frame Base-8 strip proportions: 95569 x 1500)
+        let wideStrip = Self.makeGradientCGImage(width: 11946, height: 187, seed: 1)
+        let boxes36 = (0..<36).map { i -> [Int] in
+            let r0 = 6654 + i * 2450
+            return [r0, 0, r0 + 2250, 1500]
+        }
+        let wideMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: true,
+            rows: 95569,
+            cols: 1500,
+            previewScale: 8,
+            previewRows: 187,
+            previewCols: 11946,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: boxes36,
+            oem: true,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: wideMeta,
+            previewStripImage: wideStrip,
+            boxes: boxes36.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) },
+            frameEdits: (0..<36).map { _ in FrameEdit() },
+            adjustImages: frameImgs,
+            exportedFrames: exported,
+            exportedOrderDir: orderDir,
+            contactSheetURL: csURL
+        )
         app.space = .frames
         let mFrames = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("05_frames.png"))
         #expect(mFrames.darkInkRatio > 0.01)
-        #expect(mFrames.accentRatio > 0.005)
+        #expect(mFrames.accentRatio > 0.002)
+
+        // Restore 4-frame roll for Adjust & Export screenshots
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: mockMeta,
+            previewStripImage: previewStrip,
+            boxes: boxes,
+            frameEdits: edits,
+            adjustImages: frameImgs,
+            exportedFrames: exported,
+            exportedOrderDir: orderDir,
+            contactSheetURL: csURL
+        )
 
         // 6. Adjust
         app.space = .adjust

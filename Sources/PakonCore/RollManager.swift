@@ -490,12 +490,7 @@ public final class RollManager: ObservableObject {
         for (i, b) in boxes.enumerated() {
             let edit = i < frameEdits.count ? frameEdits[i] : FrameEdit()
             if !forAll && edit.skip { continue }
-            var r0 = b.r0, c0 = b.c0, r1 = b.r1, c1 = b.c1
-            if rawBorders, let m = meta {
-                r0 = max(0, r0 - 24)
-                r1 = min(m.rows, r1 + 24)
-            }
-            out.append(FrameCrop(r0: r0, c0: c0, r1: r1, c1: c1, orient: edit.orient, adj: edit.adjust.cleaned))
+            out.append(FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: edit.orient, adj: edit.adjust.cleaned))
         }
         return out
     }

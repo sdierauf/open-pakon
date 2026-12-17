@@ -126,11 +126,21 @@ public struct ScanView: View {
 
                 BrutalCard("Live Strip Preview") {
                     if let cg = app.scanner.liveImage {
-                        ScrollView(.horizontal) {
-                            Image(decorative: cg, scale: 1.0)
-                                .resizable()
-                                .aspectRatio(contentMode: .fit)
-                                .frame(height: 180)
+                        ScrollViewReader { proxy in
+                            ScrollView(.horizontal) {
+                                HStack(spacing: 0) {
+                                    Image(decorative: cg, scale: 1.0)
+                                        .resizable()
+                                        .aspectRatio(contentMode: .fit)
+                                        .frame(height: 180)
+                                    Color.clear
+                                        .frame(width: 1, height: 180)
+                                        .id("live-tail")
+                                }
+                            }
+                            .onChange(of: app.scanner.liveSeq) { _, _ in
+                                proxy.scrollTo("live-tail", anchor: .trailing)
+                            }
                         }
                         .background(Color.black)
                         .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))

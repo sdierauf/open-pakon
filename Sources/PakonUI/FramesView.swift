@@ -7,7 +7,6 @@ import PakonImage
 @MainActor
 private final class FramesLocalState: ObservableObject {
     @Published var zoomScale: CGFloat = 1.0
-    @Published var fitToWidth: Bool = true
     var dragStartBoxes: [UUID: (r0: Int, r1: Int)] = [:]
 }
 
@@ -70,20 +69,16 @@ public struct FramesView: View {
 
             Spacer()
 
-            BrutalCheckbox("Fit width", isOn: $local.fitToWidth)
-
-            if !local.fitToWidth {
-                HStack(spacing: 4) {
-                    BrutalButton("−", kind: .ghost, disabled: local.zoomScale <= 0.5) {
-                        local.zoomScale = max(0.5, local.zoomScale - 0.25)
-                    }
-                    Text("\(Int((local.zoomScale * 100).rounded()))%")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
-                        .frame(width: 44)
-                    BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= 4.0) {
-                        local.zoomScale = min(4.0, local.zoomScale + 0.25)
-                    }
+            HStack(spacing: 4) {
+                BrutalButton("−", kind: .ghost, disabled: local.zoomScale <= 0.5) {
+                    local.zoomScale = max(0.5, local.zoomScale - 0.25)
+                }
+                Text("\(Int((local.zoomScale * 100).rounded()))%")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.ink)
+                    .frame(width: 44)
+                BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= 2.5) {
+                    local.zoomScale = min(2.5, local.zoomScale + 0.25)
                 }
             }
 
@@ -115,24 +110,52 @@ public struct FramesView: View {
                 let naturalW = max(CGFloat(cg.width), 1)
                 let naturalH = max(CGFloat(cg.height), 1)
                 let aspect = naturalW / naturalH
-                let displayH = local.fitToWidth ? max(160, min(geo.size.height - 64, (geo.size.width - 32) / aspect)) : min(geo.size.height - 64, naturalH * local.zoomScale)
-                let displayW = local.fitToWidth ? max(geo.size.width - 32, 200) : displayH * aspect
+                let baseH = min(max(geo.size.height - 96, 220), 340)
+                let displayH = baseH * local.zoomScale
+                let fullDisplayW = max(200, displayH * aspect)
+                let rows = max(CGFloat(m.rows), 1)
+                let viewStartRow = max(0, (boxes.map(\.r0).min() ?? 0) - 450)
+                let hiddenLeftPx = CGFloat(viewStartRow) / rows * fullDisplayW
+                let visibleW = max(200, fullDisplayW - hiddenLeftPx)
 
-                ScrollView([.horizontal, .vertical]) {
-                    VStack(alignment: .leading, spacing: 12) {
-                        ZStack(alignment: .topLeading) {
-                            Image(nsImage: NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
-                                .resizable()
-                                .interpolation(.high)
-                                .frame(width: displayW, height: displayH)
-                                .border(BrutalTheme.ink, width: 2)
+                ScrollViewReader { proxy in
+                    ScrollView([.horizontal, .vertical]) {
+                        VStack(alignment: .leading, spacing: 12) {
+                            ZStack(alignment: .topLeading) {
+                                Image(nsImage: NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
+                                    .resizable()
+                                    .interpolation(.high)
+                                    .frame(width: fullDisplayW, height: displayH)
+                                    .offset(x: -hiddenLeftPx)
+                                    .frame(width: visibleW, height: displayH, alignment: .leading)
+                                    .clipped()
+                                    .border(BrutalTheme.ink, width: 2)
 
-                            ForEach(Array(boxes.enumerated()), id: \.element.id) { idx, box in
-                                frameOverlay(index: idx, box: box, meta: m, width: displayW, height: displayH)
+                                ForEach(Array(boxes.enumerated()), id: \.element.id) { idx, box in
+                                    frameOverlay(
+                                        index: idx,
+                                        box: box,
+                                        meta: m,
+                                        fullWidth: fullDisplayW,
+                                        hiddenLeftPx: hiddenLeftPx,
+                                        height: displayH
+                                    )
+                                }
                             }
+                            .frame(width: visibleW, height: displayH, alignment: .topLeading)
+                            .padding(20)
                         }
-                        .frame(width: displayW, height: displayH)
-                        .padding(16)
+                        .frame(minHeight: geo.size.height, alignment: .center)
+                    }
+                    .onAppear {
+                        if let sid = app.roll.selectedBoxID {
+                            proxy.scrollTo(sid, anchor: .leading)
+                        }
+                    }
+                    .onChange(of: app.roll.selectedBoxID) { _, newID in
+                        if let newID {
+                            proxy.scrollTo(newID, anchor: .center)
+                        }
                     }
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -148,11 +171,11 @@ public struct FramesView: View {
         }
     }
 
-    private func frameOverlay(index: Int, box: FrameBox, meta m: RollMeta, width: CGFloat, height: CGFloat) -> some View {
+    private func frameOverlay(index: Int, box: FrameBox, meta m: RollMeta, fullWidth: CGFloat, hiddenLeftPx: CGFloat, height: CGFloat) -> some View {
         let rows = max(CGFloat(m.rows), 1)
         let cols = max(CGFloat(m.cols), 1)
-        let x0 = CGFloat(box.r0) / rows * width
-        let x1 = CGFloat(box.r1) / rows * width
+        let x0 = max(0, CGFloat(box.r0) / rows * fullWidth - hiddenLeftPx)
+        let x1 = max(x0 + 8, CGFloat(box.r1) / rows * fullWidth - hiddenLeftPx)
         let y0 = CGFloat(m.cols - box.c1) / cols * height
         let y1 = CGFloat(m.cols - box.c0) / cols * height
         let boxW = max(8, x1 - x0)
@@ -164,7 +187,7 @@ public struct FramesView: View {
                 .fill(isSelected ? BrutalTheme.accent.opacity(0.22) : Color.white.opacity(0.10))
                 .overlay(
                     Rectangle()
-                        .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.surface, lineWidth: isSelected ? 2.5 : 1.5)
+                        .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.surface, lineWidth: isSelected ? 3 : 1.5)
                 )
                 .contentShape(Rectangle())
                 .onTapGesture {
@@ -178,7 +201,7 @@ public struct FramesView: View {
                             if local.dragStartBoxes[box.id] == nil {
                                 local.dragStartBoxes[box.id] = initial
                             }
-                            let deltaRows = Int((value.translation.width / width) * rows)
+                            let deltaRows = Int((value.translation.width / fullWidth) * rows)
                             let len = initial.r1 - initial.r0
                             let newR0 = min(max(0, initial.r0 + deltaRows), max(0, m.rows - len))
                             updateBox(id: box.id, r0: newR0, r1: newR0 + len)
@@ -191,13 +214,15 @@ public struct FramesView: View {
 
             // Frame index badge
             Text("#\(index + 1)")
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .lineLimit(1)
+                .fixedSize()
                 .foregroundColor(BrutalTheme.ink)
-                .padding(.horizontal, 5)
+                .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface)
-                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
-                .offset(x: 4, y: 4)
+                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                .offset(x: 6, y: 6)
 
             // Left resize edge handle
             Rectangle()
@@ -212,7 +237,7 @@ public struct FramesView: View {
                             if local.dragStartBoxes[box.id] == nil {
                                 local.dragStartBoxes[box.id] = initial
                             }
-                            let deltaRows = Int((value.translation.width / width) * rows)
+                            let deltaRows = Int((value.translation.width / fullWidth) * rows)
                             let newR0 = min(max(0, initial.r0 + deltaRows), initial.r1 - 100)
                             updateBox(id: box.id, r0: newR0, r1: initial.r1)
                         }
@@ -236,7 +261,7 @@ public struct FramesView: View {
                             if local.dragStartBoxes[box.id] == nil {
                                 local.dragStartBoxes[box.id] = initial
                             }
-                            let deltaRows = Int((value.translation.width / width) * rows)
+                            let deltaRows = Int((value.translation.width / fullWidth) * rows)
                             let newR1 = max(initial.r0 + 100, min(m.rows, initial.r1 + deltaRows))
                             updateBox(id: box.id, r0: initial.r0, r1: newR1)
                         }
@@ -247,7 +272,9 @@ public struct FramesView: View {
                 )
         }
         .frame(width: boxW, height: boxH)
-        .offset(x: x0, y: y0)
+        .padding(.leading, x0)
+        .padding(.top, y0)
+        .id(box.id)
     }
 
     private var footerBar: some View {

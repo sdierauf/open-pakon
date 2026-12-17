@@ -214,36 +214,37 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     private func pushRow(_ row: [UInt16]) {
         rowHistory.append(row)
         if rowHistory.count <= maxLag { return }
-        let lw = cfg.rowSamples
         let baseRowIdx = regRowIdx
         regRowIdx += 1
 
-        var colPixels = [UInt16](repeating: 0, count: h * 3)
-        let hasFlat = cfg.flatDark.count == width && cfg.flatGain.count == width
-        for yPix in 0..<h {
-            let x = yPix * ds
-            if x >= width { break }
-            let flippedY = h - 1 - yPix
-            for c in 0..<3 {
-                let histIdx = rowHistory.count - 1 - maxLag + lag[c]
-                let sampleRow = rowHistory[histIdx]
-                var v = Float(sampleRow[(3 * x + c + marker) % lw])
-                if hasFlat {
-                    v = (v - cfg.flatDark[x][c]) * cfg.flatGain[x][c] + rawBlack
+        if baseRowIdx % ds == 0 {
+            let lw = cfg.rowSamples
+            var colPixels = [UInt16](repeating: 0, count: h * 3)
+            let hasFlat = cfg.flatDark.count == width && cfg.flatGain.count == width
+            for yPix in 0..<h {
+                let x = yPix * ds
+                if x >= width { break }
+                let flippedY = h - 1 - yPix
+                for c in 0..<3 {
+                    let histIdx = rowHistory.count - 1 - maxLag + lag[c]
+                    let sampleRow = rowHistory[histIdx]
+                    var v = Float(sampleRow[(3 * x + c + marker) % lw])
+                    if hasFlat {
+                        v = (v - cfg.flatDark[x][c]) * cfg.flatGain[x][c] + rawBlack
+                    }
+                    colPixels[3 * flippedY + c] = UInt16(min(max(v + 0.5, 0), 65535))
                 }
-                colPixels[3 * flippedY + c] = UInt16(min(max(v + 0.5, 0), 65535))
             }
+
+            let dstOff = head * h * 3
+            for k in 0..<(h * 3) {
+                ring[dstOff + k] = colPixels[k]
+            }
+            head = (head + 1) % Self.maxCols
+            filled = min(filled + 1, Self.maxCols)
+            seq &+= 1
         }
         rowHistory.removeFirst()
-
-        let dstOff = head * h * 3
-        for k in 0..<(h * 3) {
-            ring[dstOff + k] = colPixels[k]
-        }
-        head = (head + 1) % Self.maxCols
-        filled = min(filled + 1, Self.maxCols)
-        seq &+= 1
-        _ = baseRowIdx
     }
 
     private static func liveRpdBalance(rgb: ImageU16, matrix m: Matrix3x10, lut: [Float]) -> Balance {

@@ -1320,6 +1320,7 @@ public enum RollEngine {
         try FileManager.default.createDirectory(at: req.outDir, withIntermediateDirectories: true)
         let irNoise: [Float] = req.irNoiseURL.flatMap { try? Npy.readF32($0) } ?? []
         let ribArr = try Npy.mapRead(req.ribbonURL)
+        let ribbonRows = ribArr.shape.first ?? 0
         let ribbonCols = ribArr.shape.count >= 2 ? ribArr.shape[1] : 2000
         let dpi = ICE.pakonDpi(width: ribbonCols)
 
@@ -1337,12 +1338,12 @@ public enum RollEngine {
         let dxFilm = req.rawURL.flatMap { FilmMetadata.codeForRaw($0).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) } }
 
         // Optional interframe Dmin & C-41 red density scale for linear DNG / NLP
-        var interframeDmin = req.dmin
+        var interframeDmin: [Double]? = (req.film == .slide) ? nil : req.dmin
         var redScale = 1.0
         if req.formats.contains(.raw) || req.formats.contains(.nlp) {
             let fullRib = try Npy.readImageU16(req.ribbonURL)
             let rowPairs = req.frames.map { ($0.r0, $0.r1) }
-            if let ifd = measureInterframeDmin(rgb: fullRib, frameRows: rowPairs) {
+            if req.film != .slide, let ifd = measureInterframeDmin(rgb: fullRib, frameRows: rowPairs) {
                 interframeDmin = ifd
             }
             if req.film == .c41 {
@@ -1421,8 +1422,23 @@ public enum RollEngine {
 
                     var rawOutURL: URL?
                     if req.formats.contains(.raw) {
+                        let dngSource: ImageU16
+                        if req.rawBorders && ribbonRows > 0 {
+                            let borderCrop = FrameCrop(
+                                r0: max(0, crop.r0 - 24),
+                                c0: crop.c0,
+                                r1: min(ribbonRows, crop.r1 + 24),
+                                c1: crop.c1,
+                                orient: crop.orient,
+                                adj: crop.adj
+                            )
+                            let expanded = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: borderCrop, useICE: req.useICE, preferGPU: env.preferGPU)
+                            dngSource = crop.orient.apply(expanded, baseK: req.baseK)
+                        } else {
+                            dngSource = turnedRaw
+                        }
                         let url = req.outDir.appendingPathComponent("raw/\(numStr).dng")
-                        try Output.writeLinearDng(url: url, raw: turnedRaw, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm)
+                        try Output.writeLinearDng(url: url, raw: dngSource, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm)
                         rawOutURL = url
                     }
 
