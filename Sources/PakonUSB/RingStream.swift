@@ -40,7 +40,7 @@ public final class RingStream: @unchecked Sendable {
     private let cond = NSCondition()
 
     private var buffers: [UnsafeMutableBufferPointer<UInt8>] = []
-    private var inFlight: [Bool] = []
+    private var slotBusy: [Bool] = []
     private var pendingCount = 0
     private var completions: [AsyncReadCompletion] = []
     private var leftover: Leftover? = nil
@@ -58,7 +58,7 @@ public final class RingStream: @unchecked Sendable {
             ptr.initialize(repeating: 0, count: self.alignedChunk)
             return UnsafeMutableBufferPointer(start: ptr, count: self.alignedChunk)
         }
-        self.inFlight = Array(repeating: false, count: self.depth)
+        self.slotBusy = Array(repeating: false, count: self.depth)
         self.started = true
 
         do {
@@ -80,21 +80,20 @@ public final class RingStream: @unchecked Sendable {
     private func submitSlot(_ idx: Int, timeoutMs: UInt32) -> USBError? {
         guard let ptr = buffers[idx].baseAddress else { return .usb("null buffer") }
         cond.lock()
-        inFlight[idx] = true
+        slotBusy[idx] = true
         pendingCount += 1
         cond.unlock()
 
         if let err = pipe.submitRead(bufferIndex: idx, pointer: ptr, length: alignedChunk, timeoutMs: timeoutMs, onComplete: { [weak self] comp in
             guard let self = self else { return }
             self.cond.lock()
-            self.inFlight[comp.bufferIndex] = false
             self.pendingCount = max(0, self.pendingCount - 1)
             self.completions.append(comp)
             self.cond.broadcast()
             self.cond.unlock()
         }) {
             cond.lock()
-            inFlight[idx] = false
+            slotBusy[idx] = false
             pendingCount = max(0, pendingCount - 1)
             cond.unlock()
             return err
@@ -105,7 +104,7 @@ public final class RingStream: @unchecked Sendable {
     private func refill(timeoutMs: UInt32) throws {
         for idx in 0..<depth {
             cond.lock()
-            let busy = inFlight[idx] || leftover?.bufferIndex == idx
+            let busy = slotBusy[idx]
             cond.unlock()
             if !busy {
                 if let err = submitSlot(idx, timeoutMs: timeoutMs) {
@@ -113,6 +112,14 @@ public final class RingStream: @unchecked Sendable {
                 }
             }
         }
+    }
+
+    private func releaseSlot(_ idx: Int) {
+        cond.lock()
+        if idx >= 0 && idx < slotBusy.count {
+            slotBusy[idx] = false
+        }
+        cond.unlock()
     }
 
     private func drainPending(timeoutMs: UInt32 = PakonUSBIDs.drainTimeoutMs) {
@@ -126,6 +133,7 @@ public final class RingStream: @unchecked Sendable {
             }
         }
         completions.removeAll()
+        for i in 0..<slotBusy.count { slotBusy[i] = false }
         draining = false
         cond.unlock()
     }
@@ -166,6 +174,7 @@ public final class RingStream: @unchecked Sendable {
                 }
                 throw err
             }
+            releaseSlot(slotIdx)
             _ = submitSlot(slotIdx, timeoutMs: timeoutMs)
             return take
         }
@@ -191,6 +200,7 @@ public final class RingStream: @unchecked Sendable {
             if comp.status == nil {
                 if actual == 0 {
                     // ZLP: resubmit and keep waiting
+                    releaseSlot(idx)
                     if let err = submitSlot(idx, timeoutMs: timeoutMs) { throw err }
                     continue
                 }
@@ -201,6 +211,7 @@ public final class RingStream: @unchecked Sendable {
                 if take < actual {
                     leftover = Leftover(bufferIndex: idx, pos: take, len: actual, pendingErr: nil)
                 } else {
+                    releaseSlot(idx)
                     if let err = submitSlot(idx, timeoutMs: timeoutMs) { throw err }
                 }
                 return take
@@ -214,6 +225,7 @@ public final class RingStream: @unchecked Sendable {
                 if take < actual {
                     leftover = Leftover(bufferIndex: idx, pos: take, len: actual, pendingErr: nil)
                 } else {
+                    releaseSlot(idx)
                     _ = submitSlot(idx, timeoutMs: timeoutMs)
                 }
                 return take
@@ -242,10 +254,12 @@ public final class RingStream: @unchecked Sendable {
                     if take < actual {
                         leftover = Leftover(bufferIndex: idx, pos: take, len: actual, pendingErr: nil)
                     } else {
+                        releaseSlot(idx)
                         _ = submitSlot(idx, timeoutMs: timeoutMs)
                     }
                     return take
                 }
+                releaseSlot(idx)
                 _ = submitSlot(idx, timeoutMs: timeoutMs)
                 if Date() >= deadline {
                     throw USBError.timeout
