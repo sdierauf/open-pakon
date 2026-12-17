@@ -23,6 +23,10 @@ public struct AdjustView: View {
     @ObservedObject var app: AppState
     @StateObject private var local = AdjustLocalState()
 
+    public init(app: AppState) {
+        self.app = app
+    }
+
     private var frameCount: Int { app.roll.boxes.count }
 
     private var primaryEdit: FrameEdit {
@@ -77,14 +81,12 @@ public struct AdjustView: View {
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundColor(BrutalTheme.muted)
 
-            Picker("View Mode", selection: $local.viewMode) {
-                ForEach(AdjustViewMode.allCases) { mode in
-                    Text(mode.rawValue).tag(mode)
-                }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(width: 200)
+            BrutalSegmentedControl(
+                options: AdjustViewMode.allCases.map { ($0, $0.rawValue) },
+                selection: $local.viewMode,
+                compact: true
+            )
+            .frame(width: 210)
 
             if local.viewMode != .roll && frameCount > perPageCount {
                 HStack(spacing: 4) {
@@ -306,31 +308,29 @@ public struct AdjustView: View {
 
                     BrutalCard("Sharpness & B&W Tone", padding: 10) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("SHARPNESS").font(.system(size: 10, weight: .bold, design: .monospaced))
-                            Picker("Sharpness", selection: Binding(
-                                get: { primaryEdit.adjust.sharpness },
-                                set: { v in app.roll.applyEditToSelection { $0.adjust.sharpness = v } }
-                            )) {
-                                Text("Off").tag(Int32(0))
-                                Text("Low").tag(Int32(67))
-                                Text("Med").tag(Int32(133))
-                                Text("High").tag(Int32(200))
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
+                            Text("SHARPNESS")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                            BrutalSegmentedControl(
+                                options: [(Int32(0), "Off"), (Int32(67), "Low"), (Int32(133), "Med"), (Int32(200), "High")],
+                                selection: Binding(
+                                    get: { primaryEdit.adjust.sharpness },
+                                    set: { v in app.roll.applyEditToSelection { $0.adjust.sharpness = v } }
+                                ),
+                                compact: true
+                            )
 
-                            Text("B&W TONE").font(.system(size: 10, weight: .bold, design: .monospaced))
-                            Picker("Tone", selection: Binding(
-                                get: { primaryEdit.adjust.tone },
-                                set: { v in app.roll.applyEditToSelection { $0.adjust.tone = v } }
-                            )) {
-                                Text("None").tag(Tone.none)
-                                Text("Warm").tag(Tone.warm)
-                                Text("Cold").tag(Tone.cold)
-                                Text("Sepia").tag(Tone.sepia)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
+                            Text("B&W TONE")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                            BrutalSegmentedControl(
+                                options: [(Tone.none, "None"), (Tone.warm, "Warm"), (Tone.cold, "Cold"), (Tone.sepia, "Sepia")],
+                                selection: Binding(
+                                    get: { primaryEdit.adjust.tone },
+                                    set: { v in app.roll.applyEditToSelection { $0.adjust.tone = v } }
+                                ),
+                                compact: true
+                            )
                         }
                     }
 
@@ -353,13 +353,12 @@ public struct AdjustView: View {
                                 }
                             }
 
-                            Toggle("Skip frame on export", isOn: Binding(
+                            BrutalCheckbox("Skip frame on export", isOn: Binding(
                                 get: { primaryEdit.skip },
                                 set: { v in app.roll.applyEditToSelection { $0.skip = v } }
                             ))
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
 
-                            Toggle("Roll Colour Lock", isOn: Binding(
+                            BrutalCheckbox("Roll Colour Lock", isOn: Binding(
                                 get: { app.roll.colourLock },
                                 set: { v in
                                     app.settings.colourLock = v
@@ -367,7 +366,6 @@ public struct AdjustView: View {
                                     app.roll.setColourLock(v)
                                 }
                             ))
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
 
                             BrutalButton("Reset Selected Frame(s)", kind: .danger, disabled: app.roll.selectedFrameIndices.isEmpty) {
                                 app.roll.resetSelectedEdits()

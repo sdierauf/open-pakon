@@ -160,17 +160,24 @@ public final class ScannerManager: ObservableObject {
 
             guard let first = devs.first else {
                 Task { @MainActor [weak self] in
-                    self?.presence = .disconnected
-                    self?.statusText = "No Pakon scanner connected"
-                    self?.checkedWarmKeys.removeAll()
+                    guard let self else { return }
+                    if self.presence != .disconnected {
+                        self.presence = .disconnected
+                        self.statusText = "No Pakon scanner connected"
+                    }
+                    self.checkedWarmKeys.removeAll()
                 }
                 return
             }
 
             if first.isCold {
                 Task { @MainActor [weak self] in
-                    self?.presence = .cold(bus: first.bus, address: first.address)
-                    self?.statusText = "Bootloader detected — load firmware"
+                    guard let self else { return }
+                    let next: ScannerPresence = .cold(bus: first.bus, address: first.address)
+                    if self.presence != next {
+                        self.presence = next
+                        self.statusText = "Bootloader detected — load firmware"
+                    }
                 }
                 return
             }
@@ -182,14 +189,26 @@ public final class ScannerManager: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     let model = eep?.scannerType == EepromLayout.typeF135 ? ScannerModel.f135 : (eep != nil ? .f135Plus : nil)
-                    self.presence = .warm(
+                    let prevForeign: Bool
+                    if case .warm(let b, let a, _, _, let f) = self.presence, b == first.bus, a == first.address {
+                        prevForeign = f
+                    } else {
+                        prevForeign = false
+                    }
+                    let next: ScannerPresence = .warm(
                         bus: first.bus,
                         address: first.address,
                         model: model,
                         serial: eep?.serial,
-                        foreignFirmware: false
+                        foreignFirmware: prevForeign
                     )
-                    self.statusText = "Ready"
+                    let wasWarm = self.presence.isWarm
+                    if self.presence != next {
+                        self.presence = next
+                    }
+                    if !wasWarm {
+                        self.statusText = "Ready"
+                    }
                     if !self.checkedWarmKeys.contains(key) {
                         self.checkedWarmKeys.insert(key)
                         self.autoCheckAndArchiveWarmDevice(bus: first.bus, address: first.address)
@@ -641,6 +660,24 @@ public final class ScannerManager: ObservableObject {
     public func waitForTeardownOnQuit(timeoutSeconds: TimeInterval = 120.0) {
         guard let sem = beginTeardownWait() else { return }
         _ = sem.wait(timeout: .now() + timeoutSeconds)
+    }
+
+    public func applyMockState(
+        presence: ScannerPresence,
+        operation: ScannerOperationKind = .idle,
+        statusText: String = "Ready",
+        logs: [String] = [],
+        liveImage: CGImage? = nil,
+        eepromArchives: [URL]? = nil
+    ) {
+        self.presence = presence
+        self.operation = operation
+        self.statusText = statusText
+        self.logs = logs
+        self.liveImage = liveImage
+        if let eepromArchives {
+            self.eepromArchives = eepromArchives
+        }
     }
 
     private func defaultRawDestination(film: FilmKind, base: UInt32) -> URL {

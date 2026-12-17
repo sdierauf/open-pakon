@@ -15,6 +15,10 @@ public struct ExportView: View {
     @ObservedObject var app: AppState
     @StateObject private var local = ExportLocalState()
 
+    public init(app: AppState) {
+        self.app = app
+    }
+
     private let formatLabels: [(ExportFormat, String, String)] = [
         (.jpeg, "JPEGs", "8-bit sRGB JPEG (frame_XX.jpg)"),
         (.tiff, "TIFFs", "16-bit color-balanced TIFF"),
@@ -30,10 +34,9 @@ public struct ExportView: View {
                         HStack {
                             Text("ORDER NAME")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
                                 .frame(width: 110, alignment: .leading)
-                            TextField("Leave blank for sequential (e.g. 000001)", text: $local.orderName)
-                                .textFieldStyle(.roundedBorder)
-                                .font(.system(size: 12, design: .monospaced))
+                            BrutalTextField("Leave blank for sequential (e.g. 000001)", text: $local.orderName)
                         }
                         Text("Destination root: \(app.settings.resolvedWorkDir.path)")
                             .font(.system(size: 11, design: .monospaced))
@@ -42,34 +45,26 @@ public struct ExportView: View {
                 }
 
                 BrutalCard("Export Formats") {
-                    VStack(alignment: .leading, spacing: 8) {
+                    VStack(alignment: .leading, spacing: 10) {
                         ForEach(formatLabels, id: \.0) { fmt, title, desc in
-                            Toggle(isOn: Binding(
-                                get: { local.selectedFormats.contains(fmt) },
-                                set: { on in
-                                    if on { local.selectedFormats.insert(fmt) } else { local.selectedFormats.remove(fmt) }
-                                    app.settings.lastExportFormats = local.selectedFormats.map(\.rawValue).sorted()
-                                    app.saveSettings()
-                                }
-                            )) {
-                                HStack {
-                                    Text(title)
-                                        .font(.system(size: 12, weight: .semibold))
-                                        .frame(width: 160, alignment: .leading)
-                                    Text(desc)
-                                        .font(.system(size: 11, design: .monospaced))
-                                        .foregroundColor(BrutalTheme.muted)
-                                }
-                            }
-                            .toggleStyle(.checkbox)
+                            BrutalCheckbox(
+                                title,
+                                subtitle: desc,
+                                isOn: Binding(
+                                    get: { local.selectedFormats.contains(fmt) },
+                                    set: { on in
+                                        if on { local.selectedFormats.insert(fmt) } else { local.selectedFormats.remove(fmt) }
+                                        app.settings.lastExportFormats = local.selectedFormats.map(\.rawValue).sorted()
+                                        app.saveSettings()
+                                    }
+                                )
+                            )
                         }
 
                         Divider().padding(.vertical, 4)
 
-                        Toggle("Raw borders (±24px along roll)", isOn: Binding(get: { app.roll.rawBorders }, set: { app.roll.rawBorders = $0 }))
-                            .font(.system(size: 12))
-                        Toggle("Anchor black point", isOn: Binding(get: { app.roll.blackPoint }, set: { app.roll.blackPoint = $0 }))
-                            .font(.system(size: 12))
+                        BrutalCheckbox("Raw borders (±24px along roll)", isOn: Binding(get: { app.roll.rawBorders }, set: { app.roll.rawBorders = $0 }))
+                        BrutalCheckbox("Anchor black point", isOn: Binding(get: { app.roll.blackPoint }, set: { app.roll.blackPoint = $0 }))
                     }
                 }
 

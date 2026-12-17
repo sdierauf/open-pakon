@@ -15,6 +15,10 @@ public struct FramesView: View {
     @ObservedObject var app: AppState
     @StateObject private var local = FramesLocalState()
 
+    public init(app: AppState) {
+        self.app = app
+    }
+
     private var boxes: [FrameBox] { app.roll.boxes }
     private var meta: RollMeta? { app.roll.meta }
 
@@ -66,9 +70,7 @@ public struct FramesView: View {
 
             Spacer()
 
-            Toggle("Fit width", isOn: $local.fitToWidth)
-                .toggleStyle(.checkbox)
-                .font(.system(size: 11, weight: .medium, design: .monospaced))
+            BrutalCheckbox("Fit width", isOn: $local.fitToWidth)
 
             if !local.fitToWidth {
                 HStack(spacing: 4) {
@@ -77,6 +79,7 @@ public struct FramesView: View {
                     }
                     Text("\(Int((local.zoomScale * 100).rounded()))%")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
                         .frame(width: 44)
                     BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= 4.0) {
                         local.zoomScale = min(4.0, local.zoomScale + 0.25)

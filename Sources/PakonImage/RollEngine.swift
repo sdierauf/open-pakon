@@ -148,6 +148,48 @@ public struct RollMeta: Codable, Equatable {
     public var engines: [EngineInfo]
     public var baseK: Int
     public var preview: URL
+
+    public init(
+        ribbon: URL,
+        irRibbon: URL? = nil,
+        irNoise: URL? = nil,
+        ir: Bool = false,
+        rows: Int,
+        cols: Int,
+        previewScale: Int = 4,
+        previewRows: Int,
+        previewCols: Int,
+        dmin: [Double] = [1.0, 1.0, 1.0],
+        strips: [StripInfo] = [],
+        boxes: [[Int]] = [],
+        moved: Bool? = nil,
+        oem: Bool = true,
+        oemNote: String? = nil,
+        dx: FilmInfo? = nil,
+        engines: [EngineInfo] = [],
+        baseK: Int = 1,
+        preview: URL
+    ) {
+        self.ribbon = ribbon
+        self.irRibbon = irRibbon
+        self.irNoise = irNoise
+        self.ir = ir
+        self.rows = rows
+        self.cols = cols
+        self.previewScale = previewScale
+        self.previewRows = previewRows
+        self.previewCols = previewCols
+        self.dmin = dmin
+        self.strips = strips
+        self.boxes = boxes
+        self.moved = moved
+        self.oem = oem
+        self.oemNote = oemNote
+        self.dx = dx
+        self.engines = engines
+        self.baseK = baseK
+        self.preview = preview
+    }
 }
 
 public struct AutoframeResult: Equatable {
@@ -300,6 +342,30 @@ public struct FrameFiles: Equatable, Sendable {
     public let rawTiffURL: URL?
     public let planarURL: URL?
     public let turnDeg: Int
+
+    public init(
+        index: Int,
+        jpegURL: URL? = nil,
+        previewURL: URL? = nil,
+        thumbURL: URL? = nil,
+        tiffURL: URL? = nil,
+        rawURL: URL? = nil,
+        nlpURL: URL? = nil,
+        rawTiffURL: URL? = nil,
+        planarURL: URL? = nil,
+        turnDeg: Int = 0
+    ) {
+        self.index = index
+        self.jpegURL = jpegURL
+        self.previewURL = previewURL
+        self.thumbURL = thumbURL
+        self.tiffURL = tiffURL
+        self.rawURL = rawURL
+        self.nlpURL = nlpURL
+        self.rawTiffURL = rawTiffURL
+        self.planarURL = planarURL
+        self.turnDeg = turnDeg
+    }
 }
 
 public struct OemData {

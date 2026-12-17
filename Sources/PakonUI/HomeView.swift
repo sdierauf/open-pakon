@@ -7,6 +7,10 @@ import PakonImage
 public struct HomeView: View {
     @ObservedObject var app: AppState
 
+    public init(app: AppState) {
+        self.app = app
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
@@ -40,6 +44,7 @@ public struct HomeView: View {
                             )
                             Text(app.scanner.presence.label)
                                 .font(.system(size: 15, weight: .bold))
+                                .foregroundColor(BrutalTheme.ink)
                         }
                         Text(app.scanner.statusText)
                             .font(.system(size: 12, design: .monospaced))
@@ -68,6 +73,7 @@ public struct HomeView: View {
                                         VStack(alignment: .leading, spacing: 2) {
                                             Text(item.name)
                                                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                                .foregroundColor(BrutalTheme.ink)
                                             Text(item.isPlanarFolder ? "Planar RAW folder" : formatBytes(item.sizeBytes))
                                                 .font(.system(size: 11))
                                                 .foregroundColor(BrutalTheme.muted)
@@ -100,6 +106,7 @@ public struct HomeView: View {
                                     HStack {
                                         Text(item.name)
                                             .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                            .foregroundColor(BrutalTheme.ink)
                                         Spacer()
                                         BrutalButton("Reveal") {
                                             NSWorkspace.shared.activateFileViewerSelecting([item.url])

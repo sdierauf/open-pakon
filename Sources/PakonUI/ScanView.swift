@@ -11,11 +11,29 @@ private final class ScanLocalState: ObservableObject {
     @Published var stripMode: Bool = false
     @Published var recalibrate: Bool = false
     @Published var ignoreLamp: Bool = false
+    var didInitFromSettings = false
 }
 
 public struct ScanView: View {
     @ObservedObject var app: AppState
     @StateObject private var local = ScanLocalState()
+
+    public init(app: AppState) {
+        self.app = app
+    }
+
+    private let filmOptions: [(FilmKind, String)] = [
+        (.c41, "C-41 Color"),
+        (.bw, "B&W Silver"),
+        (.bwc41, "B&W C-41"),
+        (.slide, "Slide (E-6)"),
+    ]
+
+    private let baseOptions: [(UInt32, String)] = [
+        (4, "Base 4 (1000px)"),
+        (8, "Base 8 (1500px)"),
+        (16, "Base 16 (2000px)"),
+    ]
 
     public var body: some View {
         ScrollView {
@@ -27,38 +45,30 @@ public struct ScanView: View {
                 }
 
                 BrutalCard("Scan Settings & Controls") {
-                    HStack(spacing: 16) {
+                    HStack(alignment: .top, spacing: 16) {
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("FILM TYPE").font(.system(size: 11, weight: .bold, design: .monospaced))
-                            Picker("Film", selection: $local.selectedFilm) {
-                                Text("C-41 Color").tag(FilmKind.c41)
-                                Text("B&W Silver").tag(FilmKind.bw)
-                                Text("B&W C-41").tag(FilmKind.bwc41)
-                                Text("Slide (E-6)").tag(FilmKind.slide)
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
+                            Text("FILM TYPE")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                            BrutalSegmentedControl(options: filmOptions, selection: $local.selectedFilm)
                         }
+                        .frame(maxWidth: .infinity)
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("RESOLUTION").font(.system(size: 11, weight: .bold, design: .monospaced))
-                            Picker("Base", selection: $local.selectedBase) {
-                                Text("Base 4 (1000px)").tag(UInt32(4))
-                                Text("Base 8 (1500px)").tag(UInt32(8))
-                                Text("Base 16 (2000px)").tag(UInt32(16))
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
+                            Text("RESOLUTION")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                            BrutalSegmentedControl(options: baseOptions, selection: $local.selectedBase)
                         }
+                        .frame(maxWidth: .infinity)
                     }
 
                     HStack(spacing: 20) {
-                        Toggle("Infrared Dust Channel (IR)", isOn: $local.irEnabled)
-                        Toggle("Strip Mode (multi-strip cut film)", isOn: $local.stripMode)
-                        Toggle("Force Calibration", isOn: $local.recalibrate)
-                        Toggle("Skip Lamp Warmup Check", isOn: $local.ignoreLamp)
+                        BrutalCheckbox("Infrared Dust Channel (IR)", isOn: $local.irEnabled)
+                        BrutalCheckbox("Strip Mode (cut film)", isOn: $local.stripMode)
+                        BrutalCheckbox("Force Calibration", isOn: $local.recalibrate)
+                        BrutalCheckbox("Skip Lamp Warmup", isOn: $local.ignoreLamp)
                     }
-                    .font(.system(size: 12))
                     .padding(.vertical, 4)
 
                     HStack(spacing: 10) {
@@ -108,8 +118,9 @@ public struct ScanView: View {
                         Spacer()
 
                         Text(app.scanner.statusText)
-                            .font(.system(size: 12, design: .monospaced))
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .foregroundColor(BrutalTheme.muted)
+                            .lineLimit(1)
                     }
                 }
 
@@ -119,13 +130,13 @@ public struct ScanView: View {
                             Image(decorative: cg, scale: 1.0)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
-                                .frame(height: 200)
+                                .frame(height: 180)
                         }
                         .background(Color.black)
                         .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))
                     } else {
                         ZStack {
-                            Rectangle().fill(BrutalTheme.surface2).frame(height: 160)
+                            Rectangle().fill(BrutalTheme.surface2).frame(height: 150)
                             Text(app.scanner.operation == .scanning ? "Waiting for film rows..." : "Live rolling strip appears here during scan")
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundColor(BrutalTheme.muted)
@@ -134,24 +145,34 @@ public struct ScanView: View {
                     }
                 }
 
-                BrutalCard("Hardware Log") {
+                BrutalCard {
                     HStack {
+                        Text("HARDWARE LOG")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundColor(BrutalTheme.muted)
                         Spacer()
                         BrutalButton("Clear Log", kind: .ghost) { app.scanner.clearLogs() }
                     }
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            ForEach(Array(app.scanner.logs.enumerated()), id: \.offset) { _, line in
-                                Text(line)
+                            if app.scanner.logs.isEmpty {
+                                Text("No hardware messages yet.")
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
-                                    .textSelection(.enabled)
+                                    .foregroundColor(BrutalTheme.muted)
+                            } else {
+                                ForEach(Array(app.scanner.logs.enumerated()), id: \.offset) { _, line in
+                                    Text(line)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(BrutalTheme.ink)
+                                        .textSelection(.enabled)
+                                }
                             }
                         }
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
-                    .frame(height: 180)
-                    .padding(6)
+                    .frame(height: 160)
+                    .padding(8)
                     .background(BrutalTheme.surface2)
                     .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
                 }
@@ -160,9 +181,12 @@ public struct ScanView: View {
         }
         .background(BrutalTheme.paper)
         .onAppear {
-            local.selectedFilm = app.settings.filmKind
-            local.selectedBase = UInt32(app.settings.lastBase)
-            local.irEnabled = app.settings.lastIce
+            if !local.didInitFromSettings {
+                local.selectedFilm = app.settings.filmKind
+                local.selectedBase = UInt32(app.settings.lastBase)
+                local.irEnabled = app.settings.lastIce
+                local.didInitFromSettings = true
+            }
         }
     }
 

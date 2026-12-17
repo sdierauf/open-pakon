@@ -8,6 +8,27 @@ import PakonImage
 public struct ProcessView: View {
     @ObservedObject var app: AppState
 
+    public init(app: AppState) {
+        self.app = app
+    }
+
+    private let filmOptions: [(FilmKind, String)] = [
+        (.c41, "C-41"),
+        (.bw, "B&W"),
+        (.bwc41, "B&W C-41"),
+        (.slide, "Slide"),
+    ]
+
+    private let formatOptions: [(FrameFormat, String)] = [
+        (.full, "Full (24×36)"),
+        (.half, "Half (18×24)"),
+        (.pano, "Panorama"),
+    ]
+
+    private var engineOptions: [(ColorEngineKind, String)] {
+        ColorEngineKind.allCases.map { ($0, $0.displayName) }
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -49,48 +70,48 @@ public struct ProcessView: View {
                 }
 
                 BrutalCard("Decode & Colour Options") {
-                    VStack(alignment: .leading, spacing: 12) {
-                        HStack(spacing: 24) {
+                    VStack(alignment: .leading, spacing: 14) {
+                        HStack(alignment: .top, spacing: 20) {
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("FILM").font(.system(size: 11, weight: .bold, design: .monospaced))
-                                Picker("Film", selection: Binding(get: { app.roll.film }, set: { app.roll.film = $0 })) {
-                                    Text("C-41").tag(FilmKind.c41)
-                                    Text("B&W").tag(FilmKind.bw)
-                                    Text("B&W C-41").tag(FilmKind.bwc41)
-                                    Text("Slide").tag(FilmKind.slide)
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
+                                Text("FILM")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
+                                BrutalSegmentedControl(
+                                    options: filmOptions,
+                                    selection: Binding(get: { app.roll.film }, set: { app.roll.film = $0 })
+                                )
                             }
+                            .frame(maxWidth: .infinity)
 
                             VStack(alignment: .leading, spacing: 6) {
-                                Text("FRAME FORMAT").font(.system(size: 11, weight: .bold, design: .monospaced))
-                                Picker("Format", selection: Binding(get: { app.roll.format }, set: { app.roll.format = $0 })) {
-                                    Text("Full (24×36)").tag(FrameFormat.full)
-                                    Text("Half (18×24)").tag(FrameFormat.half)
-                                    Text("Panorama").tag(FrameFormat.pano)
-                                }
-                                .labelsHidden()
-                                .pickerStyle(.segmented)
+                                Text("FRAME FORMAT")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
+                                BrutalSegmentedControl(
+                                    options: formatOptions,
+                                    selection: Binding(get: { app.roll.format }, set: { app.roll.format = $0 })
+                                )
                             }
+                            .frame(maxWidth: .infinity)
                         }
 
                         VStack(alignment: .leading, spacing: 6) {
-                            Text("COLOUR ENGINE").font(.system(size: 11, weight: .bold, design: .monospaced))
-                            Picker("Engine", selection: Binding(get: { app.roll.engine }, set: { app.roll.engine = $0 })) {
-                                ForEach(ColorEngineKind.allCases, id: \.self) { eng in
-                                    Text(eng.displayName).tag(eng)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
+                            Text("COLOUR ENGINE")
+                                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                            BrutalSegmentedControl(
+                                options: engineOptions,
+                                selection: Binding(get: { app.roll.engine }, set: { app.roll.engine = $0 })
+                            )
                             Text(app.roll.engine.about)
                                 .font(.system(size: 11))
                                 .foregroundColor(BrutalTheme.muted)
                         }
 
-                        Toggle("Digital ICE infrared dust & scratch removal", isOn: Binding(get: { app.roll.useICE }, set: { app.roll.useICE = $0 }))
-                            .font(.system(size: 12))
+                        BrutalCheckbox(
+                            "Digital ICE infrared dust & scratch removal",
+                            isOn: Binding(get: { app.roll.useICE }, set: { app.roll.useICE = $0 })
+                        )
                     }
                 }
 
@@ -103,7 +124,7 @@ public struct ProcessView: View {
                             .foregroundColor(BrutalTheme.danger)
                     }
 
-                    HStack {
+                    HStack(spacing: 10) {
                         BrutalButton(app.roll.isBusy ? "Processing..." : "Process Roll", kind: .primary, disabled: app.roll.openedURL == nil || app.roll.isBusy) {
                             app.settings.lastFilm = app.roll.film.name
                             app.settings.lastFormat = app.roll.format.rawValue

@@ -4,6 +4,10 @@ import PakonCore
 public struct SpaceBarView: View {
     @ObservedObject var app: AppState
 
+    public init(app: AppState) {
+        self.app = app
+    }
+
     private var scannerDotColor: Color {
         switch app.scanner.presence {
         case .disconnected: return BrutalTheme.tab
@@ -13,19 +17,20 @@ public struct SpaceBarView: View {
     }
 
     public var body: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: 8) {
             HStack(spacing: 6) {
                 StatusDot(color: scannerDotColor, pulsing: app.scanner.hasActiveHardwareOperation)
                 Text(app.scanner.presence.label)
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(BrutalTheme.ink)
+                    .lineLimit(1)
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .background(BrutalTheme.surface2)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 6)
+            .background(BrutalTheme.surface)
             .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
 
-            Spacer()
+            Spacer(minLength: 8)
 
             HStack(spacing: 6) {
                 ForEach(AppSpace.allCases) { sp in
@@ -40,44 +45,38 @@ public struct SpaceBarView: View {
                                 StatusDot(color: BrutalTheme.accent, pulsing: true)
                             }
                             Text(sp.title)
-                                .font(.system(size: 12, weight: active ? .bold : .medium))
+                                .font(.system(size: 12, weight: .semibold))
+                                .lineLimit(1)
                         }
-                        .foregroundColor(active ? BrutalTheme.ink : (enabled ? BrutalTheme.ink : BrutalTheme.muted))
+                        .foregroundColor(enabled ? BrutalTheme.ink : BrutalTheme.muted)
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(active ? BrutalTheme.accent : (enabled ? BrutalTheme.surface : BrutalTheme.paper))
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
-                                .stroke(BrutalTheme.ink, lineWidth: active ? 2 : 1.5)
+                                .stroke(enabled ? BrutalTheme.ink : BrutalTheme.tab, lineWidth: 2)
                         )
                         .background(
                             RoundedRectangle(cornerRadius: 3)
                                 .fill(active ? BrutalTheme.ink : Color.clear)
                                 .offset(x: 2, y: 2)
                         )
+                        .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .disabled(!enabled)
+                    .transaction { $0.animation = nil }
                 }
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            Button {
+            BrutalButton("Rescan USB", kind: .normal) {
                 app.scanner.refreshDevices(verbose: true)
-            } label: {
-                Text("Rescan USB")
-                    .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 5)
-                    .background(BrutalTheme.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
             }
-            .buttonStyle(.plain)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 9)
         .background(BrutalTheme.surface2)
         .overlay(
             Rectangle()

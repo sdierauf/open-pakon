@@ -328,9 +328,10 @@ public final class RollManager: ObservableObject {
     public func ensurePreviewerReady() {
         guard let m = meta, !m.ribbon.path.isEmpty, !boxes.isEmpty, !isBusy else { return }
         let sig = currentPreviewSignature()
-        if previewer == nil || previewerSignature != sig {
-            preparePreviewer()
+        if previewerSignature == sig && (previewer != nil || !adjustImages.isEmpty) {
+            return
         }
+        preparePreviewer()
     }
 
     public func preparePreviewer(onReady: (() -> Void)? = nil) {
@@ -566,5 +567,33 @@ public final class RollManager: ObservableObject {
                 }
             }
         }
+    }
+
+    public func applyMockState(
+        openedURL: URL?,
+        inferredFilm: FilmKind? = nil,
+        meta: RollMeta?,
+        previewStripImage: CGImage?,
+        boxes: [FrameBox],
+        frameEdits: [FrameEdit],
+        adjustImages: [Int: CGImage],
+        exportedFrames: [FrameFiles] = [],
+        exportedOrderDir: URL? = nil,
+        contactSheetURL: URL? = nil
+    ) {
+        self.openedURL = openedURL
+        self.inferredFilm = inferredFilm
+        self.meta = meta
+        self.previewStripImage = previewStripImage
+        self.boxes = boxes
+        self.selectedBoxID = boxes.first?.id
+        self.frameEdits = frameEdits
+        self.selectedFrameIndices = boxes.isEmpty ? [] : [0]
+        self.primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
+        self.adjustImages = adjustImages
+        self.exportedFrames = exportedFrames
+        self.exportedOrderDir = exportedOrderDir
+        self.contactSheetURL = contactSheetURL
+        self.previewerSignature = currentPreviewSignature()
     }
 }

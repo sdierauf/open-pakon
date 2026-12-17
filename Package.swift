@@ -13,6 +13,7 @@ let package = Package(
         .library(name: "PakonSidecar", targets: ["PakonSidecar"]),
         .library(name: "PakonImage", targets: ["PakonImage"]),
         .library(name: "PakonCore", targets: ["PakonCore"]),
+        .library(name: "PakonUI", targets: ["PakonUI"]),
         .executable(name: "Pakon", targets: ["Pakon"]),
     ],
     targets: [
@@ -60,9 +61,19 @@ let package = Package(
             dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonImage"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
+        .target(
+            name: "PakonUI",
+            dependencies: ["PakonCore", "PakonImage", "PakonScan", "PakonUSB", "PakonProto", "PakonSidecar"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("UniformTypeIdentifiers"),
+            ]
+        ),
         .executableTarget(
             name: "Pakon",
-            dependencies: ["PakonCore", "PakonImage", "PakonScan", "PakonUSB", "PakonProto", "PakonSidecar"],
+            dependencies: ["PakonUI", "PakonCore", "PakonImage", "PakonScan", "PakonUSB", "PakonProto", "PakonSidecar"],
             path: "Sources/PakonApp",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
@@ -93,7 +104,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PakonAppTests",
-            dependencies: ["PakonCore", "PakonImage", "PakonSidecar", "PakonProto"],
+            dependencies: ["PakonUI", "PakonCore", "PakonImage", "PakonSidecar", "PakonProto", "PakonScan"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

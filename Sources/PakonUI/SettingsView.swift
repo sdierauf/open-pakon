@@ -14,6 +14,10 @@ public struct SettingsView: View {
     @ObservedObject var app: AppState
     @StateObject private var local = SettingsLocalState()
 
+    public init(app: AppState) {
+        self.app = app
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -71,9 +75,10 @@ public struct SettingsView: View {
 
                 BrutalCard("Calibration Cache") {
                     HStack {
-                        let mb = Double(app.calCacheBytes) / (1024.0 * 1024.0)
-                        Text(String(format: "%.2f MB stored at %@", mb, app.paths.calCacheDir.path))
+                        let sizeStr = ByteCountFormatter.string(fromByteCount: app.calCacheBytes, countStyle: .file)
+                        Text("\(sizeStr) stored across EEPROM archives & \(app.paths.calCacheDir.lastPathComponent)")
                             .font(.system(size: 12, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
                         Spacer()
                         BrutalButton("Clear Cache", kind: .danger, disabled: app.calCacheBytes == 0) {
                             app.clearCalCache()
@@ -124,20 +129,19 @@ public struct SettingsView: View {
                         HStack(spacing: 12) {
                             Text("LOG LEVEL")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            Picker("Log Level", selection: Binding(
-                                get: { app.settings.parsedLogLevel },
-                                set: { lvl in
-                                    app.settings.logLevel = lvl.name
-                                    app.saveSettings()
-                                    local.recentLogLines = AppLogger.shared.recentLines(limit: 120)
-                                }
-                            )) {
-                                ForEach(LogLevel.allCases) { lvl in
-                                    Text(lvl.label).tag(lvl)
-                                }
-                            }
-                            .labelsHidden()
-                            .pickerStyle(.segmented)
+                                .foregroundColor(BrutalTheme.ink)
+                            BrutalSegmentedControl(
+                                options: LogLevel.allCases.map { ($0, $0.label) },
+                                selection: Binding(
+                                    get: { app.settings.parsedLogLevel },
+                                    set: { lvl in
+                                        app.settings.logLevel = lvl.name
+                                        app.saveSettings()
+                                        local.recentLogLines = AppLogger.shared.recentLines(limit: 120)
+                                    }
+                                ),
+                                compact: true
+                            )
                             .frame(width: 280)
                         }
                     }
