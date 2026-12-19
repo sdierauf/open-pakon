@@ -85,7 +85,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>LSMinimumSystemVersion</key><string>$DEPLOY</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
     <key>NSHighResolutionCapable</key><true/>
-    <key>NSHumanReadableCopyright</key><string>AGPL-3.0-or-later. Not affiliated with Kodak or Pakon.</string>
+    <key>NSHumanReadableCopyright</key><string>Original OpenPakon © 2025-2026 Jorge Rangel; macOS Swift port © 2026 Stefan Dierauf. AGPL-3.0-or-later. Not affiliated with Kodak or Pakon.</string>
 </dict>
 </plist>
 PLIST

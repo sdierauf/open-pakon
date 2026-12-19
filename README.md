@@ -2,265 +2,126 @@
   <img src="brand/logo.png" width="142" alt="Pixel-art drawing of the Pakon F-135 scanner">
 </p>
 
-<h1 align="center">OpenPakon</h1>
+<h1 align="center">OpenPakon (macOS Native Swift Port)</h1>
 
 <p align="center">
-  <b>Kodak Pakon F-135 scanner software for Mac, Windows and Linux.</b><br>
-  Your Pakon, back in service: scan film on your F-135 or F-135+ with the
-  computer you already have.<br>
-  Free forever. No old Windows PC needed.<br>
-  <a href="https://openpakon.com"><b>openpakon.com</b></a>
-</p>
-
-<p align="center">
-  <a href="https://github.com/jorshhh/open-pakon/releases/latest/download/Pakon.dmg"><b>⬇ Mac (Apple silicon)</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/jorshhh/open-pakon/releases/latest/download/Pakon-Universal.dmg"><b>⬇ Mac (Intel)</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/jorshhh/open-pakon/releases/latest/download/Pakon-Setup.exe"><b>⬇ Windows</b></a>
-  &nbsp;·&nbsp;
-  <a href="https://github.com/jorshhh/open-pakon/releases/latest/download/pakon_amd64.deb"><b>⬇ Linux (.deb)</b></a>
-  <br>macOS 13 or later · Windows 10 or 11 (64-bit) · Ubuntu 22.04 or later, Linux Mint 21 or later
+  <b>Native macOS Swift, SwiftUI, IOKit &amp; Metal software for Kodak Pakon F-135 and F-135+ film scanners.</b><br>
+  A native Apple-frameworks port of <a href="https://github.com/jorshhh/open-pakon"><b>Jorge Rangel's OpenPakon</b></a>.<br>
+  macOS 14+ · Zero third-party dependencies · No Windows XP PC or virtual machine needed.
 </p>
 
 ![Pakon's Frames page: a colour roll laid out as a strip, with a box around each picture](docs/images/frames.jpg)
 
-## What is this?
+## Upstream Credit & Provenance
 
-The Kodak Pakon F-135 is a film scanner that photo labs used to scan 35 mm
-rolls quickly. Lots of them are now in the hands of film photographers, but
-the original software only runs on old versions of Windows.
+This repository is a **native macOS Swift port** derived directly from **[OpenPakon](https://github.com/jorshhh/open-pakon)** by **Jorge Rangel** ([`@jorshhh`](https://github.com/jorshhh)).
 
-**OpenPakon** is a free app that replaces it (on your computer the app is simply called Pakon). Plug the scanner into your computer, feed
-a strip of film, and get finished pictures: JPEGs ready to share, 16-bit TIFFs
-for editing, or the raw negatives. It uses Kodak's own colour processing, so
-your scans look the way a Pakon scan should.
+All of the foundational hardware reverse engineering, USB wire protocol, calibration algorithms, EEPROM layout, framing, color science, Kodak/Pakon research (`docs/PROTOCOL.md`, `docs/IMAGING.md`, `docs/REGISTERS.md`, `docs/EEPROM.md`, `docs/SCANNER_FAMILY.md`, `docs/SLIDE_ICE.md`), and the original 7-space minilab workflow belong to Jorge Rangel and the upstream OpenPakon contributors.
 
-It's built in [Rust](https://www.rust-lang.org): one fast native app with
-nothing else to install, the same on Mac, Windows and Linux.
+If you are looking for cross-platform **Windows, Linux, or universal macOS** builds (or the original Rust + Vue.js application with Unicorn OEM DLL emulation), please visit the upstream project at **[github.com/jorshhh/open-pakon](https://github.com/jorshhh/open-pakon)** / **[openpakon.com](https://openpakon.com)**.
 
-It's an independent project, not made or supported by Kodak.
+## What's Different in This macOS Port
 
-## Features
+- **100% Native Apple Stack:** Rewritten in Swift (`Package.swift`) linking exclusively against Apple system frameworks (`SwiftUI`, `AppKit`, `IOKit`, `Metal`, `Accelerate`, `CoreGraphics`, `ImageIO`, `ColorSync`, `CryptoKit`) — no Rust, no Node/Vue, no WebView/HTTP server layer, no libusb, no Python, no 32-bit Windows DLLs, and no Unicorn x86 emulator.
+- **Direct IOKit USB & Hotplug (`CPakonIOKit` / `PakonUSB`):** Multi-URB asynchronous `ReadPipeAsyncTO` ring stream, IOKit vendor-filtered hotplug notifications, and async double-buffered scan disk writes.
+- **Apple Silicon Metal & Accelerate Pipeline (`PakonImage`):**
+  - Single-command-buffer GPU-resident Digital ICE (`cleanICEU16`) with pooled `.storageModePrivate` buffers and 2D tiled blurs.
+  - Metal-accelerated OEM 3D-LUT color rendering (`renderOemScp`) and 2D tiled 40-tap NRA star bilateral filter.
+  - Fused SIMD4 register + flat-field + IR decoding, Accelerate `vDSP`/`vForce` lead registration and DNG/NLP transforms, cache-tiled D4 orientation, and format-gated export concurrency.
+  - Pure-Swift native FOS/SBA scene balance (zero-pivot IRLS grey-axis SCP + highlight-safe chroma-weighted per-frame shifts) alongside `PSI 3`, `PSI 3 Premium`, `PSI 2.4` (65³ CMM + EBP), E-6 Slide (`ColRevLut1.pf` → `romm.pf`), and B&W paths.
+- **Camera-Adapted 16-bit Linear DNGs:** Includes inter-frame `Dmin`, roll-adaptive C-41 Red density normalization, optional `±24 px` raw borders along the roll, and a bundled Negative Lab Pro camera profile (`Pakon_F135_NegativeLabPro.dcp`).
+- **Focused macOS Operator Workflow:**
+  - Locked to **Base 16 (2000 px max sensor resolution)** for scanning and calibration (older Base 4 / Base 8 `.raw` files remain fully decodable).
+  - Configurable **Export destination root** directly on the Export screen (separate from the RAW scan workspace).
+  - Strictly offline/local workstation: **no telemetry, no analytics, and no auto-updater**.
 
-- **Runs on a modern computer.** macOS, Windows 10 and 11, and Linux. No
-  old PC, no virtual machine; on Windows the installer sets up the scanner's
-  USB driver for you.
-- **Kodak's colour.** The same colour inversion, scene balance and rendering
-  as the original software, reproduced in the app.
-- **Colour negative, black & white and slide film.** Slides are scanned as
-  unmounted strips.
-- **Check every frame before you save.** Pakon finds the pictures on the
-  strip; you nudge, add or remove the boxes, including half and panoramic
-  frames.
-- **Saves the way a lab does.** Each roll gets its own numbered folder with
-  JPEGs, TIFFs, raw negatives and a contact sheet. Open a roll again later
-  and your boxes come back.
-- **Knows your film.** The scanner reads the code printed on the film's edge;
-  when Pakon recognises it, the film name and ISO go into every picture's
-  details (for example "Kodak Gold 400").
-- **Even edges.** Pakon calibrates the scanner's light before every scan, so
-  the edges of each picture aren't darker than the middle.
+## Supported Scanners
 
-![Pakon's Export page: save the roll as JPEGs, TIFFs, raw negatives or a contact sheet, above a grid of finished frames](docs/images/export.jpg)
-
-## Which scanners work?
-
-| Scanner | Works? |
+| Scanner | Status |
 |---|---|
-| **Kodak Pakon F-135** | Yes, fully. This is the scanner Pakon is tested on. |
-| **Kodak Pakon F-135+** | Yes. It scans with settings recorded from another F-135+, so there are fewer options for now. |
-| F-235, F-335 | No. They're different machines inside. |
+| **Kodak Pakon F-135+** | Supported and tested on hardware (firmware loading, EEPROM archival, light calibration, Base 16 + IR scanning, DX decoding, tail eject). |
+| **Kodak Pakon F-135** | Supported (protocol, calibration, and fixtures ported directly from upstream OpenPakon). |
+| F-235, F-335 | Not supported (different hardware architecture). |
 
-## Getting started
+## Requirements
 
-1. **Install.**
-   - **Mac:** download `Pakon.dmg` for an Apple silicon Mac, or
-     `Pakon-Universal.dmg` for an Intel Mac (it runs on both). Open it and
-     drag Pakon to Applications. It's signed and notarized, so it opens like
-     any other app.
-   - **Windows:** run `Pakon-Setup.exe`. It isn't signed yet, so Windows may
-     warn you: click **More info**, then **Run anyway**. When Windows asks for
-     administrator permission, say yes: that's the installer setting up the
-     scanner's USB driver (once; it replaces Kodak's driver if you had it).
-   - **Linux:** install `pakon_amd64.deb` with
-     `sudo apt install ./pakon_amd64.deb`. It's built for Ubuntu 22.04 or
-     later and Linux Mint 21 or later, and lets you use the scanner without
-     `sudo`.
-2. **Connect the scanner.** Plug it into your computer with USB and switch it
-   on.
-3. **Open Pakon** and go to **Scan**. The first time after the scanner is
-   switched on, press **Load firmware** (the scanner forgets it when it's
-   powered off). The first time Pakon sees your scanner, it saves a copy of
-   the scanner's factory settings ([where](#where-pakon-keeps-things)). Keep
-   a backup of that folder somewhere safe: it exists nowhere else.
-4. **Scan.** Pick the film type and press **Scan**. Pakon calibrates for
-   about a minute: **keep the film out** until it says *"Motor running — feed
-   the film now"*, then feed the strip. The scan stops by itself after the
-   film comes through.
-5. **Check the frames.** The roll opens in **Frames**. Pick the **Format**
-   (full frame, half frame or panoramic) and press **Auto-frame** to put a box
-   on every frame, or click to place a box yourself and press **Enter** to add
-   the next one. Use the arrow keys to nudge.
-6. **Adjust.** Press **Adjust** to see every frame. Click one (Shift-click
-   a run, **Select all** for the roll) and use the controls on the right for
-   colour, density, contrast and saturation, or turn and flip it. The
-   previews change as you click. Beside the frames, for the whole roll:
-   **Colour** picks the look: PSI 3 (the default; tick **Premium colour**
-   for contrast and range fitted to each frame) or PSI 2.4, the older Pakon
-   software's, with deeper blacks and stronger correction of under-exposed or
-   tinted frames. **Digital ICE** removes dust and scratches. **Sharpen**
-   (Low, Medium, High; the stronger settings also sharpen the film grain)
-   applies to the export only: the previews are for colour.
-7. **Save.** Press **Export**, then choose what to save: JPEGs, TIFFs, raw
-   negatives or a contact sheet. Everything lands in your work folder
-   (a `pakon` folder in your home folder unless you pick another), one
-   folder per roll.
+- **macOS 14 (Sonoma) or later** (Apple Silicon recommended for Metal acceleration)
+- Xcode or Apple Command Line Tools (`swift` 6.0+)
 
-If a strip stays inside the scanner, press **Advance film** on the Scan page.
+## Building, Testing & Packaging
 
-## Good to know
+### Run the Test Suite
 
-- When a new version is out, Pakon shows a banner. On a Mac and on Windows,
-  **Install** updates it in place and restarts it. On Linux, install the new
-  `.deb` over the old one. Your scans and settings stay where they are.
-- For B&W film developed in colour chemistry (Ilford XP2, Kodak BW400CN),
-  pick **B&W C41** as the film type. Dust removal works on it, as it does
-  on colour negative.
-- Dust removal works on slides (E-6) too. On a slide with large blown-out
-  highlights it can smooth the grain in them; turn it off in Adjust for
-  that roll.
-- If the scanner stops responding, switch it off and on, then load the
-  firmware again.
-- If something goes wrong, please
-  [open an issue](https://github.com/jorshhh/open-pakon/issues) with the
-  log ([where](#where-pakon-keeps-things)).
-- **Another Linux, or a scanner shared on your network:** run Pakon from
-  source. See the [technical guide](docs/TECHNICAL.md).
+> Note: On machines with Command Line Tools only (without full Xcode / `XCTest.framework`), pass `--disable-xctest --enable-swift-testing`.
 
-## Where Pakon keeps things
+```bash
+swift test --disable-xctest --enable-swift-testing
+```
 
-| | Mac | Windows | Linux |
-|---|---|---|---|
-| Scans (the work folder) | `~/pakon` | `%USERPROFILE%\pakon` | `~/pakon` |
-| Settings and the scanner's factory settings | `~/Library/Application Support/Pakon` | `%LOCALAPPDATA%\Pakon` | `~/.local/share/pakon` |
-| Log | `~/Library/Logs/Pakon/pakon.log` | `%LOCALAPPDATA%\Pakon\Logs\pakon.log` | `~/.local/state/pakon/pakon.log` |
+For release-mode tests:
 
-The work folder can be changed in the app. Temporary files (about 1 GB per
-roll) go to the system's temp folder and are cleared when Pakon starts.
+```bash
+swift test -c release --disable-xctest --enable-swift-testing
+```
 
-## Coming next
+### Build the Standalone `Pakon.app` Bundle
 
-More resolutions and everything the F-135+ still lacks. Follow along in the
-[issues](https://github.com/jorshhh/open-pakon/issues).
+```bash
+bash packaging/macos/build-swift.sh 0.1.0
+```
 
-## For developers
+This compiles the release executable, builds `AppIcon.icns` using built-in macOS `sips`/`iconutil`, bundles the SwiftPM resources, firmware HEX files, ICC profiles, Kodak data tables, `LICENSE`, and `NOTICE`, signs the bundle (using `Developer ID Application` if available, or ad-hoc locally), and verifies that only Apple system libraries are linked.
 
-Pakon is written in Rust (`rust/`): one binary holds the scanner driver, the
-image pipeline, the web service and the window. Building from source, the
-command-line tools, the web service, the driver's design and the scanner's
-protocol are all in the **[technical guide](docs/TECHNICAL.md)**, with deeper
-notes in [`docs/`](docs/) and what's next in the
-[roadmap](docs/ROADMAP.md).
+Output: `dist/macos/Pakon.app`
 
-## Privacy
+## Workflow Overview
 
-The first time it opens, the app asks whether it may send anonymous
-**crash reports** and **usage statistics**. Nothing is sent unless you say
-yes, each has its own switch, and you can change your mind any time on the
-**Settings** page. They go to the developer's own server running
-[Rybbit](https://rybbit.com) (open-source analytics), not to a third party.
+1. **Connect & Load Firmware (`Scan`):** Plug in the F-135 / F-135+ via USB and switch it on. If detected in cold bootloader mode (`0F05:F235`), click **Load Bundled Firmware** (`PknLdr.hex` + `Pakon7.hex`). On first warm connection (`0F05:F135`), Pakon automatically archives your scanner's factory EEPROM to `~/Library/Application Support/Pakon/eeprom/` — keep a backup of that folder.
+2. **Scan (`Scan`):** Select film type (`C-41 Color`, `B&W Silver`, `B&W C-41`, `Slide (E-6)`) and options (`IR`, `Strip Mode`, `Force Calibration`, `Skip Lamp Warmup`), then click **Start Scan**. Scans always run at **Base 16 (2000 px)**.
+3. **Decode & Prescan (`Process`):** Open any `.raw` roll or Pakon planar folder (or drop it on the window), choose format (`Full`, `Half`, `Panorama`), color engine (`PSI 3`, `PSI 3 Premium`, `PSI 2.4`), and Digital ICE, then click **Process Roll**.
+4. **Verify Frames (`Frames`):** Review auto-framed boxes along the horizontal strip, drag or resize individual crops, add/delete frames, or run **Auto-Frame**. Edits persist to `<raw>.json`.
+5. **Adjust (`Adjust`):** Inspect the full roll or 4/2/1-up views, multi-select frames (`Click`, `Shift+Click`, `Cmd+Click`, `Cmd+A`), tweak TLX color/density/contrast/saturation/sharpness/B&W tone, orient/flip, toggle **Roll Colour Lock**, or press **Hold: Original** for instant A/B comparison.
+6. **Export (`Export`):** Pick an order name (or leave blank for sequential `000001`), optionally change the export **Destination** folder, select formats (**JPEGs**, **16-bit TIFFs**, **Raw DNGs**, **Contact sheet**) and options (**Raw borders ±24 px**, **Anchor black point**), and export.
 
-- **Crash reports:** the error and where it happened in the code, and for a
-  failed scan the last lines of the scanner log.
-- **Usage statistics:** which pages you open, how long scans, processing and
-  exports take, the film type, the number of frames, the export format, the
-  scanner model, and the light calibration before each scan (LED currents
-  and duties, A/D gains and offsets, the light levels it measured).
-- **Never sent:** your pictures, file or folder names, roll names, or your
-  scanner's serial number or factory settings.
+## Where Pakon Keeps Files
 
-Pakon also asks GitHub whether there's a newer version. Copies you build
-yourself never send anything; see the
-[technical guide](docs/TECHNICAL.md) and
-`rust/crates/pakon-web/src/telemetry.rs` for details.
+| Purpose | Path |
+|---|---|
+| Default scans & workspace folder | `~/pakon` |
+| Settings, firmware load history, EEPROM archives & cal cache | `~/Library/Application Support/Pakon/` |
+| Debug & hardware log | `~/Library/Logs/Pakon/pakon.log` |
+| Temporary ribbon cache (cleared on startup) | `/tmp/pakon_web` |
+
+## Documentation & Architecture Specs
+
+- **Component Specifications ([`docs/spec/`](docs/spec/README.md)):** Derived from the original Rust + Vue.js OpenPakon implementation and updated with native macOS Swift deltas:
+  - [`01-hardware-usb-scan.md`](docs/spec/01-hardware-usb-scan.md) — Protocol, EEPROM, CalCache, IOKit USB, calibration & scan state machine
+  - [`02-imaging-pipeline.md`](docs/spec/02-imaging-pipeline.md) — Decode, flat-field, framing, Metal Digital ICE, color engines & Ansel stages
+  - [`03-sidecar-roll-export.md`](docs/spec/03-sidecar-roll-export.md) — Sidecar `.raw.json`, `.npy` cache, Linear DNG/TIFF/JPEG/contact sheet & orders
+  - [`04-app-ui-workflows.md`](docs/spec/04-app-ui-workflows.md) — SwiftUI architecture, 7-space workflows & UI invariants
+- **Upstream Reverse-Engineering Docs ([`docs/`](docs/)):** [`PROTOCOL.md`](docs/PROTOCOL.md), [`REGISTERS.md`](docs/REGISTERS.md), [`EEPROM.md`](docs/EEPROM.md), [`SCANNER_FAMILY.md`](docs/SCANNER_FAMILY.md), [`IMAGING.md`](docs/IMAGING.md), [`SLIDE_ICE.md`](docs/SLIDE_ICE.md).
 
 ## Credits
 
-pakon stands on other people's work:
+This port stands directly on the work of the original OpenPakon author and community:
 
-- **Ali Bosworth**:
-  [pakon-reference](https://github.com/alibosworth/pakon-reference) (CC BY
-  4.0), the public, implementation-agnostic reference for the F-X35 family.
-  The DX barcode support is built on its account of the sensor block, the
-  barcode layout and the OEM product-code table; its EEPROM layout and safety
-  rules are used throughout. Ali also brought up and verified the F-135+ on
-  serial 16402: its captures are the source of `resources/f135plus/` and of
-  the F-135+ facts in `docs/SCANNER_FAMILY.md`. Several of the reference's hardware facts
-  were measured with this project.
-- **Mats Fagerberg** ([thetalkingdrum](https://github.com/thetalkingdrum)):
-  the base F-135 EEPROM dump (serial 2233) used as a test fixture, via
-  pakon-reference, pointing us to nkscan for Digital ICE, the contrast fix
-  ([#118](https://github.com/jorshhh/open-pakon/pull/118)) and the PSI 2.4
-  colour engine: its KCDFS balance under emulation and the EBP port
-  ([#119](https://github.com/jorshhh/open-pakon/pull/119),
-  [#122](https://github.com/jorshhh/open-pakon/pull/122)).
-- **Digital ICE** ([#37](https://github.com/jorshhh/open-pakon/pull/37)): a
-  port of the dust removal in
-  [nkscan](https://github.com/activexray/nkscan) (`src/dust.rs`, MIT OR
-  Apache-2.0, © the nkscan authors), which implements the pipeline documented
-  by [openICE](https://github.com/a6o/openICE) (a6o, GPL-3.0).
-- **Kai Kaufman** ([ktkaufman03/FX35](https://github.com/ktkaufman03/FX35)):
-  the open-source FX35 Windows driver. Its package carries the OEM firmware
-  as Intel HEX (`firmware/README.md`), and with logging added it recorded the
-  F-135+ captures (`tools/fx35_datalogger.py`, at git tag `python-final`).
-- **Stefan Dierauf**: libpakon, an independent C++ driver, used as a
-  read-only reference.
-- **Kodak / Pakon**: the original F-X35 software. Its F-135 engine `TLB.dll`
-  was reverse-engineered for interoperability (`docs/PROTOCOL.md`,
-  `docs/IMAGING.md`); the
-  colour engine `PakonIMAu.dll` (PSI 3.x, and PSI 2.4's build for the
-  PSI 2.4 engine), its scene-balance and KCDFS data, the DX
-  product-code table and the Digital ICE library `DMLDICELib.dll` (Applied
-  Science Fiction) are used as-is (`oem/`), as are the colour profiles in
-  `profiles/` (© Eastman Kodak Company).
-- **Software**: [Rust](https://www.rust-lang.org) and its crates, among
-  them [nusb](https://github.com/kevinmehall/nusb) (USB),
-  [axum](https://github.com/tokio-rs/axum) and
-  [tokio](https://tokio.rs) (the web service),
-  [tao](https://github.com/tauri-apps/tao) and
-  [wry](https://github.com/tauri-apps/wry) (the app's window),
-  [ndarray](https://github.com/rust-ndarray/ndarray) and
-  [rayon](https://github.com/rayon-rs/rayon) (the image pipeline),
-  [image](https://github.com/image-rs/image) and
-  [jpeg-encoder](https://github.com/vstroebel/jpeg-encoder);
-  [Unicorn](https://www.unicorn-engine.org) (to run the OEM scene balance
-  and Digital ICE), [LittleCMS](https://www.littlecms.com) (the `rpd.pf`
-  and `romm.pf` tables were computed with it),
-  [NSIS](https://nsis.sourceforge.io) and [MinGW-w64](https://www.mingw-w64.org)
-  (the Windows installer and tools), [libwdi](https://github.com/pbatard/libwdi)
-  (a reference for setting up the Windows USB driver),
-  [Ghidra](https://ghidra-sre.org) (reverse engineering) and
-  [Rybbit](https://rybbit.com) (opt-in analytics). Earlier versions were
-  built on libusb, FastAPI, uvicorn, NumPy, Pillow, tifffile, PyUSB, pefile
-  and pywebview.
+- **Jorge Rangel ([`jorshhh/open-pakon`](https://github.com/jorshhh/open-pakon)):** Creator and original author of OpenPakon — protocol reverse engineering, calibration & scan driver, imaging pipeline, color science, documentation, and original Rust/Vue application.
+- **Ali Bosworth ([`alibosworth/pakon-reference`](https://github.com/alibosworth/pakon-reference), CC BY 4.0):** Public hardware reference for the F-X35 family, DX barcode layout, EEPROM layout/safety rules, and F-135+ serial 16402 captures (`resources/f135plus/`).
+- **Mats Fagerberg ([`@thetalkingdrum`](https://github.com/thetalkingdrum)):** Base F-135 EEPROM dump fixture (serial 2233), nkscan Digital ICE pointer, contrast fix, and PSI 2.4 color engine / EBP port.
+- **Digital ICE:** Derived from upstream OpenPakon's port of [nkscan](https://github.com/activexray/nkscan) (`src/dust.rs`, MIT OR Apache-2.0, © the nkscan authors), implementing the pipeline documented by [openICE](https://github.com/a6o/openICE) (a6o, GPL-3.0).
+- **Kai Kaufman ([`ktkaufman03/FX35`](https://github.com/ktkaufman03/FX35)):** Open-source FX35 Windows driver carrying the OEM Intel HEX firmware (`firmware/README.md`) and F-135+ capture logging.
+- **Stefan Dierauf:** Native macOS Swift/SwiftUI/IOKit/Metal port (`Sources/`, `Tests/`, `packaging/macos/build-swift.sh`) and independent `libpakon` reference.
+- **Kodak / Pakon:** Original F-X35 software (`TLB.dll` reverse-engineered for interoperability); the plain-text data tables in `oem/ansel/` and ICC color profiles in `profiles/` (© Eastman Kodak Company) are third-party files used as-is.
 
 ## License
 
-Free and open source under the GNU Affero General Public License, version 3
-or later (`AGPL-3.0-or-later`). Full text in `LICENSE`; see `NOTICE` for
-copyright and third-party terms.
+Free and open source under the **GNU Affero General Public License, version 3 or later (`AGPL-3.0-or-later`)**, in full compliance with upstream OpenPakon.
 
-AGPL was chosen because the web app is the product: §13 requires that anyone
-who runs a modified pakon as a network service offer its source to the users
-of that service, which plain GPL would not.
+- Full license text: [`LICENSE`](LICENSE)
+- Copyright notices, modification notice, and third-party terms: [`NOTICE`](NOTICE)
 
-The scanner firmware under `firmware/` and the Kodak files under `oem/` and
-`profiles/` are third-party files with their own terms and are **not**
-covered by this license; see `firmware/README.md`, `oem/README.md` and
-`profiles/README.md`.
+The scanner firmware under `firmware/`, the Kodak parameter tables under `oem/`, the Kodak ICC profiles under `profiles/`, and the CC BY 4.0 EEPROM fixtures under `test/fixtures/eeprom/` are third-party files governed by their own terms and are **not** covered by the AGPL; see [`firmware/README.md`](firmware/README.md), [`oem/README.md`](oem/README.md), [`profiles/README.md`](profiles/README.md), and [`test/fixtures/eeprom/README.md`](test/fixtures/eeprom/README.md).
 
 ## Disclaimer
 
-Reverse-engineered and unofficial. Not affiliated with or endorsed by Kodak or
-Pakon.
+Reverse-engineered and unofficial. Not affiliated with or endorsed by Kodak or Pakon.

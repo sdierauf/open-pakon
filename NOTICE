@@ -1,5 +1,9 @@
-pakon — clean-room driver and app for the Kodak/Pakon F-X35 film scanner
-Copyright (C) 2025-2026 Jorge Rangel
+OpenPakon (macOS Native Swift Port) — clean-room driver and app for the Kodak/Pakon F-135 / F-135+ film scanner
+Original OpenPakon Copyright (C) 2025-2026 Jorge Rangel (<https://github.com/jorshhh/open-pakon>)
+Native macOS Swift Port Modifications Copyright (C) 2026 Stefan Dierauf
+
+This program is a derivative work of Jorge Rangel's OpenPakon, ported to native
+Swift, SwiftUI, IOKit, Metal, and Accelerate for macOS 14+ (modified 2026).
 
 This program is free software: you can redistribute it and/or modify it under
 the terms of the GNU Affero General Public License as published by the Free
@@ -23,33 +27,19 @@ firmware/
     The Intel HEX firmware files (PknLdr.hex, extracted from the OEM
     F235Ldr.sys, and Pakon7.hex) are third-party device-bootstrapping
     artifacts from the OEM Pakon software, with their own separate terms.
-    They are NOT covered by the AGPL and are not a work of this project. See firmware/README.md for provenance and the legal
-    note.
-
-Rust crates (rust/Cargo.toml, versions pinned in rust/Cargo.lock)
-    Compiled into the app's binary, each under its own license (mostly MIT
-    and/or Apache-2.0): among them nusb, axum, tokio, tao, wry, muda,
-    ndarray, rayon, image and jpeg-encoder. Not distributed as part of this
-    source tree; cargo downloads them.
-
-Unicorn (unicorn-engine, unicorn-engine-sys)
-    The CPU emulator that runs the OEM DLLs, built from source by its crate
-    and linked into the binary. GPL-2.0 (with bundled QEMU and GLib parts
-    under their own terms). Not distributed as part of this source tree.
-
-WebView2Loader.dll (Windows installer only)
-    Microsoft's WebView2 loader, shipped beside Pakon.exe from the
-    webview2-com-sys crate under the Microsoft WebView2 SDK license. Not
-    distributed as part of this source tree.
+    They are NOT covered by the AGPL and are not a work of this project.
+    See firmware/README.md for provenance and the legal note.
 
 oem/, profiles/
-    Files from the original Kodak/Pakon F-X35 software, used as-is: the
-    colour engine PakonIMAu.dll, its scene-balance parameters, the DX
-    product-code table (oem/ansel/common/common-ProdCodeTable.dpi), the
-    Digital ICE dust removal library DMLDICELib.dll (Applied Science
-    Fiction), and the colour profiles and correction data (© Eastman Kodak
-    Company). They are
-    NOT covered by the AGPL. See oem/README.md and profiles/README.md.
+    Plain-text data tables and ICC profiles from the original Kodak/Pakon
+    F-X35 software, used as-is: the DX product-code table
+    (oem/ansel/common/common-ProdCodeTable.dpi), the NRA noise table
+    (oem/ansel/noiseTable/negative35-0100.tbl), the lens falloff parameters
+    (oem/ansel/falloff/falloff-srcType-SUC-NEGATIVE_35-NO.dpi), and the colour
+    profiles under profiles/ (© Eastman Kodak Company). No OEM Windows DLLs or
+    x86 emulators are distributed or executed by this macOS port. These
+    third-party data files are NOT covered by the AGPL. See oem/README.md and
+    profiles/README.md.
 
 test/fixtures/eeprom/
     Eight unmodified EEPROM section dumps (base F-135 serial 2233, F-135+
@@ -57,6 +47,19 @@ test/fixtures/eeprom/
     Mats Fagerberg. CC BY 4.0, not covered by the AGPL. Used only as offline
     parser test fixtures. See test/fixtures/eeprom/README.md and LICENSE there
     for attribution and provenance.
+
+Digital ICE algorithm
+    The native Swift / Metal Digital ICE implementation in
+    Sources/PakonImage/ICE.swift and Sources/PakonImage/MetalEngine.swift is
+    ported from upstream OpenPakon's Rust port of nkscan (src/dust.rs,
+    MIT OR Apache-2.0, © the nkscan authors), implementing the pipeline
+    documented by openICE (a6o, GPL-3.0).
+
+Apple System Frameworks
+    This macOS port links exclusively against Apple system frameworks
+    (SwiftUI, AppKit, IOKit, Metal, Accelerate, CoreGraphics, CoreText,
+    ImageIO, ColorSync, CryptoKit, Foundation) with zero third-party package
+    dependencies.
 
 Kodak and Pakon are trademarks of their respective owners. This project is
 reverse-engineered and unofficial, and is not affiliated with or endorsed by
