@@ -24,6 +24,7 @@ step() { printf '\n==> %s\n' "$*"; }
 
 [[ "$VERSION" =~ ^[0-9]+(\.[0-9]+){1,2}(-beta\.[0-9]+)?$ ]] \
     || { echo "version must look like 1.2, 1.2.3 or 1.2.3-beta.1, got '$VERSION'" >&2; exit 1; }
+BUNDLE_VERSION="${VERSION%%-*}"
 
 IDENTITY="${PAKON_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
     | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1 || true)}"
@@ -56,10 +57,12 @@ step "bundle Pakon.app"
 mkdir -p "$APP/Contents/MacOS" "$RES/resources/f135plus" "$RES/firmware"
 cp "$BIN_EXE" "$APP/Contents/MacOS/Pakon"
 
-# Copy SwiftPM resource bundle for PakonImage if emitted
-if [ -d "$BIN_DIR/OpenPakon_PakonImage.bundle" ]; then
-    cp -R "$BIN_DIR/OpenPakon_PakonImage.bundle" "$RES/"
+# Copy SwiftPM resource bundle for PakonImage
+if [ ! -d "$BIN_DIR/OpenPakon_PakonImage.bundle" ]; then
+    echo "ERROR: missing SwiftPM resource bundle at $BIN_DIR/OpenPakon_PakonImage.bundle" >&2
+    exit 1
 fi
+cp -R "$BIN_DIR/OpenPakon_PakonImage.bundle" "$RES/"
 
 # Copy runtime data trees expected by AppPaths.discoverResourceRoot
 cp "$REPO"/resources/*.pakscan "$REPO"/resources/*.pakfw "$RES/resources/"
@@ -81,7 +84,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
     <key>CFBundleIconFile</key><string>AppIcon</string>
     <key>CFBundlePackageType</key><string>APPL</string>
     <key>CFBundleShortVersionString</key><string>$VERSION</string>
-    <key>CFBundleVersion</key><string>$VERSION</string>
+    <key>CFBundleVersion</key><string>$BUNDLE_VERSION</string>
     <key>LSMinimumSystemVersion</key><string>$DEPLOY</string>
     <key>LSApplicationCategoryType</key><string>public.app-category.photography</string>
     <key>NSHighResolutionCapable</key><true/>

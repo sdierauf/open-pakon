@@ -96,4 +96,92 @@ struct SidecarTests {
         #expect(obj?["format"] as? String == "full")
         #expect(obj?["note"] as? String == "keep")
     }
+
+    @Test func nonFiniteAndInvalidValuesThrowWithoutCrashing() throws {
+        let d = try makeTempDir("nonfinite")
+        defer { try? FileManager.default.removeItem(at: d) }
+        let raw = d.appendingPathComponent("scan.raw")
+
+        // Top-level non-finite numbers
+        let topLevelBad: [Any] = [Double.nan, Double.infinity, -Double.infinity, Float.nan, Float.infinity]
+        for bad in topLevelBad {
+            #expect(throws: SidecarError.self) {
+                try Sidecar.set(raw, section: .flat, value: bad)
+            }
+        }
+
+        // Nested inside arrays and dictionaries
+        let nestedBad: [Any] = [
+            [1.0, Double.nan],
+            [Double.infinity],
+            [-Double.infinity],
+            ["gain": Double.nan],
+            ["gain": Double.infinity],
+            ["nested": ["arr": [1.0, -Double.infinity]]],
+            URL(fileURLWithPath: "/tmp/not-json"),
+            ["url": URL(fileURLWithPath: "/tmp/not-json")],
+        ]
+        for bad in nestedBad {
+            #expect(throws: SidecarError.self) {
+                try Sidecar.set(raw, section: .flat, value: bad)
+            }
+        }
+
+        // Nothing should have been written
+        #expect(try files(in: d).isEmpty)
+
+        // Existing valid sidecar remains intact when a bad write throws
+        try Sidecar.set(raw, section: .film, value: "c41")
+        let before = try String(contentsOf: Sidecar.path(for: raw), encoding: .utf8)
+        #expect(throws: SidecarError.self) {
+            try Sidecar.set(raw, section: .flat, value: ["bad": Double.nan])
+        }
+        #expect(try String(contentsOf: Sidecar.path(for: raw), encoding: .utf8) == before)
+    }
+
+    @Test func concurrentGetAndSetStayConsistent() throws {
+        let d = try makeTempDir("concurrent")
+        defer { try? FileManager.default.removeItem(at: d) }
+        let raw = d.appendingPathComponent("scan.raw")
+        try "slide\n".write(to: Sidecar.legacyPath(for: raw, section: .film), atomically: true, encoding: .utf8)
+
+        let errorLock = NSLock()
+        nonisolated(unsafe) var errors: [String] = []
+        let iterations = 100
+
+        DispatchQueue.concurrentPerform(iterations: iterations) { i in
+            do {
+                if i % 3 == 0 {
+                    _ = Sidecar.getString(raw, section: .film)
+                    if let val = Sidecar.getString(raw, section: .film), val != "slide" && val != "bw" {
+                        errorLock.lock()
+                        errors.append("unexpected film value: \(val)")
+                        errorLock.unlock()
+                    }
+                } else if i % 3 == 1 {
+                    try Sidecar.set(raw, section: .flat, value: ["iter": i, "ok": true])
+                } else if i == 5 {
+                    try Sidecar.consolidate(raw)
+                } else {
+                    try Sidecar.set(raw, section: .film, value: i.isMultiple(of: 2) ? "bw" : "slide")
+                }
+            } catch {
+                errorLock.lock()
+                errors.append("iter \(i): \(error.localizedDescription)")
+                errorLock.unlock()
+            }
+        }
+
+        #expect(errors.isEmpty, "Concurrent errors: \(errors)")
+        let remaining = try files(in: d)
+        #expect(remaining == ["scan.raw.json"])
+
+        let data = try Data(contentsOf: Sidecar.path(for: raw))
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        #expect(obj?["version"] as? Int == Int(Sidecar.version))
+        let film = obj?["film"] as? String
+        #expect(film == "bw" || film == "slide")
+        let flat = obj?["flat"] as? [String: Any]
+        #expect(flat?["ok"] as? Bool == true)
+    }
 }

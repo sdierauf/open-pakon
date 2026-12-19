@@ -54,6 +54,8 @@ public enum Sidecar {
     }
 
     public static func get(_ raw: URL, section: SidecarSection) -> Any? {
+        lock.lock()
+        defer { lock.unlock() }
         let fromSidecar: Any?
         do {
             fromSidecar = try load(raw)?[section.key]
@@ -166,7 +168,7 @@ public enum Sidecar {
 
     private static func store(_ raw: URL, map: [String: Any]) throws {
         let p = path(for: raw)
-        let tmp = URL(fileURLWithPath: raw.path + ".json.tmp")
+        let tmp = URL(fileURLWithPath: "\(raw.path).json.tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)")
         let rendered = try render(map)
         guard let data = rendered.data(using: .utf8) else {
             throw SidecarError.io("\(tmp.path): utf8 encoding failed")
@@ -193,8 +195,8 @@ public enum Sidecar {
 
         var lines: [String] = []
         func appendKey(_ k: String, _ v: Any) throws {
-            let keyJSON = encodeJSONValue(k)
-            let valJSON = encodeJSONValue(v)
+            let keyJSON = try encodeJSONValueThrowing(k)
+            let valJSON = try encodeJSONValueThrowing(v)
             lines.append("  \(keyJSON): \(valJSON)")
         }
 
@@ -212,6 +214,10 @@ public enum Sidecar {
     }
 
     public static func encodeJSONValue(_ value: Any) -> String {
+        (try? encodeJSONValueThrowing(value)) ?? "null"
+    }
+
+    public static func encodeJSONValueThrowing(_ value: Any) throws -> String {
         switch value {
         case is NSNull:
             return "null"
@@ -219,33 +225,64 @@ public enum Sidecar {
             if CFGetTypeID(n) == CFBooleanGetTypeID() {
                 return n.boolValue ? "true" : "false"
             }
+            guard n.doubleValue.isFinite else {
+                throw SidecarError.invalidFormat("non-finite number cannot be encoded as JSON: \(n)")
+            }
             return n.stringValue
         case let s as String:
-            if let data = try? JSONSerialization.data(withJSONObject: [s], options: [.withoutEscapingSlashes]),
-               let arrStr = String(data: data, encoding: .utf8),
-               arrStr.count >= 2 {
-                return String(arrStr.dropFirst().dropLast())
+            let data: Data
+            do {
+                data = try JSONSerialization.data(withJSONObject: [s], options: [.withoutEscapingSlashes])
+            } catch {
+                throw SidecarError.invalidFormat("string JSON encoding failed: \(error.localizedDescription)")
             }
-            return "\"\(s)\""
+            guard let arrStr = String(data: data, encoding: .utf8),
+                  arrStr.count >= 2 else {
+                throw SidecarError.invalidFormat("string JSON encoding produced invalid UTF-8")
+            }
+            return String(arrStr.dropFirst().dropLast())
         case let arr as [Any]:
-            if let data = try? JSONSerialization.data(withJSONObject: arr, options: [.sortedKeys, .withoutEscapingSlashes]),
-               let str = String(data: data, encoding: .utf8) {
-                return str
+            guard JSONSerialization.isValidJSONObject(arr) else {
+                throw SidecarError.invalidFormat("array is not a valid JSON object")
             }
-            return "[]"
+            let data: Data
+            do {
+                data = try JSONSerialization.data(withJSONObject: arr, options: [.sortedKeys, .withoutEscapingSlashes])
+            } catch {
+                throw SidecarError.invalidFormat("array JSON encoding failed: \(error.localizedDescription)")
+            }
+            guard let str = String(data: data, encoding: .utf8) else {
+                throw SidecarError.invalidFormat("array JSON encoding produced invalid UTF-8")
+            }
+            return str
         case let dict as [String: Any]:
-            if let data = try? JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes]),
-               let str = String(data: data, encoding: .utf8) {
-                return str
+            guard JSONSerialization.isValidJSONObject(dict) else {
+                throw SidecarError.invalidFormat("dictionary is not a valid JSON object")
             }
-            return "{}"
+            let data: Data
+            do {
+                data = try JSONSerialization.data(withJSONObject: dict, options: [.sortedKeys, .withoutEscapingSlashes])
+            } catch {
+                throw SidecarError.invalidFormat("dictionary JSON encoding failed: \(error.localizedDescription)")
+            }
+            guard let str = String(data: data, encoding: .utf8) else {
+                throw SidecarError.invalidFormat("dictionary JSON encoding produced invalid UTF-8")
+            }
+            return str
         default:
-            if JSONSerialization.isValidJSONObject(value),
-               let data = try? JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes]),
-               let str = String(data: data, encoding: .utf8) {
-                return str
+            guard JSONSerialization.isValidJSONObject(value) else {
+                throw SidecarError.invalidFormat("value of type \(type(of: value)) is not a valid JSON object")
             }
-            return "null"
+            let data: Data
+            do {
+                data = try JSONSerialization.data(withJSONObject: value, options: [.sortedKeys, .withoutEscapingSlashes])
+            } catch {
+                throw SidecarError.invalidFormat("JSON encoding failed: \(error.localizedDescription)")
+            }
+            guard let str = String(data: data, encoding: .utf8) else {
+                throw SidecarError.invalidFormat("JSON encoding produced invalid UTF-8")
+            }
+            return str
         }
     }
 }
