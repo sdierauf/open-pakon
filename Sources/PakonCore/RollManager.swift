@@ -7,11 +7,13 @@ import PakonProto
 import PakonSidecar
 
 public struct FrameEdit: Codable, Equatable, Sendable {
+    public static let defaultSharpness: Int32 = 67
+
     public var adjust: Adjust
     public var orient: Orient
     public var skip: Bool
 
-    public init(adjust: Adjust = Adjust(), orient: Orient = Orient(), skip: Bool = false) {
+    public init(adjust: Adjust = Adjust(sharpness: FrameEdit.defaultSharpness), orient: Orient = Orient(), skip: Bool = false) {
         self.adjust = adjust
         self.orient = orient
         self.skip = skip

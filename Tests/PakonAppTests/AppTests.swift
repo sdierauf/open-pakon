@@ -277,4 +277,22 @@ struct AppTests {
         #expect(snap.seq == strip.seq)
         #expect(snap.image.width >= 4 && snap.image.height > 0)
     }
+
+    @Test("FrameEdit defaults to Low sharpness (67) and preserves it in cleaned crops")
+    @MainActor
+    func frameEditDefaultSharpnessIsLow() throws {
+        let edit = FrameEdit()
+        #expect(edit.adjust.sharpness == 67)
+        #expect(edit.adjust.cleaned?.sharpness == 67)
+        #expect(edit.adjust.cleaned?.sharpAmount == 0.67)
+
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths)
+        app.roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000)]
+        app.roll.resetEditsToBoxCount()
+        let crops = app.roll.makeFrameCrops(forAll: true)
+        #expect(crops.count == 1)
+        #expect(crops[0].adj?.sharpness == 67)
+    }
 }
