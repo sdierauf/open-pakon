@@ -4,6 +4,42 @@ import PakonCore
 import PakonProto
 import PakonImage
 
+public enum AdjustShortcut {
+    public static let handledCharacters = CharacterSet(charactersIn: "qQwWeErRtTyYaAsSdDfFgGhH[]mMvV")
+
+    public static func handles(_ key: String) -> Bool {
+        switch key.lowercased() {
+        case "q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "[", "]", "m", "v":
+            return true
+        default:
+            return false
+        }
+    }
+
+    @discardableResult
+    public static func applyKey(_ key: String, to edit: inout FrameEdit) -> Bool {
+        switch key.lowercased() {
+        case "q": edit.adjust.red = min(edit.adjust.red + 25, 500); return true
+        case "a": edit.adjust.red = max(edit.adjust.red - 25, -500); return true
+        case "w": edit.adjust.green = min(edit.adjust.green + 25, 500); return true
+        case "s": edit.adjust.green = max(edit.adjust.green - 25, -500); return true
+        case "e": edit.adjust.blue = min(edit.adjust.blue + 25, 500); return true
+        case "d": edit.adjust.blue = max(edit.adjust.blue - 25, -500); return true
+        case "r": edit.adjust.brightness = min(edit.adjust.brightness + 25, 500); return true
+        case "f": edit.adjust.brightness = max(edit.adjust.brightness - 25, -500); return true
+        case "t": edit.adjust.contrast = min(edit.adjust.contrast + 25, 500); return true
+        case "g": edit.adjust.contrast = max(edit.adjust.contrast - 25, -500); return true
+        case "y": edit.adjust.saturation = min(edit.adjust.saturation + 1, 5); return true
+        case "h": edit.adjust.saturation = max(edit.adjust.saturation - 1, -5); return true
+        case "[": edit.orient.rotate = (edit.orient.rotate + 270) % 360; return true
+        case "]": edit.orient.rotate = (edit.orient.rotate + 90) % 360; return true
+        case "m": edit.orient.flipH.toggle(); return true
+        case "v": edit.orient.flipV.toggle(); return true
+        default: return false
+        }
+    }
+}
+
 public enum AdjustViewMode: String, CaseIterable, Identifiable {
     case roll = "Roll"
     case four = "4"
@@ -157,12 +193,25 @@ public struct AdjustView: View {
             stepPrimarySelection(delta: 1)
             return .handled
         }
-        .onKeyPress(characters: CharacterSet(charactersIn: "aA")) { press in
+        .onKeyPress(characters: AdjustShortcut.handledCharacters) { press in
+            let ch = press.characters.lowercased()
             if press.modifiers.contains(.command) {
-                roll.selectAllFrames()
-                return .handled
+                if ch == "a" {
+                    roll.selectAllFrames()
+                    return .handled
+                }
+                return .ignored
             }
-            return .ignored
+            if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
+                return .ignored
+            }
+            guard !roll.selectedFrameIndices.isEmpty, AdjustShortcut.handles(ch) else {
+                return .ignored
+            }
+            roll.applyEditToSelection { edit in
+                _ = AdjustShortcut.applyKey(ch, to: &edit)
+            }
+            return .handled
         }
     }
 
@@ -332,32 +381,34 @@ public struct AdjustView: View {
                 VStack(alignment: .leading, spacing: 12) {
                     BrutalCard("Colour & Density", padding: 10) {
                         VStack(spacing: 8) {
-                            tlxSlider(title: "RED / CYAN", value: primaryEdit.adjust.red, range: -500...500, step: 25, tint: .red) { v in
+                            tlxSlider(title: "RED / CYAN", shortcut: "q/a", value: primaryEdit.adjust.red, range: -500...500, step: 25, tint: .red) { v in
                                 roll.applyEditToSelection { $0.adjust.red = v }
                             }
-                            tlxSlider(title: "GREEN / MAGENTA", value: primaryEdit.adjust.green, range: -500...500, step: 25, tint: .green) { v in
+                            tlxSlider(title: "GREEN / MAGENTA", shortcut: "w/s", value: primaryEdit.adjust.green, range: -500...500, step: 25, tint: .green) { v in
                                 roll.applyEditToSelection { $0.adjust.green = v }
                             }
-                            tlxSlider(title: "BLUE / YELLOW", value: primaryEdit.adjust.blue, range: -500...500, step: 25, tint: .blue) { v in
+                            tlxSlider(title: "BLUE / YELLOW", shortcut: "e/d", value: primaryEdit.adjust.blue, range: -500...500, step: 25, tint: .blue) { v in
                                 roll.applyEditToSelection { $0.adjust.blue = v }
                             }
-                            tlxSlider(title: "DENSITY", value: primaryEdit.adjust.brightness, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
+                            tlxSlider(title: "DENSITY", shortcut: "r/f", value: primaryEdit.adjust.brightness, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
                                 roll.applyEditToSelection { $0.adjust.brightness = v }
                             }
-                            tlxSlider(title: "CONTRAST", value: primaryEdit.adjust.contrast, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
+                            tlxSlider(title: "CONTRAST", shortcut: "t/g", value: primaryEdit.adjust.contrast, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
                                 roll.applyEditToSelection { $0.adjust.contrast = v }
                             }
-                            tlxSlider(title: "SATURATION", value: primaryEdit.adjust.saturation, range: -5...5, step: 1, tint: BrutalTheme.warn) { v in
+                            tlxSlider(title: "SATURATION", shortcut: "y/h", value: primaryEdit.adjust.saturation, range: -5...5, step: 1, tint: BrutalTheme.warn) { v in
                                 roll.applyEditToSelection { $0.adjust.saturation = v }
                             }
                         }
                     }
 
-                    BrutalCard("Sharpness & B&W Tone", padding: 10) {
+                    BrutalCard(roll.film.isGrey ? "Sharpness & B&W Tone" : "Sharpness", padding: 10) {
                         VStack(alignment: .leading, spacing: 8) {
-                            Text("SHARPNESS")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
+                            if roll.film.isGrey {
+                                Text("SHARPNESS")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
+                            }
                             BrutalSegmentedControl(
                                 options: [(Int32(0), "Off"), (Int32(67), "Low"), (Int32(133), "Med"), (Int32(200), "High")],
                                 selection: Binding(
@@ -370,39 +421,47 @@ public struct AdjustView: View {
                                 .font(.system(size: 10, design: .monospaced))
                                 .foregroundColor(BrutalTheme.muted)
 
-                            Text("B&W TONE")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
-                            BrutalSegmentedControl(
-                                options: [(Tone.none, "None"), (Tone.warm, "Warm"), (Tone.cold, "Cold"), (Tone.sepia, "Sepia")],
-                                selection: Binding(
-                                    get: { primaryEdit.adjust.tone },
-                                    set: { v in roll.applyEditToSelection { $0.adjust.tone = v } }
-                                ),
-                                compact: true
-                            )
+                            if roll.film.isGrey {
+                                Text("B&W TONE")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
+                                BrutalSegmentedControl(
+                                    options: [(Tone.none, "None"), (Tone.warm, "Warm"), (Tone.cold, "Cold"), (Tone.sepia, "Sepia")],
+                                    selection: Binding(
+                                        get: { primaryEdit.adjust.tone },
+                                        set: { v in roll.applyEditToSelection { $0.adjust.tone = v } }
+                                    ),
+                                    compact: true
+                                )
+                            }
                         }
                     }
 
-                    BrutalCard("Orient & Frame Options", padding: 10) {
-                        VStack(alignment: .leading, spacing: 8) {
+                    BrutalCard("Orientation", padding: 10) {
+                        VStack(spacing: 6) {
                             HStack(spacing: 6) {
-                                BrutalButton("↺ −90°", kind: .ghost) {
+                                orientButton("↺ −90°", shortcut: "[") {
                                     roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 270) % 360 }
                                 }
-                                BrutalButton("↻ +90°", kind: .ghost) {
+                                orientButton("↻ +90°", shortcut: "]") {
                                     roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 90) % 360 }
                                 }
-                                BrutalButton("Flip H", kind: primaryEdit.orient.flipH ? .primary : .ghost) {
+                            }
+                            HStack(spacing: 6) {
+                                orientButton("Flip H", shortcut: "m", active: primaryEdit.orient.flipH) {
                                     let next = !primaryEdit.orient.flipH
                                     roll.applyEditToSelection { $0.orient.flipH = next }
                                 }
-                                BrutalButton("Flip V", kind: primaryEdit.orient.flipV ? .primary : .ghost) {
+                                orientButton("Flip V", shortcut: "v", active: primaryEdit.orient.flipV) {
                                     let next = !primaryEdit.orient.flipV
                                     roll.applyEditToSelection { $0.orient.flipV = next }
                                 }
                             }
+                        }
+                    }
 
+                    BrutalCard("Frame Options", padding: 10) {
+                        VStack(alignment: .leading, spacing: 8) {
                             BrutalCheckbox("Skip frame on export", isOn: Binding(
                                 get: { primaryEdit.skip },
                                 set: { v in roll.setSkipForSelection(v) }
@@ -436,8 +495,29 @@ public struct AdjustView: View {
         }
     }
 
+    private func orientButton(
+        _ label: String,
+        shortcut: String,
+        active: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: action) {
+            HStack(spacing: 4) {
+                Text(label)
+                    .font(.system(size: 11, weight: .semibold))
+                Text("(\(shortcut))")
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundColor(BrutalTheme.muted)
+            }
+            .lineLimit(1)
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(BrutalButtonStyle(kind: active ? .primary : .ghost, disabled: false))
+    }
+
     private func tlxSlider(
         title: String,
+        shortcut: String? = nil,
         value: Int32,
         range: ClosedRange<Int32>,
         step: Int32,
@@ -446,9 +526,16 @@ public struct AdjustView: View {
     ) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             HStack {
-                Text(title)
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.muted)
+                HStack(spacing: 4) {
+                    Text(title)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+                    if let shortcut {
+                        Text("(\(shortcut))")
+                            .font(.system(size: 9, weight: .medium, design: .monospaced))
+                            .foregroundColor(BrutalTheme.muted.opacity(0.75))
+                    }
+                }
                 Spacer()
                 Button("−") {
                     onCommit(max(range.lowerBound, value - step))
