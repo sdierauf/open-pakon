@@ -81,7 +81,7 @@ Older builds wrote individual files (`<raw>.film`, `<raw>.format`, `<raw>.flat.j
 - **Sources**: `rust/crates/pakon-roll/src/{lib.rs,strips.rs,engine.rs,engine/*.rs}`, `rust/crates/pakon-folder/src/lib.rs`, `Sources/PakonImage/{RollEngine.swift,Npy.swift,Film.swift,Strips.swift,PlanarFolder.swift}`, `Sources/PakonCore/RollManager.swift`
 
 ### 2.1 `.npy` Cache Format & Memory Mapping (`Npy`)
-Prescan caches decoded ribbon data as NumPy v1.0 files (`\x93NUMPY\x01\x00`, 64-byte aligned header, C-contiguous `fortran_order: False`) in `tempDir` (`/tmp/pakon_web`):
+Prescan caches decoded ribbon data as NumPy v1.0 files (`\x93NUMPY\x01\x00`, 64-byte aligned header, C-contiguous `fortran_order: False`) in `tempDir` (`$TMPDIR/pakon` on macOS Swift; `/tmp/pakon_web` in legacy Rust):
 
 | File | Shape | Dtype | Contents |
 |---|---|---|---|
@@ -264,7 +264,7 @@ Designed for Negative Lab Pro (NLP) and Adobe Camera Raw / Lightroom:
 | EEPROM archives | `<appSupport>/eeprom/` | `<data>/eeprom/` (override: `PAKON_EEPROM_DIR`) |
 | Light-cal cache | `<appSupport>/calcache/` | `<data>/calcache/` |
 | Application log | `~/Library/Logs/Pakon/pakon.log` | stdout / stderr |
-| Temp ribbon cache | `/tmp/pakon_web` | `/tmp/pakon_web` (`%TEMP%\pakon_web` on Windows) |
+| Temp ribbon cache | `$TMPDIR/pakon` (`FileManager.temporaryDirectory`) | `/tmp/pakon_web` (`%TEMP%\pakon_web` on Windows) |
 | Resource root (`profiles/`, `firmware/`, `oem/`) | `PAKON_ROOT` → `Bundle.main.resourceURL` → ancestor walk (≤10 levels) checking `profiles/` + `firmware/` | `PAKON_ROOT` → ancestor walk from exe/CWD checking `web/static/index.html` or `web/package.json` (and `Contents/Resources`) |
 
 - **Temp cleanup (`AppPaths.clearTempDir`)**:

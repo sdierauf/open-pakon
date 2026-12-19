@@ -36,7 +36,7 @@ public struct AppPaths: Equatable, Sendable {
         let appSupport = library.appendingPathComponent("Application Support/Pakon")
         let logs = library.appendingPathComponent("Logs/Pakon/pakon.log")
         let workDir = home.appendingPathComponent("pakon")
-        let tempDir = URL(fileURLWithPath: "/tmp/pakon_web")
+        let tempDir = fm.temporaryDirectory.appendingPathComponent("pakon", isDirectory: true)
         let root = discoverResourceRoot(bundle: bundle, fileManager: fm)
         return AppPaths(
             appSupportDir: appSupport,

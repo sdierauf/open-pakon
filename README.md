@@ -25,7 +25,6 @@ A few opinionated choices here:
 - **Max resolution only.** Scanning and calibration always run at Base 16 (2000 px). Older Base 4 and Base 8 `.raw` files still open and process fine.
 - **Native scene balance.** Instead of emulating Kodak's 32-bit `PakonIMAu.dll`, scene balance runs natively in Swift alongside PSI 3, PSI 3 Premium, PSI 2.4 (65³ CMM + EBP), E-6 slide, and B&W paths.
 - **Linear DNGs ready for Negative Lab Pro.** Exports camera-adapted 16-bit Linear DNGs with inter-frame Dmin, roll-adaptive C-41 red normalization, optional ±24 px borders, and a bundled `.dcp` profile—plus JPEGs, 16-bit TIFFs, and contact sheets to whatever export folder you choose.
-- **Completely offline.** No telemetry, no crash reporting, and no auto-updater.
 
 ## Supported scanners
 
@@ -64,7 +63,7 @@ You can override the bundle version with `make VERSION=0.2.0`.
 | Default scan & work folder | `~/pakon` |
 | Settings, EEPROM backups, cal cache & firmware history | `~/Library/Application Support/Pakon/` |
 | Log file | `~/Library/Logs/Pakon/pakon.log` |
-| Scratch ribbon cache (cleared on launch) | `/tmp/pakon_web` |
+| Scratch ribbon cache (cleared on launch/quit) | `$TMPDIR/pakon` |
 
 ## Documentation
 
