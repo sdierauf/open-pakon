@@ -278,7 +278,11 @@ public enum Npy {
             guard data.count >= 12 else {
                 throw PakonImageError.message("npy: truncated v2 header")
             }
-            headerLen = Int(UInt32(data[8]) | (UInt32(data[9]) << 8) | (UInt32(data[10]) << 16) | (UInt32(data[11]) << 24))
+            let b0 = UInt32(data[8])
+            let b1 = UInt32(data[9]) << 8
+            let b2 = UInt32(data[10]) << 16
+            let b3 = UInt32(data[11]) << 24
+            headerLen = Int(b0 | b1 | b2 | b3)
             hdrStart = 12
         } else {
             throw PakonImageError.message("npy: unsupported version \(major).\(minor)")

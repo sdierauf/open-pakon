@@ -374,7 +374,9 @@ struct ScanTests {
 
     @Test func eepromReaderStopsAtFirstFailure() {
         final class MockRomLink: PakonLink {
-            var bytes = (0..<0xC00).map { UInt8(($0 * 7 + $0 / 256) & 0xFF) }
+            var bytes: [UInt8] = (0..<0xC00).map { (i: Int) -> UInt8 in
+                UInt8(truncatingIfNeeded: i * 7 + i / 256)
+            }
             var selected = false
             var failAt: UInt16? = nil
             var reads: [(UInt16, UInt16)] = []
@@ -500,6 +502,7 @@ struct ScanTests {
         #expect(samples.count == 40 * (Calib.chunkBytes / 2))
         #expect(samples[0] == 7)
         #expect(samples[1] == 20)
-        #expect(samples[100] == UInt16((100 * 13 + 7) & 0xFFFF))
+        let expected100: UInt16 = UInt16(truncatingIfNeeded: 100 * 13 + 7)
+        #expect(samples[100] == expected100)
     }
 }
