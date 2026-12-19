@@ -731,6 +731,22 @@ public enum Colour {
 
         // Fast fused path: skip 72 MB rpdBuf allocation completely
         if nra == nil && !deferTone && sharp == 0 {
+            if w * h >= 1_000_000,
+               let gpuOut = MetalEngine.shared?.renderOemScp(
+                   rgb: rgb,
+                   matrix: matrix,
+                   lut: lut,
+                   table: table,
+                   bakedScp: bakedScp,
+                   bal: bal,
+                   fallField: fallField,
+                   pointTone: pointTone,
+                   contrast: contrast,
+                   offsets: off,
+                   grey: grey
+               ) {
+                return gpuOut
+            }
             let n3 = h * w * 3
             let tblN = table.n
             let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in

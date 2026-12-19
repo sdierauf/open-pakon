@@ -9,14 +9,74 @@ public final class MetalEngine {
     private let flatFieldPSO: MTLComputePipelineState
     private let renderOemPSO: MTLComputePipelineState
     private let ebpGainGammaPSO: MTLComputePipelineState
-    private let iceDensityGatePSO: MTLComputePipelineState
-    private let iceOctagonPSO: MTLComputePipelineState
-    private let iceTent3PSO: MTLComputePipelineState
-    private let iceRebuildPSO: MTLComputePipelineState
+    private let iceDensityGateF32PSO: MTLComputePipelineState
+    private let iceDensityGateU16PSO: MTLComputePipelineState
+    private let iceConfidenceAndWeightPSO: MTLComputePipelineState
+    private let iceDecideMaskPSO: MTLComputePipelineState
+    private let iceLevel0PSO: MTLComputePipelineState
+    private let iceLevel1PSO: MTLComputePipelineState
+    private let iceLevel2TentPSO: MTLComputePipelineState
+    private let iceRebuildF32PSO: MTLComputePipelineState
+    private let iceRebuildU16PSO: MTLComputePipelineState
+    private let nraStarPSO: MTLComputePipelineState
+
+    private let dummyBuf: MTLBuffer
+    private let cacheLock = NSLock()
+    private var lutCache: [(storage: [Float], ptr: UnsafePointer<Float>, buf: MTLBuffer)] = []
+    private var tableCache: [(storage: [SIMD4<Float>], ptr: UnsafePointer<SIMD4<Float>>, n: Int, buf: MTLBuffer)] = []
+    private var nraSigmaCache: [(storage: [[Int16]], p0: UnsafePointer<Int16>, p1: UnsafePointer<Int16>, p2: UnsafePointer<Int16>, buf: MTLBuffer)] = []
+
+    private let iceSemaphore = DispatchSemaphore(value: 2)
+    private let icePoolLock = NSLock()
+    private var icePool: [IceScratch] = []
+
+    private static let nraRecip: [UInt32] = (0...40).map {
+        UInt32(((1 &<< 30) / UInt64($0 + 1)) + 1)
+    }
+
+    private final class IceScratch {
+        let capacity: Int
+        let lvPL3: MTLBuffer    // float4 * cap (g, d0, d1, d2)
+        let wBuf: MTLBuffer     // float * cap
+        let wPackBuf: MTLBuffer // float4 * cap (w*g, w*d0, w*d1, w*d2)
+        let maskBuf: MTLBuffer  // uchar * cap
+        let lvPL0: MTLBuffer    // float4 * cap (lvP0, lvL0[0..2])
+        let lvPL1: MTLBuffer    // float4 * cap (lvP1, lvL1[0..2])
+        let lvPL2: MTLBuffer    // float4 * cap (lvP2, lvL2[0..2])
+        let c1Buf: MTLBuffer    // float * cap
+        let c2Buf: MTLBuffer    // float * cap
+
+        init?(device: MTLDevice, capacity n: Int) {
+            let f4 = n * 16
+            let f1 = n * 4
+            guard let lvPL3 = device.makeBuffer(length: f4, options: .storageModePrivate),
+                  let wBuf = device.makeBuffer(length: f1, options: .storageModePrivate),
+                  let wPackBuf = device.makeBuffer(length: f4, options: .storageModePrivate),
+                  let maskBuf = device.makeBuffer(length: n, options: .storageModePrivate),
+                  let lvPL0 = device.makeBuffer(length: f4, options: .storageModePrivate),
+                  let lvPL1 = device.makeBuffer(length: f4, options: .storageModePrivate),
+                  let lvPL2 = device.makeBuffer(length: f4, options: .storageModePrivate),
+                  let c1Buf = device.makeBuffer(length: f1, options: .storageModePrivate),
+                  let c2Buf = device.makeBuffer(length: f1, options: .storageModePrivate) else {
+                return nil
+            }
+            self.capacity = n
+            self.lvPL3 = lvPL3
+            self.wBuf = wBuf
+            self.wPackBuf = wPackBuf
+            self.maskBuf = maskBuf
+            self.lvPL0 = lvPL0
+            self.lvPL1 = lvPL1
+            self.lvPL2 = lvPL2
+            self.c1Buf = c1Buf
+            self.c2Buf = c2Buf
+        }
+    }
 
     private init?() {
         guard let dev = MTLCreateSystemDefaultDevice(),
-              let q = dev.makeCommandQueue() else {
+              let q = dev.makeCommandQueue(),
+              let dummy = dev.makeBuffer(length: 16, options: .storageModeShared) else {
             return nil
         }
         do {
@@ -29,13 +89,20 @@ public final class MetalEngine {
             }
             self.device = dev
             self.queue = q
+            self.dummyBuf = dummy
             self.flatFieldPSO = try pso("decodeFlatFieldKernel")
             self.renderOemPSO = try pso("renderOemKernel")
             self.ebpGainGammaPSO = try pso("ebpGainGammaKernel")
-            self.iceDensityGatePSO = try pso("iceDensityGateKernel")
-            self.iceOctagonPSO = try pso("iceOctagonKernel")
-            self.iceTent3PSO = try pso("iceTent3Kernel")
-            self.iceRebuildPSO = try pso("iceRebuildKernel")
+            self.iceDensityGateF32PSO = try pso("iceDensityGateF32Kernel")
+            self.iceDensityGateU16PSO = try pso("iceDensityGateU16Kernel")
+            self.iceConfidenceAndWeightPSO = try pso("iceConfidenceAndWeightKernel")
+            self.iceDecideMaskPSO = try pso("iceDecideMaskKernel")
+            self.iceLevel0PSO = try pso("iceLevel0Kernel")
+            self.iceLevel1PSO = try pso("iceLevel1Kernel")
+            self.iceLevel2TentPSO = try pso("iceLevel2TentKernel")
+            self.iceRebuildF32PSO = try pso("iceRebuildF32Kernel")
+            self.iceRebuildU16PSO = try pso("iceRebuildU16Kernel")
+            self.nraStarPSO = try pso("nraStarKernel")
         } catch {
             fputs("MetalEngine disabled (fallback to CPU): \(error.localizedDescription)\n", stderr)
             return nil
@@ -47,6 +114,103 @@ public final class MetalEngine {
         return array.withUnsafeBytes { raw in
             device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
         }
+    }
+
+    private func cachedLutBuffer(_ lut: [Float]) -> MTLBuffer? {
+        guard !lut.isEmpty, let ptr = lut.withUnsafeBufferPointer({ $0.baseAddress }) else { return nil }
+        let count = lut.count
+        cacheLock.lock()
+        for entry in lutCache where entry.ptr == ptr && entry.storage.count == count {
+            let buf = entry.buf
+            cacheLock.unlock()
+            return buf
+        }
+        cacheLock.unlock()
+
+        guard let buf = makeBuffer(lut) else { return nil }
+        cacheLock.lock()
+        if !lutCache.contains(where: { $0.ptr == ptr && $0.storage.count == count }) {
+            if lutCache.count >= 4 { lutCache.removeFirst() }
+            lutCache.append((storage: lut, ptr: ptr, buf: buf))
+        }
+        cacheLock.unlock()
+        return buf
+    }
+
+    private func cachedTableBuffer(_ table: Table3D) -> MTLBuffer? {
+        let d4 = table.data4
+        guard !d4.isEmpty, let ptr = d4.withUnsafeBufferPointer({ $0.baseAddress }) else { return nil }
+        let n = table.n
+        cacheLock.lock()
+        for entry in tableCache where entry.ptr == ptr && entry.n == n {
+            let buf = entry.buf
+            cacheLock.unlock()
+            return buf
+        }
+        cacheLock.unlock()
+
+        guard let buf = makeBuffer(d4) else { return nil }
+        cacheLock.lock()
+        if !tableCache.contains(where: { $0.ptr == ptr && $0.n == n }) {
+            if tableCache.count >= 8 { tableCache.removeFirst() }
+            tableCache.append((storage: d4, ptr: ptr, n: n, buf: buf))
+        }
+        cacheLock.unlock()
+        return buf
+    }
+
+    private func cachedNraSigmaBuffer(_ sigma: [[Int16]]) -> MTLBuffer? {
+        guard sigma.count == 3,
+              sigma[0].count >= 4096, sigma[1].count >= 4096, sigma[2].count >= 4096,
+              let p0 = sigma[0].withUnsafeBufferPointer({ $0.baseAddress }),
+              let p1 = sigma[1].withUnsafeBufferPointer({ $0.baseAddress }),
+              let p2 = sigma[2].withUnsafeBufferPointer({ $0.baseAddress }) else {
+            return nil
+        }
+        cacheLock.lock()
+        for entry in nraSigmaCache where entry.p0 == p0 && entry.p1 == p1 && entry.p2 == p2 {
+            let buf = entry.buf
+            cacheLock.unlock()
+            return buf
+        }
+        cacheLock.unlock()
+
+        guard let buf = device.makeBuffer(length: 3 * 4096 * 2, options: .storageModeShared) else { return nil }
+        let dst = buf.contents().bindMemory(to: Int16.self, capacity: 3 * 4096)
+        for c in 0..<3 {
+            sigma[c].withUnsafeBufferPointer { src in
+                _ = memcpy(dst.advanced(by: c * 4096), src.baseAddress!, 4096 * 2)
+            }
+        }
+        cacheLock.lock()
+        if !nraSigmaCache.contains(where: { $0.p0 == p0 && $0.p1 == p1 && $0.p2 == p2 }) {
+            if nraSigmaCache.count >= 4 { nraSigmaCache.removeFirst() }
+            nraSigmaCache.append((storage: sigma, p0: p0, p1: p1, p2: p2, buf: buf))
+        }
+        cacheLock.unlock()
+        return buf
+    }
+
+    private func acquireIceScratch(pixelCount n: Int) -> IceScratch? {
+        icePoolLock.lock()
+        if let idx = icePool.firstIndex(where: { $0.capacity >= n && $0.capacity <= max(n * 4, 65536) }) {
+            let s = icePool.remove(at: idx)
+            icePoolLock.unlock()
+            return s
+        }
+        if !icePool.isEmpty {
+            icePool.removeFirst()
+        }
+        icePoolLock.unlock()
+        return IceScratch(device: device, capacity: n)
+    }
+
+    private func releaseIceScratch(_ scratch: IceScratch) {
+        icePoolLock.lock()
+        if icePool.count < 2 {
+            icePool.append(scratch)
+        }
+        icePoolLock.unlock()
     }
 
     private func dispatch1D(_ pso: MTLComputePipelineState, count: Int, encode: (MTLComputeCommandEncoder) -> Void) -> Bool {
@@ -99,56 +263,202 @@ public final class MetalEngine {
         adj: Adjust?,
         grey: Bool
     ) -> ImageU16? {
-        let count = rgb.rows * rgb.cols
+        renderOemScp(
+            rgb: rgb,
+            matrix: matrix,
+            lut: c41Lut,
+            table: table,
+            bakedScp: nil,
+            bal: bal,
+            fallField: nil,
+            pointTone: nil,
+            contrast: adj?.contrastSlope ?? 0,
+            offsets: adj?.offsets,
+            grey: grey
+        )
+    }
+
+    public func renderOemScp(
+        rgb: ImageU16,
+        matrix: Matrix3x10,
+        lut: [Float],
+        table: Table3D,
+        bakedScp: [[Float]]?,
+        bal: Balance?,
+        fallField: FalloffField?,
+        pointTone: [Float]?,
+        contrast: Float,
+        offsets: (Float, Float, Float)?,
+        grey: Bool
+    ) -> ImageU16? {
+        let h = rgb.rows, w = rgb.cols
+        let count = w * h
         guard count > 0,
-              let inBuf = makeBuffer(rgb.data),
-              let lutBuf = makeBuffer(c41Lut),
-              let tblBuf = makeBuffer(table.data),
-              let outBuf = device.makeBuffer(length: count * 3 * 2, options: .storageModeShared) else {
+              let imgBuf = makeBuffer(rgb.data),
+              let lutBuf = cachedLutBuffer(lut),
+              let tblBuf = cachedTableBuffer(table) else {
             return nil
         }
+
+        let scpBuf: MTLBuffer
+        let hasBakedScp: Bool
+        if let scp = bakedScp, scp.count == 3, scp[0].count >= 4096, scp[1].count >= 4096, scp[2].count >= 4096 {
+            guard let sb = device.makeBuffer(length: 3 * 4096 * 4, options: .storageModeShared) else { return nil }
+            let dst = sb.contents().bindMemory(to: Float.self, capacity: 3 * 4096)
+            for c in 0..<3 {
+                scp[c].withUnsafeBufferPointer { src in
+                    _ = memcpy(dst.advanced(by: c * 4096), src.baseAddress!, 4096 * 4)
+                }
+            }
+            scpBuf = sb
+            hasBakedScp = true
+        } else {
+            scpBuf = dummyBuf
+            hasBakedScp = false
+        }
+
+        let fallBuf: MTLBuffer
+        let hasFalloff: Bool
+        if let ff = fallField, !ff.byRadius.isEmpty {
+            guard let fb = makeBuffer(ff.byRadius) else { return nil }
+            fallBuf = fb
+            hasFalloff = true
+        } else {
+            fallBuf = dummyBuf
+            hasFalloff = false
+        }
+
+        let toneBuf: MTLBuffer
+        let hasTone: Bool
+        if let t = pointTone, t.count >= 4096 {
+            guard let tb = makeBuffer(t) else { return nil }
+            toneBuf = tb
+            hasTone = true
+        } else {
+            toneBuf = dummyBuf
+            hasTone = false
+        }
+
         var flatMat = [Float](repeating: 0, count: 30)
+        var isLinear = true
         for c in 0..<3 {
-            for k in 0..<10 { flatMat[c * 10 + k] = matrix[c][k] }
+            for k in 0..<10 {
+                let v = matrix[c][k]
+                flatMat[c * 10 + k] = v
+                if k >= 3 && k <= 8 && v != 0 { isLinear = false }
+            }
         }
-        struct RenderUniforms {
-            var count: UInt32
+
+        struct RenderScpUniforms {
+            var w: UInt32
+            var h: UInt32
             var tableN: UInt32
-            var grey: UInt32
+            var flags: UInt32
+            var fallCx: Int32
+            var fallCy: Int32
+            var fallMaxIdx: UInt32
+            var fallMax: Float
             var contrast: Float
-            var gain0: Float, gain1: Float, gain2: Float
-            var off0: Float, off1: Float, off2: Float
-            var user0: Float, user1: Float, user2: Float
             var pivot: Float
+            var gain0: Float; var gain1: Float; var gain2: Float
+            var off0: Float; var off1: Float; var off2: Float
+            var user0: Float; var user1: Float; var user2: Float
+            var _pad: Float
         }
+
+        let hasBalOnly = !hasBakedScp && bal != nil
+        var flags: UInt32 = 0
+        if hasBakedScp { flags |= 1 }
+        if hasBalOnly { flags |= 2 }
+        if hasFalloff { flags |= 4 }
+        if hasTone { flags |= 8 }
+        if offsets != nil { flags |= 16 }
+        if grey { flags |= 32 }
+        if isLinear { flags |= 64 }
+
         let b = bal ?? Balance()
-        let uOff = adj?.offsets ?? (0, 0, 0)
-        var uni = RenderUniforms(
-            count: UInt32(count),
+        let uOff = offsets ?? (0, 0, 0)
+        var uni = RenderScpUniforms(
+            w: UInt32(w),
+            h: UInt32(h),
             tableN: UInt32(table.n),
-            grey: grey ? 1 : 0,
-            contrast: adj?.contrastSlope ?? 0,
+            flags: flags,
+            fallCx: Int32(fallField?.cx ?? 0),
+            fallCy: Int32(fallField?.cy ?? 0),
+            fallMaxIdx: UInt32(max((fallField?.byRadius.count ?? 1) - 1, 0)),
+            fallMax: fallField?.maxVal ?? 4095.0,
+            contrast: contrast,
+            pivot: Colour.contrastPivot,
             gain0: b.gain[0], gain1: b.gain[1], gain2: b.gain[2],
             off0: b.offset[0], off1: b.offset[1], off2: b.offset[2],
             user0: uOff.0, user1: uOff.1, user2: uOff.2,
-            pivot: Colour.contrastPivot
+            _pad: 0
         )
-        guard let matBuf = makeBuffer(flatMat) else { return nil }
-        guard dispatch1D(renderOemPSO, count: count, encode: { enc in
-            enc.setBuffer(inBuf, offset: 0, index: 0)
-            enc.setBuffer(outBuf, offset: 0, index: 1)
-            enc.setBuffer(matBuf, offset: 0, index: 2)
-            enc.setBuffer(lutBuf, offset: 0, index: 3)
-            enc.setBuffer(tblBuf, offset: 0, index: 4)
-            enc.setBytes(&uni, length: MemoryLayout<RenderUniforms>.stride, index: 5)
-        }) else { return nil }
 
-        var out = ImageU16(rows: rgb.rows, cols: rgb.cols, channels: 3)
-        let ptr = outBuf.contents().bindMemory(to: UInt16.self, capacity: count * 3)
-        out.data.withUnsafeMutableBufferPointer { dst in
-            _ = memcpy(dst.baseAddress!, ptr, count * 3 * 2)
+        guard let cb = queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else { return nil }
+        enc.setComputePipelineState(renderOemPSO)
+        enc.setBuffer(imgBuf, offset: 0, index: 0)
+        enc.setBuffer(lutBuf, offset: 0, index: 1)
+        enc.setBuffer(tblBuf, offset: 0, index: 2)
+        enc.setBuffer(scpBuf, offset: 0, index: 3)
+        enc.setBuffer(fallBuf, offset: 0, index: 4)
+        enc.setBuffer(toneBuf, offset: 0, index: 5)
+        flatMat.withUnsafeBytes { raw in
+            enc.setBytes(raw.baseAddress!, length: raw.count, index: 6)
         }
-        return out
+        enc.setBytes(&uni, length: MemoryLayout<RenderScpUniforms>.stride, index: 7)
+        enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        guard cb.status == .completed else { return nil }
+
+        let n3 = count * 3
+        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
+            let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
+            _ = memcpy(dst.baseAddress!, ptr, n3 * 2)
+            initializedCount = n3
+        }
+        return ImageU16(rows: h, cols: w, channels: 3, data: outData)
+    }
+
+    public func applyNra(_ rgb: inout [UInt16], width w: Int, height h: Int, sigma: [[Int16]]) -> Bool {
+        let count = w * h
+        guard count > 0, rgb.count == count * 3,
+              let srcBuf = makeBuffer(rgb),
+              let dstBuf = device.makeBuffer(length: count * 3 * 2, options: .storageModeShared),
+              let sigBuf = cachedNraSigmaBuffer(sigma),
+              let cb = queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else {
+            return false
+        }
+        struct NraUniforms {
+            var w: UInt32
+            var h: UInt32
+        }
+        var uni = NraUniforms(w: UInt32(w), h: UInt32(h))
+        enc.setComputePipelineState(nraStarPSO)
+        enc.setBuffer(srcBuf, offset: 0, index: 0)
+        enc.setBuffer(dstBuf, offset: 0, index: 1)
+        enc.setBuffer(sigBuf, offset: 0, index: 2)
+        Self.nraRecip.withUnsafeBytes { raw in
+            enc.setBytes(raw.baseAddress!, length: raw.count, index: 3)
+        }
+        enc.setBytes(&uni, length: MemoryLayout<NraUniforms>.stride, index: 4)
+        let tgCount = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
+        enc.dispatchThreadgroups(tgCount, threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1))
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        guard cb.status == .completed else { return false }
+
+        let byteCount = count * 3 * 2
+        let ptr = dstBuf.contents().bindMemory(to: UInt16.self, capacity: count * 3)
+        rgb.withUnsafeMutableBufferPointer { dst in
+            _ = memcpy(dst.baseAddress!, ptr, byteCount)
+        }
+        return true
     }
 
     public func applyEbpGainGamma(f: inout EbpFPlanes, params p: HqParams, lossModel: Bool) -> Bool {
@@ -196,27 +506,212 @@ public final class MetalEngine {
         return true
     }
 
+    private func runICEPipeline(
+        w: Int,
+        h: Int,
+        params p: ICE.IceParams,
+        rgbBuf: MTLBuffer,
+        irBuf: MTLBuffer,
+        isU16: Bool
+    ) -> [Bool]? {
+        let n = w * h
+        iceSemaphore.wait()
+        defer { iceSemaphore.signal() }
+
+        guard let scratch = acquireIceScratch(pixelCount: n) else { return nil }
+        defer { releaseIceScratch(scratch) }
+
+        let colExtraBuf: MTLBuffer
+        if !p.colExtra.isEmpty {
+            guard let cb = makeBuffer(p.colExtra) else { return nil }
+            colExtraBuf = cb
+        } else {
+            colExtraBuf = dummyBuf
+        }
+
+        guard let doneBuf = device.makeBuffer(length: n, options: .storageModeShared),
+              let cb = queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else {
+            return nil
+        }
+
+        struct IceGateUniforms {
+            var count: UInt32
+            var c: Float
+            var den: Float
+            var theta: Float
+        }
+        struct IceConfUniforms {
+            var w: UInt32
+            var h: UInt32
+            var min3: UInt32
+            var colExtraLen: UInt32
+            var rampBias: Float
+            var rampS: Float
+        }
+        struct IceMaskUniforms {
+            var w: UInt32
+            var h: UInt32
+            var phi: Float
+        }
+        struct IceDimUniforms {
+            var w: UInt32
+            var h: UInt32
+        }
+        struct IceRebuildUniforms {
+            var w: UInt32
+            var h: UInt32
+            var crossBeta: UInt32
+            var irRef: Float
+            var etaLo: Float
+            var etaHi: Float
+        }
+
+        var gUni = IceGateUniforms(count: UInt32(n), c: Float(p.c), den: Float(1.0 - p.c), theta: Float(p.theta))
+        var cUni = IceConfUniforms(
+            w: UInt32(w),
+            h: UInt32(h),
+            min3: p.min3 ? 1 : 0,
+            colExtraLen: UInt32(p.colExtra.count),
+            rampBias: Float(p.rampBias),
+            rampS: Float(p.rampS)
+        )
+        var mUni = IceMaskUniforms(w: UInt32(w), h: UInt32(h), phi: Float(p.phi))
+        var dUni = IceDimUniforms(w: UInt32(w), h: UInt32(h))
+        var rUni = IceRebuildUniforms(
+            w: UInt32(w),
+            h: UInt32(h),
+            crossBeta: p.crossBeta ? 1 : 0,
+            irRef: Float(p.irRef),
+            etaLo: Float(p.eta.0),
+            etaHi: Float(p.eta.1)
+        )
+
+        let grid2D = MTLSize(width: w, height: h, depth: 1)
+        let tg2D = MTLSize(width: 16, height: 16, depth: 1)
+        let tgCount2D = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
+
+        // 1. Density + Gate -> lvPL3 (float4: g, d0, d1, d2)
+        let gatePSO = isU16 ? iceDensityGateU16PSO : iceDensityGateF32PSO
+        enc.setComputePipelineState(gatePSO)
+        enc.setBuffer(rgbBuf, offset: 0, index: 0)
+        enc.setBuffer(irBuf, offset: 0, index: 1)
+        enc.setBuffer(scratch.lvPL3, offset: 0, index: 2)
+        enc.setBytes(&gUni, length: MemoryLayout<IceGateUniforms>.stride, index: 3)
+        let gateTg = min(gatePSO.maxTotalThreadsPerThreadgroup, 256)
+        enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: gateTg, height: 1, depth: 1))
+
+        // 2. Confidence (fused 3x3 min + weight) + weighted planes (wg, wd0..2)
+        enc.setComputePipelineState(iceConfidenceAndWeightPSO)
+        enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
+        enc.setBuffer(colExtraBuf, offset: 0, index: 1)
+        enc.setBuffer(scratch.wBuf, offset: 0, index: 2)
+        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 3)
+        enc.setBytes(&cUni, length: MemoryLayout<IceConfUniforms>.stride, index: 4)
+        enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
+
+        // 3. Decide Mask
+        enc.setComputePipelineState(iceDecideMaskPSO)
+        enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
+        enc.setBuffer(scratch.wBuf, offset: 0, index: 1)
+        enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
+        enc.setBytes(&mUni, length: MemoryLayout<IceMaskUniforms>.stride, index: 3)
+        enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
+
+        // 4. Level 0 Octagon (69 taps, 24x24 tiled TG memory) + normalize -> lvPL0
+        enc.setComputePipelineState(iceLevel0PSO)
+        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
+        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
+        enc.setBuffer(scratch.lvPL0, offset: 0, index: 2)
+        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 3)
+        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+
+        // 5. Level 1 Octagon (21 taps, 20x20 tiled TG memory) + normalize -> c1, lvPL1
+        enc.setComputePipelineState(iceLevel1PSO)
+        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
+        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
+        enc.setBuffer(scratch.c1Buf, offset: 0, index: 2)
+        enc.setBuffer(scratch.lvPL1, offset: 0, index: 3)
+        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
+        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+
+        // 6. Level 2 Tent3 (3x3, 18x18 tiled TG memory) + normalize -> c2, lvPL2
+        enc.setComputePipelineState(iceLevel2TentPSO)
+        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
+        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
+        enc.setBuffer(scratch.c2Buf, offset: 0, index: 2)
+        enc.setBuffer(scratch.lvPL2, offset: 0, index: 3)
+        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
+        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+
+        // 7. Rebuild (fused bands + crossMinMax on masked pixels only) -> rgbBuf in-place + doneBuf
+        let rebuildPSO = isU16 ? iceRebuildU16PSO : iceRebuildF32PSO
+        enc.setComputePipelineState(rebuildPSO)
+        enc.setBuffer(rgbBuf, offset: 0, index: 0)
+        enc.setBuffer(doneBuf, offset: 0, index: 1)
+        enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
+        enc.setBuffer(scratch.c1Buf, offset: 0, index: 3)
+        enc.setBuffer(scratch.c2Buf, offset: 0, index: 4)
+        enc.setBuffer(scratch.wBuf, offset: 0, index: 5)
+        enc.setBuffer(scratch.lvPL0, offset: 0, index: 6)
+        enc.setBuffer(scratch.lvPL1, offset: 0, index: 7)
+        enc.setBuffer(scratch.lvPL2, offset: 0, index: 8)
+        enc.setBuffer(scratch.lvPL3, offset: 0, index: 9)
+        enc.setBytes(&rUni, length: MemoryLayout<IceRebuildUniforms>.stride, index: 10)
+        enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
+
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        guard cb.status == .completed else { return nil }
+
+        let donePtr = doneBuf.contents().bindMemory(to: UInt8.self, capacity: n)
+        return [Bool](unsafeUninitializedCapacity: n) { dst, initializedCount in
+            if let base = dst.baseAddress {
+                for i in 0..<n { base[i] = donePtr[i] != 0 }
+            }
+            initializedCount = n
+        }
+    }
+
     public func cleanICE(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float]) -> (ImageF32, [Bool])? {
         let h = ir.rows, w = ir.cols, n = w * h
         guard h > 0, w > 0 else { return (rgb, [Bool](repeating: false, count: n)) }
 
-        var red = PlaneF32(rows: h, cols: w)
-        for i in 0..<n { red.data[i] = rgb.data[3 * i] }
-
-        // Reduced calibration
         let rh = h / 4, rw = w / 4
-        var red4 = PlaneF32(rows: rh, cols: rw), ir4 = PlaneF32(rows: rh, cols: rw)
-        for i in 0..<rh {
-            for j in 0..<rw {
-                var sr: Float = 0, si: Float = 0
-                for dy in 0..<4 {
-                    for dx in 0..<4 {
-                        sr += red[4 * i + dy, 4 * j + dx]
-                        si += ir[4 * i + dy, 4 * j + dx]
+        var red4 = PlaneF32(rows: rh, cols: rw)
+        var ir4 = PlaneF32(rows: rh, cols: rw)
+        if rh > 0 && rw > 0 {
+            rgb.data.withUnsafeBufferPointer { rBuf in
+                ir.data.withUnsafeBufferPointer { iBuf in
+                    red4.data.withUnsafeMutableBufferPointer { r4Buf in
+                        ir4.data.withUnsafeMutableBufferPointer { i4Buf in
+                            guard let rSrc = rBuf.baseAddress, let iSrc = iBuf.baseAddress,
+                                  let rDst = r4Buf.baseAddress, let iDst = i4Buf.baseAddress else { return }
+                            parallelRows(rh) { i in
+                                let dstOff = i * rw
+                                let y0 = 4 * i
+                                for j in 0..<rw {
+                                    let x0 = 4 * j
+                                    var sr: Float = 0, si: Float = 0
+                                    for dy in 0..<4 {
+                                        let rowBase = (y0 + dy) * w + x0
+                                        var rRow: Float = 0, iRow: Float = 0
+                                        for dx in 0..<4 {
+                                            let idx = rowBase + dx
+                                            rRow += rSrc[3 * idx]
+                                            iRow += iSrc[idx]
+                                        }
+                                        sr += rRow
+                                        si += iRow
+                                    }
+                                    rDst[dstOff + j] = sr * 0.0625
+                                    iDst[dstOff + j] = si * 0.0625
+                                }
+                            }
+                        }
                     }
                 }
-                red4[i, j] = sr / 16.0
-                ir4[i, j] = si / 16.0
             }
         }
         guard let cal = ICE.calibrate(red: red4, ir: ir4) else {
@@ -224,203 +719,88 @@ public final class MetalEngine {
         }
         let p = ICE.IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
 
-        // GPU compute pass for density + gate
         guard let rgbBuf = makeBuffer(rgb.data),
-              let irBuf = makeBuffer(ir.data),
-              let gBuf = device.makeBuffer(length: n * 4, options: .storageModeShared),
-              let d0Buf = device.makeBuffer(length: n * 4, options: .storageModeShared),
-              let d1Buf = device.makeBuffer(length: n * 4, options: .storageModeShared),
-              let d2Buf = device.makeBuffer(length: n * 4, options: .storageModeShared) else {
+              let irBuf = makeBuffer(ir.data) else {
             return nil
         }
 
-        struct GateUniforms {
-            var count: UInt32
-            var c: Float
-            var den: Float
-            var theta: Float
-        }
-        var gUni = GateUniforms(count: UInt32(n), c: Float(p.c), den: Float(1.0 - p.c), theta: Float(p.theta))
-        guard dispatch1D(iceDensityGatePSO, count: n, encode: { enc in
-            enc.setBuffer(rgbBuf, offset: 0, index: 0)
-            enc.setBuffer(irBuf, offset: 0, index: 1)
-            enc.setBuffer(gBuf, offset: 0, index: 2)
-            enc.setBuffer(d0Buf, offset: 0, index: 3)
-            enc.setBuffer(d1Buf, offset: 0, index: 4)
-            enc.setBuffer(d2Buf, offset: 0, index: 5)
-            enc.setBytes(&gUni, length: MemoryLayout<GateUniforms>.stride, index: 6)
-        }) else { return nil }
-
-        let gPtr = gBuf.contents().bindMemory(to: Float.self, capacity: n)
-        let gPlane = PlaneF32(rows: h, cols: w, data: Array(UnsafeBufferPointer(start: gPtr, count: n)))
-        let wPlane = ICE.computeConfidence(g: gPlane, params: p)
-        let mask = ICE.decideMask(g: gPlane, wPlane: wPlane, params: p)
-
-        let anyMasked = mask.contains(true)
-        if !anyMasked {
-            return (rgb, mask)
-        }
-
-        // Prepare density planes from GPU buffers & run octagon/tent blurs via GPU
-        guard let wBuf = makeBuffer(wPlane.data) else { return nil }
-        let wgData = (0..<n).map { wPlane.data[$0] * gPlane.data[$0] }
-        let d0Ptr = d0Buf.contents().bindMemory(to: Float.self, capacity: n)
-        let d1Ptr = d1Buf.contents().bindMemory(to: Float.self, capacity: n)
-        let d2Ptr = d2Buf.contents().bindMemory(to: Float.self, capacity: n)
-        let densArr = [
-            Array(UnsafeBufferPointer(start: d0Ptr, count: n)),
-            Array(UnsafeBufferPointer(start: d1Ptr, count: n)),
-            Array(UnsafeBufferPointer(start: d2Ptr, count: n)),
-        ]
-        guard let wgBuf = makeBuffer(wgData),
-              let wd0Buf = makeBuffer((0..<n).map { wPlane.data[$0] * densArr[0][$0] }),
-              let wd1Buf = makeBuffer((0..<n).map { wPlane.data[$0] * densArr[1][$0] }),
-              let wd2Buf = makeBuffer((0..<n).map { wPlane.data[$0] * densArr[2][$0] }) else {
+        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: false) else {
             return nil
         }
 
-        func blurGpuOctagon(_ inBuf: MTLBuffer, spans: [(Int, Int, Int)], scale: Float) -> [Float]? {
-            guard let outB = device.makeBuffer(length: n * 4, options: .storageModeShared),
-                  let cb = queue.makeCommandBuffer(),
-                  let enc = cb.makeComputeCommandEncoder() else { return nil }
-            struct OctU {
-                var w: UInt32
-                var h: UInt32
-                var nSpans: UInt32
-                var scale: Float
-            }
-            var flatSpans: [Int32] = []
-            for (dy, lo, hi) in spans {
-                flatSpans.append(Int32(dy)); flatSpans.append(Int32(lo)); flatSpans.append(Int32(hi))
-            }
-            guard let spBuf = makeBuffer(flatSpans) else { return nil }
-            var u = OctU(w: UInt32(w), h: UInt32(h), nSpans: UInt32(spans.count), scale: scale)
-            enc.setComputePipelineState(iceOctagonPSO)
-            enc.setBuffer(inBuf, offset: 0, index: 0)
-            enc.setBuffer(outB, offset: 0, index: 1)
-            enc.setBuffer(spBuf, offset: 0, index: 2)
-            enc.setBytes(&u, length: MemoryLayout<OctU>.stride, index: 3)
-            let tg = min(iceOctagonPSO.maxTotalThreadsPerThreadgroup, 256)
-            enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: tg, height: 1, depth: 1))
-            enc.endEncoding()
-            cb.commit()
-            cb.waitUntilCompleted()
-            guard cb.status == .completed else { return nil }
-            let ptr = outB.contents().bindMemory(to: Float.self, capacity: n)
-            return Array(UnsafeBufferPointer(start: ptr, count: n))
+        let n3 = n * 3
+        let outData = [Float](unsafeUninitializedCapacity: n3) { dst, initializedCount in
+            let ptr = rgbBuf.contents().bindMemory(to: Float.self, capacity: n3)
+            _ = memcpy(dst.baseAddress!, ptr, n3 * 4)
+            initializedCount = n3
         }
+        return (ImageF32(rows: h, cols: w, channels: 3, data: outData), outDone)
+    }
 
-        func blurGpuTent(_ inBuf: MTLBuffer) -> [Float]? {
-            guard let outB = device.makeBuffer(length: n * 4, options: .storageModeShared) else { return nil }
-            struct TentU { var w: UInt32; var h: UInt32 }
-            var u = TentU(w: UInt32(w), h: UInt32(h))
-            guard dispatch1D(iceTent3PSO, count: n, encode: { enc in
-                enc.setBuffer(inBuf, offset: 0, index: 0)
-                enc.setBuffer(outB, offset: 0, index: 1)
-                enc.setBytes(&u, length: MemoryLayout<TentU>.stride, index: 2)
-            }) else { return nil }
-            let ptr = outB.contents().bindMemory(to: Float.self, capacity: n)
-            return Array(UnsafeBufferPointer(start: ptr, count: n))
-        }
+    public func cleanICEU16(raw: ImageU16, ir: PlaneU16, dpi: UInt32, metering: Double, colNoise: [Float]) -> (ImageU16, [Bool])? {
+        let h = ir.rows, w = ir.cols, n = w * h
+        guard h > 0, w > 0 else { return (raw, [Bool](repeating: false, count: n)) }
 
-        var lvC: [[Float]] = [], lvP: [[Float]] = [], lvL: [[[Float]]] = []
-        for level in 0..<3 {
-            func runBlur(_ buf: MTLBuffer) -> [Float]? {
-                switch level {
-                case 0: return blurGpuOctagon(buf, spans: ICE.level0, scale: 1.0 / 69.0)
-                case 1: return blurGpuOctagon(buf, spans: ICE.level1, scale: 1.0 / 21.0)
-                default: return blurGpuTent(buf)
-                }
-            }
-            guard let cw = runBlur(wBuf),
-                  let swg = runBlur(wgBuf),
-                  let swd0 = runBlur(wd0Buf),
-                  let swd1 = runBlur(wd1Buf),
-                  let swd2 = runBlur(wd2Buf) else { return nil }
-            let inv = cw.map { $0 > 0 ? 1.0 / max($0, 1e-30) : 0.0 }
-            lvC.append(cw)
-            lvP.append((0..<n).map { swg[$0] * inv[$0] })
-            lvL.append([
-                (0..<n).map { swd0[$0] * inv[$0] },
-                (0..<n).map { swd1[$0] * inv[$0] },
-                (0..<n).map { swd2[$0] * inv[$0] },
-            ])
-        }
-        lvC.append(wPlane.data)
-        lvP.append(gPlane.data)
-        lvL.append(densArr)
-
-        let bands = (1..<4).map { l in
-            PlaneF32(rows: h, cols: w, data: (0..<n).map { lvP[l][$0] - lvP[l - 1][$0] })
-        }
-        var los = [[Float]](), his = [[Float]]()
-        if p.crossBeta {
-            for b in bands {
-                var lo = b.data, hi = b.data
-                for y in 0..<h {
-                    for x in 0..<w {
-                        let i = y * w + x
-                        var lv = lo[i], hv = hi[i]
-                        if x > 0 { let v = b.data[i - 1]; lv = min(lv, v); hv = max(hv, v) }
-                        if x + 1 < w { let v = b.data[i + 1]; lv = min(lv, v); hv = max(hv, v) }
-                        if y > 0 { let v = b.data[i - w]; lv = min(lv, v); hv = max(hv, v) }
-                        if y + 1 < h { let v = b.data[i + w]; lv = min(lv, v); hv = max(hv, v) }
-                        lo[i] = lv; hi[i] = hv
+        let rh = h / 4, rw = w / 4
+        var red4 = PlaneF32(rows: rh, cols: rw)
+        var ir4 = PlaneF32(rows: rh, cols: rw)
+        if rh > 0 && rw > 0 {
+            raw.data.withUnsafeBufferPointer { rBuf in
+                ir.data.withUnsafeBufferPointer { iBuf in
+                    red4.data.withUnsafeMutableBufferPointer { r4Buf in
+                        ir4.data.withUnsafeMutableBufferPointer { i4Buf in
+                            guard let rSrc = rBuf.baseAddress, let iSrc = iBuf.baseAddress,
+                                  let rDst = r4Buf.baseAddress, let iDst = i4Buf.baseAddress else { return }
+                            parallelRows(rh) { i in
+                                let dstOff = i * rw
+                                let y0 = 4 * i
+                                for j in 0..<rw {
+                                    let x0 = 4 * j
+                                    var sr: Float = 0, si: Float = 0
+                                    for dy in 0..<4 {
+                                        let rowBase = (y0 + dy) * w + x0
+                                        var rRow: Float = 0, iRow: Float = 0
+                                        for dx in 0..<4 {
+                                            let idx = rowBase + dx
+                                            let rv = Float(rSrc[3 * idx]) - rawBlack
+                                            rRow += min(max(rv, 0.0), 65535.0)
+                                            iRow += Float(iSrc[idx])
+                                        }
+                                        sr += rRow
+                                        si += iRow
+                                    }
+                                    rDst[dstOff + j] = sr * 0.0625
+                                    iDst[dstOff + j] = si * 0.0625
+                                }
+                            }
+                        }
                     }
                 }
-                los.append(lo); his.append(hi)
             }
-        } else {
-            los = bands.map(\.data)
-            his = bands.map(\.data)
         }
+        guard let cal = ICE.calibrate(red: red4, ir: ir4) else {
+            let minU16 = UInt16(rawBlack)
+            let clamped = raw.data.map { $0 < minU16 ? minU16 : $0 }
+            return (ImageU16(rows: h, cols: w, channels: 3, data: clamped), [Bool](repeating: false, count: n))
+        }
+        let p = ICE.IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
 
-        // Pack per-level arrays and run `iceRebuildKernel` across all pixels on GPU
-        guard let maskBuf = makeBuffer(mask.map { UInt8($0 ? 1 : 0) }),
-              let c1Buf = makeBuffer(lvC[1]),
-              let c2Buf = makeBuffer(lvC[2]),
-              let c3Buf = makeBuffer(lvC[3]),
-              let p0Buf = makeBuffer(lvP[0]),
-              let l00 = makeBuffer(lvL[0][0]), let l01 = makeBuffer(lvL[0][1]), let l02 = makeBuffer(lvL[0][2]),
-              let l10 = makeBuffer(lvL[1][0]), let l11 = makeBuffer(lvL[1][1]), let l12 = makeBuffer(lvL[1][2]),
-              let l20 = makeBuffer(lvL[2][0]), let l21 = makeBuffer(lvL[2][1]), let l22 = makeBuffer(lvL[2][2]),
-              let l30 = makeBuffer(lvL[3][0]), let l31 = makeBuffer(lvL[3][1]), let l32 = makeBuffer(lvL[3][2]),
-              let lo0 = makeBuffer(los[0]), let lo1 = makeBuffer(los[1]), let lo2 = makeBuffer(los[2]),
-              let hi0 = makeBuffer(his[0]), let hi1 = makeBuffer(his[1]), let hi2 = makeBuffer(his[2]),
-              let outRgbBuf = device.makeBuffer(bytes: rgb.data, length: rgb.data.count * 4, options: .storageModeShared),
-              let doneBuf = device.makeBuffer(length: n, options: .storageModeShared) else {
+        guard let rgbBuf = makeBuffer(raw.data),
+              let irBuf = makeBuffer(ir.data) else {
             return nil
         }
 
-        struct RebuildU {
-            var count: UInt32
-            var irRef: Float
-            var etaLo: Float
-            var etaHi: Float
+        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: true) else {
+            return nil
         }
-        var rU = RebuildU(count: UInt32(n), irRef: Float(p.irRef), etaLo: Float(p.eta.0), etaHi: Float(p.eta.1))
-        guard dispatch1D(iceRebuildPSO, count: n, encode: { enc in
-            enc.setBuffer(outRgbBuf, offset: 0, index: 0)
-            enc.setBuffer(doneBuf, offset: 0, index: 1)
-            enc.setBuffer(maskBuf, offset: 0, index: 2)
-            enc.setBuffer(c1Buf, offset: 0, index: 3)
-            enc.setBuffer(c2Buf, offset: 0, index: 4)
-            enc.setBuffer(c3Buf, offset: 0, index: 5)
-            enc.setBuffer(p0Buf, offset: 0, index: 6)
-            enc.setBuffer(l00, offset: 0, index: 7); enc.setBuffer(l01, offset: 0, index: 8); enc.setBuffer(l02, offset: 0, index: 9)
-            enc.setBuffer(l10, offset: 0, index: 10); enc.setBuffer(l11, offset: 0, index: 11); enc.setBuffer(l12, offset: 0, index: 12)
-            enc.setBuffer(l20, offset: 0, index: 13); enc.setBuffer(l21, offset: 0, index: 14); enc.setBuffer(l22, offset: 0, index: 15)
-            enc.setBuffer(l30, offset: 0, index: 16); enc.setBuffer(l31, offset: 0, index: 17); enc.setBuffer(l32, offset: 0, index: 18)
-            enc.setBuffer(lo0, offset: 0, index: 19); enc.setBuffer(lo1, offset: 0, index: 20); enc.setBuffer(lo2, offset: 0, index: 21)
-            enc.setBuffer(hi0, offset: 0, index: 22); enc.setBuffer(hi1, offset: 0, index: 23); enc.setBuffer(hi2, offset: 0, index: 24)
-            enc.setBytes(&rU, length: MemoryLayout<RebuildU>.stride, index: 25)
-        }) else { return nil }
 
-        let outPtr = outRgbBuf.contents().bindMemory(to: Float.self, capacity: n * 3)
-        let donePtr = doneBuf.contents().bindMemory(to: UInt8.self, capacity: n)
-        let outImg = ImageF32(rows: h, cols: w, channels: 3, data: Array(UnsafeBufferPointer(start: outPtr, count: n * 3)))
-        let outDone = Array(UnsafeBufferPointer(start: donePtr, count: n)).map { $0 != 0 }
-        return (outImg, outDone)
+        let n3 = n * 3
+        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
+            let ptr = rgbBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
+            _ = memcpy(dst.baseAddress!, ptr, n3 * 2)
+            initializedCount = n3
+        }
+        return (ImageU16(rows: h, cols: w, channels: 3, data: outData), outDone)
     }
 
     private static let mslSource: String = #"""
@@ -449,19 +829,29 @@ public final class MetalEngine {
         }
     }
 
-    struct RenderUniforms {
-        uint count;
+    struct RenderScpUniforms {
+        uint w;
+        uint h;
         uint tableN;
-        uint grey;
+        uint flags;
+        int fallCx;
+        int fallCy;
+        uint fallMaxIdx;
+        float fallMax;
         float contrast;
+        float pivot;
         float gain0; float gain1; float gain2;
         float off0; float off1; float off2;
         float user0; float user1; float user2;
-        float pivot;
+        float _pad;
     };
 
-    inline float poly3x10(device const float* k, float r, float g, float b) {
+    inline float poly3x10Full(constant float* k, float r, float g, float b) {
         return k[0]*r + k[1]*g + k[2]*b + k[3]*r*r + k[4]*g*g + k[5]*b*b + k[6]*r*g + k[7]*b*r + k[8]*g*b + k[9];
+    }
+
+    inline float poly3x10Linear(constant float* k, float r, float g, float b) {
+        return k[0]*r + k[1]*g + k[2]*b + k[9];
     }
 
     inline float densityLutSample(float v, device const float* lut) {
@@ -470,39 +860,85 @@ public final class MetalEngine {
     }
 
     kernel void renderOemKernel(
-        device const ushort* rgbIn [[buffer(0)]],
-        device ushort* rgbOut [[buffer(1)]],
-        device const float* mat [[buffer(2)]],
-        device const float* c41Lut [[buffer(3)]],
-        device const float* tbl [[buffer(4)]],
-        constant RenderUniforms& u [[buffer(5)]],
-        uint gid [[thread_position_in_grid]])
+        device ushort* rgb [[buffer(0)]],
+        device const float* c41Lut [[buffer(1)]],
+        device const float4* tbl4 [[buffer(2)]],
+        device const float* scpBuf [[buffer(3)]],
+        device const float* fallBuf [[buffer(4)]],
+        device const float* toneBuf [[buffer(5)]],
+        constant float* mat [[buffer(6)]],
+        constant RenderScpUniforms& u [[buffer(7)]],
+        uint2 pos [[thread_position_in_grid]])
     {
-        if (gid >= u.count) return;
-        uint p = gid * 3;
-        float d0 = densityLutSample(float(rgbIn[p]), c41Lut);
-        float d1 = densityLutSample(float(rgbIn[p + 1]), c41Lut);
-        float d2 = densityLutSample(float(rgbIn[p + 2]), c41Lut);
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint p = (pos.y * u.w + pos.x) * 3;
+        float d0 = densityLutSample(float(rgb[p]),     c41Lut);
+        float d1 = densityLutSample(float(rgb[p + 1]), c41Lut);
+        float d2 = densityLutSample(float(rgb[p + 2]), c41Lut);
 
-        float r0 = clamp(poly3x10(mat,      d0, d1, d2), 0.0f, 4095.0f);
-        float r1 = clamp(poly3x10(mat + 10, d0, d1, d2), 0.0f, 4095.0f);
-        float r2 = clamp(poly3x10(mat + 20, d0, d1, d2), 0.0f, 4095.0f);
+        float r0, r1, r2;
+        if ((u.flags & 64u) != 0u) {
+            r0 = clamp(poly3x10Linear(mat,      d0, d1, d2), 0.0f, 4095.0f);
+            r1 = clamp(poly3x10Linear(mat + 10, d0, d1, d2), 0.0f, 4095.0f);
+            r2 = clamp(poly3x10Linear(mat + 20, d0, d1, d2), 0.0f, 4095.0f);
+        } else {
+            r0 = clamp(poly3x10Full(mat,      d0, d1, d2), 0.0f, 4095.0f);
+            r1 = clamp(poly3x10Full(mat + 10, d0, d1, d2), 0.0f, 4095.0f);
+            r2 = clamp(poly3x10Full(mat + 20, d0, d1, d2), 0.0f, 4095.0f);
+        }
 
-        r0 = clamp(r0 * u.gain0 + u.off0, 0.0f, 4095.0f);
-        r1 = clamp(r1 * u.gain1 + u.off1, 0.0f, 4095.0f);
-        r2 = clamp(r2 * u.gain2 + u.off2, 0.0f, 4095.0f);
+        if ((u.flags & 1u) != 0u) {
+            int i0 = clamp(int(r0), 0, 4094);
+            float f0 = r0 - float(i0);
+            r0 = clamp(scpBuf[i0] + f0 * (scpBuf[i0 + 1] - scpBuf[i0]), 0.0f, 4095.0f);
+
+            int i1 = clamp(int(r1), 0, 4094);
+            float f1 = r1 - float(i1);
+            r1 = clamp(scpBuf[4096 + i1] + f1 * (scpBuf[4096 + i1 + 1] - scpBuf[4096 + i1]), 0.0f, 4095.0f);
+
+            int i2 = clamp(int(r2), 0, 4094);
+            float f2 = r2 - float(i2);
+            r2 = clamp(scpBuf[8192 + i2] + f2 * (scpBuf[8192 + i2 + 1] - scpBuf[8192 + i2]), 0.0f, 4095.0f);
+        } else if ((u.flags & 2u) != 0u) {
+            r0 = clamp(r0 * u.gain0 + u.off0, 0.0f, 4095.0f);
+            r1 = clamp(r1 * u.gain1 + u.off1, 0.0f, 4095.0f);
+            r2 = clamp(r2 * u.gain2 + u.off2, 0.0f, 4095.0f);
+        }
+
+        if ((u.flags & 4u) != 0u) {
+            float dx = float(int(pos.x) - u.fallCx);
+            float dy = float(int(pos.y) - u.fallCy);
+            uint rad = uint(int(precise::sqrt(dx * dx + dy * dy)));
+            float fVal = fallBuf[min(rad, u.fallMaxIdx)];
+            r0 = min(r0 + fVal, u.fallMax);
+            r1 = min(r1 + fVal, u.fallMax);
+            r2 = min(r2 + fVal, u.fallMax);
+        }
+
+        if ((u.flags & 8u) != 0u) {
+            float nv = (r0 + r1 + r2) * (1.0f / 3.0f);
+            int i0 = clamp(int(nv), 0, 4094);
+            float frac = nv - float(i0);
+            float dn = toneBuf[i0] + frac * (toneBuf[i0 + 1] - toneBuf[i0]) - nv;
+            r0 = clamp(r0 + dn, 0.0f, 4095.0f);
+            r1 = clamp(r1 + dn, 0.0f, 4095.0f);
+            r2 = clamp(r2 + dn, 0.0f, 4095.0f);
+        }
 
         if (u.contrast != 0.0f) {
-            r0 = clamp((r0 - u.pivot) * u.contrast / 1000.0f + u.pivot, 0.0f, 4095.0f);
-            r1 = clamp((r1 - u.pivot) * u.contrast / 1000.0f + u.pivot, 0.0f, 4095.0f);
-            r2 = clamp((r2 - u.pivot) * u.contrast / 1000.0f + u.pivot, 0.0f, 4095.0f);
+            float ck = u.contrast * 0.001f;
+            r0 = clamp((r0 - u.pivot) * ck + u.pivot, 0.0f, 4095.0f);
+            r1 = clamp((r1 - u.pivot) * ck + u.pivot, 0.0f, 4095.0f);
+            r2 = clamp((r2 - u.pivot) * ck + u.pivot, 0.0f, 4095.0f);
         }
-        r0 = clamp(r0 + u.user0, 0.0f, 4095.0f);
-        r1 = clamp(r1 + u.user1, 0.0f, 4095.0f);
-        r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
+        if ((u.flags & 16u) != 0u) {
+            r0 = clamp(r0 + u.user0, 0.0f, 4095.0f);
+            r1 = clamp(r1 + u.user1, 0.0f, 4095.0f);
+            r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
+        }
 
-        if (u.grey != 0) {
-            float m = (r0 + r1 + r2) / 3.0f;
+        if ((u.flags & 32u) != 0u) {
+            float m = (r0 + r1 + r2) * (1.0f / 3.0f);
             r0 = m; r1 = m; r2 = m;
         }
 
@@ -516,32 +952,111 @@ public final class MetalEngine {
         uint ig = min(uint(int(fg)), n - 2);
         uint ib = min(uint(int(fb)), n - 2);
 
-        float wr1 = fr - float(ir), wr0 = 1.0f - wr1;
-        float wg1 = fg - float(ig), wg0 = 1.0f - wg1;
-        float wb1 = fb - float(ib), wb0 = 1.0f - wb1;
+        float wr1 = fr - float(ir);
+        float wg1 = fg - float(ig);
+        float wb1 = fb - float(ib);
 
-        uint base = 3 * ((ir * n + ig) * n + ib);
-        uint sn = 3 * n;
-        uint sn2 = 3 * n * n;
-        float acc0 = 0.0f, acc1 = 0.0f, acc2 = 0.0f;
-        for (uint dr = 0; dr < 2; ++dr) {
-            float wr = (dr == 0) ? wr0 : wr1;
-            uint oR = base + (dr == 0 ? 0 : sn2);
-            for (uint dg = 0; dg < 2; ++dg) {
-                float wrg = wr * ((dg == 0) ? wg0 : wg1);
-                uint oRG = oR + (dg == 0 ? 0 : sn);
-                for (uint db = 0; db < 2; ++db) {
-                    float ww = wrg * ((db == 0) ? wb0 : wb1);
-                    uint e = oRG + db * 3;
-                    acc0 += ww * tbl[e];
-                    acc1 += ww * tbl[e + 1];
-                    acc2 += ww * tbl[e + 2];
-                }
-            }
+        uint n2 = n * n;
+        uint base = (ir * n + ig) * n + ib;
+        uint baseG = base + n;
+        uint baseR = base + n2;
+        uint baseRG = baseR + n;
+
+        float4 c00 = mix(tbl4[base],   tbl4[base + 1],   wb1);
+        float4 c01 = mix(tbl4[baseG],  tbl4[baseG + 1],  wb1);
+        float4 c10 = mix(tbl4[baseR],  tbl4[baseR + 1],  wb1);
+        float4 c11 = mix(tbl4[baseRG], tbl4[baseRG + 1], wb1);
+        float4 c0  = mix(c00, c01, wg1);
+        float4 c1  = mix(c10, c11, wg1);
+        float4 acc = mix(c0, c1, wr1);
+
+        rgb[p]     = ushort(clamp(acc.x * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgb[p + 1] = ushort(clamp(acc.y * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgb[p + 2] = ushort(clamp(acc.z * 65535.0f + 0.5f, 0.0f, 65535.0f));
+    }
+
+    struct NraUniforms {
+        uint w;
+        uint h;
+    };
+
+    inline void nraAccumTap(int3 v, int3 lo, int3 hi, thread uint3& sum, thread uint3& cnt) {
+        bool3 m = (v > lo) & (v < hi);
+        sum += select(uint3(0u), uint3(v), m);
+        cnt += select(uint3(0u), uint3(1u), m);
+    }
+
+    kernel void nraStarKernel(
+        device const ushort* src [[buffer(0)]],
+        device ushort* dst [[buffer(1)]],
+        device const short* sigma [[buffer(2)]],
+        constant uint* recip [[buffer(3)]],
+        constant NraUniforms& u [[buffer(4)]],
+        uint2 pos [[thread_position_in_grid]],
+        uint2 lpos [[thread_position_in_threadgroup]],
+        uint2 tgp [[threadgroup_position_in_grid]])
+    {
+        threadgroup ushort4 tile[676]; // 26 x 26 (16x16 + radius 5 halo)
+        uint tid = lpos.y * 16u + lpos.x;
+        int2 origin = int2(int(tgp.x * 16u), int(tgp.y * 16u));
+        int maxX = int(u.w) - 1;
+        int maxY = int(u.h) - 1;
+
+        for (uint i = tid; i < 676u; i += 256u) {
+            int ty = int(i / 26u);
+            int tx = int(i % 26u);
+            int gy = clamp(origin.y + ty - 5, 0, maxY);
+            int gx = clamp(origin.x + tx - 5, 0, maxX);
+            uint p = (uint(gy) * u.w + uint(gx)) * 3u;
+            tile[i] = ushort4(src[p], src[p + 1u], src[p + 2u], 0);
         }
-        rgbOut[p]     = ushort(clamp(acc0 * 65535.0f + 0.5f, 0.0f, 65535.0f));
-        rgbOut[p + 1] = ushort(clamp(acc1 * 65535.0f + 0.5f, 0.0f, 65535.0f));
-        rgbOut[p + 2] = ushort(clamp(acc2 * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (pos.x >= u.w || pos.y >= u.h) return;
+
+        uint cy = lpos.y + 5u;
+        uint cx = lpos.x + 5u;
+        ushort4 center = tile[cy * 26u + cx];
+        uint outP = (pos.y * u.w + pos.x) * 3u;
+
+        int3 c = int3(center.xyz);
+        int3 s = int3(
+            int(sigma[min(c.x, 4095)]),
+            int(sigma[4096 + min(c.y, 4095)]),
+            int(sigma[8192 + min(c.z, 4095)])
+        );
+        if (s.x == 0 && s.y == 0 && s.z == 0) {
+            dst[outP]      = center.x;
+            dst[outP + 1u] = center.y;
+            dst[outP + 2u] = center.z;
+            return;
+        }
+
+        int3 lo = c - s;
+        int3 hi = c + s;
+        uint3 sum = uint3(c);
+        uint3 cnt = uint3(0u);
+
+        for (int d = 1; d <= 5; ++d) {
+            uint rowUp = uint(int(cy) - d) * 26u;
+            uint rowMid = cy * 26u;
+            uint rowDn = uint(int(cy) + d) * 26u;
+            uint colL = uint(int(cx) - d);
+            uint colR = uint(int(cx) + d);
+
+            nraAccumTap(int3(tile[rowUp  + colL].xyz), lo, hi, sum, cnt);
+            nraAccumTap(int3(tile[rowUp  + cx  ].xyz), lo, hi, sum, cnt);
+            nraAccumTap(int3(tile[rowUp  + colR].xyz), lo, hi, sum, cnt);
+            nraAccumTap(int3(tile[rowMid + colL].xyz), lo, hi, sum, cnt);
+            nraAccumTap(int3(tile[rowMid + colR].xyz), lo, hi, sum, cnt);
+            nraAccumTap(int3(tile[rowDn  + colL].xyz), lo, hi, sum, cnt);
+            nraAccumTap(int3(tile[rowDn  + cx  ].xyz), lo, hi, sum, cnt);
+            nraAccumTap(int3(tile[rowDn  + colR].xyz), lo, hi, sum, cnt);
+        }
+
+        dst[outP]      = (s.x == 0) ? center.x : ushort((ulong(sum.x) * 4UL * ulong(recip[cnt.x])) >> 32);
+        dst[outP + 1u] = (s.y == 0) ? center.y : ushort((ulong(sum.y) * 4UL * ulong(recip[cnt.y])) >> 32);
+        dst[outP + 2u] = (s.z == 0) ? center.z : ushort((ulong(sum.z) * 4UL * ulong(recip[cnt.z])) >> 32);
     }
 
     struct EbpUniforms {
@@ -600,95 +1115,316 @@ public final class MetalEngine {
         return clamp(exp2(d * (16.0f / 65535.0f)) - 1.0f, 0.0f, 65535.0f);
     }
 
-    struct GateUniforms {
+    struct IceGateUniforms {
         uint count;
         float c;
         float den;
         float theta;
     };
 
-    kernel void iceDensityGateKernel(
+    kernel void iceDensityGateF32Kernel(
         device const float* rgb [[buffer(0)]],
         device const float* ir [[buffer(1)]],
-        device float* gOut [[buffer(2)]],
-        device float* d0Out [[buffer(3)]],
-        device float* d1Out [[buffer(4)]],
-        device float* d2Out [[buffer(5)]],
-        constant GateUniforms& u [[buffer(6)]],
+        device float4* lvPL3 [[buffer(2)]],
+        constant IceGateUniforms& u [[buffer(3)]],
         uint gid [[thread_position_in_grid]])
     {
         if (gid >= u.count) return;
-        float dr = iceDensity(rgb[3 * gid]);
-        float dg = iceDensity(rgb[3 * gid + 1]);
-        float db = iceDensity(rgb[3 * gid + 2]);
+        uint p = 3u * gid;
+        float dr = iceDensity(rgb[p]);
+        float dg = iceDensity(rgb[p + 1u]);
+        float db = iceDensity(rgb[p + 2u]);
         float di = iceDensity(ir[gid]);
-        d0Out[gid] = dr; d1Out[gid] = dg; d2Out[gid] = db;
-        gOut[gid] = (di - u.c * dr) / u.den - u.theta;
+        float g = (di - u.c * dr) / u.den - u.theta;
+        lvPL3[gid] = float4(g, dr, dg, db);
     }
 
-    struct OctUniforms {
+    kernel void iceDensityGateU16Kernel(
+        device const ushort* rgb [[buffer(0)]],
+        device const ushort* ir [[buffer(1)]],
+        device float4* lvPL3 [[buffer(2)]],
+        constant IceGateUniforms& u [[buffer(3)]],
+        uint gid [[thread_position_in_grid]])
+    {
+        if (gid >= u.count) return;
+        uint p = 3u * gid;
+        float r = clamp(float(rgb[p])      - 300.0f, 0.0f, 65535.0f);
+        float g0 = clamp(float(rgb[p + 1u]) - 300.0f, 0.0f, 65535.0f);
+        float b = clamp(float(rgb[p + 2u]) - 300.0f, 0.0f, 65535.0f);
+        float dr = iceDensity(r);
+        float dg = iceDensity(g0);
+        float db = iceDensity(b);
+        float di = iceDensity(float(ir[gid]));
+        float g = (di - u.c * dr) / u.den - u.theta;
+        lvPL3[gid] = float4(g, dr, dg, db);
+    }
+
+    struct IceConfUniforms {
         uint w;
         uint h;
-        uint nSpans;
-        float scale;
+        uint min3;
+        uint colExtraLen;
+        float rampBias;
+        float rampS;
     };
 
-    kernel void iceOctagonKernel(
-        device const float* src [[buffer(0)]],
-        device float* dst [[buffer(1)]],
-        device const int* spans [[buffer(2)]],
-        constant OctUniforms& u [[buffer(3)]],
-        uint gid [[thread_position_in_grid]])
+    kernel void iceConfidenceAndWeightKernel(
+        device const float4* lvPL3 [[buffer(0)]],
+        device const float* colExtra [[buffer(1)]],
+        device float* wOut [[buffer(2)]],
+        device float4* wPackOut [[buffer(3)]],
+        constant IceConfUniforms& u [[buffer(4)]],
+        uint2 pos [[thread_position_in_grid]])
     {
-        uint total = u.w * u.h;
-        if (gid >= total) return;
-        int y = int(gid / u.w);
-        int x = int(gid % u.w);
-        float acc = 0.0f;
-        for (uint s = 0; s < u.nSpans; ++s) {
-            int dy = spans[3 * s];
-            int lo = spans[3 * s + 1];
-            int hi = spans[3 * s + 2];
-            int sy = y + dy;
-            if (sy < 0 || sy >= int(u.h)) continue;
-            uint rowOff = uint(sy) * u.w;
-            for (int dx = lo; dx <= hi; ++dx) {
-                int sx = clamp(x + dx, 0, int(u.w) - 1);
-                acc += src[rowOff + uint(sx)];
-            }
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float4 cur = lvPL3[idx];
+        float m;
+        if (u.min3 != 0u) {
+            int maxY = int(u.h) - 1;
+            int maxX = int(u.w) - 1;
+            uint y0 = uint(max(int(pos.y) - 1, 0));
+            uint y1 = pos.y;
+            uint y2 = uint(min(int(pos.y) + 1, maxY));
+            uint x0 = uint(max(int(pos.x) - 1, 0));
+            uint x1 = pos.x;
+            uint x2 = uint(min(int(pos.x) + 1, maxX));
+            float r0 = min(lvPL3[y0 * u.w + x0].x, min(lvPL3[y0 * u.w + x1].x, lvPL3[y0 * u.w + x2].x));
+            float r1 = min(lvPL3[y1 * u.w + x0].x, min(cur.x,                  lvPL3[y1 * u.w + x2].x));
+            float r2 = min(lvPL3[y2 * u.w + x0].x, min(lvPL3[y2 * u.w + x1].x, lvPL3[y2 * u.w + x2].x));
+            m = min(r0, min(r1, r2));
+        } else {
+            m = cur.x;
         }
-        dst[gid] = acc * u.scale;
+        float extra = (pos.x < u.colExtraLen) ? colExtra[pos.x] : 0.0f;
+        float wv = clamp(1.0f + (u.rampBias - (m + extra)) * u.rampS, 0.02f, 1.0f);
+        wOut[idx] = wv;
+        wPackOut[idx] = wv * cur;
     }
 
-    struct TentUniforms { uint w; uint h; };
+    struct IceMaskUniforms {
+        uint w;
+        uint h;
+        float phi;
+    };
 
-    kernel void iceTent3Kernel(
-        device const float* src [[buffer(0)]],
-        device float* dst [[buffer(1)]],
-        constant TentUniforms& u [[buffer(2)]],
-        uint gid [[thread_position_in_grid]])
-    {
-        uint total = u.w * u.h;
-        if (gid >= total) return;
-        int y = int(gid / u.w);
-        int x = int(gid % u.w);
-        float acc = 0.0f;
-        for (int dy = -1; dy <= 1; ++dy) {
-            int sy = y + dy;
-            if (sy < 0 || sy >= int(u.h)) continue;
-            float wy = (dy == 0) ? 2.0f : 1.0f;
-            for (int dx = -1; dx <= 1; ++dx) {
-                int sx = x + dx;
-                if (sx < 0 || sx >= int(u.w)) continue;
-                float wx = (dx == 0) ? 2.0f : 1.0f;
-                acc += (wx * wy) * src[uint(sy) * u.w + uint(sx)];
-            }
+    inline bool iceRowDark(device const float4* lvPL3, uint w, uint y, uint x, float phi) {
+        uint rowOff = y * w;
+        int ix = int(x);
+        int maxX = int(w) - 1;
+        for (int dx = -4; dx <= 4; ++dx) {
+            int sx = clamp(ix + dx, 0, maxX);
+            if (!(lvPL3[rowOff + uint(sx)].x < phi)) return false;
         }
-        dst[gid] = acc * (1.0f / 16.0f);
+        return true;
     }
 
-    struct RebuildUniforms {
-        uint count;
+    inline bool iceColDark(device const float4* lvPL3, uint w, uint h, uint y, uint x, float phi) {
+        int iy = int(y);
+        int maxY = int(h) - 1;
+        for (int dy = -4; dy <= 4; ++dy) {
+            int sy = clamp(iy + dy, 0, maxY);
+            if (!(lvPL3[uint(sy) * w + x].x < phi)) return false;
+        }
+        return true;
+    }
+
+    kernel void iceDecideMaskKernel(
+        device const float4* lvPL3 [[buffer(0)]],
+        device const float* wIn [[buffer(1)]],
+        device uchar* maskOut [[buffer(2)]],
+        constant IceMaskUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        if (!(wIn[idx] < 1.0f)) {
+            maskOut[idx] = 0;
+            return;
+        }
+        uint yA = uint(clamp(int(pos.y) - 4, 0, int(u.h) - 1));
+        uint yB = uint(clamp(int(pos.y) + 4, 0, int(u.h) - 1));
+        uint xC = uint(clamp(int(pos.x) - 4, 0, int(u.w) - 1));
+        uint xD = uint(clamp(int(pos.x) + 4, 0, int(u.w) - 1));
+        bool blocked = iceRowDark(lvPL3, u.w, yA, pos.x, u.phi)
+                    || iceRowDark(lvPL3, u.w, yB, pos.x, u.phi)
+                    || iceColDark(lvPL3, u.w, u.h, pos.y, xC, u.phi)
+                    || iceColDark(lvPL3, u.w, u.h, pos.y, xD, u.phi);
+        maskOut[idx] = blocked ? 0 : 1;
+    }
+
+    struct IceDimUniforms {
+        uint w;
+        uint h;
+    };
+
+    kernel void iceLevel0Kernel(
+        device const float* wIn [[buffer(0)]],
+        device const float4* wPackIn [[buffer(1)]],
+        device float4* lvPL0Out [[buffer(2)]],
+        constant IceDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]],
+        uint2 lpos [[thread_position_in_threadgroup]],
+        uint2 tgp [[threadgroup_position_in_grid]])
+    {
+        threadgroup float tW[576];   // 24 x 24
+        threadgroup float4 t4[576];
+        uint tid = lpos.y * 16u + lpos.x;
+        int2 origin = int2(int(tgp.x * 16u), int(tgp.y * 16u));
+        int maxX = int(u.w) - 1;
+
+        for (uint i = tid; i < 576u; i += 256u) {
+            int ty = int(i / 24u);
+            int tx = int(i % 24u);
+            int gy = origin.y + ty - 4;
+            int gx = clamp(origin.x + tx - 4, 0, maxX);
+            if (gy < 0 || gy >= int(u.h)) {
+                tW[i] = 0.0f;
+                t4[i] = float4(0.0f);
+            } else {
+                uint idx = uint(gy) * u.w + uint(gx);
+                tW[i] = wIn[idx];
+                t4[i] = wPackIn[idx];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (pos.x >= u.w || pos.y >= u.h) return;
+
+        int cy = int(lpos.y) + 4;
+        int cx = int(lpos.x) + 4;
+        const int halfSpan[9] = { 2, 3, 4, 4, 4, 4, 4, 3, 2 };
+        float accW = 0.0f;
+        float4 acc4 = float4(0.0f);
+        for (int s = 0; s < 9; ++s) {
+            int hs = halfSpan[s];
+            uint rowBase = uint(cy + s - 4) * 24u;
+            for (int dx = -hs; dx <= hs; ++dx) {
+                uint k = rowBase + uint(cx + dx);
+                accW += tW[k];
+                acc4 += t4[k];
+            }
+        }
+        const float scale = 1.0f / 69.0f;
+        float cw = accW * scale;
+        float inv = (cw > 0.0f) ? (1.0f / max(cw, 1e-30f)) : 0.0f;
+        lvPL0Out[pos.y * u.w + pos.x] = (acc4 * scale) * inv;
+    }
+
+    kernel void iceLevel1Kernel(
+        device const float* wIn [[buffer(0)]],
+        device const float4* wPackIn [[buffer(1)]],
+        device float* c1Out [[buffer(2)]],
+        device float4* lvPL1Out [[buffer(3)]],
+        constant IceDimUniforms& u [[buffer(4)]],
+        uint2 pos [[thread_position_in_grid]],
+        uint2 lpos [[thread_position_in_threadgroup]],
+        uint2 tgp [[threadgroup_position_in_grid]])
+    {
+        threadgroup float tW[400];   // 20 x 20
+        threadgroup float4 t4[400];
+        uint tid = lpos.y * 16u + lpos.x;
+        int2 origin = int2(int(tgp.x * 16u), int(tgp.y * 16u));
+        int maxX = int(u.w) - 1;
+
+        for (uint i = tid; i < 400u; i += 256u) {
+            int ty = int(i / 20u);
+            int tx = int(i % 20u);
+            int gy = origin.y + ty - 2;
+            int gx = clamp(origin.x + tx - 2, 0, maxX);
+            if (gy < 0 || gy >= int(u.h)) {
+                tW[i] = 0.0f;
+                t4[i] = float4(0.0f);
+            } else {
+                uint idx = uint(gy) * u.w + uint(gx);
+                tW[i] = wIn[idx];
+                t4[i] = wPackIn[idx];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (pos.x >= u.w || pos.y >= u.h) return;
+
+        int cy = int(lpos.y) + 2;
+        int cx = int(lpos.x) + 2;
+        const int halfSpan[5] = { 1, 2, 2, 2, 1 };
+        float accW = 0.0f;
+        float4 acc4 = float4(0.0f);
+        for (int s = 0; s < 5; ++s) {
+            int hs = halfSpan[s];
+            uint rowBase = uint(cy + s - 2) * 20u;
+            for (int dx = -hs; dx <= hs; ++dx) {
+                uint k = rowBase + uint(cx + dx);
+                accW += tW[k];
+                acc4 += t4[k];
+            }
+        }
+        const float scale = 1.0f / 21.0f;
+        float cw = accW * scale;
+        float inv = (cw > 0.0f) ? (1.0f / max(cw, 1e-30f)) : 0.0f;
+        uint outIdx = pos.y * u.w + pos.x;
+        c1Out[outIdx] = cw;
+        lvPL1Out[outIdx] = (acc4 * scale) * inv;
+    }
+
+    kernel void iceLevel2TentKernel(
+        device const float* wIn [[buffer(0)]],
+        device const float4* wPackIn [[buffer(1)]],
+        device float* c2Out [[buffer(2)]],
+        device float4* lvPL2Out [[buffer(3)]],
+        constant IceDimUniforms& u [[buffer(4)]],
+        uint2 pos [[thread_position_in_grid]],
+        uint2 lpos [[thread_position_in_threadgroup]],
+        uint2 tgp [[threadgroup_position_in_grid]])
+    {
+        threadgroup float tW[324];   // 18 x 18
+        threadgroup float4 t4[324];
+        uint tid = lpos.y * 16u + lpos.x;
+        int2 origin = int2(int(tgp.x * 16u), int(tgp.y * 16u));
+
+        for (uint i = tid; i < 324u; i += 256u) {
+            int ty = int(i / 18u);
+            int tx = int(i % 18u);
+            int gy = origin.y + ty - 1;
+            int gx = origin.x + tx - 1;
+            if (gy < 0 || gy >= int(u.h) || gx < 0 || gx >= int(u.w)) {
+                tW[i] = 0.0f;
+                t4[i] = float4(0.0f);
+            } else {
+                uint idx = uint(gy) * u.w + uint(gx);
+                tW[i] = wIn[idx];
+                t4[i] = wPackIn[idx];
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        if (pos.x >= u.w || pos.y >= u.h) return;
+
+        uint cy = lpos.y + 1u;
+        uint cx = lpos.x + 1u;
+        uint r0 = (cy - 1u) * 18u + cx;
+        uint r1 = cy * 18u + cx;
+        uint r2 = (cy + 1u) * 18u + cx;
+
+        float accW = (tW[r0 - 1u] + 2.0f * tW[r0] + tW[r0 + 1u])
+                   + 2.0f * (tW[r1 - 1u] + 2.0f * tW[r1] + tW[r1 + 1u])
+                   + (tW[r2 - 1u] + 2.0f * tW[r2] + tW[r2 + 1u]);
+        float4 acc4 = (t4[r0 - 1u] + 2.0f * t4[r0] + t4[r0 + 1u])
+                    + 2.0f * (t4[r1 - 1u] + 2.0f * t4[r1] + t4[r1 + 1u])
+                    + (t4[r2 - 1u] + 2.0f * t4[r2] + t4[r2 + 1u]);
+
+        const float scale = 1.0f / 16.0f;
+        float cw = accW * scale;
+        float inv = (cw > 0.0f) ? (1.0f / max(cw, 1e-30f)) : 0.0f;
+        uint outIdx = pos.y * u.w + pos.x;
+        c2Out[outIdx] = cw;
+        lvPL2Out[outIdx] = (acc4 * scale) * inv;
+    }
+
+    struct IceRebuildUniforms {
+        uint w;
+        uint h;
+        uint crossBeta;
         float irRef;
         float etaLo;
         float etaHi;
@@ -701,46 +1437,74 @@ public final class MetalEngine {
         return float((x ^ (x >> 31)) & 0xFFFFFFUL) / float(1u << 24);
     }
 
-    kernel void iceRebuildKernel(
-        device float* outRgb [[buffer(0)]],
-        device uchar* outDone [[buffer(1)]],
-        device const uchar* mask [[buffer(2)]],
-        device const float* c1 [[buffer(3)]], device const float* c2 [[buffer(4)]], device const float* c3 [[buffer(5)]],
-        device const float* p0 [[buffer(6)]],
-        device const float* l00 [[buffer(7)]], device const float* l01 [[buffer(8)]], device const float* l02 [[buffer(9)]],
-        device const float* l10 [[buffer(10)]], device const float* l11 [[buffer(11)]], device const float* l12 [[buffer(12)]],
-        device const float* l20 [[buffer(13)]], device const float* l21 [[buffer(14)]], device const float* l22 [[buffer(15)]],
-        device const float* l30 [[buffer(16)]], device const float* l31 [[buffer(17)]], device const float* l32 [[buffer(18)]],
-        device const float* lo0 [[buffer(19)]], device const float* lo1 [[buffer(20)]], device const float* lo2 [[buffer(21)]],
-        device const float* hi0 [[buffer(22)]], device const float* hi1 [[buffer(23)]], device const float* hi2 [[buffer(24)]],
-        constant RebuildUniforms& u [[buffer(25)]],
-        uint gid [[thread_position_in_grid]])
+    inline void accumBandCross(
+        device const float4* lvPL0,
+        device const float4* lvPL1,
+        device const float4* lvPL2,
+        device const float4* lvPL3,
+        uint nIdx,
+        thread float3& loV,
+        thread float3& hiV)
     {
-        if (gid >= u.count) return;
-        if (mask[gid] == 0) {
-            outDone[gid] = 0;
-            return;
+        float p0 = lvPL0[nIdx].x;
+        float p1 = lvPL1[nIdx].x;
+        float p2 = lvPL2[nIdx].x;
+        float p3 = lvPL3[nIdx].x;
+        float3 b = float3(p1 - p0, p2 - p1, p3 - p2);
+        loV = min(loV, b);
+        hiV = max(hiV, b);
+    }
+
+    inline bool iceRebuildCompute(
+        uint idx,
+        uint2 pos,
+        device const float* c1,
+        device const float* c2,
+        device const float* c3,
+        device const float4* lvPL0,
+        device const float4* lvPL1,
+        device const float4* lvPL2,
+        device const float4* lvPL3,
+        constant IceRebuildUniforms& u,
+        thread float3& outDensity)
+    {
+        float4 pl0 = lvPL0[idx];
+        float4 pl1 = lvPL1[idx];
+        float4 pl2 = lvPL2[idx];
+        float4 pl3 = lvPL3[idx];
+
+        float3 bC = float3(pl1.x - pl0.x, pl2.x - pl1.x, pl3.x - pl2.x);
+        float3 loV = bC;
+        float3 hiV = bC;
+        if (u.crossBeta != 0u) {
+            if (pos.x > 0u)        accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx - 1u, loV, hiV);
+            if (pos.x + 1u < u.w)  accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx + 1u, loV, hiV);
+            if (pos.y > 0u)        accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx - u.w, loV, hiV);
+            if (pos.y + 1u < u.h)  accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx + u.w, loV, hiV);
         }
+
         const float A_hi[3][3] = { {1.210f, 1.170f, 1.040f}, {1.230f, 1.140f, 0.930f}, {1.130f, 1.080f, 0.970f} };
         const float A_lo[3][3] = { {1.090f, 1.080f, 0.960f}, {1.130f, 1.050f, 0.840f}, {1.040f, 1.020f, 0.890f} };
         const float ALPHA[3] = { 0.015f, 0.015f, 0.025f };
-        float conf[3] = { min(2.0f * c1[gid], 1.0f), c2[gid], c3[gid] * c3[gid] };
-        float losv[3] = { lo0[gid], lo1[gid], lo2[gid] };
-        float hisv[3] = { hi0[gid], hi1[gid], hi2[gid] };
-        float L0[3] = { l00[gid], l01[gid], l02[gid] };
-        float L1[3] = { l10[gid], l11[gid], l12[gid] };
-        float L2[3] = { l20[gid], l21[gid], l22[gid] };
-        float L3[3] = { l30[gid], l31[gid], l32[gid] };
+
+        float c3v = c3[idx];
+        float conf[3] = { min(2.0f * c1[idx], 1.0f), c2[idx], c3v * c3v };
+        float losv[3] = { loV.x, loV.y, loV.z };
+        float hisv[3] = { hiV.x, hiV.y, hiV.z };
+        float L0[3] = { pl0.y, pl0.z, pl0.w };
+        float L1[3] = { pl1.y, pl1.z, pl1.w };
+        float L2[3] = { pl2.y, pl2.z, pl2.w };
+        float L3[3] = { pl3.y, pl3.z, pl3.w };
 
         float rebuilt[3];
-        for (uint ch = 0; ch < 3; ++ch) {
-            float a = L0[ch] + 1.1f * (u.irRef - p0[gid]);
+        for (uint ch = 0u; ch < 3u; ++ch) {
+            float a = L0[ch] + 1.1f * (u.irRef - pl0.x);
             float diffs[3] = {
                 (L1[ch] - L0[ch]) * 1.25f,
                 (L2[ch] - L1[ch]) * 1.25f,
                 (L3[ch] - L2[ch]) * 1.25f
             };
-            for (uint l = 0; l < 3; ++l) {
+            for (uint l = 0u; l < 3u; ++l) {
                 float hv = hisv[l];
                 float lv = losv[l];
                 float alo = (hv < 0.0f) ? A_hi[ch][l] : A_lo[ch][l];
@@ -755,21 +1519,87 @@ public final class MetalEngine {
             if (a > u.etaLo && a < u.etaHi) {
                 float span = u.etaHi - u.etaLo;
                 float env = 4.0f / (span * span) * (a - u.etaLo) * (u.etaHi - a);
-                float d = env * (mix13Uniform(ulong(gid), ch) - 0.5f) * ALPHA[ch] * a;
+                float d = env * (mix13Uniform(ulong(idx), ch) - 0.5f) * ALPHA[ch] * a;
                 if (a + d > u.etaLo && a + d < u.etaHi) dith = d;
             }
             rebuilt[ch] = a + dith;
         }
         if (rebuilt[0] > 0.0f && rebuilt[1] > 0.0f && rebuilt[2] > 0.0f) {
-            for (uint c = 0; c < 3; ++c) {
-                float dFinal = max(rebuilt[c], L3[c]);
-                float v = iceFromDensity(dFinal);
-                outRgb[3 * gid + c] = max(v, outRgb[3 * gid + c]);
-            }
-            outDone[gid] = 1;
-        } else {
-            outDone[gid] = 0;
+            outDensity = float3(max(rebuilt[0], L3[0]), max(rebuilt[1], L3[1]), max(rebuilt[2], L3[2]));
+            return true;
         }
+        return false;
+    }
+
+    kernel void iceRebuildF32Kernel(
+        device float* outRgb [[buffer(0)]],
+        device uchar* outDone [[buffer(1)]],
+        device const uchar* mask [[buffer(2)]],
+        device const float* c1 [[buffer(3)]],
+        device const float* c2 [[buffer(4)]],
+        device const float* c3 [[buffer(5)]],
+        device const float4* lvPL0 [[buffer(6)]],
+        device const float4* lvPL1 [[buffer(7)]],
+        device const float4* lvPL2 [[buffer(8)]],
+        device const float4* lvPL3 [[buffer(9)]],
+        constant IceRebuildUniforms& u [[buffer(10)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        if (mask[idx] == 0) {
+            outDone[idx] = 0;
+            return;
+        }
+        float3 dFinal;
+        if (iceRebuildCompute(idx, pos, c1, c2, c3, lvPL0, lvPL1, lvPL2, lvPL3, u, dFinal)) {
+            uint p = 3u * idx;
+            outRgb[p]      = max(iceFromDensity(dFinal.x), outRgb[p]);
+            outRgb[p + 1u] = max(iceFromDensity(dFinal.y), outRgb[p + 1u]);
+            outRgb[p + 2u] = max(iceFromDensity(dFinal.z), outRgb[p + 2u]);
+            outDone[idx] = 1;
+        } else {
+            outDone[idx] = 0;
+        }
+    }
+
+    kernel void iceRebuildU16Kernel(
+        device ushort* outRgb [[buffer(0)]],
+        device uchar* outDone [[buffer(1)]],
+        device const uchar* mask [[buffer(2)]],
+        device const float* c1 [[buffer(3)]],
+        device const float* c2 [[buffer(4)]],
+        device const float* c3 [[buffer(5)]],
+        device const float4* lvPL0 [[buffer(6)]],
+        device const float4* lvPL1 [[buffer(7)]],
+        device const float4* lvPL2 [[buffer(8)]],
+        device const float4* lvPL3 [[buffer(9)]],
+        constant IceRebuildUniforms& u [[buffer(10)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        uint p = 3u * idx;
+        if (mask[idx] != 0) {
+            float3 dFinal;
+            if (iceRebuildCompute(idx, pos, c1, c2, c3, lvPL0, lvPL1, lvPL2, lvPL3, u, dFinal)) {
+                float orig0 = clamp(float(outRgb[p])      - 300.0f, 0.0f, 65535.0f);
+                float orig1 = clamp(float(outRgb[p + 1u]) - 300.0f, 0.0f, 65535.0f);
+                float orig2 = clamp(float(outRgb[p + 2u]) - 300.0f, 0.0f, 65535.0f);
+                float v0 = max(iceFromDensity(dFinal.x), orig0);
+                float v1 = max(iceFromDensity(dFinal.y), orig1);
+                float v2 = max(iceFromDensity(dFinal.z), orig2);
+                outRgb[p]      = ushort(clamp(v0 + 300.0f + 0.5f, 0.0f, 65535.0f));
+                outRgb[p + 1u] = ushort(clamp(v1 + 300.0f + 0.5f, 0.0f, 65535.0f));
+                outRgb[p + 2u] = ushort(clamp(v2 + 300.0f + 0.5f, 0.0f, 65535.0f));
+                outDone[idx] = 1;
+                return;
+            }
+        }
+        if (outRgb[p]      < 300) outRgb[p]      = 300;
+        if (outRgb[p + 1u] < 300) outRgb[p + 1u] = 300;
+        if (outRgb[p + 2u] < 300) outRgb[p + 2u] = 300;
+        outDone[idx] = 0;
     }
     """#
 }

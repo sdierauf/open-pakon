@@ -109,6 +109,9 @@ public final class Nra {
     public func apply(_ rgb: inout [UInt16], width w: Int, height h: Int) {
         precondition(rgb.count == w * h * 3)
         if w == 0 || h == 0 { return }
+        if w * h >= 500_000, let metal = MetalEngine.shared, metal.applyNra(&rgb, width: w, height: h, sigma: sigma) {
+            return
+        }
         let half = Self.windowSize / 2
         let pw = w + 2 * half
         let ph = h + 2 * half

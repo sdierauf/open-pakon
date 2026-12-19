@@ -518,6 +518,13 @@ public enum ICE {
         let h = raw.rows, w = raw.cols
         let n = h * w
         let n3 = n * 3
+        let tail = irTailFactor(ir)
+        let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
+
+        if preferGPU, let gpuResult = MetalEngine.shared?.cleanICEU16(raw: raw, ir: ir, dpi: dpi, metering: pakonMetering, colNoise: k) {
+            return gpuResult
+        }
+
         let irFData = [Float](unsafeUninitializedCapacity: n) { dstBuf, initializedCount in
             if n > 0 {
                 ir.data.withUnsafeBufferPointer { srcBuf in
@@ -551,15 +558,7 @@ public enum ICE {
         }
         let f = ImageF32(rows: h, cols: w, channels: 3, data: fData)
 
-        let tail = irTailFactor(ir)
-        let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
-
-        let (cleaned, mask): (ImageF32, [Bool])
-        if preferGPU, let gpuResult = MetalEngine.shared?.cleanICE(rgb: f, ir: irF, dpi: dpi, metering: pakonMetering, colNoise: k) {
-            (cleaned, mask) = gpuResult
-        } else {
-            (cleaned, mask) = cleanCPU(rgb: f, ir: irF, dpi: dpi, metering: pakonMetering, colNoise: k)
-        }
+        let (cleaned, mask) = cleanCPU(rgb: f, ir: irF, dpi: dpi, metering: pakonMetering, colNoise: k)
 
         let u16Data = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
             if n3 > 0 {
