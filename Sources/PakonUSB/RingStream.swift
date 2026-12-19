@@ -41,8 +41,10 @@ public final class RingStream: @unchecked Sendable {
 
     private var buffers: [UnsafeMutableBufferPointer<UInt8>] = []
     private var slotBusy: [Bool] = []
+    private var refillScratch: [Int] = []
     private var pendingCount = 0
     private var completions: [AsyncReadCompletion] = []
+    private var completionHead = 0
     private var leftover: Leftover? = nil
     private var started = false
     private var draining = false
@@ -59,6 +61,8 @@ public final class RingStream: @unchecked Sendable {
             return UnsafeMutableBufferPointer(start: ptr, count: self.alignedChunk)
         }
         self.slotBusy = Array(repeating: false, count: self.depth)
+        self.refillScratch.reserveCapacity(self.depth)
+        self.completions.reserveCapacity(self.depth * 2)
         self.started = true
 
         do {
@@ -77,6 +81,17 @@ public final class RingStream: @unchecked Sendable {
         buffers.removeAll()
     }
 
+    private func submitClaimedSlot(_ idx: Int, pointer ptr: UnsafeMutablePointer<UInt8>, timeoutMs: UInt32) -> USBError? {
+        pipe.submitRead(bufferIndex: idx, pointer: ptr, length: alignedChunk, timeoutMs: timeoutMs, onComplete: { [weak self] comp in
+            guard let self = self else { return }
+            self.cond.lock()
+            self.pendingCount = max(0, self.pendingCount - 1)
+            self.completions.append(comp)
+            self.cond.broadcast()
+            self.cond.unlock()
+        })
+    }
+
     private func submitSlot(_ idx: Int, timeoutMs: UInt32) -> USBError? {
         guard let ptr = buffers[idx].baseAddress else { return .usb("null buffer") }
         cond.lock()
@@ -84,14 +99,7 @@ public final class RingStream: @unchecked Sendable {
         pendingCount += 1
         cond.unlock()
 
-        if let err = pipe.submitRead(bufferIndex: idx, pointer: ptr, length: alignedChunk, timeoutMs: timeoutMs, onComplete: { [weak self] comp in
-            guard let self = self else { return }
-            self.cond.lock()
-            self.pendingCount = max(0, self.pendingCount - 1)
-            self.completions.append(comp)
-            self.cond.broadcast()
-            self.cond.unlock()
-        }) {
+        if let err = submitClaimedSlot(idx, pointer: ptr, timeoutMs: timeoutMs) {
             cond.lock()
             slotBusy[idx] = false
             pendingCount = max(0, pendingCount - 1)
@@ -102,14 +110,34 @@ public final class RingStream: @unchecked Sendable {
     }
 
     private func refill(timeoutMs: UInt32) throws {
-        for idx in 0..<depth {
-            cond.lock()
-            let busy = slotBusy[idx]
-            cond.unlock()
-            if !busy {
-                if let err = submitSlot(idx, timeoutMs: timeoutMs) {
-                    throw err
+        refillScratch.removeAll(keepingCapacity: true)
+        cond.lock()
+        for idx in 0..<depth where !slotBusy[idx] {
+            slotBusy[idx] = true
+            pendingCount += 1
+            refillScratch.append(idx)
+        }
+        cond.unlock()
+
+        if refillScratch.isEmpty { return }
+        for (offset, idx) in refillScratch.enumerated() {
+            guard let ptr = buffers[idx].baseAddress else {
+                cond.lock()
+                for rem in refillScratch[offset...] {
+                    slotBusy[rem] = false
+                    pendingCount = max(0, pendingCount - 1)
                 }
+                cond.unlock()
+                throw USBError.usb("null buffer")
+            }
+            if let err = submitClaimedSlot(idx, pointer: ptr, timeoutMs: timeoutMs) {
+                cond.lock()
+                for rem in refillScratch[offset...] {
+                    slotBusy[rem] = false
+                    pendingCount = max(0, pendingCount - 1)
+                }
+                cond.unlock()
+                throw err
             }
         }
     }
@@ -132,7 +160,8 @@ public final class RingStream: @unchecked Sendable {
                 break
             }
         }
-        completions.removeAll()
+        completions.removeAll(keepingCapacity: true)
+        completionHead = 0
         for i in 0..<slotBusy.count { slotBusy[i] = false }
         draining = false
         cond.unlock()
@@ -184,14 +213,22 @@ public final class RingStream: @unchecked Sendable {
             try refill(timeoutMs: timeoutMs)
 
             cond.lock()
-            while completions.isEmpty {
+            while completionHead >= completions.count {
                 if !cond.wait(until: deadline) {
                     cond.unlock()
                     // Timeout does NOT cancel pending URBs so the pipeline stays warm.
                     throw USBError.timeout
                 }
             }
-            let comp = completions.removeFirst()
+            let comp = completions[completionHead]
+            completionHead += 1
+            if completionHead == completions.count {
+                completions.removeAll(keepingCapacity: true)
+                completionHead = 0
+            } else if completionHead >= 64 && completionHead * 2 >= completions.count {
+                completions.removeFirst(completionHead)
+                completionHead = 0
+            }
             cond.unlock()
 
             let idx = comp.bufferIndex

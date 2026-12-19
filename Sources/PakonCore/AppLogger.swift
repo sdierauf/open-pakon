@@ -49,6 +49,7 @@ public final class AppLogger: @unchecked Sendable {
     public static let maxRingLines = 500
 
     private let lock = NSLock()
+    private let ioQueue = DispatchQueue(label: "com.pakon.scanner.logger.io", qos: .utility)
     private var logFileURL: URL?
     private var minLevel: LogLevel = .debug
     private var ring: [String] = []
@@ -58,8 +59,20 @@ public final class AppLogger: @unchecked Sendable {
         f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
         return f
     }()
+    private static let stderrEchoEnabled: Bool = {
+        isatty(STDERR_FILENO) != 0 || ProcessInfo.processInfo.environment["PAKON_LOG_STDERR"] == "1"
+    }()
+
+    // Owned exclusively by ioQueue:
+    private var ioFileURL: URL?
+    private var ioFileHandle: FileHandle?
+    private var ioWrittenBytes: UInt64 = 0
 
     public init() {}
+
+    deinit {
+        try? ioFileHandle?.close()
+    }
 
     public func configure(logFileURL: URL, level: LogLevel) {
         let fm = FileManager.default
@@ -68,10 +81,16 @@ public final class AppLogger: @unchecked Sendable {
         lock.lock()
         self.logFileURL = logFileURL
         self.minLevel = Self.effectiveLevel(requested: level)
-        if !fm.fileExists(atPath: logFileURL.path) {
-            fm.createFile(atPath: logFileURL.path, contents: nil)
-        }
         lock.unlock()
+
+        ioQueue.sync {
+            self.closeHandleOnIOQueue()
+            self.ioFileURL = logFileURL
+            if !fm.fileExists(atPath: logFileURL.path) {
+                fm.createFile(atPath: logFileURL.path, contents: nil)
+            }
+            self.openHandleIfNeededOnIOQueue()
+        }
     }
 
     public func setLevel(_ level: LogLevel) {
@@ -122,16 +141,16 @@ public final class AppLogger: @unchecked Sendable {
         guard !cleaned.isEmpty else { return }
 
         lock.lock()
-        let allowed = level >= minLevel
-        let url = logFileURL
+        guard level >= minLevel else {
+            lock.unlock()
+            return
+        }
         let stamp = isoFormatter.string(from: Date())
         let line = "[\(stamp)] [\(level.label)] [\(category)] \(cleaned)"
 
-        if allowed {
-            ring.append(line)
-            if ring.count > Self.maxRingLines {
-                ring.removeFirst(ring.count - Self.maxRingLines)
-            }
+        ring.append(line)
+        if ring.count > Self.maxRingLines {
+            ring.removeFirst(ring.count - Self.maxRingLines)
         }
 
         let osLog = loggersByCategory[category] ?? {
@@ -140,13 +159,16 @@ public final class AppLogger: @unchecked Sendable {
             return l
         }()
 
-        if allowed, let url {
-            appendLineToFile(line + "\n", url: url)
-        }
-        let echoStderr = allowed && (isatty(STDERR_FILENO) != 0 || ProcessInfo.processInfo.environment["PAKON_LOG_STDERR"] == "1")
+        let hasLogFile = logFileURL != nil
         lock.unlock()
 
-        guard allowed else { return }
+        if hasLogFile {
+            let payload = Data((line + "\n").utf8)
+            let syncAfterWrite = (level == .error)
+            ioQueue.async {
+                self.writeToFileOnIOQueue(payload, sync: syncAfterWrite)
+            }
+        }
 
         switch level {
         case .debug:
@@ -159,7 +181,7 @@ public final class AppLogger: @unchecked Sendable {
             osLog.error("\(cleaned, privacy: .public)")
         }
 
-        if echoStderr {
+        if Self.stderrEchoEnabled {
             fputs(line + "\n", stderr)
             fflush(stderr)
         }
@@ -172,35 +194,84 @@ public final class AppLogger: @unchecked Sendable {
         return Array(ring.suffix(limit))
     }
 
-    public func clearLogFile() {
-        lock.lock()
-        defer { lock.unlock() }
-        ring.removeAll()
-        guard let url = logFileURL else { return }
-        try? Data().write(to: url, options: .atomic)
+    public func flush() {
+        ioQueue.sync {
+            try? self.ioFileHandle?.synchronize()
+        }
     }
 
-    private func appendLineToFile(_ line: String, url: URL) {
+    public func readFileTail(maxBytes: Int = 65536) -> String {
+        ioQueue.sync {
+            guard let url = self.ioFileURL else { return "" }
+            guard let fh = try? FileHandle(forReadingFrom: url) else { return "" }
+            defer { try? fh.close() }
+            let end = (try? fh.seekToEnd()) ?? 0
+            let start = end > UInt64(maxBytes) ? end - UInt64(maxBytes) : 0
+            try? fh.seek(toOffset: start)
+            let data = (try? fh.readToEnd()) ?? Data()
+            return String(decoding: data, as: UTF8.self)
+        }
+    }
+
+    public func clearLogFile() {
+        lock.lock()
+        ring.removeAll()
+        lock.unlock()
+
+        ioQueue.sync {
+            self.closeHandleOnIOQueue()
+            guard let url = self.ioFileURL else { return }
+            try? Data().write(to: url, options: .atomic)
+            self.openHandleIfNeededOnIOQueue()
+            try? self.ioFileHandle?.synchronize()
+        }
+    }
+
+    private func closeHandleOnIOQueue() {
+        if let fh = ioFileHandle {
+            try? fh.close()
+            ioFileHandle = nil
+        }
+        ioWrittenBytes = 0
+    }
+
+    private func openHandleIfNeededOnIOQueue() {
+        guard ioFileHandle == nil, let url = ioFileURL else { return }
         let fm = FileManager.default
         try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: Data(line.utf8))
-            return
+            fm.createFile(atPath: url.path, contents: nil)
         }
-        if let attrs = try? fm.attributesOfItem(atPath: url.path),
-           let sz = attrs[.size] as? UInt64,
-           sz > Self.maxFileBytes {
+        if let fh = try? FileHandle(forWritingTo: url) {
+            let offset = (try? fh.seekToEnd()) ?? 0
+            ioFileHandle = fh
+            ioWrittenBytes = offset
+        }
+    }
+
+    private func writeToFileOnIOQueue(_ data: Data, sync: Bool) {
+        guard let url = ioFileURL else { return }
+        if ioFileHandle == nil {
+            openHandleIfNeededOnIOQueue()
+        }
+        if ioWrittenBytes > Self.maxFileBytes {
+            closeHandleOnIOQueue()
+            let fm = FileManager.default
             let rotated = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".1")
             try? fm.removeItem(at: rotated)
             try? fm.moveItem(at: url, to: rotated)
-            fm.createFile(atPath: url.path, contents: Data(line.utf8))
-            return
+            fm.createFile(atPath: url.path, contents: nil)
+            openHandleIfNeededOnIOQueue()
         }
-        if let fh = try? FileHandle(forWritingTo: url) {
-            defer { try? fh.close() }
-            _ = try? fh.seekToEnd()
-            try? fh.write(contentsOf: Data(line.utf8))
-            try? fh.synchronize()
+        guard let fh = ioFileHandle else { return }
+        do {
+            try fh.write(contentsOf: data)
+            ioWrittenBytes += UInt64(data.count)
+            if sync {
+                try fh.synchronize()
+            }
+        } catch {
+            closeHandleOnIOQueue()
         }
     }
 }

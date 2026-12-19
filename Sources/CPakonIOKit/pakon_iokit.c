@@ -103,6 +103,12 @@ static bool fill_dev_info(IOUSBDeviceInterface650 **dev, pakon_usb_dev_info_t *i
 int32_t pakon_usb_list(pakon_usb_dev_info_t *out_list, size_t max_count) {
     CFMutableDictionaryRef match = IOServiceMatching(kIOUSBDeviceClassName);
     if (!match) return -1;
+    int vid = PAKON_VID;
+    CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid);
+    if (vid_num) {
+        CFDictionarySetValue(match, CFSTR(kUSBVendorID), vid_num);
+        CFRelease(vid_num);
+    }
     io_iterator_t iter = IO_OBJECT_NULL;
     kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, match, &iter);
     if (kr != KERN_SUCCESS) return -1;
@@ -173,6 +179,12 @@ pakon_usb_status_t pakon_usb_open(
     if (!match) {
         set_err(err_buf, err_len, "IOServiceMatching failed");
         return PAKON_USB_ERROR;
+    }
+    int vid_int = (int)vid;
+    CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid_int);
+    if (vid_num) {
+        CFDictionarySetValue(match, CFSTR(kUSBVendorID), vid_num);
+        CFRelease(vid_num);
     }
     io_iterator_t iter = IO_OBJECT_NULL;
     kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, match, &iter);

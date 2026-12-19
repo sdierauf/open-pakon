@@ -52,23 +52,32 @@ public enum ScannerOperationKind: String, Sendable {
 
 @MainActor
 public final class ScannerManager: ObservableObject {
+    private struct LiveFrame {
+        let image: CGImage
+        let seq: UInt64
+    }
+
     @Published public private(set) var presence: ScannerPresence = .disconnected
     @Published public private(set) var operation: ScannerOperationKind = .idle
     @Published public private(set) var logs: [String] = []
-    @Published public private(set) var liveImage: CGImage?
-    @Published public private(set) var liveSeq: UInt64 = 0
+    @Published private var liveFrame: LiveFrame?
     @Published public private(set) var statusText: String = "Scanner not connected"
     @Published public private(set) var lastScanURL: URL?
     @Published public private(set) var eepromArchives: [URL] = []
+
+    public var liveImage: CGImage? { liveFrame?.image }
+    public var liveSeq: UInt64 { liveFrame?.seq ?? 0 }
 
     public let paths: AppPaths
     public let settingsStore: SettingsStore
 
     private let usbQueue = DispatchQueue(label: "pakon.usb.ops", qos: .userInitiated)
+    private let liveRenderQueue = DispatchQueue(label: "pakon.live.render", qos: .userInitiated)
     private var hotplug: USBHotplugMonitor?
     private var pollTimer: Timer?
     private var liveTimer: Timer?
     private var stopFlag = AtomicFlag(false)
+    private var liveRenderInFlight = AtomicFlag(false)
     private var checkedWarmKeys: Set<String> = []
     private var lastLiveSeq: UInt64 = 0
     private var lastDeviceSig: String = "<uninitialized>"
@@ -93,7 +102,8 @@ public final class ScannerManager: ObservableObject {
                 self?.refreshDevices(verbose: true)
             }
         }
-        pollTimer = Timer.scheduledTimer(withTimeInterval: 3.0, repeats: true) { [weak self] _ in
+        let pollInterval: TimeInterval = (hotplug?.isActive == true) ? 15.0 : 3.0
+        pollTimer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshDevices(verbose: false)
             }
@@ -132,6 +142,9 @@ public final class ScannerManager: ObservableObject {
             return
         }
         let eepromRoot = paths.eepromDir
+        let prevSig = lastDeviceSig
+        let prevPresence = presence
+        let prevCheckedWarmKeys = checkedWarmKeys
         usbQueue.async { [weak self] in
             let devs: [DevInfo]
             do {
@@ -145,6 +158,19 @@ public final class ScannerManager: ObservableObject {
             }
 
             let sig = devs.map { String(format: "%04x:%04x@%@:%u", $0.vid, $0.pid, $0.bus, $0.address) }.joined(separator: ",")
+            let unchanged = (sig == prevSig)
+            if unchanged && !verbose {
+                if devs.isEmpty && prevPresence == .disconnected {
+                    return
+                }
+                if let first = devs.first, first.isWarm,
+                   case .warm(let prevBus, let prevAddr, _, _, _) = prevPresence,
+                   prevBus == first.bus && prevAddr == first.address,
+                   prevCheckedWarmKeys.contains("\(first.bus):\(first.address)") {
+                    return
+                }
+            }
+
             Task { @MainActor [weak self] in
                 guard let self else { return }
                 let changed = sig != self.lastDeviceSig
@@ -184,6 +210,12 @@ public final class ScannerManager: ObservableObject {
 
             if first.isWarm {
                 let key = "\(first.bus):\(first.address)"
+                if unchanged,
+                   case .warm(let prevBus, let prevAddr, _, _, _) = prevPresence,
+                   prevBus == first.bus && prevAddr == first.address,
+                   prevCheckedWarmKeys.contains(key) {
+                    return
+                }
                 let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
                 let eep = dir.flatMap { SessionOps.loadEepromArchive($0) }
                 Task { @MainActor [weak self] in
@@ -440,7 +472,7 @@ public final class ScannerManager: ObservableObject {
         _ = base
         operation = .scanning
         stopFlag = AtomicFlag(false)
-        liveImage = nil
+        liveFrame = nil
         lastLiveSeq = 0
         statusText = "Preparing scan..."
         opActive = true
@@ -449,21 +481,33 @@ public final class ScannerManager: ObservableObject {
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
         let flag = self.stopFlag
+        let renderQueue = self.liveRenderQueue
+        let renderInFlight = self.liveRenderInFlight
+        renderInFlight.value = false
         let t0 = Date()
         AppLogger.shared.info(
             "scan start film=\(film.name) base=\(effectiveBase) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
             category: "scan"
         )
 
-        // Live strip polling timer on main actor
+        // Live strip polling timer — renders off MainActor with seq guard and in-flight coalescing
         liveTimer?.invalidate()
         liveTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
-            guard let snap = tap.renderCGImage() else { return }
             Task { @MainActor [weak self] in
-                guard let self, snap.seq != self.lastLiveSeq else { return }
-                self.lastLiveSeq = snap.seq
-                self.liveSeq = snap.seq
-                self.liveImage = snap.image
+                guard let self, self.operation == .scanning else { return }
+                let curSeq = tap.seq
+                guard curSeq != self.lastLiveSeq else { return }
+                guard !renderInFlight.value else { return }
+                renderInFlight.value = true
+                renderQueue.async { [weak self] in
+                    defer { renderInFlight.value = false }
+                    guard let snap = tap.renderCGImage() else { return }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.operation == .scanning, snap.seq != self.lastLiveSeq else { return }
+                        self.lastLiveSeq = snap.seq
+                        self.liveFrame = LiveFrame(image: snap.image, seq: snap.seq)
+                    }
+                }
             }
         }
 
@@ -678,7 +722,7 @@ public final class ScannerManager: ObservableObject {
         self.operation = operation
         self.statusText = statusText
         self.logs = logs
-        self.liveImage = liveImage
+        self.liveFrame = liveImage.map { LiveFrame(image: $0, seq: self.liveSeq) }
         if let eepromArchives {
             self.eepromArchives = eepromArchives
         }

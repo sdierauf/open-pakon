@@ -340,7 +340,7 @@ public final class USBDevice: @unchecked Sendable {
             if (try? list().contains(where: { $0.isWarm })) == true {
                 return
             }
-            Thread.sleep(forTimeInterval: 0.2)
+            Thread.sleep(forTimeInterval: 0.05)
         }
         throw USBError.firmware("timed out waiting for warm scanner (0F05:F135)")
     }
@@ -349,6 +349,8 @@ public final class USBDevice: @unchecked Sendable {
 public final class USBHotplugMonitor: @unchecked Sendable {
     private var monitor: OpaquePointer?
     private let callbackBox: Unmanaged<CallbackWrapper>
+
+    public var isActive: Bool { monitor != nil }
 
     private final class CallbackWrapper {
         let onChange: @Sendable () -> Void

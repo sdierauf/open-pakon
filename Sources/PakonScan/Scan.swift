@@ -131,30 +131,166 @@ public enum Scanner {
         }
     }
 
-    public static func chunkIsWhite(_ buf: Data, thresh: UInt16, fracPct: Int) -> Bool {
-        let n = buf.count / 2
-        guard n > 0 else { return false }
-        var count = 0
-        buf.withUnsafeBytes { raw in
+    public static func classifyChunk(
+        _ raw: UnsafeRawBufferPointer,
+        whiteThresh: UInt16,
+        whiteFracPct: Int
+    ) -> (isWhite: Bool, hasFilm: Bool) {
+        let n = raw.count / 2
+        guard n > 0, let base = raw.baseAddress else { return (false, false) }
+        var whiteCount = 0
+        var filmCount = 0
+        #if _endian(little)
+        if (UInt(bitPattern: base) & 1) == 0 {
+            let ptr = base.assumingMemoryBound(to: UInt16.self)
+            for i in 0..<n {
+                let v = ptr[i]
+                if v > whiteThresh { whiteCount += 1 }
+                if v > filmThresh { filmCount += 1 }
+            }
+        } else {
             for i in 0..<n {
                 let v = raw.loadUnaligned(fromByteOffset: 2 * i, as: UInt16.self).littleEndian
-                if v > thresh { count += 1 }
+                if v > whiteThresh { whiteCount += 1 }
+                if v > filmThresh { filmCount += 1 }
             }
         }
-        return count * 100 >= n * fracPct
+        #else
+        for i in 0..<n {
+            let v = raw.loadUnaligned(fromByteOffset: 2 * i, as: UInt16.self).littleEndian
+            if v > whiteThresh { whiteCount += 1 }
+            if v > filmThresh { filmCount += 1 }
+        }
+        #endif
+        let isWhite = whiteCount * 100 >= n * whiteFracPct
+        let hasFilm = !isWhite && (filmCount * 100 >= n * filmFracPct)
+        return (isWhite, hasFilm)
+    }
+
+    public static func chunkIsWhite(_ buf: Data, thresh: UInt16, fracPct: Int) -> Bool {
+        buf.withUnsafeBytes { raw in
+            classifyChunk(raw, whiteThresh: thresh, whiteFracPct: fracPct).isWhite
+        }
     }
 
     public static func chunkHasFilm(_ buf: Data) -> Bool {
         let n = buf.count / 2
-        guard n > 0 else { return false }
+        guard n > 0, let base = buf.withUnsafeBytes({ $0.baseAddress }) else { return false }
         var count = 0
         buf.withUnsafeBytes { raw in
+            #if _endian(little)
+            if (UInt(bitPattern: base) & 1) == 0 {
+                let ptr = base.assumingMemoryBound(to: UInt16.self)
+                for i in 0..<n {
+                    if ptr[i] > filmThresh { count += 1 }
+                }
+                return
+            }
+            #endif
             for i in 0..<n {
                 let v = raw.loadUnaligned(fromByteOffset: 2 * i, as: UInt16.self).littleEndian
                 if v > filmThresh { count += 1 }
             }
         }
         return count * 100 >= n * filmFracPct
+    }
+
+    private final class AsyncChunkWriter: @unchecked Sendable {
+        private let fh: FileHandle
+        private let queue = DispatchQueue(label: "pakon.scan.writer", qos: .utility)
+        private let bufferLimit: Int
+        private let inFlightSem = DispatchSemaphore(value: 1)
+        private let stateLock = NSLock()
+        private var writeError: Error?
+        private var activeBuffer: Data
+        private var spareBuffer: Data
+
+        init(fileHandle: FileHandle, bufferLimit: Int = 1 << 20) {
+            self.fh = fileHandle
+            self.bufferLimit = bufferLimit
+            self.activeBuffer = Data()
+            self.activeBuffer.reserveCapacity(bufferLimit)
+            self.spareBuffer = Data()
+            self.spareBuffer.reserveCapacity(bufferLimit)
+        }
+
+        private func currentError() -> Error? {
+            stateLock.lock()
+            defer { stateLock.unlock() }
+            return writeError
+        }
+
+        private func setErrorIfNil(_ err: Error) {
+            stateLock.lock()
+            if writeError == nil { writeError = err }
+            stateLock.unlock()
+        }
+
+        func write(_ d: Data) throws {
+            if let err = currentError() { throw err }
+            activeBuffer.append(d)
+            if activeBuffer.count >= bufferLimit {
+                try submitActiveBuffer()
+            }
+        }
+
+        private func submitActiveBuffer() throws {
+            inFlightSem.wait()
+            if let err = currentError() {
+                inFlightSem.signal()
+                throw err
+            }
+            stateLock.lock()
+            var toWrite = activeBuffer
+            activeBuffer = spareBuffer
+            activeBuffer.removeAll(keepingCapacity: true)
+            spareBuffer = Data()
+            stateLock.unlock()
+
+            queue.async { [self] in
+                defer {
+                    toWrite.removeAll(keepingCapacity: true)
+                    self.stateLock.lock()
+                    self.spareBuffer = toWrite
+                    self.stateLock.unlock()
+                    self.inFlightSem.signal()
+                }
+                if self.currentError() != nil { return }
+                do {
+                    try self.fh.write(contentsOf: toWrite)
+                } catch {
+                    self.setErrorIfNil(error)
+                }
+            }
+        }
+
+        func drain() {
+            queue.sync {}
+        }
+
+        func flush() throws {
+            var submitErr: Error?
+            if !activeBuffer.isEmpty {
+                do {
+                    try submitActiveBuffer()
+                } catch {
+                    submitErr = error
+                }
+            }
+            var syncErr: Error?
+            queue.sync {
+                if self.currentError() == nil {
+                    do {
+                        try self.fh.synchronize()
+                    } catch {
+                        syncErr = error
+                    }
+                }
+            }
+            if let err = currentError() ?? submitErr ?? syncErr {
+                throw err
+            }
+        }
     }
 
     private struct LeadBuffer {
@@ -267,13 +403,18 @@ public enum Scanner {
             }
 
             if got > 0 {
+                let (whiteChunk, filmChunk) = buf.withUnsafeBytes { raw in
+                    classifyChunk(
+                        UnsafeRawBufferPointer(start: raw.baseAddress, count: got),
+                        whiteThresh: white.0,
+                        whiteFracPct: white.1
+                    )
+                }
                 let chunk = Data(buf[0..<got])
                 s.bytes += UInt64(got)
                 s.reads += 1
                 idle = 0
 
-                let whiteChunk = chunkIsWhite(chunk, thresh: white.0, fracPct: white.1)
-                let filmChunk = !whiteChunk && chunkHasFilm(chunk)
                 if whiteChunk {
                     nonWhiteRun = 0
                     pendingDark.removeAll(keepingCapacity: true)
@@ -538,10 +679,36 @@ public enum Scanner {
         return "{\n  \"version\": 1,\n  \"product\": \(prod),\n  \"generation\": \(gen),\n  \"codes\": \(roll.codes),\n  \"rejected\": \(roll.rejected),\n  \"reads\": \(roll.blocks)\n}\n"
     }
 
-    private static func recordSidecar(_ image: URL, section: SidecarSection, json: String, out: ScanOut) throws {
+    private static func stripsDict(rowSamples: Int, strips: [StripRec]) -> [String: Any] {
+        [
+            "version": 1,
+            "row_samples": rowSamples,
+            "strips": strips.map { st -> [String: Any] in
+                [
+                    "start": st.start,
+                    "film": st.film,
+                    "end": st.end,
+                    "dx": st.dx.map(Int.init),
+                ]
+            },
+        ]
+    }
+
+    private static func dxDict(roll: DxRoll) -> [String: Any]? {
+        guard let (prod, gen) = roll.film else { return nil }
+        return [
+            "version": 1,
+            "product": Int(prod),
+            "generation": Int(gen),
+            "codes": roll.codes,
+            "rejected": roll.rejected,
+            "reads": roll.blocks,
+        ]
+    }
+
+    private static func recordSidecarValue(_ image: URL, section: SidecarSection, value: Any, out: ScanOut) throws {
         do {
-            let obj = try JSONSerialization.jsonObject(with: Data(json.utf8), options: [.fragmentsAllowed])
-            try Sidecar.set(image, section: section, value: obj)
+            try Sidecar.set(image, section: section, value: value)
         } catch {
             out("cannot write the \(section.key) section of '\(Sidecar.path(for: image).path)': \(error.localizedDescription)")
             throw error
@@ -625,7 +792,7 @@ public enum Scanner {
         let density = opt.film.density
         let scanDuty = (0..<4).map { LightCal.scanDuty(openDuty: res.duty[$0], density: density[$0], period: period) }
         do {
-            try recordSidecar(image, section: .flat, json: Calib.flatJSON(serial: s.eeprom.serial, offset: offset, base: opt.base, film: opt.film, res: res, scanDuty: scanDuty), out: out)
+            try recordSidecarValue(image, section: .flat, value: Calib.flatDict(serial: s.eeprom.serial, offset: offset, base: opt.base, film: opt.film, res: res, scanDuty: scanDuty), out: out)
         } catch {
             throw ScanError.usb(error.localizedDescription)
         }
@@ -649,22 +816,14 @@ public enum Scanner {
         }
         defer { try? fh.close() }
 
-        // 1 MiB write buffer
-        var writeBuf = Data()
-        writeBuf.reserveCapacity(1 << 20)
+        // Double-buffered 1 MiB async writer so disk I/O never stalls the USB read loop
+        let asyncWriter = AsyncChunkWriter(fileHandle: fh, bufferLimit: 1 << 20)
+        defer { asyncWriter.drain() }
         func writeChunk(_ d: Data) throws {
-            writeBuf.append(d)
-            if writeBuf.count >= (1 << 20) {
-                try fh.write(contentsOf: writeBuf)
-                writeBuf.removeAll(keepingCapacity: true)
-            }
+            try asyncWriter.write(d)
         }
         func flushChunks() throws {
-            if !writeBuf.isEmpty {
-                try fh.write(contentsOf: writeBuf)
-                writeBuf.removeAll(keepingCapacity: true)
-            }
-            try fh.synchronize()
+            try asyncWriter.flush()
         }
 
         var st = s.st
@@ -698,10 +857,10 @@ public enum Scanner {
         )
 
         if stripMode != nil {
-            try? recordSidecar(image, section: .strips, json: stripsJSON(rowSamples: rowSamples, strips: stats.strips), out: out)
+            try? recordSidecarValue(image, section: .strips, value: stripsDict(rowSamples: rowSamples, strips: stats.strips), out: out)
         }
-        if let dxj = dxJSON(roll: roll) {
-            try? recordSidecar(image, section: .dx, json: dxj, out: out)
+        if let dxd = dxDict(roll: roll) {
+            try? recordSidecarValue(image, section: .dx, value: dxd, out: out)
         }
 
         out("scan-code: \(stats.reads) image reads, \(stats.written) bytes -> \(image.path) (\(stats.errors) errors)\(stats.filmSeen ? "" : " -- no film seen")")
@@ -838,8 +997,14 @@ public enum Scanner {
                     out("  ... \(st.reads) image reads, \(st.bytes) bytes")
                 }
                 if autostop && armed && got > 0 {
-                    let chunk = Data(buf[0..<got])
-                    if chunkIsWhite(chunk, thresh: whiteThresh, fracPct: whiteFracPct) {
+                    let (isWhite, hasFilm) = buf.withUnsafeBytes { raw in
+                        classifyChunk(
+                            UnsafeRawBufferPointer(start: raw.baseAddress, count: got),
+                            whiteThresh: whiteThresh,
+                            whiteFracPct: whiteFracPct
+                        )
+                    }
+                    if isWhite {
                         if filmSeen {
                             trailWhite += 1
                             if trailWhite >= Self.trailWhite {
@@ -847,7 +1012,7 @@ public enum Scanner {
                                 st.stoppedEarly = true
                             }
                         }
-                    } else if chunkHasFilm(chunk) {
+                    } else if hasFilm {
                         if !filmSeen { out("  [autostop] film detected at read \(st.reads)") }
                         filmSeen = true
                         trailWhite = 0

@@ -190,8 +190,11 @@ struct AppTests {
             }
         }
         g.wait()
+        logger.flush()
 
         let text = try String(contentsOf: paths.logFileURL, encoding: .utf8)
+        let tail = logger.readFileTail()
+        #expect(tail == text)
         #expect(!text.contains("hidden-debug-line"))
         #expect(text.contains("[INFO] [usb] visible-info-line"))
         #expect(text.contains("[WARN] [scan] visible-warn-line"))
@@ -252,5 +255,26 @@ struct AppTests {
         #expect(s0 != s1)
         #expect(s1 != s2)
         #expect(s2 != s3)
+    }
+
+    @Test("LiveStrip circular history buffer pushes rows and renders negative strip cleanly")
+    func liveStripCircularBufferAndRender() throws {
+        let rowSamples = 600 // width=200, 3 channels (no IR)
+        let strip = LiveStrip(config: LiveConfig(rowSamples: rowSamples, irLane: false, isNegative: true, grey: false))
+        let numRows = 48
+        var raw = Data(count: numRows * rowSamples * 2)
+        raw.withUnsafeMutableBytes { buf in
+            for r in 0..<numRows {
+                for s in 0..<rowSamples {
+                    let val = UInt16(12000 + ((r * 31 + s * 17) % 30000))
+                    buf.storeBytes(of: val.littleEndian, toByteOffset: (r * rowSamples + s) * 2, as: UInt16.self)
+                }
+            }
+        }
+        strip.push(raw)
+        #expect(strip.seq >= 4)
+        let snap = try #require(strip.renderCGImage())
+        #expect(snap.seq == strip.seq)
+        #expect(snap.image.width >= 4 && snap.image.height > 0)
     }
 }

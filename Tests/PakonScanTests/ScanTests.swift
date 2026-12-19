@@ -428,4 +428,78 @@ struct ScanTests {
         }
         #expect(count >= 6)
     }
+
+    @Test func classifyChunkAndBridgeOpenTimeoutCap() throws {
+        var whiteBuf = [UInt8](repeating: 0, count: 1024)
+        whiteBuf.withUnsafeMutableBytes { raw in
+            for i in 0..<512 {
+                raw.storeBytes(of: UInt16(60000).littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+            }
+        }
+        let w = whiteBuf.withUnsafeBytes {
+            Scanner.classifyChunk($0, whiteThresh: Scanner.whiteThreshCode, whiteFracPct: Scanner.whiteFracCodePct)
+        }
+        #expect(w.isWhite && !w.hasFilm)
+
+        var filmBuf = [UInt8](repeating: 0, count: 1024)
+        filmBuf.withUnsafeMutableBytes { raw in
+            for i in 0..<512 {
+                raw.storeBytes(of: UInt16(20000).littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+            }
+        }
+        let f = filmBuf.withUnsafeBytes {
+            Scanner.classifyChunk($0, whiteThresh: Scanner.whiteThreshCode, whiteFracPct: Scanner.whiteFracCodePct)
+        }
+        #expect(!f.isWhite && f.hasFilm)
+
+        var darkBuf = [UInt8](repeating: 0, count: 1024)
+        darkBuf.withUnsafeMutableBytes { raw in
+            for i in 0..<512 {
+                raw.storeBytes(of: UInt16(500).littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+            }
+        }
+        let d = darkBuf.withUnsafeBytes {
+            Scanner.classifyChunk($0, whiteThresh: Scanner.whiteThreshCode, whiteFracPct: Scanner.whiteFracCodePct)
+        }
+        #expect(!d.isWhite && !d.hasFilm)
+
+        final class TimeoutCaptureLink: PakonLink {
+            var recvTimeouts: [UInt32] = []
+            var sentFrames: [[UInt8]] = []
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                sentFrames.append([UInt8](wire))
+                return wire.count
+            }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                recvTimeouts.append(timeoutMs)
+                throw ScanError.timeout
+            }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        let cap = TimeoutCaptureLink()
+        ScanCommand.bridgeOpen(cap, timeoutMs: 2000)
+        #expect(cap.sentFrames.count == 2)
+        #expect(cap.recvTimeouts == [200, 200])
+    }
+
+    @Test func probeReadBulkUnpacksLittleEndianU16() throws {
+        let sim = SimLink()
+        var chunk = Data(count: Calib.chunkBytes)
+        chunk.withUnsafeMutableBytes { raw in
+            for i in 0..<(Calib.chunkBytes / 2) {
+                let val = UInt16((i * 13 + 7) & 0xFFFF)
+                raw.storeBytes(of: val.littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+            }
+        }
+        sim.imageQueue = Array(repeating: .success(chunk), count: 40)
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let samples = try Calib.probeRead(sim, st: st, timeoutMs: 100, stop: AtomicFlag(false), out: { _ in })
+        #expect(samples.count == 40 * (Calib.chunkBytes / 2))
+        #expect(samples[0] == 7)
+        #expect(samples[1] == 20)
+        #expect(samples[100] == UInt16((100 * 13 + 7) & 0xFFFF))
+    }
 }

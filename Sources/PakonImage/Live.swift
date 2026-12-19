@@ -40,6 +40,8 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         return try! Table3D.fromU8(n: 52, bytes: data)
     }()
 
+    private static let balanceCacheInterval: UInt64 = 8
+
     private let lock = NSLock()
     private var cfg: LiveConfig
     private var autoDetect = false
@@ -50,14 +52,29 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     private var pending = Data()
     private var markerLocked = false
     private var marker = 0
+    private var markerBuf: [UInt16] = []
     private var lag: [Int] = [0, 0, 0]
     private var maxLag = 0
-    private var rowHistory: [[UInt16]] = []
+    private var histCap = 1
+    private var histBuf: [UInt16] = []
+    private var histWrite = 0
+    private var histCount = 0
+    private var flatDarkFlat: [Float] = []
+    private var flatGainFlat: [Float] = []
     private var regRowIdx = 0
     private var ring: [UInt16] = []
     private var head = 0
     private var filled = 0
-    public private(set) var seq: UInt64 = 0
+    private var _seq: UInt64 = 0
+    private var geometryGen: UInt64 = 0
+    private var cachedBalance: Balance?
+    private var cachedBalanceSeq: UInt64 = 0
+
+    public var seq: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _seq
+    }
 
     public init(config: LiveConfig = LiveConfig()) {
         self.cfg = config
@@ -127,13 +144,37 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         h = hh
         maxLag = gm - glo
         lag = [gm, gm - leads.g, gm - leads.b]
-        rowHistory.removeAll(keepingCapacity: true)
+        histCap = maxLag + 1
+        histBuf = [UInt16](repeating: 0, count: histCap * cfg.rowSamples)
+        histWrite = 0
+        histCount = 0
+        markerBuf.removeAll(keepingCapacity: false)
+        if cfg.flatDark.count == w && cfg.flatGain.count == w {
+            var df = [Float]()
+            var gf = [Float]()
+            df.reserveCapacity(w * 3)
+            gf.reserveCapacity(w * 3)
+            for x in 0..<w {
+                let d = cfg.flatDark[x]
+                let g = cfg.flatGain[x]
+                df.append(d[0]); df.append(d[1]); df.append(d[2])
+                gf.append(g[0]); gf.append(g[1]); gf.append(g[2])
+            }
+            flatDarkFlat = df
+            flatGainFlat = gf
+        } else {
+            flatDarkFlat = []
+            flatGainFlat = []
+        }
         ring = [UInt16](repeating: 0, count: Self.maxCols * hh * 3)
         head = 0
         filled = 0
         regRowIdx = 0
         markerLocked = false
         marker = 0
+        cachedBalance = nil
+        cachedBalanceSeq = 0
+        geometryGen &+= 1
     }
 
     public func push(_ chunk: Data) {
@@ -171,95 +212,154 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         if availRows == 0 { return }
 
         let lw = cfg.rowSamples
-        var rows: [[UInt16]] = []
-        rows.reserveCapacity(availRows)
-        pending.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            for r in 0..<availRows {
-                var row = [UInt16](repeating: 0, count: lw)
-                _ = row.withUnsafeMutableBytes { dst in
-                    memcpy(dst.baseAddress!, base.advanced(by: r * rowBytes), rowBytes)
-                }
-                rows.append(row)
-            }
-        }
-        pending.removeFirst(availRows * rowBytes)
+        let consumeBytes = availRows * rowBytes
 
-        var startIdx = 0
         if !markerLocked {
-            rowHistory.append(contentsOf: rows)
-            if rowHistory.count < min(16, max(4, availRows)) && rowHistory.count < 16 {
+            let oldCount = markerBuf.count
+            markerBuf.append(contentsOf: repeatElement(UInt16(0), count: availRows * lw))
+            pending.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                markerBuf.withUnsafeMutableBytes { dst in
+                    if let dstBase = dst.baseAddress {
+                        memcpy(dstBase.advanced(by: oldCount * 2), base, consumeBytes)
+                    }
+                }
+            }
+            if consumeBytes == pending.count {
+                pending.removeAll(keepingCapacity: true)
+            } else {
+                pending.removeFirst(consumeBytes)
+            }
+
+            let markerRows = markerBuf.count / lw
+            if markerRows < min(16, max(4, availRows)) && markerRows < 16 {
                 return
             }
-            var flat = [UInt16]()
-            flat.reserveCapacity(rowHistory.count * lw)
-            for r in rowHistory { flat.append(contentsOf: r) }
-            let mc = flat.withUnsafeBufferPointer {
-                Decode.markerColumn(samples: $0, lines: rowHistory.count, rowSamples: lw, minFrac: 0.6, sampleRows: rowHistory.count)
+            let mc = markerBuf.withUnsafeBufferPointer {
+                Decode.markerColumn(samples: $0, lines: markerRows, rowSamples: lw, minFrac: 0.6, sampleRows: markerRows)
             }
             marker = mc ?? 0
             markerLocked = true
-            let allRows = rowHistory
-            rowHistory.removeAll(keepingCapacity: true)
-            for r in allRows { pushRow(r) }
+            let saved = markerBuf
+            markerBuf.removeAll(keepingCapacity: false)
+            saved.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                for r in 0..<markerRows {
+                    pushRowBytes(base.advanced(by: r * rowBytes))
+                }
+            }
             return
         }
 
-        while startIdx < rows.count {
-            pushRow(rows[startIdx])
-            startIdx += 1
+        pending.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            for r in 0..<availRows {
+                pushRowBytes(base.advanced(by: r * rowBytes))
+            }
+        }
+        if consumeBytes == pending.count {
+            pending.removeAll(keepingCapacity: true)
+        } else {
+            pending.removeFirst(consumeBytes)
         }
     }
 
-    private func pushRow(_ row: [UInt16]) {
-        rowHistory.append(row)
-        if rowHistory.count <= maxLag { return }
+    private func pushRowBytes(_ srcBytes: UnsafeRawPointer) {
+        let lw = cfg.rowSamples
+        let writeOff = histWrite * lw
+        histBuf.withUnsafeMutableBytes { dst in
+            if let dstBase = dst.baseAddress {
+                memcpy(dstBase.advanced(by: writeOff * 2), srcBytes, lw * 2)
+            }
+        }
+        histWrite += 1
+        if histWrite == histCap { histWrite = 0 }
+        if histCount < histCap {
+            histCount += 1
+            if histCount < histCap { return }
+        }
+
         let baseRowIdx = regRowIdx
         regRowIdx += 1
 
         if baseRowIdx % ds == 0 {
-            let lw = cfg.rowSamples
-            var colPixels = [UInt16](repeating: 0, count: h * 3)
-            let hasFlat = cfg.flatDark.count == width && cfg.flatGain.count == width
+            let hasFlat = flatDarkFlat.count == width * 3 && flatGainFlat.count == width * 3
+            let dstOff = head * h * 3
+            let row0Off = ((histWrite + lag[0]) % histCap) * lw
+            let row1Off = ((histWrite + lag[1]) % histCap) * lw
+            let row2Off = ((histWrite + lag[2]) % histCap) * lw
+
             for yPix in 0..<h {
                 let x = yPix * ds
                 if x >= width { break }
                 let flippedY = h - 1 - yPix
-                for c in 0..<3 {
-                    let histIdx = rowHistory.count - 1 - maxLag + lag[c]
-                    let sampleRow = rowHistory[histIdx]
-                    var v = Float(sampleRow[(3 * x + c + marker) % lw])
-                    if hasFlat {
-                        v = (v - cfg.flatDark[x][c]) * cfg.flatGain[x][c] + rawBlack
-                    }
-                    colPixels[3 * flippedY + c] = UInt16(min(max(v + 0.5, 0), 65535))
+                let outBase = dstOff + 3 * flippedY
+                let i0 = (3 * x + marker) % lw
+                let i1 = (3 * x + 1 + marker) % lw
+                let i2 = (3 * x + 2 + marker) % lw
+                var v0 = Float(histBuf[row0Off + i0])
+                var v1 = Float(histBuf[row1Off + i1])
+                var v2 = Float(histBuf[row2Off + i2])
+                if hasFlat {
+                    let fIdx = 3 * x
+                    v0 = (v0 - flatDarkFlat[fIdx]) * flatGainFlat[fIdx] + rawBlack
+                    v1 = (v1 - flatDarkFlat[fIdx + 1]) * flatGainFlat[fIdx + 1] + rawBlack
+                    v2 = (v2 - flatDarkFlat[fIdx + 2]) * flatGainFlat[fIdx + 2] + rawBlack
                 }
+                ring[outBase] = UInt16(min(max(v0 + 0.5, 0), 65535))
+                ring[outBase + 1] = UInt16(min(max(v1 + 0.5, 0), 65535))
+                ring[outBase + 2] = UInt16(min(max(v2 + 0.5, 0), 65535))
             }
 
-            let dstOff = head * h * 3
-            for k in 0..<(h * 3) {
-                ring[dstOff + k] = colPixels[k]
-            }
-            head = (head + 1) % Self.maxCols
-            filled = min(filled + 1, Self.maxCols)
-            seq &+= 1
+            head += 1
+            if head == Self.maxCols { head = 0 }
+            if filled < Self.maxCols { filled += 1 }
+            _seq &+= 1
         }
-        rowHistory.removeFirst()
+    }
+
+    private static func subsampleImage(_ rgb: ImageU16, strideR: Int, strideC: Int) -> ImageU16 {
+        if strideR <= 1 && strideC <= 1 { return rgb }
+        let outR = (rgb.rows + strideR - 1) / strideR
+        let outC = (rgb.cols + strideC - 1) / strideC
+        var out = ImageU16(rows: outR, cols: outC, channels: 3)
+        for yr in 0..<outR {
+            let srcRowOff = (yr * strideR) * rgb.cols * 3
+            let dstRowOff = yr * outC * 3
+            for xc in 0..<outC {
+                let s = srcRowOff + (xc * strideC) * 3
+                let d = dstRowOff + xc * 3
+                out.data[d] = rgb.data[s]
+                out.data[d + 1] = rgb.data[s + 1]
+                out.data[d + 2] = rgb.data[s + 2]
+            }
+        }
+        return out
     }
 
     private static func liveRpdBalance(rgb: ImageU16, matrix m: Matrix3x10, lut: [Float]) -> Balance {
-        let p = Colour.rpdImage(rgb, m, lut)
-        let d = BalanceEngine.measureDmin(rgb: rgb, pct: 99.5, sat: 63000.0, nwin: max(1, min(12, rgb.rows)), winRows: max(16, rgb.rows / 6))
+        let sr = rgb.rows >= 16 ? 4 : 1
+        let sc = rgb.cols >= 16 ? 4 : 1
+        let sub = subsampleImage(rgb, strideR: sr, strideC: sc)
+        let p = Colour.rpdImage(sub, m, lut)
+        let d = BalanceEngine.measureDmin(rgb: sub, pct: 99.5, sat: 63000.0, nwin: max(1, min(12, sub.rows)), winRows: max(4, sub.rows / 6))
             .map { Float(UInt16($0)) }
         let baseT = Colour.rpd((d[0], d[1], d[2]), m, lut)
         let base = [baseT.0, baseT.1, baseT.2]
         let baseMean = Stats.mean3(base[0], base[1], base[2])
 
         let count = p.rows * p.cols
-        let lums = (0..<count).map { i in Stats.mean3(p.data[3 * i], p.data[3 * i + 1], p.data[3 * i + 2]) }
+        var lums = [Float](repeating: 0, count: count)
+        for i in 0..<count {
+            let s = 3 * i
+            lums[i] = Stats.mean3(p.data[s], p.data[s + 1], p.data[s + 2])
+        }
         var lCopy = lums
         let cut = max(Stats.percentile(&lCopy, 25.0), baseMean + 80.0)
         var k0: [Float] = [], k1: [Float] = [], k2: [Float] = []
+        k0.reserveCapacity(count)
+        k1.reserveCapacity(count)
+        k2.reserveCapacity(count)
         for i in 0..<count {
             let s = 3 * i
             let mx = max(p.data[s], max(p.data[s + 1], p.data[s + 2]))
@@ -289,7 +389,8 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         lock.lock()
         let cols = filled
         let hh = h
-        let curSeq = seq
+        let curSeq = _seq
+        let curGen = geometryGen
         if cols < 4 || hh == 0 {
             lock.unlock()
             return nil
@@ -310,6 +411,10 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         let isNeg = cfg.isNegative
         let isGrey = cfg.grey
         let negMat = cfg.negMatrix
+        let reusableBal: Balance? = {
+            guard let b = cachedBalance, curSeq &- cachedBalanceSeq < Self.balanceCacheInterval else { return nil }
+            return b
+        }()
         lock.unlock()
 
         let outU8: ImageU8
@@ -320,7 +425,19 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         } else {
             let mat = negMat ?? Colour.psi24NegMatrixDefault()
             let lut = Colour.cachedC41Lut
-            let bal = Self.liveRpdBalance(rgb: u16, matrix: mat, lut: lut)
+            let bal: Balance
+            if let b = reusableBal {
+                bal = b
+            } else {
+                let computed = Self.liveRpdBalance(rgb: u16, matrix: mat, lut: lut)
+                lock.lock()
+                if geometryGen == curGen {
+                    cachedBalance = computed
+                    cachedBalanceSeq = curSeq
+                }
+                lock.unlock()
+                bal = computed
+            }
             let rendered = Colour.renderOem(rgb: u16, matrix: mat, lut: lut, table: Self.cachedRpdTable, bal: bal, adj: nil, grey: isGrey)
             var u8 = ImageU8(rows: hh, cols: cols, channels: 3)
             for i in 0..<(hh * cols * 3) { u8.data[i] = UInt8(rendered.data[i] >> 8) }

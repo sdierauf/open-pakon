@@ -82,8 +82,9 @@ public enum Calib {
     public static func probeRead(_ link: PakonLink, st: SetupState, timeoutMs: UInt32, stop: AtomicFlag, out: ScanOut) throws -> [UInt16] {
         let stream = try ImageStreamGuard(link: link, chunk: chunkBytes, depth: streamDepth)
         var buf = [UInt8](repeating: 0, count: chunkBytes)
-        var s = [UInt16]()
-        s.reserveCapacity(probeChunks * chunkBytes / 2)
+        let maxWords = probeChunks * (chunkBytes / 2)
+        var s = [UInt16](repeating: 0, count: maxWords)
+        var totalWords = 0
 
         for i in 0..<probeChunks {
             try checkStop(stop)
@@ -108,13 +109,32 @@ public enum Calib {
             }
 
             let nWords = got / 2
-            for w in 0..<nWords {
-                let lo = UInt16(buf[2 * w])
-                let hi = UInt16(buf[2 * w + 1])
-                s.append(lo | (hi << 8))
+            if nWords > 0 {
+                if totalWords + nWords > s.count {
+                    s.append(contentsOf: repeatElement(UInt16(0), count: totalWords + nWords - s.count))
+                }
+                #if _endian(little)
+                buf.withUnsafeBytes { src in
+                    s.withUnsafeMutableBytes { dst in
+                        if let srcBase = src.baseAddress, let dstBase = dst.baseAddress {
+                            memcpy(dstBase.advanced(by: totalWords * 2), srcBase, nWords * 2)
+                        }
+                    }
+                }
+                #else
+                for w in 0..<nWords {
+                    let lo = UInt16(buf[2 * w])
+                    let hi = UInt16(buf[2 * w + 1])
+                    s[totalWords + w] = lo | (hi << 8)
+                }
+                #endif
+                totalWords += nWords
             }
         }
         stream.stop()
+        if totalWords < s.count {
+            s.removeLast(s.count - totalWords)
+        }
         return s
     }
 
@@ -593,5 +613,69 @@ public enum Calib {
         }
         f += "}\n"
         return f
+    }
+
+    public static func flatDict(
+        serial: UInt32,
+        offset: UInt16,
+        base: UInt32,
+        film: FilmKind,
+        res: CalResult,
+        scanDuty: [UInt16]?
+    ) -> [String: Any] {
+        let lp = res.linePx
+        let px0 = res.px0
+        let fmt = ISO8601DateFormatter()
+        fmt.formatOptions = [.withInternetDateTime]
+        let iso = fmt.string(from: Date())
+
+        let smear: [Int] = (0..<3).map { ch in
+            let bd = CalResult.tableMean(res.dark, linePx: lp, c: ch, p0: 0, p1: res.blackPx)
+            let bb = CalResult.tableMean(res.bright, linePx: lp, c: ch, p0: 0, p1: res.blackPx)
+            let ad = CalResult.tableMean(res.dark, linePx: lp, c: ch, p0: px0, p1: lp)
+            let ab = CalResult.tableMean(res.bright, linePx: lp, c: ch, p0: px0, p1: lp)
+            return Int(LightCal.smear(blackBright: bb, blackDark: bd, activeBright: ab, activeDark: ad))
+        }
+        func tableRows(_ tab: [Double]) -> [[Double]] {
+            (0..<LightCal.nch).map { ch in
+                let baseIdx = ch * lp
+                var row = [Double]()
+                row.reserveCapacity(lp)
+                for p in 0..<lp {
+                    let v = tab[baseIdx + p]
+                    row.append(v.isFinite ? (v * 10.0).rounded() / 10.0 : 0.0)
+                }
+                return row
+            }
+        }
+
+        var dict: [String: Any] = [
+            "version": 1,
+            "source": "pakon_replay light-cal",
+            "date": iso,
+            "serial": Int(serial),
+            "mode": "base\(base)\(res.ir ? "-ir" : "")",
+            "film": film.name,
+            "base": Int(base),
+            "row_samples": LightCal.blocks(ir: res.ir) * (lp - px0),
+            "ir_lane": res.ir,
+            "eeprom_offset": Int(offset),
+            "line_px": lp,
+            "px0": px0,
+            "black_px": res.blackPx,
+            "lines_dark": res.linesDark,
+            "lines_bright": res.linesBright,
+            "currents": res.cur.map(Int.init),
+            "duties": res.duty.map(Int.init),
+            "afe_gains": res.gain.map(Int.init),
+            "afe_offsets": res.off.map(Int.init),
+            "smear": smear,
+            "dark": tableRows(res.dark),
+            "bright": tableRows(res.bright),
+        ]
+        if let sd = scanDuty {
+            dict["scan_duties"] = sd.map(Int.init)
+        }
+        return dict
     }
 }

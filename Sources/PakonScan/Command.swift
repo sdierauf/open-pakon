@@ -67,8 +67,9 @@ public enum ScanCommand {
     }
 
     public static func bridgeOpen(_ link: PakonLink, timeoutMs: UInt32) {
-        _ = try? cmd(link, frame: Frame(type: .command, data: [hostAddr, 0x00, 0x85]), reply: true, timeoutMs: timeoutMs)
-        _ = try? cmd(link, frame: Frame(type: .write, data: [hostAddr, 0x01, 0x8F, 0x00]), reply: true, timeoutMs: timeoutMs)
+        let t = min(timeoutMs, 200)
+        _ = try? cmd(link, frame: Frame(type: .command, data: [hostAddr, 0x00, 0x85]), reply: true, timeoutMs: t)
+        _ = try? cmd(link, frame: Frame(type: .write, data: [hostAddr, 0x01, 0x8F, 0x00]), reply: true, timeoutMs: t)
     }
 
     public static func probePic(_ link: PakonLink, addr: UInt8, timeoutMs: UInt32) -> PicState {
