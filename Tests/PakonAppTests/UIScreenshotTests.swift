@@ -60,96 +60,17 @@ struct UIScreenshotTests {
         }
     }
 
-    private struct RenderMetrics {
-        let width: Int
-        let height: Int
-        let darkInkRatio: Double
-        let accentRatio: Double
-        let topControlsInkRatio: Double
-    }
-
     private static func renderWindowScreenshot(
         app: AppState,
         size: CGSize = CGSize(width: 1280, height: 820),
         hostAppearance: NSAppearance.Name = .darkAqua,
         outURL: URL
-    ) throws -> RenderMetrics {
-        let nsApp = NSApplication.shared
-        nsApp.setActivationPolicy(.prohibited)
-
-        let root = ContentRootView(app: app)
-            .frame(width: size.width, height: size.height)
-        let hosting = NSHostingView(rootView: root)
-        hosting.frame = NSRect(origin: .zero, size: size)
-
-        let window = NSWindow(
-            contentRect: NSRect(origin: .zero, size: size),
-            styleMask: [.titled, .closable, .resizable],
-            backing: .buffered,
-            defer: false
-        )
-        window.appearance = NSAppearance(named: hostAppearance)
-        window.contentView = hosting
-        window.layoutIfNeeded()
-        hosting.layoutSubtreeIfNeeded()
-
-        // Pump the RunLoop briefly so SwiftUI layout & onAppear settle cleanly
-        RunLoop.main.run(until: Date().addingTimeInterval(0.08))
-        hosting.layoutSubtreeIfNeeded()
-        hosting.displayIfNeeded()
-
-        guard let rep = hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds) else {
-            throw NSError(domain: "UIScreenshotTests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Could not create bitmapImageRep"])
-        }
-        hosting.cacheDisplay(in: hosting.bounds, to: rep)
-
-        guard let pngData = rep.representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "UIScreenshotTests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Could not encode PNG"])
-        }
-        try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try pngData.write(to: outURL)
-
-        let w = rep.pixelsWide
-        let h = rep.pixelsHigh
-        var darkInk = 0
-        var accent = 0
-        var topInk = 0
-        var topTotal = 0
-        let total = max(w * h, 1)
-        let yTopMin = Int(Double(h) * 0.05)
-        let yTopMax = Int(Double(h) * 0.30)
-
-        if let ptr = rep.bitmapData, rep.bitsPerPixel >= 24 {
-            let bpp = rep.bitsPerPixel / 8
-            let bpr = rep.bytesPerRow
-            for y in 0..<h {
-                let row = ptr.advanced(by: y * bpr)
-                let inTop = (y >= yTopMin && y < yTopMax)
-                for x in 0..<w {
-                    let px = row.advanced(by: x * bpp)
-                    let r = Double(px[0]) / 255.0
-                    let g = Double(px[1]) / 255.0
-                    let b = Double(px[2]) / 255.0
-                    let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                    if lum < 0.30 {
-                        darkInk += 1
-                        if inTop { topInk += 1 }
-                    }
-                    if r > 0.80 && g > 0.55 && b < 0.40 && (r - b) > 0.45 {
-                        accent += 1
-                    }
-                    if inTop { topTotal += 1 }
-                }
-            }
-        }
-
-        window.orderOut(nil)
-        return RenderMetrics(
-            width: w,
-            height: h,
-            darkInkRatio: Double(darkInk) / Double(total),
-            accentRatio: Double(accent) / Double(total),
-            topControlsInkRatio: Double(topInk) / Double(max(topTotal, 1))
+    ) throws -> TestRenderMetrics {
+        try TestWindowCapture.renderWindowScreenshot(
+            app: app,
+            size: size,
+            hostAppearance: hostAppearance,
+            outURL: outURL
         )
     }
 

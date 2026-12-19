@@ -462,4 +462,56 @@ struct AppTests {
         #expect(edit.adjust.saturation == -5)
         #expect(!AdjustShortcut.applyKey("z", to: &edit))
     }
+
+    @Test("LiveStrip anchors to row marker after unaligned white leader chunks without wrapping into IR lane")
+    func liveStripAnchorsAfterUnalignedWhiteLeader() throws {
+        let rowSamples = 8000 // Base 16 + IR (width = 2000)
+        let width = 2000
+        let strip = LiveStrip.auto(isNegative: false, grey: false)
+
+        // Push 6 × 20 KiB open-gate white (0xF000) leader chunks — 122,880 B is not a multiple of 16,000 B!
+        let whiteChunk = [UInt16](repeating: 0xF000, count: 10240).withUnsafeBytes { Data($0) }
+        for _ in 0..<6 {
+            strip.push(whiteChunk)
+        }
+
+        // Now push 120 Base-16+IR film rows with marker at sample 0 (shifted by leader remainder)
+        // Bright red/green/blue gradient at top (x=0..999) and dark at bottom (x=1000..1999), IR = 0 (would appear black if wrapped).
+        let numRows = 120
+        var film = [UInt16](repeating: 0, count: numRows * rowSamples)
+        for r in 0..<numRows {
+            let base = r * rowSamples
+            for x in 0..<width {
+                let isTop = x < width / 2
+                let rv: UInt16 = isTop ? 52000 : 16000
+                let gv: UInt16 = isTop ? 40000 : 14000
+                let bv: UInt16 = isTop ? 28000 : 12000
+                film[base + 3 * x] = (x == 0) ? (rv | 1) : (rv & ~1)
+                film[base + 3 * x + 1] = gv & ~1
+                film[base + 3 * x + 2] = bv & ~1
+                film[base + 3 * width + x] = 0
+            }
+        }
+        let filmData = film.withUnsafeBytes { Data($0) }
+        let chunkBytes = 20480
+        var pos = 0
+        while pos < filmData.count {
+            let end = min(pos + chunkBytes, filmData.count)
+            strip.push(filmData.subdata(in: pos..<end))
+            pos = end
+        }
+
+        let snap = try #require(strip.snapshotU8())
+        #expect(snap.image.cols >= 4)
+        // Check that no row wrapped into the zeroed IR lane (every pixel in a middle column should be non-black)
+        let col = snap.image.cols / 2
+        var zeroRows = 0
+        for y in 0..<snap.image.rows {
+            let off = (y * snap.image.cols + col) * 3
+            if snap.image.data[off] == 0 && snap.image.data[off + 1] == 0 && snap.image.data[off + 2] == 0 {
+                zeroRows += 1
+            }
+        }
+        #expect(zeroRows == 0)
+    }
 }

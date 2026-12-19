@@ -81,10 +81,11 @@ public final class ScannerManager: ObservableObject {
 
     public let paths: AppPaths
     public let settingsStore: SettingsStore
+    public let transport: ScannerTransport
 
     private let usbQueue = DispatchQueue(label: "pakon.usb.ops", qos: .userInitiated)
     private let liveRenderQueue = DispatchQueue(label: "pakon.live.render", qos: .userInitiated)
-    private var hotplug: USBHotplugMonitor?
+    private var hotplug: AnyObject?
     private var pollTimer: Timer?
     private var liveTimer: Timer?
     private var stopFlag = AtomicFlag(false)
@@ -133,9 +134,10 @@ public final class ScannerManager: ObservableObject {
         operation != .idle
     }
 
-    public init(paths: AppPaths, settingsStore: SettingsStore) {
+    public init(paths: AppPaths, settingsStore: SettingsStore, transport: ScannerTransport = LiveUSBTransport.fromEnvironment()) {
         self.paths = paths
         self.settingsStore = settingsStore
+        self.transport = transport
         reloadArchives()
     }
 
@@ -144,13 +146,13 @@ public final class ScannerManager: ObservableObject {
         pollTimer = nil
         hotplug = nil
         AppLogger.shared.info("usb monitoring started", category: "usb")
-        hotplug = USBHotplugMonitor { [weak self] in
+        hotplug = transport.startHotplugMonitor { [weak self] in
             AppLogger.shared.debug("usb hotplug event received", category: "usb")
             Task { @MainActor [weak self] in
                 self?.refreshDevices(verbose: true)
             }
         }
-        let pollInterval: TimeInterval = (hotplug?.isActive == true) ? 15.0 : 3.0
+        let pollInterval: TimeInterval = (hotplug != nil) ? 15.0 : 3.0
         pollTimer = Timer.scheduledTimer(withTimeInterval: pollInterval, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 self?.refreshDevices(verbose: false)
@@ -199,10 +201,11 @@ public final class ScannerManager: ObservableObject {
         let prevSig = lastDeviceSig
         let prevPresence = presence
         let prevCheckedWarmKeys = checkedWarmKeys
+        let transport = self.transport
         usbQueue.async { [weak self] in
             let devs: [DevInfo]
             do {
-                devs = try USBDevice.list()
+                devs = try transport.listDevices()
             } catch {
                 AppLogger.shared.error("USBDevice.list() failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
@@ -312,6 +315,7 @@ public final class ScannerManager: ObservableObject {
         let key = "\(bus):\(address)"
         let eepromRoot = paths.eepromDir
         let existingDir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
+        let transport = self.transport
         AppLogger.shared.info("warm probe + EEPROM check for \(key)", category: "usb")
 
         usbQueue.async { [weak self, tracker] in
@@ -321,9 +325,9 @@ public final class ScannerManager: ObservableObject {
                     self?.operation = .idle
                 }
             }
-            let dev: USBDevice
+            let dev: ScannerLinkHandle
             do {
-                dev = try USBDevice.openWarm()
+                dev = try transport.openWarm()
             } catch {
                 AppLogger.shared.error("autoCheck openWarm failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
@@ -333,7 +337,7 @@ public final class ScannerManager: ObservableObject {
                 return
             }
             defer { dev.close() }
-            let link = dev.link()
+            let link = dev.link
             let report = SessionOps.openCheck(link, timeoutMs: 2000) { msg in
                 Task { @MainActor [weak self] in self?.appendLog(msg) }
             }
@@ -403,6 +407,7 @@ public final class ScannerManager: ObservableObject {
         tracker.enter()
         let eepromRoot = paths.eepromDir
         let curPresence = presence
+        let transport = self.transport
         AppLogger.shared.info("manual readEEPROM started", category: "usb")
 
         usbQueue.async { [weak self, tracker] in
@@ -413,9 +418,9 @@ public final class ScannerManager: ObservableObject {
                 }
             }
             do {
-                let dev = try USBDevice.openWarm()
+                let dev = try transport.openWarm()
                 defer { dev.close() }
-                let link = dev.link()
+                let link = dev.link
                 let sections = EEPROMReader.readSections(link, timeoutMs: 2000)
                 if let err = sections.error {
                     AppLogger.shared.warn("readEEPROM section warning: \(err)", category: "usb")
@@ -471,6 +476,7 @@ public final class ScannerManager: ObservableObject {
         tracker.enter()
 
         let store = settingsStore
+        let transport = self.transport
         let usePakfw = pakfwURL
         let useHex = hexPair ?? (
             paths.firmwareURL("PknLdr.hex"),
@@ -493,13 +499,13 @@ public final class ScannerManager: ObservableObject {
             }
             do {
                 if let fw = usePakfw {
-                    try USBDevice.loadFirmwarePakfwFile(fw) { line in
+                    try transport.loadFirmwarePakfwFile(fw) { line in
                         Task { @MainActor [weak self] in self?.appendLog(line) }
                     }
                     let sha = (try? Data(contentsOf: fw)).map(EEPROMReader.sha256Hex) ?? ""
                     try? store.appendFirmwareLoad(FirmwareLoadRecord(source: fw.lastPathComponent, kind: "pakfw", sha256: sha))
                 } else {
-                    try USBDevice.loadFirmwareHexFiles(stage1URL: useHex.0, mainURL: useHex.1) { line in
+                    try transport.loadFirmwareHexFiles(stage1URL: useHex.0, mainURL: useHex.1) { line in
                         Task { @MainActor [weak self] in self?.appendLog(line) }
                     }
                     let sha = (try? Data(contentsOf: useHex.1)).map(EEPROMReader.sha256Hex) ?? ""
@@ -548,6 +554,7 @@ public final class ScannerManager: ObservableObject {
         let renderQueue = self.liveRenderQueue
         let renderInFlight = AtomicFlag(false)
         self.liveRenderInFlight = renderInFlight
+        let transport = self.transport
         let t0 = Date()
         AppLogger.shared.info(
             "scan start film=\(film.name) base=\(effectiveBase) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
@@ -591,10 +598,11 @@ public final class ScannerManager: ObservableObject {
                 }
                 return
             }
+            tap.setNegMatrix(eep.negMatrix)
             do {
-                let dev = try USBDevice.openWarm()
+                let dev = try transport.openWarm()
                 defer { dev.close() }
-                let link = dev.link()
+                let link = dev.link
                 let opt = ScanOptions(
                     base: effectiveBase,
                     ir: ir,
@@ -653,6 +661,7 @@ public final class ScannerManager: ObservableObject {
 
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let flag = self.stopFlag
+        let transport = self.transport
         let t0 = Date()
         AppLogger.shared.info("calibration start film=\(film.name) base=\(effectiveBase) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
 
@@ -671,9 +680,9 @@ public final class ScannerManager: ObservableObject {
                 return
             }
             do {
-                let dev = try USBDevice.openWarm()
+                let dev = try transport.openWarm()
                 defer { dev.close() }
-                let link = dev.link()
+                let link = dev.link
                 let logOut: ScanOut = { msg in
                     Task { @MainActor [weak self] in
                         self?.appendLog(msg)
@@ -724,6 +733,7 @@ public final class ScannerManager: ObservableObject {
 
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let flag = self.stopFlag
+        let transport = self.transport
         let t0 = Date()
         AppLogger.shared.info("ejectFilm start", category: "usb")
         usbQueue.async { [weak self, tracker] in
@@ -741,9 +751,9 @@ public final class ScannerManager: ObservableObject {
                 return
             }
             do {
-                let dev = try USBDevice.openWarm()
+                let dev = try transport.openWarm()
                 defer { dev.close() }
-                let link = dev.link()
+                let link = dev.link
                 let end = try Transport.transport(link, eeprom: eep, eject: true, limitSeconds: 60.0, timeoutMs: 2000, stop: flag) { msg in
                     Task { @MainActor [weak self] in self?.appendLog(msg) }
                 }

@@ -104,7 +104,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PakonAppTests",
-            dependencies: ["PakonUI", "PakonCore", "PakonImage", "PakonSidecar", "PakonProto", "PakonScan"],
+            dependencies: ["PakonUI", "PakonCore", "PakonImage", "PakonSidecar", "PakonProto", "PakonScan", "PakonUSB"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

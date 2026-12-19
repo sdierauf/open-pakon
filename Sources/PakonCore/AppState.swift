@@ -115,7 +115,11 @@ public final class AppState: ObservableObject {
     private var workDirListingGen: UInt64 = 0
     private var eepromSummaryGen: UInt64 = 0
 
-    public init(paths: AppPaths = .live(), configureSharedLogger: Bool = true) {
+    public init(
+        paths: AppPaths = .live(),
+        configureSharedLogger: Bool = true,
+        transport: ScannerTransport = LiveUSBTransport.fromEnvironment()
+    ) {
         self.paths = paths
         self.paths.ensureDirectories()
         let store = SettingsStore(paths: paths)
@@ -128,7 +132,7 @@ public final class AppState: ObservableObject {
             Self.syncScanLogger(level: loaded.parsedLogLevel)
         }
 
-        self.scanner = ScannerManager(paths: paths, settingsStore: store)
+        self.scanner = ScannerManager(paths: paths, settingsStore: store, transport: transport)
         self.roll = RollManager(paths: paths, settingsStore: store)
         self.spaceBarState = SpaceBarState()
 
