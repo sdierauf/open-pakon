@@ -538,18 +538,26 @@ public enum EBP {
             let v = Int32(floor(Double(m8) * pow(Double(i) / Double(m8), g) + 0.5))
             return min(max(v, 0), Int32(m8))
         }
-        let gain8: [Int32] = (0...m8).map { i in
-            let t = Double(i) / (Double(m8) * p)
-            var slope = pow(t, g - 1.0) * pow(p, g) * g
+        let gain8: [Int32] = (0...m8).map { (i: Int) -> Int32 in
+            let t: Double = Double(i) / (Double(m8) * p)
+            var slope: Double = pow(t, g - 1.0) * pow(p, g) * g
             if !slope.isFinite { slope = 1.0 }
-            return Int32(floor(((slope - 1.0) * citras + 1.0) * (1.0 / p) * 4096.0 + 0.5))
+            let scaled: Double = ((slope - 1.0) * citras + 1.0) * (1.0 / p)
+            return Int32(floor(scaled * 4096.0 + 0.5))
         }
+        @inline(__always)
+        func gammaCh(_ v8: Int32, _ l: Int32, _ ln: Int32, _ gk: Int32) -> UInt16 {
+            let delta: Int32 = ((v8 - l) * gk) / 4096
+            let clamped: Int32 = min(max(ln + delta, 0), 255)
+            return UInt16(clamped) << 4
+        }
+
         let h = img.h, w = img.w
         var p0 = img.p[0], p1 = img.p[1], p2 = img.p[2]
         img.p = [[], [], []]
-        p0.withUnsafeMutableBufferPointer { b0 in
-            p1.withUnsafeMutableBufferPointer { b1 in
-                p2.withUnsafeMutableBufferPointer { b2 in
+        p0.withUnsafeMutableBufferPointer { (b0: inout UnsafeMutableBufferPointer<UInt16>) in
+            p1.withUnsafeMutableBufferPointer { (b1: inout UnsafeMutableBufferPointer<UInt16>) in
+                p2.withUnsafeMutableBufferPointer { (b2: inout UnsafeMutableBufferPointer<UInt16>) in
                     parallelRows(h) { y in
                         let off = y * w
                         for x in 0..<w {
@@ -557,12 +565,12 @@ public enum EBP {
                             let r8 = Int32(b0[i] >> 4)
                             let g8 = Int32(b1[i] >> 4)
                             let b8 = Int32(b2[i] >> 4)
-                            let l = (r8 + g8 + b8 + 1) / 3
-                            let ln = lut8[Int(l)]
-                            let gk = gain8[Int(l)]
-                            b0[i] = UInt16(min(max(ln + ((r8 - l) * gk) / 4096, 0), 255)) << 4
-                            b1[i] = UInt16(min(max(ln + ((g8 - l) * gk) / 4096, 0), 255)) << 4
-                            b2[i] = UInt16(min(max(ln + ((b8 - l) * gk) / 4096, 0), 255)) << 4
+                            let l: Int32 = (r8 + g8 + b8 + 1) / 3
+                            let ln: Int32 = lut8[Int(l)]
+                            let gk: Int32 = gain8[Int(l)]
+                            b0[i] = gammaCh(r8, l, ln, gk)
+                            b1[i] = gammaCh(g8, l, ln, gk)
+                            b2[i] = gammaCh(b8, l, ln, gk)
                         }
                     }
                 }
@@ -662,9 +670,18 @@ public enum EBP {
         let a = min(0.4 + 2.0 * nv, 1.5)
         let b = min(0.2 + 2.0 * nv, 1.0)
 
-        var y = (0..<n).map { (raw[0][$0] + raw[1][$0] + raw[2][$0]) / 3 }
-        let c1 = (0..<n).map { ((2 * raw[1][$0] - raw[2][$0] - raw[0][$0]) / 4 + 128) & 255 }
-        let c2 = (0..<n).map { ((raw[2][$0] - raw[0][$0]) / 2 + 128) & 255 }
+        var y: [Int32] = (0..<n).map { (i: Int) -> Int32 in
+            let sum: Int32 = raw[0][i] + raw[1][i] + raw[2][i]
+            return sum / 3
+        }
+        let c1: [Int32] = (0..<n).map { (i: Int) -> Int32 in
+            let diff: Int32 = 2 * raw[1][i] - raw[2][i] - raw[0][i]
+            return (diff / 4 + 128) & 255
+        }
+        let c2: [Int32] = (0..<n).map { (i: Int) -> Int32 in
+            let diff: Int32 = raw[2][i] - raw[0][i]
+            return (diff / 2 + 128) & 255
+        }
         if nv > 0.25 {
             y = blurBpTrunc(y, w: w, h: h)
         }
@@ -761,25 +778,37 @@ public enum EBP {
             return o
         }
 
+        @inline(__always)
+        func blendCh(_ rawVal: Int32, _ blurVal: Int32, _ invWgt: Int32, _ s2: Int32, _ i13: Int32) -> UInt16 {
+            let t0: Int32 = (rawVal * invWgt + 0x800) >> 12
+            let t1: Int32 = (blurVal * i13 + 0x800) >> 12
+            let clamped: Int32 = min(max(t0 + s2 + t1, 0), 255)
+            return UInt16(clamped) << 4
+        }
+
+        let raw0 = raw[0], raw1 = raw[1], raw2 = raw[2]
+        let blur0 = blur[0], blur1 = blur[1], blur2 = blur[2]
         var p0 = img.p[0], p1 = img.p[1], p2 = img.p[2]
         img.p = [[], [], []]
-        p0.withUnsafeMutableBufferPointer { b0 in
-            p1.withUnsafeMutableBufferPointer { b1 in
-                p2.withUnsafeMutableBufferPointer { b2 in
+        p0.withUnsafeMutableBufferPointer { (b0: inout UnsafeMutableBufferPointer<UInt16>) in
+            p1.withUnsafeMutableBufferPointer { (b1: inout UnsafeMutableBufferPointer<UInt16>) in
+                p2.withUnsafeMutableBufferPointer { (b2: inout UnsafeMutableBufferPointer<UInt16>) in
                     parallelRows(h) { y in
                         let off = y * w
                         for x in 0..<w {
                             let i = off + x
-                            let l = (blur[0][i] + blur[1][i] + blur[2][i]) / 3
-                            let wgt = lut1[min(max(Int(l), 0), 255)]
+                            let l: Int32 = (blur0[i] + blur1[i] + blur2[i]) / 3
+                            let wgt: Int32 = lut1[min(max(Int(l), 0), 255)]
                             if wgt == 0 { continue }
-                            let e = abs(l - raw[0][i]) + abs(l - raw[1][i]) + abs(l - raw[2][i])
-                            let q = lut2[min(Int(e), n2 - 1)]
-                            let i13 = ((4096 - q) * wgt + 0x800) >> 12
-                            let s2 = (((q * l + 0x800) >> 12) * wgt + 0x800) >> 12
-                            b0[i] = UInt16(min(max(((raw[0][i] * (4096 - wgt) + 0x800) >> 12) + s2 + ((blur[0][i] * i13 + 0x800) >> 12), 0), 255)) << 4
-                            b1[i] = UInt16(min(max(((raw[1][i] * (4096 - wgt) + 0x800) >> 12) + s2 + ((blur[1][i] * i13 + 0x800) >> 12), 0), 255)) << 4
-                            b2[i] = UInt16(min(max(((raw[2][i] * (4096 - wgt) + 0x800) >> 12) + s2 + ((blur[2][i] * i13 + 0x800) >> 12), 0), 255)) << 4
+                            let invWgt: Int32 = 4096 - wgt
+                            let e: Int32 = abs(l - raw0[i]) + abs(l - raw1[i]) + abs(l - raw2[i])
+                            let q: Int32 = lut2[min(Int(e), n2 - 1)]
+                            let i13: Int32 = ((4096 - q) * wgt + 0x800) >> 12
+                            let qShift: Int32 = (q * l + 0x800) >> 12
+                            let s2: Int32 = (qShift * wgt + 0x800) >> 12
+                            b0[i] = blendCh(raw0[i], blur0[i], invWgt, s2, i13)
+                            b1[i] = blendCh(raw1[i], blur1[i], invWgt, s2, i13)
+                            b2[i] = blendCh(raw2[i], blur2[i], invWgt, s2, i13)
                         }
                     }
                 }

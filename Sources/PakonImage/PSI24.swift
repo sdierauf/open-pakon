@@ -175,7 +175,10 @@ public enum PSI24 {
         let p1 = p[tt.n1]
         let p2 = p[tt.n2]
         let p3 = p[tt.n3]
-        return p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2)
+        let d0: SIMD4<Float> = (p1 - p0) * tt.w0
+        let d1: SIMD4<Float> = (p2 - p1) * tt.w1
+        let d2: SIMD4<Float> = (p3 - p2) * tt.w2
+        return p0 + d0 + d1 + d2
     }
 
     @inline(__always)
@@ -184,7 +187,10 @@ public enum PSI24 {
         let p1 = SIMD4<Float>(Float(b1 & 1), Float((b1 >> 1) & 1), Float((b1 >> 2) & 1), 0)
         let p2 = SIMD4<Float>(Float(b2 & 1), Float((b2 >> 1) & 1), Float((b2 >> 2) & 1), 0)
         let p3 = SIMD4<Float>(Float(b3 & 1), Float((b3 >> 1) & 1), Float((b3 >> 2) & 1), 0)
-        return p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2)
+        let d0: SIMD4<Float> = (p1 - p0) * tt.w0
+        let d1: SIMD4<Float> = (p2 - p1) * tt.w1
+        let d2: SIMD4<Float> = (p3 - p2) * tt.w2
+        return p0 + d0 + d1 + d2
     }
 
     @inline(__always)

@@ -252,7 +252,10 @@ public struct Table3D: Equatable {
         let p1 = p[e1]
         let p2 = p[e2]
         let p3 = p[e3]
-        let v = p0 + w0 * (p1 - p0) + w1 * (p2 - p1) + w2 * (p3 - p2)
+        let d0: SIMD4<Float> = (p1 - p0) * w0
+        let d1: SIMD4<Float> = (p2 - p1) * w1
+        let d2: SIMD4<Float> = (p3 - p2) * w2
+        let v: SIMD4<Float> = p0 + d0 + d1 + d2
         return (v.x, v.y, v.z)
     }
 
