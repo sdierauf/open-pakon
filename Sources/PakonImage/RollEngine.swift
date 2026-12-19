@@ -403,6 +403,33 @@ private final class LruCache<Key: Hashable, Value> {
     }
 }
 
+private final class ResourceTableCache {
+    static let shared = ResourceTableCache()
+    private let lock = NSLock()
+    private var tables: [String: Table3D] = [:]
+
+    func table(named name: String, n: Int = 52) throws -> Table3D {
+        let key = "\(name)#\(n)"
+        lock.lock()
+        if let cached = tables[key] {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let bytes = try PakonImageResources.loadData(name)
+        let built = try Table3D.fromU8(n: n, bytes: bytes)
+        lock.lock()
+        if let existing = tables[key] {
+            lock.unlock()
+            return existing
+        }
+        tables[key] = built
+        lock.unlock()
+        return built
+    }
+}
+
 final class RollRenderer {
     let engine: ColorEngineKind
     let grey: Bool
@@ -450,8 +477,7 @@ final class RollRenderer {
         self.measureInset = req.measureInset
         self.lut = Colour.cachedC41Lut
 
-        let rpdJpegBytes = try PakonImageResources.loadData("rpd.srgb52.u8")
-        self.rpdJpeg = try Table3D.fromU8(n: 52, bytes: rpdJpegBytes)
+        self.rpdJpeg = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
 
         var eepromDecoded: Eeprom?
         if let dir = env.eepromDir {
@@ -460,8 +486,7 @@ final class RollRenderer {
             if dec.decodable { eepromDecoded = dec }
         }
 
-        let engineTableBytes = try PakonImageResources.loadData(req.engine.rpdTableResource)
-        let engineTable = try Table3D.fromU8(n: 52, bytes: engineTableBytes)
+        let engineTable = try ResourceTableCache.shared.table(named: req.engine.rpdTableResource, n: 52)
 
         if req.film == .slide {
             let posMat = eepromDecoded?.posMatrix ?? Colour.posMatrixDefault()
@@ -654,7 +679,8 @@ final class RollRenderer {
         return PSI24.hqDecisionsShifted(base: baseField, width: width, height: height, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
     }
 
-    func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind) throws -> (Picture16, ImageU8) {
+    func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind, needU8: Bool = true) throws -> (Picture16, ImageU8) {
+        let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
         if film == .slide {
             if let sp = slide {
                 let out: ImageU16
@@ -668,16 +694,21 @@ final class RollRenderer {
                     out = Slide.renderSlide(rgb: part, slidePath: sp, flare: flare)
                 }
                 let pic = Picture16.rgb(out)
-                return (pic, Output.toU8(pic))
+                return (pic, needU8 ? Output.toU8(pic) : emptyU8)
             }
             let pic = Picture16.rgb(part)
-            return (pic, Output.toU8(pic))
+            return (pic, needU8 ? Output.toU8(pic) : emptyU8)
         }
 
         guard let o = oem else {
             let pos = Fallback.invertC41(rgb: part, base: base, lut: lut)
             let pic: Picture16 = grey ? .grey(Colour.toGrey(pos)) : .rgb(pos)
-            let u8 = grey ? Output.toU8(pic) : Fallback.renderJpeg(rgb: pos, rpdTable: rpdJpeg)
+            let u8: ImageU8
+            if needU8 {
+                u8 = grey ? Output.toU8(pic) : Fallback.renderJpeg(rgb: pos, rpdTable: rpdJpeg)
+            } else {
+                u8 = emptyU8
+            }
             return (pic, u8)
         }
 
@@ -716,9 +747,12 @@ final class RollRenderer {
                 let tbl = try srgbTableFor(adj: a)
                 ICC.applySrgbTable(&img, table: tbl)
             }
-            let u8Data = img.data.map { UInt8((UInt32($0) + 128) / 257) }
-            let u8 = ImageU8(rows: img.rows, cols: img.cols, channels: 3, data: u8Data)
-            return (.rgb(img), u8)
+            if needU8 {
+                let u8Data = img.data.map { UInt8((UInt32($0) + 128) / 257) }
+                let u8 = ImageU8(rows: img.rows, cols: img.cols, channels: 3, data: u8Data)
+                return (.rgb(img), u8)
+            }
+            return (.rgb(img), emptyU8)
         }
 
         // PSI 3 / PSI 3 Premium / B&W table render
@@ -743,12 +777,15 @@ final class RollRenderer {
         )
         if psi3Ebp && !grey {
             _ = EBP.applyToSrgb16(&out, gamma: .auto(cap: PSI24.gammaCap))
-            let u8Data = out.data.map { UInt8((UInt32($0) + 128) / 257) }
-            return (.rgb(out), ImageU8(rows: out.rows, cols: out.cols, channels: 3, data: u8Data))
+            if needU8 {
+                let u8Data = out.data.map { UInt8((UInt32($0) + 128) / 257) }
+                return (.rgb(out), ImageU8(rows: out.rows, cols: out.cols, channels: 3, data: u8Data))
+            }
+            return (.rgb(out), emptyU8)
         }
         let keepColour = (adj?.tone ?? .none) != Tone.none
         let pic: Picture16 = (grey && !keepColour) ? .grey(Colour.toGrey(out)) : .rgb(out)
-        return (pic, Output.toU8(pic))
+        return (pic, needU8 ? Output.toU8(pic) : emptyU8)
     }
 }
 
@@ -769,6 +806,7 @@ public final class RollPreviewer {
     private let lock = NSLock()
     private let bigCache = LruCache<Int, (ImageU16, ImageU8?, [Float]?)>(capacity: 8)
     private var smallParts: [ImageU16] = []
+    private let smallBoxes: [(Int, Int, Int, Int)]
     private var fullDecisions: [HqParams?] = []
 
     fileprivate init(
@@ -783,6 +821,7 @@ public final class RollPreviewer {
         dpi: UInt32,
         renderer: RollRenderer,
         smallParts: [ImageU16],
+        smallBoxes: [(Int, Int, Int, Int)],
         fullDecisions: [HqParams?]
     ) {
         self.meta = meta
@@ -796,6 +835,7 @@ public final class RollPreviewer {
         self.dpi = dpi
         self.renderer = renderer
         self.smallParts = smallParts
+        self.smallBoxes = smallBoxes
         self.fullDecisions = fullDecisions
     }
 
@@ -853,8 +893,9 @@ public final class RollPreviewer {
     }
 
     private func loadSmallPart(index i: Int, crop: FrameCrop) throws -> ImageU16 {
-        let rawBox = meta.boxes[safe: i]
-        let sameBox = rawBox.map { $0[0] == crop.r0 && $0[1] == crop.c0 && $0[2] == crop.r1 && $0[3] == crop.c1 } ?? false
+        let sameBox = smallBoxes[safe: i].map {
+            $0.0 == crop.r0 && $0.1 == crop.c0 && $0.2 == crop.r1 && $0.3 == crop.c1
+        } ?? false
         if sameBox, i < smallParts.count {
             return smallParts[i]
         }
@@ -1064,34 +1105,65 @@ public enum RollEngine {
             strips = pl.strips
         }
 
-        emit("Framing", 0.65)
-        let (starts, length, _) = Strips.frameStrips(rgb: rib.rgb, strips: strips, positive: !film.isNegative, format: format)
-        let cols = rib.rgb.cols
-        let boxes = starts.map { [$0, 0, min($0 + length, rib.rgb.rows), cols] }
-
-        let dmin = BalanceEngine.dmin(rgb: rib.rgb)
-
         try FileManager.default.createDirectory(at: env.tempDir, withIntermediateDirectories: true)
-        emit("Saving ribbon", 0.72)
+        let cols = rib.rgb.cols
         let ribbonFile = env.tempDir.appendingPathComponent("ribbon.npy")
-        try Npy.writeImageU16(ribbonFile, rib.rgb)
+        let rgbSnapshot = rib.rgb
+        let irSnapshot = rib.ir
+        let flatSnapshot = rib.flat
 
         var irFile: URL?
         var irNoiseFile: URL?
-        if let ir = rib.ir, let fj = rib.flat {
-            let irF = env.tempDir.appendingPathComponent("ir_ribbon.npy")
-            try Npy.writePlaneU16(irF, ir)
-            let noiseF = env.tempDir.appendingPathComponent("ir_noise.npy")
-            try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
-            irFile = irF
-            irNoiseFile = noiseF
+        if irSnapshot != nil && flatSnapshot != nil {
+            irFile = env.tempDir.appendingPathComponent("ir_ribbon.npy")
+            irNoiseFile = env.tempDir.appendingPathComponent("ir_noise.npy")
         }
 
+        // Write ribbon.npy and ir_ribbon.npy concurrently in the background while framing, dmin, and preview.jpg run.
+        let writeGroup = DispatchGroup()
+        let writeQueue = DispatchQueue.global(qos: .userInitiated)
+        let writeLock = NSLock()
+        var writeError: Error?
+        func recordWriteError(_ err: Error) {
+            writeLock.lock()
+            if writeError == nil { writeError = err }
+            writeLock.unlock()
+        }
+
+        writeGroup.enter()
+        writeQueue.async {
+            defer { writeGroup.leave() }
+            do {
+                try Npy.writeImageU16(ribbonFile, rgbSnapshot)
+            } catch {
+                recordWriteError(error)
+            }
+        }
+
+        if let ir = irSnapshot, let fj = flatSnapshot, let irF = irFile, let noiseF = irNoiseFile {
+            writeGroup.enter()
+            writeQueue.async {
+                defer { writeGroup.leave() }
+                do {
+                    try Npy.writePlaneU16(irF, ir)
+                    try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
+                } catch {
+                    recordWriteError(error)
+                }
+            }
+        }
+
+        emit("Framing", 0.65)
+        let (starts, length, _) = Strips.frameStrips(rgb: rgbSnapshot, strips: strips, positive: !film.isNegative, format: format)
+        let boxes = starts.map { [$0, 0, min($0 + length, rgbSnapshot.rows), cols] }
+
+        let dmin = BalanceEngine.dmin(rgb: rgbSnapshot)
+
         emit("Rendering preview strip", 0.85)
-        let previewScale = max(rib.rgb.rows / 3000, cols / 400, 1)
-        let small = downsample(rib.rgb, step: previewScale)
+        let previewScale = max(rgbSnapshot.rows / 3000, cols / 400, 1)
+        let small = downsample(rgbSnapshot, step: previewScale)
         let previewRGB: ImageU8
-        let rpdTable = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+        let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
         if film.isNegative {
             let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
             let j = Fallback.renderJpeg(rgb: inv, rpdTable: rpdTable)
@@ -1113,6 +1185,10 @@ public enum RollEngine {
 
         let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot))
         let dxFilm: FilmInfo? = FilmMetadata.codeForRaw(rawURL).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) }
+
+        emit("Saving ribbon", 0.95)
+        writeGroup.wait()
+        if let err = writeError { throw err }
 
         emit("Done", 1.0)
         return RollMeta(
@@ -1139,10 +1215,14 @@ public enum RollEngine {
     }
 
     public static func autoframe(ribbonURL: URL, film: FilmKind, format: FrameFormat, strips: [StripInfo]) throws -> AutoframeResult {
-        let rib = try Npy.readImageU16(ribbonURL)
-        let (starts, length, pitch) = Strips.frameStrips(rgb: rib, strips: strips, positive: !film.isNegative, format: format)
-        let cols = rib.cols
-        let boxes = starts.map { [$0, 0, min($0 + length, rib.rows), cols] }
+        let mapped = try Npy.mapRead(ribbonURL)
+        guard mapped.shape.count == 3 else {
+            throw PakonImageError.message("\(ribbonURL.path): expected 3D shape, got \(mapped.shape)")
+        }
+        let rows = mapped.shape[0]
+        let cols = mapped.shape[1]
+        let (starts, length, pitch) = Strips.frameStrips(mapped: mapped, strips: strips, positive: !film.isNegative, format: format)
+        let boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
         return AutoframeResult(boxes: boxes, length: length, pitch: pitch)
     }
 
@@ -1237,6 +1317,28 @@ public enum RollEngine {
     }
 
     public static func extractCleanedCrop(
+        ribbonArr: NpyArray,
+        irArr: NpyArray?,
+        irNoise: [Float],
+        dpi: UInt32,
+        crop: FrameCrop,
+        useICE: Bool,
+        preferGPU: Bool = true
+    ) throws -> ImageU16 {
+        let part = try ribbonArr.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
+        if useICE, let irArr = irArr {
+            let irPart = try irArr.readCropPlaneU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
+            let xc0 = max(0, crop.c0)
+            let nLo = min(xc0, irNoise.count)
+            let nHi = min(irNoise.count, xc0 + irPart.cols)
+            let noiseSlice = Array(irNoise[nLo..<nHi])
+            let (cleaned, _) = ICE.cleanFrame(raw: part, ir: irPart, irNoise: noiseSlice, dpi: dpi, preferGPU: preferGPU)
+            return cleaned
+        }
+        return part
+    }
+
+    public static func extractCleanedCrop(
         ribbonURL: URL,
         irURL: URL?,
         irNoise: [Float],
@@ -1245,22 +1347,17 @@ public enum RollEngine {
         useICE: Bool,
         preferGPU: Bool = true
     ) throws -> ImageU16 {
-        let rawSlice = try Npy.readImageU16Rows(ribbonURL, rows: crop.r0..<crop.r1)
-        let part = rawSlice.slice(yRange: 0..<rawSlice.rows, xRange: crop.c0..<crop.c1)
-        if useICE, let irURL = irURL {
-            let irSlice = try Npy.readPlaneU16Rows(irURL, rows: crop.r0..<crop.r1)
-            var irPart = PlaneU16(rows: irSlice.rows, cols: max(0, min(crop.c1, irSlice.cols) - max(0, crop.c0)))
-            let xc0 = max(0, crop.c0)
-            for y in 0..<irPart.rows {
-                for x in 0..<irPart.cols {
-                    irPart[y, x] = irSlice[y, xc0 + x]
-                }
-            }
-            let noiseSlice = Array(irNoise[xc0..<min(irNoise.count, xc0 + irPart.cols)])
-            let (cleaned, _) = ICE.cleanFrame(raw: part, ir: irPart, irNoise: noiseSlice, dpi: dpi, preferGPU: preferGPU)
-            return cleaned
-        }
-        return part
+        let ribbonArr = try Npy.mapRead(ribbonURL)
+        let irArr: NpyArray? = useICE ? try irURL.map { try Npy.mapRead($0) } : nil
+        return try extractCleanedCrop(
+            ribbonArr: ribbonArr,
+            irArr: irArr,
+            irNoise: irNoise,
+            dpi: dpi,
+            crop: crop,
+            useICE: useICE,
+            preferGPU: preferGPU
+        )
     }
 
     public static func measureInterframeDmin(mapped: NpyArray, frameRows: [(Int, Int)]) -> [Double]? {
@@ -1425,6 +1522,7 @@ public enum RollEngine {
         let renderer = try RollRenderer(env: env, req: req, crops: smallParts, rollFrames: smallParts)
         let fullDecisions = [HqParams?](repeating: nil, count: req.frames.count)
 
+        let smallBoxes = req.frames.map { ($0.r0, $0.c0, $0.r1, $0.c1) }
         progress?("Ready", 1.0)
         return RollPreviewer(
             meta: meta,
@@ -1438,6 +1536,7 @@ public enum RollEngine {
             dpi: dpi,
             renderer: renderer,
             smallParts: smallParts,
+            smallBoxes: smallBoxes,
             fullDecisions: fullDecisions
         )
     }
@@ -1450,14 +1549,50 @@ public enum RollEngine {
         try FileManager.default.createDirectory(at: req.outDir, withIntermediateDirectories: true)
         let irNoise: [Float] = req.irNoiseURL.flatMap { try? Npy.readF32($0) } ?? []
         let ribArr = try Npy.mapRead(req.ribbonURL)
+        let irArr: NpyArray? = req.useICE ? try req.irRibbonURL.map { try Npy.mapRead($0) } : nil
         let ribbonRows = ribArr.shape.first ?? 0
         let ribbonCols = ribArr.shape.count >= 2 ? ribArr.shape[1] : 2000
         let dpi = ICE.pakonDpi(width: ribbonCols)
 
-        progress?("Balancing roll", 0.05)
-        let cropsForBalance = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600)
+        let needsRendered = !req.formats.isDisjoint(with: [.jpeg, .tiff, .contact])
+        let needsU8 = req.formats.contains(.jpeg) || req.formats.contains(.contact)
+        let needsTiff = req.formats.contains(.tiff)
+        let needsRaw = req.formats.contains(.raw)
+        let needsNlp = req.formats.contains(.nlp)
+        let needsRawTiff = req.formats.contains(.rawTiff)
+        let needsPlanar = req.formats.contains(.planar)
+        let useBorderedDng = needsRaw && req.rawBorders && ribbonRows > 0
+        let needsFullCrop = needsRendered || needsNlp || needsRawTiff || needsPlanar || (needsRaw && !useBorderedDng)
+        let needsTurnedRaw = needsNlp || needsRawTiff || needsPlanar || (needsRaw && !useBorderedDng)
 
-        let renderer = try RollRenderer(env: env, req: req, crops: cropsForBalance, rollFrames: cropsForBalance)
+        let renderer: RollRenderer?
+        let nlpNegMatrix: Matrix3x10?
+        if needsRendered {
+            progress?("Balancing roll", 0.05)
+            let cropsForBalance = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600)
+            let r = try RollRenderer(env: env, req: req, crops: cropsForBalance, rollFrames: cropsForBalance)
+            renderer = r
+            nlpNegMatrix = r.oem?.negMatrix
+        } else {
+            renderer = nil
+            if needsNlp && req.film != .slide {
+                var eepromDecoded: Eeprom?
+                if let dir = env.eepromDir {
+                    let bins = EepromLayout.loadDir(dir)
+                    let dec = EepromLayout.decode(bins)
+                    if dec.decodable { eepromDecoded = dec }
+                }
+                if let negMat = eepromDecoded?.negMatrix {
+                    nlpNegMatrix = negMat
+                } else if req.engine == .psi24 {
+                    nlpNegMatrix = Colour.psi24NegMatrixDefault()
+                } else {
+                    nlpNegMatrix = nil
+                }
+            } else {
+                nlpNegMatrix = nil
+            }
+        }
         let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot))
         let dxFilm = req.rawURL.flatMap { FilmMetadata.codeForRaw($0).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) } }
 
@@ -1506,59 +1641,100 @@ public enum RollEngine {
                     group.leave()
                 }
                 do {
-                    let full = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: crop, useICE: req.useICE, preferGPU: env.preferGPU)
-                    let (pos16, u8) = try renderer.render(frameIndex: i, part: full, adj: crop.adj, film: req.film)
                     let numStr = String(format: "frame_%02d", i + 1)
 
-                    var jpegURL: URL?
-                    if req.formats.contains(.jpeg) || req.formats.contains(.contact) {
-                        let turnedU8 = crop.orient.applyU8(u8, baseK: req.baseK)
-                        if req.formats.contains(.jpeg) {
-                            let url = req.outDir.appendingPathComponent("jpeg/\(numStr).jpg")
-                            try Output.writeJpeg(url: url, img: turnedU8, quality: 92, film: dxFilm)
-                            jpegURL = url
+                    let expandedForDng: ImageU16?
+                    let fullOpt: ImageU16?
+                    if useBorderedDng {
+                        let borderCrop = FrameCrop(
+                            r0: max(0, crop.r0 - 24),
+                            c0: crop.c0,
+                            r1: min(ribbonRows, crop.r1 + 24),
+                            c1: crop.c1,
+                            orient: crop.orient,
+                            adj: crop.adj
+                        )
+                        let expanded = try extractCleanedCrop(
+                            ribbonArr: ribArr,
+                            irArr: irArr,
+                            irNoise: irNoise,
+                            dpi: dpi,
+                            crop: borderCrop,
+                            useICE: req.useICE,
+                            preferGPU: env.preferGPU
+                        )
+                        expandedForDng = expanded
+                        if needsFullCrop {
+                            let rowStart = max(0, crop.r0 - borderCrop.r0)
+                            let rowEnd = min(expanded.rows, crop.r1 - borderCrop.r0)
+                            fullOpt = expanded.sliceRows(rowStart..<rowEnd)
                         } else {
-                            let tmpJpg = env.tempDir.appendingPathComponent("cs_\(numStr).jpg")
-                            try Output.writeJpeg(url: tmpJpg, img: turnedU8, quality: 92, film: dxFilm)
-                            jpegURL = tmpJpg
+                            fullOpt = nil
+                        }
+                    } else {
+                        expandedForDng = nil
+                        if needsFullCrop {
+                            fullOpt = try extractCleanedCrop(
+                                ribbonArr: ribArr,
+                                irArr: irArr,
+                                irNoise: irNoise,
+                                dpi: dpi,
+                                crop: crop,
+                                useICE: req.useICE,
+                                preferGPU: env.preferGPU
+                            )
+                        } else {
+                            fullOpt = nil
                         }
                     }
 
+                    var jpegURL: URL?
                     var tiffURL: URL?
-                    if req.formats.contains(.tiff) {
-                        let turned16: Picture16
-                        switch pos16 {
-                        case .rgb(let im): turned16 = .rgb(crop.orient.apply(im, baseK: req.baseK))
-                        case .grey(let p):
-                            let rgbG = Picture16.grey(p).imageU16RGB
-                            let t = crop.orient.apply(rgbG, baseK: req.baseK)
-                            var pl = PlaneU16(rows: t.rows, cols: t.cols)
-                            for k in 0..<pl.data.count { pl.data[k] = t.data[3 * k] }
-                            turned16 = .grey(pl)
+                    if needsRendered, let r = renderer, let full = fullOpt {
+                        let (pos16, u8) = try r.render(frameIndex: i, part: full, adj: crop.adj, film: req.film, needU8: needsU8)
+
+                        if needsU8 {
+                            let turnedU8 = crop.orient.applyU8(u8, baseK: req.baseK)
+                            if req.formats.contains(.jpeg) {
+                                let url = req.outDir.appendingPathComponent("jpeg/\(numStr).jpg")
+                                try Output.writeJpeg(url: url, img: turnedU8, quality: 92, film: dxFilm)
+                                jpegURL = url
+                            } else {
+                                let tmpJpg = env.tempDir.appendingPathComponent("cs_\(numStr).jpg")
+                                try Output.writeJpeg(url: tmpJpg, img: turnedU8, quality: 92, film: dxFilm)
+                                jpegURL = tmpJpg
+                            }
                         }
-                        let url = req.outDir.appendingPathComponent("tiff/\(numStr).tif")
-                        try Output.writeTiff16(url: url, pic: turned16, film: dxFilm)
-                        tiffURL = url
+
+                        if needsTiff {
+                            let turned16: Picture16
+                            switch pos16 {
+                            case .rgb(let im): turned16 = .rgb(crop.orient.apply(im, baseK: req.baseK))
+                            case .grey(let p):
+                                let rgbG = Picture16.grey(p).imageU16RGB
+                                let t = crop.orient.apply(rgbG, baseK: req.baseK)
+                                var pl = PlaneU16(rows: t.rows, cols: t.cols)
+                                for k in 0..<pl.data.count { pl.data[k] = t.data[3 * k] }
+                                turned16 = .grey(pl)
+                            }
+                            let url = req.outDir.appendingPathComponent("tiff/\(numStr).tif")
+                            try Output.writeTiff16(url: url, pic: turned16, film: dxFilm)
+                            tiffURL = url
+                        }
                     }
 
-                    let turnedRaw = crop.orient.apply(full, baseK: req.baseK)
+                    let turnedRawOpt: ImageU16? = (needsTurnedRaw ? fullOpt.map { crop.orient.apply($0, baseK: req.baseK) } : nil)
 
                     var rawOutURL: URL?
-                    if req.formats.contains(.raw) {
+                    if needsRaw {
                         let dngSource: ImageU16
-                        if req.rawBorders && ribbonRows > 0 {
-                            let borderCrop = FrameCrop(
-                                r0: max(0, crop.r0 - 24),
-                                c0: crop.c0,
-                                r1: min(ribbonRows, crop.r1 + 24),
-                                c1: crop.c1,
-                                orient: crop.orient,
-                                adj: crop.adj
-                            )
-                            let expanded = try extractCleanedCrop(ribbonURL: req.ribbonURL, irURL: req.useICE ? req.irRibbonURL : nil, irNoise: irNoise, dpi: dpi, crop: borderCrop, useICE: req.useICE, preferGPU: env.preferGPU)
+                        if let expanded = expandedForDng {
                             dngSource = crop.orient.apply(expanded, baseK: req.baseK)
-                        } else {
+                        } else if let turnedRaw = turnedRawOpt {
                             dngSource = turnedRaw
+                        } else {
+                            let fallbackRaw = try extractCleanedCrop(ribbonArr: ribArr, irArr: irArr, irNoise: irNoise, dpi: dpi, crop: crop, useICE: req.useICE, preferGPU: env.preferGPU)
+                            dngSource = crop.orient.apply(fallbackRaw, baseK: req.baseK)
                         }
                         let url = req.outDir.appendingPathComponent("raw/\(numStr).dng")
                         try Output.writeLinearDng(url: url, raw: dngSource, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm)
@@ -1566,21 +1742,21 @@ public enum RollEngine {
                     }
 
                     var nlpURL: URL?
-                    if req.formats.contains(.nlp) {
+                    if needsNlp, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("nlp/\(numStr).tif")
-                        try Output.writeNlpTiff16(url: url, raw: turnedRaw, negmat: renderer.oem?.negMatrix, base: interframeDmin, film: dxFilm)
+                        try Output.writeNlpTiff16(url: url, raw: turnedRaw, negmat: nlpNegMatrix, base: interframeDmin, film: dxFilm)
                         nlpURL = url
                     }
 
                     var rawTiffURL: URL?
-                    if req.formats.contains(.rawTiff) {
+                    if needsRawTiff, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("raw_tiff/\(numStr).tif")
                         try Output.writeTiff16Raw(url: url, pic: .rgb(turnedRaw), film: dxFilm)
                         rawTiffURL = url
                     }
 
                     var planarURL: URL?
-                    if req.formats.contains(.planar) {
+                    if needsPlanar, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("planar/\(numStr).raw")
                         try Output.writePlanarRaw(url: url, rgb: turnedRaw)
                         planarURL = url
