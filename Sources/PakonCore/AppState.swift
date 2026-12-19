@@ -180,25 +180,6 @@ public final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
-        // Forward nested objectWillChange only to spaces whose views observe AppState directly
-        // (Home/Scan observe scanner via AppState; Process observes roll via AppState).
-        // Frames, Adjust, Export, Settings, and SpaceBar observe their specific models directly.
-        scanner.objectWillChange
-            .sink { [weak self] _ in
-                guard let self else { return }
-                if self.space == .scan || self.space == .home {
-                    self.objectWillChange.send()
-                }
-            }
-            .store(in: &cancellables)
-        roll.objectWillChange
-            .sink { [weak self] _ in
-                guard let self else { return }
-                if self.space == .process {
-                    self.objectWillChange.send()
-                }
-            }
-            .store(in: &cancellables)
         $space
             .dropFirst()
             .removeDuplicates()

@@ -14,11 +14,13 @@ private final class ScanLocalState: ObservableObject {
 }
 
 public struct ScanView: View {
-    @ObservedObject var app: AppState
+    private let app: AppState
+    @ObservedObject private var scanner: ScannerManager
     @StateObject private var local = ScanLocalState()
 
     public init(app: AppState) {
         self.app = app
+        self._scanner = ObservedObject(wrappedValue: app.scanner)
     }
 
     private let filmOptions: [(FilmKind, String)] = [
@@ -31,9 +33,9 @@ public struct ScanView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if case .cold = app.scanner.presence {
+                if case .cold = scanner.presence {
                     firmwareCard(title: "Scanner Bootloader Detected — Firmware Required", isForeign: false)
-                } else if case .warm(_, _, _, _, true) = app.scanner.presence {
+                } else if case .warm(_, _, _, _, true) = scanner.presence {
                     firmwareCard(title: "Foreign Firmware Detected — Reload Recommended", isForeign: true)
                 }
 
@@ -65,16 +67,16 @@ public struct ScanView: View {
                     .padding(.vertical, 4)
 
                     HStack(spacing: 10) {
-                        let scanning = app.scanner.operation == .scanning
-                        let busy = app.scanner.hasActiveHardwareOperation
-                        let warm = app.scanner.presence.isWarm
+                        let scanning = scanner.operation == .scanning
+                        let busy = scanner.hasActiveHardwareOperation
+                        let warm = scanner.presence.isWarm
 
                         BrutalButton(scanning ? "Scanning..." : "Start Scan", kind: .primary, disabled: !warm || busy) {
                             app.settings.lastFilm = local.selectedFilm.name
                             app.settings.lastBase = 16
                             app.settings.lastIce = local.irEnabled
                             app.saveSettings()
-                            app.scanner.startScan(
+                            scanner.startScan(
                                 film: local.selectedFilm,
                                 base: 16,
                                 ir: local.irEnabled,
@@ -82,21 +84,21 @@ public struct ScanView: View {
                                 recalibrate: local.recalibrate,
                                 ignoreLamp: local.ignoreLamp
                             ) { savedURL in
-                                app.refreshWorkDirListings()
+                                app.refreshWorkDirListingsAsync()
                                 app.openRawAndProcess(savedURL)
                             }
                         }
 
                         BrutalButton("Stop Scan", kind: .danger, disabled: !busy) {
-                            app.scanner.stopActiveOperation()
+                            scanner.stopActiveOperation()
                         }
 
                         BrutalButton("Eject Film", kind: .normal, disabled: !warm || busy) {
-                            app.scanner.ejectFilm()
+                            scanner.ejectFilm()
                         }
 
                         BrutalButton("Calibrate", kind: .normal, disabled: !warm || busy) {
-                            app.scanner.calibrate(
+                            scanner.calibrate(
                                 film: local.selectedFilm,
                                 base: 16,
                                 ir: local.irEnabled,
@@ -105,12 +107,12 @@ public struct ScanView: View {
                         }
 
                         BrutalButton("Read EEPROM", kind: .normal, disabled: !warm || busy) {
-                            app.scanner.readEEPROM()
+                            scanner.readEEPROM()
                         }
 
                         Spacer()
 
-                        Text(app.scanner.statusText)
+                        Text(scanner.statusText)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .foregroundColor(BrutalTheme.muted)
                             .lineLimit(1)
@@ -118,7 +120,7 @@ public struct ScanView: View {
                 }
 
                 BrutalCard("Live Strip Preview") {
-                    if let cg = app.scanner.liveImage {
+                    if let cg = scanner.liveImage {
                         ScrollViewReader { proxy in
                             ScrollView(.horizontal) {
                                 HStack(spacing: 0) {
@@ -131,7 +133,7 @@ public struct ScanView: View {
                                         .id("live-tail")
                                 }
                             }
-                            .onChange(of: app.scanner.liveSeq) { _, _ in
+                            .onChange(of: scanner.liveSeq) { _, _ in
                                 proxy.scrollTo("live-tail", anchor: .trailing)
                             }
                         }
@@ -140,7 +142,7 @@ public struct ScanView: View {
                     } else {
                         ZStack {
                             Rectangle().fill(BrutalTheme.surface2).frame(height: 150)
-                            Text(app.scanner.operation == .scanning ? "Waiting for film rows..." : "Live rolling strip appears here during scan")
+                            Text(scanner.operation == .scanning ? "Waiting for film rows..." : "Live rolling strip appears here during scan")
                                 .font(.system(size: 12, design: .monospaced))
                                 .foregroundColor(BrutalTheme.muted)
                         }
@@ -155,17 +157,17 @@ public struct ScanView: View {
                             .tracking(0.8)
                             .foregroundColor(BrutalTheme.muted)
                         Spacer()
-                        BrutalButton("Clear Log", kind: .ghost) { app.scanner.clearLogs() }
+                        BrutalButton("Clear Log", kind: .ghost) { scanner.clearLogs() }
                     }
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 2) {
-                            if app.scanner.logs.isEmpty {
+                            if scanner.logLines.isEmpty {
                                 Text("No hardware messages yet.")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(BrutalTheme.muted)
                             } else {
-                                ForEach(Array(app.scanner.logs.enumerated()), id: \.offset) { _, line in
-                                    Text(line)
+                                ForEach(scanner.logLines) { line in
+                                    Text(line.text)
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundColor(BrutalTheme.ink)
                                         .textSelection(.enabled)
@@ -202,15 +204,15 @@ public struct ScanView: View {
                 .font(.system(size: 12))
                 .foregroundColor(BrutalTheme.muted)
             HStack(spacing: 10) {
-                BrutalButton("Load Bundled Firmware", kind: .primary, disabled: app.scanner.hasActiveHardwareOperation) {
-                    app.scanner.loadDefaultFirmware()
+                BrutalButton("Load Bundled Firmware", kind: .primary, disabled: scanner.hasActiveHardwareOperation) {
+                    scanner.loadDefaultFirmware()
                 }
-                BrutalButton("Load Custom .pakfw...") {
+                BrutalButton("Load Custom .pakfw...", disabled: scanner.hasActiveHardwareOperation) {
                     let panel = NSOpenPanel()
                     panel.canChooseFiles = true
                     panel.canChooseDirectories = false
                     if panel.runModal() == .OK, let u = panel.url {
-                        app.scanner.loadDefaultFirmware(pakfwURL: u)
+                        scanner.loadDefaultFirmware(pakfwURL: u)
                     }
                 }
             }

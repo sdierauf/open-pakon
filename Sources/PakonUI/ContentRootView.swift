@@ -42,8 +42,15 @@ public struct ContentRootView: View {
         .onDrop(of: [.fileURL], isTargeted: nil) { providers in
             guard let first = providers.first else { return false }
             first.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                guard let data = item as? Data,
-                      let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                let resolvedURL: URL?
+                if let data = item as? Data {
+                    resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
+                } else if let directURL = item as? URL {
+                    resolvedURL = directURL
+                } else {
+                    resolvedURL = nil
+                }
+                guard let url = resolvedURL else { return }
                 var isDir: ObjCBool = false
                 let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
                 let openAsPlanar = exists && isDir.boolValue && !PlanarFolder.planarFiles(in: url).isEmpty

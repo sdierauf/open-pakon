@@ -80,7 +80,7 @@ public struct SettingsView: View {
                             .foregroundColor(BrutalTheme.ink)
                         Spacer()
                         BrutalButton("Clear Cache", kind: .danger, disabled: app.calCacheBytes == 0) {
-                            app.clearCalCache()
+                            app.clearCalCacheAsync()
                         }
                     }
                 }
@@ -162,7 +162,7 @@ public struct SettingsView: View {
                             NSPasteboard.general.setString(app.paths.logFileURL.path, forType: .string)
                         }
                         BrutalButton("Clear Log", kind: .danger) {
-                            AppLogger.shared.clearLogFile()
+                            AppLogger.shared.clearLogFileAsync()
                             local.recentLogLines = []
                         }
                     }

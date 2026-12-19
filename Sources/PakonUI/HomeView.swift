@@ -6,9 +6,19 @@ import PakonImage
 
 public struct HomeView: View {
     @ObservedObject var app: AppState
+    @ObservedObject private var scanner: ScannerManager
 
     public init(app: AppState) {
         self.app = app
+        self._scanner = ObservedObject(wrappedValue: app.scanner)
+    }
+
+    private var scannerDotColor: Color {
+        switch scanner.presence {
+        case .disconnected: return BrutalTheme.tab
+        case .cold: return BrutalTheme.warn
+        case .warm(_, _, _, _, let foreign): return foreign ? BrutalTheme.warn : BrutalTheme.ok
+        }
     }
 
     public var body: some View {
@@ -39,14 +49,14 @@ public struct HomeView: View {
                     BrutalCard("Scanner Status") {
                         HStack(spacing: 8) {
                             StatusDot(
-                                color: app.scanner.presence.isWarm ? BrutalTheme.ok : (app.scanner.presence.isCold ? BrutalTheme.warn : BrutalTheme.tab),
-                                pulsing: app.scanner.hasActiveHardwareOperation
+                                color: scannerDotColor,
+                                pulsing: scanner.hasActiveHardwareOperation
                             )
-                            Text(app.scanner.presence.label)
+                            Text(scanner.presence.label)
                                 .font(.system(size: 15, weight: .bold))
                                 .foregroundColor(BrutalTheme.ink)
                         }
-                        Text(app.scanner.statusText)
+                        Text(scanner.statusText)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(BrutalTheme.muted)
                         Text("Work folder: \(app.settings.resolvedWorkDir.path)")
@@ -124,7 +134,7 @@ public struct HomeView: View {
             .padding(20)
         }
         .background(BrutalTheme.paper)
-        .onAppear { app.refreshWorkDirListings() }
+        .onAppear { app.refreshWorkDirListingsAsync() }
     }
 
     private func pickRawFile() {

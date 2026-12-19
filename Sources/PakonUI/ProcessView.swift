@@ -6,10 +6,12 @@ import PakonProto
 import PakonImage
 
 public struct ProcessView: View {
-    @ObservedObject var app: AppState
+    private let app: AppState
+    @ObservedObject private var roll: RollManager
 
     public init(app: AppState) {
         self.app = app
+        self._roll = ObservedObject(wrappedValue: app.roll)
     }
 
     private let filmOptions: [(FilmKind, String)] = [
@@ -33,37 +35,38 @@ public struct ProcessView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 BrutalCard("Source Roll") {
+                    let loadingDisabled = roll.isBusy || roll.isExporting
                     HStack {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(app.roll.openedURL?.path ?? "No roll selected")
+                            Text(roll.openedURL?.path ?? "No roll selected")
                                 .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                                .foregroundColor(app.roll.openedURL == nil ? BrutalTheme.muted : BrutalTheme.ink)
-                            if let inf = app.roll.inferredFilm {
+                                .foregroundColor(roll.openedURL == nil ? BrutalTheme.muted : BrutalTheme.ink)
+                            if let inf = roll.inferredFilm {
                                 Text("Detected film signature: \(inf.name.uppercased())")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(BrutalTheme.ok)
-                            } else if app.roll.isPlanarRoll {
+                            } else if roll.isPlanarRoll {
                                 Text("Planar RAW folder ready")
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(BrutalTheme.ok)
                             }
                         }
                         Spacer()
-                        BrutalButton("Open .raw...") {
+                        BrutalButton("Open .raw...", disabled: loadingDisabled) {
                             let panel = NSOpenPanel()
                             panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
                             panel.directoryURL = app.settings.resolvedWorkDir
                             if panel.runModal() == .OK, let u = panel.url {
-                                app.roll.openRaw(u)
+                                roll.openRaw(u)
                             }
                         }
-                        BrutalButton("Open planar folder...") {
+                        BrutalButton("Open planar folder...", disabled: loadingDisabled) {
                             let panel = NSOpenPanel()
                             panel.canChooseFiles = false
                             panel.canChooseDirectories = true
                             panel.directoryURL = app.settings.resolvedWorkDir
                             if panel.runModal() == .OK, let u = panel.url {
-                                app.roll.openPlanarFolder(u)
+                                roll.openPlanarFolder(u)
                             }
                         }
                     }
@@ -78,7 +81,7 @@ public struct ProcessView: View {
                                     .foregroundColor(BrutalTheme.ink)
                                 BrutalSegmentedControl(
                                     options: filmOptions,
-                                    selection: Binding(get: { app.roll.film }, set: { app.roll.film = $0 })
+                                    selection: Binding(get: { roll.film }, set: { roll.film = $0 })
                                 )
                             }
                             .frame(maxWidth: .infinity)
@@ -89,7 +92,7 @@ public struct ProcessView: View {
                                     .foregroundColor(BrutalTheme.ink)
                                 BrutalSegmentedControl(
                                     options: formatOptions,
-                                    selection: Binding(get: { app.roll.format }, set: { app.roll.format = $0 })
+                                    selection: Binding(get: { roll.format }, set: { roll.format = $0 })
                                 )
                             }
                             .frame(maxWidth: .infinity)
@@ -101,41 +104,43 @@ public struct ProcessView: View {
                                 .foregroundColor(BrutalTheme.ink)
                             BrutalSegmentedControl(
                                 options: engineOptions,
-                                selection: Binding(get: { app.roll.engine }, set: { app.roll.engine = $0 })
+                                selection: Binding(get: { roll.engine }, set: { roll.engine = $0 })
                             )
-                            Text(app.roll.engine.about)
+                            Text(roll.engine.about)
                                 .font(.system(size: 11))
                                 .foregroundColor(BrutalTheme.muted)
                         }
 
                         BrutalCheckbox(
                             "Digital ICE infrared dust & scratch removal",
-                            isOn: Binding(get: { app.roll.useICE }, set: { app.roll.useICE = $0 })
+                            isOn: Binding(get: { roll.useICE }, set: { roll.useICE = $0 })
                         )
                     }
                 }
 
                 BrutalCard("Process Roll") {
-                    if app.roll.isBusy {
-                        BrutalProgressBar(fraction: app.roll.progressFraction, label: app.roll.progressStep)
-                    } else if let err = app.roll.lastError {
+                    if roll.isBusy {
+                        BrutalProgressBar(fraction: roll.progressFraction, label: roll.progressStep)
+                    } else if let err = roll.lastError {
                         Text(err)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(BrutalTheme.danger)
                     }
 
                     HStack(spacing: 10) {
-                        BrutalButton(app.roll.isBusy ? "Processing..." : "Process Roll", kind: .primary, disabled: app.roll.openedURL == nil || app.roll.isBusy) {
-                            app.settings.lastFilm = app.roll.film.name
-                            app.settings.lastFormat = app.roll.format.rawValue
-                            app.settings.lastEngine = app.roll.engine.rawValue
-                            app.settings.lastIce = app.roll.useICE
+                        BrutalButton(roll.isBusy ? "Processing..." : "Process Roll", kind: .primary, disabled: roll.openedURL == nil || roll.isBusy) {
+                            app.settings.lastFilm = roll.film.name
+                            app.settings.lastFormat = roll.format.rawValue
+                            app.settings.lastEngine = roll.engine.rawValue
+                            app.settings.lastIce = roll.useICE
                             app.saveSettings()
-                            app.roll.runPrescan {
-                                app.space = .frames
+                            roll.runPrescan {
+                                if app.space == .process {
+                                    app.space = .frames
+                                }
                             }
                         }
-                        if app.roll.meta != nil {
+                        if roll.meta != nil {
                             BrutalButton("Go to Frames →") { app.space = .frames }
                         }
                     }

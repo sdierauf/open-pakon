@@ -7,7 +7,6 @@ import PakonImage
 @MainActor
 private final class FramesLocalState: ObservableObject {
     @Published var zoomScale: CGFloat = 1.0
-    @Published var frozenViewStartRow: Int?
     var dragStartBoxes: [UUID: (r0: Int, r1: Int)] = [:]
 }
 
@@ -61,7 +60,7 @@ private struct FrameOverlayView: View, Equatable {
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
                 .gesture(
-                    DragGesture(minimumDistance: 2)
+                    DragGesture(minimumDistance: 2, coordinateSpace: .named("framesStrip"))
                         .onChanged { value in
                             onDragChanged(value.translation.width, .move)
                         }
@@ -88,7 +87,7 @@ private struct FrameOverlayView: View, Equatable {
                 .frame(width: 10, height: boxH)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 1)
+                    DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
                         .onChanged { value in
                             onDragChanged(value.translation.width, .resizeLeft)
                         }
@@ -104,7 +103,7 @@ private struct FrameOverlayView: View, Equatable {
                 .offset(x: max(0, boxW - 10), y: 0)
                 .contentShape(Rectangle())
                 .gesture(
-                    DragGesture(minimumDistance: 1)
+                    DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
                         .onChanged { value in
                             onDragChanged(value.translation.width, .resizeRight)
                         }
@@ -114,6 +113,7 @@ private struct FrameOverlayView: View, Equatable {
                 )
         }
         .frame(width: boxW, height: boxH)
+        .id(box.id)
         .padding(.leading, x0)
         .padding(.top, y0)
     }
@@ -123,6 +123,7 @@ public struct FramesView: View {
     private let app: AppState
     @ObservedObject private var roll: RollManager
     @StateObject private var local = FramesLocalState()
+    @FocusState private var stripFocused: Bool
 
     public init(app: AppState) {
         self.app = app
@@ -147,6 +148,11 @@ public struct FramesView: View {
         }
         .background(BrutalTheme.paper)
         .focusable()
+        .focused($stripFocused)
+        .focusEffectDisabled()
+        .onAppear {
+            stripFocused = true
+        }
         .onKeyPress(.leftArrow) {
             selectAdjacent(delta: -1)
             return .handled
@@ -225,8 +231,7 @@ public struct FramesView: View {
                 let displayH = baseH * local.zoomScale
                 let fullDisplayW = max(200, displayH * aspect)
                 let rows = max(CGFloat(m.rows), 1)
-                let computedViewStartRow = max(0, (boxes.map(\.r0).min() ?? 0) - 450)
-                let viewStartRow = local.frozenViewStartRow ?? computedViewStartRow
+                let viewStartRow = 0
                 let hiddenLeftPx = CGFloat(viewStartRow) / rows * fullDisplayW
                 let visibleW = max(200, fullDisplayW - hiddenLeftPx)
 
@@ -255,6 +260,7 @@ public struct FramesView: View {
                                         isSelected: roll.selectedBoxID == box.id,
                                         onSelect: {
                                             roll.selectedBoxID = box.id
+                                            stripFocused = true
                                         },
                                         onDragChanged: { translationWidth, kind in
                                             handleDragChanged(
@@ -271,10 +277,10 @@ public struct FramesView: View {
                                         }
                                     )
                                     .equatable()
-                                    .id(box.id)
                                 }
                             }
                             .frame(width: visibleW, height: displayH, alignment: .topLeading)
+                            .coordinateSpace(name: "framesStrip")
                             .padding(20)
                         }
                         .frame(minHeight: geo.size.height, alignment: .center)
@@ -285,7 +291,7 @@ public struct FramesView: View {
                         }
                     }
                     .onChange(of: roll.selectedBoxID) { _, newID in
-                        if let newID {
+                        if let newID, local.dragStartBoxes.isEmpty {
                             proxy.scrollTo(newID, anchor: .center)
                         }
                     }
@@ -312,15 +318,12 @@ public struct FramesView: View {
         kind: FrameDragKind
     ) {
         guard let currentBox = roll.boxes.first(where: { $0.id == boxID }) else { return }
-        if roll.selectedBoxID != boxID {
-            roll.selectedBoxID = boxID
-        }
-        if local.frozenViewStartRow == nil {
-            local.frozenViewStartRow = max(0, (roll.boxes.map(\.r0).min() ?? 0) - 450)
-        }
         let initial = local.dragStartBoxes[boxID] ?? (currentBox.r0, currentBox.r1)
         if local.dragStartBoxes[boxID] == nil {
             local.dragStartBoxes[boxID] = initial
+        }
+        if roll.selectedBoxID != boxID {
+            roll.selectedBoxID = boxID
         }
         let deltaRows = Int((translationWidth / fullWidth) * rows)
         switch kind {
@@ -329,20 +332,19 @@ public struct FramesView: View {
             let newR0 = min(max(0, initial.r0 + deltaRows), max(0, m.rows - len))
             updateBox(id: boxID, r0: newR0, r1: newR0 + len)
         case .resizeLeft:
-            let newR0 = min(max(0, initial.r0 + deltaRows), initial.r1 - 100)
+            let newR0 = max(0, min(initial.r0 + deltaRows, max(0, initial.r1 - 100)))
             updateBox(id: boxID, r0: newR0, r1: initial.r1)
         case .resizeRight:
-            let newR1 = max(initial.r0 + 100, min(m.rows, initial.r1 + deltaRows))
+            let newR1 = min(m.rows, max(initial.r1 + deltaRows, min(m.rows, initial.r0 + 100)))
             updateBox(id: boxID, r0: initial.r0, r1: newR1)
         }
     }
 
     private func handleDragEnded(boxID: UUID) {
         local.dragStartBoxes.removeValue(forKey: boxID)
-        if local.dragStartBoxes.isEmpty && local.frozenViewStartRow != nil {
-            local.frozenViewStartRow = nil
+        if roll.boxesDirty {
+            roll.persistBoxes()
         }
-        roll.persistBoxes()
     }
 
     private var footerBar: some View {
@@ -382,6 +384,7 @@ public struct FramesView: View {
         updated.r0 = r0
         updated.r1 = r1
         roll.boxes[idx] = updated
+        roll.boxesDirty = true
     }
 
     private func selectAdjacent(delta: Int) {
@@ -393,9 +396,13 @@ public struct FramesView: View {
 
     private func proceedToAdjust() {
         guard !boxes.isEmpty, !roll.isBusy else { return }
-        roll.persistBoxes()
+        if roll.boxesDirty {
+            roll.persistBoxes()
+        }
         roll.preparePreviewer {
-            app.space = .adjust
+            if app.space == .frames {
+                app.space = .adjust
+            }
         }
     }
 }

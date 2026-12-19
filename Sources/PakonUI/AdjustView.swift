@@ -91,6 +91,8 @@ public struct AdjustView: View {
     private let app: AppState
     @ObservedObject private var roll: RollManager
     @StateObject private var local = AdjustLocalState()
+    @FocusState private var canvasFocused: Bool
+    @GestureState private var isHoldingOriginal: Bool = false
 
     public init(app: AppState) {
         self.app = app
@@ -125,6 +127,7 @@ public struct AdjustView: View {
         }
         .background(BrutalTheme.paper)
         .onAppear {
+            canvasFocused = true
             roll.preferBigSinglePreview = (local.viewMode == .one) && !local.isScrubbing
             roll.ensurePreviewerReady()
         }
@@ -136,19 +139,26 @@ public struct AdjustView: View {
             }
         }
         .onChange(of: local.viewMode) { _, newMode in
+            snapPageStart(to: roll.primarySelectedFrameIndex)
             let wantBig = (newMode == .one) && !local.isScrubbing
             roll.preferBigSinglePreview = wantBig
             if wantBig {
                 roll.refreshSelectedPreviews(preferBig: true)
             }
         }
-        .onChange(of: roll.primarySelectedFrameIndex) { _, _ in
+        .onChange(of: roll.primarySelectedFrameIndex) { _, newIdx in
+            snapPageStart(to: newIdx)
             if local.viewMode == .one && !local.isScrubbing {
                 roll.preferBigSinglePreview = true
                 roll.refreshSelectedPreviews(preferBig: true)
             }
         }
+        .onChange(of: isHoldingOriginal) { _, holding in
+            roll.setShowOriginal(holding)
+        }
         .focusable()
+        .focused($canvasFocused)
+        .focusEffectDisabled()
         .onKeyPress(.leftArrow) {
             stepPrimarySelection(delta: -1)
             return .handled
@@ -156,13 +166,6 @@ public struct AdjustView: View {
         .onKeyPress(.rightArrow) {
             stepPrimarySelection(delta: 1)
             return .handled
-        }
-        .onKeyPress(characters: CharacterSet(charactersIn: "aA")) { press in
-            if press.modifiers.contains(.command) {
-                roll.selectAllFrames()
-                return .handled
-            }
-            return .ignored
         }
     }
 
@@ -180,15 +183,33 @@ public struct AdjustView: View {
             .frame(width: 210)
 
             if local.viewMode != .roll && frameCount > perPageCount {
+                let canPrev = local.viewMode == .one
+                    ? (roll.primarySelectedFrameIndex ?? local.pageStart) > 0
+                    : local.pageStart > 0
+                let canNext = local.viewMode == .one
+                    ? (roll.primarySelectedFrameIndex ?? local.pageStart) + 1 < frameCount
+                    : local.pageStart + perPageCount < frameCount
                 HStack(spacing: 4) {
-                    BrutalButton("◀", kind: .ghost, disabled: local.pageStart <= 0) {
-                        local.pageStart = max(0, local.pageStart - perPageCount)
+                    BrutalButton("◀", kind: .ghost, disabled: !canPrev) {
+                        if local.viewMode == .one {
+                            stepPrimarySelection(delta: -1)
+                        } else {
+                            local.pageStart = max(0, local.pageStart - perPageCount)
+                        }
                     }
-                    Text("\(local.pageStart + 1)…\(min(frameCount, local.pageStart + perPageCount)) / \(frameCount)")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .frame(minWidth: 70)
-                    BrutalButton("▶", kind: .ghost, disabled: local.pageStart + perPageCount >= frameCount) {
-                        local.pageStart = min(max(0, frameCount - perPageCount), local.pageStart + perPageCount)
+                    Text(
+                        local.viewMode == .one
+                            ? "\(local.pageStart + 1) / \(frameCount)"
+                            : "\(local.pageStart + 1)…\(min(frameCount, local.pageStart + perPageCount)) / \(frameCount)"
+                    )
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .frame(minWidth: 70)
+                    BrutalButton("▶", kind: .ghost, disabled: !canNext) {
+                        if local.viewMode == .one {
+                            stepPrimarySelection(delta: 1)
+                        } else {
+                            local.pageStart = min(max(0, frameCount - perPageCount), local.pageStart + perPageCount)
+                        }
                     }
                 }
             }
@@ -202,6 +223,7 @@ public struct AdjustView: View {
             BrutalButton("Select All", kind: .ghost) {
                 roll.selectAllFrames()
             }
+            .keyboardShortcut("a", modifiers: .command)
 
             holdOriginalButton
         }
@@ -220,11 +242,8 @@ public struct AdjustView: View {
             .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 2))
             .gesture(
                 DragGesture(minimumDistance: 0)
-                    .onChanged { _ in
-                        roll.setShowOriginal(true)
-                    }
-                    .onEnded { _ in
-                        roll.setShowOriginal(false)
+                    .updating($isHoldingOriginal) { _, state, _ in
+                        state = true
                     }
             )
     }
@@ -311,6 +330,7 @@ public struct AdjustView: View {
                                     ) {
                                         let flags = NSEvent.modifierFlags
                                         roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
+                                        canvasFocused = true
                                     }
                                     .equatable()
                                 } else {
@@ -327,7 +347,8 @@ public struct AdjustView: View {
     }
 
     private var inspectorSidebar: some View {
-        VStack(spacing: 0) {
+        let noSelection = roll.selectedFrameIndices.isEmpty
+        return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
                     BrutalCard("Colour & Density", padding: 10) {
@@ -352,6 +373,8 @@ public struct AdjustView: View {
                             }
                         }
                     }
+                    .disabled(noSelection)
+                    .opacity(noSelection ? 0.55 : 1.0)
 
                     BrutalCard("Sharpness & B&W Tone", padding: 10) {
                         VStack(alignment: .leading, spacing: 8) {
@@ -383,21 +406,23 @@ public struct AdjustView: View {
                             )
                         }
                     }
+                    .disabled(noSelection)
+                    .opacity(noSelection ? 0.55 : 1.0)
 
                     BrutalCard("Orient & Frame Options", padding: 10) {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
-                                BrutalButton("↺ −90°", kind: .ghost) {
+                                BrutalButton("↺ −90°", kind: .ghost, disabled: noSelection) {
                                     roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 270) % 360 }
                                 }
-                                BrutalButton("↻ +90°", kind: .ghost) {
+                                BrutalButton("↻ +90°", kind: .ghost, disabled: noSelection) {
                                     roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 90) % 360 }
                                 }
-                                BrutalButton("Flip H", kind: primaryEdit.orient.flipH ? .primary : .ghost) {
+                                BrutalButton("Flip H", kind: primaryEdit.orient.flipH ? .primary : .ghost, disabled: noSelection) {
                                     let next = !primaryEdit.orient.flipH
                                     roll.applyEditToSelection { $0.orient.flipH = next }
                                 }
-                                BrutalButton("Flip V", kind: primaryEdit.orient.flipV ? .primary : .ghost) {
+                                BrutalButton("Flip V", kind: primaryEdit.orient.flipV ? .primary : .ghost, disabled: noSelection) {
                                     let next = !primaryEdit.orient.flipV
                                     roll.applyEditToSelection { $0.orient.flipV = next }
                                 }
@@ -407,6 +432,8 @@ public struct AdjustView: View {
                                 get: { primaryEdit.skip },
                                 set: { v in roll.setSkipForSelection(v) }
                             ))
+                            .disabled(noSelection)
+                            .opacity(noSelection ? 0.55 : 1.0)
 
                             BrutalCheckbox("Roll Colour Lock", isOn: Binding(
                                 get: { roll.colourLock },
@@ -417,7 +444,7 @@ public struct AdjustView: View {
                                 }
                             ))
 
-                            BrutalButton("Reset Selected Frame(s)", kind: .danger, disabled: roll.selectedFrameIndices.isEmpty) {
+                            BrutalButton("Reset Selected Frame(s)", kind: .danger, disabled: noSelection) {
                                 roll.resetSelectedEdits()
                             }
                         }
@@ -505,15 +532,30 @@ public struct AdjustView: View {
         .background(BrutalTheme.surface2)
     }
 
+    private func snapPageStart(to index: Int?) {
+        guard frameCount > 0, local.viewMode != .roll else {
+            local.pageStart = 0
+            return
+        }
+        let target = min(max(0, index ?? local.pageStart), frameCount - 1)
+        let per = perPageCount
+        let snapped: Int
+        if local.viewMode == .one {
+            snapped = target
+        } else {
+            let maxStart = max(0, frameCount - per)
+            snapped = min((target / per) * per, maxStart)
+        }
+        if local.pageStart != snapped {
+            local.pageStart = snapped
+        }
+    }
+
     private func stepPrimarySelection(delta: Int) {
         guard frameCount > 0 else { return }
         let cur = roll.primarySelectedFrameIndex ?? 0
         let next = min(max(0, cur + delta), frameCount - 1)
         roll.selectFrame(index: next, shift: false, command: false)
-        if local.viewMode == .one {
-            local.pageStart = next
-        } else if next < local.pageStart || next >= local.pageStart + perPageCount {
-            local.pageStart = (next / perPageCount) * perPageCount
-        }
+        snapPageStart(to: next)
     }
 }

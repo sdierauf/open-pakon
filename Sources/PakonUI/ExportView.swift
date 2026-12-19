@@ -113,7 +113,7 @@ public struct ExportView: View {
                         BrutalButton(
                             roll.isExporting ? "Exporting..." : "Export \(activeCount) Frame(s)",
                             kind: .primary,
-                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeCount == 0 || roll.isExporting
+                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeCount == 0 || roll.isExporting || roll.isBusy
                         ) {
                             app.settings.rawBorders = roll.rawBorders
                             app.saveSettings()
