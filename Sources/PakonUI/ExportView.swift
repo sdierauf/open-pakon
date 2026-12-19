@@ -1,6 +1,5 @@
 import SwiftUI
 import AppKit
-import ImageIO
 import PakonCore
 import PakonImage
 
@@ -13,10 +12,12 @@ private final class ExportLocalState: ObservableObject {
 
 public struct ExportView: View {
     @ObservedObject var app: AppState
+    @ObservedObject private var roll: RollManager
     @StateObject private var local = ExportLocalState()
 
     public init(app: AppState) {
         self.app = app
+        self._roll = ObservedObject(wrappedValue: app.roll)
     }
 
     private let formatLabels: [(ExportFormat, String, String)] = [
@@ -53,7 +54,7 @@ public struct ExportView: View {
                                 .padding(.vertical, 6)
                                 .background(BrutalTheme.surface2)
                                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
-                            BrutalButton("Change...", disabled: app.roll.isExporting) {
+                            BrutalButton("Change...", disabled: roll.isExporting) {
                                 let panel = NSOpenPanel()
                                 panel.canChooseFiles = false
                                 panel.canChooseDirectories = true
@@ -65,7 +66,7 @@ public struct ExportView: View {
                                 }
                             }
                             if app.settings.hasCustomExportDir {
-                                BrutalButton("Reset", disabled: app.roll.isExporting) {
+                                BrutalButton("Reset", disabled: roll.isExporting) {
                                     app.settings.exportDir = nil
                                     app.saveSettings()
                                 }
@@ -93,16 +94,16 @@ public struct ExportView: View {
 
                         Divider().padding(.vertical, 4)
 
-                        BrutalCheckbox("Raw borders (±24px along roll)", isOn: Binding(get: { app.roll.rawBorders }, set: { app.roll.rawBorders = $0 }))
-                        BrutalCheckbox("Anchor black point", isOn: Binding(get: { app.roll.blackPoint }, set: { app.roll.blackPoint = $0 }))
+                        BrutalCheckbox("Raw borders (±24px along roll)", isOn: Binding(get: { roll.rawBorders }, set: { roll.rawBorders = $0 }))
+                        BrutalCheckbox("Anchor black point", isOn: Binding(get: { roll.blackPoint }, set: { roll.blackPoint = $0 }))
                     }
                 }
 
                 BrutalCard("Run Export") {
-                    let activeCount = app.roll.frameEdits.filter { !$0.skip }.count
-                    if app.roll.isExporting {
-                        BrutalProgressBar(fraction: app.roll.exportProgressFraction, label: app.roll.exportProgressStep)
-                    } else if let err = app.roll.lastError {
+                    let activeCount = roll.frameEdits.filter { !$0.skip }.count
+                    if roll.isExporting {
+                        BrutalProgressBar(fraction: roll.exportProgressFraction, label: roll.exportProgressStep)
+                    } else if let err = roll.lastError {
                         Text(err)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(BrutalTheme.danger)
@@ -110,20 +111,20 @@ public struct ExportView: View {
 
                     HStack {
                         BrutalButton(
-                            app.roll.isExporting ? "Exporting..." : "Export \(activeCount) Frame(s)",
+                            roll.isExporting ? "Exporting..." : "Export \(activeCount) Frame(s)",
                             kind: .primary,
-                            disabled: app.roll.meta == nil || local.selectedFormats.isEmpty || activeCount == 0 || app.roll.isExporting
+                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeCount == 0 || roll.isExporting
                         ) {
-                            app.settings.rawBorders = app.roll.rawBorders
+                            app.settings.rawBorders = roll.rawBorders
                             app.saveSettings()
-                            app.roll.runExport(
+                            roll.runExport(
                                 requestedOrderName: local.orderName,
                                 formats: local.selectedFormats,
                                 destinationRoot: app.settings.resolvedExportDir
                             )
                         }
 
-                        if let outDir = app.roll.exportedOrderDir {
+                        if let outDir = roll.exportedOrderDir {
                             BrutalButton("Reveal in Finder") {
                                 NSWorkspace.shared.activateFileViewerSelecting([outDir])
                             }
@@ -131,19 +132,17 @@ public struct ExportView: View {
                     }
                 }
 
-                if let outDir = app.roll.exportedOrderDir {
+                if let outDir = roll.exportedOrderDir {
                     BrutalCard("Exported Order: \(outDir.lastPathComponent)") {
-                        if let cs = app.roll.contactSheetURL,
-                           let src = CGImageSourceCreateWithURL(cs as CFURL, nil),
-                           let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
-                            Image(nsImage: NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
+                        if let cg = roll.contactSheetImage {
+                            Image(decorative: cg, scale: 1.0)
                                 .resizable()
                                 .scaledToFit()
                                 .frame(maxHeight: 360)
                                 .border(BrutalTheme.ink, width: 2)
                         }
 
-                        ForEach(app.roll.exportedFrames, id: \.index) { ff in
+                        ForEach(roll.exportedFrames, id: \.index) { ff in
                             HStack(spacing: 8) {
                                 Text(String(format: "Frame %02d", ff.index))
                                     .font(.system(size: 11, weight: .bold, design: .monospaced))

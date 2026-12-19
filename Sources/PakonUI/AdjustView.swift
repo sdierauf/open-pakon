@@ -17,23 +17,93 @@ public enum AdjustViewMode: String, CaseIterable, Identifiable {
 private final class AdjustLocalState: ObservableObject {
     @Published var viewMode: AdjustViewMode = .roll
     @Published var pageStart: Int = 0
+    var isScrubbing: Bool = false
+}
+
+private struct FrameTileView: View, Equatable {
+    let index: Int
+    let image: CGImage?
+    let isSelected: Bool
+    let isPrimary: Bool
+    let isSkipped: Bool
+    let width: CGFloat
+    let height: CGFloat
+    let onTap: () -> Void
+
+    static func == (lhs: FrameTileView, rhs: FrameTileView) -> Bool {
+        lhs.index == rhs.index
+            && lhs.image === rhs.image
+            && lhs.isSelected == rhs.isSelected
+            && lhs.isPrimary == rhs.isPrimary
+            && lhs.isSkipped == rhs.isSkipped
+            && lhs.width == rhs.width
+            && lhs.height == rhs.height
+    }
+
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Rectangle()
+                .fill(BrutalTheme.ink.opacity(0.08))
+
+            if let cg = image {
+                Image(decorative: cg, scale: 1.0)
+                    .resizable()
+                    .scaledToFit()
+                    .frame(maxWidth: width - 8, maxHeight: height - 24)
+                    .opacity(isSkipped ? 0.32 : 1.0)
+                    .frame(width: width, height: height)
+            } else {
+                ProgressView()
+                    .frame(width: width, height: height)
+            }
+
+            HStack(spacing: 4) {
+                Text("#\(index + 1)")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.ink)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(isPrimary ? BrutalTheme.accent : BrutalTheme.surface)
+                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+
+                if isSkipped {
+                    Text("SKIP")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundColor(.white)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 2)
+                        .background(BrutalTheme.danger)
+                }
+            }
+            .padding(4)
+        }
+        .frame(width: width, height: height)
+        .overlay(
+            Rectangle()
+                .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.ink, lineWidth: isSelected ? 3 : 1.5)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture(perform: onTap)
+    }
 }
 
 public struct AdjustView: View {
-    @ObservedObject var app: AppState
+    private let app: AppState
+    @ObservedObject private var roll: RollManager
     @StateObject private var local = AdjustLocalState()
 
     public init(app: AppState) {
         self.app = app
+        self._roll = ObservedObject(wrappedValue: app.roll)
     }
 
-    private var frameCount: Int { app.roll.boxes.count }
+    private var frameCount: Int { roll.boxes.count }
 
     private var primaryEdit: FrameEdit {
-        if let idx = app.roll.primarySelectedFrameIndex, idx < app.roll.frameEdits.count {
-            return app.roll.frameEdits[idx]
+        if let idx = roll.primarySelectedFrameIndex, idx < roll.frameEdits.count {
+            return roll.frameEdits[idx]
         }
-        return app.roll.frameEdits.first ?? FrameEdit()
+        return roll.frameEdits.first ?? FrameEdit()
     }
 
     public var body: some View {
@@ -55,7 +125,28 @@ public struct AdjustView: View {
         }
         .background(BrutalTheme.paper)
         .onAppear {
-            app.roll.ensurePreviewerReady()
+            roll.preferBigSinglePreview = (local.viewMode == .one) && !local.isScrubbing
+            roll.ensurePreviewerReady()
+        }
+        .onDisappear {
+            local.isScrubbing = false
+            roll.preferBigSinglePreview = false
+            if roll.showOriginal {
+                roll.setShowOriginal(false)
+            }
+        }
+        .onChange(of: local.viewMode) { _, newMode in
+            let wantBig = (newMode == .one) && !local.isScrubbing
+            roll.preferBigSinglePreview = wantBig
+            if wantBig {
+                roll.refreshSelectedPreviews(preferBig: true)
+            }
+        }
+        .onChange(of: roll.primarySelectedFrameIndex) { _, _ in
+            if local.viewMode == .one && !local.isScrubbing {
+                roll.preferBigSinglePreview = true
+                roll.refreshSelectedPreviews(preferBig: true)
+            }
         }
         .focusable()
         .onKeyPress(.leftArrow) {
@@ -68,7 +159,7 @@ public struct AdjustView: View {
         }
         .onKeyPress(characters: CharacterSet(charactersIn: "aA")) { press in
             if press.modifiers.contains(.command) {
-                app.roll.selectAllFrames()
+                roll.selectAllFrames()
                 return .handled
             }
             return .ignored
@@ -104,12 +195,12 @@ public struct AdjustView: View {
 
             Spacer()
 
-            Text("\(app.roll.selectedFrameIndices.count) of \(frameCount) selected")
+            Text("\(roll.selectedFrameIndices.count) of \(frameCount) selected")
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(BrutalTheme.ink)
 
             BrutalButton("Select All", kind: .ghost) {
-                app.roll.selectAllFrames()
+                roll.selectAllFrames()
             }
 
             holdOriginalButton
@@ -120,24 +211,20 @@ public struct AdjustView: View {
     }
 
     private var holdOriginalButton: some View {
-        Text(app.roll.showOriginal ? "SHOWING ORIGINAL" : "Hold: Original")
+        Text(roll.showOriginal ? "SHOWING ORIGINAL" : "Hold: Original")
             .font(.system(size: 11, weight: .bold, design: .monospaced))
             .foregroundColor(BrutalTheme.ink)
             .padding(.horizontal, 10)
             .padding(.vertical, 6)
-            .background(app.roll.showOriginal ? BrutalTheme.accent : BrutalTheme.surface)
+            .background(roll.showOriginal ? BrutalTheme.accent : BrutalTheme.surface)
             .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 2))
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { _ in
-                        if !app.roll.showOriginal {
-                            app.roll.showOriginal = true
-                            app.roll.refreshAllPreviews()
-                        }
+                        roll.setShowOriginal(true)
                     }
                     .onEnded { _ in
-                        app.roll.showOriginal = false
-                        app.roll.refreshAllPreviews()
+                        roll.setShowOriginal(false)
                     }
             )
     }
@@ -157,7 +244,7 @@ public struct AdjustView: View {
         case .roll:
             return Array(0..<frameCount)
         case .one:
-            let idx = min(max(0, app.roll.primarySelectedFrameIndex ?? local.pageStart), frameCount - 1)
+            let idx = min(max(0, roll.primarySelectedFrameIndex ?? local.pageStart), frameCount - 1)
             return [idx]
         case .two, .four:
             let start = min(max(0, local.pageStart), max(0, frameCount - 1))
@@ -190,9 +277,9 @@ public struct AdjustView: View {
                 BrutalButton("Go to Frames") { app.space = .frames }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if app.roll.isBusy {
+        } else if roll.isBusy {
             VStack(spacing: 12) {
-                BrutalProgressBar(fraction: app.roll.progressFraction, label: app.roll.progressStep)
+                BrutalProgressBar(fraction: roll.progressFraction, label: roll.progressStep)
                     .frame(width: 320)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -211,7 +298,21 @@ public struct AdjustView: View {
                             ForEach(0..<layout.cols, id: \.self) { c in
                                 let pos = r * layout.cols + c
                                 if pos < indices.count {
-                                    frameTile(index: indices[pos], width: cellW, height: cellH)
+                                    let idx = indices[pos]
+                                    let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : FrameEdit()
+                                    FrameTileView(
+                                        index: idx,
+                                        image: roll.displayImage(for: idx),
+                                        isSelected: roll.selectedFrameIndices.contains(idx),
+                                        isPrimary: roll.primarySelectedFrameIndex == idx,
+                                        isSkipped: edit.skip,
+                                        width: cellW,
+                                        height: cellH
+                                    ) {
+                                        let flags = NSEvent.modifierFlags
+                                        roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
+                                    }
+                                    .equatable()
                                 } else {
                                     Color.clear.frame(width: cellW, height: cellH)
                                 }
@@ -225,60 +326,6 @@ public struct AdjustView: View {
         }
     }
 
-    private func frameTile(index i: Int, width: CGFloat, height: CGFloat) -> some View {
-        let isSelected = app.roll.selectedFrameIndices.contains(i)
-        let isPrimary = app.roll.primarySelectedFrameIndex == i
-        let edit = i < app.roll.frameEdits.count ? app.roll.frameEdits[i] : FrameEdit()
-        let cg = app.roll.adjustImages[i]
-
-        return ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(BrutalTheme.ink.opacity(0.08))
-
-            if let cg {
-                Image(nsImage: NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height)))
-                    .resizable()
-                    .scaledToFit()
-                    .frame(maxWidth: width - 8, maxHeight: height - 24)
-                    .opacity(edit.skip ? 0.32 : 1.0)
-                    .frame(width: width, height: height)
-            } else {
-                ProgressView()
-                    .frame(width: width, height: height)
-            }
-
-            HStack(spacing: 4) {
-                Text("#\(i + 1)")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
-                    .padding(.horizontal, 5)
-                    .padding(.vertical, 2)
-                    .background(isPrimary ? BrutalTheme.accent : BrutalTheme.surface)
-                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
-
-                if edit.skip {
-                    Text("SKIP")
-                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundColor(.white)
-                        .padding(.horizontal, 4)
-                        .padding(.vertical, 2)
-                        .background(BrutalTheme.danger)
-                }
-            }
-            .padding(4)
-        }
-        .frame(width: width, height: height)
-        .overlay(
-            Rectangle()
-                .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.ink, lineWidth: isSelected ? 3 : 1.5)
-        )
-        .contentShape(Rectangle())
-        .onTapGesture {
-            let flags = NSEvent.modifierFlags
-            app.roll.selectFrame(index: i, shift: flags.contains(.shift), command: flags.contains(.command))
-        }
-    }
-
     private var inspectorSidebar: some View {
         VStack(spacing: 0) {
             ScrollView {
@@ -286,22 +333,22 @@ public struct AdjustView: View {
                     BrutalCard("Colour & Density", padding: 10) {
                         VStack(spacing: 8) {
                             tlxSlider(title: "RED / CYAN", value: primaryEdit.adjust.red, range: -500...500, step: 25, tint: .red) { v in
-                                app.roll.applyEditToSelection { $0.adjust.red = v }
+                                roll.applyEditToSelection { $0.adjust.red = v }
                             }
                             tlxSlider(title: "GREEN / MAGENTA", value: primaryEdit.adjust.green, range: -500...500, step: 25, tint: .green) { v in
-                                app.roll.applyEditToSelection { $0.adjust.green = v }
+                                roll.applyEditToSelection { $0.adjust.green = v }
                             }
                             tlxSlider(title: "BLUE / YELLOW", value: primaryEdit.adjust.blue, range: -500...500, step: 25, tint: .blue) { v in
-                                app.roll.applyEditToSelection { $0.adjust.blue = v }
+                                roll.applyEditToSelection { $0.adjust.blue = v }
                             }
                             tlxSlider(title: "DENSITY", value: primaryEdit.adjust.brightness, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
-                                app.roll.applyEditToSelection { $0.adjust.brightness = v }
+                                roll.applyEditToSelection { $0.adjust.brightness = v }
                             }
                             tlxSlider(title: "CONTRAST", value: primaryEdit.adjust.contrast, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
-                                app.roll.applyEditToSelection { $0.adjust.contrast = v }
+                                roll.applyEditToSelection { $0.adjust.contrast = v }
                             }
                             tlxSlider(title: "SATURATION", value: primaryEdit.adjust.saturation, range: -5...5, step: 1, tint: BrutalTheme.warn) { v in
-                                app.roll.applyEditToSelection { $0.adjust.saturation = v }
+                                roll.applyEditToSelection { $0.adjust.saturation = v }
                             }
                         }
                     }
@@ -315,7 +362,7 @@ public struct AdjustView: View {
                                 options: [(Int32(0), "Off"), (Int32(67), "Low"), (Int32(133), "Med"), (Int32(200), "High")],
                                 selection: Binding(
                                     get: { primaryEdit.adjust.sharpness },
-                                    set: { v in app.roll.applyEditToSelection { $0.adjust.sharpness = v } }
+                                    set: { v in roll.applyEditToSelection { $0.adjust.sharpness = v } }
                                 ),
                                 compact: true
                             )
@@ -327,7 +374,7 @@ public struct AdjustView: View {
                                 options: [(Tone.none, "None"), (Tone.warm, "Warm"), (Tone.cold, "Cold"), (Tone.sepia, "Sepia")],
                                 selection: Binding(
                                     get: { primaryEdit.adjust.tone },
-                                    set: { v in app.roll.applyEditToSelection { $0.adjust.tone = v } }
+                                    set: { v in roll.applyEditToSelection { $0.adjust.tone = v } }
                                 ),
                                 compact: true
                             )
@@ -338,37 +385,37 @@ public struct AdjustView: View {
                         VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 BrutalButton("↺ −90°", kind: .ghost) {
-                                    app.roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 270) % 360 }
+                                    roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 270) % 360 }
                                 }
                                 BrutalButton("↻ +90°", kind: .ghost) {
-                                    app.roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 90) % 360 }
+                                    roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 90) % 360 }
                                 }
                                 BrutalButton("Flip H", kind: primaryEdit.orient.flipH ? .primary : .ghost) {
                                     let next = !primaryEdit.orient.flipH
-                                    app.roll.applyEditToSelection { $0.orient.flipH = next }
+                                    roll.applyEditToSelection { $0.orient.flipH = next }
                                 }
                                 BrutalButton("Flip V", kind: primaryEdit.orient.flipV ? .primary : .ghost) {
                                     let next = !primaryEdit.orient.flipV
-                                    app.roll.applyEditToSelection { $0.orient.flipV = next }
+                                    roll.applyEditToSelection { $0.orient.flipV = next }
                                 }
                             }
 
                             BrutalCheckbox("Skip frame on export", isOn: Binding(
                                 get: { primaryEdit.skip },
-                                set: { v in app.roll.applyEditToSelection { $0.skip = v } }
+                                set: { v in roll.setSkipForSelection(v) }
                             ))
 
                             BrutalCheckbox("Roll Colour Lock", isOn: Binding(
-                                get: { app.roll.colourLock },
+                                get: { roll.colourLock },
                                 set: { v in
                                     app.settings.colourLock = v
                                     app.saveSettings()
-                                    app.roll.setColourLock(v)
+                                    roll.setColourLock(v)
                                 }
                             ))
 
-                            BrutalButton("Reset Selected Frame(s)", kind: .danger, disabled: app.roll.selectedFrameIndices.isEmpty) {
-                                app.roll.resetSelectedEdits()
+                            BrutalButton("Reset Selected Frame(s)", kind: .danger, disabled: roll.selectedFrameIndices.isEmpty) {
+                                roll.resetSelectedEdits()
                             }
                         }
                     }
@@ -428,7 +475,14 @@ public struct AdjustView: View {
                     }
                 ),
                 in: Double(range.lowerBound)...Double(range.upperBound),
-                step: Double(step)
+                step: Double(step),
+                onEditingChanged: { editing in
+                    local.isScrubbing = editing
+                    roll.preferBigSinglePreview = (local.viewMode == .one) && !editing
+                    if !editing && local.viewMode == .one {
+                        roll.refreshSelectedPreviews(preferBig: true)
+                    }
+                }
             )
             .tint(tint)
         }
@@ -450,9 +504,9 @@ public struct AdjustView: View {
 
     private func stepPrimarySelection(delta: Int) {
         guard frameCount > 0 else { return }
-        let cur = app.roll.primarySelectedFrameIndex ?? 0
+        let cur = roll.primarySelectedFrameIndex ?? 0
         let next = min(max(0, cur + delta), frameCount - 1)
-        app.roll.selectFrame(index: next, shift: false, command: false)
+        roll.selectFrame(index: next, shift: false, command: false)
         if local.viewMode == .one {
             local.pageStart = next
         } else if next < local.pageStart || next >= local.pageStart + perPageCount {

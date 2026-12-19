@@ -44,20 +44,19 @@ public struct SettingsView: View {
                     }
                 }
 
-                BrutalCard("EEPROM Archives (\(app.scanner.eepromArchives.count))") {
-                    if app.scanner.eepromArchives.isEmpty {
+                BrutalCard("EEPROM Archives (\(app.eepromSummaries.count))") {
+                    if app.eepromSummaries.isEmpty {
                         Text("No EEPROM archives found in \(app.paths.eepromDir.path). Connect a warm scanner or read EEPROM in Scan.")
                             .font(.system(size: 12))
                             .foregroundColor(BrutalTheme.muted)
                     } else {
-                        ForEach(app.scanner.eepromArchives, id: \.path) { dir in
-                            let eep = EepromLayout.decode(EepromLayout.loadDir(dir))
+                        ForEach(app.eepromSummaries) { item in
                             HStack {
-                                Text(dir.lastPathComponent)
+                                Text(item.name)
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                 Spacer()
-                                if eep.decodable {
-                                    Text("\(eep.modelName) · Serial \(eep.serial)")
+                                if item.decodable {
+                                    Text("\(item.modelName) · Serial \(item.serial)")
                                         .font(.system(size: 11, design: .monospaced))
                                         .foregroundColor(BrutalTheme.ok)
                                 } else {
@@ -117,7 +116,7 @@ public struct SettingsView: View {
 
                 BrutalCard("Diagnostics & Live Debug Logs") {
                     VStack(alignment: .leading, spacing: 8) {
-                        Text("Metal GPU: \(MetalEngine.shared?.device.name ?? "CPU fallback (Metal unavailable)")")
+                        Text("Metal GPU: \(app.metalDeviceName)")
                             .font(.system(size: 11, design: .monospaced))
                         Text("Resource Root: \(app.paths.resourceRoot.path)")
                             .font(.system(size: 11, design: .monospaced))
@@ -148,7 +147,7 @@ public struct SettingsView: View {
 
                     HStack(spacing: 8) {
                         BrutalButton("Refresh") {
-                            app.refreshWorkDirListings()
+                            app.refreshWorkDirListingsAsync()
                             local.firmwareHistory = app.settingsStore.loadFirmwareHistory()
                             local.recentLogLines = AppLogger.shared.recentLines(limit: 120)
                         }
@@ -195,7 +194,7 @@ public struct SettingsView: View {
         }
         .background(BrutalTheme.paper)
         .onAppear {
-            app.refreshWorkDirListings()
+            app.refreshWorkDirListingsAsync()
             local.firmwareHistory = app.settingsStore.loadFirmwareHistory()
             local.recentLogLines = AppLogger.shared.recentLines(limit: 120)
         }

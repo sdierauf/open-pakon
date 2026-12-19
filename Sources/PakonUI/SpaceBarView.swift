@@ -2,14 +2,16 @@ import SwiftUI
 import PakonCore
 
 public struct SpaceBarView: View {
-    @ObservedObject var app: AppState
+    private let app: AppState
+    @ObservedObject private var state: SpaceBarState
 
     public init(app: AppState) {
         self.app = app
+        self._state = ObservedObject(wrappedValue: app.spaceBarState)
     }
 
     private var scannerDotColor: Color {
-        switch app.scanner.presence {
+        switch state.scannerPresence {
         case .disconnected: return BrutalTheme.tab
         case .cold: return BrutalTheme.warn
         case .warm(_, _, _, _, let foreign): return foreign ? BrutalTheme.warn : BrutalTheme.ok
@@ -19,8 +21,8 @@ public struct SpaceBarView: View {
     public var body: some View {
         HStack(spacing: 8) {
             HStack(spacing: 6) {
-                StatusDot(color: scannerDotColor, pulsing: app.scanner.hasActiveHardwareOperation)
-                Text(app.scanner.presence.label)
+                StatusDot(color: scannerDotColor, pulsing: state.scannerBusy)
+                Text(state.scannerPresence.label)
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(BrutalTheme.ink)
                     .lineLimit(1)
@@ -34,9 +36,9 @@ public struct SpaceBarView: View {
 
             HStack(spacing: 6) {
                 ForEach(AppSpace.allCases) { sp in
-                    let active = app.space == sp
-                    let enabled = app.isSpaceAvailable(sp)
-                    let busy = app.isSpaceBusy(sp)
+                    let active = state.space == sp
+                    let enabled = state.isSpaceAvailable(sp)
+                    let busy = state.isSpaceBusy(sp)
                     Button {
                         app.space = sp
                     } label: {

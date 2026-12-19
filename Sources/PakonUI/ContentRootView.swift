@@ -44,13 +44,15 @@ public struct ContentRootView: View {
             first.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
                 guard let data = item as? Data,
                       let url = URL(dataRepresentation: data, relativeTo: nil) else { return }
+                var isDir: ObjCBool = false
+                let exists = FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+                let openAsPlanar = exists && isDir.boolValue && !PlanarFolder.planarFiles(in: url).isEmpty
+                let openAsRaw = exists && !isDir.boolValue && url.pathExtension.lowercased() == "raw"
+                guard openAsPlanar || openAsRaw else { return }
                 Task { @MainActor in
-                    var isDir: ObjCBool = false
-                    if FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir), isDir.boolValue {
-                        if !PlanarFolder.planarFiles(in: url).isEmpty {
-                            app.openPlanarAndProcess(url)
-                        }
-                    } else if url.pathExtension.lowercased() == "raw" {
+                    if openAsPlanar {
+                        app.openPlanarAndProcess(url)
+                    } else if openAsRaw {
                         app.openRawAndProcess(url)
                     }
                 }

@@ -51,7 +51,7 @@ struct PakonApp: App {
                 .onAppear {
                     NSApp.appearance = NSAppearance(named: .aqua)
                     delegate.appState = app
-                    AppPaths.clearTempDir(app.paths.tempDir, full: true)
+                    app.roll.clearTempDirAsync(full: true)
                     app.scanner.startMonitoring()
                 }
         }

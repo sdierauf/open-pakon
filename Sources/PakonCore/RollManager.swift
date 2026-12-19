@@ -81,6 +81,7 @@ public final class RollManager: ObservableObject {
     @Published public var selectedFrameIndices: Set<Int> = []
     @Published public var primarySelectedFrameIndex: Int?
     @Published public private(set) var adjustImages: [Int: CGImage] = [:]
+    @Published public private(set) var originalAdjustImages: [Int: CGImage] = [:]
     @Published public var showOriginal: Bool = false
 
     @Published public private(set) var isExporting: Bool = false
@@ -89,13 +90,26 @@ public final class RollManager: ObservableObject {
     @Published public private(set) var exportedFrames: [FrameFiles] = []
     @Published public private(set) var exportedOrderDir: URL?
     @Published public private(set) var contactSheetURL: URL?
+    @Published public private(set) var contactSheetImage: CGImage?
 
     public let paths: AppPaths
     public let settingsStore: SettingsStore
     public var onExportComplete: (() -> Void)?
+    public var preferBigSinglePreview: Bool = false
+
+    private enum PendingPreviewRequest {
+        case all
+        case selected(indices: Set<Int>, preferBig: Bool)
+    }
+
     private var previewer: RollPreviewer?
     private var previewerSignature: String?
     private let previewGen = PreviewGenCounter()
+    private let originalGen = PreviewGenCounter()
+    private var previewRenderInFlight: Bool = false
+    private var pendingPreviewRequest: PendingPreviewRequest?
+    private var persistBoxesInFlight: Bool = false
+    private var pendingBoxesPersist: (url: URL, rows: Int, cols: Int, boxes: [[Int]])?
     private let bgQueue = DispatchQueue(label: "pakon.roll.worker", qos: .userInitiated)
 
     public init(paths: AppPaths, settingsStore: SettingsStore) {
@@ -110,31 +124,54 @@ public final class RollManager: ObservableObject {
         self.colourLock = s.colourLock
     }
 
+    public func clearTempDirAsync(full: Bool = true) {
+        let tempDir = paths.tempDir
+        bgQueue.async {
+            AppPaths.clearTempDir(tempDir, full: full)
+        }
+    }
+
     public func openRaw(_ url: URL) {
         lastError = nil
         openedURL = url
         isPlanarRoll = false
+        inferredFilm = nil
         meta = nil
         previewStripImage = nil
         boxes = []
         frameEdits = []
         adjustImages = [:]
+        originalAdjustImages = [:]
+        showOriginal = false
         previewer = nil
         previewerSignature = nil
+        pendingPreviewRequest = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
         exportedFrames = []
         exportedOrderDir = nil
         contactSheetURL = nil
+        contactSheetImage = nil
 
-        if let sideFilm = Sidecar.getString(url, section: .film).flatMap(FilmKind.init(name:)) {
-            film = sideFilm
-        } else if let inf = FilmClassifier.inferFilmKindFromRaw(url) {
-            inferredFilm = inf
-            film = inf
+        let expectedURL = url
+        bgQueue.async { [weak self] in
+            let sideFilm = Sidecar.getString(url, section: .film).flatMap(FilmKind.init(name:))
+            let inf: FilmKind? = sideFilm == nil ? FilmClassifier.inferFilmKindFromRaw(url) : nil
+            let sideFmt = Sidecar.getString(url, section: .format).flatMap(FrameFormat.init(rawValue:))
+            Task { @MainActor [weak self] in
+                guard let self, self.openedURL == expectedURL else { return }
+                if let sideFilm {
+                    self.film = sideFilm
+                } else if let inf {
+                    self.inferredFilm = inf
+                    self.film = inf
+                }
+                if let sideFmt {
+                    self.format = sideFmt
+                }
+                AppLogger.shared.info("openRaw \(url.lastPathComponent) film=\(self.film.name) inferred=\(self.inferredFilm?.name ?? "nil") format=\(self.format.rawValue)", category: "image")
+            }
         }
-        if let sideFmt = Sidecar.getString(url, section: .format).flatMap(FrameFormat.init(rawValue:)) {
-            format = sideFmt
-        }
-        AppLogger.shared.info("openRaw \(url.lastPathComponent) film=\(film.name) inferred=\(inferredFilm?.name ?? "nil") format=\(format.rawValue)", category: "image")
     }
 
     public func openPlanarFolder(_ dir: URL) {
@@ -147,16 +184,23 @@ public final class RollManager: ObservableObject {
         }
         openedURL = dir
         isPlanarRoll = true
+        inferredFilm = nil
         meta = nil
         previewStripImage = nil
         boxes = []
         frameEdits = []
         adjustImages = [:]
+        originalAdjustImages = [:]
+        showOriginal = false
         previewer = nil
         previewerSignature = nil
+        pendingPreviewRequest = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
         exportedFrames = []
         exportedOrderDir = nil
         contactSheetURL = nil
+        contactSheetImage = nil
         AppLogger.shared.info("openPlanarFolder \(dir.lastPathComponent) (\(files.count) files)", category: "image")
     }
 
@@ -171,8 +215,8 @@ public final class RollManager: ObservableObject {
         lastError = nil
         progressStep = "Starting prescan..."
         progressFraction = 0.0
-        AppPaths.clearTempDir(paths.tempDir, full: true)
 
+        let tempDir = paths.tempDir
         let env = buildEnv()
         let curFilm = film
         let curFmt = format
@@ -180,14 +224,19 @@ public final class RollManager: ObservableObject {
         let t0 = Date()
         previewer = nil
         previewerSignature = nil
+        pendingPreviewRequest = nil
+        originalAdjustImages = [:]
+        showOriginal = false
+        _ = previewGen.next()
+        _ = originalGen.next()
         AppLogger.shared.info("prescan start url=\(url.lastPathComponent) planar=\(isPlanar) film=\(curFilm.name) format=\(curFmt.rawValue)", category: "image")
 
-        if !isPlanar {
-            try? Sidecar.set(url, section: .film, value: curFilm.name)
-            try? Sidecar.set(url, section: .format, value: curFmt.rawValue)
-        }
-
         bgQueue.async { [weak self] in
+            AppPaths.clearTempDir(tempDir, full: true)
+            if !isPlanar {
+                try? Sidecar.set(url, section: .film, value: curFilm.name)
+                try? Sidecar.set(url, section: .format, value: curFmt.rawValue)
+            }
             do {
                 let m: RollMeta
                 if isPlanar {
@@ -306,18 +355,35 @@ public final class RollManager: ObservableObject {
     public func persistBoxes() {
         previewerSignature = nil
         guard !isPlanarRoll, let url = openedURL, let m = meta else { return }
-        let payload: [String: Any] = [
-            "rows": m.rows,
-            "cols": m.cols,
-            "boxes": boxes.map(\.asArray),
-        ]
-        try? Sidecar.set(url, section: .crops, value: payload)
+        pendingBoxesPersist = (url: url, rows: m.rows, cols: m.cols, boxes: boxes.map(\.asArray))
+        drainPendingBoxesPersist()
+    }
+
+    private func drainPendingBoxesPersist() {
+        guard !persistBoxesInFlight, let snap = pendingBoxesPersist else { return }
+        pendingBoxesPersist = nil
+        persistBoxesInFlight = true
+        bgQueue.async { [weak self] in
+            let payload: [String: Any] = [
+                "rows": snap.rows,
+                "cols": snap.cols,
+                "boxes": snap.boxes,
+            ]
+            try? Sidecar.set(snap.url, section: .crops, value: payload)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                self.persistBoxesInFlight = false
+                self.drainPendingBoxesPersist()
+            }
+        }
     }
 
     public func resetEditsToBoxCount() {
         frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
         selectedFrameIndices = boxes.isEmpty ? [] : [0]
         primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
+        originalAdjustImages = [:]
+        _ = originalGen.next()
     }
 
     public func currentPreviewSignature() -> String {
@@ -378,10 +444,13 @@ public final class RollManager: ObservableObject {
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "previewer ready in %.2fs", dt), category: "image")
                 Task { @MainActor [weak self] in
-                    self?.previewer = prev
-                    self?.previewerSignature = sig
-                    self?.isBusy = false
-                    self?.refreshAllPreviews()
+                    guard let self else { return }
+                    self.previewer = prev
+                    self.previewerSignature = sig
+                    self.originalAdjustImages = [:]
+                    _ = self.originalGen.next()
+                    self.isBusy = false
+                    self.refreshAllPreviews()
                     onReady?()
                 }
             } catch {
@@ -394,59 +463,155 @@ public final class RollManager: ObservableObject {
         }
     }
 
-    public func refreshAllPreviews() {
-        guard let prev = previewer else { return }
-        let snapCrops = makeFrameCrops(forAll: true)
-        let isOrig = showOriginal
-        let counter = previewGen
+    public func displayImage(for index: Int) -> CGImage? {
+        if showOriginal, let orig = originalAdjustImages[index] {
+            return orig
+        }
+        return adjustImages[index]
+    }
+
+    public func setShowOriginal(_ on: Bool) {
+        guard showOriginal != on else { return }
+        showOriginal = on
+        if on {
+            ensureOriginalPreviewsLoaded()
+        }
+    }
+
+    public func ensureOriginalPreviewsLoaded() {
+        guard let prev = previewer, !boxes.isEmpty else { return }
+        let missing = (0..<boxes.count).filter { originalAdjustImages[$0] == nil }
+        guard !missing.isEmpty else { return }
+        let items: [(Int, FrameCrop)] = missing.map { ($0, makeFrameCrop(at: $0)) }
+        let counter = originalGen
         let gen = counter.next()
         bgQueue.async { [weak self] in
-            let count = snapCrops.count
             let lock = NSLock()
             var rendered: [Int: CGImage] = [:]
-            rendered.reserveCapacity(count)
-            DispatchQueue.concurrentPerform(iterations: count) { i in
-                if counter.current() != gen { return }
-                if let cg = try? prev.frameCGImage(index: i, size: "small", crop: snapCrops[i], original: isOrig) {
-                    lock.lock()
+            rendered.reserveCapacity(items.count)
+            if items.count == 1 {
+                let (i, crop) = items[0]
+                if counter.current() == gen,
+                   let cg = try? prev.frameCGImage(index: i, size: "small", crop: crop, original: true) {
                     rendered[i] = cg
-                    lock.unlock()
+                }
+            } else {
+                ParallelContext.withOuterParallelism {
+                    DispatchQueue.concurrentPerform(iterations: items.count) { k in
+                        if counter.current() != gen { return }
+                        ParallelContext.withOuterParallelism {
+                            let (i, crop) = items[k]
+                            if let cg = try? prev.frameCGImage(index: i, size: "small", crop: crop, original: true) {
+                                lock.lock()
+                                rendered[i] = cg
+                                lock.unlock()
+                            }
+                        }
+                    }
                 }
             }
             if counter.current() != gen { return }
             Task { @MainActor [weak self] in
                 guard let self, counter.current() == gen else { return }
-                self.adjustImages = rendered
+                for (k, v) in rendered {
+                    self.originalAdjustImages[k] = v
+                }
             }
         }
     }
 
-    public func refreshSelectedPreviews() {
-        guard let prev = previewer else { return }
-        let indices = Array(selectedFrameIndices).sorted()
-        let snapCrops = makeFrameCrops(forAll: true)
-        let valid = indices.filter { $0 >= 0 && $0 < snapCrops.count }
-        let isOrig = showOriginal
-        let size = valid.count == 1 ? "big" : "small"
+    public func refreshAllPreviews() {
+        guard previewer != nil else { return }
+        _ = previewGen.next()
+        pendingPreviewRequest = .all
+        drainPendingPreviewRender()
+    }
+
+    public func refreshSelectedPreviews(preferBig: Bool? = nil) {
+        guard previewer != nil else { return }
+        let wantBig = preferBig ?? preferBigSinglePreview
+        let indices = selectedFrameIndices
+        guard !indices.isEmpty else { return }
+        _ = previewGen.next()
+        switch pendingPreviewRequest {
+        case .all:
+            break
+        case .selected(let prevIndices, _):
+            pendingPreviewRequest = .selected(indices: prevIndices.union(indices), preferBig: wantBig)
+        case .none:
+            pendingPreviewRequest = .selected(indices: indices, preferBig: wantBig)
+        }
+        drainPendingPreviewRender()
+    }
+
+    private func drainPendingPreviewRender() {
+        guard !previewRenderInFlight, let req = pendingPreviewRequest else { return }
+        guard let prev = previewer else {
+            pendingPreviewRequest = nil
+            return
+        }
+        pendingPreviewRequest = nil
+
+        let items: [(Int, FrameCrop)]
+        let size: String
+        let replaceAll: Bool
+        switch req {
+        case .all:
+            items = (0..<boxes.count).map { ($0, makeFrameCrop(at: $0)) }
+            size = "small"
+            replaceAll = true
+        case .selected(let indices, let wantBig):
+            let valid = indices.filter { $0 >= 0 && $0 < boxes.count }.sorted()
+            guard !valid.isEmpty else { return }
+            items = valid.map { ($0, makeFrameCrop(at: $0)) }
+            size = (valid.count == 1 && wantBig) ? "big" : "small"
+            replaceAll = false
+        }
+
+        previewRenderInFlight = true
         let counter = previewGen
-        let gen = counter.next()
+        let gen = counter.current()
         bgQueue.async { [weak self] in
-            let lock = NSLock()
-            var updates: [Int: CGImage] = [:]
-            updates.reserveCapacity(valid.count)
-            DispatchQueue.concurrentPerform(iterations: valid.count) { k in
-                if counter.current() != gen { return }
-                let i = valid[k]
-                if let cg = try? prev.frameCGImage(index: i, size: size, crop: snapCrops[i], original: isOrig) {
-                    lock.lock()
-                    updates[i] = cg
-                    lock.unlock()
+            var rendered: [Int: CGImage] = [:]
+            rendered.reserveCapacity(items.count)
+            if items.count == 1 {
+                let (i, crop) = items[0]
+                if counter.current() == gen,
+                   let cg = try? prev.frameCGImage(index: i, size: size, crop: crop, original: false) {
+                    rendered[i] = cg
+                }
+            } else if items.count > 1 {
+                let lock = NSLock()
+                ParallelContext.withOuterParallelism {
+                    DispatchQueue.concurrentPerform(iterations: items.count) { k in
+                        if counter.current() != gen { return }
+                        ParallelContext.withOuterParallelism {
+                            let (i, crop) = items[k]
+                            if let cg = try? prev.frameCGImage(index: i, size: size, crop: crop, original: false) {
+                                lock.lock()
+                                rendered[i] = cg
+                                lock.unlock()
+                            }
+                        }
+                    }
                 }
             }
-            if counter.current() != gen { return }
             Task { @MainActor [weak self] in
-                guard let self, counter.current() == gen else { return }
-                for (k, v) in updates { self.adjustImages[k] = v }
+                guard let self else { return }
+                if counter.current() == gen {
+                    if replaceAll {
+                        self.adjustImages = rendered
+                        if self.originalAdjustImages.count < self.boxes.count {
+                            self.ensureOriginalPreviewsLoaded()
+                        }
+                    } else {
+                        for (k, v) in rendered {
+                            self.adjustImages[k] = v
+                        }
+                    }
+                }
+                self.previewRenderInFlight = false
+                self.drainPendingPreviewRender()
             }
         }
     }
@@ -482,11 +647,35 @@ public final class RollManager: ObservableObject {
         }
     }
 
-    public func applyEditToSelection(_ mutate: (inout FrameEdit) -> Void) {
+    public func setSkipForSelection(_ skip: Bool) {
         for i in selectedFrameIndices where i < frameEdits.count {
-            mutate(&frameEdits[i])
+            if frameEdits[i].skip != skip {
+                frameEdits[i].skip = skip
+            }
         }
-        refreshSelectedPreviews()
+    }
+
+    public func applyEditToSelection(_ mutate: (inout FrameEdit) -> Void) {
+        var needsPreviewRefresh = false
+        var invalidatedOriginal = false
+        for i in selectedFrameIndices where i < frameEdits.count {
+            let old = frameEdits[i]
+            mutate(&frameEdits[i])
+            let new = frameEdits[i]
+            if new.orient != old.orient {
+                originalAdjustImages.removeValue(forKey: i)
+                invalidatedOriginal = true
+                needsPreviewRefresh = true
+            } else if new.adjust != old.adjust {
+                needsPreviewRefresh = true
+            }
+        }
+        if needsPreviewRefresh {
+            refreshSelectedPreviews()
+        }
+        if invalidatedOriginal && showOriginal {
+            ensureOriginalPreviewsLoaded()
+        }
     }
 
     public func resetSelectedEdits() {
@@ -495,8 +684,15 @@ public final class RollManager: ObservableObject {
         }
     }
 
+    private func makeFrameCrop(at index: Int) -> FrameCrop {
+        let b = boxes[index]
+        let edit = index < frameEdits.count ? frameEdits[index] : FrameEdit()
+        return FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: edit.orient, adj: edit.adjust.cleaned)
+    }
+
     public func makeFrameCrops(forAll: Bool = false) -> [FrameCrop] {
         var out: [FrameCrop] = []
+        out.reserveCapacity(boxes.count)
         for (i, b) in boxes.enumerated() {
             let edit = i < frameEdits.count ? frameEdits[i] : FrameEdit()
             if !forAll && edit.skip { continue }
@@ -518,10 +714,11 @@ public final class RollManager: ObservableObject {
             return
         }
 
-        AppPaths.clearTempDir(paths.tempDir, full: false)
+        let tempDir = paths.tempDir
         isExporting = true
         exportProgressStep = "Exporting..."
         exportProgressFraction = 0.0
+        contactSheetImage = nil
         let crops = makeFrameCrops(forAll: false)
         let env = buildEnv()
         let t0 = Date()
@@ -545,6 +742,7 @@ public final class RollManager: ObservableObject {
         )
 
         bgQueue.async { [weak self] in
+            AppPaths.clearTempDir(tempDir, full: false)
             do {
                 let files = try RollEngine.exportFrames(env: env, req: req) { step, frac in
                     Task { @MainActor [weak self] in
@@ -553,12 +751,17 @@ public final class RollManager: ObservableObject {
                     }
                 }
                 let cs = formats.contains(.contact) ? outDir.appendingPathComponent("contact_sheet.jpg") : nil
+                var csCG: CGImage?
+                if let cs, let src = CGImageSourceCreateWithURL(cs as CFURL, nil) {
+                    csCG = CGImageSourceCreateImageAtIndex(src, 0, nil)
+                }
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "export finished in %.2fs frames=%d dir=%@", dt, files.count, outDir.lastPathComponent), category: "image")
                 Task { @MainActor [weak self] in
                     self?.exportedFrames = files
                     self?.exportedOrderDir = outDir
                     self?.contactSheetURL = cs
+                    self?.contactSheetImage = csCG
                     self?.isExporting = false
                     self?.exportProgressStep = "Export complete"
                     self?.exportProgressFraction = 1.0
@@ -582,9 +785,11 @@ public final class RollManager: ObservableObject {
         boxes: [FrameBox],
         frameEdits: [FrameEdit],
         adjustImages: [Int: CGImage],
+        originalAdjustImages: [Int: CGImage] = [:],
         exportedFrames: [FrameFiles] = [],
         exportedOrderDir: URL? = nil,
-        contactSheetURL: URL? = nil
+        contactSheetURL: URL? = nil,
+        contactSheetImage: CGImage? = nil
     ) {
         self.openedURL = openedURL
         self.inferredFilm = inferredFilm
@@ -596,9 +801,19 @@ public final class RollManager: ObservableObject {
         self.selectedFrameIndices = boxes.isEmpty ? [] : [0]
         self.primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
         self.adjustImages = adjustImages
+        self.originalAdjustImages = originalAdjustImages
+        self.showOriginal = false
         self.exportedFrames = exportedFrames
         self.exportedOrderDir = exportedOrderDir
         self.contactSheetURL = contactSheetURL
+        if let contactSheetImage {
+            self.contactSheetImage = contactSheetImage
+        } else if let cs = contactSheetURL,
+                  let src = CGImageSourceCreateWithURL(cs as CFURL, nil) {
+            self.contactSheetImage = CGImageSourceCreateImageAtIndex(src, 0, nil)
+        } else {
+            self.contactSheetImage = nil
+        }
         self.previewerSignature = currentPreviewSignature()
     }
 }
