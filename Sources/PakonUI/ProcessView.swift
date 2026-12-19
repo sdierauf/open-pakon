@@ -5,6 +5,20 @@ import PakonCore
 import PakonProto
 import PakonImage
 
+private enum ProcessFilmTab: Hashable {
+    case c41
+    case bw
+    case slide
+
+    init(film: FilmKind) {
+        switch film {
+        case .c41: self = .c41
+        case .bw, .bwc41: self = .bw
+        case .slide: self = .slide
+        }
+    }
+}
+
 public struct ProcessView: View {
     @ObservedObject var app: AppState
 
@@ -12,12 +26,30 @@ public struct ProcessView: View {
         self.app = app
     }
 
-    private let filmOptions: [(FilmKind, String)] = [
+    private let filmOptions: [(ProcessFilmTab, String)] = [
         (.c41, "C-41"),
         (.bw, "B&W"),
-        (.bwc41, "B&W C-41"),
         (.slide, "Slide"),
     ]
+
+    private var filmTabBinding: Binding<ProcessFilmTab> {
+        Binding(
+            get: { ProcessFilmTab(film: app.roll.film) },
+            set: { tab in
+                switch tab {
+                case .c41:
+                    app.roll.film = .c41
+                case .bw:
+                    if !app.roll.film.isGrey {
+                        app.roll.film = .bw
+                        app.roll.useICE = false
+                    }
+                case .slide:
+                    app.roll.film = .slide
+                }
+            }
+        )
+    }
 
     private let formatOptions: [(FrameFormat, String)] = [
         (.full, "Full (24×36)"),
@@ -78,8 +110,21 @@ public struct ProcessView: View {
                                     .foregroundColor(BrutalTheme.ink)
                                 BrutalSegmentedControl(
                                     options: filmOptions,
-                                    selection: Binding(get: { app.roll.film }, set: { app.roll.film = $0 })
+                                    selection: filmTabBinding
                                 )
+                                if app.roll.film.isGrey {
+                                    BrutalCheckbox(
+                                        "Chromogenic (C-41 / XP2)",
+                                        isOn: Binding(
+                                            get: { app.roll.film == .bwc41 },
+                                            set: { isChromogenic in
+                                                app.roll.film = isChromogenic ? .bwc41 : .bw
+                                                app.roll.useICE = isChromogenic
+                                            }
+                                        )
+                                    )
+                                    .padding(.top, 2)
+                                }
                             }
                             .frame(maxWidth: .infinity)
 

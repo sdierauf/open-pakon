@@ -3,9 +3,24 @@ import AppKit
 import PakonCore
 import PakonProto
 
+private enum FilmTab: Hashable {
+    case c41
+    case bw
+    case slide
+
+    init(film: FilmKind) {
+        switch film {
+        case .c41: self = .c41
+        case .bw, .bwc41: self = .bw
+        case .slide: self = .slide
+        }
+    }
+}
+
 @MainActor
 private final class ScanLocalState: ObservableObject {
     @Published var selectedFilm: FilmKind = .c41
+    @Published var chromogenicBW: Bool = false
     @Published var irEnabled: Bool = true
     @Published var stripMode: Bool = false
     @Published var recalibrate: Bool = false
@@ -21,12 +36,41 @@ public struct ScanView: View {
         self.app = app
     }
 
-    private let filmOptions: [(FilmKind, String)] = [
+    private let filmOptions: [(FilmTab, String)] = [
         (.c41, "C-41 Color"),
-        (.bw, "B&W Silver"),
-        (.bwc41, "B&W C-41"),
+        (.bw, "B&W"),
         (.slide, "Slide (E-6)"),
     ]
+
+    private var filmTabBinding: Binding<FilmTab> {
+        Binding(
+            get: { FilmTab(film: local.selectedFilm) },
+            set: { tab in
+                switch tab {
+                case .c41:
+                    local.selectedFilm = .c41
+                    local.irEnabled = true
+                case .bw:
+                    local.selectedFilm = local.chromogenicBW ? .bwc41 : .bw
+                    local.irEnabled = local.chromogenicBW
+                case .slide:
+                    local.selectedFilm = .slide
+                    local.irEnabled = true
+                }
+            }
+        )
+    }
+
+    private var chromogenicBinding: Binding<Bool> {
+        Binding(
+            get: { local.selectedFilm == .bwc41 },
+            set: { isChromogenic in
+                local.chromogenicBW = isChromogenic
+                local.selectedFilm = isChromogenic ? .bwc41 : .bw
+                local.irEnabled = isChromogenic
+            }
+        )
+    }
 
     public var body: some View {
         ScrollView {
@@ -52,7 +96,11 @@ public struct ScanView: View {
                                 .background(BrutalTheme.surface2)
                                 .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
                         }
-                        BrutalSegmentedControl(options: filmOptions, selection: $local.selectedFilm)
+                        BrutalSegmentedControl(options: filmOptions, selection: filmTabBinding)
+                        if local.selectedFilm.isGrey {
+                            BrutalCheckbox("Chromogenic B&W (C-41 / XP2 — enables IR dust removal)", isOn: chromogenicBinding)
+                                .padding(.top, 4)
+                        }
                     }
                     .frame(maxWidth: .infinity)
 
@@ -186,6 +234,7 @@ public struct ScanView: View {
         .onAppear {
             if !local.didInitFromSettings {
                 local.selectedFilm = app.settings.filmKind
+                local.chromogenicBW = (app.settings.filmKind == .bwc41)
                 local.irEnabled = app.settings.lastIce
                 local.didInitFromSettings = true
             }
