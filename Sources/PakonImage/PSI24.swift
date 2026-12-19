@@ -6,14 +6,13 @@ public struct PSI24Tables {
     public let cmm8: Table3D
     public let cmm8Lin: Table3D
     public let packed8: [UInt8] // 4 bytes per node: [r, g, b, cliffBits]
+    internal let cliffBits: [UInt8]
 }
 
 public enum PSI24 {
     public static let gammaCap: Double = 2.0
     public static let contrastPivotSrgb: Float = 118.0
     private static let cliffSkip: Float = 0.5
-
-    private static let u8ToF64: [Double] = (0..<256).map { Double(Float($0) / 255.0) }
 
     public static let tables: PSI24Tables = {
         do {
@@ -25,9 +24,11 @@ public enum PSI24 {
             let cmm8 = try Table3D.fromU8(n: 65, bytes: u8Bytes)
             let linData = zip(cmm8.data, cmmLin.data).map { v, l in v > 0.0 ? srgbToLin(v) : min(l, 0.0) }
             let cmm8Lin = Table3D(n: 65, data: linData)
-            var packed = [UInt8](repeating: 0, count: 65 * 65 * 65 * 4)
+            let nodes = 65 * 65 * 65
+            var packed = [UInt8](repeating: 0, count: nodes * 4)
+            var cliffBits = [UInt8](repeating: 0, count: nodes)
             u8Bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-                for k in 0..<(65 * 65 * 65) {
+                for k in 0..<nodes {
                     var bits: UInt8 = 0
                     for c in 0..<3 where cliffW.data[3 * k + c] == 1.0 {
                         bits |= (1 << c)
@@ -36,9 +37,10 @@ public enum PSI24 {
                     packed[4 * k + 1] = raw[3 * k + 1]
                     packed[4 * k + 2] = raw[3 * k + 2]
                     packed[4 * k + 3] = bits
+                    cliffBits[k] = bits
                 }
             }
-            return PSI24Tables(cmm: cmm, cmmLin: cmmLin, cmm8: cmm8, cmm8Lin: cmm8Lin, packed8: packed)
+            return PSI24Tables(cmm: cmm, cmmLin: cmmLin, cmm8: cmm8, cmm8Lin: cmm8Lin, packed8: packed, cliffBits: cliffBits)
         } catch {
             fatalError("Failed to load CMM65 tables: \(error)")
         }
@@ -119,103 +121,118 @@ public enum PSI24 {
 
     private struct Tetra {
         let n0: Int, n1: Int, n2: Int, n3: Int
-        let w0: Double, w1: Double, w2: Double
+        let w0: Float, w1: Float, w2: Float
     }
 
     @inline(__always)
-    private static func makeTetra(n: Int, _ r01: Float, _ g01: Float, _ b01: Float) -> Tetra {
-        let nf = Float(n - 1)
-        let f0 = min(max(r01, 0), 1) * nf
-        let f1 = min(max(g01, 0), 1) * nf
-        let f2 = min(max(b01, 0), 1) * nf
-        let i0 = min(Int(f0), n - 2)
-        let i1 = min(Int(f1), n - 2)
-        let i2 = min(Int(f2), n - 2)
-        let fr = [Double(f0) - Double(i0), Double(f1) - Double(i1), Double(f2) - Double(i2)]
-        var o0 = 0, o1 = 1, o2 = 2
-        if !(fr[o0] >= fr[o1]) { swap(&o0, &o1) }
-        if !(fr[o1] >= fr[o2]) { swap(&o1, &o2) }
-        if !(fr[o0] >= fr[o1]) { swap(&o0, &o1) }
-        let s0 = n * n, s1 = n, s2 = 1
-        let strides = [s0, s1, s2]
-        let n0 = (i0 * n + i1) * n + i2
-        let n1 = n0 + strides[o0]
-        let n2 = n1 + strides[o1]
-        let n3 = n2 + strides[o2]
-        return Tetra(n0: n0, n1: n1, n2: n2, n3: n3, w0: fr[o0], w1: fr[o1], w2: fr[o2])
-    }
+    private static func makeTetra65(_ rpd0: Float, _ rpd1: Float, _ rpd2: Float) -> Tetra {
+        let inv4095: Float = 1.0 / 4095.0
+        let f0 = min(max(rpd0 * inv4095, 0), 1) * 64.0
+        let f1 = min(max(rpd1 * inv4095, 0), 1) * 64.0
+        let f2 = min(max(rpd2 * inv4095, 0), 1) * 64.0
+        let i0 = min(Int(f0), 63)
+        let i1 = min(Int(f1), 63)
+        let i2 = min(Int(f2), 63)
+        let fr = f0 - Float(i0)
+        let fg = f1 - Float(i1)
+        let fb = f2 - Float(i2)
 
-    @inline(__always)
-    private static func evalTable(_ tt: Tetra, _ data: [Float]) -> (Float, Float, Float) {
-        @inline(__always) func ch(_ c: Int) -> Float {
-            let p0 = Double(data[3 * tt.n0 + c])
-            let p1 = Double(data[3 * tt.n1 + c])
-            let p2 = Double(data[3 * tt.n2 + c])
-            let p3 = Double(data[3 * tt.n3 + c])
-            return Float(p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2))
+        let n0 = (i0 * 65 + i1) * 65 + i2
+        let sR = 4225 // 65 * 65
+        let sG = 65
+
+        let n1: Int, n2: Int, n3: Int
+        let w0: Float, w1: Float, w2: Float
+        if fr >= fg {
+            if fg >= fb {
+                n1 = n0 + sR; n2 = n1 + sG; n3 = n2 + 1
+                w0 = fr; w1 = fg; w2 = fb
+            } else if fr >= fb {
+                n1 = n0 + sR; n2 = n1 + 1; n3 = n2 + sG
+                w0 = fr; w1 = fb; w2 = fg
+            } else {
+                n1 = n0 + 1; n2 = n1 + sR; n3 = n2 + sG
+                w0 = fb; w1 = fr; w2 = fg
+            }
+        } else {
+            if fr >= fb {
+                n1 = n0 + sG; n2 = n1 + sR; n3 = n2 + 1
+                w0 = fg; w1 = fr; w2 = fb
+            } else if fg >= fb {
+                n1 = n0 + sG; n2 = n1 + 1; n3 = n2 + sR
+                w0 = fg; w1 = fb; w2 = fr
+            } else {
+                n1 = n0 + 1; n2 = n1 + sG; n3 = n2 + sR
+                w0 = fb; w1 = fg; w2 = fr
+            }
         }
-        return (ch(0), ch(1), ch(2))
+        return Tetra(n0: n0, n1: n1, n2: n2, n3: n3, w0: w0, w1: w1, w2: w2)
+    }
+
+    @inline(__always)
+    private static func evalTable4(_ tt: Tetra, _ p: UnsafePointer<SIMD4<Float>>) -> SIMD4<Float> {
+        let p0 = p[tt.n0]
+        let p1 = p[tt.n1]
+        let p2 = p[tt.n2]
+        let p3 = p[tt.n3]
+        return p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2)
+    }
+
+    @inline(__always)
+    private static func cliffWeightVec(_ tt: Tetra, _ b0: UInt8, _ b1: UInt8, _ b2: UInt8, _ b3: UInt8) -> SIMD4<Float> {
+        let p0 = SIMD4<Float>(Float(b0 & 1), Float((b0 >> 1) & 1), Float((b0 >> 2) & 1), 0)
+        let p1 = SIMD4<Float>(Float(b1 & 1), Float((b1 >> 1) & 1), Float((b1 >> 2) & 1), 0)
+        let p2 = SIMD4<Float>(Float(b2 & 1), Float((b2 >> 1) & 1), Float((b2 >> 2) & 1), 0)
+        let p3 = SIMD4<Float>(Float(b3 & 1), Float((b3 >> 1) & 1), Float((b3 >> 2) & 1), 0)
+        return p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2)
+    }
+
+    @inline(__always)
+    private static func applyCliff(_ s: inout SIMD4<Float>, w: SIMD4<Float>, tt: Tetra, linPtr: UnsafePointer<SIMD4<Float>>) {
+        let l = evalTable4(tt, linPtr)
+        if w.x != 0 { s.x = (1 - w.x) * s.x + w.x * linToSrgb(max(l.x, 0)) }
+        if w.y != 0 { s.y = (1 - w.y) * s.y + w.y * linToSrgb(max(l.y, 0)) }
+        if w.z != 0 { s.z = (1 - w.z) * s.z + w.z * linToSrgb(max(l.z, 0)) }
     }
 
     @inline(__always)
     public static func cmmFloat(_ rpd: (Float, Float, Float), cliff: Bool = true) -> (Float, Float, Float) {
         let t = tables
-        let tt = makeTetra(n: 65, rpd.0 / 4095.0, rpd.1 / 4095.0, rpd.2 / 4095.0)
-        var s = evalTable(tt, t.cmm.data)
-        if !cliff { return s }
-        if s.0 < cliffSkip || s.1 < cliffSkip || s.2 < cliffSkip {
-            let b0 = t.packed8[4 * tt.n0 + 3]
-            let b1 = t.packed8[4 * tt.n1 + 3]
-            let b2 = t.packed8[4 * tt.n2 + 3]
-            let b3 = t.packed8[4 * tt.n3 + 3]
+        let tt = makeTetra65(rpd.0, rpd.1, rpd.2)
+        var s = t.cmm.data4.withUnsafeBufferPointer { evalTable4(tt, $0.baseAddress!) }
+        if cliff && (s.x < cliffSkip || s.y < cliffSkip || s.z < cliffSkip) {
+            let b0 = t.cliffBits[tt.n0]
+            let b1 = t.cliffBits[tt.n1]
+            let b2 = t.cliffBits[tt.n2]
+            let b3 = t.cliffBits[tt.n3]
             if (b0 | b1 | b2 | b3) != 0 {
-                @inline(__always) func wCh(_ c: Int) -> Float {
-                    let p0 = Double((b0 >> c) & 1), p1 = Double((b1 >> c) & 1), p2 = Double((b2 >> c) & 1), p3 = Double((b3 >> c) & 1)
-                    return Float(p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2))
-                }
-                let w = (wCh(0), wCh(1), wCh(2))
-                if w.0 > 0 || w.1 > 0 || w.2 > 0 {
-                    let l = evalTable(tt, t.cmmLin.data)
-                    if w.0 != 0 { s.0 = (1 - w.0) * s.0 + w.0 * linToSrgb(max(l.0, 0)) }
-                    if w.1 != 0 { s.1 = (1 - w.1) * s.1 + w.1 * linToSrgb(max(l.1, 0)) }
-                    if w.2 != 0 { s.2 = (1 - w.2) * s.2 + w.2 * linToSrgb(max(l.2, 0)) }
+                let w = cliffWeightVec(tt, b0, b1, b2, b3)
+                if w.x > 0 || w.y > 0 || w.z > 0 {
+                    t.cmmLin.data4.withUnsafeBufferPointer { applyCliff(&s, w: w, tt: tt, linPtr: $0.baseAddress!) }
                 }
             }
         }
-        return s
+        return (s.x, s.y, s.z)
     }
 
     @inline(__always)
     public static func cmm8Float(_ rpd: (Float, Float, Float), cliff: Bool = true) -> (Float, Float, Float) {
         let t = tables
-        let tt = makeTetra(n: 65, rpd.0 / 4095.0, rpd.1 / 4095.0, rpd.2 / 4095.0)
-        let k0 = 4 * tt.n0, k1 = 4 * tt.n1, k2 = 4 * tt.n2, k3 = 4 * tt.n3
-        @inline(__always) func eval8(_ c: Int) -> Float {
-            let p0 = u8ToF64[Int(t.packed8[k0 + c])]
-            let p1 = u8ToF64[Int(t.packed8[k1 + c])]
-            let p2 = u8ToF64[Int(t.packed8[k2 + c])]
-            let p3 = u8ToF64[Int(t.packed8[k3 + c])]
-            return Float(p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2))
-        }
-        var s = (eval8(0), eval8(1), eval8(2))
-        if !cliff { return s }
-        if s.0 < cliffSkip || s.1 < cliffSkip || s.2 < cliffSkip {
-            let b0 = t.packed8[k0 + 3], b1 = t.packed8[k1 + 3], b2 = t.packed8[k2 + 3], b3 = t.packed8[k3 + 3]
+        let tt = makeTetra65(rpd.0, rpd.1, rpd.2)
+        var s = t.cmm8.data4.withUnsafeBufferPointer { evalTable4(tt, $0.baseAddress!) }
+        if cliff && (s.x < cliffSkip || s.y < cliffSkip || s.z < cliffSkip) {
+            let b0 = t.cliffBits[tt.n0]
+            let b1 = t.cliffBits[tt.n1]
+            let b2 = t.cliffBits[tt.n2]
+            let b3 = t.cliffBits[tt.n3]
             if (b0 | b1 | b2 | b3) != 0 {
-                @inline(__always) func wCh(_ c: Int) -> Float {
-                    let p0 = Double((b0 >> c) & 1), p1 = Double((b1 >> c) & 1), p2 = Double((b2 >> c) & 1), p3 = Double((b3 >> c) & 1)
-                    return Float(p0 + tt.w0 * (p1 - p0) + tt.w1 * (p2 - p1) + tt.w2 * (p3 - p2))
-                }
-                let w = (wCh(0), wCh(1), wCh(2))
-                if w.0 > 0 || w.1 > 0 || w.2 > 0 {
-                    let l = evalTable(tt, t.cmm8Lin.data)
-                    if w.0 != 0 { s.0 = (1 - w.0) * s.0 + w.0 * linToSrgb(max(l.0, 0)) }
-                    if w.1 != 0 { s.1 = (1 - w.1) * s.1 + w.1 * linToSrgb(max(l.1, 0)) }
-                    if w.2 != 0 { s.2 = (1 - w.2) * s.2 + w.2 * linToSrgb(max(l.2, 0)) }
+                let w = cliffWeightVec(tt, b0, b1, b2, b3)
+                if w.x > 0 || w.y > 0 || w.z > 0 {
+                    t.cmm8Lin.data4.withUnsafeBufferPointer { applyCliff(&s, w: w, tt: tt, linPtr: $0.baseAddress!) }
                 }
             }
         }
-        return s
+        return (s.x, s.y, s.z)
     }
 
     @inline(__always)
@@ -231,40 +248,133 @@ public enum PSI24 {
         q8On: Bool,
         fOn: Bool
     ) -> (EbpPlanes?, EbpFPlanes?) {
-        var q = q8On ? EbpPlanes(w: w, h: h) : nil
-        var f = fOn ? EbpFPlanes(w: w, h: h) : nil
-        if w == 0 || h == 0 { return (q, f) }
-        _ = tables
+        if w == 0 || h == 0 {
+            return (q8On ? EbpPlanes(w: w, h: h) : nil, fOn ? EbpFPlanes(w: w, h: h) : nil)
+        }
+        let n = w * h
+        let t = tables
         let o0 = off?.0 ?? 0, o1 = off?.1 ?? 0, o2 = off?.2 ?? 0
         let hasOff = off != nil
 
-        var qr = q?.p[0] ?? [], qg = q?.p[1] ?? [], qb = q?.p[2] ?? []
-        var fr = f?.p[0] ?? [], fg = f?.p[1] ?? [], fb = f?.p[2] ?? []
+        var qr = q8On ? [UInt16](repeating: 0, count: n) : []
+        var qg = q8On ? [UInt16](repeating: 0, count: n) : []
+        var qb = q8On ? [UInt16](repeating: 0, count: n) : []
+        var fr = fOn ? [Float](repeating: 0, count: n) : []
+        var fg = fOn ? [Float](repeating: 0, count: n) : []
+        var fb = fOn ? [Float](repeating: 0, count: n) : []
 
-        qr.withUnsafeMutableBufferPointer { qrB in
-            qg.withUnsafeMutableBufferPointer { qgB in
-                qb.withUnsafeMutableBufferPointer { qbB in
-                    fr.withUnsafeMutableBufferPointer { frB in
-                        fg.withUnsafeMutableBufferPointer { fgB in
-                            fb.withUnsafeMutableBufferPointer { fbB in
-                                parallelRows(h) { y in
-                                    let rowOff = y * w
-                                    for x in 0..<w {
-                                        let i = rowOff + x
-                                        let s = 3 * i
-                                        var p = (rpd[s], rpd[s + 1], rpd[s + 2])
-                                        if hasOff {
-                                            p = (min(max(p.0 + o0, 0), 4095), min(max(p.1 + o1, 0), 4095), min(max(p.2 + o2, 0), 4095))
-                                        }
-                                        if q8On {
-                                            let s8 = cmm8Float(p, cliff: true)
-                                            qrB[i] = q8(s8.0); qgB[i] = q8(s8.1); qbB[i] = q8(s8.2)
-                                        }
-                                        if fOn {
-                                            let sf = cmmFloat(p, cliff: true)
-                                            frB[i] = min(max(sf.0 * 255.0, 0), 255)
-                                            fgB[i] = min(max(sf.1 * 255.0, 0), 255)
-                                            fbB[i] = min(max(sf.2 * 255.0, 0), 255)
+        rpd.withUnsafeBufferPointer { rpdBuf in
+            t.cmm.data4.withUnsafeBufferPointer { cmmBuf in
+                t.cmmLin.data4.withUnsafeBufferPointer { cmmLinBuf in
+                    t.cmm8.data4.withUnsafeBufferPointer { cmm8Buf in
+                        t.cmm8Lin.data4.withUnsafeBufferPointer { cmm8LinBuf in
+                            t.cliffBits.withUnsafeBufferPointer { cliffBuf in
+                                qr.withUnsafeMutableBufferPointer { qrB in
+                                    qg.withUnsafeMutableBufferPointer { qgB in
+                                        qb.withUnsafeMutableBufferPointer { qbB in
+                                            fr.withUnsafeMutableBufferPointer { frB in
+                                                fg.withUnsafeMutableBufferPointer { fgB in
+                                                    fb.withUnsafeMutableBufferPointer { fbB in
+                                                        guard let rpdPtr = rpdBuf.baseAddress,
+                                                              let cmmPtr = cmmBuf.baseAddress,
+                                                              let cmmLinPtr = cmmLinBuf.baseAddress,
+                                                              let cmm8Ptr = cmm8Buf.baseAddress,
+                                                              let cmm8LinPtr = cmm8LinBuf.baseAddress,
+                                                              let cliffPtr = cliffBuf.baseAddress else { return }
+                                                        parallelRows(h) { y in
+                                                            let rowOff = y * w
+                                                            if q8On && fOn {
+                                                                for x in 0..<w {
+                                                                    let i = rowOff + x
+                                                                    let s = 3 * i
+                                                                    var p0 = rpdPtr[s], p1 = rpdPtr[s + 1], p2 = rpdPtr[s + 2]
+                                                                    if hasOff {
+                                                                        p0 = min(max(p0 + o0, 0), 4095)
+                                                                        p1 = min(max(p1 + o1, 0), 4095)
+                                                                        p2 = min(max(p2 + o2, 0), 4095)
+                                                                    }
+                                                                    let tt = makeTetra65(p0, p1, p2)
+                                                                    var s8 = evalTable4(tt, cmm8Ptr)
+                                                                    var sf = evalTable4(tt, cmmPtr)
+                                                                    let need8 = s8.x < cliffSkip || s8.y < cliffSkip || s8.z < cliffSkip
+                                                                    let needF = sf.x < cliffSkip || sf.y < cliffSkip || sf.z < cliffSkip
+                                                                    if need8 || needF {
+                                                                        let b0 = cliffPtr[tt.n0]
+                                                                        let b1 = cliffPtr[tt.n1]
+                                                                        let b2 = cliffPtr[tt.n2]
+                                                                        let b3 = cliffPtr[tt.n3]
+                                                                        if (b0 | b1 | b2 | b3) != 0 {
+                                                                            let cw = cliffWeightVec(tt, b0, b1, b2, b3)
+                                                                            if cw.x > 0 || cw.y > 0 || cw.z > 0 {
+                                                                                if need8 { applyCliff(&s8, w: cw, tt: tt, linPtr: cmm8LinPtr) }
+                                                                                if needF { applyCliff(&sf, w: cw, tt: tt, linPtr: cmmLinPtr) }
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    qrB[i] = q8(s8.x); qgB[i] = q8(s8.y); qbB[i] = q8(s8.z)
+                                                                    frB[i] = min(max(sf.x * 255.0, 0), 255)
+                                                                    fgB[i] = min(max(sf.y * 255.0, 0), 255)
+                                                                    fbB[i] = min(max(sf.z * 255.0, 0), 255)
+                                                                }
+                                                            } else if q8On {
+                                                                for x in 0..<w {
+                                                                    let i = rowOff + x
+                                                                    let s = 3 * i
+                                                                    var p0 = rpdPtr[s], p1 = rpdPtr[s + 1], p2 = rpdPtr[s + 2]
+                                                                    if hasOff {
+                                                                        p0 = min(max(p0 + o0, 0), 4095)
+                                                                        p1 = min(max(p1 + o1, 0), 4095)
+                                                                        p2 = min(max(p2 + o2, 0), 4095)
+                                                                    }
+                                                                    let tt = makeTetra65(p0, p1, p2)
+                                                                    var s8 = evalTable4(tt, cmm8Ptr)
+                                                                    if s8.x < cliffSkip || s8.y < cliffSkip || s8.z < cliffSkip {
+                                                                        let b0 = cliffPtr[tt.n0]
+                                                                        let b1 = cliffPtr[tt.n1]
+                                                                        let b2 = cliffPtr[tt.n2]
+                                                                        let b3 = cliffPtr[tt.n3]
+                                                                        if (b0 | b1 | b2 | b3) != 0 {
+                                                                            let cw = cliffWeightVec(tt, b0, b1, b2, b3)
+                                                                            if cw.x > 0 || cw.y > 0 || cw.z > 0 {
+                                                                                applyCliff(&s8, w: cw, tt: tt, linPtr: cmm8LinPtr)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    qrB[i] = q8(s8.x); qgB[i] = q8(s8.y); qbB[i] = q8(s8.z)
+                                                                }
+                                                            } else if fOn {
+                                                                for x in 0..<w {
+                                                                    let i = rowOff + x
+                                                                    let s = 3 * i
+                                                                    var p0 = rpdPtr[s], p1 = rpdPtr[s + 1], p2 = rpdPtr[s + 2]
+                                                                    if hasOff {
+                                                                        p0 = min(max(p0 + o0, 0), 4095)
+                                                                        p1 = min(max(p1 + o1, 0), 4095)
+                                                                        p2 = min(max(p2 + o2, 0), 4095)
+                                                                    }
+                                                                    let tt = makeTetra65(p0, p1, p2)
+                                                                    var sf = evalTable4(tt, cmmPtr)
+                                                                    if sf.x < cliffSkip || sf.y < cliffSkip || sf.z < cliffSkip {
+                                                                        let b0 = cliffPtr[tt.n0]
+                                                                        let b1 = cliffPtr[tt.n1]
+                                                                        let b2 = cliffPtr[tt.n2]
+                                                                        let b3 = cliffPtr[tt.n3]
+                                                                        if (b0 | b1 | b2 | b3) != 0 {
+                                                                            let cw = cliffWeightVec(tt, b0, b1, b2, b3)
+                                                                            if cw.x > 0 || cw.y > 0 || cw.z > 0 {
+                                                                                applyCliff(&sf, w: cw, tt: tt, linPtr: cmmLinPtr)
+                                                                            }
+                                                                        }
+                                                                    }
+                                                                    frB[i] = min(max(sf.x * 255.0, 0), 255)
+                                                                    fgB[i] = min(max(sf.y * 255.0, 0), 255)
+                                                                    fbB[i] = min(max(sf.z * 255.0, 0), 255)
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -274,8 +384,8 @@ public enum PSI24 {
                 }
             }
         }
-        if q8On { q = EbpPlanes(w: w, h: h, p: [qr, qg, qb]) }
-        if fOn { f = EbpFPlanes(w: w, h: h, p: [fr, fg, fb]) }
+        let q = q8On ? EbpPlanes(w: w, h: h, p: [qr, qg, qb]) : nil
+        let f = fOn ? EbpFPlanes(w: w, h: h, p: [fr, fg, fb]) : nil
         return (q, f)
     }
 

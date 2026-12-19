@@ -74,32 +74,28 @@ public struct ICCLink {
     @inline(__always)
     private static func interp(_ x: Double, _ fp: [Double]) -> Double {
         let n = fp.count
-        @inline(__always) func xp(_ i: Int) -> Double {
-            i == n - 1 ? 1.0 : Double(i) * (1.0 / Double(n - 1))
-        }
         if x.isNaN { return x }
-        if x < 0.0 { return fp[0] }
-        if x > 1.0 { return fp[n - 1] }
-        var lo = 0
-        var hi = n - 1
-        if x >= xp(n - 1) {
-            lo = n - 1
-        } else {
-            while hi - lo > 1 {
-                let mid = (lo + hi) / 2
-                if xp(mid) <= x { lo = mid } else { hi = mid }
-            }
-        }
-        let j = lo
-        if j == n - 1 || xp(j) == x { return fp[j] }
-        let slope = (fp[j + 1] - fp[j]) / (xp(j + 1) - xp(j))
-        let r = slope * (x - xp(j)) + fp[j]
-        if r.isNaN {
-            let r2 = slope * (x - xp(j + 1)) + fp[j + 1]
-            if r2.isNaN && fp[j] == fp[j + 1] { return fp[j] }
-            return r2
-        }
-        return r
+        if n <= 1 || x <= 0.0 { return fp[0] }
+        if x >= 1.0 { return fp[n - 1] }
+        let nm1 = n - 1
+        let pos = x * Double(nm1)
+        let j = min(Int(pos), nm1 - 1)
+        let frac = pos - Double(j)
+        let lo = fp[j]
+        let hi = fp[j + 1]
+        return lo + frac * (hi - lo)
+    }
+
+    @inline(__always)
+    internal static func interpPtr(_ x: Float, _ fp: UnsafePointer<Double>, _ nm1: Int) -> Float {
+        if x.isNaN { return x }
+        if nm1 <= 0 || x <= 0.0 { return Float(fp[0]) }
+        if x >= 1.0 { return Float(fp[nm1]) }
+        let pos = Double(x) * Double(nm1)
+        let j = min(Int(pos), nm1 - 1)
+        let frac = pos - Double(j)
+        let lo = fp[j]
+        return Float(lo + frac * (fp[j + 1] - lo))
     }
 
     @inline(__always)
@@ -175,32 +171,11 @@ public enum ICC {
         [0.0719453, -0.2289914, 1.4052427],
     ]
     private static let d50MF: [[Float]] = d50M.map { $0.map { Float($0) } }
-
-    public static func labToSrgb(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
-        let l = v.0 * 65535.0 / 65280.0 * 100.0
-        let a = v.1 * 65535.0 / 256.0 - 128.0
-        let b = v.2 * 65535.0 / 256.0 - 128.0
-        let fy = (l + 16.0) / 116.0
-        let fx = fy + a / 500.0
-        let fz = fy - b / 200.0
-        let k = Float(3.0 * pow(6.0 / 29.0, 2.0))
-        let thresh = Float(6.0 / 29.0)
-        let off = Float(4.0 / 29.0)
-        @inline(__always) func f(_ t: Float) -> Float {
-            t > thresh ? pow(t, 3.0) : k * (t - off)
-        }
-        let x = 0.9642 * f(fx)
-        let y = f(fy)
-        let z = 0.8249 * f(fz)
-        let gamma = Float(1.0 / 2.4)
-        @inline(__always) func enc(_ row: Int) -> Float {
-            let lin = min(max(d50MF[row][0] * x + d50MF[row][1] * y + d50MF[row][2] * z, 0.0), 1.0)
-            return lin <= 0.0031308 ? 12.92 * lin : 1.055 * pow(lin, gamma) - 0.055
-        }
-        return (enc(0), enc(1), enc(2))
-    }
-
-    public static func srgbToLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
+    private static let d50Inv: (
+        Double, Double, Double,
+        Double, Double, Double,
+        Double, Double, Double
+    ) = {
         let M = d50M
         let det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
             - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
@@ -210,24 +185,57 @@ public enum ICC {
             let (c1, c2) = ((c + 1) % 3, (c + 2) % 3)
             return (M[c1][r1] * M[c2][r2] - M[c1][r2] * M[c2][r1]) / det
         }
+        return (
+            inv(0, 0), inv(0, 1), inv(0, 2),
+            inv(1, 0), inv(1, 1), inv(1, 2),
+            inv(2, 0), inv(2, 1), inv(2, 2)
+        )
+    }()
+    private static let labKF: Float = Float(3.0 * (6.0 / 29.0) * (6.0 / 29.0))
+    private static let labThreshF: Float = Float(6.0 / 29.0)
+    private static let labOffF: Float = Float(4.0 / 29.0)
+    private static let srgbInvGammaF: Float = Float(1.0 / 2.4)
+    private static let xyzThreshD: Double = (6.0 / 29.0) * (6.0 / 29.0) * (6.0 / 29.0)
+    private static let xyzDenomD: Double = 3.0 * (6.0 / 29.0) * (6.0 / 29.0)
+
+    public static func labToSrgb(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
+        let l = v.0 * (65535.0 / 65280.0 * 100.0)
+        let a = v.1 * (65535.0 / 256.0) - 128.0
+        let b = v.2 * (65535.0 / 256.0) - 128.0
+        let fy = (l + 16.0) * (1.0 / 116.0)
+        let fx = fy + a * (1.0 / 500.0)
+        let fz = fy - b * (1.0 / 200.0)
+        @inline(__always) func f(_ t: Float) -> Float {
+            t > labThreshF ? (t * t * t) : labKF * (t - labOffF)
+        }
+        let x = 0.9642 * f(fx)
+        let y = f(fy)
+        let z = 0.8249 * f(fz)
+        @inline(__always) func enc(_ row: Int) -> Float {
+            let lin = min(max(d50MF[row][0] * x + d50MF[row][1] * y + d50MF[row][2] * z, 0.0), 1.0)
+            return lin <= 0.0031308 ? 12.92 * lin : 1.055 * pow(lin, srgbInvGammaF) - 0.055
+        }
+        return (enc(0), enc(1), enc(2))
+    }
+
+    public static func srgbToLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
+        let inv = d50Inv
         @inline(__always) func dec(_ s: Float) -> Double {
             let v = Double(min(max(s, 0.0), 1.0))
             return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
         }
         let l0 = dec(x.0), l1 = dec(x.1), l2 = dec(x.2)
         let xyz = (
-            inv(0, 0) * l0 + inv(0, 1) * l1 + inv(0, 2) * l2,
-            inv(1, 0) * l0 + inv(1, 1) * l1 + inv(1, 2) * l2,
-            inv(2, 0) * l0 + inv(2, 1) * l1 + inv(2, 2) * l2
+            inv.0 * l0 + inv.1 * l1 + inv.2 * l2,
+            inv.3 * l0 + inv.4 * l1 + inv.5 * l2,
+            inv.6 * l0 + inv.7 * l1 + inv.8 * l2
         )
         return xyzToMft2Lab(xyz)
     }
 
     public static func xyzToMft2Lab(_ xyz: (Double, Double, Double)) -> (Float, Float, Float) {
-        let thresh = pow(6.0 / 29.0, 3.0)
-        let denom = 3.0 * pow(6.0 / 29.0, 2.0)
         @inline(__always) func f(_ t: Double) -> Double {
-            t > thresh ? cbrt(t) : t / denom + 4.0 / 29.0
+            t > xyzThreshD ? cbrt(t) : t / xyzDenomD + 4.0 / 29.0
         }
         let fx = f(xyz.0 / 0.9642)
         let fy = f(xyz.1)
@@ -281,15 +289,27 @@ public enum ICC {
     public static func applySrgbTable(_ img: inout ImageU16, table: Table3D) {
         let w = img.cols
         let h = img.rows
+        if w == 0 || h == 0 { return }
+        let tblN = table.n
+        let inv65535: Float = 1.0 / 65535.0
         img.data.withUnsafeMutableBufferPointer { buf in
-            parallelRows(h) { y in
-                let off = y * w * 3
-                for x in 0..<w {
-                    let p = off + 3 * x
-                    let o = table.lookupTetra(Float(buf[p]) / 65535.0, Float(buf[p + 1]) / 65535.0, Float(buf[p + 2]) / 65535.0)
-                    buf[p] = Colour.toU16(o.0)
-                    buf[p + 1] = Colour.toU16(o.1)
-                    buf[p + 2] = Colour.toU16(o.2)
+            table.data4.withUnsafeBufferPointer { tblBuf in
+                guard let ptr = buf.baseAddress, let tblPtr = tblBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let off = y * w * 3
+                    for x in 0..<w {
+                        let p = off + 3 * x
+                        let o = Table3D.lookupTetra4(
+                            ptr: tblPtr,
+                            n: tblN,
+                            Float(ptr[p]) * inv65535,
+                            Float(ptr[p + 1]) * inv65535,
+                            Float(ptr[p + 2]) * inv65535
+                        )
+                        ptr[p] = Colour.toU16(o.0)
+                        ptr[p + 1] = Colour.toU16(o.1)
+                        ptr[p + 2] = Colour.toU16(o.2)
+                    }
                 }
             }
         }
@@ -336,28 +356,36 @@ public enum ICC {
         let h = v.rows
         let w = v.cols
         if h == 0 || w == 0 { return }
+        let stride = 3 * w
         let src = v.data
-        v.data.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let yUp = max(0, y - 1)
-                let yDn = min(h - 1, y + 1)
-                let stride = 3 * w
-                var blurredRow = [Float](repeating: 0, count: stride)
-                for x in 0..<w {
-                    for c in 0..<3 {
-                        let u = src[(yUp * w + x) * 3 + c]
-                        let m = src[(y * w + x) * 3 + c]
-                        let d = src[(yDn * w + x) * 3 + c]
-                        blurredRow[3 * x + c] = 0.25 * u + 0.5 * m + 0.25 * d
+        v.data.withUnsafeMutableBufferPointer { dstBuf in
+            src.withUnsafeBufferPointer { srcBuf in
+                guard let sPtr = srcBuf.baseAddress, let dPtr = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rOff = y * stride
+                    let uBase = sPtr.advanced(by: max(0, y - 1) * stride)
+                    let vBase = sPtr.advanced(by: rOff)
+                    let dBase = sPtr.advanced(by: min(h - 1, y + 1) * stride)
+                    let outRow = dPtr.advanced(by: rOff)
+                    @inline(__always) func vBlur(_ x: Int) -> SIMD4<Float> {
+                        let k = 3 * x
+                        let u = SIMD4<Float>(uBase[k], uBase[k + 1], uBase[k + 2], 0)
+                        let m = SIMD4<Float>(vBase[k], vBase[k + 1], vBase[k + 2], 0)
+                        let d = SIMD4<Float>(dBase[k], dBase[k + 1], dBase[k + 2], 0)
+                        return 0.25 * u + 0.5 * m + 0.25 * d
                     }
-                }
-                for x in 0..<w {
-                    let xl = max(0, x - 1)
-                    let xr = min(w - 1, x + 1)
-                    for c in 0..<3 {
-                        let blur = 0.25 * blurredRow[3 * xl + c] + 0.5 * blurredRow[3 * x + c] + 0.25 * blurredRow[3 * xr + c]
-                        let s = src[(y * w + x) * 3 + c]
-                        dst[(y * w + x) * 3 + c] = min(max(s + amount * (s - blur), 0), 4095)
+                    var prev = vBlur(0)
+                    var cur = prev
+                    for x in 0..<w {
+                        let next = (x + 1 < w) ? vBlur(x + 1) : cur
+                        let blur = 0.25 * prev + 0.5 * cur + 0.25 * next
+                        let k = 3 * x
+                        let s0 = vBase[k], s1 = vBase[k + 1], s2 = vBase[k + 2]
+                        outRow[k] = min(max(s0 + amount * (s0 - blur.x), 0), 4095)
+                        outRow[k + 1] = min(max(s1 + amount * (s1 - blur.y), 0), 4095)
+                        outRow[k + 2] = min(max(s2 + amount * (s2 - blur.z), 0), 4095)
+                        prev = cur
+                        cur = next
                     }
                 }
             }
@@ -365,25 +393,38 @@ public enum ICC {
     }
 
     public static func adjust12bit(_ v: inout ImageF32, adj: Adjust) {
-        let count = v.rows * v.cols
-        if adj.contrast != 0 {
-            let k = Float(1000.0 + Double(adj.contrast) / 2.0)
-            let p = Colour.contrastPivot
+        let h = v.rows
+        let w = v.cols
+        if h == 0 || w == 0 { return }
+        let hasContrast = adj.contrast != 0
+        let ck = Float(1000.0 + Double(adj.contrast) / 2.0) * 0.001
+        let p = Colour.contrastPivot
+        let off = adj.offsets
+        let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
+        if hasContrast || hasOff {
             v.data.withUnsafeMutableBufferPointer { buf in
-                parallelRows(v.rows) { y in
-                    let off = y * v.cols * 3
-                    for i in 0..<(v.cols * 3) {
-                        buf[off + i] = min(max((buf[off + i] - p) * k / 1000.0 + p, 0), 4095)
+                guard let ptr = buf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rOff = y * w * 3
+                    for x in 0..<w {
+                        let idx = rOff + 3 * x
+                        var v0 = ptr[idx], v1 = ptr[idx + 1], v2 = ptr[idx + 2]
+                        if hasContrast {
+                            v0 = min(max((v0 - p) * ck + p, 0), 4095)
+                            v1 = min(max((v1 - p) * ck + p, 0), 4095)
+                            v2 = min(max((v2 - p) * ck + p, 0), 4095)
+                        }
+                        if hasOff {
+                            v0 = min(max(v0 + off.0, 0), 4095)
+                            v1 = min(max(v1 + off.1, 0), 4095)
+                            v2 = min(max(v2 + off.2, 0), 4095)
+                        }
+                        ptr[idx] = v0
+                        ptr[idx + 1] = v1
+                        ptr[idx + 2] = v2
                     }
                 }
             }
-        }
-        let off = adj.offsets
-        for i in 0..<count {
-            let p = 3 * i
-            v.data[p] = min(max(v.data[p] + off.0, 0), 4095)
-            v.data[p + 1] = min(max(v.data[p + 1] + off.1, 0), 4095)
-            v.data[p + 2] = min(max(v.data[p + 2] + off.2, 0), 4095)
         }
         if adj.sharpness != 0 {
             unsharp(&v, amount: adj.sharpAmount)

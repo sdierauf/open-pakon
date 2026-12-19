@@ -94,10 +94,31 @@ public struct Balance: Equatable, Sendable {
 public struct Table3D: Equatable {
     public let n: Int
     public let data: [Float]
+    public let data4: [SIMD4<Float>]
+
+    public static func == (lhs: Table3D, rhs: Table3D) -> Bool {
+        lhs.n == rhs.n && lhs.data == rhs.data
+    }
 
     public init(n: Int, data: [Float]) {
         self.n = n
         self.data = data
+        let nodes = n * n * n
+        let d4 = [SIMD4<Float>](unsafeUninitializedCapacity: nodes) { dst, initializedCount in
+            if nodes > 0 && data.count >= nodes * 3 {
+                data.withUnsafeBufferPointer { src in
+                    guard let sp = src.baseAddress, let dp = dst.baseAddress else { return }
+                    for i in 0..<nodes {
+                        let s = 3 * i
+                        dp[i] = SIMD4<Float>(sp[s], sp[s + 1], sp[s + 2], 0)
+                    }
+                }
+            } else if nodes > 0 {
+                dst.initialize(repeating: .zero)
+            }
+            initializedCount = nodes
+        }
+        self.data4 = d4
     }
 
     public static func fromU8(n: Int, bytes: Data) throws -> Table3D {
@@ -131,7 +152,13 @@ public struct Table3D: Equatable {
     }
 
     @inline(__always)
-    public func lookup(_ r01: Float, _ g01: Float, _ b01: Float) -> (Float, Float, Float) {
+    internal static func lookup4(
+        ptr p: UnsafePointer<SIMD4<Float>>,
+        n: Int,
+        _ r01: Float,
+        _ g01: Float,
+        _ b01: Float
+    ) -> (Float, Float, Float) {
         let nf = Float(n - 1)
         let n2 = n * n
 
@@ -143,35 +170,40 @@ public struct Table3D: Equatable {
         let ig = min(Int(fg), n - 2)
         let ib = min(Int(fb), n - 2)
 
-        let wr1 = Double(fr) - Double(ir), wr0 = 1.0 - wr1
-        let wg1 = Double(fg) - Double(ig), wg0 = 1.0 - wg1
-        let wb1 = Double(fb) - Double(ib), wb0 = 1.0 - wb1
+        let wr1 = fr - Float(ir), wr0: Float = 1.0 - wr1
+        let wg1 = fg - Float(ig), wg0: Float = 1.0 - wg1
+        let wb1 = fb - Float(ib), wb0: Float = 1.0 - wb1
 
-        let base = 3 * ((ir * n + ig) * n + ib)
-        let sn = 3 * n
-        let sn2 = 3 * n2
+        let base = (ir * n + ig) * n + ib
+        let baseG = base + n
+        let baseR = base + n2
+        let baseRG = baseR + n
 
-        var acc0 = 0.0, acc1 = 0.0, acc2 = 0.0
-        for dr in 0...1 {
-            let wr = dr == 0 ? wr0 : wr1
-            let offR = base + (dr == 0 ? 0 : sn2)
-            for dg in 0...1 {
-                let wrg = wr * (dg == 0 ? wg0 : wg1)
-                let offRG = offR + (dg == 0 ? 0 : sn)
-                for db in 0...1 {
-                    let ww = wrg * (db == 0 ? wb0 : wb1)
-                    let e = offRG + db * 3
-                    acc0 += ww * Double(data[e])
-                    acc1 += ww * Double(data[e + 1])
-                    acc2 += ww * Double(data[e + 2])
-                }
-            }
-        }
-        return (Float(acc0), Float(acc1), Float(acc2))
+        let c00 = p[base] * wb0 + p[base + 1] * wb1
+        let c01 = p[baseG] * wb0 + p[baseG + 1] * wb1
+        let c10 = p[baseR] * wb0 + p[baseR + 1] * wb1
+        let c11 = p[baseRG] * wb0 + p[baseRG + 1] * wb1
+        let c0 = c00 * wg0 + c01 * wg1
+        let c1 = c10 * wg0 + c11 * wg1
+        let acc = c0 * wr0 + c1 * wr1
+        return (acc.x, acc.y, acc.z)
     }
 
     @inline(__always)
-    public func lookupTetra(_ r01: Float, _ g01: Float, _ b01: Float) -> (Float, Float, Float) {
+    public func lookup(_ r01: Float, _ g01: Float, _ b01: Float) -> (Float, Float, Float) {
+        data4.withUnsafeBufferPointer { buf in
+            Self.lookup4(ptr: buf.baseAddress!, n: n, r01, g01, b01)
+        }
+    }
+
+    @inline(__always)
+    internal static func lookupTetra4(
+        ptr p: UnsafePointer<SIMD4<Float>>,
+        n: Int,
+        _ r01: Float,
+        _ g01: Float,
+        _ b01: Float
+    ) -> (Float, Float, Float) {
         let nf = Float(n - 1)
         let fr0 = min(max(r01, 0), 1) * nf
         let fg0 = min(max(g01, 0), 1) * nf
@@ -181,32 +213,53 @@ public struct Table3D: Equatable {
         let ig = min(Int(fg0), n - 2)
         let ib = min(Int(fb0), n - 2)
 
-        let fr = Double(fr0) - Double(ir)
-        let fg = Double(fg0) - Double(ig)
-        let fb = Double(fb0) - Double(ib)
+        let fr = fr0 - Float(ir)
+        let fg = fg0 - Float(ig)
+        let fb = fb0 - Float(ib)
 
-        let strides = [n * n, n, 1]
-        let f = [fr, fg, fb]
-        var ord0 = 0, ord1 = 1, ord2 = 2
-        if !(f[ord0] >= f[ord1]) { swap(&ord0, &ord1) }
-        if !(f[ord1] >= f[ord2]) { swap(&ord1, &ord2) }
-        if !(f[ord0] >= f[ord1]) { swap(&ord0, &ord1) }
+        let sR = n * n
+        let sG = n
+        let e0 = (ir * n + ig) * n + ib
 
-        let e0 = ((ir * n + ig) * n + ib)
-        let e1 = e0 + strides[ord0]
-        let e2 = e1 + strides[ord1]
-        let e3 = e2 + strides[ord2]
-        let w0 = f[ord0], w1 = f[ord1], w2 = f[ord2]
-
-        @inline(__always) func interpCh(_ c: Int) -> Float {
-            let p0 = Double(data[3 * e0 + c])
-            let p1 = Double(data[3 * e1 + c])
-            let p2 = Double(data[3 * e2 + c])
-            let p3 = Double(data[3 * e3 + c])
-            let v = p0 + w0 * (p1 - p0) + w1 * (p2 - p1) + w2 * (p3 - p2)
-            return Float(v)
+        let e1: Int, e2: Int, e3: Int
+        let w0: Float, w1: Float, w2: Float
+        if fr >= fg {
+            if fg >= fb {
+                e1 = e0 + sR; e2 = e1 + sG; e3 = e2 + 1
+                w0 = fr; w1 = fg; w2 = fb
+            } else if fr >= fb {
+                e1 = e0 + sR; e2 = e1 + 1; e3 = e2 + sG
+                w0 = fr; w1 = fb; w2 = fg
+            } else {
+                e1 = e0 + 1; e2 = e1 + sR; e3 = e2 + sG
+                w0 = fb; w1 = fr; w2 = fg
+            }
+        } else {
+            if fr >= fb {
+                e1 = e0 + sG; e2 = e1 + sR; e3 = e2 + 1
+                w0 = fg; w1 = fr; w2 = fb
+            } else if fg >= fb {
+                e1 = e0 + sG; e2 = e1 + 1; e3 = e2 + sR
+                w0 = fg; w1 = fb; w2 = fr
+            } else {
+                e1 = e0 + 1; e2 = e1 + sG; e3 = e2 + sR
+                w0 = fb; w1 = fg; w2 = fr
+            }
         }
-        return (interpCh(0), interpCh(1), interpCh(2))
+
+        let p0 = p[e0]
+        let p1 = p[e1]
+        let p2 = p[e2]
+        let p3 = p[e3]
+        let v = p0 + w0 * (p1 - p0) + w1 * (p2 - p1) + w2 * (p3 - p2)
+        return (v.x, v.y, v.z)
+    }
+
+    @inline(__always)
+    public func lookupTetra(_ r01: Float, _ g01: Float, _ b01: Float) -> (Float, Float, Float) {
+        data4.withUnsafeBufferPointer { buf in
+            Self.lookupTetra4(ptr: buf.baseAddress!, n: n, r01, g01, b01)
+        }
     }
 }
 
@@ -253,10 +306,16 @@ public struct FalloffField {
 
     @inline(__always)
     public func at(x: Int, y: Int) -> Float {
-        let dx = x - cx
-        let dy = y - cy
-        let r = Int(sqrt(Double(dx * dx + dy * dy)))
+        let dx = Float(x - cx)
+        let dy = Float(y - cy)
+        let r = Int(sqrtf(dx * dx + dy * dy))
         return byRadius[min(r, byRadius.count - 1)]
+    }
+
+    @inline(__always)
+    internal func atFast(ptr: UnsafePointer<Float>, maxIdx: Int, dx: Float, dy2: Float) -> Float {
+        let r = Int(sqrtf(dx * dx + dy2))
+        return ptr[min(r, maxIdx)]
     }
 }
 
@@ -448,28 +507,170 @@ public enum Colour {
         return UInt16(x)
     }
 
-    public static func unsharpRow(rpd: [Float], w: Int, h: Int, y: Int, sharp: Float) -> [Float] {
-        let yUp = max(0, y - 1)
-        let yDn = min(h - 1, y + 1)
-        let stride = 3 * w
-        let vOff = y * stride
-        let uOff = yUp * stride
-        let dOff = yDn * stride
-        var rows = [Float](repeating: 0, count: stride)
-        for k in 0..<stride {
-            rows[k] = 0.25 * rpd[uOff + k] + 0.5 * rpd[vOff + k] + 0.25 * rpd[dOff + k]
+    internal struct FastMatrix3x10 {
+        let m00, m01, m02, m03, m04, m05, m06, m07, m08, m09: Float
+        let m10, m11, m12, m13, m14, m15, m16, m17, m18, m19: Float
+        let m20, m21, m22, m23, m24, m25, m26, m27, m28, m29: Float
+        let isLinear: Bool
+
+        init(_ m: Matrix3x10) {
+            let r0 = m[0], r1 = m[1], r2 = m[2]
+            m00 = r0[0]; m01 = r0[1]; m02 = r0[2]; m03 = r0[3]; m04 = r0[4]
+            m05 = r0[5]; m06 = r0[6]; m07 = r0[7]; m08 = r0[8]; m09 = r0[9]
+            m10 = r1[0]; m11 = r1[1]; m12 = r1[2]; m13 = r1[3]; m14 = r1[4]
+            m15 = r1[5]; m16 = r1[6]; m17 = r1[7]; m18 = r1[8]; m19 = r1[9]
+            m20 = r2[0]; m21 = r2[1]; m22 = r2[2]; m23 = r2[3]; m24 = r2[4]
+            m25 = r2[5]; m26 = r2[6]; m27 = r2[7]; m28 = r2[8]; m29 = r2[9]
+            isLinear = (m03 == 0 && m04 == 0 && m05 == 0 && m06 == 0 && m07 == 0 && m08 == 0
+                && m13 == 0 && m14 == 0 && m15 == 0 && m16 == 0 && m17 == 0 && m18 == 0
+                && m23 == 0 && m24 == 0 && m25 == 0 && m26 == 0 && m27 == 0 && m28 == 0)
         }
-        var out = [Float](repeating: 0, count: stride)
-        for x in 0..<w {
-            let xl = max(0, x - 1)
-            let xr = min(w - 1, x + 1)
-            for c in 0..<3 {
-                let blur = 0.25 * rows[3 * xl + c] + 0.5 * rows[3 * x + c] + 0.25 * rows[3 * xr + c]
-                let s = rpd[vOff + 3 * x + c]
-                out[3 * x + c] = min(max(s + sharp * (s - blur), 0), 4095)
+
+        @inline(__always)
+        func eval(_ d0: Float, _ d1: Float, _ d2: Float) -> (Float, Float, Float) {
+            if isLinear {
+                let o0 = m00 * d0 + m01 * d1 + m02 * d2 + m09
+                let o1 = m10 * d0 + m11 * d1 + m12 * d2 + m19
+                let o2 = m20 * d0 + m21 * d1 + m22 * d2 + m29
+                return (min(max(o0, 0), 4095), min(max(o1, 0), 4095), min(max(o2, 0), 4095))
+            }
+            let d00 = d0 * d0, d11 = d1 * d1, d22 = d2 * d2
+            let d01 = d0 * d1, d20 = d2 * d0, d12 = d1 * d2
+            let o0 = m00 * d0 + m01 * d1 + m02 * d2 + m03 * d00 + m04 * d11 + m05 * d22 + m06 * d01 + m07 * d20 + m08 * d12 + m09
+            let o1 = m10 * d0 + m11 * d1 + m12 * d2 + m13 * d00 + m14 * d11 + m15 * d22 + m16 * d01 + m17 * d20 + m18 * d12 + m19
+            let o2 = m20 * d0 + m21 * d1 + m22 * d2 + m23 * d00 + m24 * d11 + m25 * d22 + m26 * d01 + m27 * d20 + m28 * d12 + m29
+            return (min(max(o0, 0), 4095), min(max(o1, 0), 4095), min(max(o2, 0), 4095))
+        }
+    }
+
+    @inline(__always)
+    private static func densityLutFast(_ v: UInt16, _ lutPtr: UnsafePointer<Float>) -> Float {
+        let x = min(max((Float(v) - rawBlack) * 0.25, 1.0), 16383.0)
+        return lutPtr[Int(UInt16(x))]
+    }
+
+    private static func bakeScpAndBal(scpF: [[Float]]?, scpU: [[UInt16]]?, bal: Balance?) -> [[Float]]? {
+        guard scpF != nil || scpU != nil else { return nil }
+        var out = [[Float]](repeating: [Float](repeating: 0, count: 4096), count: 3)
+        for c in 0..<3 {
+            let g = bal?.gain[c] ?? 1.0
+            let o = bal?.offset[c] ?? 0.0
+            if let sf = scpF {
+                for i in 0..<4096 {
+                    let s = min(max(sf[c][i], 0), 4095)
+                    out[c][i] = s * g + o
+                }
+            } else if let su = scpU {
+                for i in 0..<4096 {
+                    let s = min(max(Float(su[c][i]), 0), 4095)
+                    out[c][i] = s * g + o
+                }
             }
         }
         return out
+    }
+
+    @inline(__always)
+    private static func applyAfterFast(
+        _ base: (Float, Float, Float),
+        hasBakedScp: Bool,
+        scp0: UnsafePointer<Float>?,
+        scp1: UnsafePointer<Float>?,
+        scp2: UnsafePointer<Float>?,
+        hasBalOnly: Bool,
+        balG0: Float, balG1: Float, balG2: Float,
+        balO0: Float, balO1: Float, balO2: Float,
+        fallVal: Float,
+        fallMax: Float,
+        tonePtr: UnsafePointer<Float>?,
+        contrast: Float,
+        hasOff: Bool,
+        off0: Float, off1: Float, off2: Float
+    ) -> (Float, Float, Float) {
+        var o0 = base.0
+        var o1 = base.1
+        var o2 = base.2
+        if hasBakedScp {
+            let i0 = min(max(Int(o0), 0), 4094)
+            let f0 = o0 - Float(i0)
+            let p0 = scp0!
+            o0 = min(max(p0[i0] + f0 * (p0[i0 + 1] - p0[i0]), 0), 4095)
+
+            let i1 = min(max(Int(o1), 0), 4094)
+            let f1 = o1 - Float(i1)
+            let p1 = scp1!
+            o1 = min(max(p1[i1] + f1 * (p1[i1 + 1] - p1[i1]), 0), 4095)
+
+            let i2 = min(max(Int(o2), 0), 4094)
+            let f2 = o2 - Float(i2)
+            let p2 = scp2!
+            o2 = min(max(p2[i2] + f2 * (p2[i2 + 1] - p2[i2]), 0), 4095)
+        } else if hasBalOnly {
+            o0 = min(max(o0 * balG0 + balO0, 0), 4095)
+            o1 = min(max(o1 * balG1 + balO1, 0), 4095)
+            o2 = min(max(o2 * balG2 + balO2, 0), 4095)
+        }
+        if fallVal != 0 || fallMax != 4095 {
+            o0 = min(o0 + fallVal, fallMax)
+            o1 = min(o1 + fallVal, fallMax)
+            o2 = min(o2 + fallVal, fallMax)
+        }
+        if let tp = tonePtr {
+            let n = (o0 + o1 + o2) * (1.0 / 3.0)
+            let i0 = min(max(Int(n), 0), 4094)
+            let frac = n - Float(i0)
+            let dn = tp[i0] + frac * (tp[i0 + 1] - tp[i0]) - n
+            o0 = min(max(o0 + dn, 0), 4095)
+            o1 = min(max(o1 + dn, 0), 4095)
+            o2 = min(max(o2 + dn, 0), 4095)
+        }
+        if contrast != 0 {
+            let ck = contrast * 0.001
+            o0 = min(max((o0 - contrastPivot) * ck + contrastPivot, 0), 4095)
+            o1 = min(max((o1 - contrastPivot) * ck + contrastPivot, 0), 4095)
+            o2 = min(max((o2 - contrastPivot) * ck + contrastPivot, 0), 4095)
+        }
+        if hasOff {
+            o0 = min(max(o0 + off0, 0), 4095)
+            o1 = min(max(o1 + off1, 0), 4095)
+            o2 = min(max(o2 + off2, 0), 4095)
+        }
+        return (o0, o1, o2)
+    }
+
+    public static func unsharpRow(rpd: [Float], w: Int, h: Int, y: Int, sharp: Float) -> [Float] {
+        let stride = 3 * w
+        return [Float](unsafeUninitializedCapacity: stride) { dstBuf, initializedCount in
+            if w > 0 {
+                rpd.withUnsafeBufferPointer { srcBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    let uBase = src.advanced(by: max(0, y - 1) * stride)
+                    let vBase = src.advanced(by: y * stride)
+                    let dBase = src.advanced(by: min(h - 1, y + 1) * stride)
+                    @inline(__always) func vBlur(_ x: Int) -> SIMD4<Float> {
+                        let k = 3 * x
+                        let u = SIMD4<Float>(uBase[k], uBase[k + 1], uBase[k + 2], 0)
+                        let v = SIMD4<Float>(vBase[k], vBase[k + 1], vBase[k + 2], 0)
+                        let d = SIMD4<Float>(dBase[k], dBase[k + 1], dBase[k + 2], 0)
+                        return 0.25 * u + 0.5 * v + 0.25 * d
+                    }
+                    var prev = vBlur(0)
+                    var cur = prev
+                    for x in 0..<w {
+                        let next = (x + 1 < w) ? vBlur(x + 1) : cur
+                        let blur = 0.25 * prev + 0.5 * cur + 0.25 * next
+                        let k = 3 * x
+                        let s0 = vBase[k], s1 = vBase[k + 1], s2 = vBase[k + 2]
+                        dst[k] = min(max(s0 + sharp * (s0 - blur.x), 0), 4095)
+                        dst[k + 1] = min(max(s1 + sharp * (s1 - blur.y), 0), 4095)
+                        dst[k + 2] = min(max(s2 + sharp * (s2 - blur.z), 0), 4095)
+                        prev = cur
+                        cur = next
+                    }
+                }
+            }
+            initializedCount = stride
+        }
     }
 
     public static func renderOem(
@@ -505,26 +706,16 @@ public enum Colour {
         let fallField = falloff?.field(width: w, height: h)
         let contrast = adj?.contrastSlope ?? 0
         let off = adj?.offsets
+        let hasOff = off != nil
+        let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
         let sharp = adj?.sharpAmount ?? 0
+        let fm = FastMatrix3x10(matrix)
 
-        var filtered: [UInt16]?
-        if let nra = nra {
-            var base = [UInt16](repeating: 0, count: h * w * 3)
-            base.withUnsafeMutableBufferPointer { dst in
-                parallelRows(h) { y in
-                    let rOff = y * w * 3
-                    for x in 0..<w {
-                        let p = rOff + x * 3
-                        let o = rpdBase(rgb.data[p], rgb.data[p + 1], rgb.data[p + 2], matrix, lut)
-                        dst[p] = UInt16(o.0 + 0.5)
-                        dst[p + 1] = UInt16(o.1 + 0.5)
-                        dst[p + 2] = UInt16(o.2 + 0.5)
-                    }
-                }
-            }
-            nra.apply(&base, width: w, height: h)
-            filtered = base
-        }
+        let bakedScp = bakeScpAndBal(scpF: scpF, scpU: scpU, bal: bal)
+        let hasBakedScp = bakedScp != nil
+        let hasBalOnly = !hasBakedScp && bal != nil
+        let balG0 = bal?.gain[0] ?? 1, balG1 = bal?.gain[1] ?? 1, balG2 = bal?.gain[2] ?? 1
+        let balO0 = bal?.offset[0] ?? 0, balO1 = bal?.offset[1] ?? 0, balO2 = bal?.offset[2] ?? 0
 
         let pointTone: [Float]? = if case .point(let t) = tone { t } else { nil }
         let deferTone: Bool
@@ -533,27 +724,175 @@ public enum Colour {
         default: deferTone = false
         }
 
-        var rpdBuf = [Float](repeating: 0, count: h * w * 3)
-        rpdBuf.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let rOff = y * w * 3
-                for x in 0..<w {
-                    let p = rOff + x * 3
-                    let base: (Float, Float, Float)
-                    if let f = filtered {
-                        base = (Float(f[p]), Float(f[p + 1]), Float(f[p + 2]))
-                    } else {
-                        base = rpdBase(rgb.data[p], rgb.data[p + 1], rgb.data[p + 2], matrix, lut)
+        let fallMax = fallField?.maxVal ?? 4095
+        let fallCx = fallField?.cx ?? 0
+        let fallCy = fallField?.cy ?? 0
+        let fallMaxIdx = (fallField?.byRadius.count ?? 1) - 1
+
+        // Fast fused path: skip 72 MB rpdBuf allocation completely
+        if nra == nil && !deferTone && sharp == 0 {
+            let n3 = h * w * 3
+            let tblN = table.n
+            let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+                rgb.data.withUnsafeBufferPointer { srcBuf in
+                    lut.withUnsafeBufferPointer { lutBuf in
+                        table.data4.withUnsafeBufferPointer { tblBuf in
+                            let scp0Arr = bakedScp?[0] ?? []
+                            let scp1Arr = bakedScp?[1] ?? []
+                            let scp2Arr = bakedScp?[2] ?? []
+                            let fallArr = fallField?.byRadius ?? []
+                            let toneArr = pointTone ?? []
+                            scp0Arr.withUnsafeBufferPointer { s0B in
+                                scp1Arr.withUnsafeBufferPointer { s1B in
+                                    scp2Arr.withUnsafeBufferPointer { s2B in
+                                        fallArr.withUnsafeBufferPointer { fB in
+                                            toneArr.withUnsafeBufferPointer { tB in
+                                                guard let src = srcBuf.baseAddress,
+                                                      let lutPtr = lutBuf.baseAddress,
+                                                      let tblPtr = tblBuf.baseAddress,
+                                                      let dst = dstBuf.baseAddress else { return }
+                                                let s0Ptr = hasBakedScp ? s0B.baseAddress : nil
+                                                let s1Ptr = hasBakedScp ? s1B.baseAddress : nil
+                                                let s2Ptr = hasBakedScp ? s2B.baseAddress : nil
+                                                let fallPtr = fallField != nil ? fB.baseAddress : nil
+                                                let tonePtr = pointTone != nil ? tB.baseAddress : nil
+                                                parallelRows(h) { y in
+                                                    let rOff = y * w * 3
+                                                    let dy = Float(y - fallCy)
+                                                    let dy2 = dy * dy
+                                                    for x in 0..<w {
+                                                        let p = rOff + x * 3
+                                                        let d0 = densityLutFast(src[p], lutPtr)
+                                                        let d1 = densityLutFast(src[p + 1], lutPtr)
+                                                        let d2 = densityLutFast(src[p + 2], lutPtr)
+                                                        let base = fm.eval(d0, d1, d2)
+                                                        let fVal: Float = fallPtr != nil ? fallField!.atFast(ptr: fallPtr!, maxIdx: fallMaxIdx, dx: Float(x - fallCx), dy2: dy2) : 0
+                                                        var v = applyAfterFast(
+                                                            base,
+                                                            hasBakedScp: hasBakedScp, scp0: s0Ptr, scp1: s1Ptr, scp2: s2Ptr,
+                                                            hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
+                                                            fallVal: fVal, fallMax: fallMax,
+                                                            tonePtr: tonePtr,
+                                                            contrast: contrast, hasOff: hasOff, off0: off0, off1: off1, off2: off2
+                                                        )
+                                                        if grey {
+                                                            let mean = (v.0 + v.1 + v.2) * (1.0 / 3.0)
+                                                            v = (mean, mean, mean)
+                                                        }
+                                                        let s = Table3D.lookup4(ptr: tblPtr, n: tblN, v.0 / 4095.0, v.1 / 4095.0, v.2 / 4095.0)
+                                                        dst[p] = toU16(s.0)
+                                                        dst[p + 1] = toU16(s.1)
+                                                        dst[p + 2] = toU16(s.2)
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    let fv: (Float, Float) = fallField.map { ($0.at(x: x, y: y), $0.maxVal) } ?? (0, 4095)
-                    let v = deferTone
-                        ? rpdAfter(base, contrast: 0, scpF: scpF, scpU: scpU, bal: bal, fall: fv, tone: nil, off: nil)
-                        : rpdAfter(base, contrast: contrast, scpF: scpF, scpU: scpU, bal: bal, fall: fv, tone: pointTone, off: off)
-                    dst[p] = v.0
-                    dst[p + 1] = v.1
-                    dst[p + 2] = v.2
+                }
+                initializedCount = n3
+            }
+            return ImageU16(rows: h, cols: w, channels: 3, data: outData)
+        }
+
+        var filtered: [UInt16]?
+        if let nra = nra {
+            let n3 = h * w * 3
+            var base = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+                rgb.data.withUnsafeBufferPointer { srcBuf in
+                    lut.withUnsafeBufferPointer { lutBuf in
+                        guard let src = srcBuf.baseAddress, let lutPtr = lutBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                        parallelRows(h) { y in
+                            let rOff = y * w * 3
+                            for x in 0..<w {
+                                let p = rOff + x * 3
+                                let o = fm.eval(
+                                    densityLutFast(src[p], lutPtr),
+                                    densityLutFast(src[p + 1], lutPtr),
+                                    densityLutFast(src[p + 2], lutPtr)
+                                )
+                                dst[p] = UInt16(o.0 + 0.5)
+                                dst[p + 1] = UInt16(o.1 + 0.5)
+                                dst[p + 2] = UInt16(o.2 + 0.5)
+                            }
+                        }
+                    }
+                }
+                initializedCount = n3
+            }
+            nra.apply(&base, width: w, height: h)
+            filtered = base
+        }
+
+        let n3 = h * w * 3
+        var rpdBuf = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+            rgb.data.withUnsafeBufferPointer { srcBuf in
+                lut.withUnsafeBufferPointer { lutBuf in
+                    let filtArr = filtered ?? []
+                    let scp0Arr = bakedScp?[0] ?? []
+                    let scp1Arr = bakedScp?[1] ?? []
+                    let scp2Arr = bakedScp?[2] ?? []
+                    let fallArr = fallField?.byRadius ?? []
+                    let toneArr = (!deferTone ? pointTone : nil) ?? []
+                    filtArr.withUnsafeBufferPointer { filtB in
+                        scp0Arr.withUnsafeBufferPointer { s0B in
+                            scp1Arr.withUnsafeBufferPointer { s1B in
+                                scp2Arr.withUnsafeBufferPointer { s2B in
+                                    fallArr.withUnsafeBufferPointer { fB in
+                                        toneArr.withUnsafeBufferPointer { tB in
+                                            guard let src = srcBuf.baseAddress,
+                                                  let lutPtr = lutBuf.baseAddress,
+                                                  let dst = dstBuf.baseAddress else { return }
+                                            let filtPtr = filtered != nil ? filtB.baseAddress : nil
+                                            let s0Ptr = hasBakedScp ? s0B.baseAddress : nil
+                                            let s1Ptr = hasBakedScp ? s1B.baseAddress : nil
+                                            let s2Ptr = hasBakedScp ? s2B.baseAddress : nil
+                                            let fallPtr = fallField != nil ? fB.baseAddress : nil
+                                            let tonePtr = (!deferTone && pointTone != nil) ? tB.baseAddress : nil
+                                            let effContrast = deferTone ? 0 : contrast
+                                            let effHasOff = deferTone ? false : hasOff
+                                            parallelRows(h) { y in
+                                                let rOff = y * w * 3
+                                                let dy = Float(y - fallCy)
+                                                let dy2 = dy * dy
+                                                for x in 0..<w {
+                                                    let p = rOff + x * 3
+                                                    let base: (Float, Float, Float)
+                                                    if let fp = filtPtr {
+                                                        base = (Float(fp[p]), Float(fp[p + 1]), Float(fp[p + 2]))
+                                                    } else {
+                                                        base = fm.eval(
+                                                            densityLutFast(src[p], lutPtr),
+                                                            densityLutFast(src[p + 1], lutPtr),
+                                                            densityLutFast(src[p + 2], lutPtr)
+                                                        )
+                                                    }
+                                                    let fVal: Float = fallPtr != nil ? fallField!.atFast(ptr: fallPtr!, maxIdx: fallMaxIdx, dx: Float(x - fallCx), dy2: dy2) : 0
+                                                    let v = applyAfterFast(
+                                                        base,
+                                                        hasBakedScp: hasBakedScp, scp0: s0Ptr, scp1: s1Ptr, scp2: s2Ptr,
+                                                        hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
+                                                        fallVal: fVal, fallMax: fallMax,
+                                                        tonePtr: tonePtr,
+                                                        contrast: effContrast, hasOff: effHasOff, off0: off0, off1: off1, off2: off2
+                                                    )
+                                                    dst[p] = v.0
+                                                    dst[p + 1] = v.1
+                                                    dst[p + 2] = v.2
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            initializedCount = n3
         }
 
         if deferTone {
@@ -563,53 +902,99 @@ public enum Colour {
             case .pfd(let t): pfdTone(&rpdBuf, width: w, height: h, tone: t)
             default: break
             }
-            if contrast != 0 || off != nil {
+            if contrast != 0 || hasOff {
                 rpdBuf.withUnsafeMutableBufferPointer { buf in
+                    guard let ptr = buf.baseAddress else { return }
+                    let ck = contrast * 0.001
                     parallelRows(h) { y in
                         let rOff = y * w * 3
                         for x in 0..<w {
                             let p = rOff + x * 3
-                            let v = rpdUser((buf[p], buf[p + 1], buf[p + 2]), contrast: contrast, off: off)
-                            buf[p] = v.0
-                            buf[p + 1] = v.1
-                            buf[p + 2] = v.2
+                            var v0 = ptr[p], v1 = ptr[p + 1], v2 = ptr[p + 2]
+                            if contrast != 0 {
+                                v0 = min(max((v0 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                                v1 = min(max((v1 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                                v2 = min(max((v2 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                            }
+                            if hasOff {
+                                v0 = min(max(v0 + off0, 0), 4095)
+                                v1 = min(max(v1 + off1, 0), 4095)
+                                v2 = min(max(v2 + off2, 0), 4095)
+                            }
+                            ptr[p] = v0
+                            ptr[p + 1] = v1
+                            ptr[p + 2] = v2
                         }
                     }
                 }
             }
         }
 
-        var out = ImageU16(rows: h, cols: w, channels: 3)
-        out.data.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let rowSlice: [Float]
-                let useRow: Bool
-                if sharp != 0 {
-                    rowSlice = unsharpRow(rpd: rpdBuf, w: w, h: h, y: y, sharp: sharp)
-                    useRow = true
-                } else {
-                    rowSlice = []
-                    useRow = false
-                }
-                let rOff = y * w * 3
-                for x in 0..<w {
-                    let baseIdx = useRow ? 3 * x : rOff + 3 * x
-                    var p0 = useRow ? rowSlice[baseIdx] : rpdBuf[baseIdx]
-                    var p1 = useRow ? rowSlice[baseIdx + 1] : rpdBuf[baseIdx + 1]
-                    var p2 = useRow ? rowSlice[baseIdx + 2] : rpdBuf[baseIdx + 2]
-                    if grey {
-                        let mean = (p0 + p1 + p2) / 3.0
-                        p0 = mean; p1 = mean; p2 = mean
+        let tblN = table.n
+        let stride = 3 * w
+        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+            rpdBuf.withUnsafeBufferPointer { rpdB in
+                table.data4.withUnsafeBufferPointer { tblBuf in
+                    guard let rpdPtr = rpdB.baseAddress,
+                          let tblPtr = tblBuf.baseAddress,
+                          let dst = dstBuf.baseAddress else { return }
+                    parallelRows(h) { y in
+                        let rOff = y * stride
+                        if sharp != 0 {
+                            let uBase = rpdPtr.advanced(by: max(0, y - 1) * stride)
+                            let vBase = rpdPtr.advanced(by: rOff)
+                            let dBase = rpdPtr.advanced(by: min(h - 1, y + 1) * stride)
+                            @inline(__always) func vBlur(_ x: Int) -> SIMD4<Float> {
+                                let k = 3 * x
+                                let u = SIMD4<Float>(uBase[k], uBase[k + 1], uBase[k + 2], 0)
+                                let v = SIMD4<Float>(vBase[k], vBase[k + 1], vBase[k + 2], 0)
+                                let d = SIMD4<Float>(dBase[k], dBase[k + 1], dBase[k + 2], 0)
+                                return 0.25 * u + 0.5 * v + 0.25 * d
+                            }
+                            var prev = vBlur(0)
+                            var cur = prev
+                            for x in 0..<w {
+                                let next = (x + 1 < w) ? vBlur(x + 1) : cur
+                                let blur = 0.25 * prev + 0.5 * cur + 0.25 * next
+                                let k = 3 * x
+                                let s0 = vBase[k], s1 = vBase[k + 1], s2 = vBase[k + 2]
+                                var p0 = min(max(s0 + sharp * (s0 - blur.x), 0), 4095)
+                                var p1 = min(max(s1 + sharp * (s1 - blur.y), 0), 4095)
+                                var p2 = min(max(s2 + sharp * (s2 - blur.z), 0), 4095)
+                                prev = cur
+                                cur = next
+                                if grey {
+                                    let mean = (p0 + p1 + p2) * (1.0 / 3.0)
+                                    p0 = mean; p1 = mean; p2 = mean
+                                }
+                                let s = Table3D.lookup4(ptr: tblPtr, n: tblN, p0 / 4095.0, p1 / 4095.0, p2 / 4095.0)
+                                let outIdx = rOff + k
+                                dst[outIdx] = toU16(s.0)
+                                dst[outIdx + 1] = toU16(s.1)
+                                dst[outIdx + 2] = toU16(s.2)
+                            }
+                        } else {
+                            for x in 0..<w {
+                                let idx = rOff + 3 * x
+                                var p0 = rpdPtr[idx]
+                                var p1 = rpdPtr[idx + 1]
+                                var p2 = rpdPtr[idx + 2]
+                                if grey {
+                                    let mean = (p0 + p1 + p2) * (1.0 / 3.0)
+                                    p0 = mean; p1 = mean; p2 = mean
+                                }
+                                let s = Table3D.lookup4(ptr: tblPtr, n: tblN, p0 / 4095.0, p1 / 4095.0, p2 / 4095.0)
+                                dst[idx] = toU16(s.0)
+                                dst[idx + 1] = toU16(s.1)
+                                dst[idx + 2] = toU16(s.2)
+                            }
+                        }
                     }
-                    let s = table.lookup(p0 / 4095.0, p1 / 4095.0, p2 / 4095.0)
-                    let outIdx = rOff + 3 * x
-                    dst[outIdx] = toU16(s.0)
-                    dst[outIdx + 1] = toU16(s.1)
-                    dst[outIdx + 2] = toU16(s.2)
                 }
             }
+            initializedCount = n3
         }
-        return out
+        return ImageU16(rows: h, cols: w, channels: 3, data: outData)
     }
 
     public static func rpdField(
@@ -626,35 +1011,95 @@ public enum Colour {
         if h == 0 || w == 0 { return [] }
         let contrast = adj?.contrastSlope ?? 0
         let off = adj?.offsets
+        let hasOff = off != nil
+        let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
         let sharp = adj?.sharpAmount ?? 0
+        let fm = FastMatrix3x10(matrix)
+        let bakedScp = bakeScpAndBal(scpF: scpF, scpU: scpU, bal: bal)
+        let hasBakedScp = bakedScp != nil
+        let hasBalOnly = !hasBakedScp && bal != nil
+        let balG0 = bal?.gain[0] ?? 1, balG1 = bal?.gain[1] ?? 1, balG2 = bal?.gain[2] ?? 1
+        let balO0 = bal?.offset[0] ?? 0, balO1 = bal?.offset[1] ?? 0, balO2 = bal?.offset[2] ?? 0
 
-        var rpd = [Float](repeating: 0, count: h * w * 3)
-        rpd.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let rOff = y * w * 3
-                for x in 0..<w {
-                    let p = rOff + 3 * x
-                    let b = rpdBase(rgb.data[p], rgb.data[p + 1], rgb.data[p + 2], matrix, lut)
-                    let v = rpdAfter(b, contrast: contrast, scpF: scpF, scpU: scpU, bal: bal, fall: (0, 4095), tone: nil, off: off)
-                    dst[p] = v.0
-                    dst[p + 1] = v.1
-                    dst[p + 2] = v.2
+        let n3 = h * w * 3
+        let rpd = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+            rgb.data.withUnsafeBufferPointer { srcBuf in
+                lut.withUnsafeBufferPointer { lutBuf in
+                    let scp0Arr = bakedScp?[0] ?? []
+                    let scp1Arr = bakedScp?[1] ?? []
+                    let scp2Arr = bakedScp?[2] ?? []
+                    scp0Arr.withUnsafeBufferPointer { s0B in
+                        scp1Arr.withUnsafeBufferPointer { s1B in
+                            scp2Arr.withUnsafeBufferPointer { s2B in
+                                guard let src = srcBuf.baseAddress, let lutPtr = lutBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                                let s0Ptr = hasBakedScp ? s0B.baseAddress : nil
+                                let s1Ptr = hasBakedScp ? s1B.baseAddress : nil
+                                let s2Ptr = hasBakedScp ? s2B.baseAddress : nil
+                                parallelRows(h) { y in
+                                    let rOff = y * w * 3
+                                    for x in 0..<w {
+                                        let p = rOff + 3 * x
+                                        let b = fm.eval(
+                                            densityLutFast(src[p], lutPtr),
+                                            densityLutFast(src[p + 1], lutPtr),
+                                            densityLutFast(src[p + 2], lutPtr)
+                                        )
+                                        let v = applyAfterFast(
+                                            b,
+                                            hasBakedScp: hasBakedScp, scp0: s0Ptr, scp1: s1Ptr, scp2: s2Ptr,
+                                            hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
+                                            fallVal: 0, fallMax: 4095,
+                                            tonePtr: nil,
+                                            contrast: contrast, hasOff: hasOff, off0: off0, off1: off1, off2: off2
+                                        )
+                                        dst[p] = v.0
+                                        dst[p + 1] = v.1
+                                        dst[p + 2] = v.2
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
+            initializedCount = n3
         }
         if sharp == 0 { return rpd }
 
-        var sharpOut = [Float](repeating: 0, count: h * w * 3)
-        sharpOut.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let row = unsharpRow(rpd: rpd, w: w, h: h, y: y, sharp: sharp)
-                let rOff = y * w * 3
-                for k in 0..<(3 * w) {
-                    dst[rOff + k] = row[k]
+        let stride = 3 * w
+        return [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+            rpd.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rOff = y * stride
+                    let uBase = src.advanced(by: max(0, y - 1) * stride)
+                    let vBase = src.advanced(by: rOff)
+                    let dBase = src.advanced(by: min(h - 1, y + 1) * stride)
+                    let outRow = dst.advanced(by: rOff)
+                    @inline(__always) func vBlur(_ x: Int) -> SIMD4<Float> {
+                        let k = 3 * x
+                        let u = SIMD4<Float>(uBase[k], uBase[k + 1], uBase[k + 2], 0)
+                        let v = SIMD4<Float>(vBase[k], vBase[k + 1], vBase[k + 2], 0)
+                        let d = SIMD4<Float>(dBase[k], dBase[k + 1], dBase[k + 2], 0)
+                        return 0.25 * u + 0.5 * v + 0.25 * d
+                    }
+                    var prev = vBlur(0)
+                    var cur = prev
+                    for x in 0..<w {
+                        let next = (x + 1 < w) ? vBlur(x + 1) : cur
+                        let blur = 0.25 * prev + 0.5 * cur + 0.25 * next
+                        let k = 3 * x
+                        let s0 = vBase[k], s1 = vBase[k + 1], s2 = vBase[k + 2]
+                        outRow[k] = min(max(s0 + sharp * (s0 - blur.x), 0), 4095)
+                        outRow[k + 1] = min(max(s1 + sharp * (s1 - blur.y), 0), 4095)
+                        outRow[k + 2] = min(max(s2 + sharp * (s2 - blur.z), 0), 4095)
+                        prev = cur
+                        cur = next
+                    }
                 }
             }
+            initializedCount = n3
         }
-        return sharpOut
     }
 
     public static func toGrey(_ rgb: ImageU16) -> PlaneU16 {
@@ -678,9 +1123,32 @@ public enum Colour {
     private static func pfdTone(_ rpd: inout [Float], width w: Int, height h: Int, tone t: [Float]) {
         guard w > 0, h > 0 else { return }
         let lut = t.prefix(4096).map { Int16(min(max(floor($0 + 0.5), 0), 4095)) }
-        var px = rpd.map { Int32(min(max($0 + 0.5, 0), 4095)) }
+        let n3 = w * h * 3
+        let rowStride = w * 3
+        var px = [Int32](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+            rpd.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let off = y * rowStride
+                    for i in 0..<rowStride {
+                        dst[off + i] = Int32(min(max(src[off + i] + 0.5, 0), 4095))
+                    }
+                }
+            }
+            initializedCount = n3
+        }
         Pfd.defaultConfig.apply(&px, width: w, height: h, lut: lut)
-        for i in 0..<rpd.count { rpd[i] = Float(px[i]) }
+        rpd.withUnsafeMutableBufferPointer { dstBuf in
+            px.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let off = y * rowStride
+                    for i in 0..<rowStride {
+                        dst[off + i] = Float(src[off + i])
+                    }
+                }
+            }
+        }
     }
 
     private static func astTone(_ rpd: inout [Float], width w: Int, height h: Int, tone t: [Float]) {
@@ -708,23 +1176,36 @@ public enum Colour {
     private static func citrasTone(_ rpd: inout [Float], width w: Int, height h: Int, tone t: [Float]) {
         guard w > 0, h > 0 else { return }
         let pxCount = w * h
-        var n = [Int16](repeating: 0, count: pxCount)
-        for i in 0..<pxCount {
-            let p = i * 3
-            let s = Int32(rpd[p] + 0.5) + Int32(rpd[p + 1] + 0.5) + Int32(rpd[p + 2] + 0.5)
-            n[i] = Int16((s + 1) / 3)
+        let n = [Int16](unsafeUninitializedCapacity: pxCount) { dstBuf, initializedCount in
+            rpd.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rowBase = y * w
+                    for x in 0..<w {
+                        let i = rowBase + x
+                        let p = i * 3
+                        let s = Int32(src[p] + 0.5) + Int32(src[p + 1] + 0.5) + Int32(src[p + 2] + 0.5)
+                        dst[i] = Int16((s + 1) / 3)
+                    }
+                }
+            }
+            initializedCount = pxCount
         }
         let lut = t.prefix(4096).map { Int16(min(max(floor($0 + 0.5), 0), 4095)) }
         let delta = Citras.defaultConfig.delta(neutral: n, width: w, height: h, lut: lut)
         rpd.withUnsafeMutableBufferPointer { buf in
-            parallelRows(h) { y in
-                for x in 0..<w {
-                    let idx = y * w + x
-                    let dv = Float(delta[idx])
-                    let p = idx * 3
-                    buf[p] = min(max(buf[p] + dv, 0), 4095)
-                    buf[p + 1] = min(max(buf[p + 1] + dv, 0), 4095)
-                    buf[p + 2] = min(max(buf[p + 2] + dv, 0), 4095)
+            delta.withUnsafeBufferPointer { dBuf in
+                guard let ptr = buf.baseAddress, let dPtr = dBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rowBase = y * w
+                    for x in 0..<w {
+                        let idx = rowBase + x
+                        let dv = Float(dPtr[idx])
+                        let p = idx * 3
+                        ptr[p] = min(max(ptr[p] + dv, 0), 4095)
+                        ptr[p + 1] = min(max(ptr[p + 1] + dv, 0), 4095)
+                        ptr[p + 2] = min(max(ptr[p + 2] + dv, 0), 4095)
+                    }
                 }
             }
         }

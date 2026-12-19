@@ -112,39 +112,84 @@ public final class Nra {
         let half = Self.windowSize / 2
         let pw = w + 2 * half
         let ph = h + 2 * half
-        let planes: [[UInt16]] = (0..<3).map { b in
-            var p = [UInt16](repeating: 0, count: pw * ph)
-            for py in 0..<ph {
-                let y = min(max(py - half, 0), h - 1)
-                let pOff = py * pw
-                for px in 0..<pw {
-                    let x = min(max(px - half, 0), w - 1)
-                    p[pOff + px] = rgb[(y * w + x) * 3 + b]
+        let linOffsets: [Int] = offsets.map { $0.0 * pw + $0.1 }
+        let tapCount = linOffsets.count
+        let centerOff = half * pw + half
+        let recip: [UInt64] = (0..<(tapCount + 1)).map { ((1 &<< 30) / UInt64($0 + 1)) + 1 }
+        let maxCode = Self.codes - 1
+
+        var padded = [UInt16](repeating: 0, count: pw * ph)
+        for b in 0..<3 {
+            rgb.withUnsafeBufferPointer { srcBuf in
+                padded.withUnsafeMutableBufferPointer { pBuf in
+                    guard let src = srcBuf.baseAddress, let pDst = pBuf.baseAddress else { return }
+                    parallelRows(ph) { py in
+                        let y = min(max(py - half, 0), h - 1)
+                        let srcRow = src.advanced(by: y * w * 3 + b)
+                        let dstRow = pDst.advanced(by: py * pw)
+                        let firstVal = srcRow[0]
+                        for px in 0..<half { dstRow[px] = firstVal }
+                        for x in 0..<w { dstRow[half + x] = srcRow[x * 3] }
+                        let lastVal = srcRow[(w - 1) * 3]
+                        for px in (half + w)..<pw { dstRow[px] = lastVal }
+                    }
                 }
             }
-            return p
-        }
-        let recip: [UInt64] = (0..<(offsets.count + 1)).map { ((1 &<< 30) / UInt64($0 + 1)) + 1 }
-        rgb.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let rowOff = y * w * 3
-                for x in 0..<w {
-                    for b in 0..<3 {
-                        let p = planes[b]
-                        let c = p[(y + half) * pw + x + half]
-                        let s = Int32(sigmaAt(b, c))
-                        if s == 0 { continue }
-                        var sum = UInt32(c)
-                        var n = 0
-                        for (dy, dx) in offsets {
-                            let v = p[(y + dy) * pw + x + dx]
-                            let d = Int32(v) - Int32(c)
-                            if d < s && d > -s {
-                                sum += UInt32(v)
-                                n += 1
+            let sigTable = sigma[b]
+            rgb.withUnsafeMutableBufferPointer { dstBuf in
+                padded.withUnsafeBufferPointer { pBuf in
+                    sigTable.withUnsafeBufferPointer { sigBuf in
+                        linOffsets.withUnsafeBufferPointer { offBuf in
+                            recip.withUnsafeBufferPointer { recBuf in
+                                guard let dst = dstBuf.baseAddress,
+                                      let pBase = pBuf.baseAddress,
+                                      let sigBase = sigBuf.baseAddress,
+                                      let offPtr = offBuf.baseAddress,
+                                      let recPtr = recBuf.baseAddress else { return }
+                                parallelRows(h) { y in
+                                    let rowOff = y * w * 3 + b
+                                    let pRowOff = y * pw
+                                    for x in 0..<w {
+                                        let baseIdx = pRowOff + x
+                                        let c16 = pBase[baseIdx + centerOff]
+                                        let s = Int32(sigBase[min(Int(c16), maxCode)])
+                                        if s == 0 { continue }
+                                        let c = Int32(c16)
+                                        let lo = c - s
+                                        let hi = c + s
+                                        let loV = SIMD4<Int32>(repeating: lo)
+                                        let hiV = SIMD4<Int32>(repeating: hi)
+                                        let ones = SIMD4<Int32>(repeating: 1)
+                                        var sumV = SIMD4<Int32>.zero
+                                        var cntV = SIMD4<Int32>.zero
+                                        var k = 0
+                                        while k + 3 < tapCount {
+                                            let v = SIMD4<Int32>(
+                                                Int32(pBase[baseIdx + offPtr[k]]),
+                                                Int32(pBase[baseIdx + offPtr[k + 1]]),
+                                                Int32(pBase[baseIdx + offPtr[k + 2]]),
+                                                Int32(pBase[baseIdx + offPtr[k + 3]])
+                                            )
+                                            let mask = (v .> loV) .& (v .< hiV)
+                                            sumV &+= SIMD4<Int32>.zero.replacing(with: v, where: mask)
+                                            cntV &+= SIMD4<Int32>.zero.replacing(with: ones, where: mask)
+                                            k += 4
+                                        }
+                                        var sum = UInt32(c) &+ UInt32(sumV.wrappedSum())
+                                        var n = Int(cntV.wrappedSum())
+                                        while k < tapCount {
+                                            let v = Int32(pBase[baseIdx + offPtr[k]])
+                                            if v > lo && v < hi {
+                                                sum &+= UInt32(v)
+                                                n += 1
+                                            }
+                                            k += 1
+                                        }
+                                        dst[rowOff + x * 3] = UInt16((UInt64(sum) * 4 * recPtr[n]) >> 32)
+                                    }
+                                }
                             }
                         }
-                        dst[rowOff + x * 3 + b] = UInt16((UInt64(sum) * 4 * recip[n]) >> 32)
                     }
                 }
             }
@@ -259,11 +304,11 @@ public struct Citras {
         return t
     }
 
-    private static func upsampleLine(_ s: [Int32], factor f: Int, out: inout [Int32], offset outBase: Int) {
-        let n = s.count
+    @inline(__always)
+    private static func upsampleLinePtr(_ s: UnsafePointer<Int32>, count n: Int, factor f: Int, out: UnsafeMutablePointer<Int32>) {
         if n < 2 {
-            let fill = s.first ?? 0
-            for i in 0..<(n * f) { out[outBase + i] = fill }
+            let fill = n > 0 ? s[0] : 0
+            for i in 0..<(n * f) { out[i] = fill }
             return
         }
         let fi = Int32(f)
@@ -277,7 +322,7 @@ public struct Citras {
             for _ in 0..<count {
                 acc += d
                 o -= 1
-                out[outBase + o] = acc / twoF
+                out[o] = acc / twoF
             }
         }
         emit(half + fi)
@@ -297,20 +342,89 @@ public struct Citras {
     private static func upsample(_ img: [Int32], w: Int, h: Int, f: Int) -> [Int32] {
         let wf = w * f
         let hf = h * f
-        var rows = [Int32](repeating: 0, count: wf * h)
-        for y in 0..<h {
-            let s = Array(img[(y * w)..<((y + 1) * w)])
-            upsampleLine(s, factor: f, out: &rows, offset: y * wf)
+        if wf == 0 || hf == 0 { return [] }
+        let rows = [Int32](unsafeUninitializedCapacity: wf * h) { dstBuf, initializedCount in
+            img.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    upsampleLinePtr(src.advanced(by: y * w), count: w, factor: f, out: dst.advanced(by: y * wf))
+                }
+            }
+            initializedCount = wf * h
         }
-        var out = [Int32](repeating: 0, count: wf * hf)
-        var col = [Int32](repeating: 0, count: h)
-        var colOut = [Int32](repeating: 0, count: hf)
-        for x in 0..<wf {
-            for y in 0..<h { col[y] = rows[y * wf + x] }
-            upsampleLine(col, factor: f, out: &colOut, offset: 0)
-            for y in 0..<hf { out[y * wf + x] = colOut[y] }
+        let stripW = 64
+        let numStrips = (wf + stripW - 1) / stripW
+        let fi = Int32(f)
+        let half = Int32(f / 2)
+        let twoF = 2 * fi
+        return [Int32](unsafeUninitializedCapacity: wf * hf) { dstBuf, initializedCount in
+            rows.withUnsafeBufferPointer { rowsBuf in
+                guard let rPtr = rowsBuf.baseAddress, let outPtr = dstBuf.baseAddress else { return }
+                parallelRows(numStrips, minChunk: 1) { stripIdx in
+                    let x0 = stripIdx * stripW
+                    let x1 = min(x0 + stripW, wf)
+                    let sw = x1 - x0
+                    if h < 2 {
+                        if h == 1 {
+                            let srcRow = rPtr.advanced(by: x0)
+                            for y in 0..<hf {
+                                let dstRow = outPtr.advanced(by: y * wf + x0)
+                                for dx in 0..<sw { dstRow[dx] = srcRow[dx] }
+                            }
+                        }
+                        return
+                    }
+                    var prev = [Int32](repeating: 0, count: sw)
+                    var d = [Int32](repeating: 0, count: sw)
+                    var acc = [Int32](repeating: 0, count: sw)
+                    prev.withUnsafeMutableBufferPointer { prevB in
+                        d.withUnsafeMutableBufferPointer { dB in
+                            acc.withUnsafeMutableBufferPointer { accB in
+                                guard let pBuf = prevB.baseAddress, let dBuf = dB.baseAddress, let aBuf = accB.baseAddress else { return }
+                                let rPrev = rPtr.advanced(by: (h - 2) * wf + x0)
+                                let rLast = rPtr.advanced(by: (h - 1) * wf + x0)
+                                for dx in 0..<sw {
+                                    let pv = rPrev[dx]
+                                    let lv = rLast[dx]
+                                    let dv = (pv - lv) * 2
+                                    pBuf[dx] = pv
+                                    dBuf[dx] = dv
+                                    aBuf[dx] = lv * twoF - dv * half - dv / 2 + fi
+                                }
+                                var o = hf
+                                @inline(__always) func emit(_ count: Int) {
+                                    for _ in 0..<count {
+                                        o -= 1
+                                        let dstRow = outPtr.advanced(by: o * wf + x0)
+                                        for dx in 0..<sw {
+                                            let a = aBuf[dx] + dBuf[dx]
+                                            aBuf[dx] = a
+                                            dstRow[dx] = a / twoF
+                                        }
+                                    }
+                                }
+                                emit(Int(half + fi))
+                                if h >= 3 {
+                                    for k in 1...(h - 2) {
+                                        let rS1 = rPtr.advanced(by: (h - 2 - k) * wf + x0)
+                                        for dx in 0..<sw {
+                                            let s1 = rS1[dx]
+                                            let nd = (s1 - pBuf[dx]) * 2
+                                            aBuf[dx] += (dBuf[dx] - nd) / 2
+                                            dBuf[dx] = nd
+                                            pBuf[dx] = s1
+                                        }
+                                        emit(f)
+                                    }
+                                }
+                                emit(Int(half))
+                            }
+                        }
+                    }
+                }
+            }
+            initializedCount = wf * hf
         }
-        return out
     }
 
     public func delta(neutral n: [Int16], width w: Int, height h: Int, lut: [Int16]) -> [Int16] {
@@ -319,73 +433,173 @@ public struct Citras {
         let wl = (w + b - 1) / b
         let hl = (h + b - 1) / b
         let area = Int64(b * b)
-        var low = [Int16](repeating: 0, count: wl * hl)
+        let halfArea = area / 2
+        let fullBx = w / b
+        let fullBy = h / b
 
-        for by in 0..<hl {
-            for bx in 0..<wl {
-                var s: Int64 = 0
-                for y in (by * b)..<((by + 1) * b) {
-                    let row = Self.mirror(y, h) * w
-                    for x in (bx * b)..<((bx + 1) * b) {
-                        s += Int64(n[row + Self.mirror(x, w)])
+        let low = [Int16](unsafeUninitializedCapacity: wl * hl) { dstBuf, initializedCount in
+            n.withUnsafeBufferPointer { nBuf in
+                guard let nPtr = nBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(hl) { by in
+                    let dstRow = dst.advanced(by: by * wl)
+                    let yStart = by * b
+                    if by < fullBy {
+                        for bx in 0..<fullBx {
+                            let xStart = bx * b
+                            var s: Int64 = 0
+                            for dy in 0..<b {
+                                let rowPtr = nPtr.advanced(by: (yStart + dy) * w + xStart)
+                                for dx in 0..<b { s += Int64(rowPtr[dx]) }
+                            }
+                            let rounded = s < 0 ? (s - halfArea) : (s + halfArea)
+                            dstRow[bx] = Int16(rounded / area)
+                        }
+                        for bx in fullBx..<wl {
+                            var s: Int64 = 0
+                            for dy in 0..<b {
+                                let rowPtr = nPtr.advanced(by: (yStart + dy) * w)
+                                for x in (bx * b)..<((bx + 1) * b) {
+                                    s += Int64(rowPtr[Self.mirror(x, w)])
+                                }
+                            }
+                            let rounded = s < 0 ? (s - halfArea) : (s + halfArea)
+                            dstRow[bx] = Int16(rounded / area)
+                        }
+                    } else {
+                        for bx in 0..<wl {
+                            var s: Int64 = 0
+                            for y in yStart..<(yStart + b) {
+                                let rowPtr = nPtr.advanced(by: Self.mirror(y, h) * w)
+                                for x in (bx * b)..<((bx + 1) * b) {
+                                    s += Int64(rowPtr[Self.mirror(x, w)])
+                                }
+                            }
+                            let rounded = s < 0 ? (s - halfArea) : (s + halfArea)
+                            dstRow[bx] = Int16(rounded / area)
+                        }
                     }
                 }
-                let rounded = s < 0 ? (s - area / 2) : (s + area / 2)
-                low[by * wl + bx] = Int16(rounded / area)
             }
+            initializedCount = wl * hl
         }
 
         let k = kernel()
+        let kn = k.count
         let r = radius()
-        var rows = [Double](repeating: 0, count: wl * hl)
-        for y in 0..<hl {
-            for x in 0..<wl {
-                var s = 0.0
-                for (j, kv) in k.enumerated() {
-                    s += kv * Double(low[y * wl + Self.mirror(x + j - r, wl)])
+        let rows = [Double](unsafeUninitializedCapacity: wl * hl) { dstBuf, initializedCount in
+            low.withUnsafeBufferPointer { lBuf in
+                k.withUnsafeBufferPointer { kBuf in
+                    guard let lPtr = lBuf.baseAddress, let kPtr = kBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRows(hl) { y in
+                        let srcRow = lPtr.advanced(by: y * wl)
+                        let dstRow = dst.advanced(by: y * wl)
+                        if wl > 2 * r {
+                            for x in 0..<r {
+                                var s = 0.0
+                                for j in 0..<kn { s += kPtr[j] * Double(srcRow[Self.mirror(x + j - r, wl)]) }
+                                dstRow[x] = s
+                            }
+                            for x in r..<(wl - r) {
+                                var s = 0.0
+                                let base = x - r
+                                for j in 0..<kn { s += kPtr[j] * Double(srcRow[base + j]) }
+                                dstRow[x] = s
+                            }
+                            for x in (wl - r)..<wl {
+                                var s = 0.0
+                                for j in 0..<kn { s += kPtr[j] * Double(srcRow[Self.mirror(x + j - r, wl)]) }
+                                dstRow[x] = s
+                            }
+                        } else {
+                            for x in 0..<wl {
+                                var s = 0.0
+                                for j in 0..<kn { s += kPtr[j] * Double(srcRow[Self.mirror(x + j - r, wl)]) }
+                                dstRow[x] = s
+                            }
+                        }
+                    }
                 }
-                rows[y * wl + x] = s
             }
+            initializedCount = wl * hl
         }
-        var ped = [Int16](repeating: 0, count: wl * hl)
-        for y in 0..<hl {
-            for x in 0..<wl {
-                var s = 0.0
-                for (j, kv) in k.enumerated() {
-                    s += kv * rows[Self.mirror(y + j - r, hl) * wl + x]
+
+        let ped = [Int32](unsafeUninitializedCapacity: wl * hl) { dstBuf, initializedCount in
+            rows.withUnsafeBufferPointer { rBuf in
+                k.withUnsafeBufferPointer { kBuf in
+                    guard let rPtr = rBuf.baseAddress, let kPtr = kBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRows(hl) { y in
+                        let dstRow = dst.advanced(by: y * wl)
+                        var srcRows = [Int](repeating: 0, count: kn)
+                        for j in 0..<kn { srcRows[j] = Self.mirror(y + j - r, hl) * wl }
+                        var acc = [Double](repeating: 0, count: wl)
+                        acc.withUnsafeMutableBufferPointer { aBuf in
+                            guard let aPtr = aBuf.baseAddress else { return }
+                            for j in 0..<kn {
+                                let kv = kPtr[j]
+                                let row = rPtr.advanced(by: srcRows[j])
+                                for x in 0..<wl { aPtr[x] += kv * row[x] }
+                            }
+                            for x in 0..<wl {
+                                dstRow[x] = Int32(Int16(aPtr[x].rounded(.toNearestOrAwayFromZero)))
+                            }
+                        }
+                    }
                 }
-                ped[y * wl + x] = Int16(s.rounded(.toNearestOrAwayFromZero))
             }
+            initializedCount = wl * hl
         }
 
         let table = avoidanceTable()
         let gmax = Int64(max(0, maxGradient))
-        var avoid = [UInt8](repeating: minAvoidance, count: wl * hl)
+        var avoid = [Int32](repeating: Int32(minAvoidance), count: wl * hl)
         if hl > 1 && wl > 1 {
-            for y in 0..<(hl - 1) {
-                for x in 0..<(wl - 1) {
-                    let p = Int64(ped[y * wl + x])
-                    let dx = p - Int64(ped[y * wl + x + 1])
-                    let dy = p - Int64(ped[(y + 1) * wl + x])
-                    avoid[y * wl + x] = table[Int(min(dx * dx + dy * dy, gmax))]
+            ped.withUnsafeBufferPointer { pBuf in
+                table.withUnsafeBufferPointer { tBuf in
+                    avoid.withUnsafeMutableBufferPointer { aBuf in
+                        guard let pPtr = pBuf.baseAddress, let tPtr = tBuf.baseAddress, let aPtr = aBuf.baseAddress else { return }
+                        parallelRows(hl - 1) { y in
+                            let rowOff = y * wl
+                            let nextOff = (y + 1) * wl
+                            for x in 0..<(wl - 1) {
+                                let p = Int64(pPtr[rowOff + x])
+                                let dx = p - Int64(pPtr[rowOff + x + 1])
+                                let dy = p - Int64(pPtr[nextOff + x])
+                                aPtr[rowOff + x] = Int32(tPtr[Int(min(dx * dx + dy * dy, gmax))])
+                            }
+                        }
+                    }
                 }
             }
         }
 
-        let pedFull = Self.upsample(ped.map { Int32($0) }, w: wl, h: hl, f: b)
-        let avoidFull = Self.upsample(avoid.map { Int32($0) }, w: wl, h: hl, f: b)
+        let pedFull = Self.upsample(ped, w: wl, h: hl, f: b)
+        let avoidFull = Self.upsample(avoid, w: wl, h: hl, f: b)
         let wf = wl * b
-        var out = [Int16](repeating: 0, count: w * h)
-        for y in 0..<h {
-            for x in 0..<w {
-                let nv = Int32(n[y * w + x])
-                let p = pedFull[y * wf + x]
-                let a = avoidFull[y * wf + x]
-                let idx = Int(min(max(nv - (a * (nv - p) + 50) / 100, 0), 4095))
-                out[y * w + x] = Int16(Int32(lut[idx]) - Int32(idx))
+        return [Int16](unsafeUninitializedCapacity: w * h) { dstBuf, initializedCount in
+            n.withUnsafeBufferPointer { nBuf in
+                pedFull.withUnsafeBufferPointer { pBuf in
+                    avoidFull.withUnsafeBufferPointer { aBuf in
+                        lut.withUnsafeBufferPointer { lBuf in
+                            guard let nPtr = nBuf.baseAddress, let pPtr = pBuf.baseAddress,
+                                  let aPtr = aBuf.baseAddress, let lPtr = lBuf.baseAddress,
+                                  let dst = dstBuf.baseAddress else { return }
+                            parallelRows(h) { y in
+                                let nRow = y * w
+                                let fRow = y * wf
+                                for x in 0..<w {
+                                    let nv = Int32(nPtr[nRow + x])
+                                    let p = pPtr[fRow + x]
+                                    let a = aPtr[fRow + x]
+                                    let idx = Int(min(max(nv - (a * (nv - p) + 50) / 100, 0), 4095))
+                                    dst[nRow + x] = Int16(Int32(lPtr[idx]) - Int32(idx))
+                                }
+                            }
+                        }
+                    }
+                }
             }
+            initializedCount = w * h
         }
-        return out
     }
 }
 
@@ -476,31 +690,64 @@ public struct Pfd {
     }
 
     private static func expand(_ c: Plane, w: Int, h: Int) -> Plane {
-        var o = Plane(w: w, h: h)
-        o.d.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let i = y >> 1
-                let dy = y & 1
-                let rowOff = y * w
-                for x in 0..<w {
-                    let j = x >> 1
-                    let dx = x & 1
-                    let a = c.at(j, i)
-                    let b = c.at(j, i + 1)
-                    let cc = c.at(j + 1, i)
-                    let d = c.at(j + 1, i + 1)
-                    let s: Int32
-                    switch (dy, dx) {
-                    case (0, 0): s = 9 * a + 3 * b + 3 * cc + d
-                    case (1, 0): s = 9 * b + 3 * a + 3 * d + cc
-                    case (0, _): s = 9 * cc + 3 * a + 3 * d + b
-                    default: s = 9 * d + 3 * b + 3 * cc + a
+        if w == 0 || h == 0 { return Plane(w: w, h: h) }
+        let cw = c.w
+        let rowPairs = (h + 1) / 2
+        let colPairs = w / 2
+        let hasOddCol = (w & 1) != 0
+        let outData = [Int16](unsafeUninitializedCapacity: w * h) { dstBuf, initializedCount in
+            c.d.withUnsafeBufferPointer { cBuf in
+                guard let cPtr = cBuf.baseAddress, let dPtr = dstBuf.baseAddress else { return }
+                parallelRows(rowPairs) { i in
+                    let y0 = i << 1
+                    let y1 = y0 + 1
+                    let hasY1 = y1 < h
+                    let src0 = cPtr.advanced(by: i * cw)
+                    let src1 = cPtr.advanced(by: (i + 1) * cw)
+                    let dst0 = dPtr.advanced(by: y0 * w)
+                    let dst1 = hasY1 ? dPtr.advanced(by: y1 * w) : dst0
+                    var a = Int32(src0[0])
+                    var b = Int32(src1[0])
+                    if hasY1 {
+                        for j in 0..<colPairs {
+                            let cc = Int32(src0[j + 1])
+                            let d = Int32(src1[j + 1])
+                            let x = j << 1
+                            dst0[x] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
+                            dst0[x + 1] = Int16((9 * cc + 3 * a + 3 * d + b + 8) >> 4)
+                            dst1[x] = Int16((9 * b + 3 * a + 3 * d + cc + 8) >> 4)
+                            dst1[x + 1] = Int16((9 * d + 3 * b + 3 * cc + a + 8) >> 4)
+                            a = cc
+                            b = d
+                        }
+                        if hasOddCol {
+                            let cc = Int32(src0[colPairs + 1])
+                            let d = Int32(src1[colPairs + 1])
+                            let x = w - 1
+                            dst0[x] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
+                            dst1[x] = Int16((9 * b + 3 * a + 3 * d + cc + 8) >> 4)
+                        }
+                    } else {
+                        for j in 0..<colPairs {
+                            let cc = Int32(src0[j + 1])
+                            let d = Int32(src1[j + 1])
+                            let x = j << 1
+                            dst0[x] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
+                            dst0[x + 1] = Int16((9 * cc + 3 * a + 3 * d + b + 8) >> 4)
+                            a = cc
+                            b = d
+                        }
+                        if hasOddCol {
+                            let cc = Int32(src0[colPairs + 1])
+                            let d = Int32(src1[colPairs + 1])
+                            dst0[w - 1] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
+                        }
                     }
-                    dst[rowOff + x] = Int16((s + 8) >> 4)
                 }
             }
+            initializedCount = w * h
         }
-        return o
+        return Plane(w: w, h: h, d: outData)
     }
 
     @inline(__always)
@@ -651,7 +898,16 @@ public struct Pfd {
         for _ in 0..<(levels - 1) {
             let down = Self.reduce(cur)
             let up = Self.expand(down, w: cur.w, h: cur.h)
-            for i in 0..<cur.d.count { cur.d[i] = cur.d[i] &- up.d[i] }
+            let cw = cur.w, ch = cur.h
+            cur.d.withUnsafeMutableBufferPointer { cBuf in
+                up.d.withUnsafeBufferPointer { uBuf in
+                    guard let cp = cBuf.baseAddress, let upP = uBuf.baseAddress else { return }
+                    parallelRows(ch) { y in
+                        let off = y * cw
+                        for x in 0..<cw { cp[off + x] = cp[off + x] &- upP[off + x] }
+                    }
+                }
+            }
             pyr.append(cur)
             cur = down
         }
@@ -660,9 +916,21 @@ public struct Pfd {
 
         func baseFilter(_ cur: inout Plane, _ ctrl: Plane) {
             let b = Self.blur(cur, sigma: pedestalSigma)
-            for i in 0..<cur.d.count {
-                let c = Int32(ctrl.d[i])
-                cur.d[i] = Int16((Int32(cur.d[i]) * (128 - c) + Int32(b.d[i]) * c) >> 7)
+            let cw = cur.w, ch = cur.h
+            cur.d.withUnsafeMutableBufferPointer { cBuf in
+                b.d.withUnsafeBufferPointer { bBuf in
+                    ctrl.d.withUnsafeBufferPointer { kBuf in
+                        guard let cp = cBuf.baseAddress, let bp = bBuf.baseAddress, let kp = kBuf.baseAddress else { return }
+                        parallelRows(ch) { y in
+                            let off = y * cw
+                            for x in 0..<cw {
+                                let i = off + x
+                                let c = Int32(kp[i])
+                                cp[i] = Int16((Int32(cp[i]) * (128 - c) + Int32(bp[i]) * c) >> 7)
+                            }
+                        }
+                    }
+                }
             }
         }
 
@@ -678,7 +946,16 @@ public struct Pfd {
             ctrl = c
             var d = pyr[level]
             let up = Self.expand(cur, w: d.w, h: d.h)
-            for i in 0..<d.d.count { d.d[i] = d.d[i] &+ up.d[i] }
+            let dw = d.w, dh = d.h
+            d.d.withUnsafeMutableBufferPointer { dBuf in
+                up.d.withUnsafeBufferPointer { uBuf in
+                    guard let dp = dBuf.baseAddress, let upP = uBuf.baseAddress else { return }
+                    parallelRows(dh) { y in
+                        let off = y * dw
+                        for x in 0..<dw { dp[off + x] = dp[off + x] &+ upP[off + x] }
+                    }
+                }
+            }
             cur = d
             raise = true
             level -= 1
@@ -706,8 +983,20 @@ public struct Pfd {
             var d = pyr[level]
             let up = Self.expand(cur, w: d.w, h: d.h)
             let fine = Self.expand(c, w: d.w, h: d.h)
-            for i in 0..<d.d.count {
-                d.d[i] = Int16(((128 - Int32(fine.d[i])) * Int32(d.d[i])) >> 7) &+ up.d[i]
+            let dw = d.w, dh = d.h
+            d.d.withUnsafeMutableBufferPointer { dBuf in
+                up.d.withUnsafeBufferPointer { uBuf in
+                    fine.d.withUnsafeBufferPointer { fBuf in
+                        guard let dp = dBuf.baseAddress, let upP = uBuf.baseAddress, let fp = fBuf.baseAddress else { return }
+                        parallelRows(dh) { y in
+                            let off = y * dw
+                            for x in 0..<dw {
+                                let i = off + x
+                                dp[i] = Int16(((128 - Int32(fp[i])) * Int32(dp[i])) >> 7) &+ upP[i]
+                            }
+                        }
+                    }
+                }
             }
             cur = d
             prev = c
@@ -716,8 +1005,15 @@ public struct Pfd {
             raise = true
             level -= 1
         }
-        for i in 0..<cur.d.count {
-            cur.d[i] = min(max(cur.d[i], 0), 4095)
+        let cw = cur.w, ch = cur.h
+        cur.d.withUnsafeMutableBufferPointer { cBuf in
+            guard let cp = cBuf.baseAddress else { return }
+            parallelRows(ch) { y in
+                let off = y * cw
+                for x in 0..<cw {
+                    cp[off + x] = min(max(cp[off + x], 0), 4095)
+                }
+            }
         }
         return cur
     }
@@ -745,22 +1041,48 @@ public struct Pfd {
 
     public func apply(_ rgb: inout [Int32], width w: Int, height h: Int, lut: [Int16]) {
         let count = w * h
-        let nVals: [Int16] = (0..<count).map { i in
-            let p = 3 * i
-            return Int16(Self.neutral(rgb[p], rgb[p + 1], rgb[p + 2]))
+        if count == 0 { return }
+        let nVals = [Int16](unsafeUninitializedCapacity: count) { dstBuf, initializedCount in
+            rgb.withUnsafeBufferPointer { rgbBuf in
+                guard let src = rgbBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rowBase = y * w
+                    for x in 0..<w {
+                        let i = rowBase + x
+                        let p = 3 * i
+                        dst[i] = Int16(Self.neutral(src[p], src[p + 1], src[p + 2]))
+                    }
+                }
+            }
+            initializedCount = count
         }
         let nPlane = Plane(w: w, h: h, d: nVals)
         let ped = pedestal(nPlane)
-        for i in 0..<count {
-            let p = 3 * i
-            let (c1, c2) = Self.colourDiff(rgb[p], rgb[p + 1], rgb[p + 2])
-            let tex = Int32(nVals[i] &- ped.d[i])
-            let pidx = min(max(Int(ped.d[i]), 0), 4095)
-            let nn = Int32(lut[pidx]) + tex
-            let out = Self.inverseRGB(nn, c1, c2)
-            rgb[p] = out.0
-            rgb[p + 1] = out.1
-            rgb[p + 2] = out.2
+        rgb.withUnsafeMutableBufferPointer { rgbBuf in
+            nVals.withUnsafeBufferPointer { nBuf in
+                ped.d.withUnsafeBufferPointer { pBuf in
+                    lut.withUnsafeBufferPointer { lBuf in
+                        guard let rp = rgbBuf.baseAddress, let np = nBuf.baseAddress,
+                              let pp = pBuf.baseAddress, let lp = lBuf.baseAddress else { return }
+                        parallelRows(h) { y in
+                            let rowBase = y * w
+                            for x in 0..<w {
+                                let i = rowBase + x
+                                let p = 3 * i
+                                let (c1, c2) = Self.colourDiff(rp[p], rp[p + 1], rp[p + 2])
+                                let pv = pp[i]
+                                let tex = Int32(np[i] &- pv)
+                                let pidx = min(max(Int(pv), 0), 4095)
+                                let nn = Int32(lp[pidx]) + tex
+                                let out = Self.inverseRGB(nn, c1, c2)
+                                rp[p] = out.0
+                                rp[p + 1] = out.1
+                                rp[p + 2] = out.2
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
