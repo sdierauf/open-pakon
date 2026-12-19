@@ -1627,24 +1627,32 @@ public enum RollEngine {
     ) throws -> [ImageU16] {
         guard !frames.isEmpty else { return [] }
         let count = frames.count
+        if count == 1 {
+            let f = frames[0]
+            let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
+            progress?(1, 1)
+            return [shrunk]
+        }
         var out = [ImageU16?](repeating: nil, count: count)
         let lock = NSLock()
         var firstError: Error?
         var done = 0
         DispatchQueue.concurrentPerform(iterations: count) { i in
-            let f = frames[i]
-            do {
-                let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
-                lock.lock()
-                out[i] = shrunk
-                done += 1
-                let cur = done
-                lock.unlock()
-                progress?(cur, count)
-            } catch {
-                lock.lock()
-                if firstError == nil { firstError = error }
-                lock.unlock()
+            ParallelContext.withOuterParallelism {
+                let f = frames[i]
+                do {
+                    let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
+                    lock.lock()
+                    out[i] = shrunk
+                    done += 1
+                    let cur = done
+                    lock.unlock()
+                    progress?(cur, count)
+                } catch {
+                    lock.lock()
+                    if firstError == nil { firstError = error }
+                    lock.unlock()
+                }
             }
         }
         if let err = firstError { throw err }
@@ -1781,9 +1789,13 @@ public enum RollEngine {
         var results = [FrameFiles?](repeating: nil, count: total)
         let wantContact = req.formats.contains(.contact)
         var contactThumbs = [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: wantContact ? total : 0)
-        let memBudget: Int64 = req.useICE ? 750 * 1024 * 1024 : 500 * 1024 * 1024
+        let framePx = Int64(req.frames.first.map { max(1, ($0.r1 - $0.r0) * ($0.c1 - $0.c0)) } ?? (2250 * 1500))
+        let memBudget: Int64 = req.useICE
+            ? max(400 * 1024 * 1024, framePx * 220)
+            : max(200 * 1024 * 1024, framePx * 90)
         let physMem = Int64(ProcessInfo.processInfo.physicalMemory)
         let maxWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, Int(max(1, (physMem / 2) / memBudget))))
+        let suppressNestedParallel = min(total, maxWorkers) > 1
         let sem = DispatchSemaphore(value: maxWorkers)
         let queue = DispatchQueue(label: "pakon.export", attributes: .concurrent)
         let group = DispatchGroup()
@@ -1799,7 +1811,7 @@ public enum RollEngine {
                     sem.signal()
                     group.leave()
                 }
-                do {
+                let runFrame: () throws -> Void = {
                     let numStr = String(format: "frame_%02d", i + 1)
 
                     let expandedForDng: ImageU16?
@@ -1937,6 +1949,13 @@ public enum RollEngine {
                     let frac = 0.1 + 0.85 * Double(finished) / Double(max(1, total))
                     lock.unlock()
                     progress?("Exported \(finished)/\(total)", frac)
+                }
+                do {
+                    if suppressNestedParallel {
+                        try ParallelContext.withOuterParallelism(runFrame)
+                    } else {
+                        try runFrame()
+                    }
                 } catch {
                     lock.lock()
                     if firstError == nil { firstError = error }
