@@ -17,6 +17,102 @@ public struct NpyArray {
         data.count - payloadOffset
     }
 
+    /// Directly copies a `(r0..<r1, c0..<c1)` crop from a mapped 3D `<u2` array without allocating
+    /// the full ribbon or zero-filling before copy. Uses a single `memcpy` when full-width.
+    public func readCropU16(r0: Int, c0: Int, r1: Int, c1: Int) throws -> ImageU16 {
+        guard descr == "<u2" || descr == "|u2" else {
+            throw PakonImageError.message("npy: expected <u2, got \(descr)")
+        }
+        guard shape.count == 3 else {
+            throw PakonImageError.message("npy: expected 3D shape, got \(shape)")
+        }
+        let (h, w, ch) = (shape[0], shape[1], shape[2])
+        let y0 = max(0, min(r0, h))
+        let y1 = max(y0, min(r1, h))
+        let x0 = max(0, min(c0, w))
+        let x1 = max(x0, min(c1, w))
+        let outH = y1 - y0
+        let outW = x1 - x0
+        guard outH > 0, outW > 0, ch > 0 else {
+            return ImageU16(rows: outH, cols: outW, channels: max(ch, 0))
+        }
+        let rowStrideBytes = w * ch * 2
+        let needBytes = payloadOffset + y1 * rowStrideBytes
+        guard data.count >= needBytes else {
+            throw PakonImageError.message("npy: truncated payload")
+        }
+        var out = ImageU16(uninitializedRows: outH, cols: outW, channels: ch)
+        data.withUnsafeBytes { raw in
+            guard let rawBase = raw.baseAddress else { return }
+            let srcBase = rawBase.advanced(by: payloadOffset)
+            out.data.withUnsafeMutableBytes { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                if x0 == 0 && outW == w {
+                    memcpy(dstBase, srcBase.advanced(by: y0 * rowStrideBytes), outH * rowStrideBytes)
+                } else {
+                    let copyBytes = outW * ch * 2
+                    let colByteOff = x0 * ch * 2
+                    for y in 0..<outH {
+                        memcpy(
+                            dstBase.advanced(by: y * copyBytes),
+                            srcBase.advanced(by: (y0 + y) * rowStrideBytes + colByteOff),
+                            copyBytes
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Directly copies a `(r0..<r1, c0..<c1)` crop from a mapped 2D `<u2` array without allocating
+    /// the full plane or zero-filling before copy. Uses a single `memcpy` when full-width.
+    public func readCropPlaneU16(r0: Int, c0: Int, r1: Int, c1: Int) throws -> PlaneU16 {
+        guard descr == "<u2" || descr == "|u2" else {
+            throw PakonImageError.message("npy: expected <u2, got \(descr)")
+        }
+        guard shape.count == 2 else {
+            throw PakonImageError.message("npy: expected 2D shape, got \(shape)")
+        }
+        let (h, w) = (shape[0], shape[1])
+        let y0 = max(0, min(r0, h))
+        let y1 = max(y0, min(r1, h))
+        let x0 = max(0, min(c0, w))
+        let x1 = max(x0, min(c1, w))
+        let outH = y1 - y0
+        let outW = x1 - x0
+        guard outH > 0, outW > 0 else {
+            return PlaneU16(rows: outH, cols: outW)
+        }
+        let rowStrideBytes = w * 2
+        let needBytes = payloadOffset + y1 * rowStrideBytes
+        guard data.count >= needBytes else {
+            throw PakonImageError.message("npy: truncated payload")
+        }
+        var out = PlaneU16(uninitializedRows: outH, cols: outW)
+        data.withUnsafeBytes { raw in
+            guard let rawBase = raw.baseAddress else { return }
+            let srcBase = rawBase.advanced(by: payloadOffset)
+            out.data.withUnsafeMutableBytes { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                if x0 == 0 && outW == w {
+                    memcpy(dstBase, srcBase.advanced(by: y0 * rowStrideBytes), outH * rowStrideBytes)
+                } else {
+                    let copyBytes = outW * 2
+                    let colByteOff = x0 * 2
+                    for y in 0..<outH {
+                        memcpy(
+                            dstBase.advanced(by: y * copyBytes),
+                            srcBase.advanced(by: (y0 + y) * rowStrideBytes + colByteOff),
+                            copyBytes
+                        )
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     /// Reads and block-averages a `(r0..<r1, c0..<c1)` crop directly from a mapped 3D `<u2` array
     /// so the long side is at most `maxPx`, without allocating a full-resolution intermediate buffer.
     public func shrinkCropU16(r0: Int, c0: Int, r1: Int, c1: Int, maxPx: Int) throws -> ImageU16 {
@@ -45,20 +141,7 @@ public struct NpyArray {
         }
 
         if f <= 1 {
-            var out = ImageU16(rows: chH, cols: chW, channels: ch)
-            data.withUnsafeBytes { raw in
-                let srcBase = raw.baseAddress!.advanced(by: payloadOffset).assumingMemoryBound(to: UInt16.self)
-                out.data.withUnsafeMutableBufferPointer { dst in
-                    guard let dstBase = dst.baseAddress else { return }
-                    let copyWords = chW * ch
-                    for y in 0..<chH {
-                        let sOff = (y0 + y) * rowStride + x0 * ch
-                        let dOff = y * copyWords
-                        memcpy(dstBase.advanced(by: dOff), srcBase.advanced(by: sOff), copyWords * 2)
-                    }
-                }
-            }
-            return out
+            return try readCropU16(r0: y0, c0: x0, r1: y1, c1: x1)
         }
 
         let oh = max(1, chH / f)
@@ -67,49 +150,70 @@ public struct NpyArray {
         let fx = min(f, chW)
         let area = UInt32(fy * fx)
         let halfArea = area / 2
-        var out = ImageU16(rows: oh, cols: ow, channels: ch)
+        var out = ImageU16(uninitializedRows: oh, cols: ow, channels: ch)
+        let accCount = ow * ch
+        var acc = [UInt32](repeating: 0, count: accCount)
+        let rowStrideBytes = rowStride * 2
+        let colStartBytes = x0 * ch * 2
         data.withUnsafeBytes { raw in
-            let srcBase = raw.baseAddress!.advanced(by: payloadOffset).assumingMemoryBound(to: UInt16.self)
+            guard let rawBase = raw.baseAddress else { return }
+            let srcBase = rawBase.advanced(by: payloadOffset)
             out.data.withUnsafeMutableBufferPointer { dst in
                 guard let dstBase = dst.baseAddress else { return }
-                if ch == 3 {
-                    for oy in 0..<oh {
-                        let sy0 = y0 + oy * f
-                        let dRow = oy * ow * 3
-                        for ox in 0..<ow {
-                            let sx0 = x0 + ox * f
-                            var s0: UInt32 = 0
-                            var s1: UInt32 = 0
-                            var s2: UInt32 = 0
+                acc.withUnsafeMutableBufferPointer { accBuf in
+                    guard let accPtr = accBuf.baseAddress else { return }
+                    if ch == 3 {
+                        let blockStrideBytes = f * 6
+                        for oy in 0..<oh {
+                            memset(accPtr, 0, accCount * MemoryLayout<UInt32>.stride)
+                            let sy0 = y0 + oy * f
                             for dy in 0..<fy {
-                                let rowOff = (sy0 + dy) * rowStride + sx0 * 3
-                                for dx in 0..<fx {
-                                    let p = rowOff + dx * 3
-                                    s0 &+= UInt32(srcBase[p])
-                                    s1 &+= UInt32(srcBase[p + 1])
-                                    s2 &+= UInt32(srcBase[p + 2])
+                                let rowPtr = srcBase.advanced(by: (sy0 + dy) * rowStrideBytes + colStartBytes)
+                                for ox in 0..<ow {
+                                    let blkPtr = rowPtr.advanced(by: ox * blockStrideBytes)
+                                    var s0: UInt32 = 0
+                                    var s1: UInt32 = 0
+                                    var s2: UInt32 = 0
+                                    var byteOff = 0
+                                    for _ in 0..<fx {
+                                        s0 &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self))
+                                        s1 &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self))
+                                        s2 &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self))
+                                        byteOff &+= 6
+                                    }
+                                    let ap = ox * 3
+                                    accPtr[ap] &+= s0
+                                    accPtr[ap + 1] &+= s1
+                                    accPtr[ap + 2] &+= s2
                                 }
                             }
-                            let dp = dRow + ox * 3
-                            dstBase[dp] = UInt16((s0 &+ halfArea) / area)
-                            dstBase[dp + 1] = UInt16((s1 &+ halfArea) / area)
-                            dstBase[dp + 2] = UInt16((s2 &+ halfArea) / area)
+                            let dRow = dstBase.advanced(by: oy * accCount)
+                            for j in 0..<accCount {
+                                dRow[j] = UInt16((accPtr[j] &+ halfArea) / area)
+                            }
                         }
-                    }
-                } else {
-                    for oy in 0..<oh {
-                        let sy0 = y0 + oy * f
-                        for ox in 0..<ow {
-                            let sx0 = x0 + ox * f
-                            for k in 0..<ch {
-                                var s: UInt32 = 0
-                                for dy in 0..<fy {
-                                    let rowOff = (sy0 + dy) * rowStride + sx0 * ch + k
+                    } else {
+                        let pxBytes = ch * 2
+                        let blockStrideBytes = f * pxBytes
+                        for oy in 0..<oh {
+                            memset(accPtr, 0, accCount * MemoryLayout<UInt32>.stride)
+                            let sy0 = y0 + oy * f
+                            for dy in 0..<fy {
+                                let rowPtr = srcBase.advanced(by: (sy0 + dy) * rowStrideBytes + colStartBytes)
+                                for ox in 0..<ow {
+                                    let blkPtr = rowPtr.advanced(by: ox * blockStrideBytes)
+                                    let ap = ox * ch
                                     for dx in 0..<fx {
-                                        s &+= UInt32(srcBase[rowOff + dx * ch])
+                                        let pBytes = dx * pxBytes
+                                        for k in 0..<ch {
+                                            accPtr[ap + k] &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: pBytes &+ k &* 2, as: UInt16.self))
+                                        }
                                     }
                                 }
-                                dstBase[(oy * ow + ox) * ch + k] = UInt16((s &+ halfArea) / area)
+                            }
+                            let dRow = dstBase.advanced(by: oy * accCount)
+                            for j in 0..<accCount {
+                                dRow[j] = UInt16((accPtr[j] &+ halfArea) / area)
                             }
                         }
                     }
@@ -123,6 +227,8 @@ public struct NpyArray {
 public enum Npy {
     private static let lock = NSLock()
     private static var tmpSeq: UInt64 = 0
+    private static let descrRegex = try! NSRegularExpression(pattern: #"'descr'\s*:\s*'([^']+)'"#)
+    private static let shapeRegex = try! NSRegularExpression(pattern: #"'shape'\s*:\s*\(([^\)]*)\)"#)
 
     public static func header(descr: String, shape: [Int]) -> Data {
         let shapeStr: String
@@ -183,11 +289,11 @@ public enum Npy {
             throw PakonImageError.message("npy: bad header")
         }
 
-        guard let descr = matchField(hdrStr, pattern: #"'descr'\s*:\s*'([^']+)'"#) else {
+        guard let descr = matchField(hdrStr, regex: descrRegex) else {
             throw PakonImageError.message("npy: missing descr")
         }
         let fortran = hdrStr.contains("'fortran_order': True")
-        guard let shapeRaw = matchField(hdrStr, pattern: #"'shape'\s*:\s*\(([^\)]*)\)"#) else {
+        guard let shapeRaw = matchField(hdrStr, regex: shapeRegex) else {
             throw PakonImageError.message("npy: missing shape")
         }
         let shape = shapeRaw
@@ -198,10 +304,9 @@ public enum Npy {
         return (descr, fortran, shape, payloadOffset)
     }
 
-    private static func matchField(_ text: String, pattern: String) -> String? {
-        guard let re = try? NSRegularExpression(pattern: pattern) else { return nil }
+    private static func matchField(_ text: String, regex: NSRegularExpression) -> String? {
         let range = NSRange(text.startIndex..<text.endIndex, in: text)
-        guard let m = re.firstMatch(in: text, range: range), m.numberOfRanges >= 2,
+        guard let m = regex.firstMatch(in: text, range: range), m.numberOfRanges >= 2,
               let r = Range(m.range(at: 1), in: text) else {
             return nil
         }
@@ -230,19 +335,21 @@ public enum Npy {
         guard arr.payloadCountBytes >= count * 2 else {
             throw PakonImageError.message("\(url.path): truncated payload")
         }
-        var out = [UInt16](repeating: 0, count: count)
-        arr.data.withUnsafeBytes { raw in
-            let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
-            _ = out.withUnsafeMutableBytes { dst in
-                memcpy(dst.baseAddress!, src, count * 2)
+        let out = [UInt16](unsafeUninitializedCapacity: count) { dst, initializedCount in
+            if count > 0, let dstBase = dst.baseAddress {
+                arr.data.withUnsafeBytes { raw in
+                    let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
+                    memcpy(dstBase, src, count * 2)
+                }
             }
+            initializedCount = count
         }
         return ImageU16(rows: h, cols: w, channels: c, data: out)
     }
 
     public static func readPlaneU16(_ url: URL) throws -> PlaneU16 {
         let arr = try mapRead(url)
-        guard arr.descr == "<u2" else {
+        guard arr.descr == "<u2" || arr.descr == "|u2" else {
             throw PakonImageError.message("\(url.path): expected <u2, got \(arr.descr)")
         }
         guard arr.shape.count == 2 else {
@@ -253,12 +360,14 @@ public enum Npy {
         guard arr.payloadCountBytes >= count * 2 else {
             throw PakonImageError.message("\(url.path): truncated payload")
         }
-        var out = [UInt16](repeating: 0, count: count)
-        arr.data.withUnsafeBytes { raw in
-            let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
-            _ = out.withUnsafeMutableBytes { dst in
-                memcpy(dst.baseAddress!, src, count * 2)
+        let out = [UInt16](unsafeUninitializedCapacity: count) { dst, initializedCount in
+            if count > 0, let dstBase = dst.baseAddress {
+                arr.data.withUnsafeBytes { raw in
+                    let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
+                    memcpy(dstBase, src, count * 2)
+                }
             }
+            initializedCount = count
         }
         return PlaneU16(rows: h, cols: w, data: out)
     }
@@ -272,20 +381,21 @@ public enum Npy {
         guard arr.payloadCountBytes >= count * 4 else {
             throw PakonImageError.message("\(url.path): truncated payload")
         }
-        var out = [Float](repeating: 0, count: count)
-        arr.data.withUnsafeBytes { raw in
-            let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
-            _ = out.withUnsafeMutableBytes { dst in
-                memcpy(dst.baseAddress!, src, count * 4)
+        return [Float](unsafeUninitializedCapacity: count) { dst, initializedCount in
+            if count > 0, let dstBase = dst.baseAddress {
+                arr.data.withUnsafeBytes { raw in
+                    let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
+                    memcpy(dstBase, src, count * 4)
+                }
             }
+            initializedCount = count
         }
-        return out
     }
 
     /// Reads only rows `[rowRange]` directly from a mapped 3D `<u2` file without reading the whole ribbon into memory.
     public static func readImageU16Rows(_ url: URL, rows rowRange: Range<Int>) throws -> ImageU16 {
         let arr = try mapRead(url)
-        guard arr.descr == "<u2" else {
+        guard arr.descr == "<u2" || arr.descr == "|u2" else {
             throw PakonImageError.message("\(url.path): expected <u2, got \(arr.descr)")
         }
         guard arr.shape.count == 3 else {
@@ -303,12 +413,14 @@ public enum Npy {
         guard arr.data.count >= byteStart + count * 2 else {
             throw PakonImageError.message("\(url.path): truncated slice")
         }
-        var out = [UInt16](repeating: 0, count: count)
-        arr.data.withUnsafeBytes { raw in
-            let src = raw.baseAddress!.advanced(by: byteStart)
-            _ = out.withUnsafeMutableBytes { dst in
-                memcpy(dst.baseAddress!, src, count * 2)
+        let out = [UInt16](unsafeUninitializedCapacity: count) { dst, initializedCount in
+            if count > 0, let dstBase = dst.baseAddress {
+                arr.data.withUnsafeBytes { raw in
+                    let src = raw.baseAddress!.advanced(by: byteStart)
+                    memcpy(dstBase, src, count * 2)
+                }
             }
+            initializedCount = count
         }
         return ImageU16(rows: outH, cols: w, channels: c, data: out)
     }
@@ -316,7 +428,7 @@ public enum Npy {
     /// Reads only rows `[rowRange]` directly from a mapped 2D `<u2` file.
     public static func readPlaneU16Rows(_ url: URL, rows rowRange: Range<Int>) throws -> PlaneU16 {
         let arr = try mapRead(url)
-        guard arr.descr == "<u2" else {
+        guard arr.descr == "<u2" || arr.descr == "|u2" else {
             throw PakonImageError.message("\(url.path): expected <u2, got \(arr.descr)")
         }
         guard arr.shape.count == 2 else {
@@ -333,12 +445,14 @@ public enum Npy {
         guard arr.data.count >= byteStart + count * 2 else {
             throw PakonImageError.message("\(url.path): truncated slice")
         }
-        var out = [UInt16](repeating: 0, count: count)
-        arr.data.withUnsafeBytes { raw in
-            let src = raw.baseAddress!.advanced(by: byteStart)
-            _ = out.withUnsafeMutableBytes { dst in
-                memcpy(dst.baseAddress!, src, count * 2)
+        let out = [UInt16](unsafeUninitializedCapacity: count) { dst, initializedCount in
+            if count > 0, let dstBase = dst.baseAddress {
+                arr.data.withUnsafeBytes { raw in
+                    let src = raw.baseAddress!.advanced(by: byteStart)
+                    memcpy(dstBase, src, count * 2)
+                }
             }
+            initializedCount = count
         }
         return PlaneU16(rows: outH, cols: w, data: out)
     }

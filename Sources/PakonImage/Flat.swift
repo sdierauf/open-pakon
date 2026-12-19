@@ -54,16 +54,25 @@ public struct FlatField: Equatable {
     public let dark: [Float]
     /// (width * 3) gains: `gain[x * 3 + c]`
     public let gain: [Float]
+    /// (width * 3) precomputed fused bias: `rawBlack + 0.5 - dark[i] * gain[i]`
+    public let bias: [Float]
 
     public init(width: Int, dark: [Float], gain: [Float]) {
         self.width = width
         self.dark = dark
         self.gain = gain
+        let n = min(dark.count, gain.count)
+        self.bias = [Float](unsafeUninitializedCapacity: n) { buf, initializedCount in
+            for i in 0..<n {
+                buf[i] = rawBlack + 0.5 - dark[i] * gain[i]
+            }
+            initializedCount = n
+        }
     }
 }
 
 public enum Flat {
-    private static func ownFlat(_ raw: URL) -> Result<FlatJson, Error>? {
+    internal static func ownFlat(_ raw: URL) -> Result<FlatJson, Error>? {
         guard let v = Sidecar.get(raw, section: .flat) else { return nil }
         do {
             return .success(try FlatJson.from(sidecarValue: v))
@@ -72,8 +81,8 @@ public enum Flat {
         }
     }
 
-    public static func findFlatField(raw: URL, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
-        switch ownFlat(raw) {
+    internal static func findFlatField(raw: URL, sidecarFlat: Result<FlatJson, Error>?, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
+        switch sidecarFlat {
         case .some(.success(let f)):
             return (Sidecar.path(for: raw), f)
         case .some(.failure(let e)):
@@ -91,6 +100,42 @@ public enum Flat {
             }
         }
         return nil
+    }
+
+    public static func findFlatField(raw: URL, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
+        findFlatField(raw: raw, sidecarFlat: ownFlat(raw), eepromDir: eepromDir, width: width)
+    }
+
+    internal static func irGainAndBias(width w: Int, flat: FlatJson, metering: Double, caller: String) throws -> (gain: [Float], bias: [Float]) {
+        let rowSamples = 4 * w
+        guard (flat.row_samples ?? rowSamples) == rowSamples, (flat.ir_lane ?? true) else {
+            throw PakonImageError.message("\(caller): the raw has no IR lane (scanned with IR off?)")
+        }
+        guard flat.bright.count > 3 else {
+            throw PakonImageError.message("\(caller): no IR table")
+        }
+        let bright = flat.bright[3]
+        let end = flat.px0 + w
+        guard end <= bright.count else {
+            throw PakonImageError.message("\(caller): IR bright table too short (\(bright.count) < \(end))")
+        }
+        let ratio: Float?
+        if let d = flat.duties, let s = flat.scan_duties, d.count > 3, s.count > 3, s[3] > 0.0 {
+            ratio = Float(d[3] / s[3])
+        } else {
+            ratio = nil
+        }
+        let num = Float(metering * 65535.0)
+        var gain = [Float](unsafeUninitializedCapacity: w) { _, initializedCount in initializedCount = w }
+        var bias = [Float](unsafeUninitializedCapacity: w) { _, initializedCount in initializedCount = w }
+        for x in 0..<w {
+            let b = Float(bright[flat.px0 + x]) - rawBlack
+            let g0 = b > 0 ? num / max(b, 1.0) : 0.0
+            let g = ratio.map { g0 * $0 } ?? g0
+            gain[x] = g
+            bias[x] = 0.5 - rawBlack * g
+        }
+        return (gain, bias)
     }
 
     public static func flatRowLayout(_ raw: URL) -> (Int, Bool)? {
@@ -151,19 +196,36 @@ public enum Flat {
         precondition(rgb.channels == 3, "expected 3 channels, got \(rgb.channels)")
         let cols = rgb.cols
         let rows = rgb.rows
+        let rowLen = cols * 3
+        guard rows > 0, rowLen > 0 else { return }
+        let limit = rowLen & ~3
+        let zero4 = SIMD4<Float>.zero
+        let max4 = SIMD4<Float>(repeating: 65535.0)
+
         rgb.data.withUnsafeMutableBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            parallelRows(rows) { y in
-                let rowOff = y * cols * 3
-                for x in 0..<cols {
-                    let colOff = x * 3
-                    for c in 0..<3 {
-                        var v = Float(base[rowOff + colOff + c])
-                        v -= flat.dark[colOff + c]
-                        v *= flat.gain[colOff + c]
-                        v += rawBlack
-                        if v < 0 { v = 0 } else if v > 65535 { v = 65535 }
-                        base[rowOff + colOff + c] = UInt16(v + 0.5)
+            flat.gain.withUnsafeBufferPointer { gBuf in
+                flat.bias.withUnsafeBufferPointer { bBuf in
+                    guard let base = buf.baseAddress,
+                          let gainPtr = gBuf.baseAddress,
+                          let biasPtr = bBuf.baseAddress else { return }
+                    parallelRows(rows) { y in
+                        let rowPtr = base.advanced(by: y * rowLen)
+                        var i = 0
+                        while i < limit {
+                            let raw4 = UnsafeRawPointer(rowPtr.advanced(by: i)).loadUnaligned(as: SIMD4<UInt16>.self)
+                            let vf = SIMD4<Float>(raw4)
+                            let g4 = UnsafeRawPointer(gainPtr.advanced(by: i)).loadUnaligned(as: SIMD4<Float>.self)
+                            let b4 = UnsafeRawPointer(biasPtr.advanced(by: i)).loadUnaligned(as: SIMD4<Float>.self)
+                            let res = b4.addingProduct(vf, g4).clamped(lowerBound: zero4, upperBound: max4)
+                            let out4 = SIMD4<UInt16>(res)
+                            UnsafeMutableRawPointer(rowPtr.advanced(by: i)).storeBytes(of: out4, as: SIMD4<UInt16>.self)
+                            i += 4
+                        }
+                        while i < rowLen {
+                            let v = min(max(biasPtr[i].addingProduct(Float(rowPtr[i]), gainPtr[i]), 0.0), 65535.0)
+                            rowPtr[i] = UInt16(v)
+                            i += 1
+                        }
                     }
                 }
             }

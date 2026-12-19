@@ -5,6 +5,11 @@ public final class RawFile {
 
     public init(url: URL) throws {
         self.data = try Data(contentsOf: url, options: .mappedIfSafe)
+        self.data.withUnsafeBytes { raw in
+            if let base = raw.baseAddress, raw.count > 0 {
+                _ = madvise(UnsafeMutableRawPointer(mutating: base), raw.count, MADV_SEQUENTIAL)
+            }
+        }
     }
 
     public var sampleCount: Int {
@@ -67,8 +72,18 @@ public enum RibbonBuilder {
         let raw = try RawFile(url: rawURL)
 
         progress("Detecting row layout", 0.05)
+        // Parse sidecar flat-field JSON at most once per RibbonBuilder.build
+        let sidecarFlat: Result<FlatJson, Error>? = (options.layout == nil || !options.noFlat)
+            ? Flat.ownFlat(rawURL)
+            : nil
+        let sidecarLayout: RowLayout? = {
+            guard case .some(.success(let f)) = sidecarFlat, let rs = f.row_samples else {
+                return nil
+            }
+            return RowLayout(rowSamples: rs, irLane: f.ir_lane ?? true)
+        }()
         let detectedLayout: RowLayout? = options.layout
-            ?? Flat.flatRowLayout(rawURL).map { RowLayout(rowSamples: $0.0, irLane: $0.1) }
+            ?? sidecarLayout
             ?? raw.withSamples { Decode.detectRowLayout($0) }
 
         guard let layout = detectedLayout else {
@@ -97,25 +112,22 @@ public enum RibbonBuilder {
 
         progress("Registering channels", 0.30)
         let (leads, leadsMeasured): (Leads, Bool)
-        var rgb: ImageU16
         if let offsets = resyncOffsets {
             let measured = raw.withBytes { Decode.measureLeadsOffsets(rawBytes: $0, offsets: offsets, width: width) }
             (leads, leadsMeasured) = Decode.validatedLeads(measured, width: width)
-            rgb = raw.withBytes { Decode.registerOffsets(rawBytes: $0, offsets: offsets, width: width, leads: leads) }
         } else {
             let measured = raw.withSamples { Decode.measureLeads(samples: $0, lines: lines, rowSamples: lw, width: width, marker: m) }
             (leads, leadsMeasured) = Decode.validatedLeads(measured, width: width)
-            rgb = raw.withSamples { Decode.register(samples: $0, lines: lines, rowSamples: lw, width: width, marker: m, leads: leads) }
         }
 
-        let found = options.noFlat ? nil : Flat.findFlatField(raw: rawURL, eepromDir: options.eepromDir, width: width)
+        // Load flat field & IR calibration tables before streaming so RGB register + flatField + U16 IR fuse into one pass.
+        let found = options.noFlat ? nil : Flat.findFlatField(raw: rawURL, sidecarFlat: sidecarFlat, eepromDir: options.eepromDir, width: width)
         var appliedURL: URL?
         var flatJson: FlatJson?
+        var flatField: FlatField?
         if let (url, fj) = found {
             do {
-                let ff = try Flat.loadFlatField(fj, width: width)
-                Flat.applyFlatField(&rgb, flat: ff)
-                progress("Flat field: \(url.lastPathComponent)", 0.55)
+                flatField = try Flat.loadFlatField(fj, width: width)
                 appliedURL = url
                 flatJson = fj
             } catch {
@@ -123,23 +135,69 @@ public enum RibbonBuilder {
             }
         }
 
-        var irPlane: PlaneU16?
+        var irGain: [Float]?
+        var irBias: [Float]?
         if layout.irLane, let fj = flatJson {
             do {
-                let irFloat: PlaneF32
                 if let offsets = resyncOffsets {
-                    irFloat = try raw.withBytes {
-                        try ICE.irPlaneOffsets(rawBytes: $0, offsets: offsets, width: width, flat: fj, rows: rgb.rows, metering: 0.9)
+                    guard !offsets.isEmpty, width > 0 else {
+                        throw PakonImageError.message("ir_plane_offsets: empty image")
                     }
+                    let rowBytes = width * 8
+                    let rawCount = raw.data.count
+                    for (idx, off) in offsets.enumerated() {
+                        guard off >= 0, off + rowBytes <= rawCount else {
+                            throw PakonImageError.message("ir_plane_offsets: row \(idx) out of bounds")
+                        }
+                    }
+                    let tables = try Flat.irGainAndBias(width: width, flat: fj, metering: 0.9, caller: "ir_plane_offsets")
+                    irGain = tables.gain
+                    irBias = tables.bias
                 } else {
-                    irFloat = try raw.withSamples {
-                        try ICE.irPlane(samples: $0, lines: lines, rowSamples: lw, marker: m, flat: fj, rows: rgb.rows, metering: 0.9)
+                    guard lines > 0, lw / 4 > 0 else {
+                        throw PakonImageError.message("ir_plane: empty image")
                     }
+                    let tables = try Flat.irGainAndBias(width: lw / 4, flat: fj, metering: 0.9, caller: "ir_plane")
+                    irGain = tables.gain
+                    irBias = tables.bias
                 }
-                irPlane = ICE.irToU16(irFloat)
             } catch {
                 fputs("no IR plane for dust removal: \(error.localizedDescription)\n", stderr)
             }
+        }
+
+        let rgb: ImageU16
+        let irPlane: PlaneU16?
+        if let offsets = resyncOffsets {
+            (rgb, irPlane) = raw.withBytes {
+                Decode.registerOffsetsFused(
+                    rawBytes: $0,
+                    offsets: offsets,
+                    width: width,
+                    leads: leads,
+                    flat: flatField,
+                    irGain: irGain,
+                    irBias: irBias
+                )
+            }
+        } else {
+            (rgb, irPlane) = raw.withSamples {
+                Decode.registerFused(
+                    samples: $0,
+                    lines: lines,
+                    rowSamples: lw,
+                    width: width,
+                    marker: m,
+                    leads: leads,
+                    flat: flatField,
+                    irGain: irGain,
+                    irBias: irBias
+                )
+            }
+        }
+
+        if let url = appliedURL {
+            progress("Flat field: \(url.lastPathComponent)", 0.55)
         }
 
         let info = RibbonInfo(layout: layout, marker: marker, leads: leads, leadsMeasured: leadsMeasured, flat: appliedURL)

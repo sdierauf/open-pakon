@@ -203,15 +203,38 @@ public enum Decode {
 
     public static func deinterleave(samples: UnsafeBufferPointer<UInt16>, rowRange: Range<Int>, rowSamples: Int, width: Int, marker: Int) -> [PlaneU16] {
         let count = max(0, rowRange.count)
-        var planes = (0..<3).map { _ in PlaneU16(rows: count, cols: width) }
+        guard count > 0, width > 0, rowSamples > 0, let sBase = samples.baseAddress else {
+            return (0..<3).map { _ in PlaneU16(rows: count, cols: width) }
+        }
+        let m = posMod(marker, rowSamples)
+        let fastNoMod = 3 * width <= rowSamples
+        let splitPx = fastNoMod ? min(width, max(0, (rowSamples - m) / 3)) : 0
+        var planes = (0..<3).map { _ in PlaneU16(uninitializedRows: count, cols: width) }
         for c in 0..<3 {
             planes[c].data.withUnsafeMutableBufferPointer { outBuf in
                 guard let dstBase = outBuf.baseAddress else { return }
                 parallelRows(count) { r in
-                    let srcBase = (rowRange.lowerBound + r) * rowSamples
-                    let dstRow = r * width
-                    for px in 0..<width {
-                        dstBase[dstRow + px] = samples[srcBase + ((3 * px + c + marker) % rowSamples)]
+                    let srcRow = sBase.advanced(by: (rowRange.lowerBound + r) * rowSamples)
+                    let dstRow = dstBase.advanced(by: r * width)
+                    if fastNoMod {
+                        var col = m + c
+                        for px in 0..<splitPx {
+                            dstRow[px] = srcRow[col]
+                            col += 3
+                        }
+                        if splitPx < width {
+                            let cCol = 3 * splitPx + m + c
+                            dstRow[splitPx] = srcRow[cCol >= rowSamples ? cCol - rowSamples : cCol]
+                            var wrapCol = 3 * (splitPx + 1) + m + c - rowSamples
+                            for px in (splitPx + 1)..<width {
+                                dstRow[px] = srcRow[wrapCol]
+                                wrapCol += 3
+                            }
+                        }
+                    } else {
+                        for px in 0..<width {
+                            dstRow[px] = srcRow[(3 * px + c + m) % rowSamples]
+                        }
                     }
                 }
             }
@@ -497,24 +520,322 @@ public enum Decode {
         let gm = max(0, max(leads.g, leads.b))
         let glo = min(0, min(leads.g, leads.b))
         let l = max(0, lines - (gm - glo))
-        var out = ImageU16(rows: l, cols: width, channels: 3)
-        let lag = [gm, gm - leads.g, gm - leads.b]
+        guard l > 0, width > 0, rowSamples > 0, let sBase = samples.baseAddress else {
+            return ImageU16(rows: l, cols: width, channels: 3)
+        }
+        var out = ImageU16(uninitializedRows: l, cols: width, channels: 3)
+        let lag0 = gm
+        let lag1 = gm - leads.g
+        let lag2 = gm - leads.b
+        let m = posMod(marker, rowSamples)
+        let fastNoMod = 3 * width <= rowSamples
+        let splitPx = fastNoMod ? min(width, max(0, (rowSamples - m) / 3)) : 0
         out.data.withUnsafeMutableBufferPointer { dstBuf in
             guard let dstBase = dstBuf.baseAddress else { return }
             parallelRows(l) { i in
-                let dstRow = i * width * 3
-                let srcRow0 = (lag[0] + i) * rowSamples
-                let srcRow1 = (lag[1] + i) * rowSamples
-                let srcRow2 = (lag[2] + i) * rowSamples
-                for px in 0..<width {
-                    let colBase = 3 * px + marker
-                    dstBase[dstRow + 3 * px] = samples[srcRow0 + (colBase % rowSamples)]
-                    dstBase[dstRow + 3 * px + 1] = samples[srcRow1 + ((colBase + 1) % rowSamples)]
-                    dstBase[dstRow + 3 * px + 2] = samples[srcRow2 + ((colBase + 2) % rowSamples)]
+                let dstRow = dstBase.advanced(by: i * width * 3)
+                let srcRow0 = sBase.advanced(by: (lag0 + i) * rowSamples)
+                let srcRow1 = sBase.advanced(by: (lag1 + i) * rowSamples)
+                let srcRow2 = sBase.advanced(by: (lag2 + i) * rowSamples)
+                if fastNoMod {
+                    var col = m
+                    var d = 0
+                    for _ in 0..<splitPx {
+                        dstRow[d] = srcRow0[col]
+                        dstRow[d + 1] = srcRow1[col + 1]
+                        dstRow[d + 2] = srcRow2[col + 2]
+                        col += 3
+                        d += 3
+                    }
+                    if splitPx < width {
+                        let c0 = col >= rowSamples ? col - rowSamples : col
+                        let c1 = (col + 1) >= rowSamples ? (col + 1 - rowSamples) : (col + 1)
+                        let c2 = (col + 2) >= rowSamples ? (col + 2 - rowSamples) : (col + 2)
+                        dstRow[d] = srcRow0[c0]
+                        dstRow[d + 1] = srcRow1[c1]
+                        dstRow[d + 2] = srcRow2[c2]
+                        d += 3
+                        var wCol = 3 * (splitPx + 1) + m - rowSamples
+                        for _ in (splitPx + 1)..<width {
+                            dstRow[d] = srcRow0[wCol]
+                            dstRow[d + 1] = srcRow1[wCol + 1]
+                            dstRow[d + 2] = srcRow2[wCol + 2]
+                            wCol += 3
+                            d += 3
+                        }
+                    }
+                } else {
+                    for px in 0..<width {
+                        let colBase = 3 * px + m
+                        dstRow[3 * px] = srcRow0[colBase % rowSamples]
+                        dstRow[3 * px + 1] = srcRow1[(colBase + 1) % rowSamples]
+                        dstRow[3 * px + 2] = srcRow2[(colBase + 2) % rowSamples]
+                    }
                 }
             }
         }
         return out
+    }
+
+    @inline(__always)
+    private static func emitFusedRGBRun(
+        src0: UnsafePointer<UInt16>,
+        src1: UnsafePointer<UInt16>,
+        src2: UnsafePointer<UInt16>,
+        dst: UnsafeMutablePointer<UInt16>,
+        gain: UnsafePointer<Float>,
+        bias: UnsafePointer<Float>,
+        pxCount: Int
+    ) {
+        let zero4 = SIMD4<Float>.zero
+        let max4 = SIMD4<Float>(repeating: 65535.0)
+        var px = 0
+        var off = 0
+        let limit4 = pxCount & ~3
+        while px < limit4 {
+            let v0 = SIMD4<Float>(Float(src0[off]), Float(src1[off + 1]), Float(src2[off + 2]), Float(src0[off + 3]))
+            let v1 = SIMD4<Float>(Float(src1[off + 4]), Float(src2[off + 5]), Float(src0[off + 6]), Float(src1[off + 7]))
+            let v2 = SIMD4<Float>(Float(src2[off + 8]), Float(src0[off + 9]), Float(src1[off + 10]), Float(src2[off + 11]))
+            let g0 = UnsafeRawPointer(gain.advanced(by: off)).loadUnaligned(as: SIMD4<Float>.self)
+            let b0 = UnsafeRawPointer(bias.advanced(by: off)).loadUnaligned(as: SIMD4<Float>.self)
+            let g1 = UnsafeRawPointer(gain.advanced(by: off + 4)).loadUnaligned(as: SIMD4<Float>.self)
+            let b1 = UnsafeRawPointer(bias.advanced(by: off + 4)).loadUnaligned(as: SIMD4<Float>.self)
+            let g2 = UnsafeRawPointer(gain.advanced(by: off + 8)).loadUnaligned(as: SIMD4<Float>.self)
+            let b2 = UnsafeRawPointer(bias.advanced(by: off + 8)).loadUnaligned(as: SIMD4<Float>.self)
+            let o0 = SIMD4<UInt16>(b0.addingProduct(v0, g0).clamped(lowerBound: zero4, upperBound: max4))
+            let o1 = SIMD4<UInt16>(b1.addingProduct(v1, g1).clamped(lowerBound: zero4, upperBound: max4))
+            let o2 = SIMD4<UInt16>(b2.addingProduct(v2, g2).clamped(lowerBound: zero4, upperBound: max4))
+            UnsafeMutableRawPointer(dst.advanced(by: off)).storeBytes(of: o0, as: SIMD4<UInt16>.self)
+            UnsafeMutableRawPointer(dst.advanced(by: off + 4)).storeBytes(of: o1, as: SIMD4<UInt16>.self)
+            UnsafeMutableRawPointer(dst.advanced(by: off + 8)).storeBytes(of: o2, as: SIMD4<UInt16>.self)
+            px += 4
+            off += 12
+        }
+        while px < pxCount {
+            dst[off] = UInt16(min(max(bias[off].addingProduct(Float(src0[off]), gain[off]), 0.0), 65535.0))
+            dst[off + 1] = UInt16(min(max(bias[off + 1].addingProduct(Float(src1[off + 1]), gain[off + 1]), 0.0), 65535.0))
+            dst[off + 2] = UInt16(min(max(bias[off + 2].addingProduct(Float(src2[off + 2]), gain[off + 2]), 0.0), 65535.0))
+            px += 1
+            off += 3
+        }
+    }
+
+    @inline(__always)
+    private static func emitFusedIRRunRaw(
+        srcRaw: UnsafeRawPointer,
+        dst: UnsafeMutablePointer<UInt16>,
+        gain: UnsafePointer<Float>,
+        bias: UnsafePointer<Float>,
+        count: Int
+    ) {
+        let zero4 = SIMD4<Float>.zero
+        let max4 = SIMD4<Float>(repeating: 65535.0)
+        var x = 0
+        let limit4 = count & ~3
+        while x < limit4 {
+            let raw4 = srcRaw.loadUnaligned(fromByteOffset: x &* 2, as: SIMD4<UInt16>.self)
+            let vf = SIMD4<Float>(raw4)
+            let g4 = UnsafeRawPointer(gain.advanced(by: x)).loadUnaligned(as: SIMD4<Float>.self)
+            let b4 = UnsafeRawPointer(bias.advanced(by: x)).loadUnaligned(as: SIMD4<Float>.self)
+            let o4 = SIMD4<UInt16>(b4.addingProduct(vf, g4).clamped(lowerBound: zero4, upperBound: max4))
+            UnsafeMutableRawPointer(dst.advanced(by: x)).storeBytes(of: o4, as: SIMD4<UInt16>.self)
+            x += 4
+        }
+        while x < count {
+            let v = srcRaw.loadUnaligned(fromByteOffset: x &* 2, as: UInt16.self)
+            dst[x] = UInt16(min(max(bias[x].addingProduct(Float(v), gain[x]), 0.0), 65535.0))
+            x += 1
+        }
+    }
+
+    /// Single-pass fused RGB register + optional FlatField (SIMD4 FMA) + optional direct U16 IR extraction.
+    internal static func registerFused(
+        samples: UnsafeBufferPointer<UInt16>,
+        lines: Int,
+        rowSamples: Int,
+        width: Int,
+        marker: Int,
+        leads: Leads,
+        flat: FlatField?,
+        irGain: [Float]?,
+        irBias: [Float]?
+    ) -> (ImageU16, PlaneU16?) {
+        let gm = max(0, max(leads.g, leads.b))
+        let glo = min(0, min(leads.g, leads.b))
+        let l = max(0, lines - (gm - glo))
+        let wantIR = irGain != nil && irBias != nil
+        guard l > 0, width > 0, rowSamples > 0, let sBase = samples.baseAddress else {
+            return (ImageU16(rows: l, cols: width, channels: 3), wantIR ? PlaneU16(rows: l, cols: width) : nil)
+        }
+        var rgbOut = ImageU16(uninitializedRows: l, cols: width, channels: 3)
+        var irOut: PlaneU16? = wantIR ? PlaneU16(uninitializedRows: l, cols: width) : nil
+
+        let lag0 = gm
+        let lag1 = gm - leads.g
+        let lag2 = gm - leads.b
+        let m = posMod(marker, rowSamples)
+        let fastNoMod = 3 * width <= rowSamples
+        let splitPx = fastNoMod ? min(width, max(0, (rowSamples - m) / 3)) : 0
+        let irStart = (3 * width + m) % rowSamples
+        let irSplit = min(width, rowSamples - irStart)
+        let irFastNoMod = width <= rowSamples
+
+        let flatGain = flat?.gain ?? []
+        let flatBias = flat?.bias ?? []
+        let hasFlat = flat != nil
+        let irG = irGain ?? []
+        let irB = irBias ?? []
+
+        rgbOut.data.withUnsafeMutableBufferPointer { dstBuf in
+            flatGain.withUnsafeBufferPointer { fgBuf in
+                flatBias.withUnsafeBufferPointer { fbBuf in
+                    irG.withUnsafeBufferPointer { igBuf in
+                        irB.withUnsafeBufferPointer { ibBuf in
+                            guard let dstBase = dstBuf.baseAddress else { return }
+                            let fgBase = fgBuf.baseAddress
+                            let fbBase = fbBuf.baseAddress
+                            let igBase = igBuf.baseAddress
+                            let ibBase = ibBuf.baseAddress
+
+                            let body: (UnsafeMutablePointer<UInt16>?) -> Void = { irDstBase in
+                                parallelRows(l) { i in
+                                    let dstRow = dstBase.advanced(by: i * width * 3)
+                                    let srcRow0 = sBase.advanced(by: (lag0 + i) * rowSamples)
+                                    let srcRow1 = sBase.advanced(by: (lag1 + i) * rowSamples)
+                                    let srcRow2 = sBase.advanced(by: (lag2 + i) * rowSamples)
+
+                                    if hasFlat, let gp = fgBase, let bp = fbBase {
+                                        if fastNoMod {
+                                            if splitPx > 0 {
+                                                emitFusedRGBRun(
+                                                    src0: srcRow0.advanced(by: m),
+                                                    src1: srcRow1.advanced(by: m),
+                                                    src2: srcRow2.advanced(by: m),
+                                                    dst: dstRow,
+                                                    gain: gp,
+                                                    bias: bp,
+                                                    pxCount: splitPx
+                                                )
+                                            }
+                                            if splitPx < width {
+                                                let d = splitPx * 3
+                                                let col = 3 * splitPx + m
+                                                let c0 = col >= rowSamples ? col - rowSamples : col
+                                                let c1 = (col + 1) >= rowSamples ? (col + 1 - rowSamples) : (col + 1)
+                                                let c2 = (col + 2) >= rowSamples ? (col + 2 - rowSamples) : (col + 2)
+                                                dstRow[d] = UInt16(min(max(bp[d].addingProduct(Float(srcRow0[c0]), gp[d]), 0.0), 65535.0))
+                                                dstRow[d + 1] = UInt16(min(max(bp[d + 1].addingProduct(Float(srcRow1[c1]), gp[d + 1]), 0.0), 65535.0))
+                                                dstRow[d + 2] = UInt16(min(max(bp[d + 2].addingProduct(Float(srcRow2[c2]), gp[d + 2]), 0.0), 65535.0))
+                                                let remPx = width - (splitPx + 1)
+                                                if remPx > 0 {
+                                                    let wCol = 3 * (splitPx + 1) + m - rowSamples
+                                                    let nextOff = d + 3
+                                                    emitFusedRGBRun(
+                                                        src0: srcRow0.advanced(by: wCol),
+                                                        src1: srcRow1.advanced(by: wCol),
+                                                        src2: srcRow2.advanced(by: wCol),
+                                                        dst: dstRow.advanced(by: nextOff),
+                                                        gain: gp.advanced(by: nextOff),
+                                                        bias: bp.advanced(by: nextOff),
+                                                        pxCount: remPx
+                                                    )
+                                                }
+                                            }
+                                        } else {
+                                            for px in 0..<width {
+                                                let colBase = 3 * px + m
+                                                let d = 3 * px
+                                                dstRow[d] = UInt16(min(max(bp[d].addingProduct(Float(srcRow0[colBase % rowSamples]), gp[d]), 0.0), 65535.0))
+                                                dstRow[d + 1] = UInt16(min(max(bp[d + 1].addingProduct(Float(srcRow1[(colBase + 1) % rowSamples]), gp[d + 1]), 0.0), 65535.0))
+                                                dstRow[d + 2] = UInt16(min(max(bp[d + 2].addingProduct(Float(srcRow2[(colBase + 2) % rowSamples]), gp[d + 2]), 0.0), 65535.0))
+                                            }
+                                        }
+                                    } else {
+                                        if fastNoMod {
+                                            var col = m
+                                            var d = 0
+                                            for _ in 0..<splitPx {
+                                                dstRow[d] = srcRow0[col]
+                                                dstRow[d + 1] = srcRow1[col + 1]
+                                                dstRow[d + 2] = srcRow2[col + 2]
+                                                col += 3
+                                                d += 3
+                                            }
+                                            if splitPx < width {
+                                                let c0 = col >= rowSamples ? col - rowSamples : col
+                                                let c1 = (col + 1) >= rowSamples ? (col + 1 - rowSamples) : (col + 1)
+                                                let c2 = (col + 2) >= rowSamples ? (col + 2 - rowSamples) : (col + 2)
+                                                dstRow[d] = srcRow0[c0]
+                                                dstRow[d + 1] = srcRow1[c1]
+                                                dstRow[d + 2] = srcRow2[c2]
+                                                d += 3
+                                                var wCol = 3 * (splitPx + 1) + m - rowSamples
+                                                for _ in (splitPx + 1)..<width {
+                                                    dstRow[d] = srcRow0[wCol]
+                                                    dstRow[d + 1] = srcRow1[wCol + 1]
+                                                    dstRow[d + 2] = srcRow2[wCol + 2]
+                                                    wCol += 3
+                                                    d += 3
+                                                }
+                                            }
+                                        } else {
+                                            for px in 0..<width {
+                                                let colBase = 3 * px + m
+                                                dstRow[3 * px] = srcRow0[colBase % rowSamples]
+                                                dstRow[3 * px + 1] = srcRow1[(colBase + 1) % rowSamples]
+                                                dstRow[3 * px + 2] = srcRow2[(colBase + 2) % rowSamples]
+                                            }
+                                        }
+                                    }
+
+                                    if let irDst = irDstBase, let ig = igBase, let ib = ibBase {
+                                        let sy = min(i, lines - 1)
+                                        let irSrcRow = UnsafeRawPointer(sBase.advanced(by: sy * rowSamples))
+                                        let irDstRow = irDst.advanced(by: i * width)
+                                        if irFastNoMod {
+                                            if irSplit > 0 {
+                                                emitFusedIRRunRaw(
+                                                    srcRaw: irSrcRow.advanced(by: irStart * 2),
+                                                    dst: irDstRow,
+                                                    gain: ig,
+                                                    bias: ib,
+                                                    count: irSplit
+                                                )
+                                            }
+                                            let remIR = width - irSplit
+                                            if remIR > 0 {
+                                                emitFusedIRRunRaw(
+                                                    srcRaw: irSrcRow,
+                                                    dst: irDstRow.advanced(by: irSplit),
+                                                    gain: ig.advanced(by: irSplit),
+                                                    bias: ib.advanced(by: irSplit),
+                                                    count: remIR
+                                                )
+                                            }
+                                        } else {
+                                            let sRow = sBase.advanced(by: sy * rowSamples)
+                                            for x in 0..<width {
+                                                let v = sRow[(3 * width + x + m) % rowSamples]
+                                                irDstRow[x] = UInt16(min(max(ib[x].addingProduct(Float(v), ig[x]), 0.0), 65535.0))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if irOut != nil {
+                                irOut!.data.withUnsafeMutableBufferPointer { irBuf in
+                                    body(irBuf.baseAddress)
+                                }
+                            } else {
+                                body(nil)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return (rgbOut, irOut)
     }
 
     @inline(__always)
@@ -631,15 +952,27 @@ public enum Decode {
     public static func deinterleaveOffsets(rawBytes: UnsafeRawBufferPointer, offsets: ArraySlice<Int>, width: Int) -> [PlaneU16] {
         let offArr = Array(offsets)
         let n = offArr.count
-        var planes = (0..<3).map { _ in PlaneU16(rows: n, cols: width) }
+        guard n > 0, width > 0, let rawBase = rawBytes.baseAddress else {
+            return (0..<3).map { _ in PlaneU16(rows: n, cols: width) }
+        }
+        let byteCount = rawBytes.count
+        let needRowBytes = width * 6
+        var planes = (0..<3).map { _ in PlaneU16(uninitializedRows: n, cols: width) }
         for c in 0..<3 {
             planes[c].data.withUnsafeMutableBufferPointer { dstBuf in
                 guard let dstBase = dstBuf.baseAddress else { return }
                 parallelRows(n) { r in
                     let base = offArr[r]
-                    let dstRow = r * width
-                    for px in 0..<width {
-                        dstBase[dstRow + px] = readU16LE(rawBytes, base + 2 * (3 * px + c))
+                    let dstRow = dstBase.advanced(by: r * width)
+                    if base >= 0 && base + needRowBytes <= byteCount {
+                        let p = rawBase.advanced(by: base + 2 * c)
+                        for px in 0..<width {
+                            dstRow[px] = p.loadUnaligned(fromByteOffset: px &* 6, as: UInt16.self)
+                        }
+                    } else {
+                        for px in 0..<width {
+                            dstRow[px] = readU16LE(rawBytes, base + 2 * (3 * px + c))
+                        }
                     }
                 }
             }
@@ -701,22 +1034,214 @@ public enum Decode {
         let glo = min(0, min(leads.g, leads.b))
         let n = offsets.count
         let l = max(0, n - (gm - glo))
-        var out = ImageU16(rows: l, cols: width, channels: 3)
-        let lag = [gm, gm - leads.g, gm - leads.b]
+        guard l > 0, width > 0, let rawBase = rawBytes.baseAddress else {
+            return ImageU16(rows: l, cols: width, channels: 3)
+        }
+        var out = ImageU16(uninitializedRows: l, cols: width, channels: 3)
+        let lag0 = gm
+        let lag1 = gm - leads.g
+        let lag2 = gm - leads.b
+        let byteCount = rawBytes.count
+        let needRowBytes = width * 6
         out.data.withUnsafeMutableBufferPointer { dstBuf in
             guard let dstBase = dstBuf.baseAddress else { return }
             parallelRows(l) { i in
-                let dstRow = i * width * 3
-                let base0 = offsets[lag[0] + i]
-                let base1 = offsets[lag[1] + i]
-                let base2 = offsets[lag[2] + i]
-                for px in 0..<width {
-                    dstBase[dstRow + 3 * px] = readU16LE(rawBytes, base0 + 2 * (3 * px))
-                    dstBase[dstRow + 3 * px + 1] = readU16LE(rawBytes, base1 + 2 * (3 * px + 1))
-                    dstBase[dstRow + 3 * px + 2] = readU16LE(rawBytes, base2 + 2 * (3 * px + 2))
+                let dstRow = dstBase.advanced(by: i * width * 3)
+                let base0 = offsets[lag0 + i]
+                let base1 = offsets[lag1 + i]
+                let base2 = offsets[lag2 + i]
+                if base0 >= 0 && base0 + needRowBytes <= byteCount
+                    && base1 >= 0 && base1 + needRowBytes <= byteCount
+                    && base2 >= 0 && base2 + needRowBytes <= byteCount {
+                    let p0 = rawBase.advanced(by: base0)
+                    let p1 = rawBase.advanced(by: base1 + 2)
+                    let p2 = rawBase.advanced(by: base2 + 4)
+                    var d = 0
+                    for px in 0..<width {
+                        let bOff = px &* 6
+                        dstRow[d] = p0.loadUnaligned(fromByteOffset: bOff, as: UInt16.self)
+                        dstRow[d + 1] = p1.loadUnaligned(fromByteOffset: bOff, as: UInt16.self)
+                        dstRow[d + 2] = p2.loadUnaligned(fromByteOffset: bOff, as: UInt16.self)
+                        d += 3
+                    }
+                } else {
+                    for px in 0..<width {
+                        dstRow[3 * px] = readU16LE(rawBytes, base0 + 2 * (3 * px))
+                        dstRow[3 * px + 1] = readU16LE(rawBytes, base1 + 2 * (3 * px + 1))
+                        dstRow[3 * px + 2] = readU16LE(rawBytes, base2 + 2 * (3 * px + 2))
+                    }
                 }
             }
         }
         return out
+    }
+
+    /// Single-pass fused RGB register (with byte offsets) + optional FlatField (SIMD4 FMA) + optional direct U16 IR extraction.
+    internal static func registerOffsetsFused(
+        rawBytes: UnsafeRawBufferPointer,
+        offsets: [Int],
+        width: Int,
+        leads: Leads,
+        flat: FlatField?,
+        irGain: [Float]?,
+        irBias: [Float]?
+    ) -> (ImageU16, PlaneU16?) {
+        let gm = max(0, max(leads.g, leads.b))
+        let glo = min(0, min(leads.g, leads.b))
+        let n = offsets.count
+        let l = max(0, n - (gm - glo))
+        let wantIR = irGain != nil && irBias != nil
+        guard l > 0, width > 0, let rawBase = rawBytes.baseAddress else {
+            return (ImageU16(rows: l, cols: width, channels: 3), wantIR ? PlaneU16(rows: l, cols: width) : nil)
+        }
+        var rgbOut = ImageU16(uninitializedRows: l, cols: width, channels: 3)
+        var irOut: PlaneU16? = wantIR ? PlaneU16(uninitializedRows: l, cols: width) : nil
+
+        let lag0 = gm
+        let lag1 = gm - leads.g
+        let lag2 = gm - leads.b
+        let byteCount = rawBytes.count
+        let needRGBBytes = width * 6
+        let irRowOffsetBytes = width * 6
+        let flatGain = flat?.gain ?? []
+        let flatBias = flat?.bias ?? []
+        let hasFlat = flat != nil
+        let irG = irGain ?? []
+        let irB = irBias ?? []
+        let zero4 = SIMD4<Float>.zero
+        let max4 = SIMD4<Float>(repeating: 65535.0)
+        let limit4 = width & ~3
+
+        rgbOut.data.withUnsafeMutableBufferPointer { dstBuf in
+            flatGain.withUnsafeBufferPointer { fgBuf in
+                flatBias.withUnsafeBufferPointer { fbBuf in
+                    irG.withUnsafeBufferPointer { igBuf in
+                        irB.withUnsafeBufferPointer { ibBuf in
+                            guard let dstBase = dstBuf.baseAddress else { return }
+                            let fgBase = fgBuf.baseAddress
+                            let fbBase = fbBuf.baseAddress
+                            let igBase = igBuf.baseAddress
+                            let ibBase = ibBuf.baseAddress
+
+                            let body: (UnsafeMutablePointer<UInt16>?) -> Void = { irDstBase in
+                                parallelRows(l) { i in
+                                    let dstRow = dstBase.advanced(by: i * width * 3)
+                                    let base0 = offsets[lag0 + i]
+                                    let base1 = offsets[lag1 + i]
+                                    let base2 = offsets[lag2 + i]
+                                    let inBounds = base0 >= 0 && base0 + needRGBBytes <= byteCount
+                                        && base1 >= 0 && base1 + needRGBBytes <= byteCount
+                                        && base2 >= 0 && base2 + needRGBBytes <= byteCount
+
+                                    if hasFlat, let gp = fgBase, let bp = fbBase {
+                                        if inBounds {
+                                            let p0 = rawBase.advanced(by: base0)
+                                            let p1 = rawBase.advanced(by: base1 + 2)
+                                            let p2 = rawBase.advanced(by: base2 + 4)
+                                            var px = 0
+                                            var off = 0
+                                            while px < limit4 {
+                                                let bo = px &* 6
+                                                let v0 = SIMD4<Float>(
+                                                    Float(p0.loadUnaligned(fromByteOffset: bo, as: UInt16.self)),
+                                                    Float(p1.loadUnaligned(fromByteOffset: bo, as: UInt16.self)),
+                                                    Float(p2.loadUnaligned(fromByteOffset: bo, as: UInt16.self)),
+                                                    Float(p0.loadUnaligned(fromByteOffset: bo &+ 6, as: UInt16.self))
+                                                )
+                                                let v1 = SIMD4<Float>(
+                                                    Float(p1.loadUnaligned(fromByteOffset: bo &+ 6, as: UInt16.self)),
+                                                    Float(p2.loadUnaligned(fromByteOffset: bo &+ 6, as: UInt16.self)),
+                                                    Float(p0.loadUnaligned(fromByteOffset: bo &+ 12, as: UInt16.self)),
+                                                    Float(p1.loadUnaligned(fromByteOffset: bo &+ 12, as: UInt16.self))
+                                                )
+                                                let v2 = SIMD4<Float>(
+                                                    Float(p2.loadUnaligned(fromByteOffset: bo &+ 12, as: UInt16.self)),
+                                                    Float(p0.loadUnaligned(fromByteOffset: bo &+ 18, as: UInt16.self)),
+                                                    Float(p1.loadUnaligned(fromByteOffset: bo &+ 18, as: UInt16.self)),
+                                                    Float(p2.loadUnaligned(fromByteOffset: bo &+ 18, as: UInt16.self))
+                                                )
+                                                let g0 = UnsafeRawPointer(gp.advanced(by: off)).loadUnaligned(as: SIMD4<Float>.self)
+                                                let b0 = UnsafeRawPointer(bp.advanced(by: off)).loadUnaligned(as: SIMD4<Float>.self)
+                                                let g1 = UnsafeRawPointer(gp.advanced(by: off + 4)).loadUnaligned(as: SIMD4<Float>.self)
+                                                let b1 = UnsafeRawPointer(bp.advanced(by: off + 4)).loadUnaligned(as: SIMD4<Float>.self)
+                                                let g2 = UnsafeRawPointer(gp.advanced(by: off + 8)).loadUnaligned(as: SIMD4<Float>.self)
+                                                let b2 = UnsafeRawPointer(bp.advanced(by: off + 8)).loadUnaligned(as: SIMD4<Float>.self)
+                                                let o0 = SIMD4<UInt16>(b0.addingProduct(v0, g0).clamped(lowerBound: zero4, upperBound: max4))
+                                                let o1 = SIMD4<UInt16>(b1.addingProduct(v1, g1).clamped(lowerBound: zero4, upperBound: max4))
+                                                let o2 = SIMD4<UInt16>(b2.addingProduct(v2, g2).clamped(lowerBound: zero4, upperBound: max4))
+                                                UnsafeMutableRawPointer(dstRow.advanced(by: off)).storeBytes(of: o0, as: SIMD4<UInt16>.self)
+                                                UnsafeMutableRawPointer(dstRow.advanced(by: off + 4)).storeBytes(of: o1, as: SIMD4<UInt16>.self)
+                                                UnsafeMutableRawPointer(dstRow.advanced(by: off + 8)).storeBytes(of: o2, as: SIMD4<UInt16>.self)
+                                                px += 4
+                                                off += 12
+                                            }
+                                            while px < width {
+                                                let bo = px &* 6
+                                                dstRow[off] = UInt16(min(max(bp[off].addingProduct(Float(p0.loadUnaligned(fromByteOffset: bo, as: UInt16.self)), gp[off]), 0.0), 65535.0))
+                                                dstRow[off + 1] = UInt16(min(max(bp[off + 1].addingProduct(Float(p1.loadUnaligned(fromByteOffset: bo, as: UInt16.self)), gp[off + 1]), 0.0), 65535.0))
+                                                dstRow[off + 2] = UInt16(min(max(bp[off + 2].addingProduct(Float(p2.loadUnaligned(fromByteOffset: bo, as: UInt16.self)), gp[off + 2]), 0.0), 65535.0))
+                                                px += 1
+                                                off += 3
+                                            }
+                                        } else {
+                                            for px in 0..<width {
+                                                let d = 3 * px
+                                                let r = readU16LE(rawBytes, base0 + 2 * (3 * px))
+                                                let g = readU16LE(rawBytes, base1 + 2 * (3 * px + 1))
+                                                let b = readU16LE(rawBytes, base2 + 2 * (3 * px + 2))
+                                                dstRow[d] = UInt16(min(max(bp[d].addingProduct(Float(r), gp[d]), 0.0), 65535.0))
+                                                dstRow[d + 1] = UInt16(min(max(bp[d + 1].addingProduct(Float(g), gp[d + 1]), 0.0), 65535.0))
+                                                dstRow[d + 2] = UInt16(min(max(bp[d + 2].addingProduct(Float(b), gp[d + 2]), 0.0), 65535.0))
+                                            }
+                                        }
+                                    } else {
+                                        if inBounds {
+                                            let p0 = rawBase.advanced(by: base0)
+                                            let p1 = rawBase.advanced(by: base1 + 2)
+                                            let p2 = rawBase.advanced(by: base2 + 4)
+                                            var d = 0
+                                            for px in 0..<width {
+                                                let bo = px &* 6
+                                                dstRow[d] = p0.loadUnaligned(fromByteOffset: bo, as: UInt16.self)
+                                                dstRow[d + 1] = p1.loadUnaligned(fromByteOffset: bo, as: UInt16.self)
+                                                dstRow[d + 2] = p2.loadUnaligned(fromByteOffset: bo, as: UInt16.self)
+                                                d += 3
+                                            }
+                                        } else {
+                                            for px in 0..<width {
+                                                dstRow[3 * px] = readU16LE(rawBytes, base0 + 2 * (3 * px))
+                                                dstRow[3 * px + 1] = readU16LE(rawBytes, base1 + 2 * (3 * px + 1))
+                                                dstRow[3 * px + 2] = readU16LE(rawBytes, base2 + 2 * (3 * px + 2))
+                                            }
+                                        }
+                                    }
+
+                                    if let irDst = irDstBase, let ig = igBase, let ib = ibBase {
+                                        let irBase = offsets[min(i, n - 1)]
+                                        let irDstRow = irDst.advanced(by: i * width)
+                                        emitFusedIRRunRaw(
+                                            srcRaw: rawBase.advanced(by: irBase + irRowOffsetBytes),
+                                            dst: irDstRow,
+                                            gain: ig,
+                                            bias: ib,
+                                            count: width
+                                        )
+                                    }
+                                }
+                            }
+
+                            if irOut != nil {
+                                irOut!.data.withUnsafeMutableBufferPointer { irBuf in
+                                    body(irBuf.baseAddress)
+                                }
+                            } else {
+                                body(nil)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return (rgbOut, irOut)
     }
 }
