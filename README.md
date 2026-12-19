@@ -50,29 +50,16 @@ If you are looking for cross-platform **Windows, Linux, or universal macOS** bui
 
 ## Building, Testing & Packaging
 
-### Run the Test Suite
-
-> Note: On machines with Command Line Tools only (without full Xcode / `XCTest.framework`), pass `--disable-xctest --enable-swift-testing`.
-
 ```bash
-swift test --disable-xctest --enable-swift-testing
+make               # Build release dist/macos/Pakon.app
+make run           # Build and launch Pakon.app
+make install       # Build and install to /Applications/Pakon.app
+make test          # Run Swift test suite (debug)
+make test-release  # Run Swift test suite (release)
+make clean         # Remove build output and caches
 ```
 
-For release-mode tests:
-
-```bash
-swift test -c release --disable-xctest --enable-swift-testing
-```
-
-### Build the Standalone `Pakon.app` Bundle
-
-```bash
-bash packaging/macos/build-swift.sh 0.1.0
-```
-
-This compiles the release executable, builds `AppIcon.icns` using built-in macOS `sips`/`iconutil`, bundles the SwiftPM resources, firmware HEX files, ICC profiles, Kodak data tables, `LICENSE`, and `NOTICE`, signs the bundle (using `Developer ID Application` if available, or ad-hoc locally), and verifies that only Apple system libraries are linked.
-
-Output: `dist/macos/Pakon.app`
+Pass `VERSION=0.2.0` (e.g. `make VERSION=0.2.0`) to override the bundle version. `make` compiles the release executable, generates `AppIcon.icns` via macOS `sips`/`iconutil`, bundles the SwiftPM resources, firmware HEX files, ICC profiles, Kodak data tables, `LICENSE`, and `NOTICE`, signs the bundle (using `Developer ID Application` if available, or ad-hoc locally), and verifies that only Apple system libraries are linked.
 
 ## Workflow Overview
 
@@ -110,7 +97,7 @@ This port stands directly on the work of the original OpenPakon author and commu
 - **Mats Fagerberg ([`@thetalkingdrum`](https://github.com/thetalkingdrum)):** Base F-135 EEPROM dump fixture (serial 2233), nkscan Digital ICE pointer, contrast fix, and PSI 2.4 color engine / EBP port.
 - **Digital ICE:** Derived from upstream OpenPakon's port of [nkscan](https://github.com/activexray/nkscan) (`src/dust.rs`, MIT OR Apache-2.0, © the nkscan authors), implementing the pipeline documented by [openICE](https://github.com/a6o/openICE) (a6o, GPL-3.0).
 - **Kai Kaufman ([`ktkaufman03/FX35`](https://github.com/ktkaufman03/FX35)):** Open-source FX35 Windows driver carrying the OEM Intel HEX firmware (`firmware/README.md`) and F-135+ capture logging.
-- **Stefan Dierauf:** Native macOS Swift/SwiftUI/IOKit/Metal port (`Sources/`, `Tests/`, `packaging/macos/build-swift.sh`) and independent `libpakon` reference.
+- **Stefan Dierauf:** Native macOS Swift/SwiftUI/IOKit/Metal port (`Sources/`, `Tests/`, `Makefile`, `packaging/macos/build.sh`) and independent `libpakon` reference.
 - **Kodak / Pakon:** Original F-X35 software (`TLB.dll` reverse-engineered for interoperability); the plain-text data tables in `oem/ansel/` and ICC color profiles in `profiles/` (© Eastman Kodak Company) are third-party files used as-is.
 
 ## License

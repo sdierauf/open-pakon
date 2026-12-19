@@ -3,7 +3,7 @@
 # (PakonApp + PakonCore + PakonImage + PakonScan + PakonUSB + PakonProto + PakonSidecar)
 # linking only Apple system frameworks (no Rust, no Python, no libusb, no third-party deps).
 #
-#   packaging/macos/build-swift.sh [VERSION]
+#   packaging/macos/build.sh [VERSION]
 #
 # Output: dist/macos/Pakon.app
 
