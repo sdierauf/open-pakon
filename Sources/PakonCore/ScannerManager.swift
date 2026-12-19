@@ -563,7 +563,7 @@ public final class ScannerManager: ObservableObject {
 
         // Live strip polling timer — renders off MainActor with seq guard and in-flight coalescing
         liveTimer?.invalidate()
-        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.25, repeats: true) { [weak self] _ in
+        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
             Task { @MainActor [weak self] in
                 guard let self, self.operation == .scanning else { return }
                 let curSeq = tap.seq
