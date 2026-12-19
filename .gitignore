@@ -1,17 +1,16 @@
-# build output (rust/target is ignored in rust/; /build/ is the old C tools')
-/build/
+# SwiftPM / build output
 /.build/
 /.swiftpm/
+/build/
+/dist/
+/packaging/macos/.cache/
 *.o
 *.a
 
-# editor / OS cruft
+# macOS / editor cruft
 .DS_Store
 *.swp
-
-# local Claude Code state, but track shared project skills
-.claude/*
-!.claude/skills/
+/.idea
 
 # decoded scan output and USB captures (large)
 frame_*.tif
@@ -19,44 +18,10 @@ frame_*.png
 *.raw
 *.pcapng
 
-# release-only build settings (packaging/release.env.example)
-packaging/release.env
-website/.env
-
-# python cruft (the icon, logo and website scripts)
-__pycache__/
-*.pyc
-
-# full OEM install + reverse-engineering workspace (the files the pipeline needs
-# are committed under oem/)
-/pakon-scanning-software/
-/re/
-
-# local python venv
-/.venv/
-scratch/
-
-# personal EEPROM archives (test fixtures remain tracked)
+# personal EEPROM archives & local scratch (test fixtures remain tracked)
 /backups/
-.venv/
+scratch/
 
 # OEM loader driver; only the PknLdr.hex extracted from it is committed
 # (see firmware/README.md)
 /firmware/*.sys
-
-# built website (python3 website/build.py)
-/website/public/
-
-# app builds (packaging/*/build*.sh)
-/dist/
-/packaging/macos/.cache/
-
-# local GitHub release download counter
-/downloads.sh
-
-# the page: built by Vite from web/src into web/static (npm run build)
-/web/node_modules/
-/web/static/
-
-# IDE
-/.idea

@@ -31,27 +31,16 @@ IDENTITY="${PAKON_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/d
 mkdir -p "$CACHE" "$OUT"
 rm -rf "$APP"
 
-# --- Icon (use Pillow script if available, else built-in sips + iconutil) -----
+# --- Icon (built-in macOS sips + iconutil) -----------------------------------
 if [ ! -f "$CACHE/AppIcon.icns" ] || [ "$REPO/brand/logo.png" -nt "$CACHE/AppIcon.icns" ]; then
     step "icon"
-    PY=""
-    for p in "${PAKON_PYTHON:-}" "$REPO/.venv/bin/python" python3; do
-        if [ -n "$p" ] && "$p" -c 'import PIL' 2>/dev/null; then
-            PY="$p"
-            break
-        fi
-    done
     rm -rf "$CACHE/AppIcon.iconset"
-    if [ -n "$PY" ]; then
-        "$PY" -B "$HERE/make_icon.py" "$CACHE/AppIcon.iconset"
-    else
-        mkdir -p "$CACHE/AppIcon.iconset"
-        for sz in 16 32 128 256 512; do
-            sips -z "$sz" "$sz" "$REPO/brand/logo.png" --out "$CACHE/AppIcon.iconset/icon_${sz}x${sz}.png" >/dev/null
-            sz2=$((sz * 2))
-            sips -z "$sz2" "$sz2" "$REPO/brand/logo.png" --out "$CACHE/AppIcon.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
-        done
-    fi
+    mkdir -p "$CACHE/AppIcon.iconset"
+    for sz in 16 32 128 256 512; do
+        sips -z "$sz" "$sz" "$REPO/brand/logo.png" --out "$CACHE/AppIcon.iconset/icon_${sz}x${sz}.png" >/dev/null
+        sz2=$((sz * 2))
+        sips -z "$sz2" "$sz2" "$REPO/brand/logo.png" --out "$CACHE/AppIcon.iconset/icon_${sz}x${sz}@2x.png" >/dev/null
+    done
     iconutil -c icns "$CACHE/AppIcon.iconset" -o "$CACHE/AppIcon.icns"
 fi
 

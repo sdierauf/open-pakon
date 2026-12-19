@@ -312,7 +312,7 @@ struct ProtoTests {
         #expect(CalCache.needed(now: now, when: now - 3601, whenFull: now - 3601) == .refresh)
         #expect(CalCache.needed(now: now, when: now - 600, whenFull: now - 72001) == .full)
 
-        let fixture = repoRoot.appendingPathComponent("rust/crates/pakon-proto/tests/fixtures/calibration-c.bin")
+        let fixture = repoRoot.appendingPathComponent("test/fixtures/calibration-c.bin")
         let rec = try #require(CalCache.load(from: fixture, serial: 3054, offset: 43, film: .slide, linePx: 5))
         #expect(rec.when == 1_800_000_000)
         #expect(rec.whenFull == 1_799_990_000)

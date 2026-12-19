@@ -1,0 +1,16 @@
+name: CI (macOS Swift)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test-and-bundle:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run Swift test suite
+        run: swift test --disable-xctest --enable-swift-testing
+      - name: Build release Pakon.app bundle
+        run: bash packaging/macos/build-swift.sh 0.1.0
