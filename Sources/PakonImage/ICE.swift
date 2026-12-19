@@ -66,14 +66,30 @@ public enum ICE {
         return out
     }
 
+    @inline(__always)
     private static func blockSum(_ a: PlaneF32, y0: Int, x0: Int, rows: Int, cols: Int) -> Float {
-        var out: Float = 0
-        var row = [Float](repeating: 0, count: cols)
-        for r in 0..<rows {
-            for c in 0..<cols { row[c] = a[y0 + r, x0 + c] }
-            out += Stats.pairwiseSum(row)
+        let w = a.cols
+        return a.data.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return 0 }
+            var out: Float = 0
+            if cols == 8 {
+                for r in 0..<rows {
+                    let p = base.advanced(by: (y0 + r) * w + x0)
+                    out += ((p[0] + p[1]) + (p[2] + p[3])) + ((p[4] + p[5]) + (p[6] + p[7]))
+                }
+            } else if cols == 4 {
+                for r in 0..<rows {
+                    let p = base.advanced(by: (y0 + r) * w + x0)
+                    out += ((p[0] + p[1]) + p[2]) + p[3]
+                }
+            } else {
+                for r in 0..<rows {
+                    let slice = UnsafeBufferPointer(start: base.advanced(by: (y0 + r) * w + x0), count: cols)
+                    out += Stats.pairwiseSum(slice)
+                }
+            }
+            return out
         }
-        return out
     }
 
     public static func calibrate(red: PlaneF32, ir: PlaneF32) -> (Double, Double)? {
@@ -500,9 +516,42 @@ public enum ICE {
 
     public static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true) -> (ImageU16, [Bool]) {
         let h = raw.rows, w = raw.cols
-        let irF = PlaneF32(rows: h, cols: w, data: ir.data.map(Float.init))
-        let f = ImageF32(rows: h, cols: w, channels: 3, data: raw.data.map { min(max(Float($0) - rawBlack, 0), mf) })
-        let tail = irTailFactor(irF)
+        let n = h * w
+        let n3 = n * 3
+        let irFData = [Float](unsafeUninitializedCapacity: n) { dstBuf, initializedCount in
+            if n > 0 {
+                ir.data.withUnsafeBufferPointer { srcBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRows(h) { y in
+                        let off = y * w
+                        for x in 0..<w {
+                            dst[off + x] = Float(src[off + x])
+                        }
+                    }
+                }
+            }
+            initializedCount = n
+        }
+        let irF = PlaneF32(rows: h, cols: w, data: irFData)
+
+        let fData = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+            if n3 > 0 {
+                let rowStride = w * 3
+                raw.data.withUnsafeBufferPointer { srcBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRows(h) { y in
+                        let off = y * rowStride
+                        for i in 0..<rowStride {
+                            dst[off + i] = min(max(Float(src[off + i]) - rawBlack, 0), mf)
+                        }
+                    }
+                }
+            }
+            initializedCount = n3
+        }
+        let f = ImageF32(rows: h, cols: w, channels: 3, data: fData)
+
+        let tail = irTailFactor(ir)
         let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
 
         let (cleaned, mask): (ImageF32, [Bool])
@@ -511,7 +560,23 @@ public enum ICE {
         } else {
             (cleaned, mask) = cleanCPU(rgb: f, ir: irF, dpi: dpi, metering: pakonMetering, colNoise: k)
         }
-        let u16Out = ImageU16(rows: h, cols: w, channels: 3, data: cleaned.data.map { UInt16(min(max($0 + rawBlack + 0.5, 0), 65535)) })
+
+        let u16Data = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+            if n3 > 0 {
+                let rowStride = w * 3
+                cleaned.data.withUnsafeBufferPointer { srcBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRows(h) { y in
+                        let off = y * rowStride
+                        for i in 0..<rowStride {
+                            dst[off + i] = UInt16(min(max(src[off + i] + rawBlack + 0.5, 0), 65535))
+                        }
+                    }
+                }
+            }
+            initializedCount = n3
+        }
+        let u16Out = ImageU16(rows: h, cols: w, channels: 3, data: u16Data)
         return (u16Out, mask)
     }
 
@@ -600,6 +665,135 @@ public enum ICE {
         }
     }
 
+    @inline(__always)
+    private static func median5(_ x0: Float, _ x1: Float, _ x2: Float, _ x3: Float, _ x4: Float) -> Float {
+        var a = min(x0, x1), b = max(x0, x1)
+        var c = min(x2, x3), d = max(x2, x3)
+        if a > c {
+            let tb = b
+            b = d
+            c = a
+            d = tb
+        }
+        let lo = min(b, x4), hi = max(b, x4)
+        return lo < c ? min(hi, c) : min(lo, d)
+    }
+
+    @inline(__always)
+    private static func median5U16(_ x0: UInt16, _ x1: UInt16, _ x2: UInt16, _ x3: UInt16, _ x4: UInt16) -> UInt16 {
+        var a = min(x0, x1), b = max(x0, x1)
+        var c = min(x2, x3), d = max(x2, x3)
+        if a > c {
+            let tb = b
+            b = d
+            c = a
+            d = tb
+        }
+        let lo = min(b, x4), hi = max(b, x4)
+        return lo < c ? min(hi, c) : min(lo, d)
+    }
+
+    private static func irTailSmooth(_ tail: [Float], winSize: Int) -> [Float] {
+        let w = tail.count
+        var midSlice = Array(tail[(w / 4)..<(3 * w / 4)])
+        let refv = Stats.percentile(&midSlice, 75.0)
+        let r = winSize / 2
+        var out = [Float](repeating: 0, count: w)
+        var win = [Float](repeating: 0, count: winSize)
+        for x in 0..<w {
+            for k in 0..<winSize {
+                win[k] = tail[min(max(x + k - r, 0), w - 1)]
+            }
+            out[x] = min(max(Stats.median(&win) / refv, 1.0), 4.0)
+        }
+        return out
+    }
+
+    public static func irTailFactor(_ ir: PlaneU16) -> [Float] {
+        let winSize = 15
+        let h = ir.rows, w = ir.cols
+        if h < 50 || w < 4 * winSize {
+            return [Float](repeating: 1.0, count: w)
+        }
+        var hist = [UInt32](repeating: 0, count: 65536)
+        ir.data.withUnsafeBufferPointer { src in
+            hist.withUnsafeMutableBufferPointer { hBuf in
+                for i in 0..<src.count {
+                    hBuf[Int(src[i])] &+= 1
+                }
+            }
+        }
+        let n = ir.data.count
+        let medAll: Float
+        if n % 2 == 1 {
+            let target = n / 2 + 1
+            var acc = 0
+            var val = 0
+            for v in 0..<65536 {
+                acc += Int(hist[v])
+                if acc >= target { val = v; break }
+            }
+            medAll = Float(val)
+        } else {
+            let tLo = n / 2
+            let tHi = n / 2 + 1
+            var acc = 0
+            var vLo = -1, vHi = 0
+            for v in 0..<65536 {
+                acc += Int(hist[v])
+                if vLo < 0 && acc >= tLo { vLo = v }
+                if acc >= tHi { vHi = v; break }
+            }
+            medAll = (Float(vLo) + Float(vHi)) * 0.5
+        }
+        let scale = max(Float(Double(medAll)), 1.0)
+
+        let stripW = 64
+        let m = h - 6
+        let numStrips = (w + stripW - 1) / stripW
+        var tail = [Float](repeating: 0, count: w)
+        ir.data.withUnsafeBufferPointer { srcBuf in
+            guard let src = srcBuf.baseAddress else { return }
+            tail.withUnsafeMutableBufferPointer { tBuf in
+                parallelRows(numStrips, minChunk: 1) { stripIdx in
+                    let x0 = stripIdx * stripW
+                    let x1 = min(x0 + stripW, w)
+                    let sw = x1 - x0
+                    var strip = [Float](repeating: 0, count: m * sw)
+                    strip.withUnsafeMutableBufferPointer { sBuf in
+                        guard let sBase = sBuf.baseAddress else { return }
+                        for y in 3..<(h - 3) {
+                            let rM2 = src.advanced(by: (y - 2) * w + x0)
+                            let rM1 = src.advanced(by: (y - 1) * w + x0)
+                            let r0  = src.advanced(by: y * w + x0)
+                            let rP1 = src.advanced(by: (y + 1) * w + x0)
+                            let rP2 = src.advanced(by: (y + 2) * w + x0)
+                            let dstRow = sBase.advanced(by: (y - 3) * sw)
+                            for dx in 0..<sw {
+                                let c0 = r0[dx]
+                                let med = median5U16(rM2[dx], rM1[dx], c0, rP1[dx], rP2[dx])
+                                dstRow[dx] = (Float(c0) - Float(med)) / scale
+                            }
+                        }
+                    }
+                    var col = [Float](repeating: 0, count: m)
+                    strip.withUnsafeBufferPointer { sBuf in
+                        guard let sBase = sBuf.baseAddress else { return }
+                        for dx in 0..<sw {
+                            col.withUnsafeMutableBufferPointer { cBuf in
+                                for k in 0..<m {
+                                    cBuf[k] = sBase[k * sw + dx]
+                                }
+                            }
+                            tBuf[x0 + dx] = max(-Stats.percentile(&col, 0.5), 1e-6)
+                        }
+                    }
+                }
+            }
+        }
+        return irTailSmooth(tail, winSize: winSize)
+    }
+
     public static func irTailFactor(_ ir: PlaneF32) -> [Float] {
         let winSize = 15
         let h = ir.rows, w = ir.cols
@@ -610,32 +804,50 @@ public enum ICE {
         let medAll = Stats.median(&all)
         let scale = max(Float(Double(medAll)), 1.0)
 
+        let stripW = 64
+        let m = h - 6
+        let numStrips = (w + stripW - 1) / stripW
         var tail = [Float](repeating: 0, count: w)
-        tail.withUnsafeMutableBufferPointer { tBuf in
-            parallelRows(w) { x in
-                var col = [Float]()
-                col.reserveCapacity(h - 6)
-                for y in 3..<(h - 3) {
-                    var v: [Float] = [
-                        ir[min(max(y - 2, 0), h - 1), x],
-                        ir[min(max(y - 1, 0), h - 1), x],
-                        ir[y, x],
-                        ir[min(max(y + 1, 0), h - 1), x],
-                        ir[min(max(y + 2, 0), h - 1), x],
-                    ]
-                    let med = Stats.median(&v)
-                    col.append((ir[y, x] - med) / scale)
+        ir.data.withUnsafeBufferPointer { srcBuf in
+            guard let src = srcBuf.baseAddress else { return }
+            tail.withUnsafeMutableBufferPointer { tBuf in
+                parallelRows(numStrips, minChunk: 1) { stripIdx in
+                    let x0 = stripIdx * stripW
+                    let x1 = min(x0 + stripW, w)
+                    let sw = x1 - x0
+                    var strip = [Float](repeating: 0, count: m * sw)
+                    strip.withUnsafeMutableBufferPointer { sBuf in
+                        guard let sBase = sBuf.baseAddress else { return }
+                        for y in 3..<(h - 3) {
+                            let rM2 = src.advanced(by: (y - 2) * w + x0)
+                            let rM1 = src.advanced(by: (y - 1) * w + x0)
+                            let r0  = src.advanced(by: y * w + x0)
+                            let rP1 = src.advanced(by: (y + 1) * w + x0)
+                            let rP2 = src.advanced(by: (y + 2) * w + x0)
+                            let dstRow = sBase.advanced(by: (y - 3) * sw)
+                            for dx in 0..<sw {
+                                let c0 = r0[dx]
+                                let med = median5(rM2[dx], rM1[dx], c0, rP1[dx], rP2[dx])
+                                dstRow[dx] = (c0 - med) / scale
+                            }
+                        }
+                    }
+                    var col = [Float](repeating: 0, count: m)
+                    strip.withUnsafeBufferPointer { sBuf in
+                        guard let sBase = sBuf.baseAddress else { return }
+                        for dx in 0..<sw {
+                            col.withUnsafeMutableBufferPointer { cBuf in
+                                for k in 0..<m {
+                                    cBuf[k] = sBase[k * sw + dx]
+                                }
+                            }
+                            tBuf[x0 + dx] = max(-Stats.percentile(&col, 0.5), 1e-6)
+                        }
+                    }
                 }
-                tBuf[x] = max(-Stats.percentile(&col, 0.5), 1e-6)
             }
         }
-        var midSlice = Array(tail[(w / 4)..<(3 * w / 4)])
-        let refv = Stats.percentile(&midSlice, 75.0)
-        let r = winSize / 2
-        return (0..<w).map { x in
-            var win = (0..<winSize).map { k in tail[min(max(x + k - r, 0), w - 1)] }
-            return min(max(Stats.median(&win) / refv, 1.0), 4.0)
-        }
+        return irTailSmooth(tail, winSize: winSize)
     }
 
     public static func irToU16(_ ir: PlaneF32) -> PlaneU16 {
