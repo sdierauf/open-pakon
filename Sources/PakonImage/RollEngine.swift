@@ -221,30 +221,33 @@ public struct Orient: Codable, Equatable, Hashable, Sendable {
         return Int32(posMod(Int(signed), 360))
     }
 
-    public func apply(_ a: ImageU16, baseK: Int) -> ImageU16 {
+    @inline(__always)
+    internal func d4Code(baseK: Int) -> Int {
         let cw = posMod(floorDiv(Int(rotate), 90), 4)
-        let k = posMod(baseK + 4 - cw, 4)
-        var out = RollEngine.rot90(a, k: k)
-        if flipH {
-            out = RollEngine.flipHorizontal(out)
+        var k = posMod(baseK + 4 - cw, 4)
+        let mirror: Bool
+        if flipH && flipV {
+            k = (k + 2) & 3
+            mirror = false
+        } else if flipV {
+            k = (k + 2) & 3
+            mirror = true
+        } else {
+            mirror = flipH
         }
-        if flipV {
-            out = RollEngine.flipVertical(out)
-        }
-        return out
+        return k | (mirror ? 4 : 0)
+    }
+
+    public func apply(_ a: ImageU16, baseK: Int) -> ImageU16 {
+        RollEngine.transformD4(a, code: d4Code(baseK: baseK))
     }
 
     public func applyU8(_ a: ImageU8, baseK: Int) -> ImageU8 {
-        let cw = posMod(floorDiv(Int(rotate), 90), 4)
-        let k = posMod(baseK + 4 - cw, 4)
-        var out = RollEngine.rot90U8(a, k: k)
-        if flipH {
-            out = RollEngine.flipHorizontalU8(out)
-        }
-        if flipV {
-            out = RollEngine.flipVerticalU8(out)
-        }
-        return out
+        RollEngine.transformD4U8(a, code: d4Code(baseK: baseK))
+    }
+
+    public func applyPlane(_ a: PlaneU16, baseK: Int) -> PlaneU16 {
+        RollEngine.transformD4Plane(a, code: d4Code(baseK: baseK))
     }
 }
 
@@ -955,108 +958,262 @@ public enum RollEngine {
         return out
     }
 
-    public static func rot90(_ a: ImageU16, k: Int) -> ImageU16 {
-        let kk = posMod(k, 4)
-        let h = a.rows, w = a.cols, c = a.channels
-        switch kk {
-        case 0: return a
-        case 1:
-            var out = ImageU16(rows: w, cols: h, channels: c)
-            for y in 0..<h {
-                for x in 0..<w {
-                    for ch in 0..<c { out[w - 1 - x, y, ch] = a[y, x, ch] }
-                }
-            }
-            return out
-        case 2:
-            var out = ImageU16(rows: h, cols: w, channels: c)
-            for y in 0..<h {
-                for x in 0..<w {
-                    for ch in 0..<c { out[h - 1 - y, w - 1 - x, ch] = a[y, x, ch] }
-                }
-            }
-            return out
-        default:
-            var out = ImageU16(rows: w, cols: h, channels: c)
-            for y in 0..<h {
-                for x in 0..<w {
-                    for ch in 0..<c { out[x, h - 1 - y, ch] = a[y, x, ch] }
-                }
-            }
-            return out
+    @inline(__always)
+    private static func transformD4Buffer<T>(
+        _ src: [T],
+        rows h: Int,
+        cols w: Int,
+        channels c: Int,
+        code: Int
+    ) -> (rows: Int, cols: Int, data: [T]) {
+        let swapDims = (code & 1) != 0
+        let outH = swapDims ? w : h
+        let outW = swapDims ? h : w
+        if code == 0 {
+            return (h, w, src)
         }
+        let total = outH * outW * c
+        guard total > 0 else {
+            return (outH, outW, [])
+        }
+
+        let out = [T](unsafeUninitializedCapacity: total) { dstBuf, initializedCount in
+            src.withUnsafeBufferPointer { srcBuf in
+                guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress else { return }
+                switch code {
+                case 6: // flipVertical: (y, x) -> (h - 1 - y, x)
+                    let rowElems = w * c
+                    let rowBytes = rowElems * MemoryLayout<T>.stride
+                    parallelRowRanges(h) { yRange in
+                        for y in yRange {
+                            memcpy(
+                                dp.advanced(by: (h - 1 - y) * rowElems),
+                                sp.advanced(by: y * rowElems),
+                                rowBytes
+                            )
+                        }
+                    }
+
+                case 4: // flipHorizontal: (y, x) -> (y, w - 1 - x)
+                    let rowElems = w * c
+                    if c == 3 {
+                        parallelRowRanges(h) { yRange in
+                            for y in yRange {
+                                let rowOff = y * rowElems
+                                let sRow = sp.advanced(by: rowOff)
+                                let dRow = dp.advanced(by: rowOff)
+                                var dx = (w - 1) * 3
+                                var sx = 0
+                                while sx < rowElems {
+                                    dRow[dx]     = sRow[sx]
+                                    dRow[dx + 1] = sRow[sx + 1]
+                                    dRow[dx + 2] = sRow[sx + 2]
+                                    sx += 3
+                                    dx -= 3
+                                }
+                            }
+                        }
+                    } else if c == 1 {
+                        parallelRowRanges(h) { yRange in
+                            for y in yRange {
+                                let rowOff = y * w
+                                let sRow = sp.advanced(by: rowOff)
+                                let dRow = dp.advanced(by: rowOff)
+                                for x in 0..<w {
+                                    dRow[w - 1 - x] = sRow[x]
+                                }
+                            }
+                        }
+                    } else {
+                        parallelRowRanges(h) { yRange in
+                            for y in yRange {
+                                let rowOff = y * rowElems
+                                let sRow = sp.advanced(by: rowOff)
+                                let dRow = dp.advanced(by: rowOff)
+                                for x in 0..<w {
+                                    let sx = x * c
+                                    let dx = (w - 1 - x) * c
+                                    for ch in 0..<c { dRow[dx + ch] = sRow[sx + ch] }
+                                }
+                            }
+                        }
+                    }
+
+                case 2: // rot180: (y, x) -> (h - 1 - y, w - 1 - x)
+                    let rowElems = w * c
+                    if c == 3 {
+                        parallelRowRanges(h) { yRange in
+                            for y in yRange {
+                                let sRow = sp.advanced(by: y * rowElems)
+                                let dRow = dp.advanced(by: (h - 1 - y) * rowElems)
+                                var dx = (w - 1) * 3
+                                var sx = 0
+                                while sx < rowElems {
+                                    dRow[dx]     = sRow[sx]
+                                    dRow[dx + 1] = sRow[sx + 1]
+                                    dRow[dx + 2] = sRow[sx + 2]
+                                    sx += 3
+                                    dx -= 3
+                                }
+                            }
+                        }
+                    } else if c == 1 {
+                        parallelRowRanges(h) { yRange in
+                            for y in yRange {
+                                let sRow = sp.advanced(by: y * w)
+                                let dRow = dp.advanced(by: (h - 1 - y) * w)
+                                for x in 0..<w {
+                                    dRow[w - 1 - x] = sRow[x]
+                                }
+                            }
+                        }
+                    } else {
+                        parallelRowRanges(h) { yRange in
+                            for y in yRange {
+                                let sRow = sp.advanced(by: y * rowElems)
+                                let dRow = dp.advanced(by: (h - 1 - y) * rowElems)
+                                for x in 0..<w {
+                                    let sx = x * c
+                                    let dx = (w - 1 - x) * c
+                                    for ch in 0..<c { dRow[dx + ch] = sRow[sx + ch] }
+                                }
+                            }
+                        }
+                    }
+
+                default: // 1, 3, 5, 7: 32x32 cache-tiled transpose variants
+                    let tile = 32
+                    let tyCount = (h + tile - 1) / tile
+                    let flipDstRow = (code == 1 || code == 5) // dstRow = w - 1 - x vs x
+                    let flipDstCol = (code == 3 || code == 5) // dstCol = h - 1 - y vs y
+                    let srcRowStride = w * c
+                    let dstRowStride = h * c
+
+                    if c == 3 {
+                        parallelRowRanges(tyCount, minChunk: 2) { tyRange in
+                            for ty in tyRange {
+                                let y0 = ty * tile
+                                let y1 = min(y0 + tile, h)
+                                var x0 = 0
+                                while x0 < w {
+                                    let x1 = min(x0 + tile, w)
+                                    for y in y0..<y1 {
+                                        let sRow = sp.advanced(by: y * srcRowStride)
+                                        let dstCol3 = (flipDstCol ? (h - 1 - y) : y) * 3
+                                        if flipDstRow {
+                                            for x in x0..<x1 {
+                                                let s = x * 3
+                                                let d = (w - 1 - x) * dstRowStride + dstCol3
+                                                dp[d]     = sRow[s]
+                                                dp[d + 1] = sRow[s + 1]
+                                                dp[d + 2] = sRow[s + 2]
+                                            }
+                                        } else {
+                                            for x in x0..<x1 {
+                                                let s = x * 3
+                                                let d = x * dstRowStride + dstCol3
+                                                dp[d]     = sRow[s]
+                                                dp[d + 1] = sRow[s + 1]
+                                                dp[d + 2] = sRow[s + 2]
+                                            }
+                                        }
+                                    }
+                                    x0 += tile
+                                }
+                            }
+                        }
+                    } else if c == 1 {
+                        parallelRowRanges(tyCount, minChunk: 2) { tyRange in
+                            for ty in tyRange {
+                                let y0 = ty * tile
+                                let y1 = min(y0 + tile, h)
+                                var x0 = 0
+                                while x0 < w {
+                                    let x1 = min(x0 + tile, w)
+                                    for y in y0..<y1 {
+                                        let sRow = sp.advanced(by: y * w)
+                                        let dstCol = flipDstCol ? (h - 1 - y) : y
+                                        if flipDstRow {
+                                            for x in x0..<x1 {
+                                                dp[(w - 1 - x) * h + dstCol] = sRow[x]
+                                            }
+                                        } else {
+                                            for x in x0..<x1 {
+                                                dp[x * h + dstCol] = sRow[x]
+                                            }
+                                        }
+                                    }
+                                    x0 += tile
+                                }
+                            }
+                        }
+                    } else {
+                        parallelRowRanges(tyCount, minChunk: 2) { tyRange in
+                            for ty in tyRange {
+                                let y0 = ty * tile
+                                let y1 = min(y0 + tile, h)
+                                var x0 = 0
+                                while x0 < w {
+                                    let x1 = min(x0 + tile, w)
+                                    for y in y0..<y1 {
+                                        let sRow = sp.advanced(by: y * srcRowStride)
+                                        let dstCol = (flipDstCol ? (h - 1 - y) : y) * c
+                                        for x in x0..<x1 {
+                                            let dstRow = flipDstRow ? (w - 1 - x) : x
+                                            let s = x * c
+                                            let d = dstRow * dstRowStride + dstCol
+                                            for ch in 0..<c { dp[d + ch] = sRow[s + ch] }
+                                        }
+                                    }
+                                    x0 += tile
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            initializedCount = total
+        }
+        return (outH, outW, out)
+    }
+
+    internal static func transformD4(_ a: ImageU16, code: Int) -> ImageU16 {
+        let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
+        return ImageU16(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
+    }
+
+    internal static func transformD4U8(_ a: ImageU8, code: Int) -> ImageU8 {
+        let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
+        return ImageU8(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
+    }
+
+    internal static func transformD4Plane(_ a: PlaneU16, code: Int) -> PlaneU16 {
+        let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: 1, code: code)
+        return PlaneU16(rows: r.rows, cols: r.cols, data: r.data)
+    }
+
+    public static func rot90(_ a: ImageU16, k: Int) -> ImageU16 {
+        transformD4(a, code: posMod(k, 4))
     }
 
     public static func rot90U8(_ a: ImageU8, k: Int) -> ImageU8 {
-        let kk = posMod(k, 4)
-        let h = a.rows, w = a.cols, c = a.channels
-        switch kk {
-        case 0: return a
-        case 1:
-            var out = ImageU8(rows: w, cols: h, channels: c)
-            for y in 0..<h {
-                for x in 0..<w {
-                    for ch in 0..<c { out[w - 1 - x, y, ch] = a[y, x, ch] }
-                }
-            }
-            return out
-        case 2:
-            var out = ImageU8(rows: h, cols: w, channels: c)
-            for y in 0..<h {
-                for x in 0..<w {
-                    for ch in 0..<c { out[h - 1 - y, w - 1 - x, ch] = a[y, x, ch] }
-                }
-            }
-            return out
-        default:
-            var out = ImageU8(rows: w, cols: h, channels: c)
-            for y in 0..<h {
-                for x in 0..<w {
-                    for ch in 0..<c { out[x, h - 1 - y, ch] = a[y, x, ch] }
-                }
-            }
-            return out
-        }
+        transformD4U8(a, code: posMod(k, 4))
     }
 
     public static func flipHorizontal(_ a: ImageU16) -> ImageU16 {
-        var out = ImageU16(rows: a.rows, cols: a.cols, channels: a.channels)
-        for y in 0..<a.rows {
-            for x in 0..<a.cols {
-                for c in 0..<a.channels { out[y, a.cols - 1 - x, c] = a[y, x, c] }
-            }
-        }
-        return out
+        transformD4(a, code: 4)
     }
 
     public static func flipVertical(_ a: ImageU16) -> ImageU16 {
-        var out = ImageU16(rows: a.rows, cols: a.cols, channels: a.channels)
-        for y in 0..<a.rows {
-            for x in 0..<a.cols {
-                for c in 0..<a.channels { out[a.rows - 1 - y, x, c] = a[y, x, c] }
-            }
-        }
-        return out
+        transformD4(a, code: 6)
     }
 
     public static func flipHorizontalU8(_ a: ImageU8) -> ImageU8 {
-        var out = ImageU8(rows: a.rows, cols: a.cols, channels: a.channels)
-        for y in 0..<a.rows {
-            for x in 0..<a.cols {
-                for c in 0..<a.channels { out[y, a.cols - 1 - x, c] = a[y, x, c] }
-            }
-        }
-        return out
+        transformD4U8(a, code: 4)
     }
 
     public static func flipVerticalU8(_ a: ImageU8) -> ImageU8 {
-        var out = ImageU8(rows: a.rows, cols: a.cols, channels: a.channels)
-        for y in 0..<a.rows {
-            for x in 0..<a.cols {
-                for c in 0..<a.channels { out[a.rows - 1 - y, x, c] = a[y, x, c] }
-            }
-        }
-        return out
+        transformD4U8(a, code: 6)
     }
 
     public static func prescan(
@@ -1622,6 +1779,8 @@ public enum RollEngine {
 
         let total = req.frames.count
         var results = [FrameFiles?](repeating: nil, count: total)
+        let wantContact = req.formats.contains(.contact)
+        var contactThumbs = [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: wantContact ? total : 0)
         let memBudget: Int64 = req.useICE ? 750 * 1024 * 1024 : 500 * 1024 * 1024
         let physMem = Int64(ProcessInfo.processInfo.physicalMemory)
         let maxWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, Int(max(1, (physMem / 2) / memBudget))))
@@ -1690,6 +1849,7 @@ public enum RollEngine {
 
                     var jpegURL: URL?
                     var tiffURL: URL?
+                    var contactThumb: CGImage?
                     if needsRendered, let r = renderer, let full = fullOpt {
                         let (pos16, u8) = try r.render(frameIndex: i, part: full, adj: crop.adj, film: req.film, needU8: needsU8)
 
@@ -1699,10 +1859,9 @@ public enum RollEngine {
                                 let url = req.outDir.appendingPathComponent("jpeg/\(numStr).jpg")
                                 try Output.writeJpeg(url: url, img: turnedU8, quality: 92, film: dxFilm)
                                 jpegURL = url
-                            } else {
-                                let tmpJpg = env.tempDir.appendingPathComponent("cs_\(numStr).jpg")
-                                try Output.writeJpeg(url: tmpJpg, img: turnedU8, quality: 92, film: dxFilm)
-                                jpegURL = tmpJpg
+                            }
+                            if wantContact {
+                                contactThumb = Output.contactThumbnailCGImage(fromRGB8: turnedU8, maxPx: 480)
                             }
                         }
 
@@ -1710,12 +1869,7 @@ public enum RollEngine {
                             let turned16: Picture16
                             switch pos16 {
                             case .rgb(let im): turned16 = .rgb(crop.orient.apply(im, baseK: req.baseK))
-                            case .grey(let p):
-                                let rgbG = Picture16.grey(p).imageU16RGB
-                                let t = crop.orient.apply(rgbG, baseK: req.baseK)
-                                var pl = PlaneU16(rows: t.rows, cols: t.cols)
-                                for k in 0..<pl.data.count { pl.data[k] = t.data[3 * k] }
-                                turned16 = .grey(pl)
+                            case .grey(let p): turned16 = .grey(crop.orient.applyPlane(p, baseK: req.baseK))
                             }
                             let url = req.outDir.appendingPathComponent("tiff/\(numStr).tif")
                             try Output.writeTiff16(url: url, pic: turned16, film: dxFilm)
@@ -1776,6 +1930,9 @@ public enum RollEngine {
                     )
                     lock.lock()
                     results[i] = ff
+                    if wantContact, let thumb = contactThumb {
+                        contactThumbs[i] = (index: i + 1, image: thumb, turnDeg: Int(crop.orient.sheetTurn))
+                    }
                     finished += 1
                     let frac = 0.1 + 0.85 * Double(finished) / Double(max(1, total))
                     lock.unlock()
@@ -1792,13 +1949,10 @@ public enum RollEngine {
         if let err = firstError { throw err }
 
         let outFrames = results.compactMap { $0 }
-        if req.formats.contains(.contact) {
+        if wantContact {
             let csURL = req.outDir.appendingPathComponent("contact_sheet.jpg")
-            let csInput = outFrames.compactMap { f -> (Int, URL, Int)? in
-                guard let jpg = f.jpegURL else { return nil }
-                return (f.index, jpg, f.turnDeg)
-            }
-            _ = try Output.writeContactSheet(url: csURL, frames: csInput)
+            let thumbs = contactThumbs.compactMap { $0 }
+            _ = try Output.writeContactSheet(url: csURL, thumbnails: thumbs)
         }
         progress?("Done", 1.0)
         return outFrames

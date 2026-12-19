@@ -348,6 +348,23 @@ public enum Output {
         return out
     }
 
+    private static let densityExactLut: [Float] = {
+        var lut = [Float](repeating: 0, count: 65536)
+        for v in 0..<65536 {
+            lut[v] = Colour.densityExact(Float(v))
+        }
+        return lut
+    }()
+
+    private static let rawLog10Lut: [Float] = {
+        let rb = Double(rawBlack)
+        var lut = [Float](repeating: 0, count: 65536)
+        for v in 0..<65536 {
+            lut[v] = Float(log10(max(Double(v) - rb, 1.0)))
+        }
+        return lut
+    }()
+
     @inline(__always)
     private static func linearToProphoto(_ lIn: Float) -> UInt16 {
         let l = min(max(lIn, 0.0), 1.0)
@@ -360,25 +377,73 @@ public enum Output {
         let openSpan: Float = 64000.0
         let baseHeadroom: Float = 0.95
         let baseOk = base.flatMap { b in (b.count >= 3 && b.prefix(3).allSatisfy { $0 > 4000.0 && $0 < 64000.0 }) ? b : nil }
-        var out = ImageU16(rows: raw.rows, cols: raw.cols, channels: 3)
         let h = raw.rows, w = raw.cols
+        guard h > 0, w > 0 else { return ImageU16(rows: h, cols: w, channels: 3) }
+        var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
 
         if let m = negmat {
             let (refRaw, scale): ([Float], Float) = baseOk.map { ([Float($0[0]), Float($0[1]), Float($0[2])], baseHeadroom) } ?? ([openGate, openGate, openGate], 1.0)
             let dRef = refRaw.map(Colour.densityExact)
-            let rpdRef = (0..<3).map { c in Colour.poly(m[c], dRef[0], dRef[1], dRef[2]) }
-            out.data.withUnsafeMutableBufferPointer { dst in
-                parallelRows(h) { y in
-                    let off = y * w * 3
-                    for x in 0..<w {
-                        let p = off + 3 * x
-                        let d0 = Colour.densityExact(Float(raw.data[p]))
-                        let d1 = Colour.densityExact(Float(raw.data[p + 1]))
-                        let d2 = Colour.densityExact(Float(raw.data[p + 2]))
-                        for c in 0..<3 {
-                            let dCal = (Colour.poly(m[c], d0, d1, d2) - rpdRef[c]) / 1000.0
-                            let t = min(max(scale * pow(10.0, -dCal), 0.0), 1.0)
-                            dst[p + c] = linearToProphoto(t)
+            let rpdRef0 = Colour.poly(m[0], dRef[0], dRef[1], dRef[2])
+            let rpdRef1 = Colour.poly(m[1], dRef[0], dRef[1], dRef[2])
+            let rpdRef2 = Colour.poly(m[2], dRef[0], dRef[1], dRef[2])
+
+            let m0 = m[0], m1 = m[1], m2 = m[2]
+            let m00 = m0[0], m01 = m0[1], m02 = m0[2], m03 = m0[3], m04 = m0[4], m05 = m0[5], m06 = m0[6], m07 = m0[7], m08 = m0[8], m09 = m0[9] - rpdRef0
+            let m10 = m1[0], m11 = m1[1], m12 = m1[2], m13 = m1[3], m14 = m1[4], m15 = m1[5], m16 = m1[6], m17 = m1[7], m18 = m1[8], m19 = m1[9] - rpdRef1
+            let m20 = m2[0], m21 = m2[1], m22 = m2[2], m23 = m2[3], m24 = m2[4], m25 = m2[5], m26 = m2[6], m27 = m2[7], m28 = m2[8], m29 = m2[9] - rpdRef2
+
+            let log2Scale = Float(log2(Double(scale)))
+            let negLog2_10Over1000 = Float(-log2(10.0) / 1000.0)
+            let invGamma: Float = 1.0 / 1.8
+            let rowElems = w * 3
+
+            raw.data.withUnsafeBufferPointer { srcBuf in
+                out.data.withUnsafeMutableBufferPointer { dstBuf in
+                    densityExactLut.withUnsafeBufferPointer { dLutBuf in
+                        guard let src = srcBuf.baseAddress,
+                              let dst = dstBuf.baseAddress,
+                              let dLut = dLutBuf.baseAddress else { return }
+                        parallelRowRanges(h) { yRange in
+                            var expBuf = [Float](repeating: 0, count: rowElems)
+                            var n32 = Int32(rowElems)
+                            expBuf.withUnsafeMutableBufferPointer { eBuf in
+                                guard let ePtr = eBuf.baseAddress else { return }
+                                for y in yRange {
+                                    let off = y * rowElems
+                                    for x in 0..<w {
+                                        let p = off + 3 * x
+                                        let q = 3 * x
+                                        let d0 = dLut[Int(src[p])]
+                                        let d1 = dLut[Int(src[p + 1])]
+                                        let d2 = dLut[Int(src[p + 2])]
+                                        let d00 = d0 * d0
+                                        let d11 = d1 * d1
+                                        let d22 = d2 * d2
+                                        let d01 = d0 * d1
+                                        let d20 = d2 * d0
+                                        let d12 = d1 * d2
+
+                                        let p0 = m00 * d0 + m01 * d1 + m02 * d2 + m03 * d00 + m04 * d11 + m05 * d22 + m06 * d01 + m07 * d20 + m08 * d12 + m09
+                                        let p1 = m10 * d0 + m11 * d1 + m12 * d2 + m13 * d00 + m14 * d11 + m15 * d22 + m16 * d01 + m17 * d20 + m18 * d12 + m19
+                                        let p2 = m20 * d0 + m21 * d1 + m22 * d2 + m23 * d00 + m24 * d11 + m25 * d22 + m26 * d01 + m27 * d20 + m28 * d12 + m29
+
+                                        let l0 = log2Scale + p0 * negLog2_10Over1000
+                                        let l1 = log2Scale + p1 * negLog2_10Over1000
+                                        let l2 = log2Scale + p2 * negLog2_10Over1000
+
+                                        ePtr[q]     = l0 >= 0.0 ? 0.0 : (l0 >= -9.0 ? l0 * invGamma : max(l0 + 4.0, -30.0))
+                                        ePtr[q + 1] = l1 >= 0.0 ? 0.0 : (l1 >= -9.0 ? l1 * invGamma : max(l1 + 4.0, -30.0))
+                                        ePtr[q + 2] = l2 >= 0.0 ? 0.0 : (l2 >= -9.0 ? l2 * invGamma : max(l2 + 4.0, -30.0))
+                                    }
+                                    vvexp2f(ePtr, ePtr, &n32)
+                                    let dRow = dst.advanced(by: off)
+                                    for j in 0..<rowElems {
+                                        let s = ePtr[j]
+                                        dRow[j] = UInt16(min(max((s * 65535.0 + 0.5), 0.0), 65535.0))
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -387,14 +452,42 @@ public enum Output {
             let (denom, scale): ([Float], Float) = baseOk.map {
                 ([Float($0[0]) - rawBlack, Float($0[1]) - rawBlack, Float($0[2]) - rawBlack], baseHeadroom)
             } ?? ([openSpan, openSpan, openSpan], 1.0)
-            out.data.withUnsafeMutableBufferPointer { dst in
-                parallelRows(h) { y in
-                    let off = y * w * 3
-                    for x in 0..<w {
-                        let p = off + 3 * x
-                        for c in 0..<3 {
-                            let t = min(max(scale * (Float(raw.data[p + c]) - rawBlack) / denom[c], 0.0), 1.0)
-                            dst[p + c] = linearToProphoto(t)
+
+            func buildChannelLut(_ den: Float) -> [UInt16] {
+                var lut = [UInt16](repeating: 0, count: 65536)
+                let invDen = scale / den
+                for v in 0..<65536 {
+                    let t = min(max((Float(v) - rawBlack) * invDen, 0.0), 1.0)
+                    lut[v] = linearToProphoto(t)
+                }
+                return lut
+            }
+            let lut0 = buildChannelLut(denom[0])
+            let lut1 = (denom[1] == denom[0]) ? lut0 : buildChannelLut(denom[1])
+            let lut2 = (denom[2] == denom[0]) ? lut0 : ((denom[2] == denom[1]) ? lut1 : buildChannelLut(denom[2]))
+
+            raw.data.withUnsafeBufferPointer { srcBuf in
+                out.data.withUnsafeMutableBufferPointer { dstBuf in
+                    lut0.withUnsafeBufferPointer { l0 in
+                        lut1.withUnsafeBufferPointer { l1 in
+                            lut2.withUnsafeBufferPointer { l2 in
+                                guard let src = srcBuf.baseAddress,
+                                      let dst = dstBuf.baseAddress,
+                                      let p0 = l0.baseAddress,
+                                      let p1 = l1.baseAddress,
+                                      let p2 = l2.baseAddress else { return }
+                                parallelRowRanges(h) { yRange in
+                                    for y in yRange {
+                                        let off = y * w * 3
+                                        for x in 0..<w {
+                                            let p = off + 3 * x
+                                            dst[p]     = p0[Int(src[p])]
+                                            dst[p + 1] = p1[Int(src[p + 1])]
+                                            dst[p + 2] = p2[Int(src[p + 2])]
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -435,28 +528,100 @@ public enum Output {
             ([$0[0] - Double(rawBlack), $0[1] - Double(rawBlack), $0[2] - Double(rawBlack)], baseHeadroom)
         } ?? ([openSpan, openSpan, openSpan], 1.0)
 
-        var out = ImageU16(rows: raw.rows, cols: raw.cols, channels: 3)
         let h = raw.rows, w = raw.cols
+        guard h > 0, w > 0 else { return ImageU16(rows: h, cols: w, channels: 3) }
+        var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
         let rb = Double(rawBlack)
-        out.data.withUnsafeMutableBufferPointer { dst in
-            parallelRows(h) { y in
-                let off = y * w * 3
-                for x in 0..<w {
-                    let p = off + 3 * x
-                    if c41 {
-                        let d0 = sr * log10(denom[0] / max(Double(raw.data[p]) - rb, 1.0))
-                        let d1 = log10(denom[1] / max(Double(raw.data[p + 1]) - rb, 1.0))
-                        let d2 = log10(denom[2] / max(Double(raw.data[p + 2]) - rb, 1.0))
-                        for c in 0..<3 {
-                            let row = pakonToCameraDensity[c]
-                            let dc = row[0] * d0 + row[1] * d1 + row[2] * d2
-                            let t = min(max(scale * pow(10.0, -dc), 0.0), 1.0)
-                            dst[p + c] = UInt16(min(max((t * 65535.0).rounded(), 0.0), 65535.0))
+
+        if c41 {
+            let log2_10 = log2(10.0)
+            let log2Scale = log2(scale)
+            let l0 = log10(denom[0])
+            let l1 = log10(denom[1])
+            let l2 = log10(denom[2])
+            let r0 = pakonToCameraDensity[0]
+            let r1 = pakonToCameraDensity[1]
+            let r2 = pakonToCameraDensity[2]
+
+            let a00 = Float(log2_10 * r0[0] * sr), a01 = Float(log2_10 * r0[1]), a02 = Float(log2_10 * r0[2])
+            let a10 = Float(log2_10 * r1[0] * sr), a11 = Float(log2_10 * r1[1]), a12 = Float(log2_10 * r1[2])
+            let a20 = Float(log2_10 * r2[0] * sr), a21 = Float(log2_10 * r2[1]), a22 = Float(log2_10 * r2[2])
+
+            let b0 = Float(log2Scale - log2_10 * (r0[0] * sr * l0 + r0[1] * l1 + r0[2] * l2))
+            let b1 = Float(log2Scale - log2_10 * (r1[0] * sr * l0 + r1[1] * l1 + r1[2] * l2))
+            let b2 = Float(log2Scale - log2_10 * (r2[0] * sr * l0 + r2[1] * l1 + r2[2] * l2))
+
+            let rowElems = w * 3
+            raw.data.withUnsafeBufferPointer { srcBuf in
+                out.data.withUnsafeMutableBufferPointer { dstBuf in
+                    rawLog10Lut.withUnsafeBufferPointer { lutBuf in
+                        guard let src = srcBuf.baseAddress,
+                              let dst = dstBuf.baseAddress,
+                              let logLut = lutBuf.baseAddress else { return }
+                        parallelRowRanges(h) { yRange in
+                            var expBuf = [Float](repeating: 0, count: rowElems)
+                            var n32 = Int32(rowElems)
+                            expBuf.withUnsafeMutableBufferPointer { eBuf in
+                                guard let ePtr = eBuf.baseAddress else { return }
+                                for y in yRange {
+                                    let off = y * rowElems
+                                    for x in 0..<w {
+                                        let p = off + 3 * x
+                                        let q = 3 * x
+                                        let x0 = logLut[Int(src[p])]
+                                        let x1 = logLut[Int(src[p + 1])]
+                                        let x2 = logLut[Int(src[p + 2])]
+                                        ePtr[q]     = min(max(b0 + a00 * x0 + a01 * x1 + a02 * x2, -30.0), 0.0)
+                                        ePtr[q + 1] = min(max(b1 + a10 * x0 + a11 * x1 + a12 * x2, -30.0), 0.0)
+                                        ePtr[q + 2] = min(max(b2 + a20 * x0 + a21 * x1 + a22 * x2, -30.0), 0.0)
+                                    }
+                                    vvexp2f(ePtr, ePtr, &n32)
+                                    let dRow = dst.advanced(by: off)
+                                    for j in 0..<rowElems {
+                                        dRow[j] = UInt16(min(max(ePtr[j] * 65535.0 + 0.5, 0.0), 65535.0))
+                                    }
+                                }
+                            }
                         }
-                    } else {
-                        for c in 0..<3 {
-                            let t = min(max(scale * (Double(raw.data[p + c]) - rb) / denom[c], 0.0), 1.0)
-                            dst[p + c] = UInt16(min(max((t * 65535.0).rounded(), 0.0), 65535.0))
+                    }
+                }
+            }
+        } else {
+            func buildLut(_ den: Double) -> [UInt16] {
+                var lut = [UInt16](repeating: 0, count: 65536)
+                let k = scale / den
+                for v in 0..<65536 {
+                    let t = min(max((Double(v) - rb) * k, 0.0), 1.0)
+                    lut[v] = UInt16(min(max((t * 65535.0).rounded(), 0.0), 65535.0))
+                }
+                return lut
+            }
+            let lut0 = buildLut(denom[0])
+            let lut1 = (denom[1] == denom[0]) ? lut0 : buildLut(denom[1])
+            let lut2 = (denom[2] == denom[0]) ? lut0 : ((denom[2] == denom[1]) ? lut1 : buildLut(denom[2]))
+
+            raw.data.withUnsafeBufferPointer { srcBuf in
+                out.data.withUnsafeMutableBufferPointer { dstBuf in
+                    lut0.withUnsafeBufferPointer { l0 in
+                        lut1.withUnsafeBufferPointer { l1 in
+                            lut2.withUnsafeBufferPointer { l2 in
+                                guard let src = srcBuf.baseAddress,
+                                      let dst = dstBuf.baseAddress,
+                                      let p0 = l0.baseAddress,
+                                      let p1 = l1.baseAddress,
+                                      let p2 = l2.baseAddress else { return }
+                                parallelRowRanges(h) { yRange in
+                                    for y in yRange {
+                                        let off = y * w * 3
+                                        for x in 0..<w {
+                                            let p = off + 3 * x
+                                            dst[p]     = p0[Int(src[p])]
+                                            dst[p + 1] = p1[Int(src[p + 1])]
+                                            dst[p + 2] = p2[Int(src[p + 2])]
+                                        }
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -635,19 +800,38 @@ public enum Output {
         let fh = try FileHandle(forWritingTo: url)
         defer { try? fh.close() }
         let h = rgb.rows, w = rgb.cols
+        let planeLen = w * h
         try fh.write(contentsOf: longsLE([16, UInt32(w), UInt32(h), 48]))
-        var plane = [UInt16](repeating: 0, count: w * h)
-        for k in 0..<3 {
-            for y in 0..<h {
-                for x in 0..<w {
-                    let v = Float(rgb[y, x, k] &- 0)
-                    let val = min(max(((v - rawBlack) / 4.0).rounded(), 0.0), 16383.0)
-                    plane[y * w + x] = UInt16(val)
+        guard planeLen > 0 else { return }
+
+        let totalCount = planeLen * 3
+        let planes = [UInt16](unsafeUninitializedCapacity: totalCount) { dstBuf, initializedCount in
+            rgb.data.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                let dstR = dst
+                let dstG = dst.advanced(by: planeLen)
+                let dstB = dst.advanced(by: planeLen * 2)
+                parallelRowRanges(h) { yRange in
+                    for y in yRange {
+                        let pxOff = y * w
+                        let sOff = pxOff * 3
+                        for x in 0..<w {
+                            let sp = sOff + 3 * x
+                            let dp = pxOff + x
+                            let r = Int32(src[sp])
+                            let g = Int32(src[sp + 1])
+                            let b = Int32(src[sp + 2])
+                            dstR[dp] = UInt16(truncatingIfNeeded: ((r > 300 ? (r &- 300) : 0) &+ 2) >> 2)
+                            dstG[dp] = UInt16(truncatingIfNeeded: ((g > 300 ? (g &- 300) : 0) &+ 2) >> 2)
+                            dstB[dp] = UInt16(truncatingIfNeeded: ((b > 300 ? (b &- 300) : 0) &+ 2) >> 2)
+                        }
+                    }
                 }
             }
-            try plane.withUnsafeBytes { raw in
-                try fh.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: raw.baseAddress!), count: raw.count, deallocator: .none))
-            }
+            initializedCount = totalCount
+        }
+        try planes.withUnsafeBytes { raw in
+            try fh.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: raw.baseAddress!), count: raw.count, deallocator: .none))
         }
     }
 
@@ -673,10 +857,7 @@ public enum Output {
         )
     }
 
-    public static func jpegBytes(img: ImageU8, quality: Int = 92, film: FilmInfo? = nil) throws -> Data {
-        guard let cg = cgImage(fromRGB8: img) else {
-            throw PakonImageError.message("failed to create CGImage for JPEG")
-        }
+    private static func encodeJpeg(cgImage cg: CGImage, quality: Int, isColour: Bool, film: FilmInfo?) throws -> Data {
         let mutable = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(mutable, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw PakonImageError.message("failed to create JPEG destination")
@@ -690,23 +871,62 @@ public enum Output {
         }
 
         let baseData = mutable as Data
-        let isColour = img.channels == 3
         if !isColour && film == nil {
             return baseData
         }
         return injectJpegMetadata(baseData, film: film, icc: isColour ? srgbIccProfile : nil)
     }
 
+    public static func jpegBytes(img: ImageU8, quality: Int = 92, film: FilmInfo? = nil) throws -> Data {
+        let h = img.rows, w = img.cols, ch = img.channels
+        guard w > 0, h > 0, (ch == 1 || ch == 3) else {
+            throw PakonImageError.message("failed to create CGImage for JPEG")
+        }
+        let colorSpace: CGColorSpace = ch == 1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
+        let bytesPerRow = w * ch
+        return try img.data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else {
+                throw PakonImageError.message("failed to create CGImage for JPEG")
+            }
+            let nsData = NSData(bytesNoCopy: UnsafeMutableRawPointer(mutating: base), length: raw.count, freeWhenDone: false)
+            guard let provider = CGDataProvider(data: nsData as CFData),
+                  let cg = CGImage(
+                    width: w,
+                    height: h,
+                    bitsPerComponent: 8,
+                    bitsPerPixel: 8 * ch,
+                    bytesPerRow: bytesPerRow,
+                    space: colorSpace,
+                    bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                    provider: provider,
+                    decode: nil,
+                    shouldInterpolate: true,
+                    intent: .defaultIntent
+                  ) else {
+                throw PakonImageError.message("failed to create CGImage for JPEG")
+            }
+            return try encodeJpeg(cgImage: cg, quality: quality, isColour: ch == 3, film: film)
+        }
+    }
+
     private static func injectJpegMetadata(_ jpeg: Data, film: FilmInfo?, icc: Data?) -> Data {
         guard jpeg.count >= 2, jpeg[0] == 0xFF, jpeg[1] == 0xD8 else { return jpeg }
-        func segment(_ marker: UInt8, _ payload: Data) -> Data {
-            var seg = Data([0xFF, marker])
-            let len = UInt16(min(payload.count + 2, 65535)).bigEndian
-            withUnsafeBytes(of: len) { seg.append(contentsOf: $0) }
-            seg.append(payload)
-            return seg
-        }
-        var out = Data([0xFF, 0xD8])
+
+        let exifPayload: Data? = film.map { FilmMetadata.exif(film: $0) }
+        let xmpRaw: Data? = film.map { FilmMetadata.xmp(film: $0) }
+        let xmpPrefix = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
+        let iccPrefix = Data("ICC_PROFILE\0".utf8)
+        let hasIcc = (icc != nil && !icc!.isEmpty)
+
+        var extraLen = 0
+        if let e = exifPayload { extraLen += 4 + e.count }
+        if let x = xmpRaw { extraLen += 4 + xmpPrefix.count + x.count }
+        if hasIcc, let icc = icc { extraLen += 4 + iccPrefix.count + 2 + icc.count }
+
+        var out = Data()
+        out.reserveCapacity(jpeg.count + extraLen)
+        out.append(contentsOf: [0xFF, 0xD8])
+
         // Preserve JFIF APP0 if present right at byte 2
         var bodyStart = 2
         if jpeg.count >= 6 && jpeg[2] == 0xFF && jpeg[3] == 0xE0 {
@@ -717,17 +937,29 @@ public enum Output {
                 bodyStart = end
             }
         }
-        if let f = film {
-            out.append(segment(0xE1, FilmMetadata.exif(film: f)))
-            var xmpPayload = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
-            xmpPayload.append(FilmMetadata.xmp(film: f))
-            out.append(segment(0xE1, xmpPayload))
+
+        func appendSegmentHeader(_ marker: UInt8, payloadCount: Int) {
+            let len = UInt16(min(payloadCount + 2, 65535))
+            out.append(0xFF)
+            out.append(marker)
+            out.append(UInt8(len >> 8))
+            out.append(UInt8(len & 0xFF))
         }
-        if let icc = icc, !icc.isEmpty {
-            var iccPayload = Data("ICC_PROFILE\0".utf8)
-            iccPayload.append(contentsOf: [1, 1])
-            iccPayload.append(icc)
-            out.append(segment(0xE2, iccPayload))
+
+        if let e = exifPayload {
+            appendSegmentHeader(0xE1, payloadCount: e.count)
+            out.append(e)
+        }
+        if let x = xmpRaw {
+            appendSegmentHeader(0xE1, payloadCount: xmpPrefix.count + x.count)
+            out.append(xmpPrefix)
+            out.append(x)
+        }
+        if hasIcc, let icc = icc {
+            appendSegmentHeader(0xE2, payloadCount: iccPrefix.count + 2 + icc.count)
+            out.append(iccPrefix)
+            out.append(contentsOf: [1, 1])
+            out.append(icc)
         }
         out.append(jpeg[bodyStart..<jpeg.count])
         return out
@@ -742,9 +974,40 @@ public enum Output {
     public static func toU8(_ pic: Picture16) -> ImageU8 {
         switch pic {
         case .rgb(let im):
-            return ImageU8(rows: im.rows, cols: im.cols, channels: 3, data: im.data.map { UInt8($0 >> 8) })
+            let h = im.rows, w = im.cols
+            guard h > 0, w > 0 else { return ImageU8(rows: h, cols: w, channels: 3) }
+            var out = ImageU8(uninitializedRows: h, cols: w, channels: 3)
+            let rowLen = w * 3
+            im.data.withUnsafeBufferPointer { srcBuf in
+                out.data.withUnsafeMutableBufferPointer { dstBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRowRanges(h) { yRange in
+                        let start = yRange.lowerBound * rowLen
+                        let end = yRange.upperBound * rowLen
+                        for i in start..<end {
+                            dst[i] = UInt8(truncatingIfNeeded: src[i] >> 8)
+                        }
+                    }
+                }
+            }
+            return out
         case .grey(let p):
-            return ImageU8(rows: p.rows, cols: p.cols, channels: 1, data: p.data.map { UInt8($0 >> 8) })
+            let h = p.rows, w = p.cols
+            guard h > 0, w > 0 else { return ImageU8(rows: h, cols: w, channels: 1) }
+            var out = ImageU8(uninitializedRows: h, cols: w, channels: 1)
+            p.data.withUnsafeBufferPointer { srcBuf in
+                out.data.withUnsafeMutableBufferPointer { dstBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRowRanges(h) { yRange in
+                        let start = yRange.lowerBound * w
+                        let end = yRange.upperBound * w
+                        for i in start..<end {
+                            dst[i] = UInt8(truncatingIfNeeded: src[i] >> 8)
+                        }
+                    }
+                }
+            }
+            return out
         }
     }
 
@@ -811,38 +1074,139 @@ public enum Output {
 
     public static func previewStrip(_ img: ImageU8) -> ImageU8 {
         // np.rot90(k=1): (h, w, c) -> (w, h, c)
-        let h = img.rows, w = img.cols, c = img.channels
-        var out = ImageU8(rows: w, cols: h, channels: c)
-        for y in 0..<h {
-            for x in 0..<w {
-                let dstY = w - 1 - x
-                let dstX = y
-                let sOff = (y * w + x) * c
-                let dOff = (dstY * h + dstX) * c
-                for k in 0..<c { out.data[dOff + k] = img.data[sOff + k] }
-            }
-        }
-        return out
+        RollEngine.rot90U8(img, k: 1)
     }
 
-    public static func contactSheet(frames: [(index: Int, url: URL, turnDeg: Int)]) throws -> ImageU8? {
-        let colsLimit = 6, longSide = 480, pad = 10, labelH = 26
+    /// Shrinks an RGB8 or Gray8 image in-memory to a compact `CGImage` suitable for contact sheet rendering
+    /// (preserving aspect ratio with long side >= `maxPx` when the input is larger than `maxPx`).
+    public static func contactThumbnailCGImage(fromRGB8 img: ImageU8, maxPx: Int = 480) -> CGImage? {
+        let h = img.rows, w = img.cols, ch = img.channels
+        guard h > 0, w > 0, (ch == 1 || ch == 3) else { return nil }
+        let longSide = max(h, w)
+        let target = max(1, maxPx)
+        let f = max(1, longSide / target)
+        if f <= 1 {
+            return cgImage(fromRGB8: img)
+        }
+        let oh = max(1, h / f)
+        let ow = max(1, w / f)
+        let area = UInt32(f * f)
+        let half = area >> 1
+        var small = ImageU8(uninitializedRows: oh, cols: ow, channels: ch)
+        let rowStride = w * ch
+        img.data.withUnsafeBufferPointer { srcBuf in
+            small.data.withUnsafeMutableBufferPointer { dstBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                if ch == 3 {
+                    var acc = [UInt32](repeating: 0, count: ow * 3)
+                    acc.withUnsafeMutableBufferPointer { accBuf in
+                        guard let aPtr = accBuf.baseAddress else { return }
+                        for oy in 0..<oh {
+                            memset(aPtr, 0, ow * 3 * MemoryLayout<UInt32>.stride)
+                            let sy0 = oy * f
+                            for dy in 0..<f {
+                                let rPtr = src.advanced(by: (sy0 + dy) * rowStride)
+                                for ox in 0..<ow {
+                                    let sx0 = ox * f * 3
+                                    var s0: UInt32 = 0, s1: UInt32 = 0, s2: UInt32 = 0
+                                    for dx in 0..<f {
+                                        let sp = sx0 + dx * 3
+                                        s0 &+= UInt32(rPtr[sp])
+                                        s1 &+= UInt32(rPtr[sp + 1])
+                                        s2 &+= UInt32(rPtr[sp + 2])
+                                    }
+                                    let ap = ox * 3
+                                    aPtr[ap] &+= s0
+                                    aPtr[ap + 1] &+= s1
+                                    aPtr[ap + 2] &+= s2
+                                }
+                            }
+                            let dRow = dst.advanced(by: oy * ow * 3)
+                            for j in 0..<(ow * 3) {
+                                dRow[j] = UInt8(truncatingIfNeeded: (aPtr[j] &+ half) / area)
+                            }
+                        }
+                    }
+                } else {
+                    var acc = [UInt32](repeating: 0, count: ow)
+                    acc.withUnsafeMutableBufferPointer { accBuf in
+                        guard let aPtr = accBuf.baseAddress else { return }
+                        for oy in 0..<oh {
+                            memset(aPtr, 0, ow * MemoryLayout<UInt32>.stride)
+                            let sy0 = oy * f
+                            for dy in 0..<f {
+                                let rPtr = src.advanced(by: (sy0 + dy) * rowStride)
+                                for ox in 0..<ow {
+                                    let sx0 = ox * f
+                                    var s0: UInt32 = 0
+                                    for dx in 0..<f {
+                                        s0 &+= UInt32(rPtr[sx0 + dx])
+                                    }
+                                    aPtr[ox] &+= s0
+                                }
+                            }
+                            let dRow = dst.advanced(by: oy * ow)
+                            for j in 0..<ow {
+                                dRow[j] = UInt8(truncatingIfNeeded: (aPtr[j] &+ half) / area)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return cgImage(fromRGB8: small)
+    }
+
+    private static let contactSheetLongSide = 480
+
+    private static func decodeContactThumbnails(
+        frames: [(index: Int, url: URL, turnDeg: Int)]
+    ) throws -> [(index: Int, image: CGImage, turnDeg: Int)] {
         let items = frames.filter { FileManager.default.fileExists(atPath: $0.url.path) }
+        if items.isEmpty { return [] }
+
+        let thumbOpts: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: contactSheetLongSide,
+            kCGImageSourceCreateThumbnailWithTransform: false,
+        ]
+        var decoded = [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: items.count)
+        let lock = NSLock()
+        var firstError: Error?
+
+        DispatchQueue.concurrentPerform(iterations: items.count) { k in
+            let item = items[k]
+            guard let src = CGImageSourceCreateWithURL(item.url as CFURL, nil),
+                  let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
+                lock.lock()
+                if firstError == nil {
+                    firstError = PakonImageError.message("\(item.url.path): unable to decode JPEG thumbnail")
+                }
+                lock.unlock()
+                return
+            }
+            lock.lock()
+            decoded[k] = (index: item.index, image: cg, turnDeg: item.turnDeg)
+            lock.unlock()
+        }
+        if let err = firstError { throw err }
+        return decoded.compactMap { $0 }
+    }
+
+    private static func renderContactSheetContext(
+        thumbnails items: [(index: Int, image: CGImage, turnDeg: Int)]
+    ) throws -> (ctx: CGContext, width: Int, height: Int)? {
         if items.isEmpty { return nil }
+        let colsLimit = 6, longSide = contactSheetLongSide, pad = 10, labelH = 26
 
         func quarter(_ turn: Int) -> Bool {
             posMod(turn, 180) == 90
         }
 
-        var sizes: [(Int, Int)] = []
-        for item in items {
-            guard let src = CGImageSourceCreateWithURL(item.url as CFURL, nil),
-                  let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
-                  let pw = props[kCGImagePropertyPixelWidth] as? Int,
-                  let ph = props[kCGImagePropertyPixelHeight] as? Int else {
-                throw PakonImageError.message("\(item.url.path): unable to inspect JPEG dimensions")
-            }
-            sizes.append(quarter(item.turnDeg) ? (ph, pw) : (pw, ph))
+        let sizes: [(Int, Int)] = items.map { item in
+            let pw = item.image.width
+            let ph = item.image.height
+            return quarter(item.turnDeg) ? (ph, pw) : (pw, ph)
         }
 
         let aspects = sizes.map { Double($0.0) / Double(max($0.1, 1)) }.sorted()
@@ -864,7 +1228,7 @@ public enum Output {
             bitsPerComponent: 8,
             bytesPerRow: sw * 4,
             space: colorSpace,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
         ) else {
             throw PakonImageError.message("failed to create contact sheet CGContext")
         }
@@ -877,8 +1241,7 @@ public enum Output {
         let fgColor = CGColor(colorSpace: colorSpace, components: [226.0 / 255.0, 226.0 / 255.0, 226.0 / 255.0, 1.0])!
 
         for (k, item) in items.enumerated() {
-            guard let src = CGImageSourceCreateWithURL(item.url as CFURL, nil),
-                  let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { continue }
+            let cg = item.image
             let r = k / cols, c = k % cols
             let cellX = pad + c * (cellW + pad)
             let cellTopY = pad + r * (cellH + labelH + pad)
@@ -916,22 +1279,44 @@ public enum Output {
             CTLineDraw(line, ctx)
         }
 
+        return (ctx, sw, sh)
+    }
+
+    public static func contactSheet(frames: [(index: Int, url: URL, turnDeg: Int)]) throws -> ImageU8? {
+        let thumbs = try decodeContactThumbnails(frames: frames)
+        guard let (ctx, sw, sh) = try renderContactSheetContext(thumbnails: thumbs) else { return nil }
         guard let rgbaData = ctx.data else {
             throw PakonImageError.message("missing contact sheet pixel buffer")
         }
         let rgbaPtr = rgbaData.bindMemory(to: UInt8.self, capacity: sw * sh * 4)
-        var rgbOut = ImageU8(rows: sh, cols: sw, channels: 3)
-        for i in 0..<(sw * sh) {
-            rgbOut.data[3 * i] = rgbaPtr[4 * i]
-            rgbOut.data[3 * i + 1] = rgbaPtr[4 * i + 1]
-            rgbOut.data[3 * i + 2] = rgbaPtr[4 * i + 2]
+        var rgbOut = ImageU8(uninitializedRows: sh, cols: sw, channels: 3)
+        rgbOut.data.withUnsafeMutableBufferPointer { dstBuf in
+            guard let dst = dstBuf.baseAddress else { return }
+            let n = sw * sh
+            for i in 0..<n {
+                let sp = 4 * i
+                let dp = 3 * i
+                dst[dp]     = rgbaPtr[sp]
+                dst[dp + 1] = rgbaPtr[sp + 1]
+                dst[dp + 2] = rgbaPtr[sp + 2]
+            }
         }
         return rgbOut
     }
 
-    public static func writeContactSheet(url: URL, frames: [(index: Int, url: URL, turnDeg: Int)]) throws -> Bool {
-        guard let sheet = try contactSheet(frames: frames) else { return false }
-        try writeJpeg(url: url, img: sheet, quality: 90, film: nil)
+    public static func writeContactSheet(url: URL, thumbnails: [(index: Int, image: CGImage, turnDeg: Int)]) throws -> Bool {
+        guard let (ctx, _, _) = try renderContactSheetContext(thumbnails: thumbnails) else { return false }
+        guard let cg = ctx.makeImage() else {
+            throw PakonImageError.message("failed to snapshot contact sheet CGImage")
+        }
+        let data = try encodeJpeg(cgImage: cg, quality: 90, isColour: true, film: nil)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
         return true
+    }
+
+    public static func writeContactSheet(url: URL, frames: [(index: Int, url: URL, turnDeg: Int)]) throws -> Bool {
+        let thumbs = try decodeContactThumbnails(frames: frames)
+        return try writeContactSheet(url: url, thumbnails: thumbs)
     }
 }
