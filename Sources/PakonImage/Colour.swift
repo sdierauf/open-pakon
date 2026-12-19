@@ -1,4 +1,5 @@
 import Foundation
+import Accelerate
 
 public typealias Matrix3x10 = [[Float]]
 
@@ -1225,5 +1226,101 @@ public enum Colour {
                 }
             }
         }
+    }
+
+    private static let rawLog2Lut: [Float] = (0..<65536).map { i in
+        log2f(max(Float(i) - rawBlack, 1.0))
+    }
+
+    /// Applies the Pakon separable 3x3 `[1/4, 1/2, 1/4]` unsharp mask in log2 density space
+    /// (`d = log2(max(raw - 300, 1))`, `d' = d + amount * (d - blur(d))`, `out = 300 + exp2(d')`)
+    /// so linear raw negative exports (Linear DNG / NLP) sharpen identically across shadows and
+    /// highlights without black-floor clipping or inversion halos.
+    public static func unsharpRawLinear(_ rgb: ImageU16, amount: Float) -> ImageU16 {
+        guard amount > 0, rgb.rows > 0, rgb.cols > 0, rgb.channels == 3 else { return rgb }
+        let h = rgb.rows
+        let w = rgb.cols
+        let rowLen = w * 3
+        let maxLog2: Float = log2f(65535.0 - rawBlack)
+        var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
+
+        rawLog2Lut.withUnsafeBufferPointer { lutBuf in
+            rgb.data.withUnsafeBufferPointer { srcBuf in
+                out.data.withUnsafeMutableBufferPointer { dstBuf in
+                    guard let lut = lutBuf.baseAddress,
+                          let src = srcBuf.baseAddress,
+                          let dst = dstBuf.baseAddress else { return }
+
+                    parallelRowRanges(h) { yRange in
+                        var vRow = [Float](repeating: 0, count: rowLen)
+                        var outLog = [Float](repeating: 0, count: rowLen)
+                        var outLin = [Float](repeating: 0, count: rowLen)
+                        var count32 = Int32(rowLen)
+
+                        vRow.withUnsafeMutableBufferPointer { vBuf in
+                            outLog.withUnsafeMutableBufferPointer { logBuf in
+                                outLin.withUnsafeMutableBufferPointer { linBuf in
+                                    guard let vp = vBuf.baseAddress,
+                                          let lp = logBuf.baseAddress,
+                                          let ep = linBuf.baseAddress else { return }
+
+                                    for y in yRange {
+                                        let uOff = max(0, y - 1) * rowLen
+                                        let yOff = y * rowLen
+                                        let dOff = min(h - 1, y + 1) * rowLen
+
+                                        for k in 0..<rowLen {
+                                            vp[k] = 0.25 * lut[Int(src[uOff + k])]
+                                                + 0.5 * lut[Int(src[yOff + k])]
+                                                + 0.25 * lut[Int(src[dOff + k])]
+                                        }
+
+                                        if w == 1 {
+                                            for c in 0..<3 {
+                                                let s = lut[Int(src[yOff + c])]
+                                                let sharpened = s + amount * (s - vp[c])
+                                                lp[c] = min(max(sharpened, 0.0), maxLog2)
+                                            }
+                                        } else {
+                                            // x = 0 (left border replicated)
+                                            for c in 0..<3 {
+                                                let blur = 0.75 * vp[c] + 0.25 * vp[3 + c]
+                                                let s = lut[Int(src[yOff + c])]
+                                                lp[c] = min(max(s + amount * (s - blur), 0.0), maxLog2)
+                                            }
+                                            // interior x = 1 ..< w - 1
+                                            if w > 2 {
+                                                for x in 1..<(w - 1) {
+                                                    let p = x * 3
+                                                    for c in 0..<3 {
+                                                        let blur = 0.25 * vp[p - 3 + c] + 0.5 * vp[p + c] + 0.25 * vp[p + 3 + c]
+                                                        let s = lut[Int(src[yOff + p + c])]
+                                                        lp[p + c] = min(max(s + amount * (s - blur), 0.0), maxLog2)
+                                                    }
+                                                }
+                                            }
+                                            // x = w - 1 (right border replicated)
+                                            let last = (w - 1) * 3
+                                            for c in 0..<3 {
+                                                let blur = 0.25 * vp[last - 3 + c] + 0.75 * vp[last + c]
+                                                let s = lut[Int(src[yOff + last + c])]
+                                                lp[last + c] = min(max(s + amount * (s - blur), 0.0), maxLog2)
+                                            }
+                                        }
+
+                                        vvexp2f(ep, lp, &count32)
+                                        for k in 0..<rowLen {
+                                            let v = ep[k] + rawBlack + 0.5
+                                            dst[yOff + k] = UInt16(min(max(v, rawBlack + 1.0), 65535.0))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
     }
 }

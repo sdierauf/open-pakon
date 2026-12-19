@@ -533,6 +533,29 @@ struct ImageTests {
         #expect(outWin.allSatisfy { $0 < 2180 })
     }
 
+    @Test func unsharpRawLinearPreservesFlatAndSharpensStepEdge() {
+        // Default Off (amount = 0) must be a zero-cost bit-exact identity
+        var img = ImageU16(rows: 16, cols: 16, channels: 3)
+        for y in 0..<16 {
+            for x in 0..<16 {
+                let v: UInt16 = x < 8 ? 4000 : 20000
+                img[y, x, 0] = v
+                img[y, x, 1] = v
+                img[y, x, 2] = v
+            }
+        }
+        let off = Colour.unsharpRawLinear(img, amount: 0)
+        #expect(off.data == img.data)
+
+        // Low/Med sharpening preserves flat interior regions and increases edge contrast symmetrically in log density
+        let sharp = Colour.unsharpRawLinear(img, amount: 1.33)
+        #expect(sharp[8, 2, 0] == 4000)
+        #expect(sharp[8, 13, 0] == 20000)
+        #expect(sharp[8, 7, 0] < 4000)   // dark side of step edge pushed darker (higher density)
+        #expect(sharp[8, 8, 0] > 20000)  // bright side of step edge pushed brighter (lower density)
+        #expect(sharp.data.allSatisfy { $0 >= 301 })
+    }
+
     @Test func optionalRealRollPreviewBenchmark() throws {
         let envMap = ProcessInfo.processInfo.environment
         guard let ribPath = envMap["PAKON_BENCH_RIBBON"],

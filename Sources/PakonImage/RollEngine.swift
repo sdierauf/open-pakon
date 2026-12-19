@@ -1889,18 +1889,24 @@ public enum RollEngine {
                         }
                     }
 
-                    let turnedRawOpt: ImageU16? = (needsTurnedRaw ? fullOpt.map { crop.orient.apply($0, baseK: req.baseK) } : nil)
+                    let rawSharp = crop.adj?.sharpAmount ?? 0
+                    let turnedRawOpt: ImageU16? = (needsTurnedRaw ? fullOpt.map {
+                        let oriented = crop.orient.apply($0, baseK: req.baseK)
+                        return rawSharp > 0 ? Colour.unsharpRawLinear(oriented, amount: rawSharp) : oriented
+                    } : nil)
 
                     var rawOutURL: URL?
                     if needsRaw {
                         let dngSource: ImageU16
                         if let expanded = expandedForDng {
-                            dngSource = crop.orient.apply(expanded, baseK: req.baseK)
+                            let oriented = crop.orient.apply(expanded, baseK: req.baseK)
+                            dngSource = rawSharp > 0 ? Colour.unsharpRawLinear(oriented, amount: rawSharp) : oriented
                         } else if let turnedRaw = turnedRawOpt {
                             dngSource = turnedRaw
                         } else {
                             let fallbackRaw = try extractCleanedCrop(ribbonArr: ribArr, irArr: irArr, irNoise: irNoise, dpi: dpi, crop: crop, useICE: req.useICE, preferGPU: env.preferGPU)
-                            dngSource = crop.orient.apply(fallbackRaw, baseK: req.baseK)
+                            let oriented = crop.orient.apply(fallbackRaw, baseK: req.baseK)
+                            dngSource = rawSharp > 0 ? Colour.unsharpRawLinear(oriented, amount: rawSharp) : oriented
                         }
                         let url = req.outDir.appendingPathComponent("raw/\(numStr).dng")
                         try Output.writeLinearDng(url: url, raw: dngSource, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm)

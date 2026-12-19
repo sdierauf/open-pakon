@@ -366,6 +366,9 @@ public struct AdjustView: View {
                                 ),
                                 compact: true
                             )
+                            Text("Applies to rendered and Raw DNG exports")
+                                .font(.system(size: 10, design: .monospaced))
+                                .foregroundColor(BrutalTheme.muted)
 
                             Text("B&W TONE")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
