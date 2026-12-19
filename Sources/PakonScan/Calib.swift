@@ -85,6 +85,7 @@ public enum Calib {
         let maxWords = probeChunks * (chunkBytes / 2)
         var s = [UInt16](repeating: 0, count: maxWords)
         var totalWords = 0
+        var carry: UInt8? = nil
 
         for i in 0..<probeChunks {
             try checkStop(stop)
@@ -100,7 +101,7 @@ public enum Calib {
                 got = n
             } catch let e {
                 out("probe: image read \(i): \(e.localizedDescription)")
-                throw ScanError.timeout
+                throw e
             }
 
             var none: DxRoll? = nil
@@ -108,27 +109,41 @@ public enum Calib {
                 out("probe: event service failed at read \(i)")
             }
 
-            let nWords = got / 2
+            var srcOff = 0
+            var rem = got
+            let hasCarry = carry != nil
+            let nWords = (hasCarry ? (got - 1) : got) / 2
+            let needed = totalWords + (hasCarry ? 1 : 0) + nWords
+            if needed > s.count {
+                s.append(contentsOf: repeatElement(UInt16(0), count: needed - s.count))
+            }
+            if let prev = carry {
+                s[totalWords] = UInt16(prev) | (UInt16(buf[0]) << 8)
+                totalWords += 1
+                srcOff = 1
+                rem = got - 1
+                carry = nil
+            }
             if nWords > 0 {
-                if totalWords + nWords > s.count {
-                    s.append(contentsOf: repeatElement(UInt16(0), count: totalWords + nWords - s.count))
-                }
                 #if _endian(little)
                 buf.withUnsafeBytes { src in
                     s.withUnsafeMutableBytes { dst in
                         if let srcBase = src.baseAddress, let dstBase = dst.baseAddress {
-                            memcpy(dstBase.advanced(by: totalWords * 2), srcBase, nWords * 2)
+                            memcpy(dstBase.advanced(by: totalWords * 2), srcBase.advanced(by: srcOff), nWords * 2)
                         }
                     }
                 }
                 #else
                 for w in 0..<nWords {
-                    let lo = UInt16(buf[2 * w])
-                    let hi = UInt16(buf[2 * w + 1])
+                    let lo = UInt16(buf[srcOff + 2 * w])
+                    let hi = UInt16(buf[srcOff + 2 * w + 1])
                     s[totalWords + w] = lo | (hi << 8)
                 }
                 #endif
                 totalWords += nWords
+            }
+            if (rem & 1) != 0 {
+                carry = buf[got - 1]
             }
         }
         stream.stop()
@@ -139,10 +154,13 @@ public enum Calib {
     }
 
     private static func origin(_ s: [UInt16], linePx: Int, blackPx: Int, ir: Bool, out: ScanOut) -> Int? {
-        let o = LightCal.origin(s, linePx: linePx, blackPx: blackPx, ir: ir, minContrast: minContrast)
-        if ir && o != nil && LightCal.markerOrigin(s, lineLen: LightCal.blocks(ir: true) * linePx) == nil {
-            out("light-cal: no line marker in this read; aligned on the IR block")
+        if let m = LightCal.markerOrigin(s, lineLen: LightCal.blocks(ir: ir) * linePx) {
+            return m
         }
+        guard ir, let o = LightCal.findOrigin(s, linePx: linePx, blackPx: blackPx, minContrast: minContrast) else {
+            return nil
+        }
+        out("light-cal: no line marker in this read; aligned on the IR block")
         return o
     }
 
@@ -414,7 +432,7 @@ public enum Calib {
                         curv[c] += 1
                     } else if c < 3 && gain[c] < LightCal.gainMax {
                         gain[c] += 1
-                        _ = try? runSetup { seq in try Setup.afe(&seq, state: st, gain: gain, offset: off) }
+                        try runSetup { seq in try Setup.afe(&seq, state: st, gain: gain, offset: off) }
                     } else {
                         out("light-cal: insufficient light on \(nm[c])")
                         throw ScanError.proto("insufficient light")

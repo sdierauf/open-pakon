@@ -148,10 +148,16 @@ public enum Transport {
             Thread.sleep(forTimeInterval: 0.1)
         }
 
-        let r = Result { try guardStop.finish() }
-        out("motor stop: \((try? r.get()) != nil ? "OK" : "FAILED")")
-        out("\(eject ? "eject" : "advance"): \(eject ? end.text : "done")")
-        return end
+        do {
+            try guardStop.finish()
+            out("motor stop: OK")
+            out("\(eject ? "eject" : "advance"): \(eject ? end.text : "done")")
+            return end
+        } catch {
+            out("motor stop: FAILED")
+            out("\(eject ? "eject" : "advance"): \(eject ? end.text : "done")")
+            throw error
+        }
     }
 
     public static func ejectTail(

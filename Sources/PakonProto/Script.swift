@@ -58,7 +58,7 @@ public enum ScriptParser {
                 out.append(.out(hexPrefix(rest)))
             case "M":
                 let tok = rest.split(whereSeparator: { $0.isWhitespace }).first ?? ""
-                guard let n = Int(tok) else {
+                guard let n = Int(tok), n >= 0 else {
                     throw ScriptError(line: lineNum, msg: "bad image length \"\(tok)\"")
                 }
                 out.append(.image(n))

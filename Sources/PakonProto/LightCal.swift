@@ -86,7 +86,7 @@ public enum LightCal {
     public static func findOrigin(_ s: [UInt16], linePx: Int, blackPx: Int, minContrast: Double) -> Int? {
         let lLen = 4 * linePx
         let b = blackPx
-        guard lLen > 0, b > 0, linePx >= 6 * b else { return nil }
+        guard lLen > 0, b > 0, linePx >= 6 * b, 3 * linePx - 30 > 6 * b, linePx - 10 > 3 * b else { return nil }
         let totalLines = s.count / lLen
         guard totalLines >= 2 else { return nil }
         let lines = min(totalLines, 64)
@@ -214,7 +214,7 @@ public enum LightCal {
     }
 
     public static func statsRange(_ s: [UInt16], linePx: Int, ir: Bool, origin: Int, px0: Int, px1: Int) -> CalStats? {
-        guard px1 > px0, px1 <= linePx else { return nil }
+        guard origin >= 0, px0 >= 0, px1 > px0, px1 <= linePx else { return nil }
         let line = blocks(ir: ir) * linePx
         guard line > 0, s.count >= origin else { return nil }
         let lines = (s.count - origin) / line
@@ -252,9 +252,9 @@ public enum LightCal {
 
     @discardableResult
     public static func columnAccum(_ s: [UInt16], linePx: Int, ir: Bool, origin: Int, sum: inout [Double], lines: inout Int) -> Int {
-        guard linePx > 0 else { return 0 }
+        guard linePx > 0, origin >= 0, sum.count >= nch * linePx else { return 0 }
         let line = blocks(ir: ir) * linePx
-        guard s.count >= origin else { return 0 }
+        guard line > 0, s.count >= origin else { return 0 }
         let n = (s.count - origin) / line
         for l in 0..<n {
             let base = origin + l * line

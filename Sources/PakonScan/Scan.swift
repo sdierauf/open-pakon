@@ -175,9 +175,10 @@ public enum Scanner {
 
     public static func chunkHasFilm(_ buf: Data) -> Bool {
         let n = buf.count / 2
-        guard n > 0, let base = buf.withUnsafeBytes({ $0.baseAddress }) else { return false }
+        guard n > 0 else { return false }
         var count = 0
         buf.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
             #if _endian(little)
             if (UInt(bitPattern: base) & 1) == 0 {
                 let ptr = base.assumingMemoryBound(to: UInt16.self)
@@ -293,19 +294,19 @@ public enum Scanner {
         }
     }
 
-    private struct LeadBuffer {
-        var data = Data()
+    struct LeadBuffer {
+        var data = [UInt8]()
         let cap: Int
         let row: Int
 
         init(cap: Int, row: Int) {
-            self.cap = cap
-            self.row = row
-            self.data.reserveCapacity(2 * cap + Calib.chunkBytes)
+            self.cap = max(0, cap)
+            self.row = max(1, row)
+            self.data.reserveCapacity(2 * self.cap + Calib.chunkBytes)
         }
 
         mutating func push(_ chunk: Data) {
-            data.append(chunk)
+            data.append(contentsOf: chunk)
             if data.count > 2 * cap {
                 trim()
             }
@@ -315,20 +316,21 @@ public enum Scanner {
             let excess = max(0, data.count - cap)
             let drop = excess - (excess % row)
             if drop > 0 {
-                data.removeFirst(drop)
+                data.removeSubrange(0..<drop)
             }
         }
 
         mutating func flush(to writer: (Data) throws -> Void, stats s: inout LoopStats, tap: LiveTap?) throws {
             trim()
+            let out = Data(data)
             do {
-                try writer(data)
+                try writer(out)
             } catch {
                 s.errors += 1
                 throw error
             }
-            s.written += UInt64(data.count)
-            tap?.push(data)
+            s.written += UInt64(out.count)
+            tap?.push(out)
             data.removeAll(keepingCapacity: true)
         }
     }
@@ -377,7 +379,7 @@ public enum Scanner {
             return roll.code[start...].map(\.frameRaw)
         }
 
-        out("  [sm] driven image phase: read 0x86 + event service (no re-arm); stop on \(trailWhite) trailing open-gate chunks, \(maxEmpty) empty windows after film, \(maxBytes >> 20) MB cap, or Stop")
+        out("  [sm] driven image phase: read 0x86 + event service (no re-arm); stop on \(Self.trailWhite) trailing open-gate chunks, \(maxEmpty) empty windows after film, \(maxBytes >> 20) MB cap, or Stop")
         if strips != nil {
             out("  [sm] strip mode: up to \(StripMode.maxStrips) strips; ends on Stop or \(Int(StripMode.stripWaitSeconds)) s with no new strip")
         }
@@ -933,7 +935,7 @@ public enum Scanner {
         var ioErr: Error? = nil
 
         if autostop {
-            out("  [autostop] will arm at motor-start, then stop at end-of-roll white (\(trailWhite) trailing-white chunks after film)")
+            out("  [autostop] will arm at motor-start, then stop at end-of-roll white (\(Self.trailWhite) trailing-white chunks after film)")
         }
 
         for l in lines {
@@ -963,7 +965,7 @@ public enum Scanner {
                 }
                 st.cmds += 1
             case .image(let wantRaw):
-                let want = min(wantRaw, replayMaxRead)
+                let want = max(0, min(wantRaw, replayMaxRead))
                 var got = 0
                 var readErr: Error? = nil
                 do {
@@ -1063,11 +1065,15 @@ public enum Scanner {
                 if got == 0 { break }
             }
             stream?.stop(); stream = nil
-            if stop.value {
-                out("  [interrupt] Stop during drain: replaying captured teardown...")
+            if stop.value || ioErr != nil {
+                if stop.value {
+                    out("  [interrupt] Stop during drain: replaying captured teardown...")
+                    st.interrupted = true
+                } else {
+                    out("  [teardown] write error during drain: replaying captured teardown...")
+                }
                 let n = replayTeardown(link, lines: lines, timeoutMs: timeoutMs, st: &st)
                 out("  [teardown] \(n) commands replayed")
-                st.interrupted = true
                 st.teardownSent = true
             }
         } else {

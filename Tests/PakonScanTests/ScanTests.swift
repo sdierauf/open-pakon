@@ -278,11 +278,7 @@ struct ScanTests {
             try ScanCommand.waitLampWithStop(sim, low: 0x20, scn: 0x24, timeoutMs: 100, limitSeconds: 2.0, ignoreFault: false, stop: AtomicFlag(false)) { _, _ in }
         }
 
-        // With ignoreFault and steady cold lamp (< 42 C for 10 reads)
-        let simSteady = SimLink()
-        simSteady.lampFlags = PakonConstants.lampFault
-        simSteady.lampTempSeq = Array(repeating: 30.5, count: 15)
-        // Quick test with stop flag false would take ~10s because of 1s throttle; verify hot reject (>= 42 C) immediately!
+        // With ignoreFault, verify hot reject (>= 42 C) immediately
         let simHot = SimLink()
         simHot.lampFlags = PakonConstants.lampFault
         simHot.lampTempSeq = [42.0]
@@ -501,5 +497,161 @@ struct ScanTests {
         #expect(samples[0] == 7)
         #expect(samples[1] == 20)
         #expect(samples[100] == UInt16((100 * 13 + 7) & 0xFFFF))
+    }
+
+    @Test func leadBufferTrimStaysBoundedAndZeroIndexed() {
+        let row = 16
+        let cap = 64
+        var lead = Scanner.LeadBuffer(cap: cap, row: row)
+        let initialCap = lead.data.capacity
+        let chunk = Data((0..<24).map { UInt8($0) })
+        // Push well over 2 * cap to trigger multiple trims
+        for _ in 0..<20 {
+            lead.push(chunk)
+            #expect(lead.data.startIndex == 0)
+            #expect(lead.data.count <= 2 * cap)
+        }
+        lead.trim()
+        #expect(lead.data.startIndex == 0)
+        #expect(lead.data.count <= cap + row - 1)
+        #expect(lead.data.capacity <= initialCap)
+    }
+
+    @Test func scanLoopMultiStripMode() throws {
+        func makeChunk(val: UInt16) -> Data {
+            var d = Data(count: Calib.chunkBytes)
+            d.withUnsafeMutableBytes { raw in
+                for i in 0..<(Calib.chunkBytes / 2) {
+                    raw.storeBytes(of: val.littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+                }
+            }
+            return d
+        }
+
+        let sim = SimLink()
+        let white = makeChunk(val: 62000)
+        let film = makeChunk(val: 20000)
+        let trail = Int(Scanner.trailWhite)
+        // Strip 1: 10 white, 3 film, trail white; Strip 2: 4 film, trail white; then timeout -> stop via maxStrips or empty wait
+        sim.imageQueue =
+            Array(repeating: .success(white), count: 10)
+            + Array(repeating: .success(film), count: 3)
+            + Array(repeating: .success(white), count: trail)
+            + Array(repeating: .success(white), count: 2)
+            + Array(repeating: .success(film), count: 4)
+            + Array(repeating: .success(white), count: trail)
+
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let stop = AtomicFlag(false)
+        var roll = DxRoll()
+        let tap = CaptureTap()
+        var written = Data()
+        var logs: [String] = []
+        let rowBytes = 4096
+        let mode = StripMode(pitch: 1603, trigger: 0x0100)
+
+        let stats = try Scanner.scanLoopWithTap(
+            sim,
+            st: st,
+            writeChunk: {
+                written.append($0)
+                // Stop once strip 2 finishes
+                if logs.contains(where: { $0.contains("strip 2 done") }) {
+                    stop.value = true
+                }
+            },
+            flush: {},
+            rowBytes: rowBytes,
+            timeoutMs: 100,
+            maxBytes: 0,
+            white: (Scanner.whiteThreshCode, Scanner.whiteFracCodePct),
+            stop: stop,
+            roll: &roll,
+            strips: mode,
+            feedWaitSeconds: 5.0,
+            tap: tap,
+            out: { line in
+                logs.append(line)
+                if line.contains("strip 2 done") {
+                    stop.value = true
+                }
+            }
+        )
+
+        #expect(stats.filmSeen)
+        #expect(stats.strips.count == 2)
+        #expect(stats.strips[0].end > stats.strips[0].start)
+        #expect(stats.strips[1].start >= stats.strips[0].end)
+        #expect(stats.strips[1].end > stats.strips[1].start)
+        #expect(written == tap.bytes)
+        #expect(logs.contains { $0.contains("stop on \(Scanner.trailWhite) trailing open-gate chunks") })
+    }
+
+    @Test func chunkHasFilmSmallInlineData() {
+        // Empty and 1-byte inline Data
+        #expect(!Scanner.chunkHasFilm(Data()))
+        #expect(!Scanner.chunkHasFilm(Data([0xFF])))
+        // 2-byte inline Data above threshold (20000 LE = [0x20, 0x4E])
+        #expect(Scanner.chunkHasFilm(Data([0x20, 0x4E])))
+        // 2-byte inline Data below threshold (500 LE = [0xF4, 0x01])
+        #expect(!Scanner.chunkHasFilm(Data([0xF4, 0x01])))
+        // 10-byte inline Data (odd slice offset) with film values
+        var bytes = [UInt8](repeating: 0, count: 11)
+        for i in 0..<5 {
+            let v = UInt16(20000).littleEndian
+            bytes[1 + 2 * i] = UInt8(v & 0xFF)
+            bytes[1 + 2 * i + 1] = UInt8(v >> 8)
+        }
+        let slice = Data(bytes).dropFirst()
+        #expect(Scanner.chunkHasFilm(slice))
+    }
+
+    @Test func scriptParserRejectsNegativeImageLength() throws {
+        #expect(throws: ScriptError.self) {
+            _ = try ScriptParser.parse("M -1\n")
+        }
+        #expect(throws: ScriptError.self) {
+            _ = try ScriptParser.parse("M -4096\n")
+        }
+        let ok = try ScriptParser.parse("M 0\nM 20480\n")
+        #expect(ok == [.image(0), .image(20480)])
+    }
+
+    @Test func probeReadCarriesOddByteAndRethrowsError() throws {
+        let sim = SimLink()
+        // Split [0x01, 0x02, 0x03, 0x04, 0x05, 0x06] across odd-sized reads
+        sim.imageQueue = [
+            .success(Data([0x01, 0x02, 0x03])),
+            .success(Data([0x04, 0x05, 0x06])),
+        ] + Array(repeating: .success(Data([0x07, 0x08])), count: 38)
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let samples = try Calib.probeRead(sim, st: st, timeoutMs: 100, stop: AtomicFlag(false), out: { _ in })
+        #expect(samples[0] == 0x0201)
+        #expect(samples[1] == 0x0403)
+        #expect(samples[2] == 0x0605)
+        #expect(samples[3] == 0x0807)
+
+        let simErr = SimLink()
+        simErr.imageQueue = [.failure(ScanError.noDevice)]
+        #expect(throws: ScanError.noDevice) {
+            _ = try Calib.probeRead(simErr, st: st, timeoutMs: 100, stop: AtomicFlag(false), out: { _ in })
+        }
+    }
+
+    @Test func lightCalBoundsGuards() {
+        let sample = [UInt16](repeating: 1000, count: 4000)
+        // Small linePx that would divide by zero in win()
+        #expect(LightCal.findOrigin(sample, linePx: 6, blackPx: 1, minContrast: 100) == nil)
+        #expect(LightCal.findOrigin(sample, linePx: 12, blackPx: 2, minContrast: 100) == nil)
+        // Negative origin / px0
+        #expect(LightCal.statsRange(sample, linePx: 100, ir: true, origin: -1, px0: 0, px1: 10) == nil)
+        #expect(LightCal.statsRange(sample, linePx: 100, ir: true, origin: 0, px0: -1, px1: 10) == nil)
+        // Negative origin / undersized sum
+        var smallSum = [Double](repeating: 0, count: 10)
+        var lines = 0
+        #expect(LightCal.columnAccum(sample, linePx: 100, ir: true, origin: -1, sum: &smallSum, lines: &lines) == 0)
+        #expect(LightCal.columnAccum(sample, linePx: 100, ir: true, origin: 0, sum: &smallSum, lines: &lines) == 0)
     }
 }
