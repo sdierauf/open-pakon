@@ -75,6 +75,7 @@ private final class IOKitAsyncPipe: AsyncBulkPipe {
 }
 
 public final class USBDevice: @unchecked Sendable {
+    private let stateLock = NSLock()
     private var handle: OpaquePointer?
     public let info: DevInfo
     public let hasImageEndpoint: Bool
@@ -91,12 +92,16 @@ public final class USBDevice: @unchecked Sendable {
     }
 
     public func close() {
-        ringStream?.stop()
+        stateLock.lock()
+        let stream = ringStream
         ringStream = nil
-        if let h = handle {
+        let h = handle
+        handle = nil
+        stream?.stop()
+        if let h = h {
             pakon_usb_close(h)
-            handle = nil
         }
+        stateLock.unlock()
     }
 
     static func mapStatus(_ st: pakon_usb_status_t, errBuf: [CChar]) -> USBError {
@@ -175,6 +180,11 @@ public final class USBDevice: @unchecked Sendable {
 
     public func control(_ xfer: ControlXfer, timeoutMs: UInt32 = PakonUSBIDs.fx2TimeoutMs) throws -> Data {
         try USBPolicy.checkRequest(bmRequestType: xfer.requestType, request: xfer.request)
+        if (xfer.requestType & 0x80) == 0 && xfer.data.count > Int(UInt16.max) {
+            throw USBError.usb("control OUT payload too large: \(xfer.data.count) > \(UInt16.max)")
+        }
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard let h = handle else { throw USBError.noDevice }
         var errBuf = [CChar](repeating: 0, count: 256)
         var actual: UInt32 = 0
@@ -200,6 +210,8 @@ public final class USBDevice: @unchecked Sendable {
     }
 
     public func sendCmd(_ wire: Data, timeoutMs: UInt32 = 1000) throws -> Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard let h = handle else { throw USBError.noDevice }
         var errBuf = [CChar](repeating: 0, count: 256)
         var actual: UInt32 = 0
@@ -212,6 +224,8 @@ public final class USBDevice: @unchecked Sendable {
     }
 
     public func recvCmd(maxLength: Int, timeoutMs: UInt32 = 1000) throws -> Data {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard let h = handle else { throw USBError.noDevice }
         let mps = Int(pakon_usb_max_packet_size(h, PakonUSBIDs.epCmdIn))
         let reqLen = USBPolicy.alignChunkSize(maxLength, maxPacketSize: mps)
@@ -236,23 +250,32 @@ public final class USBDevice: @unchecked Sendable {
     }
 
     public func startImageStream(chunkSize: Int, depth: Int = PakonUSBIDs.defaultRingDepth) throws {
+        stateLock.lock()
+        defer { stateLock.unlock() }
         guard let h = handle else { throw USBError.noDevice }
         guard hasImageEndpoint else { throw USBError.usb("device has no image IN endpoint (0x86)") }
-        stopImageStream()
+        ringStream?.stop()
+        ringStream = nil
         let mps = Int(pakon_usb_max_packet_size(h, PakonUSBIDs.epImageIn))
         let pipe = IOKitAsyncPipe(handle: h, ep: PakonUSBIDs.epImageIn, maxPacketSize: mps)
         ringStream = try RingStream(pipe: pipe, chunkSize: chunkSize, depth: depth)
     }
 
     public func stopImageStream() {
-        ringStream?.stop()
+        stateLock.lock()
+        let stream = ringStream
         ringStream = nil
+        stream?.stop()
+        stateLock.unlock()
     }
 
     public func recvImage(into dst: UnsafeMutableRawBufferPointer, timeoutMs: UInt32 = 5000) throws -> Int {
+        stateLock.lock()
         if let stream = ringStream {
+            stateLock.unlock()
             return try stream.read(into: dst, timeoutMs: timeoutMs)
         }
+        defer { stateLock.unlock() }
         guard let h = handle else { throw USBError.noDevice }
         guard hasImageEndpoint else { throw USBError.usb("device has no image IN endpoint (0x86)") }
         let mps = Int(pakon_usb_max_packet_size(h, PakonUSBIDs.epImageIn))
