@@ -41,18 +41,45 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.logLevel = logLevel
     }
 
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.workDir = try c.decodeIfPresent(String.self, forKey: .workDir) ?? ""
+        self.exportDir = try c.decodeIfPresent(String.self, forKey: .exportDir)
+        self.lastFilm = try c.decodeIfPresent(String.self, forKey: .lastFilm) ?? "c41"
+        self.lastFormat = try c.decodeIfPresent(String.self, forKey: .lastFormat) ?? "full"
+        self.lastEngine = try c.decodeIfPresent(String.self, forKey: .lastEngine) ?? "psi3"
+        self.lastBase = try c.decodeIfPresent(Int.self, forKey: .lastBase) ?? 16
+        self.lastIce = try c.decodeIfPresent(Bool.self, forKey: .lastIce) ?? true
+        self.lastExportFormats = try c.decodeIfPresent([String].self, forKey: .lastExportFormats) ?? ["jpeg", "contact"]
+        self.rawBorders = try c.decodeIfPresent(Bool.self, forKey: .rawBorders) ?? false
+        self.colourLock = try c.decodeIfPresent(Bool.self, forKey: .colourLock) ?? false
+        self.logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "debug"
+    }
+
+    private static func resolvePath(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        return (trimmed as NSString).expandingTildeInPath
+    }
+
     public var resolvedWorkDir: URL {
-        workDir.isEmpty ? AppPaths.live().defaultWorkDir : URL(fileURLWithPath: workDir)
+        if let path = Self.resolvePath(workDir) {
+            return URL(fileURLWithPath: path)
+        }
+        return FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("pakon")
     }
 
     public var resolvedExportDir: URL {
-        let trimmed = exportDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return trimmed.isEmpty ? resolvedWorkDir : URL(fileURLWithPath: trimmed)
+        if let path = Self.resolvePath(exportDir) {
+            return URL(fileURLWithPath: path)
+        }
+        return resolvedWorkDir
     }
 
     public var hasCustomExportDir: Bool {
-        let trimmed = exportDir?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-        return !trimmed.isEmpty && URL(fileURLWithPath: trimmed).standardizedFileURL != resolvedWorkDir.standardizedFileURL
+        guard let path = Self.resolvePath(exportDir) else { return false }
+        return URL(fileURLWithPath: path).standardizedFileURL != resolvedWorkDir.standardizedFileURL
     }
 
     public var filmKind: FilmKind {
@@ -102,6 +129,7 @@ public struct FirmwareLoadRecord: Codable, Equatable, Sendable {
 public final class SettingsStore: @unchecked Sendable {
     public let paths: AppPaths
     private let fm: FileManager
+    private let lock = NSLock()
 
     public init(paths: AppPaths = .live(), fileManager: FileManager = .default) {
         self.paths = paths
@@ -109,18 +137,28 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func loadSettings() -> AppSettings {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadSettingsUnlocked()
+    }
+
+    private func loadSettingsUnlocked() -> AppSettings {
         guard let data = try? Data(contentsOf: paths.settingsURL),
               var s = try? JSONDecoder().decode(AppSettings.self, from: data) else {
             var def = AppSettings()
             def.workDir = paths.defaultWorkDir.path
             return def
         }
-        if s.workDir.isEmpty { s.workDir = paths.defaultWorkDir.path }
+        if s.workDir.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            s.workDir = paths.defaultWorkDir.path
+        }
         s.lastBase = 16
         return s
     }
 
     public func saveSettings(_ settings: AppSettings) throws {
+        lock.lock()
+        defer { lock.unlock() }
         try fm.createDirectory(at: paths.settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -129,6 +167,12 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func loadFirmwareHistory() -> [FirmwareLoadRecord] {
+        lock.lock()
+        defer { lock.unlock() }
+        return loadFirmwareHistoryUnlocked()
+    }
+
+    private func loadFirmwareHistoryUnlocked() -> [FirmwareLoadRecord] {
         guard let data = try? Data(contentsOf: paths.firmwareLoadsURL) else { return [] }
         let dec = JSONDecoder()
         dec.dateDecodingStrategy = .iso8601
@@ -136,7 +180,9 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func appendFirmwareLoad(_ rec: FirmwareLoadRecord) throws {
-        var list = loadFirmwareHistory()
+        lock.lock()
+        defer { lock.unlock() }
+        var list = loadFirmwareHistoryUnlocked()
         list.insert(rec, at: 0)
         if list.count > 50 { list.removeLast(list.count - 50) }
         try fm.createDirectory(at: paths.firmwareLoadsURL.deletingLastPathComponent(), withIntermediateDirectories: true)

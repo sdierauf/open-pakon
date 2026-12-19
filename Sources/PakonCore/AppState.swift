@@ -106,14 +106,16 @@ public final class AppState: ObservableObject {
     public let scanner: ScannerManager
     public let roll: RollManager
     public let spaceBarState: SpaceBarState
+    public var didBootstrap: Bool = false
 
     private var cancellables: Set<AnyCancellable> = []
     private let workQueue = DispatchQueue(label: "pakon.app.work", qos: .utility)
     private var lastListedWorkDir: URL?
+    private var lastListedExportDir: URL?
     private var workDirListingGen: UInt64 = 0
     private var eepromSummaryGen: UInt64 = 0
 
-    public init(paths: AppPaths = .live()) {
+    public init(paths: AppPaths = .live(), configureSharedLogger: Bool = true) {
         self.paths = paths
         self.paths.ensureDirectories()
         let store = SettingsStore(paths: paths)
@@ -121,8 +123,10 @@ public final class AppState: ObservableObject {
         self.settingsStore = store
         self.settings = loaded
 
-        AppLogger.shared.configure(logFileURL: paths.logFileURL, level: loaded.parsedLogLevel)
-        Self.syncScanLogger(level: loaded.parsedLogLevel)
+        if configureSharedLogger {
+            AppLogger.shared.configure(logFileURL: paths.logFileURL, level: loaded.parsedLogLevel)
+            Self.syncScanLogger(level: loaded.parsedLogLevel)
+        }
 
         self.scanner = ScannerManager(paths: paths, settingsStore: store)
         self.roll = RollManager(paths: paths, settingsStore: store)
@@ -286,19 +290,25 @@ public final class AppState: ObservableObject {
     }
 
     public func saveSettings() {
-        try? settingsStore.saveSettings(settings)
+        do {
+            try settingsStore.saveSettings(settings)
+        } catch {
+            AppLogger.shared.error("failed to save settings: \(error.localizedDescription)", category: "app")
+        }
         Self.syncScanLogger(level: settings.parsedLogLevel)
-        AppLogger.shared.info("settings saved (workDir=\(settings.resolvedWorkDir.path) logLevel=\(settings.parsedLogLevel.name))", category: "app")
+        AppLogger.shared.info("settings saved (workDir=\(settings.resolvedWorkDir.path) exportDir=\(settings.resolvedExportDir.path) logLevel=\(settings.parsedLogLevel.name))", category: "app")
         let nextWorkDir = settings.resolvedWorkDir.standardizedFileURL
-        if lastListedWorkDir != nextWorkDir {
+        let nextExportDir = settings.resolvedExportDir.standardizedFileURL
+        if lastListedWorkDir != nextWorkDir || lastListedExportDir != nextExportDir {
             refreshWorkDirListingsAsync()
         }
     }
 
-    nonisolated private static func scanWorkDir(workDir: URL, calCacheDir: URL, eepromDir: URL) -> WorkDirSnapshot {
+    nonisolated private static func scanWorkDir(workDir: URL, exportDir: URL, calCacheDir: URL, eepromDir: URL) -> WorkDirSnapshot {
         let fm = FileManager.default
         var raws: [RecentFileItem] = []
         var orders: [RecentFileItem] = []
+        var seenOrderPaths: Set<String> = []
 
         if let items = try? fm.contentsOfDirectory(at: workDir, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
             for u in items {
@@ -312,9 +322,26 @@ public final class AppState: ObservableObject {
                     if !PlanarFolder.planarFiles(in: u).isEmpty {
                         raws.append(RecentFileItem(id: u.path, url: u, name: u.lastPathComponent, modified: mod, sizeBytes: sz, isPlanarFolder: true))
                     } else if u.lastPathComponent != "calcache" {
-                        orders.append(RecentFileItem(id: u.path, url: u, name: u.lastPathComponent, modified: mod, sizeBytes: sz, isPlanarFolder: false))
+                        let key = u.standardizedFileURL.path
+                        if seenOrderPaths.insert(key).inserted {
+                            orders.append(RecentFileItem(id: u.path, url: u, name: u.lastPathComponent, modified: mod, sizeBytes: sz, isPlanarFolder: false))
+                        }
                     }
                 }
+            }
+        }
+
+        if exportDir.standardizedFileURL != workDir.standardizedFileURL,
+           let items = try? fm.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
+            for u in items {
+                let rv = try? u.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
+                let isDir = rv?.isDirectory ?? false
+                guard isDir, u.lastPathComponent != "calcache", PlanarFolder.planarFiles(in: u).isEmpty else { continue }
+                let key = u.standardizedFileURL.path
+                guard seenOrderPaths.insert(key).inserted else { continue }
+                let mod = rv?.contentModificationDate ?? .distantPast
+                let sz = Int64(rv?.fileSize ?? 0)
+                orders.append(RecentFileItem(id: u.path, url: u, name: u.lastPathComponent, modified: mod, sizeBytes: sz, isPlanarFolder: false))
             }
         }
 
@@ -343,8 +370,10 @@ public final class AppState: ObservableObject {
     public func refreshWorkDirListings() {
         workDirListingGen &+= 1
         let workDir = settings.resolvedWorkDir
+        let exportDir = settings.resolvedExportDir
         lastListedWorkDir = workDir.standardizedFileURL
-        let snap = Self.scanWorkDir(workDir: workDir, calCacheDir: paths.calCacheDir, eepromDir: paths.eepromDir)
+        lastListedExportDir = exportDir.standardizedFileURL
+        let snap = Self.scanWorkDir(workDir: workDir, exportDir: exportDir, calCacheDir: paths.calCacheDir, eepromDir: paths.eepromDir)
         recentRaws = snap.recentRaws
         recentOrders = snap.recentOrders
         calCacheBytes = snap.calCacheBytes
@@ -354,11 +383,13 @@ public final class AppState: ObservableObject {
         workDirListingGen &+= 1
         let gen = workDirListingGen
         let workDir = settings.resolvedWorkDir
+        let exportDir = settings.resolvedExportDir
         let calCacheDir = paths.calCacheDir
         let eepromDir = paths.eepromDir
         lastListedWorkDir = workDir.standardizedFileURL
+        lastListedExportDir = exportDir.standardizedFileURL
         workQueue.async { [weak self] in
-            let snap = Self.scanWorkDir(workDir: workDir, calCacheDir: calCacheDir, eepromDir: eepromDir)
+            let snap = Self.scanWorkDir(workDir: workDir, exportDir: exportDir, calCacheDir: calCacheDir, eepromDir: eepromDir)
             Task { @MainActor [weak self] in
                 guard let self, self.workDirListingGen == gen else { return }
                 if self.recentRaws != snap.recentRaws {
@@ -374,23 +405,40 @@ public final class AppState: ObservableObject {
         }
     }
 
-    public func clearCalCache() {
+    nonisolated private static func removeCalCacheFiles(calCacheDir: URL, eepromDir: URL) -> Int {
         let fm = FileManager.default
         var removed = 0
-        if let items = try? fm.contentsOfDirectory(at: paths.calCacheDir, includingPropertiesForKeys: nil) {
+        if let items = try? fm.contentsOfDirectory(at: calCacheDir, includingPropertiesForKeys: nil) {
             for u in items {
                 if (try? fm.removeItem(at: u)) != nil { removed += 1 }
             }
         }
-        for dir in RollEnv.archives(in: paths.eepromDir) {
+        for dir in RollEnv.archives(in: eepromDir) {
             if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
                 for u in items where u.lastPathComponent.hasPrefix("calibration-") && u.pathExtension == "bin" {
                     if (try? fm.removeItem(at: u)) != nil { removed += 1 }
                 }
             }
         }
+        return removed
+    }
+
+    public func clearCalCache() {
+        let removed = Self.removeCalCacheFiles(calCacheDir: paths.calCacheDir, eepromDir: paths.eepromDir)
         AppLogger.shared.info("cleared calibration cache (\(removed) file(s))", category: "app")
         refreshWorkDirListings()
+    }
+
+    public func clearCalCacheAsync() {
+        let calCacheDir = paths.calCacheDir
+        let eepromDir = paths.eepromDir
+        workQueue.async { [weak self] in
+            let removed = Self.removeCalCacheFiles(calCacheDir: calCacheDir, eepromDir: eepromDir)
+            AppLogger.shared.info("cleared calibration cache (\(removed) file(s))", category: "app")
+            Task { @MainActor [weak self] in
+                self?.refreshWorkDirListingsAsync()
+            }
+        }
     }
 
     public func openRawAndProcess(_ url: URL) {

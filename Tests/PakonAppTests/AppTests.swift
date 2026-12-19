@@ -144,7 +144,7 @@ struct AppTests {
     func rollManagerSelectionAndBatchEdits() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = AppState(paths: paths)
+        let app = AppState(paths: paths, configureSharedLogger: false)
         app.roll.boxes = [
             FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000),
             FrameBox(r0: 1100, c0: 0, r1: 2100, c1: 2000),
@@ -226,7 +226,7 @@ struct AppTests {
         let found = RollEnv.archives(in: paths.eepromDir)
         #expect(found.map(\.lastPathComponent) == ["F135plus-999-20261217"])
 
-        let app = AppState(paths: paths)
+        let app = AppState(paths: paths, configureSharedLogger: false)
         app.refreshWorkDirListings()
         #expect(app.calCacheBytes >= 512)
 
@@ -241,7 +241,7 @@ struct AppTests {
     func rollManagerPreviewSignatureInvalidation() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = AppState(paths: paths)
+        let app = AppState(paths: paths, configureSharedLogger: false)
         app.roll.boxes = [FrameBox(r0: 10, c0: 0, r1: 1010, c1: 2000)]
 
         let s0 = app.roll.currentPreviewSignature()
@@ -288,11 +288,130 @@ struct AppTests {
 
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
-        let app = AppState(paths: paths)
+        let app = AppState(paths: paths, configureSharedLogger: false)
         app.roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000)]
         app.roll.resetEditsToBoxCount()
         let crops = app.roll.makeFrameCrops(forAll: true)
         #expect(crops.count == 1)
         #expect(crops[0].adj?.sharpness == 67)
+    }
+
+    @Test("Command-deselect updates primarySelectedFrameIndex")
+    @MainActor
+    func commandDeselectUpdatesPrimarySelectedFrameIndex() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000),
+            FrameBox(r0: 1100, c0: 0, r1: 2100, c1: 2000),
+            FrameBox(r0: 2200, c0: 0, r1: 3200, c1: 2000),
+        ]
+        app.roll.resetEditsToBoxCount()
+
+        app.roll.selectFrame(index: 0, shift: false, command: false)
+        app.roll.selectFrame(index: 2, shift: false, command: true)
+        #expect(app.roll.selectedFrameIndices == Set([0, 2]))
+        #expect(app.roll.primarySelectedFrameIndex == 2)
+
+        app.roll.selectFrame(index: 2, shift: false, command: true)
+        #expect(app.roll.selectedFrameIndices == Set([0]))
+        #expect(app.roll.primarySelectedFrameIndex == 0)
+
+        app.roll.selectFrame(index: 0, shift: false, command: true)
+        #expect(app.roll.selectedFrameIndices.isEmpty)
+        #expect(app.roll.primarySelectedFrameIndex == nil)
+    }
+
+    @Test("addDefaultBox and deleteSelectedBox preserve other frames' edits")
+    @MainActor
+    func addAndDeleteBoxPreserveOtherEdits() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let dummyMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 10000,
+            cols: 2000,
+            previewRows: 2500,
+            previewCols: 500,
+            dmin: [1.0, 1.0, 1.0],
+            strips: [],
+            boxes: [[0, 0, 1500, 2000], [1600, 0, 3100, 2000]],
+            oem: false,
+            baseK: 1,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        app.roll.applyMockState(
+            openedURL: nil,
+            meta: dummyMeta,
+            previewStripImage: nil,
+            boxes: [
+                FrameBox(r0: 0, c0: 0, r1: 1500, c1: 2000),
+                FrameBox(r0: 1600, c0: 0, r1: 3100, c1: 2000),
+            ],
+            frameEdits: [FrameEdit(), FrameEdit()],
+            adjustImages: [:]
+        )
+
+        app.roll.selectFrame(index: 0, shift: false, command: false)
+        app.roll.applyEditToSelection { $0.adjust.red = 42 }
+        app.roll.selectFrame(index: 1, shift: false, command: false)
+        app.roll.applyEditToSelection { $0.adjust.blue = -33 }
+
+        app.roll.addDefaultBox()
+        #expect(app.roll.boxes.count == 3)
+        #expect(app.roll.frameEdits.count == 3)
+        #expect(app.roll.frameEdits[0].adjust.red == 42)
+        #expect(app.roll.frameEdits[1].adjust.blue == -33)
+        #expect(app.roll.frameEdits[2].adjust.red == 0)
+        #expect(app.roll.frameEdits[2].adjust.blue == 0)
+
+        // Delete middle box (index 1); frame 0 and former frame 2 edits remain intact
+        app.roll.selectedBoxID = app.roll.boxes[1].id
+        app.roll.selectFrame(index: 1, shift: false, command: false)
+        app.roll.deleteSelectedBox()
+        #expect(app.roll.boxes.count == 2)
+        #expect(app.roll.frameEdits.count == 2)
+        #expect(app.roll.frameEdits[0].adjust.red == 42)
+        #expect(app.roll.frameEdits[1].adjust.blue == 0)
+
+        // Delete remaining boxes -> clears selection
+        app.roll.selectedBoxID = app.roll.boxes[0].id
+        app.roll.deleteSelectedBox()
+        app.roll.selectedBoxID = app.roll.boxes[0].id
+        app.roll.deleteSelectedBox()
+        #expect(app.roll.boxes.isEmpty)
+        #expect(app.roll.selectedBoxID == nil)
+        #expect(app.roll.selectedFrameIndices.isEmpty)
+        #expect(app.roll.primarySelectedFrameIndex == nil)
+    }
+
+    @Test("AppSettings decodes partial JSON resiliently and expands tilde paths")
+    func appSettingsResilientPartialDecodingAndTildeExpansion() throws {
+        let partial = Data(#"{"lastFilm":"bw","exportDir":"  ~/PakonExports  "}"#.utf8)
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: partial)
+        #expect(decoded.filmKind == .bw)
+        #expect(decoded.frameFormat == .full)
+        #expect(decoded.colorEngine == .psi3)
+        #expect(decoded.lastBase == 16)
+        #expect(decoded.lastIce == true)
+        #expect(decoded.rawBorders == false)
+        #expect(decoded.colourLock == false)
+        #expect(decoded.exportFormatSet == Set([.jpeg, .contact]))
+        #expect(decoded.resolvedExportDir.path == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("PakonExports").path)
+        #expect(decoded.resolvedWorkDir.path == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("pakon").path)
+    }
+
+    @Test("ScannerManager.beginTeardownWait returns nil when idle")
+    @MainActor
+    func scannerManagerBeginTeardownWaitIdle() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(paths: paths)
+        let scanner = ScannerManager(paths: paths, settingsStore: store)
+        #expect(scanner.beginTeardownWait() == nil)
+        scanner.waitForTeardownOnQuit(timeoutSeconds: 0.1)
     }
 }

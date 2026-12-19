@@ -17,16 +17,20 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         AppLogger.shared.info("applicationShouldTerminate started", category: "app")
-        guard let app = appState else { return .terminateNow }
+        guard let app = appState else {
+            AppLogger.shared.flush()
+            return .terminateNow
+        }
         app.scanner.stopMonitoring()
         let tempDir = app.paths.tempDir
-        if let sem = app.scanner.beginTeardownWait() {
+        if let group = app.scanner.beginTeardownWait() {
             AppLogger.shared.warn("waiting up to 120s for hardware teardown on quit", category: "app")
             let queue = DispatchQueue(label: "pakon.quit.teardown")
             queue.async {
-                _ = sem.wait(timeout: .now() + 120.0)
+                _ = group.wait(timeout: .now() + 120.0)
                 AppPaths.clearTempDir(tempDir, full: true)
                 AppLogger.shared.info("hardware teardown finished; terminating", category: "app")
+                AppLogger.shared.flush()
                 DispatchQueue.main.async {
                     NSApp.reply(toApplicationShouldTerminate: true)
                 }
@@ -35,6 +39,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         }
         AppPaths.clearTempDir(tempDir, full: true)
         AppLogger.shared.info("terminating cleanly", category: "app")
+        AppLogger.shared.flush()
         return .terminateNow
     }
 }
@@ -45,14 +50,17 @@ struct PakonApp: App {
     @StateObject private var app = AppState()
 
     var body: some Scene {
-        WindowGroup("Pakon") {
+        Window("Pakon", id: "main") {
             ContentRootView(app: app)
                 .frame(minWidth: 1080, minHeight: 720)
                 .onAppear {
                     NSApp.appearance = NSAppearance(named: .aqua)
                     delegate.appState = app
-                    app.roll.clearTempDirAsync(full: true)
-                    app.scanner.startMonitoring()
+                    if !app.didBootstrap {
+                        app.didBootstrap = true
+                        app.roll.clearTempDirAsync(full: true)
+                        app.scanner.startMonitoring()
+                    }
                 }
         }
         .windowStyle(.titleBar)

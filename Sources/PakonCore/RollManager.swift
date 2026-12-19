@@ -60,9 +60,21 @@ private final class PreviewGenCounter: @unchecked Sendable {
 public final class RollManager: ObservableObject {
     @Published public var openedURL: URL?
     @Published public var isPlanarRoll: Bool = false
-    @Published public var film: FilmKind = .c41
+    @Published public var film: FilmKind = .c41 {
+        didSet {
+            if !isApplyingInferredSelection {
+                userModifiedFilm = true
+            }
+        }
+    }
     @Published public var inferredFilm: FilmKind?
-    @Published public var format: FrameFormat = .full
+    @Published public var format: FrameFormat = .full {
+        didSet {
+            if !isApplyingInferredSelection {
+                userModifiedFormat = true
+            }
+        }
+    }
     @Published public var engine: ColorEngineKind = .psi3
     @Published public var useICE: Bool = true
     @Published public var rawBorders: Bool = false
@@ -98,17 +110,23 @@ public final class RollManager: ObservableObject {
     public let settingsStore: SettingsStore
     public var onExportComplete: (() -> Void)?
     public var preferBigSinglePreview: Bool = false
+    public var boxesDirty: Bool = false
 
     private enum PendingPreviewRequest {
         case all
         case selected(indices: Set<Int>, preferBig: Bool)
     }
 
+    private var rollSessionGen: UInt64 = 0
+    private var userModifiedFilm: Bool = false
+    private var userModifiedFormat: Bool = false
+    private var isApplyingInferredSelection: Bool = false
     private var previewer: RollPreviewer?
     private var previewerSignature: String?
     private let previewGen = PreviewGenCounter()
     private let originalGen = PreviewGenCounter()
     private var previewRenderInFlight: Bool = false
+    private var inFlightPreviewRequest: PendingPreviewRequest?
     private var pendingPreviewRequest: PendingPreviewRequest?
     private var persistBoxesInFlight: Bool = false
     private var pendingBoxesPersist: (url: URL, rows: Int, cols: Int, boxes: [[Int]])?
@@ -134,6 +152,11 @@ public final class RollManager: ObservableObject {
     }
 
     public func openRaw(_ url: URL) {
+        rollSessionGen &+= 1
+        let sessionGen = rollSessionGen
+        userModifiedFilm = false
+        userModifiedFormat = false
+        isBusy = false
         lastError = nil
         openedURL = url
         isPlanarRoll = false
@@ -141,12 +164,18 @@ public final class RollManager: ObservableObject {
         meta = nil
         previewStripImage = nil
         boxes = []
+        boxesDirty = false
+        selectedBoxID = nil
         frameEdits = []
+        selectedFrameIndices = []
+        primarySelectedFrameIndex = nil
         adjustImages = [:]
         originalAdjustImages = [:]
         showOriginal = false
         previewer = nil
         previewerSignature = nil
+        previewRenderInFlight = false
+        inFlightPreviewRequest = nil
         pendingPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
@@ -161,14 +190,18 @@ public final class RollManager: ObservableObject {
             let inf: FilmKind? = sideFilm == nil ? FilmClassifier.inferFilmKindFromRaw(url) : nil
             let sideFmt = Sidecar.getString(url, section: .format).flatMap(FrameFormat.init(rawValue:))
             Task { @MainActor [weak self] in
-                guard let self, self.openedURL == expectedURL else { return }
-                if let sideFilm {
-                    self.film = sideFilm
-                } else if let inf {
-                    self.inferredFilm = inf
-                    self.film = inf
+                guard let self, self.rollSessionGen == sessionGen, self.openedURL == expectedURL else { return }
+                self.isApplyingInferredSelection = true
+                defer { self.isApplyingInferredSelection = false }
+                if !self.userModifiedFilm {
+                    if let sideFilm {
+                        self.film = sideFilm
+                    } else if let inf {
+                        self.inferredFilm = inf
+                        self.film = inf
+                    }
                 }
-                if let sideFmt {
+                if !self.userModifiedFormat, let sideFmt {
                     self.format = sideFmt
                 }
                 AppLogger.shared.info("openRaw \(url.lastPathComponent) film=\(self.film.name) inferred=\(self.inferredFilm?.name ?? "nil") format=\(self.format.rawValue)", category: "image")
@@ -184,18 +217,28 @@ public final class RollManager: ObservableObject {
             AppLogger.shared.warn("openPlanarFolder empty: \(dir.path)", category: "image")
             return
         }
+        rollSessionGen &+= 1
+        userModifiedFilm = false
+        userModifiedFormat = false
+        isBusy = false
         openedURL = dir
         isPlanarRoll = true
         inferredFilm = nil
         meta = nil
         previewStripImage = nil
         boxes = []
+        boxesDirty = false
+        selectedBoxID = nil
         frameEdits = []
+        selectedFrameIndices = []
+        primarySelectedFrameIndex = nil
         adjustImages = [:]
         originalAdjustImages = [:]
         showOriginal = false
         previewer = nil
         previewerSignature = nil
+        previewRenderInFlight = false
+        inFlightPreviewRequest = nil
         pendingPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
@@ -213,6 +256,8 @@ public final class RollManager: ObservableObject {
 
     public func runPrescan(onReady: (() -> Void)? = nil) {
         guard let url = openedURL, !isBusy else { return }
+        rollSessionGen &+= 1
+        let sessionGen = rollSessionGen
         isBusy = true
         lastError = nil
         progressStep = "Starting prescan..."
@@ -224,10 +269,21 @@ public final class RollManager: ObservableObject {
         let curFmt = format
         let isPlanar = isPlanarRoll
         let t0 = Date()
+        meta = nil
+        previewStripImage = nil
+        boxes = []
+        boxesDirty = false
+        selectedBoxID = nil
+        frameEdits = []
+        selectedFrameIndices = []
+        primarySelectedFrameIndex = nil
+        adjustImages = [:]
+        originalAdjustImages = [:]
         previewer = nil
         previewerSignature = nil
+        previewRenderInFlight = false
+        inFlightPreviewRequest = nil
         pendingPreviewRequest = nil
-        originalAdjustImages = [:]
         showOriginal = false
         _ = previewGen.next()
         _ = originalGen.next()
@@ -244,25 +300,36 @@ public final class RollManager: ObservableObject {
                 if isPlanar {
                     m = try PlanarFolder.assemblePlanarRoll(env: env, dir: url, film: curFilm) { step, frac in
                         Task { @MainActor [weak self] in
-                            self?.progressStep = step
-                            self?.progressFraction = frac
+                            guard let self, self.rollSessionGen == sessionGen else { return }
+                            self.progressStep = step
+                            self.progressFraction = frac
                         }
                     }
                 } else {
                     m = try RollEngine.prescan(env: env, rawURL: url, film: curFilm, format: curFmt) { step, frac in
                         Task { @MainActor [weak self] in
-                            self?.progressStep = step
-                            self?.progressFraction = frac
+                            guard let self, self.rollSessionGen == sessionGen else { return }
+                            self.progressStep = step
+                            self.progressFraction = frac
                         }
                     }
                 }
 
-                // Restore saved crops from sidecar if matching
+                // Restore saved crops from sidecar if matching dimensions and valid bounds
                 var initialBoxes = m.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
                 if !isPlanar, let saved = Sidecar.getDict(url, section: .crops),
+                   saved["rows"] as? Int == m.rows,
+                   saved["cols"] as? Int == m.cols,
                    let arr = saved["boxes"] as? [[Int]], !arr.isEmpty {
-                    initialBoxes = arr.compactMap { b in
-                        b.count == 4 ? FrameBox(r0: b[0], c0: b[1], r1: b[2], c1: b[3]) : nil
+                    let restored: [FrameBox] = arr.compactMap { b in
+                        guard b.count == 4 else { return nil }
+                        let (r0, c0, r1, c1) = (b[0], b[1], b[2], b[3])
+                        guard 0 <= r0, r0 < r1, r1 <= m.rows,
+                              0 <= c0, c0 < c1, c1 <= m.cols else { return nil }
+                        return FrameBox(r0: r0, c0: c0, r1: r1, c1: c1)
+                    }
+                    if !restored.isEmpty {
+                        initialBoxes = restored
                     }
                 }
 
@@ -278,10 +345,11 @@ public final class RollManager: ObservableObject {
                     category: "image"
                 )
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.rollSessionGen == sessionGen else { return }
                     self.meta = m
                     self.previewStripImage = stripCG
                     self.boxes = initialBoxes
+                    self.boxesDirty = false
                     self.selectedBoxID = initialBoxes.first?.id
                     self.resetEditsToBoxCount()
                     self.isBusy = false
@@ -292,8 +360,9 @@ public final class RollManager: ObservableObject {
             } catch {
                 AppLogger.shared.error("prescan failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
-                    self?.isBusy = false
-                    self?.lastError = error.localizedDescription
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.isBusy = false
+                    self.lastError = error.localizedDescription
                 }
             }
         }
@@ -301,6 +370,7 @@ public final class RollManager: ObservableObject {
 
     public func autoframeBoxes() {
         guard let m = meta, !isBusy else { return }
+        let sessionGen = rollSessionGen
         isBusy = true
         let curFilm = film
         let curFmt = format
@@ -311,8 +381,9 @@ public final class RollManager: ObservableObject {
                 let newBoxes = af.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
                 AppLogger.shared.info("autoframe found \(newBoxes.count) frames (len=\(af.length) pitch=\(af.pitch))", category: "image")
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.rollSessionGen == sessionGen else { return }
                     self.boxes = newBoxes
+                    self.boxesDirty = true
                     self.selectedBoxID = newBoxes.first?.id
                     self.previewerSignature = nil
                     self.persistBoxes()
@@ -322,8 +393,9 @@ public final class RollManager: ObservableObject {
             } catch {
                 AppLogger.shared.error("autoframe failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
-                    self?.isBusy = false
-                    self?.lastError = error.localizedDescription
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.isBusy = false
+                    self.lastError = error.localizedDescription
                 }
             }
         }
@@ -335,26 +407,95 @@ public final class RollManager: ObservableObject {
         let start = boxes.last.map { min($0.r1 + 80, max(0, m.rows - len)) } ?? 0
         let box = FrameBox(r0: start, c0: 0, r1: min(start + len, m.rows), c1: m.cols)
         boxes.append(box)
+        let newIdx = boxes.count - 1
+        if frameEdits.count == newIdx {
+            frameEdits.append(FrameEdit())
+        } else {
+            var edits = frameEdits
+            if edits.count < boxes.count {
+                edits.append(contentsOf: repeatElement(FrameEdit(), count: boxes.count - edits.count))
+            } else if edits.count > boxes.count {
+                edits = Array(edits.prefix(boxes.count))
+            }
+            frameEdits = edits
+        }
         selectedBoxID = box.id
+        selectedFrameIndices = [newIdx]
+        primarySelectedFrameIndex = newIdx
+        boxesDirty = true
         previewerSignature = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
         persistBoxes()
-        resetEditsToBoxCount()
     }
 
     public func deleteSelectedBox() {
         guard let sid = selectedBoxID, let idx = boxes.firstIndex(where: { $0.id == sid }) else { return }
         boxes.remove(at: idx)
-        if !boxes.isEmpty {
-            selectedBoxID = boxes[min(idx, boxes.count - 1)].id
-        } else {
-            selectedBoxID = nil
+        if idx < frameEdits.count {
+            frameEdits.remove(at: idx)
+        } else if frameEdits.count > boxes.count {
+            frameEdits = Array(frameEdits.prefix(boxes.count))
         }
+
+        var newAdjust: [Int: CGImage] = [:]
+        newAdjust.reserveCapacity(adjustImages.count)
+        for (k, v) in adjustImages {
+            if k < idx {
+                newAdjust[k] = v
+            } else if k > idx {
+                newAdjust[k - 1] = v
+            }
+        }
+        adjustImages = newAdjust
+
+        var newOrig: [Int: CGImage] = [:]
+        newOrig.reserveCapacity(originalAdjustImages.count)
+        for (k, v) in originalAdjustImages {
+            if k < idx {
+                newOrig[k] = v
+            } else if k > idx {
+                newOrig[k - 1] = v
+            }
+        }
+        originalAdjustImages = newOrig
+
+        let remapped: Set<Int> = Set(selectedFrameIndices.compactMap { k in
+            if k == idx { return nil }
+            return k > idx ? k - 1 : k
+        })
+        if boxes.isEmpty {
+            selectedBoxID = nil
+            selectedFrameIndices = []
+            primarySelectedFrameIndex = nil
+            previewer = nil
+            adjustImages = [:]
+            originalAdjustImages = [:]
+            pendingPreviewRequest = nil
+            inFlightPreviewRequest = nil
+        } else {
+            let fallbackIdx = min(idx, boxes.count - 1)
+            selectedBoxID = boxes[fallbackIdx].id
+            selectedFrameIndices = remapped.isEmpty ? [fallbackIdx] : remapped
+            if let primary = primarySelectedFrameIndex {
+                if primary == idx {
+                    primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+                } else if primary > idx {
+                    primarySelectedFrameIndex = primary - 1
+                }
+            } else {
+                primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+            }
+        }
+        boxesDirty = true
         previewerSignature = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
         persistBoxes()
-        resetEditsToBoxCount()
     }
 
     public func persistBoxes() {
+        boxesDirty = false
         previewerSignature = nil
         guard !isPlanarRoll, let url = openedURL, let m = meta else { return }
         pendingBoxesPersist = (url: url, rows: m.rows, cols: m.cols, boxes: boxes.map(\.asArray))
@@ -404,6 +545,7 @@ public final class RollManager: ObservableObject {
 
     public func preparePreviewer(onReady: (() -> Void)? = nil) {
         guard let m = meta, !isBusy else { return }
+        let sessionGen = rollSessionGen
         isBusy = true
         progressStep = "Loading frame previews..."
         progressFraction = 0.0
@@ -438,15 +580,17 @@ public final class RollManager: ObservableObject {
             do {
                 let prev = try RollEngine.previewer(env: env, req: req, meta: m) { step, frac in
                     Task { @MainActor [weak self] in
-                        self?.progressStep = step
-                        self?.progressFraction = frac
+                        guard let self, self.rollSessionGen == sessionGen else { return }
+                        self.progressStep = step
+                        self.progressFraction = frac
                     }
                 }
                 prev.setColourLock(curColourLock)
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "previewer ready in %.2fs", dt), category: "image")
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    prev.setColourLock(self.colourLock)
                     self.previewer = prev
                     self.previewerSignature = sig
                     self.originalAdjustImages = [:]
@@ -458,8 +602,9 @@ public final class RollManager: ObservableObject {
             } catch {
                 AppLogger.shared.error("preparePreviewer failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
-                    self?.isBusy = false
-                    self?.lastError = error.localizedDescription
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.isBusy = false
+                    self.lastError = error.localizedDescription
                 }
             }
         }
@@ -485,6 +630,7 @@ public final class RollManager: ObservableObject {
         let missing = (0..<boxes.count).filter { originalAdjustImages[$0] == nil }
         guard !missing.isEmpty else { return }
         let items: [(Int, FrameCrop)] = missing.map { ($0, makeFrameCrop(at: $0)) }
+        let sessionGen = rollSessionGen
         let counter = originalGen
         let gen = counter.next()
         bgQueue.async { [weak self] in
@@ -514,10 +660,12 @@ public final class RollManager: ObservableObject {
             }
             if counter.current() != gen { return }
             Task { @MainActor [weak self] in
-                guard let self, counter.current() == gen else { return }
+                guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                var updated = self.originalAdjustImages
                 for (k, v) in rendered {
-                    self.originalAdjustImages[k] = v
+                    updated[k] = v
                 }
+                self.originalAdjustImages = updated
             }
         }
     }
@@ -546,6 +694,17 @@ public final class RollManager: ObservableObject {
         drainPendingPreviewRender()
     }
 
+    private func mergePendingPreviewRequest(_ req: PendingPreviewRequest) {
+        switch (pendingPreviewRequest, req) {
+        case (.all, _), (_, .all):
+            pendingPreviewRequest = .all
+        case (.selected(let pendingIdx, let pendingBig), .selected(let abortedIdx, _)):
+            pendingPreviewRequest = .selected(indices: pendingIdx.union(abortedIdx), preferBig: pendingBig)
+        case (.none, let aborted):
+            pendingPreviewRequest = aborted
+        }
+    }
+
     private func drainPendingPreviewRender() {
         guard !previewRenderInFlight, let req = pendingPreviewRequest else { return }
         guard let prev = previewer else {
@@ -571,6 +730,8 @@ public final class RollManager: ObservableObject {
         }
 
         previewRenderInFlight = true
+        inFlightPreviewRequest = req
+        let sessionGen = rollSessionGen
         let counter = previewGen
         let gen = counter.current()
         bgQueue.async { [weak self] in
@@ -599,18 +760,21 @@ public final class RollManager: ObservableObject {
                 }
             }
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.rollSessionGen == sessionGen else { return }
+                let abortedReq = self.inFlightPreviewRequest
+                self.inFlightPreviewRequest = nil
                 if counter.current() == gen {
                     if replaceAll {
                         self.adjustImages = rendered
-                        if self.originalAdjustImages.count < self.boxes.count {
-                            self.ensureOriginalPreviewsLoaded()
-                        }
                     } else {
+                        var updated = self.adjustImages
                         for (k, v) in rendered {
-                            self.adjustImages[k] = v
+                            updated[k] = v
                         }
+                        self.adjustImages = updated
                     }
+                } else if let abortedReq {
+                    self.mergePendingPreviewRequest(abortedReq)
                 }
                 self.previewRenderInFlight = false
                 self.drainPendingPreviewRender()
@@ -629,10 +793,13 @@ public final class RollManager: ObservableObject {
         if command {
             if selectedFrameIndices.contains(i) {
                 selectedFrameIndices.remove(i)
+                if primarySelectedFrameIndex == i {
+                    primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+                }
             } else {
                 selectedFrameIndices.insert(i)
+                primarySelectedFrameIndex = i
             }
-            primarySelectedFrameIndex = i
         } else if shift, let anchor = primarySelectedFrameIndex {
             let lo = min(anchor, i), hi = max(anchor, i)
             selectedFrameIndices = Set(lo...hi)
@@ -650,27 +817,46 @@ public final class RollManager: ObservableObject {
     }
 
     public func setSkipForSelection(_ skip: Bool) {
-        for i in selectedFrameIndices where i < frameEdits.count {
-            if frameEdits[i].skip != skip {
-                frameEdits[i].skip = skip
+        var edits = frameEdits
+        var changed = false
+        for i in selectedFrameIndices where i < edits.count {
+            if edits[i].skip != skip {
+                edits[i].skip = skip
+                changed = true
             }
+        }
+        if changed {
+            frameEdits = edits
         }
     }
 
     public func applyEditToSelection(_ mutate: (inout FrameEdit) -> Void) {
+        var edits = frameEdits
+        var origImages = originalAdjustImages
+        var editsChanged = false
         var needsPreviewRefresh = false
         var invalidatedOriginal = false
-        for i in selectedFrameIndices where i < frameEdits.count {
-            let old = frameEdits[i]
-            mutate(&frameEdits[i])
-            let new = frameEdits[i]
+        for i in selectedFrameIndices where i < edits.count {
+            let old = edits[i]
+            mutate(&edits[i])
+            let new = edits[i]
+            if new != old {
+                editsChanged = true
+            }
             if new.orient != old.orient {
-                originalAdjustImages.removeValue(forKey: i)
+                origImages.removeValue(forKey: i)
                 invalidatedOriginal = true
                 needsPreviewRefresh = true
             } else if new.adjust != old.adjust {
                 needsPreviewRefresh = true
             }
+        }
+        if editsChanged {
+            frameEdits = edits
+        }
+        if invalidatedOriginal {
+            originalAdjustImages = origImages
+            _ = originalGen.next()
         }
         if needsPreviewRefresh {
             refreshSelectedPreviews()
@@ -704,7 +890,8 @@ public final class RollManager: ObservableObject {
     }
 
     public func runExport(requestedOrderName: String?, formats: Set<ExportFormat>, destinationRoot: URL? = nil) {
-        guard let m = meta, !isExporting else { return }
+        guard let m = meta, !isExporting, !isBusy else { return }
+        let sessionGen = rollSessionGen
         lastError = nil
         let destRoot = destinationRoot ?? settingsStore.loadSettings().resolvedExportDir
         let outDir: URL
@@ -739,6 +926,7 @@ public final class RollManager: ObservableObject {
             useICE: useICE && m.ir,
             blackPoint: blackPoint,
             rawBorders: rawBorders,
+            lockRollColour: colourLock,
             rawURL: openedURL,
             baseK: m.baseK
         )
@@ -748,8 +936,9 @@ public final class RollManager: ObservableObject {
             do {
                 let files = try RollEngine.exportFrames(env: env, req: req) { step, frac in
                     Task { @MainActor [weak self] in
-                        self?.exportProgressStep = step
-                        self?.exportProgressFraction = frac
+                        guard let self, self.rollSessionGen == sessionGen else { return }
+                        self.exportProgressStep = step
+                        self.exportProgressFraction = frac
                     }
                 }
                 let cs = formats.contains(.contact) ? outDir.appendingPathComponent("contact_sheet.jpg") : nil
@@ -760,20 +949,22 @@ public final class RollManager: ObservableObject {
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "export finished in %.2fs frames=%d dir=%@", dt, files.count, outDir.lastPathComponent), category: "image")
                 Task { @MainActor [weak self] in
-                    self?.exportedFrames = files
-                    self?.exportedOrderDir = outDir
-                    self?.contactSheetURL = cs
-                    self?.contactSheetImage = csCG
-                    self?.isExporting = false
-                    self?.exportProgressStep = "Export complete"
-                    self?.exportProgressFraction = 1.0
-                    self?.onExportComplete?()
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.exportedFrames = files
+                    self.exportedOrderDir = outDir
+                    self.contactSheetURL = cs
+                    self.contactSheetImage = csCG
+                    self.isExporting = false
+                    self.exportProgressStep = "Export complete"
+                    self.exportProgressFraction = 1.0
+                    self.onExportComplete?()
                 }
             } catch {
                 AppLogger.shared.error("export failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
-                    self?.isExporting = false
-                    self?.lastError = error.localizedDescription
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.isExporting = false
+                    self.lastError = error.localizedDescription
                 }
             }
         }

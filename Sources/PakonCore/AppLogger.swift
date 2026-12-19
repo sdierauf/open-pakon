@@ -52,7 +52,9 @@ public final class AppLogger: @unchecked Sendable {
     private let ioQueue = DispatchQueue(label: "com.pakon.scanner.logger.io", qos: .utility)
     private var logFileURL: URL?
     private var minLevel: LogLevel = .debug
-    private var ring: [String] = []
+    private var ring: [String?] = Array(repeating: nil, count: maxRingLines)
+    private var ringHead: Int = 0
+    private var ringCount: Int = 0
     private var loggersByCategory: [String: Logger] = [:]
     private let isoFormatter: ISO8601DateFormatter = {
         let f = ISO8601DateFormatter()
@@ -148,9 +150,13 @@ public final class AppLogger: @unchecked Sendable {
         let stamp = isoFormatter.string(from: Date())
         let line = "[\(stamp)] [\(level.label)] [\(category)] \(cleaned)"
 
-        ring.append(line)
-        if ring.count > Self.maxRingLines {
-            ring.removeFirst(ring.count - Self.maxRingLines)
+        if ringCount < Self.maxRingLines {
+            let idx = (ringHead + ringCount) % Self.maxRingLines
+            ring[idx] = line
+            ringCount += 1
+        } else {
+            ring[ringHead] = line
+            ringHead = (ringHead + 1) % Self.maxRingLines
         }
 
         let osLog = loggersByCategory[category] ?? {
@@ -190,8 +196,18 @@ public final class AppLogger: @unchecked Sendable {
     public func recentLines(limit: Int = 200) -> [String] {
         lock.lock()
         defer { lock.unlock() }
-        if limit >= ring.count { return ring }
-        return Array(ring.suffix(limit))
+        let count = min(max(0, limit), ringCount)
+        guard count > 0 else { return [] }
+        let startOffset = ringCount - count
+        var out: [String] = []
+        out.reserveCapacity(count)
+        for i in 0..<count {
+            let idx = (ringHead + startOffset + i) % Self.maxRingLines
+            if let s = ring[idx] {
+                out.append(s)
+            }
+        }
+        return out
     }
 
     public func flush() {
@@ -213,12 +229,32 @@ public final class AppLogger: @unchecked Sendable {
         }
     }
 
+    private func clearRingUnlocked() {
+        ring = Array(repeating: nil, count: Self.maxRingLines)
+        ringHead = 0
+        ringCount = 0
+    }
+
     public func clearLogFile() {
         lock.lock()
-        ring.removeAll()
+        clearRingUnlocked()
         lock.unlock()
 
         ioQueue.sync {
+            self.closeHandleOnIOQueue()
+            guard let url = self.ioFileURL else { return }
+            try? Data().write(to: url, options: .atomic)
+            self.openHandleIfNeededOnIOQueue()
+            try? self.ioFileHandle?.synchronize()
+        }
+    }
+
+    public func clearLogFileAsync() {
+        lock.lock()
+        clearRingUnlocked()
+        lock.unlock()
+
+        ioQueue.async {
             self.closeHandleOnIOQueue()
             guard let url = self.ioFileURL else { return }
             try? Data().write(to: url, options: .atomic)
@@ -258,9 +294,9 @@ public final class AppLogger: @unchecked Sendable {
             closeHandleOnIOQueue()
             let fm = FileManager.default
             let rotated = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".1")
-            try? fm.removeItem(at: rotated)
-            try? fm.moveItem(at: url, to: rotated)
-            fm.createFile(atPath: url.path, contents: nil)
+            if rename(url.path, rotated.path) == 0 {
+                fm.createFile(atPath: url.path, contents: nil)
+            }
             openHandleIfNeededOnIOQueue()
         }
         guard let fh = ioFileHandle else { return }

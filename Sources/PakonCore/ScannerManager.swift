@@ -50,6 +50,16 @@ public enum ScannerOperationKind: String, Sendable {
     case readingEeprom
 }
 
+public struct LogLine: Identifiable, Sendable {
+    public let id: UInt64
+    public let text: String
+
+    public init(id: UInt64, text: String) {
+        self.id = id
+        self.text = text
+    }
+}
+
 @MainActor
 public final class ScannerManager: ObservableObject {
     private struct LiveFrame {
@@ -60,6 +70,7 @@ public final class ScannerManager: ObservableObject {
     @Published public private(set) var presence: ScannerPresence = .disconnected
     @Published public private(set) var operation: ScannerOperationKind = .idle
     @Published public private(set) var logs: [String] = []
+    @Published public private(set) var logLines: [LogLine] = []
     @Published private var liveFrame: LiveFrame?
     @Published public private(set) var statusText: String = "Scanner not connected"
     @Published public private(set) var lastScanURL: URL?
@@ -80,9 +91,43 @@ public final class ScannerManager: ObservableObject {
     private var liveRenderInFlight = AtomicFlag(false)
     private var checkedWarmKeys: Set<String> = []
     private var lastLiveSeq: UInt64 = 0
+    private var nextLogID: UInt64 = 0
     private var lastDeviceSig: String = "<uninitialized>"
-    private var opSemaphore = DispatchSemaphore(value: 0)
-    private var opActive = false
+    private final class OpTracker: @unchecked Sendable {
+        private let lock = NSLock()
+        let group = DispatchGroup()
+        private var activeCount = 0
+
+        func enter() {
+            lock.lock()
+            activeCount += 1
+            group.enter()
+            lock.unlock()
+        }
+
+        func leave() {
+            lock.lock()
+            activeCount = max(0, activeCount - 1)
+            lock.unlock()
+            group.leave()
+        }
+
+        var isActive: Bool {
+            lock.lock()
+            defer { lock.unlock() }
+            return activeCount > 0
+        }
+    }
+
+    private let opTracker = OpTracker()
+
+    nonisolated private static func makeStampFormatter() -> DateFormatter {
+        let fmt = DateFormatter()
+        fmt.locale = Locale(identifier: "en_US_POSIX")
+        fmt.calendar = Calendar(identifier: .gregorian)
+        fmt.dateFormat = "yyyyMMdd-HHmmss"
+        return fmt
+    }
 
     public var hasActiveHardwareOperation: Bool {
         operation != .idle
@@ -95,6 +140,9 @@ public final class ScannerManager: ObservableObject {
     }
 
     public func startMonitoring() {
+        pollTimer?.invalidate()
+        pollTimer = nil
+        hotplug = nil
         AppLogger.shared.info("usb monitoring started", category: "usb")
         hotplug = USBHotplugMonitor { [weak self] in
             AppLogger.shared.debug("usb hotplug event received", category: "usb")
@@ -123,15 +171,21 @@ public final class ScannerManager: ObservableObject {
     }
 
     public func appendLog(_ line: String) {
+        nextLogID &+= 1
         logs.append(line)
+        logLines.append(LogLine(id: nextLogID, text: line))
         if logs.count > 400 {
             logs.removeFirst(logs.count - 400)
+        }
+        if logLines.count > 400 {
+            logLines.removeFirst(logLines.count - 400)
         }
         settingsStore.appendLog(line)
     }
 
     public func clearLogs() {
         logs.removeAll()
+        logLines.removeAll()
     }
 
     public func refreshDevices(verbose: Bool = false) {
@@ -172,7 +226,7 @@ public final class ScannerManager: ObservableObject {
             }
 
             Task { @MainActor [weak self] in
-                guard let self else { return }
+                guard let self, self.operation == .idle else { return }
                 let changed = sig != self.lastDeviceSig
                 self.lastDeviceSig = sig
                 if changed || verbose {
@@ -186,7 +240,7 @@ public final class ScannerManager: ObservableObject {
 
             guard let first = devs.first else {
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.operation == .idle else { return }
                     if self.presence != .disconnected {
                         self.presence = .disconnected
                         self.statusText = "No Pakon scanner connected"
@@ -198,7 +252,8 @@ public final class ScannerManager: ObservableObject {
 
             if first.isCold {
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.operation == .idle else { return }
+                    self.checkedWarmKeys.removeAll()
                     let next: ScannerPresence = .cold(bus: first.bus, address: first.address)
                     if self.presence != next {
                         self.presence = next
@@ -219,7 +274,7 @@ public final class ScannerManager: ObservableObject {
                 let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
                 let eep = dir.flatMap { SessionOps.loadEepromArchive($0) }
                 Task { @MainActor [weak self] in
-                    guard let self else { return }
+                    guard let self, self.operation == .idle else { return }
                     let model = eep?.scannerType == EepromLayout.typeF135 ? ScannerModel.f135 : (eep != nil ? .f135Plus : nil)
                     let prevForeign: Bool
                     if case .warm(let b, let a, _, _, let f) = self.presence, b == first.bus, a == first.address {
@@ -242,7 +297,6 @@ public final class ScannerManager: ObservableObject {
                         self.statusText = "Ready"
                     }
                     if !self.checkedWarmKeys.contains(key) {
-                        self.checkedWarmKeys.insert(key)
                         self.autoCheckAndArchiveWarmDevice(bus: first.bus, address: first.address)
                     }
                 }
@@ -253,17 +307,18 @@ public final class ScannerManager: ObservableObject {
     private func autoCheckAndArchiveWarmDevice(bus: String, address: UInt8) {
         guard operation == .idle else { return }
         operation = .readingEeprom
-        opActive = true
+        let tracker = opTracker
+        tracker.enter()
+        let key = "\(bus):\(address)"
         let eepromRoot = paths.eepromDir
         let existingDir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
-        AppLogger.shared.info("warm probe + EEPROM check for \(bus):\(address)", category: "usb")
+        AppLogger.shared.info("warm probe + EEPROM check for \(key)", category: "usb")
 
-        usbQueue.async { [weak self] in
+        usbQueue.async { [weak self, tracker] in
             defer {
+                tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.operation = .idle
-                    self?.opActive = false
-                    self?.opSemaphore.signal()
                 }
             }
             let dev: USBDevice
@@ -281,6 +336,9 @@ public final class ScannerManager: ObservableObject {
             let link = dev.link()
             let report = SessionOps.openCheck(link, timeoutMs: 2000) { msg in
                 Task { @MainActor [weak self] in self?.appendLog(msg) }
+            }
+            Task { @MainActor [weak self] in
+                self?.checkedWarmKeys.insert(key)
             }
             AppLogger.shared.info("openCheck model=\(report.model?.name ?? "nil") failures=\(report.failures)", category: "usb")
             let foreign = report.failures > 0 && report.model == nil
@@ -306,25 +364,30 @@ public final class ScannerManager: ObservableObject {
             let decoded = EepromLayout.decode(sections.data.map { Optional($0.1) })
             if decoded.decodable {
                 let tag = decoded.scannerType == EepromLayout.typeF135 ? "F135" : "F135plus"
-                let fmt = DateFormatter()
-                fmt.dateFormat = "yyyyMMdd-HHmmss"
-                let stamp = fmt.string(from: Date())
+                let stamp = Self.makeStampFormatter().string(from: Date())
                 let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(stamp)")
-                try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                for (name, bytes) in sections.data {
-                    try? Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)))
-                }
-                AppLogger.shared.info("archived EEPROM \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
-                Task { @MainActor [weak self] in
-                    self?.reloadArchives()
-                    self?.appendLog("Archived EEPROM to \(dir.lastPathComponent)")
-                    self?.presence = .warm(
-                        bus: bus,
-                        address: address,
-                        model: decoded.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
-                        serial: decoded.serial,
-                        foreignFirmware: foreign
-                    )
+                do {
+                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+                    for (name, bytes) in sections.data {
+                        try Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), options: .atomic)
+                    }
+                    AppLogger.shared.info("archived EEPROM \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
+                    Task { @MainActor [weak self] in
+                        self?.reloadArchives()
+                        self?.appendLog("Archived EEPROM to \(dir.lastPathComponent)")
+                        self?.presence = .warm(
+                            bus: bus,
+                            address: address,
+                            model: decoded.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
+                            serial: decoded.serial,
+                            foreignFirmware: foreign
+                        )
+                    }
+                } catch {
+                    AppLogger.shared.error("failed to archive EEPROM to \(dir.lastPathComponent): \(error.localizedDescription)", category: "usb")
+                    Task { @MainActor [weak self] in
+                        self?.appendLog("ERROR: failed to archive EEPROM: \(error.localizedDescription)")
+                    }
                 }
             } else {
                 AppLogger.shared.warn("EEPROM not decodable: \(decoded.warnings.joined(separator: "; "))", category: "usb")
@@ -336,17 +399,17 @@ public final class ScannerManager: ObservableObject {
         guard operation == .idle else { return }
         operation = .readingEeprom
         statusText = "Reading scanner EEPROM..."
-        opActive = true
+        let tracker = opTracker
+        tracker.enter()
         let eepromRoot = paths.eepromDir
         let curPresence = presence
         AppLogger.shared.info("manual readEEPROM started", category: "usb")
 
-        usbQueue.async { [weak self] in
+        usbQueue.async { [weak self, tracker] in
             defer {
+                tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.operation = .idle
-                    self?.opActive = false
-                    self?.opSemaphore.signal()
                 }
             }
             do {
@@ -369,12 +432,10 @@ public final class ScannerManager: ObservableObject {
                     return
                 }
                 let tag = decoded.scannerType == EepromLayout.typeF135 ? "F135" : "F135plus"
-                let fmt = DateFormatter()
-                fmt.dateFormat = "yyyyMMdd-HHmmss"
-                let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(fmt.string(from: Date()))")
+                let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(Self.makeStampFormatter().string(from: Date()))")
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 for (name, bytes) in sections.data {
-                    try Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)))
+                    try Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), options: .atomic)
                 }
                 AppLogger.shared.info("readEEPROM archived \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
                 Task { @MainActor [weak self] in
@@ -405,7 +466,9 @@ public final class ScannerManager: ObservableObject {
         guard operation == .idle else { return }
         operation = .firmware
         statusText = "Loading firmware..."
-        opActive = true
+        checkedWarmKeys.removeAll()
+        let tracker = opTracker
+        tracker.enter()
 
         let store = settingsStore
         let usePakfw = pakfwURL
@@ -419,12 +482,12 @@ public final class ScannerManager: ObservableObject {
             category: "usb"
         )
 
-        usbQueue.async { [weak self] in
+        usbQueue.async { [weak self, tracker] in
             defer {
+                tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.operation = .idle
-                    self?.opActive = false
-                    self?.opSemaphore.signal()
+                    self?.checkedWarmKeys.removeAll()
                     self?.refreshDevices(verbose: true)
                 }
             }
@@ -475,15 +538,16 @@ public final class ScannerManager: ObservableObject {
         liveFrame = nil
         lastLiveSeq = 0
         statusText = "Preparing scan..."
-        opActive = true
+        let tracker = opTracker
+        tracker.enter()
 
         let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase)
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
         let flag = self.stopFlag
         let renderQueue = self.liveRenderQueue
-        let renderInFlight = self.liveRenderInFlight
-        renderInFlight.value = false
+        let renderInFlight = AtomicFlag(false)
+        self.liveRenderInFlight = renderInFlight
         let t0 = Date()
         AppLogger.shared.info(
             "scan start film=\(film.name) base=\(effectiveBase) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
@@ -511,14 +575,13 @@ public final class ScannerManager: ObservableObject {
             }
         }
 
-        usbQueue.async { [weak self] in
+        usbQueue.async { [weak self, tracker] in
             defer {
+                tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.liveTimer?.invalidate()
                     self?.liveTimer = nil
                     self?.operation = .idle
-                    self?.opActive = false
-                    self?.opSemaphore.signal()
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -585,19 +648,19 @@ public final class ScannerManager: ObservableObject {
         operation = .calibrating
         stopFlag = AtomicFlag(false)
         statusText = "Calibrating (\(film.name), base \(effectiveBase)\(ir ? "+IR" : ""))..."
-        opActive = true
+        let tracker = opTracker
+        tracker.enter()
 
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let flag = self.stopFlag
         let t0 = Date()
         AppLogger.shared.info("calibration start film=\(film.name) base=\(effectiveBase) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
 
-        usbQueue.async { [weak self] in
+        usbQueue.async { [weak self, tracker] in
             defer {
+                tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.operation = .idle
-                    self?.opActive = false
-                    self?.opSemaphore.signal()
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -656,18 +719,18 @@ public final class ScannerManager: ObservableObject {
         operation = .ejecting
         stopFlag = AtomicFlag(false)
         statusText = "Ejecting film..."
-        opActive = true
+        let tracker = opTracker
+        tracker.enter()
 
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let flag = self.stopFlag
         let t0 = Date()
         AppLogger.shared.info("ejectFilm start", category: "usb")
-        usbQueue.async { [weak self] in
+        usbQueue.async { [weak self, tracker] in
             defer {
+                tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.operation = .idle
-                    self?.opActive = false
-                    self?.opSemaphore.signal()
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -699,15 +762,15 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
-    public func beginTeardownWait() -> DispatchSemaphore? {
-        guard opActive else { return nil }
+    public func beginTeardownWait() -> DispatchGroup? {
+        guard opTracker.isActive || operation != .idle else { return nil }
         stopFlag.value = true
-        return opSemaphore
+        return opTracker.group
     }
 
     public func waitForTeardownOnQuit(timeoutSeconds: TimeInterval = 120.0) {
-        guard let sem = beginTeardownWait() else { return }
-        _ = sem.wait(timeout: .now() + timeoutSeconds)
+        guard let group = beginTeardownWait() else { return }
+        _ = group.wait(timeout: .now() + timeoutSeconds)
     }
 
     public func applyMockState(
@@ -722,6 +785,10 @@ public final class ScannerManager: ObservableObject {
         self.operation = operation
         self.statusText = statusText
         self.logs = logs
+        self.logLines = logs.map { line in
+            nextLogID &+= 1
+            return LogLine(id: nextLogID, text: line)
+        }
         self.liveFrame = liveImage.map { LiveFrame(image: $0, seq: self.liveSeq) }
         if let eepromArchives {
             self.eepromArchives = eepromArchives
@@ -729,9 +796,7 @@ public final class ScannerManager: ObservableObject {
     }
 
     private func defaultRawDestination(film: FilmKind, base: UInt32) -> URL {
-        let fmt = DateFormatter()
-        fmt.dateFormat = "yyyyMMdd-HHmmss"
-        let name = "scan-\(film.name)-base\(base)-\(fmt.string(from: Date())).raw"
+        let name = "scan-\(film.name)-base\(base)-\(Self.makeStampFormatter().string(from: Date())).raw"
         return settingsStore.loadSettings().resolvedWorkDir.appendingPathComponent(name)
     }
 }
