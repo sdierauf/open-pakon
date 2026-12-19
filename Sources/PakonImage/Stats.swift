@@ -63,6 +63,16 @@ public struct ImageU16: Equatable {
         }
     }
 
+    public init(uninitializedRows rows: Int, cols: Int, channels: Int = 3) {
+        self.rows = rows
+        self.cols = cols
+        self.channels = channels
+        let count = max(0, rows * cols * channels)
+        self.data = [UInt16](unsafeUninitializedCapacity: count) { _, initializedCount in
+            initializedCount = count
+        }
+    }
+
     public static func filled(rows: Int, cols: Int, channels: Int = 3, value: UInt16) -> ImageU16 {
         ImageU16(rows: rows, cols: cols, channels: channels, data: [UInt16](repeating: value, count: rows * cols * channels))
     }
@@ -90,12 +100,24 @@ public struct ImageU16: Equatable {
         let xs = max(0, xRange.lowerBound)..<min(cols, xRange.upperBound)
         let nh = max(0, ys.count)
         let nw = max(0, xs.count)
-        var out = ImageU16(rows: nh, cols: nw, channels: channels)
-        if nh == 0 || nw == 0 { return out }
-        for (dy, sy) in ys.enumerated() {
-            let srcOff = (sy * cols + xs.lowerBound) * channels
-            let dstOff = dy * nw * channels
-            out.data.replaceSubrange(dstOff..<(dstOff + nw * channels), with: data[srcOff..<(srcOff + nw * channels)])
+        if nh == 0 || nw == 0 { return ImageU16(rows: nh, cols: nw, channels: channels) }
+        var out = ImageU16(uninitializedRows: nh, cols: nw, channels: channels)
+        let rowWords = nw * channels
+        let srcStride = cols * channels
+        data.withUnsafeBufferPointer { src in
+            out.data.withUnsafeMutableBufferPointer { dst in
+                guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
+                if nw == cols && xs.lowerBound == 0 {
+                    memcpy(dBase, sBase.advanced(by: ys.lowerBound * srcStride), nh * rowWords * MemoryLayout<UInt16>.stride)
+                } else {
+                    let rowBytes = rowWords * MemoryLayout<UInt16>.stride
+                    for dy in 0..<nh {
+                        let srcOff = (ys.lowerBound + dy) * srcStride + xs.lowerBound * channels
+                        let dstOff = dy * rowWords
+                        memcpy(dBase.advanced(by: dstOff), sBase.advanced(by: srcOff), rowBytes)
+                    }
+                }
+            }
         }
         return out
     }
@@ -114,6 +136,15 @@ public struct PlaneU16: Equatable {
             self.data = d
         } else {
             self.data = [UInt16](repeating: 0, count: rows * cols)
+        }
+    }
+
+    public init(uninitializedRows rows: Int, cols: Int) {
+        self.rows = rows
+        self.cols = cols
+        let count = max(0, rows * cols)
+        self.data = [UInt16](unsafeUninitializedCapacity: count) { _, initializedCount in
+            initializedCount = count
         }
     }
 
@@ -137,6 +168,15 @@ public struct PlaneF32: Equatable {
             self.data = d
         } else {
             self.data = [Float](repeating: 0, count: rows * cols)
+        }
+    }
+
+    public init(uninitializedRows rows: Int, cols: Int) {
+        self.rows = rows
+        self.cols = cols
+        let count = max(0, rows * cols)
+        self.data = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in
+            initializedCount = count
         }
     }
 
@@ -165,6 +205,16 @@ public struct ImageF32: Equatable {
         }
     }
 
+    public init(uninitializedRows rows: Int, cols: Int, channels: Int = 3) {
+        self.rows = rows
+        self.cols = cols
+        self.channels = channels
+        let count = max(0, rows * cols * channels)
+        self.data = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in
+            initializedCount = count
+        }
+    }
+
     @inline(__always)
     public subscript(y: Int, x: Int, c: Int) -> Float {
         get { data[(y * cols + x) * channels + c] }
@@ -187,6 +237,16 @@ public struct ImageU8: Equatable {
             self.data = d
         } else {
             self.data = [UInt8](repeating: 0, count: rows * cols * channels)
+        }
+    }
+
+    public init(uninitializedRows rows: Int, cols: Int, channels: Int = 3) {
+        self.rows = rows
+        self.cols = cols
+        self.channels = channels
+        let count = max(0, rows * cols * channels)
+        self.data = [UInt8](unsafeUninitializedCapacity: count) { _, initializedCount in
+            initializedCount = count
         }
     }
 
@@ -219,14 +279,67 @@ public enum Picture16 {
         switch self {
         case .rgb(let im): return im
         case .grey(let p):
-            var out = ImageU16(rows: p.rows, cols: p.cols, channels: 3)
-            for i in 0..<p.data.count {
-                let v = p.data[i]
-                out.data[3 * i] = v
-                out.data[3 * i + 1] = v
-                out.data[3 * i + 2] = v
+            var out = ImageU16(uninitializedRows: p.rows, cols: p.cols, channels: 3)
+            p.data.withUnsafeBufferPointer { src in
+                out.data.withUnsafeMutableBufferPointer { dst in
+                    guard let s = src.baseAddress, let d = dst.baseAddress else { return }
+                    for i in 0..<src.count {
+                        let v = s[i]
+                        d[3 * i] = v
+                        d[3 * i + 1] = v
+                        d[3 * i + 2] = v
+                    }
+                }
             }
             return out
+        }
+    }
+}
+
+public enum ParallelContext {
+    private static let key: pthread_key_t = {
+        var k = pthread_key_t()
+        pthread_key_create(&k, nil)
+        return k
+    }()
+
+    @usableFromInline
+    internal static let defaultChunks: Int = max(1, ProcessInfo.processInfo.activeProcessorCount * 2)
+
+    @inline(__always)
+    public static var isInOuterParallelism: Bool {
+        pthread_getspecific(key) != nil
+    }
+
+    @inline(__always)
+    public static func withOuterParallelism<R>(_ body: () throws -> R) rethrows -> R {
+        let prev = pthread_getspecific(key)
+        pthread_setspecific(key, UnsafeRawPointer(bitPattern: 1))
+        defer { pthread_setspecific(key, prev) }
+        return try body()
+    }
+
+    @inline(__always)
+    public static func withSerialInnerParallelism<R>(_ body: () throws -> R) rethrows -> R {
+        try withOuterParallelism(body)
+    }
+}
+
+@inline(__always)
+public func parallelRowRanges(_ count: Int, minChunk: Int = 16, _ body: (Range<Int>) -> Void) {
+    if count <= 0 { return }
+    if count <= minChunk || ParallelContext.isInOuterParallelism {
+        body(0..<count)
+        return
+    }
+    let chunks = min(count, ParallelContext.defaultChunks)
+    let base = count / chunks
+    let rem = count % chunks
+    DispatchQueue.concurrentPerform(iterations: chunks) { c in
+        let start = c * base + min(c, rem)
+        let end = start + base + (c < rem ? 1 : 0)
+        ParallelContext.withOuterParallelism {
+            body(start..<end)
         }
     }
 }
@@ -234,12 +347,14 @@ public enum Picture16 {
 @inline(__always)
 public func parallelRows(_ count: Int, minChunk: Int = 16, _ body: (Int) -> Void) {
     if count <= 0 { return }
-    if count <= minChunk {
+    if count <= minChunk || ParallelContext.isInOuterParallelism {
         for i in 0..<count { body(i) }
         return
     }
-    DispatchQueue.concurrentPerform(iterations: count) { i in
-        body(i)
+    parallelRowRanges(count, minChunk: minChunk) { range in
+        for i in range {
+            body(i)
+        }
     }
 }
 
@@ -264,36 +379,55 @@ public func roundTiesEven(_ v: Double) -> Double {
 /// numpy's percentile and median on Float data, matching Hyndman & Fan type 7.
 public enum Stats {
     public static func kth(_ v: inout [Float], _ k: Int) -> Float {
-        var lo = 0
-        var hi = v.count - 1
-        while lo < hi {
-            if hi - lo <= 1 {
-                if v[hi] < v[lo] { v.swapAt(lo, hi) }
-                return v[k]
+        let count = v.count
+        precondition(k >= 0 && k < count)
+        return v.withUnsafeMutableBufferPointer { buf in
+            guard let p = buf.baseAddress else { return .nan }
+            var lo = 0
+            var hi = count - 1
+            while lo < hi {
+                if hi - lo <= 1 {
+                    if p[hi] < p[lo] {
+                        let tmp = p[lo]; p[lo] = p[hi]; p[hi] = tmp
+                    }
+                    return p[k]
+                }
+                let mid = lo + ((hi - lo) >> 1)
+                if p[mid] < p[lo] { let t = p[mid]; p[mid] = p[lo]; p[lo] = t }
+                if p[hi] < p[lo] { let t = p[hi]; p[hi] = p[lo]; p[lo] = t }
+                if p[mid] < p[hi] { let t = p[mid]; p[mid] = p[hi]; p[hi] = t }
+                let pivot = p[hi]
+
+                // 3-way Dutch National Flag partitioning:
+                // [lo..<lt] < pivot, [lt..<i] == pivot, [i...gt] unclassified, [(gt+1)...hi] > pivot
+                var lt = lo
+                var i = lo
+                var gt = hi
+                while i <= gt {
+                    let x = p[i]
+                    if x < pivot {
+                        p[i] = p[lt]
+                        p[lt] = x
+                        lt += 1
+                        i += 1
+                    } else if x > pivot {
+                        p[i] = p[gt]
+                        p[gt] = x
+                        gt -= 1
+                    } else {
+                        i += 1
+                    }
+                }
+                if k < lt {
+                    hi = lt - 1
+                } else if k > gt {
+                    lo = gt + 1
+                } else {
+                    return p[k]
+                }
             }
-            let mid = lo + (hi - lo) / 2
-            if v[mid] < v[lo] { v.swapAt(mid, lo) }
-            if v[hi] < v[lo] { v.swapAt(hi, lo) }
-            if v[mid] < v[hi] { v.swapAt(mid, hi) }
-            let pivot = v[hi]
-            var i = lo
-            var j = hi
-            while true {
-                repeat { i += 1 } while i < hi && v[i] < pivot
-                repeat { j -= 1 } while j > lo && v[j] > pivot
-                if i >= j { break }
-                v.swapAt(i, j)
-            }
-            v.swapAt(i, hi)
-            if i == k {
-                return v[k]
-            } else if i < k {
-                lo = i + 1
-            } else {
-                hi = i - 1
-            }
+            return p[k]
         }
-        return v[k]
     }
 
     public static func percentile(_ v: inout [Float], _ q: Double) -> Float {

@@ -151,4 +151,21 @@ public enum Strips {
         }
         return (starts, length, pitch)
     }
+
+    public static func frameStrips(mapped: NpyArray, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
+        if strips.isEmpty {
+            return Framing.frameGrid(mapped: mapped, positive: positive, format: format)
+        }
+        let rows = mapped.shape.count >= 1 ? mapped.shape[0] : 0
+        let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
+        let (_, length, pitch) = Framing.geometry(width: cols, format: format)
+        var starts: [Int] = []
+        for st in strips {
+            let r = min(st.start, rows)..<min(st.end, rows)
+            if r.count < length { continue }
+            let (s, _, _) = Framing.frameGrid(mapped: mapped, rowRange: r, positive: positive, format: format)
+            starts.append(contentsOf: s.map { $0 + r.lowerBound })
+        }
+        return (starts, length, pitch)
+    }
 }

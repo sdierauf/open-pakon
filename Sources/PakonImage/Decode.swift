@@ -55,30 +55,38 @@ public enum Decode {
         guard windowLen >= 200_000 else { return nil }
         let start = (total - windowLen) / 2
 
-        // Convert UInt16 slice to Double and subtract mean using vDSP
-        var win = [Double](repeating: 0, count: windowLen)
-        vDSP_vfltu16D(raw.baseAddress!.advanced(by: start), 1, &win, 1, vDSP_Length(windowLen))
-        var mean = 0.0
-        vDSP_meanvD(win, 1, &mean, vDSP_Length(windowLen))
+        // Convert UInt16 slice to Float and subtract mean using vDSP
+        var win = [Float](unsafeUninitializedCapacity: windowLen) { _, initializedCount in
+            initializedCount = windowLen
+        }
+        vDSP_vfltu16(raw.baseAddress!.advanced(by: start), 1, &win, 1, vDSP_Length(windowLen))
+        var mean: Float = 0.0
+        vDSP_meanv(win, 1, &mean, vDSP_Length(windowLen))
         var negMean = -mean
-        vDSP_vsaddD(win, 1, &negMean, &win, 1, vDSP_Length(windowLen))
+        vDSP_vsadd(win, 1, &negMean, &win, 1, vDSP_Length(windowLen))
+
+        var totalSqF: Float = 0.0
+        vDSP_svesq(win, 1, &totalSqF, vDSP_Length(windowLen))
+        let totalSq = Double(totalSqF)
 
         var scores: [(Int, Double)] = []
-        for (lag, _) in knownRowLayouts where lag * 4 <= windowLen {
-            let count = vDSP_Length(windowLen - lag)
-            var hh = 0.0
-            var tt = 0.0
-            var ht = 0.0
-            win.withUnsafeBufferPointer { buf in
-                let h = buf.baseAddress!
-                let t = buf.baseAddress!.advanced(by: lag)
-                vDSP_svesqD(h, 1, &hh, count)
-                vDSP_svesqD(t, 1, &tt, count)
-                vDSP_dotprD(h, 1, t, 1, &ht, count)
-            }
-            let den = sqrt(hh) * sqrt(tt)
-            if den != 0.0 {
-                scores.append((lag, ht / den))
+        scores.reserveCapacity(knownRowLayouts.count)
+        win.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            for (lag, _) in knownRowLayouts where lag * 4 <= windowLen {
+                let count = vDSP_Length(windowLen - lag)
+                var headSqF: Float = 0.0
+                var tailSqF: Float = 0.0
+                var htF: Float = 0.0
+                vDSP_svesq(base, 1, &headSqF, vDSP_Length(lag))
+                vDSP_svesq(base.advanced(by: windowLen - lag), 1, &tailSqF, vDSP_Length(lag))
+                vDSP_dotpr(base, 1, base.advanced(by: lag), 1, &htF, count)
+                let hh = max(0.0, totalSq - Double(tailSqF))
+                let tt = max(0.0, totalSq - Double(headSqF))
+                let den = sqrt(hh) * sqrt(tt)
+                if den != 0.0 {
+                    scores.append((lag, Double(htF) / den))
+                }
             }
         }
         guard !scores.isEmpty else { return nil }
@@ -215,81 +223,258 @@ public enum Decode {
         Int(Double(n) * 0.35)..<Int(Double(n) * 0.65)
     }
 
-    public static func vlead(ch: PlaneU16, ref: PlaneU16, range rngIn: Int = 40) -> Int {
-        let nRows = ch.rows
-        guard nRows > 1, ch.cols > 0 else { return 0 }
-        let gRows = nRows - 1
-        let cols = stride(from: 0, to: ch.cols, by: 3).map { $0 }
-        let nCols = cols.count
-        let rng = min(rngIn, gRows / 4)
-        guard gRows > 2 * rng else { return 0 }
+    private struct RefGradStats {
+        let grad: [Float]
+        let prefSum: [Double]
+        let prefSq: [Double]
+        let gRows: Int
+        let nCols: Int
+    }
 
-        func grad(_ p: PlaneU16) -> [Double] {
-            var g = [Double](repeating: 0, count: gRows * nCols)
-            for i in 0..<gRows {
-                let r0 = i * p.cols
-                let r1 = (i + 1) * p.cols
-                for (k, c) in cols.enumerated() {
-                    let v0 = log(Double(p.data[r0 + c]) + 50.0)
-                    let v1 = log(Double(p.data[r1 + c]) + 50.0)
-                    g[i * nCols + k] = v1 - v0
+    private static func buildGradFromRowLoader(
+        nRows: Int,
+        nCols: Int,
+        outGrad: inout [Float],
+        loadRow: (_ row: Int, _ dst: UnsafeMutablePointer<Float>) -> Void
+    ) {
+        let gRows = nRows - 1
+        guard gRows > 0, nCols > 0 else { return }
+        outGrad.withUnsafeMutableBufferPointer { gradBuf in
+            guard let gradBase = gradBuf.baseAddress else { return }
+            parallelRowRanges(gRows) { range in
+                var prevLog = [Float](unsafeUninitializedCapacity: nCols) { _, initializedCount in
+                    initializedCount = nCols
+                }
+                var currLog = [Float](unsafeUninitializedCapacity: nCols) { _, initializedCount in
+                    initializedCount = nCols
+                }
+                var count32 = Int32(nCols)
+                prevLog.withUnsafeMutableBufferPointer { pBuf in
+                    currLog.withUnsafeMutableBufferPointer { cBuf in
+                        var prevPtr = pBuf.baseAddress!
+                        var currPtr = cBuf.baseAddress!
+                        loadRow(range.lowerBound, prevPtr)
+                        vvlogf(prevPtr, prevPtr, &count32)
+                        for r in range {
+                            loadRow(r + 1, currPtr)
+                            vvlogf(currPtr, currPtr, &count32)
+                            // vDSP_vsub(B, 1, A, 1, C, 1, N) computes C = A - B = currLog - prevLog
+                            vDSP_vsub(prevPtr, 1, currPtr, 1, gradBase.advanced(by: r * nCols), 1, vDSP_Length(nCols))
+                            swap(&prevPtr, &currPtr)
+                        }
+                    }
                 }
             }
-            return g
         }
+    }
 
-        let ga = grad(ch)
-        let gr = grad(ref)
-        let len = (gRows - 2 * rng) * nCols
-        let baseStart = rng * nCols
-        var bMean = 0.0
-        ga.withUnsafeBufferPointer { buf in
-            vDSP_meanvD(buf.baseAddress!.advanced(by: baseStart), 1, &bMean, vDSP_Length(len))
+    private static func makeRefGradStats(grad: [Float], gRows: Int, nCols: Int) -> RefGradStats {
+        var rowSums = [Double](unsafeUninitializedCapacity: gRows) { _, initializedCount in
+            initializedCount = gRows
         }
-        var bCentered = [Double](repeating: 0, count: len)
+        var rowSqs = [Double](unsafeUninitializedCapacity: gRows) { _, initializedCount in
+            initializedCount = gRows
+        }
+        grad.withUnsafeBufferPointer { gBuf in
+            guard let gBase = gBuf.baseAddress else { return }
+            rowSums.withUnsafeMutableBufferPointer { sBuf in
+                rowSqs.withUnsafeMutableBufferPointer { qBuf in
+                    let sBase = sBuf.baseAddress!
+                    let qBase = qBuf.baseAddress!
+                    parallelRows(gRows) { r in
+                        let rowPtr = gBase.advanced(by: r * nCols)
+                        var s: Float = 0
+                        var q: Float = 0
+                        vDSP_sve(rowPtr, 1, &s, vDSP_Length(nCols))
+                        vDSP_svesq(rowPtr, 1, &q, vDSP_Length(nCols))
+                        sBase[r] = Double(s)
+                        qBase[r] = Double(q)
+                    }
+                }
+            }
+        }
+        var prefSum = [Double](unsafeUninitializedCapacity: gRows + 1) { _, initializedCount in
+            initializedCount = gRows + 1
+        }
+        var prefSq = [Double](unsafeUninitializedCapacity: gRows + 1) { _, initializedCount in
+            initializedCount = gRows + 1
+        }
+        prefSum[0] = 0.0
+        prefSq[0] = 0.0
+        var accS = 0.0
+        var accQ = 0.0
+        for r in 0..<gRows {
+            accS += rowSums[r]
+            accQ += rowSqs[r]
+            prefSum[r + 1] = accS
+            prefSq[r + 1] = accQ
+        }
+        return RefGradStats(grad: grad, prefSum: prefSum, prefSq: prefSq, gRows: gRows, nCols: nCols)
+    }
+
+    private static func bestLeadFromGrads(ga: [Float], ref: RefGradStats, range rngIn: Int) -> Int {
+        let gRows = ref.gRows
+        let nCols = ref.nCols
+        let rng = min(rngIn, gRows / 4)
+        guard gRows > 2 * rng, nCols > 0 else { return 0 }
+
+        let winRows = gRows - 2 * rng
+        let len = winRows * nCols
+        let baseStart = rng * nCols
+
+        var bMean: Float = 0.0
+        ga.withUnsafeBufferPointer { buf in
+            vDSP_meanv(buf.baseAddress!.advanced(by: baseStart), 1, &bMean, vDSP_Length(len))
+        }
+        var bCentered = [Float](unsafeUninitializedCapacity: len) { _, initializedCount in
+            initializedCount = len
+        }
         var negBMean = -bMean
         ga.withUnsafeBufferPointer { buf in
-            vDSP_vsaddD(buf.baseAddress!.advanced(by: baseStart), 1, &negBMean, &bCentered, 1, vDSP_Length(len))
+            vDSP_vsadd(buf.baseAddress!.advanced(by: baseStart), 1, &negBMean, &bCentered, 1, vDSP_Length(len))
         }
-        var bSq = 0.0
-        vDSP_svesqD(bCentered, 1, &bSq, vDSP_Length(len))
-        let bNorm = sqrt(bSq)
+        var bSqF: Float = 0.0
+        var bCenteredSumF: Float = 0.0
+        vDSP_svesq(bCentered, 1, &bSqF, vDSP_Length(len))
+        vDSP_sve(bCentered, 1, &bCenteredSumF, vDSP_Length(len))
+        let bNorm = sqrt(Double(bSqF))
         if bNorm == 0.0 { return 0 }
+        let bCenteredSum = Double(bCenteredSumF)
+
+        let nLags = 2 * rng + 1
+        let invLen = 1.0 / Double(len)
+        var scores = [Double](repeating: -2.0, count: nLags)
+
+        bCentered.withUnsafeBufferPointer { bBuf in
+            ref.grad.withUnsafeBufferPointer { rBuf in
+                ref.prefSum.withUnsafeBufferPointer { psBuf in
+                    ref.prefSq.withUnsafeBufferPointer { pqBuf in
+                        scores.withUnsafeMutableBufferPointer { scBuf in
+                            guard let bBase = bBuf.baseAddress,
+                                  let rBase = rBuf.baseAddress,
+                                  let ps = psBuf.baseAddress,
+                                  let pq = pqBuf.baseAddress,
+                                  let sc = scBuf.baseAddress else { return }
+                            parallelRows(nLags, minChunk: 1) { idx in
+                                let dy = idx - rng
+                                let r0 = rng + dy
+                                let r1 = r0 + winRows
+                                let sumC = ps[r1] - ps[r0]
+                                let sumSqC = pq[r1] - pq[r0]
+                                let cSq = sumSqC - (sumC * sumC) * invLen
+                                if cSq > 1e-12 * max(sumSqC, 1e-30) {
+                                    var dotF: Float = 0.0
+                                    vDSP_dotpr(bBase, 1, rBase.advanced(by: r0 * nCols), 1, &dotF, vDSP_Length(len))
+                                    let cMean = sumC * invLen
+                                    let dot = Double(dotF) - cMean * bCenteredSum
+                                    let den = bNorm * sqrt(cSq)
+                                    if den != 0.0 {
+                                        sc[idx] = dot / den
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
 
         var bestDy = 0
         var bestScore = -2.0
-        var cCentered = [Double](repeating: 0, count: len)
-        for dy in (-rng)...rng {
-            let cmpStart = (rng + dy) * nCols
-            var cMean = 0.0
-            gr.withUnsafeBufferPointer { buf in
-                vDSP_meanvD(buf.baseAddress!.advanced(by: cmpStart), 1, &cMean, vDSP_Length(len))
-            }
-            var negCMean = -cMean
-            gr.withUnsafeBufferPointer { buf in
-                vDSP_vsaddD(buf.baseAddress!.advanced(by: cmpStart), 1, &negCMean, &cCentered, 1, vDSP_Length(len))
-            }
-            var dot = 0.0
-            var cSq = 0.0
-            vDSP_dotprD(bCentered, 1, cCentered, 1, &dot, vDSP_Length(len))
-            vDSP_svesqD(cCentered, 1, &cSq, vDSP_Length(len))
-            let den = bNorm * sqrt(cSq)
-            if den != 0.0 {
-                let score = dot / den
-                if score > bestScore {
-                    bestScore = score
-                    bestDy = dy
-                }
+        for idx in 0..<nLags {
+            if scores[idx] > bestScore {
+                bestScore = scores[idx]
+                bestDy = idx - rng
             }
         }
         return bestDy
     }
 
+    public static func vlead(ch: PlaneU16, ref: PlaneU16, range rngIn: Int = 40) -> Int {
+        let nRows = ch.rows
+        guard nRows > 1, ch.cols > 0 else { return 0 }
+        let gRows = nRows - 1
+        let nCols = (ch.cols + 2) / 3
+        let rng = min(rngIn, gRows / 4)
+        guard gRows > 2 * rng else { return 0 }
+
+        var gr = [Float](unsafeUninitializedCapacity: gRows * nCols) { _, initializedCount in
+            initializedCount = gRows * nCols
+        }
+        ref.data.withUnsafeBufferPointer { pBuf in
+            let pBase = pBuf.baseAddress!
+            let pCols = ref.cols
+            buildGradFromRowLoader(nRows: nRows, nCols: nCols, outGrad: &gr) { row, dst in
+                let rowBase = pBase.advanced(by: row * pCols)
+                for k in 0..<nCols {
+                    dst[k] = Float(rowBase[3 * k]) + 50.0
+                }
+            }
+        }
+        let refStats = makeRefGradStats(grad: gr, gRows: gRows, nCols: nCols)
+
+        var ga = [Float](unsafeUninitializedCapacity: gRows * nCols) { _, initializedCount in
+            initializedCount = gRows * nCols
+        }
+        ch.data.withUnsafeBufferPointer { pBuf in
+            let pBase = pBuf.baseAddress!
+            let pCols = ch.cols
+            buildGradFromRowLoader(nRows: nRows, nCols: nCols, outGrad: &ga) { row, dst in
+                let rowBase = pBase.advanced(by: row * pCols)
+                for k in 0..<nCols {
+                    dst[k] = Float(rowBase[3 * k]) + 50.0
+                }
+            }
+        }
+        return bestLeadFromGrads(ga: ga, ref: refStats, range: rngIn)
+    }
+
     public static func measureLeads(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples: Int, width: Int, marker: Int) -> Leads {
         let band = leadBand(lines)
-        let ch = deinterleave(samples: samples, rowRange: band, rowSamples: rowSamples, width: width, marker: marker)
-        let g = vlead(ch: ch[1], ref: ch[0], range: 40)
-        let b = vlead(ch: ch[2], ref: ch[0], range: 40)
+        let nRows = max(0, band.count)
+        guard nRows > 1, width > 0, rowSamples > 0, let sampleBase = samples.baseAddress else {
+            return Leads(g: 0, b: 0)
+        }
+        let gRows = nRows - 1
+        let nCols = (width + 2) / 3
+        let rng = min(40, gRows / 4)
+        guard gRows > 2 * rng else { return Leads(g: 0, b: 0) }
+        let rowStart = band.lowerBound
+
+        @inline(__always)
+        func fillGrad(_ outGrad: inout [Float], channel c: Int) {
+            let startCol = posMod(c + marker, rowSamples)
+            buildGradFromRowLoader(nRows: nRows, nCols: nCols, outGrad: &outGrad) { row, dst in
+                let srcRow = sampleBase.advanced(by: (rowStart + row) * rowSamples)
+                if rowSamples > 9 {
+                    var idx = startCol
+                    for k in 0..<nCols {
+                        dst[k] = Float(srcRow[idx]) + 50.0
+                        idx += 9
+                        if idx >= rowSamples { idx -= rowSamples }
+                    }
+                } else {
+                    for k in 0..<nCols {
+                        dst[k] = Float(srcRow[(9 * k + c + marker) % rowSamples]) + 50.0
+                    }
+                }
+            }
+        }
+
+        var gr = [Float](unsafeUninitializedCapacity: gRows * nCols) { _, initializedCount in
+            initializedCount = gRows * nCols
+        }
+        fillGrad(&gr, channel: 0)
+        let refStats = makeRefGradStats(grad: gr, gRows: gRows, nCols: nCols)
+
+        var ga = [Float](unsafeUninitializedCapacity: gRows * nCols) { _, initializedCount in
+            initializedCount = gRows * nCols
+        }
+        fillGrad(&ga, channel: 1)
+        let g = bestLeadFromGrads(ga: ga, ref: refStats, range: 40)
+
+        fillGrad(&ga, channel: 2)
+        let b = bestLeadFromGrads(ga: ga, ref: refStats, range: 40)
         return Leads(g: g, b: b)
     }
 
@@ -412,14 +597,17 @@ public enum Decode {
             }
 
             func findSlip(checkSanity: Bool) -> Int? {
-                for stepStart in [2, 1] {
-                    var d = stepStart
+                for pass in 0..<2 {
+                    var d = pass == 0 ? 2 : 1
                     while d < rowBytes {
-                        let cands = cursor >= d ? [cursor + d, cursor - d] : [cursor + d]
-                        for cand in cands {
-                            if let p = prev, cand <= p { continue }
-                            if markersOK(cand) && (!checkSanity || lowByteSane(cand)) {
-                                return cand
+                        let candPlus = cursor + d
+                        if (prev == nil || candPlus > prev!) && markersOK(candPlus) && (!checkSanity || lowByteSane(candPlus)) {
+                            return candPlus
+                        }
+                        if cursor >= d {
+                            let candMinus = cursor - d
+                            if (prev == nil || candMinus > prev!) && markersOK(candMinus) && (!checkSanity || lowByteSane(candMinus)) {
+                                return candMinus
                             }
                         }
                         d += 2
@@ -461,9 +649,50 @@ public enum Decode {
 
     public static func measureLeadsOffsets(rawBytes: UnsafeRawBufferPointer, offsets: [Int], width: Int) -> Leads {
         let band = leadBand(offsets.count)
-        let ch = deinterleaveOffsets(rawBytes: rawBytes, offsets: offsets[band], width: width)
-        let g = vlead(ch: ch[1], ref: ch[0], range: 40)
-        let b = vlead(ch: ch[2], ref: ch[0], range: 40)
+        let nRows = max(0, band.count)
+        guard nRows > 1, width > 0, let rawBase = rawBytes.baseAddress else {
+            return Leads(g: 0, b: 0)
+        }
+        let gRows = nRows - 1
+        let nCols = (width + 2) / 3
+        let rng = min(40, gRows / 4)
+        guard gRows > 2 * rng else { return Leads(g: 0, b: 0) }
+        let rowStart = band.lowerBound
+        let byteCount = rawBytes.count
+
+        @inline(__always)
+        func fillGrad(_ outGrad: inout [Float], channel c: Int) {
+            let maxOffRel = 2 * (9 * (nCols - 1) + c) + 1
+            buildGradFromRowLoader(nRows: nRows, nCols: nCols, outGrad: &outGrad) { row, dst in
+                let base = offsets[rowStart + row]
+                if base >= 0 && base + maxOffRel < byteCount {
+                    let rowPtr = rawBase.advanced(by: base + 2 * c)
+                    for k in 0..<nCols {
+                        let v = rowPtr.loadUnaligned(fromByteOffset: k &* 18, as: UInt16.self)
+                        dst[k] = Float(v) + 50.0
+                    }
+                } else {
+                    for k in 0..<nCols {
+                        dst[k] = Float(readU16LE(rawBytes, base + 2 * (9 * k + c))) + 50.0
+                    }
+                }
+            }
+        }
+
+        var gr = [Float](unsafeUninitializedCapacity: gRows * nCols) { _, initializedCount in
+            initializedCount = gRows * nCols
+        }
+        fillGrad(&gr, channel: 0)
+        let refStats = makeRefGradStats(grad: gr, gRows: gRows, nCols: nCols)
+
+        var ga = [Float](unsafeUninitializedCapacity: gRows * nCols) { _, initializedCount in
+            initializedCount = gRows * nCols
+        }
+        fillGrad(&ga, channel: 1)
+        let g = bestLeadFromGrads(ga: ga, ref: refStats, range: 40)
+
+        fillGrad(&ga, channel: 2)
+        let b = bestLeadFromGrads(ga: ga, ref: refStats, range: 40)
         return Leads(g: g, b: b)
     }
 

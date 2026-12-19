@@ -33,28 +33,89 @@ public enum Framing {
         )
     }
 
+    @inline(__always)
+    private static func rowMeanBinRaw(_ rowPtr: UnsafeRawPointer, count rowCount: Int, positive: Bool) -> Int {
+        guard rowCount > 0 else { return positive ? 0 : 255 }
+        var acc = SIMD8<UInt32>.zero
+        var j = 0
+        let limit = rowCount & ~7
+        while j < limit {
+            let raw = rowPtr.loadUnaligned(fromByteOffset: j &* 2, as: SIMD8<UInt16>.self)
+            acc &+= SIMD8<UInt32>(truncatingIfNeeded: raw)
+            j += 8
+        }
+        var sum: UInt64 = UInt64(acc[0]) + UInt64(acc[1]) + UInt64(acc[2]) + UInt64(acc[3])
+            + UInt64(acc[4]) + UInt64(acc[5]) + UInt64(acc[6]) + UInt64(acc[7])
+        while j < rowCount {
+            sum &+= UInt64(rowPtr.loadUnaligned(fromByteOffset: j &* 2, as: UInt16.self))
+            j += 1
+        }
+        let m = Float(Double(sum) / Double(rowCount) / 257.0)
+        let clamped = Int(max(0.0, min(255.0, m)))
+        return positive ? clamped : (255 - clamped)
+    }
+
     public static func profile(ribbon: ImageU16, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
+        guard block > 0 else { return [] }
         let r0 = max(0, rowRange?.lowerBound ?? 0)
         let r1 = min(ribbon.rows, rowRange?.upperBound ?? ribbon.rows)
         let availRows = max(0, r1 - r0)
         let n = availRows / block
+        guard n > 0 else { return [] }
         let rowCount = ribbon.cols * 3
-        var out = [Int](repeating: 0, count: n)
-        ribbon.data.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            var tmp = [Float](repeating: 0, count: rowCount)
-            for i in 0..<n {
-                let rowIdx = r0 + i * block
-                let off = rowIdx * rowCount
-                for j in 0..<rowCount {
-                    tmp[j] = Float(base[off + j])
+        let rowStrideBytes = rowCount * 2
+        var out = [Int](unsafeUninitializedCapacity: n) { _, initializedCount in
+            initializedCount = n
+        }
+        ribbon.data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            out.withUnsafeMutableBufferPointer { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                parallelRows(n) { i in
+                    let rowIdx = r0 + i * block
+                    dstBase[i] = rowMeanBinRaw(base.advanced(by: rowIdx * rowStrideBytes), count: rowCount, positive: positive)
                 }
-                let m = Stats.pairwiseSum(tmp) / Float(rowCount) / 257.0
-                let clamped = Int(max(0.0, min(255.0, m)))
-                out[i] = positive ? clamped : (255 - clamped)
             }
         }
         return out
+    }
+
+    public static func profile(mapped: NpyArray, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
+        guard block > 0,
+              mapped.shape.count == 3,
+              mapped.descr == "<u2" || mapped.descr == "|u2" else { return [] }
+        let rows = mapped.shape[0]
+        let cols = mapped.shape[1]
+        let ch = mapped.shape[2]
+        let rowCount = cols * ch
+        guard rows > 0, rowCount > 0 else { return [] }
+        let rowStrideBytes = rowCount * 2
+        let maxAvailRows = max(0, mapped.payloadCountBytes / rowStrideBytes)
+        let safeRows = min(rows, maxAvailRows)
+        let r0 = max(0, min(rowRange?.lowerBound ?? 0, safeRows))
+        let r1 = max(r0, min(rowRange?.upperBound ?? safeRows, safeRows))
+        let availRows = r1 - r0
+        let n = availRows / block
+        guard n > 0 else { return [] }
+        var out = [Int](unsafeUninitializedCapacity: n) { _, initializedCount in
+            initializedCount = n
+        }
+        mapped.data.withUnsafeBytes { raw in
+            guard let rawBase = raw.baseAddress else { return }
+            let base = rawBase.advanced(by: mapped.payloadOffset)
+            out.withUnsafeMutableBufferPointer { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                parallelRows(n) { i in
+                    let rowIdx = r0 + i * block
+                    dstBase[i] = rowMeanBinRaw(base.advanced(by: rowIdx * rowStrideBytes), count: rowCount, positive: positive)
+                }
+            }
+        }
+        return out
+    }
+
+    public static func profile(mapped: NpyArray, positive: Bool, block: Int, rowRange: Range<Int>? = nil) -> [Int] {
+        profile(mapped: mapped, rowRange: rowRange, block: block, positive: positive)
     }
 
     public static func threshold(_ prof: [Int]) -> Int {
@@ -113,8 +174,18 @@ public enum Framing {
         let lo = plen * 95 / 100
         let hi = plen * 115 / 100
         func good(_ t: Int) -> Int {
-            let ones = prof.map { $0 > t }
-            return runs(ones).filter { $0.1 > lo && $0.1 < hi }.count
+            var count = 0
+            var runLen = 0
+            for v in prof {
+                if v > t {
+                    runLen += 1
+                } else if runLen > 0 {
+                    if runLen > lo && runLen < hi { count += 1 }
+                    runLen = 0
+                }
+            }
+            if runLen > lo && runLen < hi { count += 1 }
+            return count
         }
 
         let t0 = threshold(prof)
@@ -225,6 +296,18 @@ public enum Framing {
         let (block, length, pitch) = geometry(width: ribbon.cols, format: format)
         let starts = place(profile(ribbon: ribbon, rowRange: rowRange, block: block, positive: positive), plen: length / block, pitch: pitch / block)
         let rows = rowRange?.count ?? ribbon.rows
+        let maxStart = max(0, rows - length)
+        var s = starts.map { min(max($0 * block, 0), maxStart) }
+        s = Array(Set(s)).sorted()
+        return (s, length, pitch)
+    }
+
+    public static func frameGrid(mapped: NpyArray, rowRange: Range<Int>? = nil, positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
+        let rowsTotal = mapped.shape.count >= 1 ? mapped.shape[0] : 0
+        let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
+        let (block, length, pitch) = geometry(width: cols, format: format)
+        let starts = place(profile(mapped: mapped, rowRange: rowRange, block: block, positive: positive), plen: length / block, pitch: pitch / block)
+        let rows = rowRange?.count ?? rowsTotal
         let maxStart = max(0, rows - length)
         var s = starts.map { min(max($0 * block, 0), maxStart) }
         s = Array(Set(s)).sorted()

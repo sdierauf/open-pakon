@@ -17,6 +17,73 @@ public struct SceneBalanceResult {
 public enum BalanceEngine {
     public static let oemBalanceStrength: Float = 0.5
 
+    private static func histogramPercentile(_ hist: UnsafePointer<UInt32>, limit: Int, count: Int, pct: Double) -> Float {
+        guard count > 0, limit > 0 else { return .nan }
+        let vi = Double(count - 1) * (pct / 100.0)
+        let idx = Int(floor(vi))
+        let g = vi - Double(idx)
+        let needHi = idx + 1 < count
+
+        var loVal = 0
+        var hiVal = 0
+
+        if idx >= count / 2 {
+            // Walk down from limit - 1 (fast path for high percentiles like 99.5%)
+            let targetHi = needHi ? (count - (idx + 1)) : 0
+            let targetLo = count - idx
+            var acc = 0
+            var gotHi = !needHi
+            var v = limit - 1
+            while v >= 0 {
+                let c = Int(hist[v])
+                if c > 0 {
+                    acc += c
+                    if !gotHi && acc >= targetHi {
+                        hiVal = v
+                        gotHi = true
+                    }
+                    if acc >= targetLo {
+                        loVal = v
+                        if !needHi { hiVal = v }
+                        break
+                    }
+                }
+                v -= 1
+            }
+        } else {
+            // Walk up from 0 (fast path for low percentiles)
+            let targetLo = idx + 1
+            let targetHi = needHi ? (idx + 2) : targetLo
+            var acc = 0
+            var gotLo = false
+            var v = 0
+            while v < limit {
+                let c = Int(hist[v])
+                if c > 0 {
+                    acc += c
+                    if !gotLo && acc >= targetLo {
+                        loVal = v
+                        gotLo = true
+                        if !needHi {
+                            hiVal = v
+                            break
+                        }
+                    }
+                    if gotLo && acc >= targetHi {
+                        hiVal = v
+                        break
+                    }
+                }
+                v += 1
+            }
+        }
+
+        let lo = Float(loVal)
+        let hi = Float(hiVal)
+        let d = hi - lo
+        return g >= 0.5 ? hi - d * Float(1.0 - g) : lo + d * Float(g)
+    }
+
     public static func measureDmin(
         rgb: ImageU16,
         pct: Double = 99.5,
@@ -25,34 +92,73 @@ public enum BalanceEngine {
         winRows: Int = 1500
     ) -> [Float] {
         let n = rgb.rows
-        guard n > 0, rgb.cols > 0 else { return [1, 1, 1] }
+        guard n > 0, rgb.cols > 0, nwin > 0 else { return [1, 1, 1] }
         let w = rgb.cols
-        var bands = [[Float]](repeating: [0, 0, 0], count: nwin)
-        for bw in 0..<nwin {
-            let r0 = min(n - 1, Int((Double(bw) + 0.5) / Double(nwin) * Double(n)))
-            let r1 = min(n, r0 + winRows)
-            for c in 0..<3 {
-                var all: [Float] = []
-                var below: [Float] = []
-                all.reserveCapacity((r1 - r0) * w)
-                below.reserveCapacity((r1 - r0) * w)
-                for r in r0..<r1 {
-                    let rowOff = r * w * 3 + c
-                    for x in 0..<w {
-                        let v = Float(rgb.data[rowOff + 3 * x])
-                        all.append(v)
-                        if v < sat { below.append(v) }
+        let satCut: Int
+        if sat <= 0.0 {
+            satCut = 0
+        } else if sat > 65535.0 {
+            satCut = 65536
+        } else {
+            satCut = Int(ceil(sat))
+        }
+
+        var bands = [Float](repeating: 0, count: nwin * 3)
+        rgb.data.withUnsafeBufferPointer { srcBuf in
+            guard let src = srcBuf.baseAddress else { return }
+            bands.withUnsafeMutableBufferPointer { bandBuf in
+                guard let outBands = bandBuf.baseAddress else { return }
+                parallelRows(nwin, minChunk: 1) { bw in
+                    let r0 = min(n - 1, Int((Double(bw) + 0.5) / Double(nwin) * Double(n)))
+                    let r1 = min(n, r0 + winRows)
+                    let total = (r1 - r0) * w
+                    var h0 = [UInt32](repeating: 0, count: 65536)
+                    var h1 = [UInt32](repeating: 0, count: 65536)
+                    var h2 = [UInt32](repeating: 0, count: 65536)
+                    h0.withUnsafeMutableBufferPointer { b0 in
+                        h1.withUnsafeMutableBufferPointer { b1 in
+                            h2.withUnsafeMutableBufferPointer { b2 in
+                                let p0 = b0.baseAddress!
+                                let p1 = b1.baseAddress!
+                                let p2 = b2.baseAddress!
+                                let startOff = r0 * w * 3
+                                let endOff = r1 * w * 3
+                                var p = startOff
+                                while p < endOff {
+                                    p0[Int(src[p])] &+= 1
+                                    p1[Int(src[p + 1])] &+= 1
+                                    p2[Int(src[p + 2])] &+= 1
+                                    p += 3
+                                }
+                                let ptrs = (p0, p1, p2)
+                                for c in 0..<3 {
+                                    let hp = c == 0 ? ptrs.0 : (c == 1 ? ptrs.1 : ptrs.2)
+                                    var above = 0
+                                    if satCut < 65536 {
+                                        var v = satCut
+                                        while v < 65536 {
+                                            above += Int(hp[v])
+                                            v += 1
+                                        }
+                                    }
+                                    let belowCount = total - above
+                                    if belowCount > 0 {
+                                        outBands[bw * 3 + c] = histogramPercentile(hp, limit: satCut, count: belowCount, pct: pct)
+                                    } else {
+                                        outBands[bw * 3 + c] = histogramPercentile(hp, limit: 65536, count: total, pct: pct)
+                                    }
+                                }
+                            }
+                        }
                     }
-                }
-                if below.isEmpty {
-                    bands[bw][c] = Stats.percentile(&all, pct)
-                } else {
-                    bands[bw][c] = Stats.percentile(&below, pct)
                 }
             }
         }
         return (0..<3).map { c in
-            var col = bands.map { $0[c] }
+            var col = [Float](unsafeUninitializedCapacity: nwin) { buf, initializedCount in
+                for bw in 0..<nwin { buf[bw] = bands[bw * 3 + c] }
+                initializedCount = nwin
+            }
             return max(Stats.median(&col), 1.0)
         }
     }
@@ -62,23 +168,52 @@ public enum BalanceEngine {
     }
 
     public static func rollBalance(rgb: ImageU16, matrix: Matrix3x10, lut: [Float], strength: Float) -> Balance {
-        let p = Colour.rpdImage(rgb, matrix, lut)
-        let count = p.rows * p.cols
-        var lums = [Float](repeating: 0, count: count)
-        for i in 0..<count {
-            let o = 3 * i
-            lums[i] = Stats.mean3(p.data[o], p.data[o + 1], p.data[o + 2])
+        let h = rgb.rows
+        let w = rgb.cols
+        guard h > 0, w > 0 else { return Balance() }
+        let step = (h >= 64 && w >= 64) ? 4 : 1
+        let ny = (h + step - 1) / step
+        let nx = (w + step - 1) / step
+        let count = ny * nx
+        var r0 = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in initializedCount = count }
+        var r1 = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in initializedCount = count }
+        var r2 = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in initializedCount = count }
+        var lums = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in initializedCount = count }
+
+        rgb.data.withUnsafeBufferPointer { buf in
+            guard let base = buf.baseAddress else { return }
+            var idx = 0
+            var y = 0
+            while y < h {
+                let rowOff = y * w * 3
+                var x = 0
+                while x < w {
+                    let o = rowOff + x * 3
+                    let v = Colour.rpd((Float(base[o]), Float(base[o + 1]), Float(base[o + 2])), matrix, lut)
+                    r0[idx] = v.0
+                    r1[idx] = v.1
+                    r2[idx] = v.2
+                    lums[idx] = Stats.mean3(v.0, v.1, v.2)
+                    idx += 1
+                    x += step
+                }
+                y += step
+            }
         }
+
         var lumCopy = lums
         let cut = Stats.percentile(&lumCopy, 20.0)
         var k0: [Float] = [], k1: [Float] = [], k2: [Float] = []
+        k0.reserveCapacity(count)
+        k1.reserveCapacity(count)
+        k2.reserveCapacity(count)
         for i in 0..<count {
-            let o = 3 * i
-            let mx = max(p.data[o], max(p.data[o + 1], p.data[o + 2]))
+            let v0 = r0[i], v1 = r1[i], v2 = r2[i]
+            let mx = max(v0, max(v1, v2))
             if lums[i] > cut && mx < 4000.0 {
-                k0.append(p.data[o])
-                k1.append(p.data[o + 1])
-                k2.append(p.data[o + 2])
+                k0.append(v0)
+                k1.append(v1)
+                k2.append(v2)
             }
         }
         if k0.count < 100 { return Balance() }
