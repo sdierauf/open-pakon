@@ -9,7 +9,26 @@
   A Swift / SwiftUI / Metal port of <a href="https://github.com/jorshhh/open-pakon"><b>Jorge Rangel's OpenPakon</b></a>.
 </p>
 
-![Pakon's Frames page: a colour roll laid out as a strip, with a box around each picture](docs/images/frames.jpg)
+<p align="center">
+  <img src="docs/images/scan.jpg" alt="OpenPakon for macOS Scan view with live panoramic strip preview">
+</p>
+
+<details>
+<summary>More screenshots (Adjust &amp; Export views)</summary>
+
+<p align="center"><strong>Adjust</strong> — Roll grid, per-frame colour/density controls with keyboard shortcuts, sharpening, and orientation.</p>
+
+<p align="center">
+  <img src="docs/images/adjust.jpg" alt="OpenPakon for macOS Adjust view showing a 21-frame panoramic 35mm colour roll">
+</p>
+
+<p align="center"><strong>Export</strong> — JPEG, 16-bit TIFF, camera-adapted Linear DNG, and contact sheet output.</p>
+
+<p align="center">
+  <img src="docs/images/export.jpg" alt="OpenPakon for macOS Export view showing formats and contact sheet preview">
+</p>
+
+</details>
 
 ## About this port
 
@@ -51,7 +70,7 @@ You can override the bundle version with `make VERSION=0.2.0`.
 ## Using the app
 
 1. **Connect and load firmware.** Plug in your F-135 or F-135+ over USB and power it on. On a cold boot (`0F05:F235`), open **Scan** and click **Load Bundled Firmware** (`PknLdr.hex` + `Pakon7.hex`). The first time Pakon sees your scanner warm, it backs up your factory EEPROM to `~/Library/Application Support/Pakon/eeprom/`—keep a copy of that folder somewhere safe.
-2. **Scan.** Pick your film type (`C-41`, `B&W Silver`, `B&W C-41`, or `Slide`), toggle IR dust removal or strip mode if needed, and click **Start Scan**. Let it finish calibrating before feeding the film.
+2. **Scan.** Pick your film type (`C-41`, `B&W` with optional Chromogenic C-41 / XP2 mode, or `Slide`), toggle IR dust removal or strip mode if needed, and click **Start Scan**. Let it finish calibrating before feeding the film.
 3. **Process and frame.** Once scanned (or after opening/dropping any `.raw` file or planar folder), pick your frame format, colour engine, and ICE setting in **Process**, then verify or tweak the crop boxes in **Frames**. Boxes are saved alongside the `.raw` in `<raw>.json`.
 4. **Adjust.** View the whole roll or 4/2/1-up, select one or multiple frames (`Shift`-click, `Cmd`-click, `Cmd+A`), adjust colour/density/contrast/saturation/sharpness/orientation, or press **Hold: Original** for an instant before/after.
 5. **Export.** Give the order a name (or leave it blank for `000001`, `000002`, …), change the destination folder if you want it outside `~/pakon`, pick your formats, and export.

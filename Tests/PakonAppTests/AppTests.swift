@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PakonCore
+import PakonUI
 import PakonImage
 import PakonProto
 import PakonScan
@@ -413,5 +414,52 @@ struct AppTests {
         let scanner = ScannerManager(paths: paths, settingsStore: store)
         #expect(scanner.beginTeardownWait() == nil)
         scanner.waitForTeardownOnQuit(timeoutSeconds: 0.1)
+    }
+
+    @Test("AdjustShortcut applies colour, density, and orientation keys with clamping")
+    func adjustShortcutKeyMappingAndClamping() {
+        var edit = FrameEdit()
+        #expect(AdjustShortcut.applyKey("q", to: &edit))
+        #expect(edit.adjust.red == 25)
+        #expect(AdjustShortcut.applyKey("a", to: &edit))
+        #expect(edit.adjust.red == 0)
+        #expect(AdjustShortcut.applyKey("w", to: &edit))
+        #expect(edit.adjust.green == 25)
+        #expect(AdjustShortcut.applyKey("s", to: &edit))
+        #expect(edit.adjust.green == 0)
+        #expect(AdjustShortcut.applyKey("e", to: &edit))
+        #expect(edit.adjust.blue == 25)
+        #expect(AdjustShortcut.applyKey("d", to: &edit))
+        #expect(edit.adjust.blue == 0)
+        #expect(AdjustShortcut.applyKey("r", to: &edit))
+        #expect(edit.adjust.brightness == 25)
+        #expect(AdjustShortcut.applyKey("f", to: &edit))
+        #expect(edit.adjust.brightness == 0)
+        #expect(AdjustShortcut.applyKey("t", to: &edit))
+        #expect(edit.adjust.contrast == 25)
+        #expect(AdjustShortcut.applyKey("g", to: &edit))
+        #expect(edit.adjust.contrast == 0)
+        #expect(AdjustShortcut.applyKey("y", to: &edit))
+        #expect(edit.adjust.saturation == 1)
+        #expect(AdjustShortcut.applyKey("h", to: &edit))
+        #expect(edit.adjust.saturation == 0)
+
+        #expect(AdjustShortcut.applyKey("[", to: &edit))
+        #expect(edit.orient.rotate == 270)
+        #expect(AdjustShortcut.applyKey("]", to: &edit))
+        #expect(edit.orient.rotate == 0)
+        #expect(AdjustShortcut.applyKey("m", to: &edit))
+        #expect(edit.orient.flipH == true)
+        #expect(AdjustShortcut.applyKey("v", to: &edit))
+        #expect(edit.orient.flipV == true)
+
+        // Clamping & unknown keys
+        edit.adjust.red = 500
+        #expect(AdjustShortcut.applyKey("Q", to: &edit))
+        #expect(edit.adjust.red == 500)
+        edit.adjust.saturation = -5
+        #expect(AdjustShortcut.applyKey("H", to: &edit))
+        #expect(edit.adjust.saturation == -5)
+        #expect(!AdjustShortcut.applyKey("z", to: &edit))
     }
 }

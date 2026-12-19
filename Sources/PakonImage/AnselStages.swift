@@ -118,7 +118,11 @@ public final class Nra {
         let linOffsets: [Int] = offsets.map { $0.0 * pw + $0.1 }
         let tapCount = linOffsets.count
         let centerOff = half * pw + half
-        let recip: [UInt64] = (0..<(tapCount + 1)).map { ((1 &<< 30) / UInt64($0 + 1)) + 1 }
+        let recip: [UInt64] = (0..<(tapCount + 1)).map { (k: Int) -> UInt64 in
+            let num: UInt64 = 1 &<< 30
+            let den: UInt64 = UInt64(k + 1)
+            return (num / den) + 1
+        }
         let maxCode = Self.codes - 1
 
         var padded = [UInt16](repeating: 0, count: pw * ph)
@@ -692,14 +696,20 @@ public struct Pfd {
         return o
     }
 
+    @inline(__always)
+    private static func expandTap(_ a: Int32, _ b: Int32, _ c: Int32, _ d: Int32) -> Int16 {
+        let s: Int32 = 9 * a + 3 * b + 3 * c + d + 8
+        return Int16(s >> 4)
+    }
+
     private static func expand(_ c: Plane, w: Int, h: Int) -> Plane {
         if w == 0 || h == 0 { return Plane(w: w, h: h) }
         let cw = c.w
         let rowPairs = (h + 1) / 2
         let colPairs = w / 2
         let hasOddCol = (w & 1) != 0
-        let outData = [Int16](unsafeUninitializedCapacity: w * h) { dstBuf, initializedCount in
-            c.d.withUnsafeBufferPointer { cBuf in
+        let outData = [Int16](unsafeUninitializedCapacity: w * h) { (dstBuf: inout UnsafeMutableBufferPointer<Int16>, initializedCount: inout Int) in
+            c.d.withUnsafeBufferPointer { (cBuf: UnsafeBufferPointer<Int16>) in
                 guard let cPtr = cBuf.baseAddress, let dPtr = dstBuf.baseAddress else { return }
                 parallelRows(rowPairs) { i in
                     let y0 = i << 1
@@ -716,10 +726,10 @@ public struct Pfd {
                             let cc = Int32(src0[j + 1])
                             let d = Int32(src1[j + 1])
                             let x = j << 1
-                            dst0[x] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
-                            dst0[x + 1] = Int16((9 * cc + 3 * a + 3 * d + b + 8) >> 4)
-                            dst1[x] = Int16((9 * b + 3 * a + 3 * d + cc + 8) >> 4)
-                            dst1[x + 1] = Int16((9 * d + 3 * b + 3 * cc + a + 8) >> 4)
+                            dst0[x] = Self.expandTap(a, b, cc, d)
+                            dst0[x + 1] = Self.expandTap(cc, a, d, b)
+                            dst1[x] = Self.expandTap(b, a, d, cc)
+                            dst1[x + 1] = Self.expandTap(d, b, cc, a)
                             a = cc
                             b = d
                         }
@@ -727,23 +737,23 @@ public struct Pfd {
                             let cc = Int32(src0[colPairs + 1])
                             let d = Int32(src1[colPairs + 1])
                             let x = w - 1
-                            dst0[x] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
-                            dst1[x] = Int16((9 * b + 3 * a + 3 * d + cc + 8) >> 4)
+                            dst0[x] = Self.expandTap(a, b, cc, d)
+                            dst1[x] = Self.expandTap(b, a, d, cc)
                         }
                     } else {
                         for j in 0..<colPairs {
                             let cc = Int32(src0[j + 1])
                             let d = Int32(src1[j + 1])
                             let x = j << 1
-                            dst0[x] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
-                            dst0[x + 1] = Int16((9 * cc + 3 * a + 3 * d + b + 8) >> 4)
+                            dst0[x] = Self.expandTap(a, b, cc, d)
+                            dst0[x + 1] = Self.expandTap(cc, a, d, b)
                             a = cc
                             b = d
                         }
                         if hasOddCol {
                             let cc = Int32(src0[colPairs + 1])
                             let d = Int32(src1[colPairs + 1])
-                            dst0[w - 1] = Int16((9 * a + 3 * b + 3 * cc + d + 8) >> 4)
+                            dst0[w - 1] = Self.expandTap(a, b, cc, d)
                         }
                     }
                 }

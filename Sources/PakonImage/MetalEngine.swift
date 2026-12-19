@@ -30,8 +30,10 @@ public final class MetalEngine {
     private let icePoolLock = NSLock()
     private var icePool: [IceScratch] = []
 
-    private static let nraRecip: [UInt32] = (0...40).map {
-        UInt32(((1 &<< 30) / UInt64($0 + 1)) + 1)
+    private static let nraRecip: [UInt32] = (0...40).map { (k: Int) -> UInt32 in
+        let num: UInt64 = 1 &<< 30
+        let den: UInt64 = UInt64(k + 1)
+        return UInt32((num / den) + 1)
     }
 
     private final class IceScratch {

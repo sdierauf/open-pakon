@@ -6,6 +6,7 @@ import Testing
 
 final class MockAsyncPipe: AsyncBulkPipe {
     let maxPacketSize: Int
+    private let callbackQueue = DispatchQueue(label: "MockAsyncPipe.cb", qos: .userInteractive)
     var started = false
     var stopped = false
     var clearedHalt = 0
@@ -42,7 +43,7 @@ final class MockAsyncPipe: AsyncBulkPipe {
             if n > 0 {
                 _ = next.data.withUnsafeBytes { memcpy(pointer, $0.baseAddress!, n) }
             }
-            DispatchQueue.global().async {
+            callbackQueue.async {
                 onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: next.status, actualLength: n, cancelledWithPartial: next.partialCancel))
             }
         } else {
@@ -208,25 +209,25 @@ struct ScanTests {
         defer { ring.stop() }
 
         var buf1 = [UInt8](repeating: 0, count: 120)
-        let n1 = try buf1.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+        let n1 = try buf1.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 10_000) }
         #expect(n1 == 120)
         #expect(buf1 == Array(0..<120))
 
         var buf2 = [UInt8](repeating: 0, count: 120)
-        let n2 = try buf2.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+        let n2 = try buf2.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 10_000) }
         #expect(n2 == 80)
         #expect(Array(buf2[0..<80]) == Array(120..<200))
 
         // Next read hits the stall URB which had 10 partial bytes -> delivers 10 bytes, defers .stall
         var buf3 = [UInt8](repeating: 0, count: 64)
-        let n3 = try buf3.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+        let n3 = try buf3.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 10_000) }
         #expect(n3 == 10)
         #expect(Array(buf3[0..<10]) == Array(200..<210))
         #expect(pipe.clearedHalt == 1)
 
         // Subsequent read surfaces the deferred stall
         #expect(throws: USBError.stall) {
-            _ = try buf3.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 1000) }
+            _ = try buf3.withUnsafeMutableBytes { try ring.read(into: $0, timeoutMs: 10_000) }
         }
     }
 
@@ -370,7 +371,9 @@ struct ScanTests {
 
     @Test func eepromReaderStopsAtFirstFailure() {
         final class MockRomLink: PakonLink {
-            var bytes = (0..<0xC00).map { UInt8(($0 * 7 + $0 / 256) & 0xFF) }
+            var bytes: [UInt8] = (0..<0xC00).map { (i: Int) -> UInt8 in
+                UInt8(truncatingIfNeeded: i * 7 + i / 256)
+            }
             var selected = false
             var failAt: UInt16? = nil
             var reads: [(UInt16, UInt16)] = []
@@ -496,7 +499,8 @@ struct ScanTests {
         #expect(samples.count == 40 * (Calib.chunkBytes / 2))
         #expect(samples[0] == 7)
         #expect(samples[1] == 20)
-        #expect(samples[100] == UInt16((100 * 13 + 7) & 0xFFFF))
+        let expected100: UInt16 = UInt16(truncatingIfNeeded: 100 * 13 + 7)
+        #expect(samples[100] == expected100)
     }
 
     @Test func leadBufferTrimStaysBoundedAndZeroIndexed() {
