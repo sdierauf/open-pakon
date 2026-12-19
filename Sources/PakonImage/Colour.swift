@@ -736,7 +736,7 @@ public enum Colour {
 
         // Fast fused path: skip 72 MB rpdBuf allocation completely
         if nra == nil && !deferTone && sharp == 0 {
-            if preferGPU, w * h >= 1_000_000,
+            if preferGPU, w * h >= 16_384,
                let gpuOut = MetalEngine.shared?.renderOemScp(
                    rgb: rgb,
                    matrix: matrix,

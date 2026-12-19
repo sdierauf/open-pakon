@@ -1399,17 +1399,38 @@ public enum RollEngine {
         let previewRGB: ImageU8
         let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
         if film.isNegative {
-            let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
-            let j = Fallback.renderJpeg(rgb: inv, rpdTable: rpdTable)
-            if film.isGrey {
-                var gData = [UInt8](repeating: 0, count: j.rows * j.cols * 3)
-                for i in 0..<(j.rows * j.cols) {
-                    let yVal = UInt8(min(max(0.2126 * Float(j.data[3 * i]) + 0.7152 * Float(j.data[3 * i + 1]) + 0.0722 * Float(j.data[3 * i + 2]), 0), 255))
-                    gData[3 * i] = yVal; gData[3 * i + 1] = yVal; gData[3 * i + 2] = yVal
-                }
-                previewRGB = ImageU8(rows: j.rows, cols: j.cols, channels: 3, data: gData)
+            let eepromNegMatrix: Matrix3x10? = env.eepromDir.flatMap { dir in
+                let dec = EepromLayout.decode(EepromLayout.loadDir(dir))
+                return dec.decodable ? dec.negMatrix : nil
+            }
+            if let negMat = eepromNegMatrix {
+                let lut = Colour.cachedC41Lut
+                let sb = BalanceEngine.nativeSceneBalance(crops: [small], matrix: negMat, lut: lut, premium: false)
+                let bal = sb.shifts?.first.map { Balance(gain: [1, 1, 1], offset: $0) } ?? Balance()
+                let rendered = Colour.renderOemScp(
+                    rgb: small,
+                    matrix: negMat,
+                    lut: lut,
+                    table: rpdTable,
+                    scpU: sb.scpLuts,
+                    bal: bal,
+                    grey: film.isGrey,
+                    preferGPU: env.preferGPU
+                )
+                previewRGB = Output.toU8(.rgb(rendered))
             } else {
-                previewRGB = j
+                let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
+                let j = Fallback.renderJpeg(rgb: inv, rpdTable: rpdTable)
+                if film.isGrey {
+                    var gData = [UInt8](repeating: 0, count: j.rows * j.cols * 3)
+                    for i in 0..<(j.rows * j.cols) {
+                        let yVal = UInt8(min(max(0.2126 * Float(j.data[3 * i]) + 0.7152 * Float(j.data[3 * i + 1]) + 0.0722 * Float(j.data[3 * i + 2]), 0), 255))
+                        gData[3 * i] = yVal; gData[3 * i + 1] = yVal; gData[3 * i + 2] = yVal
+                    }
+                    previewRGB = ImageU8(rows: j.rows, cols: j.cols, channels: 3, data: gData)
+                } else {
+                    previewRGB = j
+                }
             }
         } else {
             previewRGB = Output.toU8(.rgb(small))

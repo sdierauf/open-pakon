@@ -44,6 +44,11 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
 
     private static let balanceCacheInterval: UInt64 = 8
 
+    private struct LiveAnselCache {
+        let scpU: [[UInt16]]?
+        let bal: Balance
+    }
+
     private let lock = NSLock()
     private var cfg: LiveConfig
     private var autoDetect = false
@@ -54,8 +59,8 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     private var h = 0
     private var pending = Data()
     private var markerLocked = false
-    private var marker = 0
-    private var markerBuf: [UInt16] = []
+    private var hasRealMarkers = false
+    private var markerMissStreak = 0
     private var lag: [Int] = [0, 0, 0]
     private var maxLag = 0
     private var histCap = 1
@@ -70,8 +75,8 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     private var filled = 0
     private var _seq: UInt64 = 0
     private var geometryGen: UInt64 = 0
-    private var cachedBalance: Balance?
-    private var cachedBalanceSeq: UInt64 = 0
+    private var cachedAnsel: LiveAnselCache?
+    private var cachedAnselSeq: UInt64 = 0
 
     public var seq: UInt64 {
         lock.lock()
@@ -86,10 +91,19 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         }
     }
 
-    public static func auto(isNegative: Bool, grey: Bool) -> LiveStrip {
-        let s = LiveStrip(config: LiveConfig(isNegative: isNegative, grey: grey))
+    public static func auto(isNegative: Bool, grey: Bool, negMatrix: Matrix3x10? = nil) -> LiveStrip {
+        let s = LiveStrip(config: LiveConfig(isNegative: isNegative, grey: grey, negMatrix: negMatrix))
         s.autoDetect = true
         return s
+    }
+
+    public func setNegMatrix(_ matrix: Matrix3x10?) {
+        lock.lock()
+        cfg.negMatrix = matrix
+        cachedAnsel = nil
+        cachedAnselSeq = 0
+        geometryGen &+= 1
+        lock.unlock()
     }
 
     public func configure(_ info: LiveInfo) {
@@ -153,7 +167,6 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         histBuf = [UInt16](repeating: 0, count: histCap * cfg.rowSamples)
         histWrite = 0
         histCount = 0
-        markerBuf.removeAll(keepingCapacity: false)
         if cfg.flatDark.count == w && cfg.flatGain.count == w {
             var df = [Float]()
             var gf = [Float]()
@@ -176,9 +189,10 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         filled = 0
         regRowIdx = 0
         markerLocked = false
-        marker = 0
-        cachedBalance = nil
-        cachedBalanceSeq = 0
+        hasRealMarkers = false
+        markerMissStreak = 0
+        cachedAnsel = nil
+        cachedAnselSeq = 0
         geometryGen &+= 1
     }
 
@@ -237,55 +251,116 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         if availRows == 0 { return }
 
         let lw = cfg.rowSamples
-        let consumeBytes = availRows * rowBytes
 
         if !markerLocked {
-            let oldCount = markerBuf.count
-            markerBuf.append(contentsOf: repeatElement(UInt16(0), count: availRows * lw))
+            guard availRows >= 8 else { return }
+            let tailRows = min(availRows, 16)
+            let tailStart = availRows - tailRows
+            let tailByteOffset = tailStart * rowBytes
+            let tailSamples = tailRows * lw
+            var probe = [UInt16](unsafeUninitializedCapacity: tailSamples) { _, initializedCount in
+                initializedCount = tailSamples
+            }
             pending.withUnsafeBytes { raw in
                 guard let base = raw.baseAddress else { return }
-                markerBuf.withUnsafeMutableBytes { dst in
+                probe.withUnsafeMutableBytes { dst in
                     if let dstBase = dst.baseAddress {
-                        memcpy(dstBase.advanced(by: oldCount * 2), base, consumeBytes)
+                        memcpy(dstBase, base.advanced(by: tailByteOffset), tailSamples * 2)
                     }
                 }
             }
-            if consumeBytes == pending.count {
-                pending.removeAll(keepingCapacity: true)
+            if let mc = probe.withUnsafeBufferPointer({
+                Decode.markerColumn(samples: $0, lines: tailRows, rowSamples: lw, minFrac: 0.6, sampleRows: tailRows)
+            }) {
+                let drop = tailByteOffset + mc * 2
+                if drop >= pending.count {
+                    pending.removeAll(keepingCapacity: true)
+                } else if drop > 0 {
+                    pending.removeSubrange(pending.startIndex..<(pending.startIndex + drop))
+                }
+                markerLocked = true
+                hasRealMarkers = true
+                markerMissStreak = 0
             } else {
-                pending.removeFirst(consumeBytes)
-            }
-
-            let markerRows = markerBuf.count / lw
-            if markerRows < min(16, max(4, availRows)) && markerRows < 16 {
-                return
-            }
-            let mc = markerBuf.withUnsafeBufferPointer {
-                Decode.markerColumn(samples: $0, lines: markerRows, rowSamples: lw, minFrac: 0.6, sampleRows: markerRows)
-            }
-            marker = mc ?? 0
-            markerLocked = true
-            let saved = markerBuf
-            markerBuf.removeAll(keepingCapacity: false)
-            saved.withUnsafeBytes { raw in
-                guard let base = raw.baseAddress else { return }
-                for r in 0..<markerRows {
-                    pushRowBytes(base.advanced(by: r * rowBytes))
+                var whiteCount = 0
+                let step = max(1, tailSamples / 4096)
+                var checked = 0
+                var i = 0
+                while i < tailSamples {
+                    if probe[i] > 50000 { whiteCount += 1 }
+                    checked += 1
+                    i += step
+                }
+                let isWhiteLeader = checked > 0 && whiteCount * 100 >= checked * 80
+                if isWhiteLeader {
+                    let drop = tailStart * rowBytes
+                    if drop > 0 {
+                        pending.removeSubrange(pending.startIndex..<(pending.startIndex + drop))
+                    }
+                    return
+                }
+                if availRows >= 32 {
+                    markerLocked = true
+                    hasRealMarkers = false
+                    markerMissStreak = 0
+                } else {
+                    return
                 }
             }
-            return
         }
 
-        pending.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            for r in 0..<availRows {
-                pushRowBytes(base.advanced(by: r * rowBytes))
+        // Consume byte-aligned rows from pending, resyncing if real markers slip.
+        var cursor = 0
+        let totalBytes = pending.count
+        while totalBytes - cursor >= rowBytes {
+            if hasRealMarkers {
+                let word0: UInt16 = pending.withUnsafeBytes { raw in
+                    guard raw.baseAddress != nil else { return 0 }
+                    return raw.loadUnaligned(fromByteOffset: cursor, as: UInt16.self).littleEndian
+                }
+                if (word0 & 1) == 1 {
+                    markerMissStreak = 0
+                } else {
+                    markerMissStreak += 1
+                    if markerMissStreak >= 4 {
+                        let remRows = (totalBytes - cursor) / rowBytes
+                        if remRows < 8 {
+                            break
+                        }
+                        let probeRows = min(remRows, 16)
+                        let probeSamples = probeRows * lw
+                        var probe = [UInt16](unsafeUninitializedCapacity: probeSamples) { _, initializedCount in
+                            initializedCount = probeSamples
+                        }
+                        pending.withUnsafeBytes { raw in
+                            guard let base = raw.baseAddress else { return }
+                            probe.withUnsafeMutableBytes { dst in
+                                if let dstBase = dst.baseAddress {
+                                    memcpy(dstBase, base.advanced(by: cursor), probeSamples * 2)
+                                }
+                            }
+                        }
+                        if let newMc = probe.withUnsafeBufferPointer({
+                            Decode.markerColumn(samples: $0, lines: probeRows, rowSamples: lw, minFrac: 0.6, sampleRows: probeRows)
+                        }), newMc != 0 {
+                            cursor += newMc * 2
+                            histCount = 0
+                            markerMissStreak = 0
+                            continue
+                        }
+                    }
+                }
             }
+            pending.withUnsafeBytes { raw in
+                guard let base = raw.baseAddress else { return }
+                pushRowBytes(base.advanced(by: cursor))
+            }
+            cursor += rowBytes
         }
-        if consumeBytes == pending.count {
+        if cursor >= pending.count {
             pending.removeAll(keepingCapacity: true)
-        } else {
-            pending.removeFirst(consumeBytes)
+        } else if cursor > 0 {
+            pending.removeSubrange(pending.startIndex..<(pending.startIndex + cursor))
         }
     }
 
@@ -319,9 +394,9 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
                 if x >= width { break }
                 let flippedY = h - 1 - yPix
                 let outBase = dstOff + 3 * flippedY
-                let i0 = (3 * x + marker) % lw
-                let i1 = (3 * x + 1 + marker) % lw
-                let i2 = (3 * x + 2 + marker) % lw
+                let i0 = 3 * x
+                let i1 = i0 + 1
+                let i2 = i0 + 2
                 var v0 = Float(histBuf[row0Off + i0])
                 var v1 = Float(histBuf[row1Off + i1])
                 var v2 = Float(histBuf[row2Off + i2])
@@ -341,73 +416,6 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
             if filled < Self.maxCols { filled += 1 }
             _seq &+= 1
         }
-    }
-
-    private static func subsampleImage(_ rgb: ImageU16, strideR: Int, strideC: Int) -> ImageU16 {
-        if strideR <= 1 && strideC <= 1 { return rgb }
-        let outR = (rgb.rows + strideR - 1) / strideR
-        let outC = (rgb.cols + strideC - 1) / strideC
-        var out = ImageU16(rows: outR, cols: outC, channels: 3)
-        for yr in 0..<outR {
-            let srcRowOff = (yr * strideR) * rgb.cols * 3
-            let dstRowOff = yr * outC * 3
-            for xc in 0..<outC {
-                let s = srcRowOff + (xc * strideC) * 3
-                let d = dstRowOff + xc * 3
-                out.data[d] = rgb.data[s]
-                out.data[d + 1] = rgb.data[s + 1]
-                out.data[d + 2] = rgb.data[s + 2]
-            }
-        }
-        return out
-    }
-
-    private static func liveRpdBalance(rgb: ImageU16, matrix m: Matrix3x10, lut: [Float]) -> Balance {
-        let sr = rgb.rows >= 16 ? 4 : 1
-        let sc = rgb.cols >= 16 ? 4 : 1
-        let sub = subsampleImage(rgb, strideR: sr, strideC: sc)
-        let p = Colour.rpdImage(sub, m, lut)
-        let d = BalanceEngine.measureDmin(rgb: sub, pct: 99.5, sat: 63000.0, nwin: max(1, min(12, sub.rows)), winRows: max(4, sub.rows / 6))
-            .map { Float(UInt16($0)) }
-        let baseT = Colour.rpd((d[0], d[1], d[2]), m, lut)
-        let base = [baseT.0, baseT.1, baseT.2]
-        let baseMean = Stats.mean3(base[0], base[1], base[2])
-
-        let count = p.rows * p.cols
-        var lums = [Float](repeating: 0, count: count)
-        for i in 0..<count {
-            let s = 3 * i
-            lums[i] = Stats.mean3(p.data[s], p.data[s + 1], p.data[s + 2])
-        }
-        var lCopy = lums
-        let cut = max(Stats.percentile(&lCopy, 25.0), baseMean + 80.0)
-        var k0: [Float] = [], k1: [Float] = [], k2: [Float] = []
-        k0.reserveCapacity(count)
-        k1.reserveCapacity(count)
-        k2.reserveCapacity(count)
-        for i in 0..<count {
-            let s = 3 * i
-            let mx = max(p.data[s], max(p.data[s + 1], p.data[s + 2]))
-            if lums[i] > cut && mx < 4000.0 {
-                k0.append(p.data[s]); k1.append(p.data[s + 1]); k2.append(p.data[s + 2])
-            }
-        }
-        if k0.count < 64 { return Balance() }
-        let med = [Stats.median(&k0), Stats.median(&k1), Stats.median(&k2)]
-        let mm = Stats.mean3(med[0], med[1], med[2])
-        let targetMm = min(max(mm, 1500.0), 1950.0)
-        let baseTarget: Float = 450.0
-        let hueStrength: Float = 0.85
-
-        var gain = [Float](repeating: 1, count: 3)
-        var offset = [Float](repeating: 0, count: 3)
-        for c in 0..<3 {
-            let target = targetMm + (1.0 - hueStrength) * (med[c] - mm)
-            let span = max(med[c] - base[c], 150.0)
-            gain[c] = min(max((target - baseTarget) / span, 0.4), 2.5)
-            offset[c] = target - gain[c] * med[c]
-        }
-        return Balance(gain: gain, offset: offset)
     }
 
     public func snapshotU8() -> (image: ImageU8, seq: UInt64)? {
@@ -436,9 +444,9 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         let isNeg = cfg.isNegative
         let isGrey = cfg.grey
         let negMat = cfg.negMatrix
-        let reusableBal: Balance? = {
-            guard let b = cachedBalance, curSeq &- cachedBalanceSeq < Self.balanceCacheInterval else { return nil }
-            return b
+        let reusableAnsel: LiveAnselCache? = {
+            guard let a = cachedAnsel, curSeq &- cachedAnselSeq < Self.balanceCacheInterval else { return nil }
+            return a
         }()
         lock.unlock()
 
@@ -450,20 +458,31 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         } else {
             let mat = negMat ?? Colour.psi24NegMatrixDefault()
             let lut = Colour.cachedC41Lut
-            let bal: Balance
-            if let b = reusableBal {
-                bal = b
+            let ansel: LiveAnselCache
+            if let a = reusableAnsel {
+                ansel = a
             } else {
-                let computed = Self.liveRpdBalance(rgb: u16, matrix: mat, lut: lut)
+                let sb = BalanceEngine.nativeSceneBalance(crops: [u16], matrix: mat, lut: lut, premium: false)
+                let bal = sb.shifts?.first.map { Balance(gain: [1, 1, 1], offset: $0) } ?? Balance()
+                let computed = LiveAnselCache(scpU: sb.scpLuts, bal: bal)
                 lock.lock()
-                if geometryGen == curGen && (cachedBalance == nil || curSeq >= cachedBalanceSeq) {
-                    cachedBalance = computed
-                    cachedBalanceSeq = curSeq
+                if geometryGen == curGen && (cachedAnsel == nil || curSeq >= cachedAnselSeq) {
+                    cachedAnsel = computed
+                    cachedAnselSeq = curSeq
                 }
                 lock.unlock()
-                bal = computed
+                ansel = computed
             }
-            let rendered = Colour.renderOem(rgb: u16, matrix: mat, lut: lut, table: Self.cachedRpdTable, bal: bal, adj: nil, grey: isGrey)
+            let rendered = Colour.renderOemScp(
+                rgb: u16,
+                matrix: mat,
+                lut: lut,
+                table: Self.cachedRpdTable,
+                scpU: ansel.scpU,
+                bal: ansel.bal,
+                grey: isGrey,
+                preferGPU: true
+            )
             var u8 = ImageU8(rows: hh, cols: cols, channels: 3)
             for i in 0..<(hh * cols * 3) { u8.data[i] = UInt8(rendered.data[i] >> 8) }
             outU8 = u8
