@@ -9,7 +9,7 @@
   A Swift / SwiftUI / Metal port of <a href="https://github.com/jorshhh/open-pakon"><b>Jorge Rangel's OpenPakon</b></a>.
 </p>
 
-![Pakon's Frames page: a colour roll laid out as a strip, with a box around each picture](docs/images/frames.jpg)
+![OpenPakon for macOS Adjust view showing a panoramic Ektar 100 XPan roll from the Engadine](docs/images/adjust.jpg)
 
 ## About this port
 
