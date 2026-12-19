@@ -192,8 +192,10 @@ public final class MetalEngine {
     }
 
     private func acquireIceScratch(pixelCount n: Int) -> IceScratch? {
+        let unit = 512 * 1024
+        let roundedCap = ((n + unit - 1) / unit) * unit
         icePoolLock.lock()
-        if let idx = icePool.firstIndex(where: { $0.capacity >= n && $0.capacity <= max(n * 4, 65536) }) {
+        if let idx = icePool.firstIndex(where: { $0.capacity >= n && $0.capacity <= max(n * 4, unit) }) {
             let s = icePool.remove(at: idx)
             icePoolLock.unlock()
             return s
@@ -202,7 +204,7 @@ public final class MetalEngine {
             icePool.removeFirst()
         }
         icePoolLock.unlock()
-        return IceScratch(device: device, capacity: n)
+        return IceScratch(device: device, capacity: roundedCap)
     }
 
     private func releaseIceScratch(_ scratch: IceScratch) {
@@ -210,6 +212,12 @@ public final class MetalEngine {
         if icePool.count < 2 {
             icePool.append(scratch)
         }
+        icePoolLock.unlock()
+    }
+
+    public func purgeScratchPool() {
+        icePoolLock.lock()
+        icePool.removeAll()
         icePoolLock.unlock()
     }
 
@@ -231,7 +239,11 @@ public final class MetalEngine {
 
     public func applyFlatField(_ rgb: inout ImageU16, flat: FlatField) -> Bool {
         let pixelCount = rgb.rows * rgb.cols
-        guard pixelCount > 0, rgb.cols == flat.width,
+        guard rgb.rows > 0, rgb.cols > 0, rgb.channels == 3,
+              rgb.data.count == pixelCount * 3,
+              rgb.cols == flat.width,
+              flat.dark.count >= rgb.cols * 3,
+              flat.gain.count >= rgb.cols * 3,
               let imgBuf = device.makeBuffer(bytes: rgb.data, length: rgb.data.count * 2, options: .storageModeShared),
               let darkBuf = makeBuffer(flat.dark),
               let gainBuf = makeBuffer(flat.gain) else { return false }
@@ -293,7 +305,10 @@ public final class MetalEngine {
     ) -> ImageU16? {
         let h = rgb.rows, w = rgb.cols
         let count = w * h
-        guard count > 0,
+        guard w > 0, h > 0, rgb.channels == 3, rgb.data.count == count * 3,
+              table.n >= 2, table.data4.count == table.n * table.n * table.n,
+              lut.count >= 16384,
+              matrix.count == 3, matrix.allSatisfy({ $0.count == 10 }),
               let imgBuf = makeBuffer(rgb.data),
               let lutBuf = cachedLutBuffer(lut),
               let tblBuf = cachedTableBuffer(table) else {
@@ -425,7 +440,7 @@ public final class MetalEngine {
 
     public func applyNra(_ rgb: inout [UInt16], width w: Int, height h: Int, sigma: [[Int16]]) -> Bool {
         let count = w * h
-        guard count > 0, rgb.count == count * 3,
+        guard w > 0, h > 0, rgb.count == count * 3,
               let srcBuf = makeBuffer(rgb),
               let dstBuf = device.makeBuffer(length: count * 3 * 2, options: .storageModeShared),
               let sigBuf = cachedNraSigmaBuffer(sigma),
@@ -463,7 +478,8 @@ public final class MetalEngine {
 
     public func applyEbpGainGamma(f: inout EbpFPlanes, params p: HqParams, lossModel: Bool) -> Bool {
         let count = f.w * f.h
-        guard count > 0,
+        guard f.w > 0, f.h > 0, f.p.count == 3,
+              f.p[0].count == count, f.p[1].count == count, f.p[2].count == count,
               let rBuf = device.makeBuffer(bytes: f.p[0], length: count * 4, options: .storageModeShared),
               let gBuf = device.makeBuffer(bytes: f.p[1], length: count * 4, options: .storageModeShared),
               let bBuf = device.makeBuffer(bytes: f.p[2], length: count * 4, options: .storageModeShared) else {
@@ -512,7 +528,8 @@ public final class MetalEngine {
         params p: ICE.IceParams,
         rgbBuf: MTLBuffer,
         irBuf: MTLBuffer,
-        isU16: Bool
+        isU16: Bool,
+        needMask: Bool = true
     ) -> [Bool]? {
         let n = w * h
         iceSemaphore.wait()
@@ -529,8 +546,14 @@ public final class MetalEngine {
             colExtraBuf = dummyBuf
         }
 
-        guard let doneBuf = device.makeBuffer(length: n, options: .storageModeShared),
-              let cb = queue.makeCommandBuffer(),
+        let doneBuf: MTLBuffer
+        if needMask {
+            guard let db = device.makeBuffer(length: n, options: .storageModeShared) else { return nil }
+            doneBuf = db
+        } else {
+            doneBuf = dummyBuf
+        }
+        guard let cb = queue.makeCommandBuffer(),
               let enc = cb.makeComputeCommandEncoder() else {
             return nil
         }
@@ -562,6 +585,7 @@ public final class MetalEngine {
             var w: UInt32
             var h: UInt32
             var crossBeta: UInt32
+            var writeDone: UInt32
             var irRef: Float
             var etaLo: Float
             var etaHi: Float
@@ -582,6 +606,7 @@ public final class MetalEngine {
             w: UInt32(w),
             h: UInt32(h),
             crossBeta: p.crossBeta ? 1 : 0,
+            writeDone: needMask ? 1 : 0,
             irRef: Float(p.irRef),
             etaLo: Float(p.eta.0),
             etaHi: Float(p.eta.1)
@@ -665,6 +690,9 @@ public final class MetalEngine {
         cb.waitUntilCompleted()
         guard cb.status == .completed else { return nil }
 
+        if !needMask {
+            return []
+        }
         let donePtr = doneBuf.contents().bindMemory(to: UInt8.self, capacity: n)
         return [Bool](unsafeUninitializedCapacity: n) { dst, initializedCount in
             if let base = dst.baseAddress {
@@ -674,9 +702,13 @@ public final class MetalEngine {
         }
     }
 
-    public func cleanICE(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float]) -> (ImageF32, [Bool])? {
+    public func cleanICE(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageF32, [Bool])? {
         let h = ir.rows, w = ir.cols, n = w * h
-        guard h > 0, w > 0 else { return (rgb, [Bool](repeating: false, count: n)) }
+        guard h > 0, w > 0 else { return (rgb, needMask ? [Bool](repeating: false, count: max(0, n)) : []) }
+        guard rgb.rows == h, rgb.cols == w, rgb.channels == 3,
+              rgb.data.count == n * 3, ir.data.count == n else {
+            return nil
+        }
 
         let rh = h / 4, rw = w / 4
         var red4 = PlaneF32(rows: rh, cols: rw)
@@ -724,7 +756,7 @@ public final class MetalEngine {
             return nil
         }
 
-        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: false) else {
+        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: false, needMask: needMask) else {
             return nil
         }
 
@@ -737,9 +769,13 @@ public final class MetalEngine {
         return (ImageF32(rows: h, cols: w, channels: 3, data: outData), outDone)
     }
 
-    public func cleanICEU16(raw: ImageU16, ir: PlaneU16, dpi: UInt32, metering: Double, colNoise: [Float]) -> (ImageU16, [Bool])? {
+    public func cleanICEU16(raw: ImageU16, ir: PlaneU16, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageU16, [Bool])? {
         let h = ir.rows, w = ir.cols, n = w * h
-        guard h > 0, w > 0 else { return (raw, [Bool](repeating: false, count: n)) }
+        guard h > 0, w > 0 else { return (raw, needMask ? [Bool](repeating: false, count: max(0, n)) : []) }
+        guard raw.rows == h, raw.cols == w, raw.channels == 3,
+              raw.data.count == n * 3, ir.data.count == n else {
+            return nil
+        }
 
         let rh = h / 4, rw = w / 4
         var red4 = PlaneF32(rows: rh, cols: rw)
@@ -781,7 +817,7 @@ public final class MetalEngine {
         guard let cal = ICE.calibrate(red: red4, ir: ir4) else {
             let minU16 = UInt16(rawBlack)
             let clamped = raw.data.map { $0 < minU16 ? minU16 : $0 }
-            return (ImageU16(rows: h, cols: w, channels: 3, data: clamped), [Bool](repeating: false, count: n))
+            return (ImageU16(rows: h, cols: w, channels: 3, data: clamped), needMask ? [Bool](repeating: false, count: n) : [])
         }
         let p = ICE.IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
 
@@ -790,7 +826,7 @@ public final class MetalEngine {
             return nil
         }
 
-        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: true) else {
+        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: true, needMask: needMask) else {
             return nil
         }
 
@@ -1425,6 +1461,7 @@ public final class MetalEngine {
         uint w;
         uint h;
         uint crossBeta;
+        uint writeDone;
         float irRef;
         float etaLo;
         float etaHi;
@@ -1548,7 +1585,7 @@ public final class MetalEngine {
         if (pos.x >= u.w || pos.y >= u.h) return;
         uint idx = pos.y * u.w + pos.x;
         if (mask[idx] == 0) {
-            outDone[idx] = 0;
+            if (u.writeDone != 0u) outDone[idx] = 0;
             return;
         }
         float3 dFinal;
@@ -1557,9 +1594,9 @@ public final class MetalEngine {
             outRgb[p]      = max(iceFromDensity(dFinal.x), outRgb[p]);
             outRgb[p + 1u] = max(iceFromDensity(dFinal.y), outRgb[p + 1u]);
             outRgb[p + 2u] = max(iceFromDensity(dFinal.z), outRgb[p + 2u]);
-            outDone[idx] = 1;
+            if (u.writeDone != 0u) outDone[idx] = 1;
         } else {
-            outDone[idx] = 0;
+            if (u.writeDone != 0u) outDone[idx] = 0;
         }
     }
 
@@ -1592,14 +1629,14 @@ public final class MetalEngine {
                 outRgb[p]      = ushort(clamp(v0 + 300.0f + 0.5f, 0.0f, 65535.0f));
                 outRgb[p + 1u] = ushort(clamp(v1 + 300.0f + 0.5f, 0.0f, 65535.0f));
                 outRgb[p + 2u] = ushort(clamp(v2 + 300.0f + 0.5f, 0.0f, 65535.0f));
-                outDone[idx] = 1;
+                if (u.writeDone != 0u) outDone[idx] = 1;
                 return;
             }
         }
         if (outRgb[p]      < 300) outRgb[p]      = 300;
         if (outRgb[p + 1u] < 300) outRgb[p + 1u] = 300;
         if (outRgb[p + 2u] < 300) outRgb[p + 2u] = 300;
-        outDone[idx] = 0;
+        if (u.writeDone != 0u) outDone[idx] = 0;
     }
     """#
 }

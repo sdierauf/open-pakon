@@ -5,7 +5,6 @@ public struct PSI24Tables {
     public let cmmLin: Table3D
     public let cmm8: Table3D
     public let cmm8Lin: Table3D
-    public let packed8: [UInt8] // 4 bytes per node: [r, g, b, cliffBits]
     internal let cliffBits: [UInt8]
 }
 
@@ -20,27 +19,11 @@ public enum PSI24 {
             let u8Bytes = try PakonImageResources.loadData("cmm65_u8.u8")
             let cmm = try Table3D.fromU16LE(n: 65, bytes: u16Bytes)
             let cmmLin = linearWithCliff(cmm)
-            let cliffW = cliffWeights(cmm)
+            let cliffBits = computeCliffBits(cmm)
             let cmm8 = try Table3D.fromU8(n: 65, bytes: u8Bytes)
             let linData = zip(cmm8.data, cmmLin.data).map { v, l in v > 0.0 ? srgbToLin(v) : min(l, 0.0) }
             let cmm8Lin = Table3D(n: 65, data: linData)
-            let nodes = 65 * 65 * 65
-            var packed = [UInt8](repeating: 0, count: nodes * 4)
-            var cliffBits = [UInt8](repeating: 0, count: nodes)
-            u8Bytes.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-                for k in 0..<nodes {
-                    var bits: UInt8 = 0
-                    for c in 0..<3 where cliffW.data[3 * k + c] == 1.0 {
-                        bits |= (1 << c)
-                    }
-                    packed[4 * k] = raw[3 * k]
-                    packed[4 * k + 1] = raw[3 * k + 1]
-                    packed[4 * k + 2] = raw[3 * k + 2]
-                    packed[4 * k + 3] = bits
-                    cliffBits[k] = bits
-                }
-            }
-            return PSI24Tables(cmm: cmm, cmmLin: cmmLin, cmm8: cmm8, cmm8Lin: cmm8Lin, packed8: packed, cliffBits: cliffBits)
+            return PSI24Tables(cmm: cmm, cmmLin: cmmLin, cmm8: cmm8, cmm8Lin: cmm8Lin, cliffBits: cliffBits)
         } catch {
             fatalError("Failed to load CMM65 tables: \(error)")
         }
@@ -56,31 +39,30 @@ public enum PSI24 {
         v <= 0.0031308 ? (v * 12.92) : (1.055 * pow(v, 1.0 / 2.4) - 0.055)
     }
 
-    private static func cliffWeights(_ t: Table3D) -> Table3D {
+    private static func computeCliffBits(_ t: Table3D) -> [UInt8] {
         let n = t.n
-        @inline(__always) func idx(_ r: Int, _ g: Int, _ b: Int, _ c: Int) -> Int {
-            3 * ((r * n + g) * n + b) + c
+        @inline(__always) func node(_ r: Int, _ g: Int, _ b: Int) -> Int {
+            (r * n + g) * n + b
         }
-        var data = [Float](repeating: 0, count: t.data.count)
+        var bits = [UInt8](repeating: 0, count: n * n * n)
         for r in 0..<n {
             for g in 0..<n {
                 for b in 0..<n {
-                    for c in 0..<3 where t.data[idx(r, g, b, c)] <= 0.0 {
-                        data[idx(r, g, b, c)] = 1.0
-                        for ax in 0..<3 {
-                            for s in [-1, 1] {
-                                var q = [r, g, b]
-                                q[ax] += s
-                                if q[ax] >= 0 && q[ax] < n {
-                                    data[idx(q[0], q[1], q[2], c)] = 1.0
-                                }
-                            }
-                        }
+                    let k = node(r, g, b)
+                    for c in 0..<3 where t.data[3 * k + c] <= 0.0 {
+                        let mask: UInt8 = 1 << c
+                        bits[k] |= mask
+                        if r > 0     { bits[node(r - 1, g, b)] |= mask }
+                        if r + 1 < n { bits[node(r + 1, g, b)] |= mask }
+                        if g > 0     { bits[node(r, g - 1, b)] |= mask }
+                        if g + 1 < n { bits[node(r, g + 1, b)] |= mask }
+                        if b > 0     { bits[node(r, g, b - 1)] |= mask }
+                        if b + 1 < n { bits[node(r, g, b + 1)] |= mask }
                     }
                 }
             }
         }
-        return Table3D(n: n, data: data)
+        return bits
     }
 
     private static func linearWithCliff(_ t: Table3D) -> Table3D {
@@ -256,12 +238,12 @@ public enum PSI24 {
         let o0 = off?.0 ?? 0, o1 = off?.1 ?? 0, o2 = off?.2 ?? 0
         let hasOff = off != nil
 
-        var qr = q8On ? [UInt16](repeating: 0, count: n) : []
-        var qg = q8On ? [UInt16](repeating: 0, count: n) : []
-        var qb = q8On ? [UInt16](repeating: 0, count: n) : []
-        var fr = fOn ? [Float](repeating: 0, count: n) : []
-        var fg = fOn ? [Float](repeating: 0, count: n) : []
-        var fb = fOn ? [Float](repeating: 0, count: n) : []
+        var qr = q8On ? [UInt16](unsafeUninitializedCapacity: n) { _, count in count = n } : []
+        var qg = q8On ? [UInt16](unsafeUninitializedCapacity: n) { _, count in count = n } : []
+        var qb = q8On ? [UInt16](unsafeUninitializedCapacity: n) { _, count in count = n } : []
+        var fr = fOn ? [Float](unsafeUninitializedCapacity: n) { _, count in count = n } : []
+        var fg = fOn ? [Float](unsafeUninitializedCapacity: n) { _, count in count = n } : []
+        var fb = fOn ? [Float](unsafeUninitializedCapacity: n) { _, count in count = n } : []
 
         rpd.withUnsafeBufferPointer { rpdBuf in
             t.cmm.data4.withUnsafeBufferPointer { cmmBuf in
@@ -396,7 +378,7 @@ public enum PSI24 {
     public static func render(rpd: [Float], width w: Int, height h: Int, gamma: EbpGamma) -> (ImageU16, Double) {
         var pl = preEbp(rpd: rpd, width: w, height: h)
         let used = w > 0 && h > 0 ? EBP.enhancedBlackPrinting(&pl, gamma: gamma).1 : 1.0
-        var out = ImageU16(rows: h, cols: w, channels: 3)
+        var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
         out.data.withUnsafeMutableBufferPointer { dst in
             parallelRows(h) { y in
                 let off = y * w
@@ -422,7 +404,7 @@ public enum PSI24 {
     }
 
     public static func renderHqGiven(rpd: [Float], width w: Int, height h: Int, params: HqParams, opts: HqOptions = HqOptions()) -> ImageU16 {
-        var out = ImageU16(rows: h, cols: w, channels: 3)
+        var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
         if w == 0 || h == 0 { return out }
         var f = preEbpPlanes(rpd: rpd, width: w, height: h, q8On: false, fOn: true).1!
         EBP.hqApply(&f, params: params, opts: opts)
@@ -447,7 +429,7 @@ public enum PSI24 {
         var f = fOpt!
         let params = EBP.hqParams(&q, gamma: gamma)
         EBP.hqApply(&f, params: params, opts: opts)
-        var out = ImageU16(rows: h, cols: w, channels: 3)
+        var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
         out.data.withUnsafeMutableBufferPointer { dst in
             parallelRows(h) { y in
                 let off = y * w

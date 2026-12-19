@@ -298,13 +298,37 @@ public enum Output {
         try writeTiff16(url: url, pic: pic, film: film, icc: nil)
     }
 
+    private static func writeFileAtomically(url: URL, _ writer: (FileHandle) throws -> Void) throws {
+        let dir = url.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
+        guard FileManager.default.createFile(atPath: tmp.path, contents: nil) else {
+            throw PakonImageError.message("\(url.path): failed to create temporary file")
+        }
+        do {
+            let fh = try FileHandle(forWritingTo: tmp)
+            do {
+                try writer(fh)
+                try fh.close()
+            } catch {
+                try? fh.close()
+                throw error
+            }
+            if Darwin.rename(tmp.path, url.path) != 0 {
+                let code = errno
+                throw PakonImageError.message("\(url.path): atomic rename failed (errno \(code))")
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: tmp)
+            throw error
+        }
+    }
+
     public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo?, icc: Data?) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let fh = try FileHandle(forWritingTo: url)
-        defer { try? fh.close() }
-        try fh.write(contentsOf: tiff16Header(pic: pic, film: film, icc: icc))
-        try appendTiff16Pixels(to: fh, pic: pic)
+        try writeFileAtomically(url: url) { fh in
+            try fh.write(contentsOf: tiff16Header(pic: pic, film: film, icc: icc))
+            try appendTiff16Pixels(to: fh, pic: pic)
+        }
     }
 
     public static func readTiff16RGB(url: URL) throws -> ImageU16 {
@@ -320,29 +344,72 @@ public enum Output {
         }
         guard b.count >= 8, Array(b[0..<4]) == [0x49, 0x49, 0x2A, 0x00],
               let ifd = u32At(4).map(Int.init),
-              let n = u16At(ifd).map(Int.init) else { throw bad() }
+              let n = u16At(ifd).map(Int.init),
+              ifd + 2 + 12 * n <= b.count else { throw bad() }
 
         var w: Int?, h: Int?, off: Int?, spp: Int?
+        var compression: Int = 1
+        var bpsOk = false
+        var stripCount: UInt32 = 0
+        var stripBytes: Int?
+        var stripByteCountEntries: UInt32 = 0
+
         for k in 0..<n {
             let e = ifd + 2 + 12 * k
-            guard let tag = u16At(e), let ty = u16At(e + 2), let val = u32At(e + 8) else { throw bad() }
+            guard let tag = u16At(e), let ty = u16At(e + 2), let cnt = u32At(e + 4), let val = u32At(e + 8) else { throw bad() }
             let val16 = u16At(e + 8) ?? 0
             switch tag {
-            case 256: w = Int(ty == 3 ? UInt32(val16) : val)
-            case 257: h = Int(ty == 3 ? UInt32(val16) : val)
-            case 273: off = Int(val)
-            case 277: spp = Int(val16)
+            case 256:
+                guard cnt == 1 else { throw bad() }
+                w = Int(ty == 3 ? UInt32(val16) : val)
+            case 257:
+                guard cnt == 1 else { throw bad() }
+                h = Int(ty == 3 ? UInt32(val16) : val)
+            case 258:
+                guard ty == 3, cnt == 3 || cnt == 1 else { throw bad() }
+                if cnt == 1 {
+                    bpsOk = (val16 == 16)
+                } else {
+                    let bpsOff = Int(val)
+                    guard bpsOff >= 0, bpsOff + 6 <= b.count,
+                          u16At(bpsOff) == 16, u16At(bpsOff + 2) == 16, u16At(bpsOff + 4) == 16 else {
+                        throw bad()
+                    }
+                    bpsOk = true
+                }
+            case 259:
+                guard cnt == 1 else { throw bad() }
+                compression = Int(ty == 3 ? UInt32(val16) : val)
+            case 273:
+                stripCount = cnt
+                off = Int(ty == 3 ? UInt32(val16) : val)
+            case 277:
+                guard cnt == 1 else { throw bad() }
+                spp = Int(ty == 3 ? UInt32(val16) : val)
+            case 279:
+                stripByteCountEntries = cnt
+                stripBytes = Int(ty == 3 ? UInt32(val16) : val)
             default: break
             }
         }
-        guard let width = w, let height = h, let stripOff = off, spp == 3 else { throw bad() }
-        let sampleCount = width * height * 3
-        guard stripOff + sampleCount * 2 <= b.count else { throw bad() }
-        var out = ImageU16(rows: height, cols: width, channels: 3)
+        guard let width = w, let height = h, width > 0, height > 0,
+              let stripOff = off, stripOff >= 0,
+              spp == 3, bpsOk, compression == 1, stripCount == 1 else { throw bad() }
+
+        let (wh, ov1) = width.multipliedReportingOverflow(by: height)
+        let (sampleCount, ov2) = wh.multipliedReportingOverflow(by: 3)
+        let (byteCount, ov3) = sampleCount.multipliedReportingOverflow(by: 2)
+        guard !ov1 && !ov2 && !ov3 else { throw bad() }
+        if let sb = stripBytes {
+            guard stripByteCountEntries == 1, sb >= byteCount else { throw bad() }
+        }
+        guard byteCount <= b.count - stripOff else { throw bad() }
+
+        var out = ImageU16(uninitializedRows: height, cols: width, channels: 3)
         b.withUnsafeBytes { raw in
             let src = raw.baseAddress!.advanced(by: stripOff)
             _ = out.data.withUnsafeMutableBytes { dst in
-                memcpy(dst.baseAddress!, src, sampleCount * 2)
+                memcpy(dst.baseAddress!, src, byteCount)
             }
         }
         return out
@@ -719,12 +786,10 @@ public enum Output {
 
     public static func writeLinearDng(url: URL, raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?) throws {
         let prepared = pakonCameraDngPixels(raw: raw, base: base, c41: c41, redScale: redScale)
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let fh = try FileHandle(forWritingTo: url)
-        defer { try? fh.close() }
-        try fh.write(contentsOf: linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film))
-        try appendTiff16Pixels(to: fh, pic: .rgb(prepared))
+        try writeFileAtomically(url: url) { fh in
+            try fh.write(contentsOf: linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film))
+            try appendTiff16Pixels(to: fh, pic: .rgb(prepared))
+        }
     }
 
     public static func pakonF135DcpBytes() -> Data {
@@ -795,43 +860,46 @@ public enum Output {
         guard rgb.channels == 3 else {
             throw PakonImageError.message("\(url.path): a planar raw needs RGB, not \(rgb.channels) channels")
         }
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        FileManager.default.createFile(atPath: url.path, contents: nil)
-        let fh = try FileHandle(forWritingTo: url)
-        defer { try? fh.close() }
         let h = rgb.rows, w = rgb.cols
         let planeLen = w * h
-        try fh.write(contentsOf: longsLE([16, UInt32(w), UInt32(h), 48]))
-        guard planeLen > 0 else { return }
-
-        let totalCount = planeLen * 3
-        let planes = [UInt16](unsafeUninitializedCapacity: totalCount) { dstBuf, initializedCount in
-            rgb.data.withUnsafeBufferPointer { srcBuf in
-                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
-                let dstR = dst
-                let dstG = dst.advanced(by: planeLen)
-                let dstB = dst.advanced(by: planeLen * 2)
-                parallelRowRanges(h) { yRange in
-                    for y in yRange {
-                        let pxOff = y * w
-                        let sOff = pxOff * 3
-                        for x in 0..<w {
-                            let sp = sOff + 3 * x
-                            let dp = pxOff + x
-                            let r = Int32(src[sp])
-                            let g = Int32(src[sp + 1])
-                            let b = Int32(src[sp + 2])
-                            dstR[dp] = UInt16(truncatingIfNeeded: ((r > 300 ? (r &- 300) : 0) &+ 2) >> 2)
-                            dstG[dp] = UInt16(truncatingIfNeeded: ((g > 300 ? (g &- 300) : 0) &+ 2) >> 2)
-                            dstB[dp] = UInt16(truncatingIfNeeded: ((b > 300 ? (b &- 300) : 0) &+ 2) >> 2)
+        let planes: [UInt16]
+        if planeLen > 0 {
+            let totalCount = planeLen * 3
+            planes = [UInt16](unsafeUninitializedCapacity: totalCount) { dstBuf, initializedCount in
+                rgb.data.withUnsafeBufferPointer { srcBuf in
+                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    let dstR = dst
+                    let dstG = dst.advanced(by: planeLen)
+                    let dstB = dst.advanced(by: planeLen * 2)
+                    parallelRowRanges(h) { yRange in
+                        for y in yRange {
+                            let pxOff = y * w
+                            let sOff = pxOff * 3
+                            for x in 0..<w {
+                                let sp = sOff + 3 * x
+                                let dp = pxOff + x
+                                let r = Int32(src[sp])
+                                let g = Int32(src[sp + 1])
+                                let b = Int32(src[sp + 2])
+                                dstR[dp] = UInt16(truncatingIfNeeded: ((r > 300 ? (r &- 300) : 0) &+ 2) >> 2)
+                                dstG[dp] = UInt16(truncatingIfNeeded: ((g > 300 ? (g &- 300) : 0) &+ 2) >> 2)
+                                dstB[dp] = UInt16(truncatingIfNeeded: ((b > 300 ? (b &- 300) : 0) &+ 2) >> 2)
+                            }
                         }
                     }
                 }
+                initializedCount = totalCount
             }
-            initializedCount = totalCount
+        } else {
+            planes = []
         }
-        try planes.withUnsafeBytes { raw in
-            try fh.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: raw.baseAddress!), count: raw.count, deallocator: .none))
+        try writeFileAtomically(url: url) { fh in
+            try fh.write(contentsOf: longsLE([16, UInt32(w), UInt32(h), 48]))
+            if !planes.isEmpty {
+                try planes.withUnsafeBytes { raw in
+                    try fh.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(mutating: raw.baseAddress!), count: raw.count, deallocator: .none))
+                }
+            }
         }
     }
 
@@ -912,16 +980,20 @@ public enum Output {
     private static func injectJpegMetadata(_ jpeg: Data, film: FilmInfo?, icc: Data?) -> Data {
         guard jpeg.count >= 2, jpeg[0] == 0xFF, jpeg[1] == 0xD8 else { return jpeg }
 
-        let exifPayload: Data? = film.map { FilmMetadata.exif(film: $0) }
+        let maxAppPayload = 65_533
+        let maxIccChunk = 65_519 // 65533 - 12 ("ICC_PROFILE\0") - 2 (seq, total)
+        let exifPayload: Data? = film.map { FilmMetadata.exif(film: $0) }.flatMap { $0.count <= maxAppPayload ? $0 : nil }
         let xmpRaw: Data? = film.map { FilmMetadata.xmp(film: $0) }
         let xmpPrefix = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
+        let xmpPayloadOk: Data? = xmpRaw.flatMap { (xmpPrefix.count + $0.count) <= maxAppPayload ? $0 : nil }
         let iccPrefix = Data("ICC_PROFILE\0".utf8)
-        let hasIcc = (icc != nil && !icc!.isEmpty)
+        let iccChunks: Int = icc.map { $0.isEmpty ? 0 : (($0.count + maxIccChunk - 1) / maxIccChunk) } ?? 0
+        let hasIcc = (icc != nil && iccChunks > 0 && iccChunks <= 255)
 
         var extraLen = 0
         if let e = exifPayload { extraLen += 4 + e.count }
-        if let x = xmpRaw { extraLen += 4 + xmpPrefix.count + x.count }
-        if hasIcc, let icc = icc { extraLen += 4 + iccPrefix.count + 2 + icc.count }
+        if let x = xmpPayloadOk { extraLen += 4 + xmpPrefix.count + x.count }
+        if hasIcc, let icc = icc { extraLen += iccChunks * (4 + iccPrefix.count + 2) + icc.count }
 
         var out = Data()
         out.reserveCapacity(jpeg.count + extraLen)
@@ -932,14 +1004,15 @@ public enum Output {
         if jpeg.count >= 6 && jpeg[2] == 0xFF && jpeg[3] == 0xE0 {
             let app0Len = Int(UInt16(jpeg[4]) << 8 | UInt16(jpeg[5]))
             let end = 4 + app0Len
-            if end <= jpeg.count {
+            if app0Len >= 2 && end <= jpeg.count {
                 out.append(jpeg[2..<end])
                 bodyStart = end
             }
         }
 
         func appendSegmentHeader(_ marker: UInt8, payloadCount: Int) {
-            let len = UInt16(min(payloadCount + 2, 65535))
+            precondition(payloadCount >= 0 && payloadCount <= maxAppPayload)
+            let len = UInt16(payloadCount + 2)
             out.append(0xFF)
             out.append(marker)
             out.append(UInt8(len >> 8))
@@ -950,18 +1023,60 @@ public enum Output {
             appendSegmentHeader(0xE1, payloadCount: e.count)
             out.append(e)
         }
-        if let x = xmpRaw {
+        if let x = xmpPayloadOk {
             appendSegmentHeader(0xE1, payloadCount: xmpPrefix.count + x.count)
             out.append(xmpPrefix)
             out.append(x)
         }
         if hasIcc, let icc = icc {
-            appendSegmentHeader(0xE2, payloadCount: iccPrefix.count + 2 + icc.count)
-            out.append(iccPrefix)
-            out.append(contentsOf: [1, 1])
-            out.append(icc)
+            for seq in 0..<iccChunks {
+                let start = seq * maxIccChunk
+                let end = min(start + maxIccChunk, icc.count)
+                let chunkLen = end - start
+                appendSegmentHeader(0xE2, payloadCount: iccPrefix.count + 2 + chunkLen)
+                out.append(iccPrefix)
+                out.append(UInt8(seq + 1))
+                out.append(UInt8(iccChunks))
+                let sIdx = icc.index(icc.startIndex, offsetBy: start)
+                let eIdx = icc.index(icc.startIndex, offsetBy: end)
+                out.append(icc[sIdx..<eIdx])
+            }
         }
-        out.append(jpeg[bodyStart..<jpeg.count])
+
+        if hasIcc {
+            var pos = bodyStart
+            while pos < jpeg.count && jpeg[pos] == 0xFF {
+                var mPos = pos + 1
+                while mPos < jpeg.count && jpeg[mPos] == 0xFF { mPos += 1 }
+                guard mPos < jpeg.count else { break }
+                let marker = jpeg[mPos]
+                // Stop scanning at SOS, EOI, or stuffed zero
+                if marker == 0xDA || marker == 0xD9 || marker == 0x00 {
+                    break
+                }
+                // Standalone markers (RST0..RST7, TEM) have no length field
+                if (0xD0...0xD7).contains(marker) || marker == 0x01 {
+                    out.append(jpeg[pos..<(mPos + 1)])
+                    pos = mPos + 1
+                    continue
+                }
+                guard mPos + 2 < jpeg.count else { break }
+                let segLen = Int(UInt16(jpeg[mPos + 1]) << 8 | UInt16(jpeg[mPos + 2]))
+                let segEnd = mPos + 1 + segLen
+                guard segLen >= 2 && segEnd <= jpeg.count else { break }
+                let payloadStart = mPos + 3
+                let isExistingIcc = marker == 0xE2
+                    && segLen >= 2 + iccPrefix.count
+                    && jpeg[payloadStart..<(payloadStart + iccPrefix.count)].elementsEqual(iccPrefix)
+                if !isExistingIcc {
+                    out.append(jpeg[pos..<segEnd])
+                }
+                pos = segEnd
+            }
+            out.append(jpeg[pos..<jpeg.count])
+        } else {
+            out.append(jpeg[bodyStart..<jpeg.count])
+        }
         return out
     }
 
@@ -1056,6 +1171,53 @@ public enum Output {
         for i in 0..<plane.data.count { plane.data[i] = lut[Int(plane.data[i])] }
     }
 
+    public static func autoBlackPointWithin(_ rgb: inout ImageU16, inset: Float = 0.0) {
+        let h = rgb.rows, w = rgb.cols, ch = rgb.channels
+        guard h > 0, w > 0, ch > 0, rgb.data.count == h * w * ch else { return }
+        let dy = insetPx(h, inset: inset)
+        let dx = insetPx(w, inset: inset)
+        var hist = [UInt64](repeating: 0, count: 65536)
+        var innerCount = 0
+        let rowLen = w * ch
+        rgb.data.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            hist.withUnsafeMutableBufferPointer { hBuf in
+                guard let hPtr = hBuf.baseAddress else { return }
+                for y in dy..<(h - dy) {
+                    let rowOff = y * rowLen
+                    let xStart = rowOff + dx * ch
+                    let xEnd = rowOff + (w - dx) * ch
+                    for i in xStart..<xEnd {
+                        hPtr[Int(ptr[i])] += 1
+                    }
+                    innerCount += xEnd - xStart
+                }
+            }
+        }
+        let want = UInt64(Double(innerCount) * 0.001)
+        var acc: UInt64 = 0
+        var at: UInt16 = 0
+        for i in 0..<65536 {
+            acc += hist[i]
+            if acc > want { at = UInt16(i); break }
+        }
+        let b = min(srgbToLinear(at), 0.12)
+        if b <= 0.0 { return }
+        let lut: [UInt16] = (0...65535).map { v in linearToSrgb((srgbToLinear(UInt16(v)) - b) / (1.0 - b)) }
+        rgb.data.withUnsafeMutableBufferPointer { buf in
+            lut.withUnsafeBufferPointer { lBuf in
+                guard let ptr = buf.baseAddress, let lPtr = lBuf.baseAddress else { return }
+                parallelRowRanges(h) { yRange in
+                    let start = yRange.lowerBound * rowLen
+                    let end = yRange.upperBound * rowLen
+                    for i in start..<end {
+                        ptr[i] = lPtr[Int(ptr[i])]
+                    }
+                }
+            }
+        }
+    }
+
     public static func thumbnail(_ img: ImageU8) -> ImageU8 {
         let h = img.rows, w = img.cols, c = img.channels
         let step = max(h / 600, w / 600, 1)
@@ -1090,7 +1252,9 @@ public enum Output {
         }
         let oh = max(1, h / f)
         let ow = max(1, w / f)
-        let area = UInt32(f * f)
+        let fy = min(f, h)
+        let fx = min(f, w)
+        let area = UInt32(fy * fx)
         let half = area >> 1
         var small = ImageU8(uninitializedRows: oh, cols: ow, channels: ch)
         let rowStride = w * ch
@@ -1104,12 +1268,12 @@ public enum Output {
                         for oy in 0..<oh {
                             memset(aPtr, 0, ow * 3 * MemoryLayout<UInt32>.stride)
                             let sy0 = oy * f
-                            for dy in 0..<f {
+                            for dy in 0..<fy {
                                 let rPtr = src.advanced(by: (sy0 + dy) * rowStride)
                                 for ox in 0..<ow {
                                     let sx0 = ox * f * 3
                                     var s0: UInt32 = 0, s1: UInt32 = 0, s2: UInt32 = 0
-                                    for dx in 0..<f {
+                                    for dx in 0..<fx {
                                         let sp = sx0 + dx * 3
                                         s0 &+= UInt32(rPtr[sp])
                                         s1 &+= UInt32(rPtr[sp + 1])
@@ -1134,12 +1298,12 @@ public enum Output {
                         for oy in 0..<oh {
                             memset(aPtr, 0, ow * MemoryLayout<UInt32>.stride)
                             let sy0 = oy * f
-                            for dy in 0..<f {
+                            for dy in 0..<fy {
                                 let rPtr = src.advanced(by: (sy0 + dy) * rowStride)
                                 for ox in 0..<ow {
                                     let sx0 = ox * f
                                     var s0: UInt32 = 0
-                                    for dx in 0..<f {
+                                    for dx in 0..<fx {
                                         s0 &+= UInt32(rPtr[sx0 + dx])
                                     }
                                     aPtr[ox] &+= s0

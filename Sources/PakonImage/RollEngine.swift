@@ -294,6 +294,7 @@ public struct ExportRequest {
     public var rawBorders: Bool
     public var measureInset: Float
     public var colourLock: [Float]?
+    public var lockRollColour: Bool
     public var rawURL: URL?
     public var baseK: Int
 
@@ -312,6 +313,7 @@ public struct ExportRequest {
         rawBorders: Bool = false,
         measureInset: Float = 0.0,
         colourLock: [Float]? = nil,
+        lockRollColour: Bool = false,
         rawURL: URL? = nil,
         baseK: Int = 1
     ) {
@@ -329,6 +331,7 @@ public struct ExportRequest {
         self.rawBorders = rawBorders
         self.measureInset = measureInset
         self.colourLock = colourLock
+        self.lockRollColour = lockRollColour
         self.rawURL = rawURL
         self.baseK = baseK
     }
@@ -460,6 +463,7 @@ final class RollRenderer {
     let ebpNoise: Bool
     let blackPoint: Bool
     let measureInset: Float
+    let preferGPU: Bool
     private let tablesCache = LruCache<String, Table3D>(capacity: 16)
     private let srgbTablesCache = LruCache<String, Table3D>(capacity: 16)
 
@@ -478,6 +482,7 @@ final class RollRenderer {
         self.ebpNoise = env.ebpNoise
         self.blackPoint = req.blackPoint
         self.measureInset = req.measureInset
+        self.preferGPU = env.preferGPU
         self.lut = Colour.cachedC41Lut
 
         self.rpdJpeg = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
@@ -562,7 +567,7 @@ final class RollRenderer {
             }
             let nf = Float(shifts.count)
             self.rollColour = [s0 / nf, s1 / nf, s2 / nf]
-            self.colourLocked = false
+            self.colourLocked = req.lockRollColour
         } else {
             self.rollColour = nil
             self.colourLocked = false
@@ -682,12 +687,34 @@ final class RollRenderer {
         return PSI24.hqDecisionsShifted(base: baseField, width: width, height: height, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
     }
 
+    private static func u16ToU8Rounded(_ img: ImageU16) -> ImageU8 {
+        let h = img.rows, w = img.cols, ch = img.channels
+        let count = h * w * ch
+        guard count > 0 else { return ImageU8(rows: h, cols: w, channels: ch) }
+        let rowLen = w * ch
+        let data = [UInt8](unsafeUninitializedCapacity: count) { dstBuf, initializedCount in
+            img.data.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRowRanges(h) { yRange in
+                    let start = yRange.lowerBound * rowLen
+                    let end = yRange.upperBound * rowLen
+                    for i in start..<end {
+                        dst[i] = UInt8((UInt32(src[i]) + 128) / 257)
+                    }
+                }
+            }
+            initializedCount = count
+        }
+        return ImageU8(rows: h, cols: w, channels: ch, data: data)
+    }
+
     func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind, needU8: Bool = true) throws -> (Picture16, ImageU8) {
+        let cleanedAdj = adj?.cleaned
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
         if film == .slide {
+            var out: ImageU16
             if let sp = slide {
-                let out: ImageU16
-                if let a = adj?.cleaned {
+                if let a = cleanedAdj {
                     let rommProfile = profilesDir.appendingPathComponent("romm.pf")
                     let tbl = (a.saturation != 0 || a.tone != .none)
                         ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
@@ -696,16 +723,31 @@ final class RollRenderer {
                 } else {
                     out = Slide.renderSlide(rgb: part, slidePath: sp, flare: flare)
                 }
-                let pic = Picture16.rgb(out)
-                return (pic, needU8 ? Output.toU8(pic) : emptyU8)
+            } else {
+                out = part
             }
-            let pic = Picture16.rgb(part)
+            if blackPoint {
+                Output.autoBlackPointWithin(&out, inset: measureInset)
+            }
+            let pic = Picture16.rgb(out)
             return (pic, needU8 ? Output.toU8(pic) : emptyU8)
         }
 
         guard let o = oem else {
-            let pos = Fallback.invertC41(rgb: part, base: base, lut: lut)
-            let pic: Picture16 = grey ? .grey(Colour.toGrey(pos)) : .rgb(pos)
+            var pos = Fallback.invertC41(rgb: part, base: base, lut: lut)
+            let pic: Picture16
+            if grey {
+                var g = Colour.toGrey(pos)
+                if blackPoint {
+                    Output.autoBlackPointWithin(&g, inset: measureInset)
+                }
+                pic = .grey(g)
+            } else {
+                if blackPoint {
+                    Output.autoBlackPointWithin(&pos, inset: measureInset)
+                }
+                pic = .rgb(pos)
+            }
             let u8: ImageU8
             if needU8 {
                 u8 = grey ? Output.toU8(pic) : Fallback.renderJpeg(rgb: pos, rpdTable: rpdJpeg)
@@ -716,7 +758,7 @@ final class RollRenderer {
         }
 
         if engine == .psi24 && !grey {
-            let f = field(frameIndex: i, part: part, adj: adj) ?? []
+            let f = field(frameIndex: i, part: part, adj: cleanedAdj) ?? []
             let w = part.cols, h = part.rows
             let opts = HqOptions(lossModel: true, noiseFilter: ebpNoise)
             var img: ImageU16
@@ -743,24 +785,25 @@ final class RollRenderer {
                 img = PSI24.renderHq(rpd: f, width: w, height: h, gamma: .auto(cap: PSI24.gammaCap), opts: opts).0
             }
 
-            if let c = adj?.contrast, c != 0 {
+            if let c = cleanedAdj?.contrast, c != 0 {
                 PSI24.applyContrast(&img, contrast: c)
             }
-            if let a = adj, (a.saturation != 0 || a.tone != .none) {
+            if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
                 let tbl = try srgbTableFor(adj: a)
                 ICC.applySrgbTable(&img, table: tbl)
             }
+            if blackPoint {
+                Output.autoBlackPointWithin(&img, inset: measureInset)
+            }
             if needU8 {
-                let u8Data = img.data.map { UInt8((UInt32($0) + 128) / 257) }
-                let u8 = ImageU8(rows: img.rows, cols: img.cols, channels: 3, data: u8Data)
-                return (.rgb(img), u8)
+                return (.rgb(img), Self.u16ToU8Rounded(img))
             }
             return (.rgb(img), emptyU8)
         }
 
         // PSI 3 / PSI 3 Premium / B&W table render
         let tbl: Table3D
-        if let a = adj, (a.saturation != 0 || a.tone != .none) {
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
             tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
         } else {
             tbl = o.table
@@ -775,19 +818,34 @@ final class RollRenderer {
             falloff: falloff,
             tone: toneOf(frameIndex: i),
             nra: nra,
-            adj: adj,
-            grey: grey
+            adj: cleanedAdj,
+            grey: grey,
+            preferGPU: preferGPU
         )
         if psi3Ebp && !grey {
             _ = EBP.applyToSrgb16(&out, gamma: .auto(cap: PSI24.gammaCap))
+            if blackPoint {
+                Output.autoBlackPointWithin(&out, inset: measureInset)
+            }
             if needU8 {
-                let u8Data = out.data.map { UInt8((UInt32($0) + 128) / 257) }
-                return (.rgb(out), ImageU8(rows: out.rows, cols: out.cols, channels: 3, data: u8Data))
+                return (.rgb(out), Self.u16ToU8Rounded(out))
             }
             return (.rgb(out), emptyU8)
         }
-        let keepColour = (adj?.tone ?? .none) != Tone.none
-        let pic: Picture16 = (grey && !keepColour) ? .grey(Colour.toGrey(out)) : .rgb(out)
+        let keepColour = (cleanedAdj?.tone ?? .none) != Tone.none
+        let pic: Picture16
+        if grey && !keepColour {
+            var g = Colour.toGrey(out)
+            if blackPoint {
+                Output.autoBlackPointWithin(&g, inset: measureInset)
+            }
+            pic = .grey(g)
+        } else {
+            if blackPoint {
+                Output.autoBlackPointWithin(&out, inset: measureInset)
+            }
+            pic = .rgb(out)
+        }
         return (pic, needU8 ? Output.toU8(pic) : emptyU8)
     }
 }
@@ -806,8 +864,17 @@ public final class RollPreviewer {
     private let useICE: Bool
     private let dpi: UInt32
     private let renderer: RollRenderer
+    private struct BigCacheKey: Hashable {
+        let index: Int
+        let r0: Int
+        let c0: Int
+        let r1: Int
+        let c1: Int
+        let colourLocked: Bool
+    }
+
     private let lock = NSLock()
-    private let bigCache = LruCache<Int, (ImageU16, ImageU8?, [Float]?)>(capacity: 8)
+    private let bigCache = LruCache<BigCacheKey, (ImageU16, ImageU8?, [Float]?)>(capacity: 8)
     private var smallParts: [ImageU16] = []
     private let smallBoxes: [(Int, Int, Int, Int)]
     private var fullDecisions: [HqParams?] = []
@@ -907,8 +974,16 @@ public final class RollPreviewer {
     }
 
     private func loadBigPart(index i: Int, crop: FrameCrop) throws -> (ImageU16, [Float]?) {
+        let key = BigCacheKey(
+            index: i,
+            r0: crop.r0,
+            c0: crop.c0,
+            r1: crop.r1,
+            c1: crop.c1,
+            colourLocked: renderer.isColourLocked()
+        )
         lock.lock()
-        if let cached = bigCache.get(i) {
+        if let cached = bigCache.get(key) {
             lock.unlock()
             return (cached.0, cached.2)
         }
@@ -919,7 +994,7 @@ public final class RollPreviewer {
         let resized = try rib.shrinkCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1, maxPx: Self.previewMaxPx)
         let baseF = (renderer.engine == .psi24 && !renderer.grey) ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
         lock.lock()
-        bigCache.put(i, (resized, nil, baseF))
+        bigCache.put(key, (resized, nil, baseF))
         lock.unlock()
         return (resized, baseF)
     }
@@ -1309,6 +1384,8 @@ public enum RollEngine {
                 }
             }
         }
+        var waitedWrite = false
+        defer { if !waitedWrite { writeGroup.wait() } }
 
         emit("Framing", 0.65)
         let (starts, length, _) = Strips.frameStrips(rgb: rgbSnapshot, strips: strips, positive: !film.isNegative, format: format)
@@ -1345,6 +1422,7 @@ public enum RollEngine {
 
         emit("Saving ribbon", 0.95)
         writeGroup.wait()
+        waitedWrite = true
         if let err = writeError { throw err }
 
         emit("Done", 1.0)
@@ -1384,7 +1462,7 @@ public enum RollEngine {
     }
 
     public static func measureInterframeDmin(rgb: ImageU16, frameRows: [(Int, Int)]) -> [Double]? {
-        let cols = rgb.cols
+        let rows = rgb.rows, cols = rgb.cols
         guard frameRows.count >= 2, cols >= 10 else { return nil }
         let sorted = frameRows.sorted { $0.0 < $1.0 }
         let c0 = cols / 5
@@ -1395,8 +1473,8 @@ public enum RollEngine {
             let gapEnd = sorted[idx + 1].0
             if gapEnd < gapStart + 6 { continue }
             let trim = max((gapEnd - gapStart) / 5, 1)
-            let r0 = gapStart + trim
-            let r1 = gapEnd - trim
+            let r0 = max(0, gapStart + trim)
+            let r1 = min(rows, gapEnd - trim)
             if r1 <= r0 { continue }
             var ch: [[Float]] = [[], [], []]
             for r in r0..<r1 {
@@ -1430,7 +1508,7 @@ public enum RollEngine {
         var spansRef: [Float] = []
 
         for (rawA, rawB) in frameRows {
-            let a = min(rawA, rows), b = min(rawB, rows)
+            let a = max(0, min(rawA, rows)), b = max(a, min(rawB, rows))
             if b <= a + 10 { continue }
             let h = b - a
             let r0 = a + h / 10, r1 = max(r0 + 1, b - h / 10)
@@ -1489,7 +1567,7 @@ public enum RollEngine {
             let nLo = min(xc0, irNoise.count)
             let nHi = min(irNoise.count, xc0 + irPart.cols)
             let noiseSlice = Array(irNoise[nLo..<nHi])
-            let (cleaned, _) = ICE.cleanFrame(raw: part, ir: irPart, irNoise: noiseSlice, dpi: dpi, preferGPU: preferGPU)
+            let (cleaned, _) = ICE.cleanFrame(raw: part, ir: irPart, irNoise: noiseSlice, dpi: dpi, preferGPU: preferGPU, needMask: false)
             return cleaned
         }
         return part
@@ -1520,7 +1598,11 @@ public enum RollEngine {
     public static func measureInterframeDmin(mapped: NpyArray, frameRows: [(Int, Int)]) -> [Double]? {
         guard mapped.shape.count == 3, mapped.descr == "<u2" || mapped.descr == "|u2" else { return nil }
         let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
-        guard frameRows.count >= 2, cols >= 10, chs == 3 else { return nil }
+        guard rows > 0, cols >= 10, chs == 3, frameRows.count >= 2 else { return nil }
+        let (rc, ov1) = rows.multipliedReportingOverflow(by: cols)
+        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
+        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
+        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else { return nil }
         let sorted = frameRows.sorted { $0.0 < $1.0 }
         let c0 = cols / 5
         let c1 = max(c0 + 1, cols - c0)
@@ -1560,7 +1642,11 @@ public enum RollEngine {
     public static func measureRollRedDensityScale(mapped: NpyArray, frameRows: [(Int, Int)]) -> Double {
         guard mapped.shape.count == 3, mapped.descr == "<u2" || mapped.descr == "|u2" else { return 1.0 }
         let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
-        guard !frameRows.isEmpty, cols >= 10, chs == 3 else { return 1.0 }
+        guard rows > 0, cols >= 10, chs == 3, !frameRows.isEmpty else { return 1.0 }
+        let (rc, ov1) = rows.multipliedReportingOverflow(by: cols)
+        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
+        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
+        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else { return 1.0 }
         let targetRedSpanRatio = 0.95
         let maxRedDensityScale = 2.2
         let minRefSpan = 0.15
@@ -1711,6 +1797,7 @@ public enum RollEngine {
         req: ExportRequest,
         progress: ((String, Double) -> Void)? = nil
     ) throws -> [FrameFiles] {
+        defer { MetalEngine.shared?.purgeScratchPool() }
         try FileManager.default.createDirectory(at: req.outDir, withIntermediateDirectories: true)
         let irNoise: [Float] = req.irNoiseURL.flatMap { try? Npy.readF32($0) } ?? []
         let ribArr = try Npy.mapRead(req.ribbonURL)
@@ -1952,9 +2039,10 @@ public enum RollEngine {
                         contactThumbs[i] = (index: i + 1, image: thumb, turnDeg: Int(crop.orient.sheetTurn))
                     }
                     finished += 1
-                    let frac = 0.1 + 0.85 * Double(finished) / Double(max(1, total))
+                    let doneCount = finished
+                    let frac = 0.1 + 0.85 * Double(doneCount) / Double(max(1, total))
                     lock.unlock()
-                    progress?("Exported \(finished)/\(total)", frac)
+                    progress?("Exported \(doneCount)/\(total)", frac)
                 }
                 do {
                     if suppressNestedParallel {

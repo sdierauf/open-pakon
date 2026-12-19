@@ -698,7 +698,8 @@ public enum Colour {
         tone: ToneScale? = nil,
         nra: Nra? = nil,
         adj: Adjust? = nil,
-        grey: Bool = false
+        grey: Bool = false,
+        preferGPU: Bool = true
     ) -> ImageU16 {
         let h = rgb.rows
         let w = rgb.cols
@@ -732,7 +733,7 @@ public enum Colour {
 
         // Fast fused path: skip 72 MB rpdBuf allocation completely
         if nra == nil && !deferTone && sharp == 0 {
-            if w * h >= 1_000_000,
+            if preferGPU, w * h >= 1_000_000,
                let gpuOut = MetalEngine.shared?.renderOemScp(
                    rgb: rgb,
                    matrix: matrix,
@@ -840,7 +841,7 @@ public enum Colour {
                 }
                 initializedCount = n3
             }
-            nra.apply(&base, width: w, height: h)
+            nra.apply(&base, width: w, height: h, preferGPU: preferGPU)
             filtered = base
         }
 
@@ -911,6 +912,7 @@ public enum Colour {
             }
             initializedCount = n3
         }
+        filtered = nil
 
         if deferTone {
             switch tone {
@@ -1140,32 +1142,7 @@ public enum Colour {
     private static func pfdTone(_ rpd: inout [Float], width w: Int, height h: Int, tone t: [Float]) {
         guard w > 0, h > 0 else { return }
         let lut = t.prefix(4096).map { Int16(min(max(floor($0 + 0.5), 0), 4095)) }
-        let n3 = w * h * 3
-        let rowStride = w * 3
-        var px = [Int32](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
-            rpd.withUnsafeBufferPointer { srcBuf in
-                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
-                parallelRows(h) { y in
-                    let off = y * rowStride
-                    for i in 0..<rowStride {
-                        dst[off + i] = Int32(min(max(src[off + i] + 0.5, 0), 4095))
-                    }
-                }
-            }
-            initializedCount = n3
-        }
-        Pfd.defaultConfig.apply(&px, width: w, height: h, lut: lut)
-        rpd.withUnsafeMutableBufferPointer { dstBuf in
-            px.withUnsafeBufferPointer { srcBuf in
-                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
-                parallelRows(h) { y in
-                    let off = y * rowStride
-                    for i in 0..<rowStride {
-                        dst[off + i] = Float(src[off + i])
-                    }
-                }
-            }
-        }
+        Pfd.defaultConfig.apply(&rpd, width: w, height: h, lut: lut)
     }
 
     private static func astTone(_ rpd: inout [Float], width w: Int, height h: Int, tone t: [Float]) {

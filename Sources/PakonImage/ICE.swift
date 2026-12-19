@@ -514,14 +514,14 @@ public enum ICE {
         return (out, done)
     }
 
-    public static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true) -> (ImageU16, [Bool]) {
+    public static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true, needMask: Bool = true) -> (ImageU16, [Bool]) {
         let h = raw.rows, w = raw.cols
         let n = h * w
         let n3 = n * 3
         let tail = irTailFactor(ir)
         let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
 
-        if preferGPU, let gpuResult = MetalEngine.shared?.cleanICEU16(raw: raw, ir: ir, dpi: dpi, metering: pakonMetering, colNoise: k) {
+        if preferGPU, let gpuResult = MetalEngine.shared?.cleanICEU16(raw: raw, ir: ir, dpi: dpi, metering: pakonMetering, colNoise: k, needMask: needMask) {
             return gpuResult
         }
 
@@ -576,7 +576,7 @@ public enum ICE {
             initializedCount = n3
         }
         let u16Out = ImageU16(rows: h, cols: w, channels: 3, data: u16Data)
-        return (u16Out, mask)
+        return (u16Out, needMask ? mask : [])
     }
 
     private static func irGain(width w: Int, flat: FlatJson, metering: Double, caller: String) throws -> [Float] {
@@ -746,6 +746,7 @@ public enum ICE {
             medAll = (Float(vLo) + Float(vHi)) * 0.5
         }
         let scale = max(Float(Double(medAll)), 1.0)
+        let invScale = 1.0 / scale
 
         let stripW = 64
         let m = h - 6
@@ -771,7 +772,7 @@ public enum ICE {
                             for dx in 0..<sw {
                                 let c0 = r0[dx]
                                 let med = median5U16(rM2[dx], rM1[dx], c0, rP1[dx], rP2[dx])
-                                dstRow[dx] = (Float(c0) - Float(med)) / scale
+                                dstRow[dx] = Float(c0) - Float(med)
                             }
                         }
                     }
@@ -784,7 +785,7 @@ public enum ICE {
                                     cBuf[k] = sBase[k * sw + dx]
                                 }
                             }
-                            tBuf[x0 + dx] = max(-Stats.percentile(&col, 0.5), 1e-6)
+                            tBuf[x0 + dx] = max(-Stats.percentile(&col, 0.5) * invScale, 1e-6)
                         }
                     }
                 }
@@ -802,6 +803,7 @@ public enum ICE {
         var all = ir.data
         let medAll = Stats.median(&all)
         let scale = max(Float(Double(medAll)), 1.0)
+        let invScale = 1.0 / scale
 
         let stripW = 64
         let m = h - 6
@@ -827,7 +829,7 @@ public enum ICE {
                             for dx in 0..<sw {
                                 let c0 = r0[dx]
                                 let med = median5(rM2[dx], rM1[dx], c0, rP1[dx], rP2[dx])
-                                dstRow[dx] = (c0 - med) / scale
+                                dstRow[dx] = c0 - med
                             }
                         }
                     }
@@ -840,7 +842,7 @@ public enum ICE {
                                     cBuf[k] = sBase[k * sw + dx]
                                 }
                             }
-                            tBuf[x0 + dx] = max(-Stats.percentile(&col, 0.5), 1e-6)
+                            tBuf[x0 + dx] = max(-Stats.percentile(&col, 0.5) * invScale, 1e-6)
                         }
                     }
                 }

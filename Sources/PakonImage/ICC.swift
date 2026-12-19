@@ -46,6 +46,9 @@ public struct ICCLink {
         }
         let nin = Int(try be16(off + 48))
         let nout = Int(try be16(off + 50))
+        guard g >= 2, nin >= 1, nout >= 1 else {
+            throw PakonImageError.message("\(source): invalid lut16 dimensions (grid=\(g), in=\(nin), out=\(nout))")
+        }
         var p = off + 52
 
         func readCurves(_ n: Int) throws -> [[Double]] {
@@ -251,12 +254,16 @@ public enum ICC {
     }
 
     public static func saturationProfile(_ saturation: Int32) -> String? {
-        guard saturation != 0 else { return nil }
-        let dir = saturation > 0 ? "plus" : "minus"
-        return String(format: "sat%@%02d.pf", dir, 3 * abs(saturation))
+        let s = min(max(saturation, -5), 5)
+        guard s != 0 else { return nil }
+        let dir = s > 0 ? "plus" : "minus"
+        return String(format: "sat%@%02d.pf", dir, 3 * abs(s))
     }
 
     public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
+        guard n >= 2 else {
+            throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
+        }
         var steps: [String] = []
         if let sp = saturationProfile(saturation) { steps.append(sp) }
         if let tp = tone.profileFilename { steps.append(tp) }

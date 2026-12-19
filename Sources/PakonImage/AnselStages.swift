@@ -106,10 +106,10 @@ public final class Nra {
         sigma[b][min(Int(v), Self.codes - 1)]
     }
 
-    public func apply(_ rgb: inout [UInt16], width w: Int, height h: Int) {
+    public func apply(_ rgb: inout [UInt16], width w: Int, height h: Int, preferGPU: Bool = true) {
         precondition(rgb.count == w * h * 3)
         if w == 0 || h == 0 { return }
-        if w * h >= 500_000, let metal = MetalEngine.shared, metal.applyNra(&rgb, width: w, height: h, sigma: sigma) {
+        if preferGPU, w * h >= 500_000, let metal = MetalEngine.shared, metal.applyNra(&rgb, width: w, height: h, sigma: sigma) {
             return
         }
         let half = Self.windowSize / 2
@@ -762,9 +762,10 @@ public struct Pfd {
 
     @inline(__always)
     private static func reflect(_ i: Int, _ n: Int) -> Int {
-        if i < 0 { return -i }
-        if i >= n { return 2 * n - 2 - i }
-        return i
+        if n <= 1 { return 0 }
+        let m = 2 * (n - 1)
+        let t = posMod(i, m)
+        return t < n ? t : (m - t)
     }
 
     private static func kernelSize(_ sigma: Double) -> Int {
@@ -1081,6 +1082,59 @@ public struct Pfd {
                                 rp[p] = out.0
                                 rp[p + 1] = out.1
                                 rp[p + 2] = out.2
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    public func apply(_ rpd: inout [Float], width w: Int, height h: Int, lut: [Int16]) {
+        let count = w * h
+        if count == 0 { return }
+        let nVals = [Int16](unsafeUninitializedCapacity: count) { dstBuf, initializedCount in
+            rpd.withUnsafeBufferPointer { rgbBuf in
+                guard let src = rgbBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rowBase = y * w
+                    for x in 0..<w {
+                        let i = rowBase + x
+                        let p = 3 * i
+                        let r = Int32(min(max(src[p] + 0.5, 0), 4095))
+                        let g = Int32(min(max(src[p + 1] + 0.5, 0), 4095))
+                        let b = Int32(min(max(src[p + 2] + 0.5, 0), 4095))
+                        dst[i] = Int16(Self.neutral(r, g, b))
+                    }
+                }
+            }
+            initializedCount = count
+        }
+        let nPlane = Plane(w: w, h: h, d: nVals)
+        let ped = pedestal(nPlane)
+        rpd.withUnsafeMutableBufferPointer { rgbBuf in
+            nVals.withUnsafeBufferPointer { nBuf in
+                ped.d.withUnsafeBufferPointer { pBuf in
+                    lut.withUnsafeBufferPointer { lBuf in
+                        guard let rp = rgbBuf.baseAddress, let np = nBuf.baseAddress,
+                              let pp = pBuf.baseAddress, let lp = lBuf.baseAddress else { return }
+                        parallelRows(h) { y in
+                            let rowBase = y * w
+                            for x in 0..<w {
+                                let i = rowBase + x
+                                let p = 3 * i
+                                let r = Int32(min(max(rp[p] + 0.5, 0), 4095))
+                                let g = Int32(min(max(rp[p + 1] + 0.5, 0), 4095))
+                                let b = Int32(min(max(rp[p + 2] + 0.5, 0), 4095))
+                                let (c1, c2) = Self.colourDiff(r, g, b)
+                                let pv = pp[i]
+                                let tex = Int32(np[i] &- pv)
+                                let pidx = min(max(Int(pv), 0), 4095)
+                                let nn = Int32(lp[pidx]) + tex
+                                let out = Self.inverseRGB(nn, c1, c2)
+                                rp[p] = Float(out.0)
+                                rp[p + 1] = Float(out.1)
+                                rp[p + 2] = Float(out.2)
                             }
                         }
                     }

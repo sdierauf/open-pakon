@@ -274,8 +274,14 @@ struct ImageTests {
             #expect(metal.applyEbpGainGamma(f: &fGpu, params: params, lossModel: true))
             var fCpuSingle = fCpu
             EBP.hqApply(&fCpuSingle, params: params, opts: HqOptions(lossModel: true, noiseFilter: false))
-            // Compare GainGamma before BlackPrint by verifying output is finite & in range
+            var maxDiff: Float = 0
+            for c in 0..<3 {
+                for i in 0..<(w * h) {
+                    maxDiff = max(maxDiff, abs(fGpu.p[c][i] - fCpuSingle.p[c][i]))
+                }
+            }
             #expect(fGpu.p[0].allSatisfy { $0.isFinite && $0 >= 0 && $0 <= 255 })
+            #expect(maxDiff < 1.5, "Metal applyEbpGainGamma vs CPU maxDiff=\(maxDiff)")
         }
 
         // Compare Metal renderOemSimple vs CPU renderOem
@@ -641,6 +647,247 @@ struct ImageTests {
             }
             let sheetURL = outURL.appendingPathComponent("sheet_\(engine.rawValue).jpg")
             _ = try Output.writeContactSheet(url: sheetURL, frames: tileURLs)
+        }
+    }
+
+    @Test func blackPointShiftsShadowsAndPreservesBalance() {
+        var rgb = ImageU16(rows: 16, cols: 16, channels: 3)
+        for y in 0..<16 {
+            for x in 0..<16 {
+                let off = (y * 16 + x) * 3
+                let base = UInt16(12000 + (y * 16 + x) * 150)
+                rgb.data[off] = base
+                rgb.data[off + 1] = base + 500
+                rgb.data[off + 2] = base + 1000
+            }
+        }
+        let orig = rgb
+        Output.autoBlackPointWithin(&rgb, inset: 0.0)
+        // Shadow pixels must be pulled darker
+        #expect(rgb[0, 0, 0] < orig[0, 0, 0])
+        // Shared floor preserves channel ordering (R < G < B)
+        #expect(rgb[0, 0, 0] < rgb[0, 0, 1])
+        #expect(rgb[0, 0, 1] < rgb[0, 0, 2])
+    }
+
+    @Test func lockRollColourAndBigCacheInvalidation() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-lock-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Synthetic 2-frame ribbon with distinct colour casts per frame so locking roll colour changes frame output
+        let rows = 140, cols = 64
+        var rib = ImageU16(rows: rows, cols: cols, channels: 3)
+        for y in 0..<rows {
+            let isFrame1 = y < 64
+            let isFrame2 = y >= 76
+            for x in 0..<cols {
+                let t = UInt16(x * 120)
+                if isFrame1 {
+                    rib[y, x, 0] = 16000 + t
+                    rib[y, x, 1] = 20000 + t
+                    rib[y, x, 2] = 24000 + t
+                } else if isFrame2 {
+                    rib[y, x, 0] = 28000 + t
+                    rib[y, x, 1] = 18000 + t
+                    rib[y, x, 2] = 12000 + t
+                } else {
+                    rib[y, x, 0] = 40000
+                    rib[y, x, 1] = 35000
+                    rib[y, x, 2] = 30000
+                }
+            }
+        }
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribURL, rib)
+
+        let crops = [
+            FrameCrop(r0: 0, c0: 0, r1: 64, c1: cols),
+            FrameCrop(r0: 76, c0: 0, r1: 140, c1: cols),
+        ]
+        let meta = RollMeta(
+            ribbon: ribURL,
+            rows: rows,
+            cols: cols,
+            previewRows: rows,
+            previewCols: cols,
+            dmin: [40000, 35000, 30000],
+            boxes: [[0, 0, 64, cols], [76, 0, 140, cols]],
+            preview: dir.appendingPathComponent("preview.jpg")
+        )
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), noFlat: true)
+
+        // Test lockRollColour = true export matches previewer with lockRollColour = true
+        let reqLocked = ExportRequest(
+            ribbonURL: ribURL,
+            outDir: dir.appendingPathComponent("out_locked"),
+            film: .c41,
+            engine: .psi24,
+            frames: crops,
+            dmin: meta.dmin,
+            formats: [.tiff],
+            useICE: false,
+            lockRollColour: true
+        )
+        let prev = try RollEngine.previewer(env: env, req: reqLocked, meta: meta)
+        let cgLocked1 = try prev.frameCGImage(index: 0, size: "big", crop: crops[0])
+        #expect(cgLocked1 != nil)
+
+        // Changing crop must invalidate bigCache and return a different sized CGImage
+        let subCrop = FrameCrop(r0: 0, c0: 0, r1: 32, c1: 48)
+        let cgSub = try prev.frameCGImage(index: 0, size: "big", crop: subCrop)
+        #expect(cgSub != nil)
+        #expect(cgSub!.width != cgLocked1!.width || cgSub!.height != cgLocked1!.height)
+
+        // Toggling setColourLock must miss bigCache and succeed without stale cached state
+        prev.setColourLock(false)
+        let cgUnlocked = try prev.frameCGImage(index: 0, size: "big", crop: crops[0])
+        #expect(cgUnlocked != nil)
+
+        let exportedLocked = try RollEngine.exportFrames(env: env, req: reqLocked)
+        #expect(exportedLocked.count == 2)
+
+        // Also verify lockRollColour works through RollRenderer directly
+        let cropsImg = [rib.sliceRows(0..<64), rib.sliceRows(76..<140)]
+        let rLocked = try RollRenderer(env: env, req: reqLocked, crops: cropsImg, rollFrames: cropsImg)
+        let rUnlocked = try RollRenderer(
+            env: env,
+            req: ExportRequest(
+                ribbonURL: ribURL, outDir: dir, film: .c41, engine: .psi24,
+                frames: crops, dmin: meta.dmin, useICE: false, lockRollColour: false
+            ),
+            crops: cropsImg,
+            rollFrames: cropsImg
+        )
+        #expect(rLocked.isColourLocked() == true)
+        #expect(rUnlocked.isColourLocked() == false)
+        let (picLocked, _) = try rLocked.render(frameIndex: 0, part: cropsImg[0], adj: nil, film: .c41, needU8: false)
+        rUnlocked.setColourLock(true)
+        let (picAfterToggle, _) = try rUnlocked.render(frameIndex: 0, part: cropsImg[0], adj: nil, film: .c41, needU8: false)
+        if case .rgb(let a) = picLocked, case .rgb(let b) = picAfterToggle {
+            #expect(a == b)
+        } else {
+            Issue.record("expected rgb pictures")
+        }
+    }
+
+    @Test func contactThumbnailNarrowCropDoesNotCrash() {
+        var narrow = ImageU8(rows: 2, cols: 2000, channels: 3)
+        for x in 0..<2000 {
+            narrow.data[3 * x] = 100
+            narrow.data[3 * x + 1] = 150
+            narrow.data[3 * x + 2] = 200
+            let r2 = (2000 + x) * 3
+            narrow.data[r2] = 100
+            narrow.data[r2 + 1] = 150
+            narrow.data[r2 + 2] = 200
+        }
+        let cg = Output.contactThumbnailCGImage(fromRGB8: narrow, maxPx: 480)
+        #expect(cg != nil)
+        #expect(cg!.height == 1)
+        #expect(cg!.width == 500)
+
+        var narrowGrey = ImageU8(rows: 2, cols: 2000, channels: 1)
+        for i in 0..<narrowGrey.data.count { narrowGrey.data[i] = 128 }
+        let cgG = Output.contactThumbnailCGImage(fromRGB8: narrowGrey, maxPx: 480)
+        #expect(cgG != nil)
+        #expect(cgG!.height == 1)
+        #expect(cgG!.width == 500)
+    }
+
+    @Test func contactSheetHasSingleIccProfileMarker() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-cs-icc-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        var img = ImageU8(rows: 32, cols: 48, channels: 3)
+        for i in 0..<img.data.count { img.data[i] = UInt8((i * 13) % 256) }
+        let jpgURL = dir.appendingPathComponent("f1.jpg")
+        try Output.writeJpeg(url: jpgURL, img: img, quality: 90, film: nil)
+
+        let csURL = dir.appendingPathComponent("cs.jpg")
+        let ok = try Output.writeContactSheet(url: csURL, frames: [(1, jpgURL, 0)])
+        #expect(ok)
+        let data = try Data(contentsOf: csURL)
+        let sig = Data("ICC_PROFILE\0".utf8)
+        var count = 0
+        var pos = 0
+        while pos + 4 <= data.count && data[pos] == 0xFF {
+            if pos == 0 && data[1] == 0xD8 { pos = 2; continue }
+            let marker = data[pos + 1]
+            if marker == 0xDA || marker == 0xD9 { break }
+            let segLen = Int(UInt16(data[pos + 2]) << 8 | UInt16(data[pos + 3]))
+            if marker == 0xE2 && segLen >= 2 + sig.count && data[(pos + 4)..<(pos + 4 + sig.count)].elementsEqual(sig) {
+                count += 1
+            }
+            pos += 2 + segLen
+        }
+        #expect(count == 1, "Expected 1 ICC_PROFILE APP2 marker, got \(count)")
+    }
+
+    @Test func pfdBlurOnSmall2x2PlaneDoesNotCrash() {
+        let small = Pfd.Plane(w: 2, h: 2, d: [100, 200, 300, 400])
+        let blurred = Pfd.blur(small, sigma: 3.0)
+        #expect(blurred.w == 2 && blurred.h == 2)
+        #expect(blurred.d.allSatisfy { $0 >= 100 && $0 <= 400 })
+    }
+
+    @Test func cleanICEU16AndApplyNraGpuCpuParity() throws {
+        guard let metal = MetalEngine.shared else { return }
+
+        // cleanICEU16 GPU vs CPU parity
+        let (h, w) = (40, 40)
+        var raw = ImageU16(rows: h, cols: w, channels: 3)
+        var ir = PlaneU16(rows: h, cols: w)
+        for y in 0..<h {
+            for x in 0..<w {
+                let p = (y * w + x) * 3
+                raw.data[p] = 28300; raw.data[p + 1] = 22300; raw.data[p + 2] = 16300
+                ir[y, x] = (y == 20 && x == 20) ? 2000 : 45000
+            }
+        }
+        let irNoise = [Float](repeating: 1.0, count: w)
+        let (cpuImg, cpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 2117, preferGPU: false, needMask: true)
+        let (gpuImg, gpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 2117, preferGPU: true, needMask: true)
+        #expect(gpuMask == cpuMask)
+        var iceMaxDiff = 0
+        for (cv, gv) in zip(cpuImg.data, gpuImg.data) {
+            iceMaxDiff = max(iceMaxDiff, abs(Int(cv) - Int(gv)))
+        }
+        #expect(iceMaxDiff <= 5, "cleanICEU16 GPU/CPU maxDiff=\(iceMaxDiff)")
+
+        // needMask = false skips mask allocation
+        let (gpuNoMaskImg, gpuNoMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 2117, preferGPU: true, needMask: false)
+        #expect(gpuNoMask.isEmpty)
+        #expect(gpuNoMaskImg == gpuImg)
+
+        // applyNra GPU vs CPU parity
+        let ansel = repoRoot().appendingPathComponent("oem/ansel")
+        if FileManager.default.fileExists(atPath: ansel.appendingPathComponent("noiseTable/negative35-0100.tbl").path) {
+            let text = try String(contentsOf: ansel.appendingPathComponent("noiseTable/negative35-0100.tbl"), encoding: .utf8)
+            var tbl = try Nra.readTable(text)
+            Nra.applyNoiseFalloff(&tbl)
+            var sigma = [[Int16]](repeating: [Int16](repeating: 0, count: Nra.codes), count: 3)
+            for b in 0..<3 {
+                for i in 0..<Nra.codes {
+                    sigma[b][i] = Int16(roundTiesEven(Double(tbl[b][i])))
+                }
+            }
+            let nra = Nra(table: try Nra.readTable(text), falloff: true, scale: 1.0)
+            let nw = 64, nh = 64
+            var cpuNra = [UInt16](repeating: 0, count: nw * nh * 3)
+            for i in 0..<cpuNra.count {
+                cpuNra[i] = UInt16(1500 + (i * 17) % 1000)
+            }
+            var gpuNra = cpuNra
+            nra.apply(&cpuNra, width: nw, height: nh, preferGPU: false)
+            let ok = metal.applyNra(&gpuNra, width: nw, height: nh, sigma: sigma)
+            #expect(ok)
+            var nraMaxDiff = 0
+            for (cv, gv) in zip(cpuNra, gpuNra) {
+                nraMaxDiff = max(nraMaxDiff, abs(Int(cv) - Int(gv)))
+            }
+            #expect(nraMaxDiff == 0, "applyNra GPU/CPU maxDiff=\(nraMaxDiff)")
         }
     }
 }

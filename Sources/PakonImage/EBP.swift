@@ -940,7 +940,7 @@ public enum EBP {
         if w == 0 || h == 0 { return }
         let n = w * h
 
-        // 1. Gain and Offset
+        // 1+2. Fused Gain, Offset, and Gamma (single parallel pass)
         let hasKnee = p.gain.knee != nil
         let l2 = p.gain.knee?[0] ?? 0
         let h2 = p.gain.knee?[1] ?? 0
@@ -949,36 +949,29 @@ public enum EBP {
         let k1 = p.gain.knee?[4] ?? 1
         let k2 = p.gain.knee?[5] ?? 1
         let kLo = l2 != 0.0 ? tl / l2 : 1.0
-        for c in 0..<3 {
-            let off = Double(p.gain.off[c]), s = p.gain.s[c]
-            f.p[c].withUnsafeMutableBufferPointer { buf in
-                guard let ptr = buf.baseAddress else { return }
-                parallelRows(h) { rowY in
-                    let rOff = rowY * w
-                    if hasKnee {
-                        for x in 0..<w {
-                            let y1 = (Double(ptr[rOff + x]) - off) * s * 16.0
-                            let y: Double
-                            if y1 < l2 {
-                                y = y1 * kLo
-                            } else if y1 <= h2 {
-                                y = tl + (y1 - l2) * k1
-                            } else {
-                                y = th + (y1 - h2) * k2
-                            }
-                            ptr[rOff + x] = Float(min(max(y * 0.0625, 0.0), 255.0))
-                        }
-                    } else {
-                        for x in 0..<w {
-                            let y1 = (Double(ptr[rOff + x]) - off) * s
-                            ptr[rOff + x] = Float(min(max(y1, 0.0), 255.0))
-                        }
-                    }
+        let off0 = Double(p.gain.off[0]), s0 = p.gain.s[0]
+        let off1 = Double(p.gain.off[1]), s1 = p.gain.s[1]
+        let off2 = Double(p.gain.off[2]), s2 = p.gain.s[2]
+
+        @inline(__always)
+        func applyGainOffset(_ v: Float, off: Double, s: Double) -> Float {
+            if hasKnee {
+                let y1 = (Double(v) - off) * s * 16.0
+                let y: Double
+                if y1 < l2 {
+                    y = y1 * kLo
+                } else if y1 <= h2 {
+                    y = tl + (y1 - l2) * k1
+                } else {
+                    y = th + (y1 - h2) * k2
                 }
+                return Float(min(max(y * 0.0625, 0.0), 255.0))
+            } else {
+                let y1 = (Double(v) - off) * s
+                return Float(min(max(y1, 0.0), 255.0))
             }
         }
 
-        // 2. Gamma (hoisted pow(pv, g) + 4096-entry linear-interpolated Float LUTs)
         let pv = p.gain.p
         let g = p.gamma
         let shrink = opts.lossModel
@@ -1010,7 +1003,9 @@ public enum EBP {
                                 let off = rowY * w
                                 for x in 0..<w {
                                     let i = off + x
-                                    let r = p0[i], gg = p1[i], b = p2[i]
+                                    let r = applyGainOffset(p0[i], off: off0, s: s0)
+                                    let gg = applyGainOffset(p1[i], off: off1, s: s1)
+                                    let b = applyGainOffset(p2[i], off: off2, s: s2)
                                     let l = min(max((r + gg + b) * (1.0 / 3.0), 0.0), 255.0)
                                     let pos = l * lutScale
                                     let idx = min(Int(pos), lutN - 2)
@@ -1043,15 +1038,15 @@ public enum EBP {
             let a = Float(min(0.4 + 2.0 * nv, 1.5))
             let b = Float(min(0.2 + 2.0 * nv, 1.0))
             let lossModel = opts.lossModel
-            var y = [Float](repeating: 0, count: n)
-            var c1 = [Float](repeating: 0, count: n)
-            var c2 = [Float](repeating: 0, count: n)
+            var y = [Float](unsafeUninitializedCapacity: n) { _, count in count = n }
+            var c1: [Float]? = [Float](unsafeUninitializedCapacity: n) { _, count in count = n }
+            var c2: [Float]? = [Float](unsafeUninitializedCapacity: n) { _, count in count = n }
             f.p[0].withUnsafeBufferPointer { rBuf in
                 f.p[1].withUnsafeBufferPointer { gBuf in
                     f.p[2].withUnsafeBufferPointer { bBuf in
                         y.withUnsafeMutableBufferPointer { yBuf in
-                            c1.withUnsafeMutableBufferPointer { c1Buf in
-                                c2.withUnsafeMutableBufferPointer { c2Buf in
+                            c1!.withUnsafeMutableBufferPointer { c1Buf in
+                                c2!.withUnsafeMutableBufferPointer { c2Buf in
                                     guard let rp = rBuf.baseAddress, let gp = gBuf.baseAddress, let bp = bBuf.baseAddress,
                                           let yp = yBuf.baseAddress, let c1p = c1Buf.baseAddress, let c2p = c2Buf.baseAddress else { return }
                                     parallelRows(h) { rowY in
@@ -1077,21 +1072,23 @@ public enum EBP {
                 }
             }
             if nv > 0.25 { y = blurBpF(y, w: w, h: h) }
-            let lp3 = convSepF(y, w: w, h: h, co: [1, 3, 1])
-            let lp5 = convSepF(y, w: w, h: h, co: [1, 4, 6, 4, 1])
-            @inline(__always) func core(_ d: Float) -> Float {
-                d >= xThr ? d - xThr : (d < -xThr ? d + xThr : 0)
-            }
-            y.withUnsafeMutableBufferPointer { yBuf in
-                lp3.withUnsafeBufferPointer { l3Buf in
-                    lp5.withUnsafeBufferPointer { l5Buf in
-                        guard let yp = yBuf.baseAddress, let l3p = l3Buf.baseAddress, let l5p = l5Buf.baseAddress else { return }
-                        parallelRows(h) { rowY in
-                            let off = rowY * w
-                            for x in 0..<w {
-                                let i = off + x
-                                let yv = yp[i]
-                                yp[i] = min(max(yv + core(yv - l3p[i]) * a + core(yv - l5p[i]) * b, 0), 255)
+            do {
+                let lp3 = convSepF(y, w: w, h: h, co: [1, 3, 1])
+                let lp5 = convSepF(y, w: w, h: h, co: [1, 4, 6, 4, 1])
+                @inline(__always) func core(_ d: Float) -> Float {
+                    d >= xThr ? d - xThr : (d < -xThr ? d + xThr : 0)
+                }
+                y.withUnsafeMutableBufferPointer { yBuf in
+                    lp3.withUnsafeBufferPointer { l3Buf in
+                        lp5.withUnsafeBufferPointer { l5Buf in
+                            guard let yp = yBuf.baseAddress, let l3p = l3Buf.baseAddress, let l5p = l5Buf.baseAddress else { return }
+                            parallelRows(h) { rowY in
+                                let off = rowY * w
+                                for x in 0..<w {
+                                    let i = off + x
+                                    let yv = yp[i]
+                                    yp[i] = min(max(yv + core(yv - l3p[i]) * a + core(yv - l5p[i]) * b, 0), 255)
+                                }
                             }
                         }
                     }
@@ -1108,29 +1105,34 @@ public enum EBP {
                 }
                 return convSepF(bp, w: w, h: h, co: co)
             }
-            let u = sm(c1), v = sm(c2)
-            let diff = [Float](unsafeUninitializedCapacity: n) { dBuf, initializedCount in
-                c1.withUnsafeBufferPointer { c1B in
-                    c2.withUnsafeBufferPointer { c2B in
-                        u.withUnsafeBufferPointer { uB in
-                            v.withUnsafeBufferPointer { vB in
-                                guard let c1p = c1B.baseAddress, let c2p = c2B.baseAddress,
-                                      let up = uB.baseAddress, let vp = vB.baseAddress,
-                                      let dp = dBuf.baseAddress else { return }
-                                parallelRows(h) { rowY in
-                                    let off = rowY * w
-                                    for x in 0..<w {
-                                        let i = off + x
-                                        dp[i] = abs(c1p[i] - up[i]) + abs(c2p[i] - vp[i])
+            let u = sm(c1!), v = sm(c2!)
+            var tw: [Float]
+            do {
+                let diff = [Float](unsafeUninitializedCapacity: n) { dBuf, initializedCount in
+                    c1!.withUnsafeBufferPointer { c1B in
+                        c2!.withUnsafeBufferPointer { c2B in
+                            u.withUnsafeBufferPointer { uB in
+                                v.withUnsafeBufferPointer { vB in
+                                    guard let c1p = c1B.baseAddress, let c2p = c2B.baseAddress,
+                                          let up = uB.baseAddress, let vp = vB.baseAddress,
+                                          let dp = dBuf.baseAddress else { return }
+                                    parallelRows(h) { rowY in
+                                        let off = rowY * w
+                                        for x in 0..<w {
+                                            let i = off + x
+                                            dp[i] = abs(c1p[i] - up[i]) + abs(c2p[i] - vp[i])
+                                        }
                                     }
                                 }
                             }
                         }
                     }
+                    initializedCount = n
                 }
-                initializedCount = n
+                c1 = nil
+                c2 = nil
+                tw = blurBpF(diff, w: w, h: h)
             }
-            var tw = blurBpF(diff, w: w, h: h)
             tw.withUnsafeMutableBufferPointer { twB in
                 guard let twp = twB.baseAddress else { return }
                 let inv075: Float = 1.0 / 0.75
