@@ -427,7 +427,7 @@ public final class ScannerManager: ObservableObject {
 
     public func startScan(
         film: FilmKind,
-        base: UInt32,
+        base: UInt32 = 16,
         ir: Bool,
         strips: Bool,
         recalibrate: Bool = false,
@@ -436,6 +436,8 @@ public final class ScannerManager: ObservableObject {
         onComplete: ((URL) -> Void)? = nil
     ) {
         guard operation == .idle else { return }
+        let effectiveBase: UInt32 = 16
+        _ = base
         operation = .scanning
         stopFlag = AtomicFlag(false)
         liveImage = nil
@@ -443,13 +445,13 @@ public final class ScannerManager: ObservableObject {
         statusText = "Preparing scan..."
         opActive = true
 
-        let targetURL = outputURL ?? defaultRawDestination(film: film, base: base)
+        let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase)
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
         let flag = self.stopFlag
         let t0 = Date()
         AppLogger.shared.info(
-            "scan start film=\(film.name) base=\(base) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
+            "scan start film=\(film.name) base=\(effectiveBase) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
             category: "scan"
         )
 
@@ -487,7 +489,7 @@ public final class ScannerManager: ObservableObject {
                 defer { dev.close() }
                 let link = dev.link()
                 let opt = ScanOptions(
-                    base: base,
+                    base: effectiveBase,
                     ir: ir,
                     film: film,
                     recalibrate: recalibrate,
@@ -532,17 +534,19 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
-    public func calibrate(film: FilmKind, base: UInt32, ir: Bool, ignoreLamp: Bool = false) {
+    public func calibrate(film: FilmKind, base: UInt32 = 16, ir: Bool, ignoreLamp: Bool = false) {
         guard operation == .idle else { return }
+        let effectiveBase: UInt32 = 16
+        _ = base
         operation = .calibrating
         stopFlag = AtomicFlag(false)
-        statusText = "Calibrating (\(film.name), base \(base)\(ir ? "+IR" : ""))..."
+        statusText = "Calibrating (\(film.name), base \(effectiveBase)\(ir ? "+IR" : ""))..."
         opActive = true
 
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let flag = self.stopFlag
         let t0 = Date()
-        AppLogger.shared.info("calibration start film=\(film.name) base=\(base) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
+        AppLogger.shared.info("calibration start film=\(film.name) base=\(effectiveBase) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
 
         usbQueue.async { [weak self] in
             defer {
@@ -569,7 +573,7 @@ public final class ScannerManager: ObservableObject {
                         self?.statusText = msg
                     }
                 }
-                let session = try SessionOps.setupSession(link, eeprom: eep, base: base, ir: ir, timeoutMs: 2000, out: logOut)
+                let session = try SessionOps.setupSession(link, eeprom: eep, base: effectiveBase, ir: ir, timeoutMs: 2000, out: logOut)
                 let td = TeardownGuard(link: link, st: session.st, timeoutMs: 2000)
                 defer {
                     _ = try? td.finish()
@@ -584,7 +588,7 @@ public final class ScannerManager: ObservableObject {
                     category: "scan"
                 )
                 Task { @MainActor [weak self] in
-                    self?.appendLog("Calibration saved (\(film.name) base \(base)\(ir ? "+IR" : ""))")
+                    self?.appendLog("Calibration saved (\(film.name) base \(effectiveBase)\(ir ? "+IR" : ""))")
                     self?.statusText = "Calibration saved"
                 }
             } catch {

@@ -84,6 +84,8 @@ struct AppTests {
         let store = SettingsStore(paths: paths)
 
         var s = store.loadSettings()
+        #expect(s.lastBase == 16)
+        #expect(s.effectiveBase == 16)
         #expect(s.resolvedExportDir == s.resolvedWorkDir)
         #expect(!s.hasCustomExportDir)
         s.lastFilm = "bw"
@@ -99,8 +101,18 @@ struct AppTests {
         #expect(reloaded.frameFormat == .half)
         #expect(reloaded.colorEngine == .psi24)
         #expect(reloaded.colourLock == true)
+        #expect(reloaded.lastBase == 16)
+        #expect(reloaded.effectiveBase == 16)
         #expect(reloaded.hasCustomExportDir)
         #expect(reloaded.resolvedExportDir.standardizedFileURL == customExport.standardizedFileURL)
+
+        // Legacy settings.json with lastBase: 8 decodes cleanly and normalizes to Base 16
+        var legacy = reloaded
+        legacy.lastBase = 8
+        try store.saveSettings(legacy)
+        let upgraded = store.loadSettings()
+        #expect(upgraded.lastBase == 16)
+        #expect(upgraded.effectiveBase == 16)
 
         try store.appendFirmwareLoad(FirmwareLoadRecord(scannerModel: "F-135+", serial: 12345, source: "Pakon_F135_64.hex", kind: "hex", sha256: "deadbeef"))
         let hist = store.loadFirmwareHistory()

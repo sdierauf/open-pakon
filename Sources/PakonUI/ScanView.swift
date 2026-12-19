@@ -6,7 +6,6 @@ import PakonProto
 @MainActor
 private final class ScanLocalState: ObservableObject {
     @Published var selectedFilm: FilmKind = .c41
-    @Published var selectedBase: UInt32 = 8
     @Published var irEnabled: Bool = true
     @Published var stripMode: Bool = false
     @Published var recalibrate: Bool = false
@@ -29,12 +28,6 @@ public struct ScanView: View {
         (.slide, "Slide (E-6)"),
     ]
 
-    private let baseOptions: [(UInt32, String)] = [
-        (4, "Base 4 (1000px)"),
-        (8, "Base 8 (1500px)"),
-        (16, "Base 16 (2000px)"),
-    ]
-
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
@@ -45,23 +38,23 @@ public struct ScanView: View {
                 }
 
                 BrutalCard("Scan Settings & Controls") {
-                    HStack(alignment: .top, spacing: 16) {
-                        VStack(alignment: .leading, spacing: 6) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack {
                             Text("FILM TYPE")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                                 .foregroundColor(BrutalTheme.ink)
-                            BrutalSegmentedControl(options: filmOptions, selection: $local.selectedFilm)
+                            Spacer()
+                            Text("MAX RES · BASE 16 (2000px)")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.muted)
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(BrutalTheme.surface2)
+                                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
                         }
-                        .frame(maxWidth: .infinity)
-
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("RESOLUTION")
-                                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
-                            BrutalSegmentedControl(options: baseOptions, selection: $local.selectedBase)
-                        }
-                        .frame(maxWidth: .infinity)
+                        BrutalSegmentedControl(options: filmOptions, selection: $local.selectedFilm)
                     }
+                    .frame(maxWidth: .infinity)
 
                     HStack(spacing: 20) {
                         BrutalCheckbox("Infrared Dust Channel (IR)", isOn: $local.irEnabled)
@@ -78,12 +71,12 @@ public struct ScanView: View {
 
                         BrutalButton(scanning ? "Scanning..." : "Start Scan", kind: .primary, disabled: !warm || busy) {
                             app.settings.lastFilm = local.selectedFilm.name
-                            app.settings.lastBase = Int(local.selectedBase)
+                            app.settings.lastBase = 16
                             app.settings.lastIce = local.irEnabled
                             app.saveSettings()
                             app.scanner.startScan(
                                 film: local.selectedFilm,
-                                base: local.selectedBase,
+                                base: 16,
                                 ir: local.irEnabled,
                                 strips: local.stripMode,
                                 recalibrate: local.recalibrate,
@@ -105,7 +98,7 @@ public struct ScanView: View {
                         BrutalButton("Calibrate", kind: .normal, disabled: !warm || busy) {
                             app.scanner.calibrate(
                                 film: local.selectedFilm,
-                                base: local.selectedBase,
+                                base: 16,
                                 ir: local.irEnabled,
                                 ignoreLamp: local.ignoreLamp
                             )
@@ -193,7 +186,6 @@ public struct ScanView: View {
         .onAppear {
             if !local.didInitFromSettings {
                 local.selectedFilm = app.settings.filmKind
-                local.selectedBase = UInt32(app.settings.lastBase)
                 local.irEnabled = app.settings.lastIce
                 local.didInitFromSettings = true
             }

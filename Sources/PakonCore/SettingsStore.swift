@@ -21,7 +21,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lastFilm: String = "c41",
         lastFormat: String = "full",
         lastEngine: String = "psi3",
-        lastBase: Int = 8,
+        lastBase: Int = 16,
         lastIce: Bool = true,
         lastExportFormats: [String] = ["jpeg", "contact"],
         rawBorders: Bool = false,
@@ -72,6 +72,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         return s.isEmpty ? [.jpeg] : s
     }
 
+    public var effectiveBase: UInt32 {
+        16
+    }
+
     public var parsedLogLevel: LogLevel {
         LogLevel(name: logLevel) ?? .debug
     }
@@ -112,6 +116,7 @@ public final class SettingsStore: @unchecked Sendable {
             return def
         }
         if s.workDir.isEmpty { s.workDir = paths.defaultWorkDir.path }
+        s.lastBase = 16
         return s
     }
 
