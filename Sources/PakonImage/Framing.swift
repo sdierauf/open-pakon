@@ -57,12 +57,13 @@ public enum Framing {
 
     public static func profile(ribbon: ImageU16, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
         guard block > 0 else { return [] }
-        let r0 = max(0, rowRange?.lowerBound ?? 0)
-        let r1 = min(ribbon.rows, rowRange?.upperBound ?? ribbon.rows)
-        let availRows = max(0, r1 - r0)
+        let r0 = max(0, min(rowRange?.lowerBound ?? 0, ribbon.rows))
+        let r1 = max(r0, min(rowRange?.upperBound ?? ribbon.rows, ribbon.rows))
+        let availRows = r1 - r0
         let n = availRows / block
         guard n > 0 else { return [] }
-        let rowCount = ribbon.cols * 3
+        let rowCount = ribbon.cols * ribbon.channels
+        guard rowCount > 0 else { return [] }
         let rowStrideBytes = rowCount * 2
         var out = [Int](unsafeUninitializedCapacity: n) { _, initializedCount in
             initializedCount = n
@@ -295,7 +296,9 @@ public enum Framing {
     public static func frameGrid(ribbon: ImageU16, rowRange: Range<Int>? = nil, positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
         let (block, length, pitch) = geometry(width: ribbon.cols, format: format)
         let starts = place(profile(ribbon: ribbon, rowRange: rowRange, block: block, positive: positive), plen: length / block, pitch: pitch / block)
-        let rows = rowRange?.count ?? ribbon.rows
+        let r0 = max(0, min(rowRange?.lowerBound ?? 0, ribbon.rows))
+        let r1 = max(r0, min(rowRange?.upperBound ?? ribbon.rows, ribbon.rows))
+        let rows = r1 - r0
         let maxStart = max(0, rows - length)
         var s = starts.map { min(max($0 * block, 0), maxStart) }
         s = Array(Set(s)).sorted()
@@ -307,7 +310,9 @@ public enum Framing {
         let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
         let (block, length, pitch) = geometry(width: cols, format: format)
         let starts = place(profile(mapped: mapped, rowRange: rowRange, block: block, positive: positive), plen: length / block, pitch: pitch / block)
-        let rows = rowRange?.count ?? rowsTotal
+        let r0 = max(0, min(rowRange?.lowerBound ?? 0, rowsTotal))
+        let r1 = max(r0, min(rowRange?.upperBound ?? rowsTotal, rowsTotal))
+        let rows = r1 - r0
         let maxStart = max(0, rows - length)
         var s = starts.map { min(max($0 * block, 0), maxStart) }
         s = Array(Set(s)).sorted()

@@ -148,11 +148,11 @@ public struct NpyArray {
         let ow = max(1, chW / f)
         let fy = min(f, chH)
         let fx = min(f, chW)
-        let area = UInt32(fy * fx)
+        let area = UInt64(fy) * UInt64(fx)
         let halfArea = area / 2
         var out = ImageU16(uninitializedRows: oh, cols: ow, channels: ch)
         let accCount = ow * ch
-        var acc = [UInt32](repeating: 0, count: accCount)
+        var acc = [UInt64](repeating: 0, count: accCount)
         let rowStrideBytes = rowStride * 2
         let colStartBytes = x0 * ch * 2
         data.withUnsafeBytes { raw in
@@ -165,20 +165,20 @@ public struct NpyArray {
                     if ch == 3 {
                         let blockStrideBytes = f * 6
                         for oy in 0..<oh {
-                            memset(accPtr, 0, accCount * MemoryLayout<UInt32>.stride)
+                            memset(accPtr, 0, accCount * MemoryLayout<UInt64>.stride)
                             let sy0 = y0 + oy * f
                             for dy in 0..<fy {
                                 let rowPtr = srcBase.advanced(by: (sy0 + dy) * rowStrideBytes + colStartBytes)
                                 for ox in 0..<ow {
                                     let blkPtr = rowPtr.advanced(by: ox * blockStrideBytes)
-                                    var s0: UInt32 = 0
-                                    var s1: UInt32 = 0
-                                    var s2: UInt32 = 0
+                                    var s0: UInt64 = 0
+                                    var s1: UInt64 = 0
+                                    var s2: UInt64 = 0
                                     var byteOff = 0
                                     for _ in 0..<fx {
-                                        s0 &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self))
-                                        s1 &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self))
-                                        s2 &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self))
+                                        s0 &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self))
+                                        s1 &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self))
+                                        s2 &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self))
                                         byteOff &+= 6
                                     }
                                     let ap = ox * 3
@@ -196,7 +196,7 @@ public struct NpyArray {
                         let pxBytes = ch * 2
                         let blockStrideBytes = f * pxBytes
                         for oy in 0..<oh {
-                            memset(accPtr, 0, accCount * MemoryLayout<UInt32>.stride)
+                            memset(accPtr, 0, accCount * MemoryLayout<UInt64>.stride)
                             let sy0 = y0 + oy * f
                             for dy in 0..<fy {
                                 let rowPtr = srcBase.advanced(by: (sy0 + dy) * rowStrideBytes + colStartBytes)
@@ -206,7 +206,7 @@ public struct NpyArray {
                                     for dx in 0..<fx {
                                         let pBytes = dx * pxBytes
                                         for k in 0..<ch {
-                                            accPtr[ap + k] &+= UInt32(blkPtr.loadUnaligned(fromByteOffset: pBytes &+ k &* 2, as: UInt16.self))
+                                            accPtr[ap + k] &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: pBytes &+ k &* 2, as: UInt16.self))
                                         }
                                     }
                                 }
@@ -296,11 +296,15 @@ public enum Npy {
         guard let shapeRaw = matchField(hdrStr, regex: shapeRegex) else {
             throw PakonImageError.message("npy: missing shape")
         }
-        let shape = shapeRaw
-            .split(separator: ",")
-            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .compactMap(Int.init)
+        var shape: [Int] = []
+        for part in shapeRaw.split(separator: ",") {
+            let s = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            if s.isEmpty { continue }
+            guard let dim = Int(s), dim >= 0 else {
+                throw PakonImageError.message("npy: invalid shape")
+            }
+            shape.append(dim)
+        }
         return (descr, fortran, shape, payloadOffset)
     }
 
@@ -331,15 +335,23 @@ public enum Npy {
             throw PakonImageError.message("\(url.path): expected 3D shape, got \(arr.shape)")
         }
         let (h, w, c) = (arr.shape[0], arr.shape[1], arr.shape[2])
-        let count = h * w * c
-        guard arr.payloadCountBytes >= count * 2 else {
+        guard h >= 0, w >= 0, c >= 0 else {
+            throw PakonImageError.message("npy: invalid shape")
+        }
+        let (hw, ov1) = h.multipliedReportingOverflow(by: w)
+        let (count, ov2) = hw.multipliedReportingOverflow(by: c)
+        let (byteCount, ov3) = count.multipliedReportingOverflow(by: 2)
+        guard !ov1, !ov2, !ov3 else {
+            throw PakonImageError.message("npy: invalid shape")
+        }
+        guard arr.payloadCountBytes >= byteCount else {
             throw PakonImageError.message("\(url.path): truncated payload")
         }
         let out = [UInt16](unsafeUninitializedCapacity: count) { dst, initializedCount in
             if count > 0, let dstBase = dst.baseAddress {
                 arr.data.withUnsafeBytes { raw in
                     let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
-                    memcpy(dstBase, src, count * 2)
+                    memcpy(dstBase, src, byteCount)
                 }
             }
             initializedCount = count
@@ -356,15 +368,22 @@ public enum Npy {
             throw PakonImageError.message("\(url.path): expected 2D shape, got \(arr.shape)")
         }
         let (h, w) = (arr.shape[0], arr.shape[1])
-        let count = h * w
-        guard arr.payloadCountBytes >= count * 2 else {
+        guard h >= 0, w >= 0 else {
+            throw PakonImageError.message("npy: invalid shape")
+        }
+        let (count, ov1) = h.multipliedReportingOverflow(by: w)
+        let (byteCount, ov2) = count.multipliedReportingOverflow(by: 2)
+        guard !ov1, !ov2 else {
+            throw PakonImageError.message("npy: invalid shape")
+        }
+        guard arr.payloadCountBytes >= byteCount else {
             throw PakonImageError.message("\(url.path): truncated payload")
         }
         let out = [UInt16](unsafeUninitializedCapacity: count) { dst, initializedCount in
             if count > 0, let dstBase = dst.baseAddress {
                 arr.data.withUnsafeBytes { raw in
                     let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
-                    memcpy(dstBase, src, count * 2)
+                    memcpy(dstBase, src, byteCount)
                 }
             }
             initializedCount = count
@@ -377,15 +396,29 @@ public enum Npy {
         guard arr.descr == "<f4" else {
             throw PakonImageError.message("\(url.path): expected <f4, got \(arr.descr)")
         }
-        let count = arr.shape.reduce(1, *)
-        guard arr.payloadCountBytes >= count * 4 else {
+        var count = 1
+        for dim in arr.shape {
+            guard dim >= 0 else {
+                throw PakonImageError.message("npy: invalid shape")
+            }
+            let (next, ov) = count.multipliedReportingOverflow(by: dim)
+            guard !ov else {
+                throw PakonImageError.message("npy: invalid shape")
+            }
+            count = next
+        }
+        let (byteCount, ovBytes) = count.multipliedReportingOverflow(by: 4)
+        guard !ovBytes else {
+            throw PakonImageError.message("npy: invalid shape")
+        }
+        guard arr.payloadCountBytes >= byteCount else {
             throw PakonImageError.message("\(url.path): truncated payload")
         }
         return [Float](unsafeUninitializedCapacity: count) { dst, initializedCount in
             if count > 0, let dstBase = dst.baseAddress {
                 arr.data.withUnsafeBytes { raw in
                     let src = raw.baseAddress!.advanced(by: arr.payloadOffset)
-                    memcpy(dstBase, src, count * 4)
+                    memcpy(dstBase, src, byteCount)
                 }
             }
             initializedCount = count
@@ -402,14 +435,15 @@ public enum Npy {
             throw PakonImageError.message("\(url.path): expected 3D shape")
         }
         let (h, w, c) = (arr.shape[0], arr.shape[1], arr.shape[2])
-        let clamped = max(0, rowRange.lowerBound)..<min(h, rowRange.upperBound)
-        let outH = max(0, clamped.count)
+        let y0 = max(0, min(rowRange.lowerBound, h))
+        let y1 = max(y0, min(rowRange.upperBound, h))
+        let outH = y1 - y0
         let count = outH * w * c
         if outH == 0 {
             return ImageU16(rows: 0, cols: w, channels: c)
         }
         let rowStrideBytes = w * c * 2
-        let byteStart = arr.payloadOffset + clamped.lowerBound * rowStrideBytes
+        let byteStart = arr.payloadOffset + y0 * rowStrideBytes
         guard arr.data.count >= byteStart + count * 2 else {
             throw PakonImageError.message("\(url.path): truncated slice")
         }
@@ -435,13 +469,14 @@ public enum Npy {
             throw PakonImageError.message("\(url.path): expected 2D shape")
         }
         let (h, w) = (arr.shape[0], arr.shape[1])
-        let clamped = max(0, rowRange.lowerBound)..<min(h, rowRange.upperBound)
-        let outH = max(0, clamped.count)
+        let y0 = max(0, min(rowRange.lowerBound, h))
+        let y1 = max(y0, min(rowRange.upperBound, h))
+        let outH = y1 - y0
         if outH == 0 {
             return PlaneU16(rows: 0, cols: w)
         }
         let count = outH * w
-        let byteStart = arr.payloadOffset + clamped.lowerBound * w * 2
+        let byteStart = arr.payloadOffset + y0 * w * 2
         guard arr.data.count >= byteStart + count * 2 else {
             throw PakonImageError.message("\(url.path): truncated slice")
         }

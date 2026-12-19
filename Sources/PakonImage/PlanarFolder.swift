@@ -17,9 +17,13 @@ public enum PlanarFolder {
         }
         let headerLen = u32(0), w = u32(4), h = u32(8), bpp = u32(12)
         guard headerLen == 16, bpp == 48, w > 0, h > 0 else { return false }
+        let (wh, ov1) = w.multipliedReportingOverflow(by: h)
+        let (bytes, ov2) = wh.multipliedReportingOverflow(by: 6)
+        let (total, ov3) = bytes.addingReportingOverflow(16)
+        guard !ov1, !ov2, !ov3 else { return false }
         let attrs = try? FileManager.default.attributesOfItem(atPath: url.path)
         let size = (attrs?[.size] as? NSNumber)?.int64Value ?? 0
-        return size == Int64(16 + w * h * 6)
+        return size == Int64(total)
     }
 
     public static func rawFiles(in dir: URL) -> [URL] {
@@ -40,6 +44,68 @@ public enum PlanarFolder {
         rawFiles(in: dir).filter(isPlanar)
     }
 
+    private static func readHeader(_ url: URL) throws -> (w: Int, h: Int, totalBytes: Int) {
+        let fh = try FileHandle(forReadingFrom: url)
+        defer { try? fh.close() }
+        guard let hdr = try fh.read(upToCount: 16), hdr.count == 16 else {
+            throw PakonImageError.message("\(url.path): truncated planar raw")
+        }
+        func u32(_ i: Int) -> Int {
+            Int(UInt32(hdr[i]) | (UInt32(hdr[i + 1]) << 8) | (UInt32(hdr[i + 2]) << 16) | (UInt32(hdr[i + 3]) << 24))
+        }
+        let headerLen = u32(0), w = u32(4), h = u32(8), bpp = u32(12)
+        guard headerLen == 16, bpp == 48, w > 0, h > 0 else {
+            throw PakonImageError.message("\(url.path): invalid planar raw header")
+        }
+        let (wh, ov1) = w.multipliedReportingOverflow(by: h)
+        let (bytes, ov2) = wh.multipliedReportingOverflow(by: 6)
+        let (total, ov3) = bytes.addingReportingOverflow(16)
+        guard !ov1, !ov2, !ov3 else {
+            throw PakonImageError.message("\(url.path): invalid planar raw header")
+        }
+        return (w, h, total)
+    }
+
+    private static func decodePlanarData(
+        _ data: Data,
+        w: Int,
+        h: Int,
+        dstBase: UnsafeMutablePointer<UInt16>,
+        dstCols: Int
+    ) {
+        let planeBytes = w * h * 2
+        let srcRowBytes = w * 2
+        let dstRowWords = dstCols * 3
+        let copyCols = min(w, dstCols)
+        let padWords = (dstCols - copyCols) * 3
+        data.withUnsafeBytes { raw in
+            guard let srcBase = raw.baseAddress else { return }
+            let rPlane = srcBase.advanced(by: 16)
+            let gPlane = rPlane.advanced(by: planeBytes)
+            let bPlane = gPlane.advanced(by: planeBytes)
+            parallelRows(h) { y in
+                let srcRowByteOff = y * srcRowBytes
+                let dstRow = dstBase.advanced(by: y * dstRowWords)
+                let rRow = rPlane.advanced(by: srcRowByteOff)
+                let gRow = gPlane.advanced(by: srcRowByteOff)
+                let bRow = bPlane.advanced(by: srcRowByteOff)
+                for x in 0..<copyCols {
+                    let bOff = x &* 2
+                    let rv = UInt32(rRow.loadUnaligned(fromByteOffset: bOff, as: UInt16.self))
+                    let gv = UInt32(gRow.loadUnaligned(fromByteOffset: bOff, as: UInt16.self))
+                    let bv = UInt32(bRow.loadUnaligned(fromByteOffset: bOff, as: UInt16.self))
+                    let d = x &* 3
+                    dstRow[d] = UInt16(min(4 &* rv &+ 300, 65535))
+                    dstRow[d &+ 1] = UInt16(min(4 &* gv &+ 300, 65535))
+                    dstRow[d &+ 2] = UInt16(min(4 &* bv &+ 300, 65535))
+                }
+                if padWords > 0 {
+                    memset(dstRow.advanced(by: copyCols * 3), 0, padWords * MemoryLayout<UInt16>.stride)
+                }
+            }
+        }
+    }
+
     public static func decodePlanar(_ url: URL) throws -> ImageU16 {
         let data = try Data(contentsOf: url)
         guard data.count >= 16 else {
@@ -49,21 +115,19 @@ public enum PlanarFolder {
             Int(UInt32(data[i]) | (UInt32(data[i + 1]) << 8) | (UInt32(data[i + 2]) << 16) | (UInt32(data[i + 3]) << 24))
         }
         let headerLen = u32(0), w = u32(4), h = u32(8), bpp = u32(12)
-        guard headerLen == 16, bpp == 48, data.count == 16 + w * h * 6 else {
+        guard headerLen == 16, bpp == 48, w > 0, h > 0 else {
             throw PakonImageError.message("\(url.path): invalid planar raw header")
         }
-        var out = ImageU16(rows: h, cols: w, channels: 3)
-        let planeBytes = w * h * 2
-        data.withUnsafeBytes { raw in
-            for c in 0..<3 {
-                let pOff = 16 + c * planeBytes
-                for i in 0..<(w * h) {
-                    let lo = UInt16(raw[pOff + 2 * i])
-                    let hi = UInt16(raw[pOff + 2 * i + 1])
-                    let v14 = UInt32(lo | (hi << 8))
-                    out.data[3 * i + c] = UInt16(min(4 * v14 + 300, 65535))
-                }
-            }
+        let (wh, ov1) = w.multipliedReportingOverflow(by: h)
+        let (bytes, ov2) = wh.multipliedReportingOverflow(by: 6)
+        let (total, ov3) = bytes.addingReportingOverflow(16)
+        guard !ov1, !ov2, !ov3, data.count == total else {
+            throw PakonImageError.message("\(url.path): invalid planar raw header")
+        }
+        var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
+        out.data.withUnsafeMutableBufferPointer { dst in
+            guard let dstBase = dst.baseAddress else { return }
+            decodePlanarData(data, w: w, h: h, dstBase: dstBase, dstCols: w)
         }
         return out
     }
@@ -80,32 +144,48 @@ public enum PlanarFolder {
         }
         progress?("Decoding planar RAWs", 0.05)
 
-        var decoded: [ImageU16] = []
-        decoded.reserveCapacity(files.count)
-        for (i, u) in files.enumerated() {
-            decoded.append(try decodePlanar(u))
-            progress?("Decoded \(i + 1)/\(files.count)", 0.05 + 0.45 * Double(i + 1) / Double(files.count))
+        var headers: [(url: URL, w: Int, h: Int, totalBytes: Int)] = []
+        headers.reserveCapacity(files.count)
+        var targetWidth = 0
+        var totalRows = 0
+        for u in files {
+            let hdr = try readHeader(u)
+            let (nextRows, ov) = totalRows.addingReportingOverflow(hdr.h)
+            guard !ov else {
+                throw PakonImageError.message("\(u.path): combined planar height overflow")
+            }
+            headers.append((u, hdr.w, hdr.h, hdr.totalBytes))
+            if hdr.w > targetWidth { targetWidth = hdr.w }
+            totalRows = nextRows
         }
+        if targetWidth == 0 { targetWidth = 2000 }
 
-        let targetWidth = decoded.map(\.cols).max() ?? 2000
-        let totalRows = decoded.reduce(0) { $0 + $1.rows }
-        var ribbon = ImageU16(rows: totalRows, cols: targetWidth, channels: 3)
+        var ribbon = ImageU16(uninitializedRows: totalRows, cols: targetWidth, channels: 3)
         var boxes: [[Int]] = []
+        boxes.reserveCapacity(headers.count)
         var cursorRow = 0
 
-        for img in decoded {
-            let y0 = cursorRow
-            let y1 = cursorRow + img.rows
-            boxes.append([y0, 0, y1, targetWidth])
-            let copyCols = min(img.cols, targetWidth)
-            for y in 0..<img.rows {
-                for x in 0..<copyCols {
-                    for c in 0..<3 {
-                        ribbon[y0 + y, x, c] = img[y, x, c]
-                    }
+        try ribbon.data.withUnsafeMutableBufferPointer { dst in
+            guard let dstBase = dst.baseAddress else { return }
+            let rowWords = targetWidth * 3
+            for (i, item) in headers.enumerated() {
+                let data = try Data(contentsOf: item.url, options: .mappedIfSafe)
+                guard data.count == item.totalBytes else {
+                    throw PakonImageError.message("\(item.url.path): invalid planar raw size")
                 }
+                let y0 = cursorRow
+                let y1 = cursorRow + item.h
+                boxes.append([y0, 0, y1, targetWidth])
+                decodePlanarData(
+                    data,
+                    w: item.w,
+                    h: item.h,
+                    dstBase: dstBase.advanced(by: y0 * rowWords),
+                    dstCols: targetWidth
+                )
+                cursorRow = y1
+                progress?("Decoded \(i + 1)/\(headers.count)", 0.05 + 0.45 * Double(i + 1) / Double(headers.count))
             }
-            cursorRow = y1
         }
 
         try FileManager.default.createDirectory(at: env.tempDir, withIntermediateDirectories: true)

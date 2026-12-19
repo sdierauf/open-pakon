@@ -29,10 +29,13 @@ public enum Fallback {
         let isCached = lut.count == Colour.cachedC41Lut.count &&
             lut.withUnsafeBufferPointer { $0.baseAddress } == Colour.cachedC41Lut.withUnsafeBufferPointer { $0.baseAddress }
         let srgbLut = isCached ? cachedC41SrgbU16Lut : makeSrgbU16Lut(from: lut)
-        let maxIdx = Float(max(0, srgbLut.count - 1))
-        let s0 = 16383.0 / base[0]
-        let s1 = 16383.0 / base[1]
-        let s2 = 16383.0 / base[2]
+        guard !srgbLut.isEmpty, base.count >= 3 else {
+            return ImageU16(rows: h, cols: w, channels: 3)
+        }
+        let maxIdx = Float(srgbLut.count - 1)
+        let s0 = 16383.0 / max(base[0], 1e-6)
+        let s1 = 16383.0 / max(base[1], 1e-6)
+        let s2 = 16383.0 / max(base[2], 1e-6)
 
         var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
         rgb.data.withUnsafeBufferPointer { srcBuf in

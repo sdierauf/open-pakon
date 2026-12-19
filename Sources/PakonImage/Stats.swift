@@ -84,22 +84,25 @@ public struct ImageU16: Equatable {
     }
 
     public func sliceRows(_ range: Range<Int>) -> ImageU16 {
-        let clamped = max(0, range.lowerBound)..<min(rows, range.upperBound)
-        let h = max(0, clamped.count)
+        let y0 = max(0, min(range.lowerBound, rows))
+        let y1 = max(y0, min(range.upperBound, rows))
+        let h = y1 - y0
         guard h > 0, cols > 0, channels > 0 else {
             return ImageU16(rows: 0, cols: cols, channels: channels)
         }
         let stride = cols * channels
-        let start = clamped.lowerBound * stride
-        let end = clamped.upperBound * stride
+        let start = y0 * stride
+        let end = y1 * stride
         return ImageU16(rows: h, cols: cols, channels: channels, data: Array(data[start..<end]))
     }
 
     public func slice(yRange: Range<Int>, xRange: Range<Int>) -> ImageU16 {
-        let ys = max(0, yRange.lowerBound)..<min(rows, yRange.upperBound)
-        let xs = max(0, xRange.lowerBound)..<min(cols, xRange.upperBound)
-        let nh = max(0, ys.count)
-        let nw = max(0, xs.count)
+        let y0 = max(0, min(yRange.lowerBound, rows))
+        let y1 = max(y0, min(yRange.upperBound, rows))
+        let x0 = max(0, min(xRange.lowerBound, cols))
+        let x1 = max(x0, min(xRange.upperBound, cols))
+        let nh = y1 - y0
+        let nw = x1 - x0
         if nh == 0 || nw == 0 { return ImageU16(rows: nh, cols: nw, channels: channels) }
         var out = ImageU16(uninitializedRows: nh, cols: nw, channels: channels)
         let rowWords = nw * channels
@@ -107,12 +110,12 @@ public struct ImageU16: Equatable {
         data.withUnsafeBufferPointer { src in
             out.data.withUnsafeMutableBufferPointer { dst in
                 guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
-                if nw == cols && xs.lowerBound == 0 {
-                    memcpy(dBase, sBase.advanced(by: ys.lowerBound * srcStride), nh * rowWords * MemoryLayout<UInt16>.stride)
+                if nw == cols && x0 == 0 {
+                    memcpy(dBase, sBase.advanced(by: y0 * srcStride), nh * rowWords * MemoryLayout<UInt16>.stride)
                 } else {
                     let rowBytes = rowWords * MemoryLayout<UInt16>.stride
                     for dy in 0..<nh {
-                        let srcOff = (ys.lowerBound + dy) * srcStride + xs.lowerBound * channels
+                        let srcOff = (y0 + dy) * srcStride + x0 * channels
                         let dstOff = dy * rowWords
                         memcpy(dBase.advanced(by: dstOff), sBase.advanced(by: srcOff), rowBytes)
                     }

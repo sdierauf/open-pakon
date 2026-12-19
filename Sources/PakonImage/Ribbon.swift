@@ -86,7 +86,7 @@ public enum RibbonBuilder {
             ?? sidecarLayout
             ?? raw.withSamples { Decode.detectRowLayout($0) }
 
-        guard let layout = detectedLayout else {
+        guard let layout = detectedLayout, layout.rowSamples > 0, layout.width > 0 else {
             throw PakonImageError.message("could not detect the row layout of this raw (no known stride matched); set PAKON_LINEWIDTH (+ PAKON_IR_LANE=0/1) to force")
         }
 

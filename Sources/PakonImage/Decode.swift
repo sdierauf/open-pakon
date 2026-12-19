@@ -338,7 +338,7 @@ public enum Decode {
     private static func bestLeadFromGrads(ga: [Float], ref: RefGradStats, range rngIn: Int) -> Int {
         let gRows = ref.gRows
         let nCols = ref.nCols
-        let rng = min(rngIn, gRows / 4)
+        let rng = max(0, min(rngIn, gRows / 4))
         guard gRows > 2 * rng, nCols > 0 else { return 0 }
 
         let winRows = gRows - 2 * rng
@@ -415,10 +415,10 @@ public enum Decode {
 
     public static func vlead(ch: PlaneU16, ref: PlaneU16, range rngIn: Int = 40) -> Int {
         let nRows = ch.rows
-        guard nRows > 1, ch.cols > 0 else { return 0 }
+        guard nRows > 1, ch.cols > 0, ref.rows >= nRows, ref.cols >= ch.cols else { return 0 }
         let gRows = nRows - 1
         let nCols = (ch.cols + 2) / 3
-        let rng = min(rngIn, gRows / 4)
+        let rng = max(0, min(rngIn, gRows / 4))
         guard gRows > 2 * rng else { return 0 }
 
         var gr = [Float](unsafeUninitializedCapacity: gRows * nCols) { _, initializedCount in
@@ -478,7 +478,7 @@ public enum Decode {
                     }
                 } else {
                     for k in 0..<nCols {
-                        dst[k] = Float(srcRow[(9 * k + c + marker) % rowSamples]) + 50.0
+                        dst[k] = Float(srcRow[(9 * k + startCol) % rowSamples]) + 50.0
                     }
                 }
             }
@@ -858,7 +858,7 @@ public enum Decode {
         offsets.reserveCapacity(nBytes / rowBytes)
         var resyncs = 0
         var glitches = 0
-        var cursor = ((initialMarkerCol % rowBytes) * 2) % rowBytes
+        var cursor = posMod(initialMarkerCol * 2, rowBytes)
 
         while cursor + rowBytes <= nBytes {
             if hasMarker(rawBytes, cursor) {
@@ -917,27 +917,30 @@ public enum Decode {
                 return cnt <= 4
             }
 
-            func findSlip(checkSanity: Bool) -> Int? {
+            func findSlip() -> Int? {
+                var fallback: Int?
                 for pass in 0..<2 {
                     var d = pass == 0 ? 2 : 1
                     while d < rowBytes {
                         let candPlus = cursor + d
-                        if (prev == nil || candPlus > prev!) && markersOK(candPlus) && (!checkSanity || lowByteSane(candPlus)) {
-                            return candPlus
+                        if (prev == nil || candPlus > prev!) && markersOK(candPlus) {
+                            if lowByteSane(candPlus) { return candPlus }
+                            if fallback == nil { fallback = candPlus }
                         }
                         if cursor >= d {
                             let candMinus = cursor - d
-                            if (prev == nil || candMinus > prev!) && markersOK(candMinus) && (!checkSanity || lowByteSane(candMinus)) {
-                                return candMinus
+                            if (prev == nil || candMinus > prev!) && markersOK(candMinus) {
+                                if lowByteSane(candMinus) { return candMinus }
+                                if fallback == nil { fallback = candMinus }
                             }
                         }
                         d += 2
                     }
                 }
-                return nil
+                return fallback
             }
 
-            if let cand = findSlip(checkSanity: true) ?? findSlip(checkSanity: false) {
+            if let cand = findSlip() {
                 resyncs += 1
                 offsets.append(cand)
                 cursor = cand + rowBytes

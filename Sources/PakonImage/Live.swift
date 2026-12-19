@@ -33,7 +33,9 @@ public struct LiveConfig {
 public final class LiveStrip: LiveTap, @unchecked Sendable {
     public static let targetHeight = 200
     public static let maxCols = 2800
-    private static let autoDetectMinBytes = 400 * 1024
+    private static let autoDetectMinBytes = 800 * 1024
+    private static let maxDetectSamples = 4_000_000
+    private static let maxDetectBytes = maxDetectSamples * 2
 
     private static let cachedRpdTable: Table3D = {
         let data = try! PakonImageResources.loadData("rpd.srgb52.u8")
@@ -45,6 +47,7 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     private let lock = NSLock()
     private var cfg: LiveConfig
     private var autoDetect = false
+    private var detectBytesSeen = 0
     private var nextDetectBytes = autoDetectMinBytes
     private var width = 0
     private var ds = 1
@@ -126,6 +129,8 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
             negMatrix: negMat
         )
         autoDetect = false
+        detectBytesSeen = 0
+        nextDetectBytes = Self.autoDetectMinBytes
         pending.removeAll(keepingCapacity: true)
         initGeometry()
     }
@@ -182,28 +187,48 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
 
-        pending.append(chunk)
         if cfg.rowSamples == 0 {
-            if autoDetect && pending.count >= nextDetectBytes {
-                let sampleCount = pending.count / 2
-                var samples = [UInt16](repeating: 0, count: sampleCount)
+            guard autoDetect else {
+                pending.removeAll(keepingCapacity: false)
+                return
+            }
+            pending.append(chunk)
+            detectBytesSeen += chunk.count
+            if pending.count > Self.maxDetectBytes {
+                let drop = ((pending.count - Self.maxDetectBytes) + 1) & ~1
+                pending = Data(pending.dropFirst(drop))
+            }
+            if detectBytesSeen >= nextDetectBytes && pending.count >= 2 {
+                let totalSamples = pending.count / 2
+                let sampleCount = min(totalSamples, Self.maxDetectSamples)
+                let byteOffset = (totalSamples - sampleCount) * 2
+                var samples = [UInt16](unsafeUninitializedCapacity: sampleCount) { _, initializedCount in
+                    initializedCount = sampleCount
+                }
                 pending.withUnsafeBytes { raw in
-                    _ = samples.withUnsafeMutableBytes { dst in
-                        memcpy(dst.baseAddress!, raw.baseAddress!, sampleCount * 2)
+                    guard let base = raw.baseAddress else { return }
+                    samples.withUnsafeMutableBytes { dst in
+                        if let dstBase = dst.baseAddress {
+                            memcpy(dstBase, base.advanced(by: byteOffset), sampleCount * 2)
+                        }
                     }
                 }
                 if let layout = samples.withUnsafeBufferPointer({ Decode.detectRowLayout($0) }) {
                     cfg.rowSamples = layout.rowSamples
                     cfg.irLane = layout.irLane
                     autoDetect = false
+                    detectBytesSeen = 0
+                    nextDetectBytes = Self.autoDetectMinBytes
                     initGeometry()
                 } else {
-                    nextDetectBytes = pending.count + Self.autoDetectMinBytes / 2
+                    nextDetectBytes = detectBytesSeen + Self.autoDetectMinBytes / 2
                     return
                 }
             } else {
                 return
             }
+        } else {
+            pending.append(chunk)
         }
 
         let rowBytes = cfg.rowSamples * 2
@@ -431,7 +456,7 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
             } else {
                 let computed = Self.liveRpdBalance(rgb: u16, matrix: mat, lut: lut)
                 lock.lock()
-                if geometryGen == curGen {
+                if geometryGen == curGen && (cachedBalance == nil || curSeq >= cachedBalanceSeq) {
                     cachedBalance = computed
                     cachedBalanceSeq = curSeq
                 }

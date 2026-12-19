@@ -88,7 +88,11 @@ public enum Strips {
             fputs("strips not used: version \(f.version), \(f.row_samples) samples per row (raw has \(rowSamples))\n", stderr)
             return nil
         }
-        let fed = f.strips.map { FedStrip(rows: $0.start..<$0.end, film: $0.film, dx: $0.dx ?? []) }
+        let fed = f.strips.map {
+            let lo = max(0, $0.start)
+            let hi = max(lo, $0.end)
+            return FedStrip(rows: lo..<hi, film: $0.film, dx: $0.dx ?? [])
+        }
         return plan(fed, rows: rows)
     }
 
@@ -144,7 +148,9 @@ public enum Strips {
         let (_, length, pitch) = Framing.geometry(width: rgb.cols, format: format)
         var starts: [Int] = []
         for st in strips {
-            let r = min(st.start, rows)..<min(st.end, rows)
+            let lo = max(0, min(st.start, rows))
+            let hi = max(lo, min(st.end, rows))
+            let r = lo..<hi
             if r.count < length { continue }
             let (s, _, _) = Framing.frameGrid(ribbon: rgb, rowRange: r, positive: positive, format: format)
             starts.append(contentsOf: s.map { $0 + r.lowerBound })
@@ -161,7 +167,9 @@ public enum Strips {
         let (_, length, pitch) = Framing.geometry(width: cols, format: format)
         var starts: [Int] = []
         for st in strips {
-            let r = min(st.start, rows)..<min(st.end, rows)
+            let lo = max(0, min(st.start, rows))
+            let hi = max(lo, min(st.end, rows))
+            let r = lo..<hi
             if r.count < length { continue }
             let (s, _, _) = Framing.frameGrid(mapped: mapped, rowRange: r, positive: positive, format: format)
             starts.append(contentsOf: s.map { $0 + r.lowerBound })

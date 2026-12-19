@@ -115,12 +115,14 @@ public enum Flat {
             throw PakonImageError.message("\(caller): no IR table")
         }
         let bright = flat.bright[3]
-        let end = flat.px0 + w
-        guard end <= bright.count else {
-            throw PakonImageError.message("\(caller): IR bright table too short (\(bright.count) < \(end))")
+        guard flat.px0 >= 0, w >= 0 else {
+            throw PakonImageError.message("\(caller): invalid flat field bounds (px0=\(flat.px0), width=\(w))")
+        }
+        guard flat.px0 <= bright.count, w <= bright.count - flat.px0 else {
+            throw PakonImageError.message("\(caller): IR bright table too short (\(bright.count) < \(flat.px0.addingReportingOverflow(w).partialValue))")
         }
         let ratio: Float?
-        if let d = flat.duties, let s = flat.scan_duties, d.count > 3, s.count > 3, s[3] > 0.0 {
+        if let d = flat.duties, let s = flat.scan_duties, d.count > 3, s.count > 3, d[3] > 0.0 && s[3] > 0.0 {
             ratio = Float(d[3] / s[3])
         } else {
             ratio = nil
@@ -153,6 +155,9 @@ public enum Flat {
         let lp = ff.line_px
         let px0 = ff.px0
         let nb = ff.black_px
+        guard px0 >= 0, nb >= 0, width >= 0 else {
+            throw PakonImageError.message("flat field has negative bounds (px0=\(px0), black_px=\(nb), width=\(width))")
+        }
         guard lp >= px0, lp - px0 == width else {
             throw PakonImageError.message("flat field covers \(lp - px0) columns, the scan has \(width)")
         }

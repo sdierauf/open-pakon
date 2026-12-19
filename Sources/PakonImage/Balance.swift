@@ -180,24 +180,49 @@ public enum BalanceEngine {
         var r2 = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in initializedCount = count }
         var lums = [Float](unsafeUninitializedCapacity: count) { _, initializedCount in initializedCount = count }
 
+        let fm = Colour.FastMatrix3x10(matrix)
         rgb.data.withUnsafeBufferPointer { buf in
-            guard let base = buf.baseAddress else { return }
-            var idx = 0
-            var y = 0
-            while y < h {
-                let rowOff = y * w * 3
-                var x = 0
-                while x < w {
-                    let o = rowOff + x * 3
-                    let v = Colour.rpd((Float(base[o]), Float(base[o + 1]), Float(base[o + 2])), matrix, lut)
-                    r0[idx] = v.0
-                    r1[idx] = v.1
-                    r2[idx] = v.2
-                    lums[idx] = Stats.mean3(v.0, v.1, v.2)
-                    idx += 1
-                    x += step
+            lut.withUnsafeBufferPointer { lutBuf in
+                r0.withUnsafeMutableBufferPointer { r0Buf in
+                    r1.withUnsafeMutableBufferPointer { r1Buf in
+                        r2.withUnsafeMutableBufferPointer { r2Buf in
+                            lums.withUnsafeMutableBufferPointer { lumBuf in
+                                guard let base = buf.baseAddress,
+                                      let lutPtr = lutBuf.baseAddress,
+                                      let p0 = r0Buf.baseAddress,
+                                      let p1 = r1Buf.baseAddress,
+                                      let p2 = r2Buf.baseAddress,
+                                      let pl = lumBuf.baseAddress else { return }
+                                let fastLut = lutBuf.count >= 16384
+                                parallelRowRanges(ny) { yrRange in
+                                    for yr in yrRange {
+                                        let rowOff = (yr * step) * w * 3
+                                        var idx = yr * nx
+                                        var x = 0
+                                        while x < w {
+                                            let o = rowOff + x * 3
+                                            let v: (Float, Float, Float)
+                                            if fastLut {
+                                                let x0 = min(max((Float(base[o]) - rawBlack) * 0.25, 1.0), 16383.0)
+                                                let x1 = min(max((Float(base[o + 1]) - rawBlack) * 0.25, 1.0), 16383.0)
+                                                let x2 = min(max((Float(base[o + 2]) - rawBlack) * 0.25, 1.0), 16383.0)
+                                                v = fm.eval(lutPtr[Int(UInt16(x0))], lutPtr[Int(UInt16(x1))], lutPtr[Int(UInt16(x2))])
+                                            } else {
+                                                v = Colour.rpd((Float(base[o]), Float(base[o + 1]), Float(base[o + 2])), matrix, lut)
+                                            }
+                                            p0[idx] = v.0
+                                            p1[idx] = v.1
+                                            p2[idx] = v.2
+                                            pl[idx] = Stats.mean3(v.0, v.1, v.2)
+                                            idx += 1
+                                            x += step
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-                y += step
             }
         }
 
