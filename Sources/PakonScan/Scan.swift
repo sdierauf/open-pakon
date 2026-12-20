@@ -99,6 +99,37 @@ public struct ScanOptions: Equatable, Sendable {
     }
 }
 
+public enum ScanTelemetryPhase: String, Sendable {
+    case warmingLamp
+    case calibrating
+    case waitingForFilm
+    case scanning
+    case stripComplete
+    case ejecting
+}
+
+public struct ScanTelemetry: Sendable {
+    public var phase: ScanTelemetryPhase
+    public var bytesWritten: UInt64
+    public var rowsApprox: Int
+    public var stripIndex: Int
+    public var dxFilm: (product: UInt8, generation: UInt8)?
+
+    public init(
+        phase: ScanTelemetryPhase,
+        bytesWritten: UInt64 = 0,
+        rowsApprox: Int = 0,
+        stripIndex: Int = 0,
+        dxFilm: (product: UInt8, generation: UInt8)? = nil
+    ) {
+        self.phase = phase
+        self.bytesWritten = bytesWritten
+        self.rowsApprox = rowsApprox
+        self.stripIndex = stripIndex
+        self.dxFilm = dxFilm
+    }
+}
+
 public struct ReplayStats: Equatable, Sendable {
     public var cmds: UInt64 = 0
     public var reads: UInt64 = 0
@@ -349,6 +380,7 @@ public enum Scanner {
         strips: StripMode?,
         feedWaitSeconds: TimeInterval = Scanner.feedWaitSeconds,
         tap: LiveTap,
+        telemetry: ((ScanTelemetry) -> Void)? = nil,
         out: ScanOut
     ) throws -> LoopStats {
         let stream = try ImageStreamGuard(link: link, chunk: Calib.chunkBytes, depth: Calib.streamDepth)
@@ -372,6 +404,9 @@ public enum Scanner {
         var holding = true
         var lead = LeadBuffer(cap: pakonLeadRows * row, row: row)
         var pendingDark = Data()
+        var lastTelemetryCmds: UInt64 = 0
+        var lastTelemetryDx: (UInt8, UInt8)? = nil
+        var scanningTelemetrySent = false
 
         func rowsWritten() -> Int { Int(s.written) / row }
         func newCodes(from mark: Int) -> [UInt8] {
@@ -520,6 +555,8 @@ public enum Scanner {
                             s.strips.append(StripRec(start: stripStart, film: filmRow, end: end, dx: dxCodes))
                             inStrip = false
                             trailWhite = 0
+                            scanningTelemetrySent = false
+                            telemetry?(ScanTelemetry(phase: .stripComplete, bytesWritten: s.written, rowsApprox: end, stripIndex: n - 1, dxFilm: roll.film))
                             if n >= StripMode.maxStrips {
                                 out("  [sm] \(StripMode.maxStrips) strips -> end of roll")
                                 break
@@ -534,6 +571,7 @@ public enum Scanner {
                             out("  [sm] feed strip \(n + 1)")
                             waiting = Date()
                             holding = true
+                            telemetry?(ScanTelemetry(phase: .waitingForFilm, bytesWritten: s.written, rowsApprox: end, stripIndex: s.strips.count, dxFilm: roll.film))
                         }
                     }
                 } else {
@@ -555,6 +593,23 @@ public enum Scanner {
                         if entered {
                             SessionOps.panel(activeLink, st: st, word: PakonConstants.panelScanning, timeoutMs: timeoutMs, out: out)
                         }
+                    }
+                }
+
+                if s.filmSeen && !holding && inStrip {
+                    let curDx = roll.film
+                    let dxChanged: Bool = {
+                        switch (lastTelemetryDx, curDx) {
+                        case (.none, .none): return false
+                        case (.some(let a), .some(let b)): return a.0 != b.0 || a.1 != b.1
+                        default: return true
+                        }
+                    }()
+                    if !scanningTelemetrySent || dxChanged || s.cmds - lastTelemetryCmds >= 8 {
+                        lastTelemetryCmds = s.cmds
+                        lastTelemetryDx = curDx
+                        scanningTelemetrySent = true
+                        telemetry?(ScanTelemetry(phase: .scanning, bytesWritten: s.written, rowsApprox: rowsWritten(), stripIndex: s.strips.count, dxFilm: curDx))
                     }
                 }
 
@@ -650,6 +705,7 @@ public enum Scanner {
             let dxCodes = newCodes(from: codeMark)
             out("  [sm] strip \(s.strips.count + 1) ended early: rows \(stripStart)-\(end)")
             s.strips.append(StripRec(start: stripStart, film: filmRow, end: end, dx: dxCodes))
+            telemetry?(ScanTelemetry(phase: .stripComplete, bytesWritten: s.written, rowsApprox: end, stripIndex: s.strips.count - 1, dxFilm: roll.film))
         }
         do {
             try flush()
@@ -725,6 +781,7 @@ public enum Scanner {
         opt: ScanOptions,
         stop: AtomicFlag,
         tap: LiveTap,
+        telemetry: ((ScanTelemetry) -> Void)? = nil,
         out: ScanOut
     ) throws -> LoopStats {
         let s = try SessionOps.setupSession(link, eeprom: eeprom, base: opt.base, ir: opt.ir, timeoutMs: opt.timeoutMs, out: out)
@@ -733,7 +790,7 @@ public enum Scanner {
 
         var statsResult: Result<LoopStats, Error>
         do {
-            let st = try scanBody(link, session: s, eepromDir: eepromDir, image: image, opt: opt, stop: stop, tap: tap, out: out)
+            let st = try scanBody(link, session: s, eepromDir: eepromDir, image: image, opt: opt, stop: stop, tap: tap, telemetry: telemetry, out: out)
             statsResult = .success(st)
         } catch {
             statsResult = .failure(error)
@@ -743,6 +800,7 @@ public enum Scanner {
         out("teardown (code-built): \(tdOk ? "OK" : "FAILED")")
 
         if case .success(let stats) = statsResult, stats.filmSeen, !stop.value {
+            telemetry?(ScanTelemetry(phase: .ejecting, bytesWritten: stats.written, stripIndex: stats.strips.count))
             do {
                 _ = try Transport.ejectTail(link, st: s.st, eeprom: s.eeprom, timeoutMs: t, stop: stop, out: out)
             } catch {
@@ -766,6 +824,7 @@ public enum Scanner {
         opt: ScanOptions,
         stop: AtomicFlag,
         tap: LiveTap,
+        telemetry: ((ScanTelemetry) -> Void)? = nil,
         out: ScanOut
     ) throws -> LoopStats {
         let t = max(opt.timeoutMs, 2000)
@@ -782,7 +841,9 @@ public enum Scanner {
         }
         out("film: \(filmDesc)")
 
+        telemetry?(ScanTelemetry(phase: .warmingLamp))
         try Calib.lampWaitWithStop(link, st: s.st, timeoutMs: t, ignoreFault: opt.ignoreLamp, who: "scan-code", stop: stop, out: out)
+        telemetry?(ScanTelemetry(phase: .calibrating))
         let res: CalResult
         do {
             res = try Calib.scanCalibrateWithStop(link, session: s, timeoutMs: t, eepromDir: eepromDir, film: opt.film, force: opt.recalibrate, stop: stop, out: out)
@@ -795,6 +856,7 @@ public enum Scanner {
         let scanDuty = (0..<4).map { LightCal.scanDuty(openDuty: res.duty[$0], density: density[$0], period: period) }
         do {
             try recordSidecarValue(image, section: .flat, value: Calib.flatDict(serial: s.eeprom.serial, offset: offset, base: opt.base, film: opt.film, res: res, scanDuty: scanDuty), out: out)
+            try recordSidecarValue(image, section: .film, value: opt.film.name, out: out)
         } catch {
             throw ScanError.usb(error.localizedDescription)
         }
@@ -844,6 +906,7 @@ public enum Scanner {
 
         SessionOps.panel(link, st: st, word: PakonConstants.panelWaitFilm, timeoutMs: t, out: out)
         out("  [sm] motor start (a0) sent -- feed the film now")
+        telemetry?(ScanTelemetry(phase: .waitingForFilm))
 
         var roll = DxRoll()
         let width = res.linePx - res.px0
@@ -855,7 +918,7 @@ public enum Scanner {
             link, st: st, writeChunk: writeChunk, flush: flushChunks,
             rowBytes: rowSamples * 2, timeoutMs: opt.timeoutMs, maxBytes: opt.maxBytes,
             white: (whiteThreshCode, whiteFracCodePct), stop: stop, roll: &roll,
-            strips: stripMode, tap: tap, out: out
+            strips: stripMode, tap: tap, telemetry: telemetry, out: out
         )
 
         if stripMode != nil {
