@@ -426,9 +426,9 @@ struct UIScreenshotTests {
         #expect(mSettings.accentRatio > 0.002)
     }
 
-    @Test("Renders Settings and Adjust across all 5 AppThemes cleanly")
-    func renderAllFiveThemes() async throws {
-        defer { BrutalTheme.apply(.kodakPaper) }
+    @Test("Renders Settings and Adjust across all 6 AppThemes cleanly")
+    func renderAllSixThemes() async throws {
+        defer { BrutalTheme.apply(.kodak) }
 
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pakon-theme-test-\(UUID().uuidString)")

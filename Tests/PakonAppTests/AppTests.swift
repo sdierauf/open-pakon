@@ -1381,30 +1381,50 @@ struct AppTests {
     }
 
     @MainActor
-    @Test("AppTheme defaults, resilient decoding, SettingsStore round-trip, and AppState.setTheme persistence")
+    @Test("AppTheme defaults, legacy aliases, resilient decoding, SettingsStore round-trip, and AppState.setTheme persistence")
     func appThemeDefaultsDecodingAndPersistence() throws {
+        defer { BrutalTheme.apply(.kodak) }
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = SettingsStore(paths: paths)
 
-        // Default theme is Kodak Paper
+        // Default theme is Kodak
         let defaults = AppSettings()
-        #expect(defaults.theme == AppTheme.kodakPaper.rawValue)
-        #expect(defaults.appTheme == .kodakPaper)
+        #expect(defaults.theme == AppTheme.kodak.rawValue)
+        #expect(defaults.theme == "kodak")
+        #expect(defaults.appTheme == .kodak)
 
-        // Partial JSON without "theme" decodes to Kodak Paper
+        // Partial JSON without "theme" decodes to Kodak
         let partial = Data(#"{"lastFilm":"c41"}"#.utf8)
         let decodedPartial = try JSONDecoder().decode(AppSettings.self, from: partial)
-        #expect(decodedPartial.theme == "kodak_paper")
-        #expect(decodedPartial.appTheme == .kodakPaper)
+        #expect(decodedPartial.theme == "kodak")
+        #expect(decodedPartial.appTheme == .kodak)
 
-        // Invalid "theme" falls back to Kodak Paper
+        // Legacy theme aliases map cleanly via AppTheme(storedValue:) and AppSettings
+        let legacyCases: [(String, AppTheme)] = [
+            ("kodak_paper", .kodak),
+            ("neutral_lab", .fuji),
+            ("darkroom_slate", .ilford),
+            ("safelight_red", .cinestill),
+            ("cyanotype", .noritsu),
+        ]
+        for (legacyRaw, expected) in legacyCases {
+            #expect(AppTheme(storedValue: legacyRaw) == expected)
+            let legacyJSON = Data("{\"theme\":\"\(legacyRaw)\"}".utf8)
+            let decodedLegacy = try JSONDecoder().decode(AppSettings.self, from: legacyJSON)
+            #expect(decodedLegacy.theme == legacyRaw)
+            #expect(decodedLegacy.appTheme == expected)
+        }
+
+        // Invalid "theme" falls back to Kodak
         let invalid = Data(#"{"theme":"unknown_future_theme"}"#.utf8)
         let decodedInvalid = try JSONDecoder().decode(AppSettings.self, from: invalid)
         #expect(decodedInvalid.theme == "unknown_future_theme")
-        #expect(decodedInvalid.appTheme == .kodakPaper)
+        #expect(decodedInvalid.appTheme == .kodak)
+        #expect(AppTheme(storedValue: "unknown_future_theme") == .kodak)
 
-        // Round-trip all 5 AppTheme values through SettingsStore
+        // Round-trip all 6 AppTheme values through SettingsStore
+        #expect(AppTheme.allCases.count == 6)
         for theme in AppTheme.allCases {
             var s = store.loadSettings()
             s.theme = theme.rawValue
@@ -1414,20 +1434,16 @@ struct AppTests {
             #expect(reloaded.appTheme == theme)
         }
 
-        // AppState.setTheme updates activeTheme and persists to disk
+        // AppState.setTheme updates activeTheme and persists to disk for all 6 themes
         let app = AppState(paths: paths, configureSharedLogger: false)
-        app.setTheme(.safelightRed)
-        #expect(app.activeTheme == .safelightRed)
-        #expect(app.settings.theme == AppTheme.safelightRed.rawValue)
-        #expect(store.loadSettings().appTheme == .safelightRed)
-
-        app.setTheme(.cyanotype)
-        #expect(app.activeTheme == .cyanotype)
-        #expect(app.settings.theme == AppTheme.cyanotype.rawValue)
-        #expect(store.loadSettings().appTheme == .cyanotype)
+        for theme in AppTheme.allCases {
+            app.setTheme(theme)
+            #expect(app.activeTheme == theme)
+            #expect(app.settings.theme == theme.rawValue)
+            #expect(store.loadSettings().appTheme == theme)
+        }
 
         // Verify BrutalTheme.apply swaps active palette and matches metadata isDark
-        defer { BrutalTheme.apply(.kodakPaper) }
         for theme in AppTheme.allCases {
             BrutalTheme.apply(theme)
             #expect(BrutalTheme.currentTheme == theme)

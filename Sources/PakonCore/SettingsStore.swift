@@ -3,41 +3,59 @@ import PakonImage
 import PakonProto
 
 public enum AppTheme: String, Codable, CaseIterable, Identifiable, Sendable {
-    case kodakPaper = "kodak_paper"
-    case neutralLab = "neutral_lab"
-    case darkroomSlate = "darkroom_slate"
-    case safelightRed = "safelight_red"
-    case cyanotype = "cyanotype"
+    case kodak = "kodak"
+    case fuji = "fuji"
+    case noritsu = "noritsu"
+    case windowsXP = "windows_xp"
+    case ilford = "ilford"
+    case cinestill = "cinestill"
 
-    public static let defaultTheme: AppTheme = .kodakPaper
+    public static let defaultTheme: AppTheme = .kodak
+
+    public init(storedValue: String) {
+        if let exact = AppTheme(rawValue: storedValue) {
+            self = exact
+            return
+        }
+        switch storedValue {
+        case "kodak_paper": self = .kodak
+        case "neutral_lab": self = .fuji
+        case "darkroom_slate": self = .ilford
+        case "safelight_red": self = .cinestill
+        case "cyanotype": self = .noritsu
+        default: self = .kodak
+        }
+    }
 
     public var id: String { rawValue }
 
     public var displayName: String {
         switch self {
-        case .kodakPaper: return "Kodak Paper"
-        case .neutralLab: return "Neutral Lab"
-        case .darkroomSlate: return "Darkroom Slate"
-        case .safelightRed: return "Safelight Red"
-        case .cyanotype: return "Cyanotype"
+        case .kodak: return "Kodak"
+        case .fuji: return "Fuji"
+        case .noritsu: return "Noritsu"
+        case .windowsXP: return "Windows XP"
+        case .ilford: return "Ilford"
+        case .cinestill: return "CineStill"
         }
     }
 
     public var subtitle: String {
         switch self {
-        case .kodakPaper: return "Warm proof paper"
-        case .neutralLab: return "Color-neutral studio"
-        case .darkroomSlate: return "Neutral dark grading"
-        case .safelightRed: return "Wet darkroom"
-        case .cyanotype: return "Drafting blueprint"
+        case .kodak: return "Warm proof paper"
+        case .fuji: return "Frontier lab green"
+        case .noritsu: return "QSS dark console"
+        case .windowsXP: return "Luna PSI classic"
+        case .ilford: return "HP5+ silver darkroom"
+        case .cinestill: return "800T halation night"
         }
     }
 
     public var isDark: Bool {
         switch self {
-        case .kodakPaper, .neutralLab, .cyanotype:
+        case .kodak, .fuji, .windowsXP:
             return false
-        case .darkroomSlate, .safelightRed:
+        case .noritsu, .ilford, .cinestill:
             return true
         }
     }
@@ -165,7 +183,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public var appTheme: AppTheme {
-        AppTheme(rawValue: theme) ?? .defaultTheme
+        AppTheme(storedValue: theme)
     }
 }
 

@@ -155,7 +155,10 @@ public struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 BrutalCard("Appearance & Theme") {
-                    HStack(alignment: .top, spacing: 10) {
+                    LazyVGrid(
+                        columns: Array(repeating: GridItem(.flexible(), spacing: 10), count: 3),
+                        spacing: 10
+                    ) {
                         ForEach(AppTheme.allCases) { theme in
                             ThemeSwatchCard(
                                 theme: theme,
@@ -163,7 +166,6 @@ public struct SettingsView: View {
                             ) {
                                 app.setTheme(theme)
                             }
-                            .frame(maxWidth: .infinity)
                         }
                     }
                 }

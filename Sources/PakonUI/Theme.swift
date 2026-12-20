@@ -57,7 +57,7 @@ public struct ThemePalette: Equatable, Sendable {
 public enum BrutalTheme {
     public static func palette(for theme: AppTheme) -> ThemePalette {
         switch theme {
-        case .kodakPaper:
+        case .kodak:
             return ThemePalette(
                 paper: Color(hex: 0xF4F1EA),
                 surface: Color(hex: 0xFFFFFF),
@@ -75,83 +75,101 @@ public enum BrutalTheme {
                 shadow: Color(hex: 0x1A1918),
                 isDark: false
             )
-        case .neutralLab:
+        case .fuji:
             return ThemePalette(
-                paper: Color(hex: 0xE4E4E6),
-                surface: Color(hex: 0xF4F4F5),
-                surface2: Color(hex: 0xECECEE),
-                ink: Color(hex: 0x161618),
-                muted: Color(hex: 0x55555C),
-                accent: Color(hex: 0x00B884),
-                accentInk: Color(hex: 0x0B1A14),
-                ok: Color(hex: 0x047857),
+                paper: Color(hex: 0xE7ECE9),
+                surface: Color(hex: 0xF7FAF8),
+                surface2: Color(hex: 0xEDF3EF),
+                ink: Color(hex: 0x121B16),
+                muted: Color(hex: 0x485A50),
+                accent: Color(hex: 0x00854D),
+                accentInk: Color(hex: 0xFFFFFF),
+                ok: Color(hex: 0x059669),
                 warn: Color(hex: 0xD97706),
-                danger: Color(hex: 0xDC2626),
+                danger: Color(hex: 0xD62828),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x8E8E96),
-                border: Color(hex: 0x1E1E22),
-                shadow: Color(hex: 0x1E1E22),
+                tab: Color(hex: 0x8A9C92),
+                border: Color(hex: 0x16261E),
+                shadow: Color(hex: 0x16261E),
                 isDark: false
             )
-        case .darkroomSlate:
+        case .noritsu:
             return ThemePalette(
-                paper: Color(hex: 0x141416),
-                surface: Color(hex: 0x1E1E21),
-                surface2: Color(hex: 0x26262A),
-                ink: Color(hex: 0xECECEF),
-                muted: Color(hex: 0x9A9AA3),
-                accent: Color(hex: 0xF5A623),
-                accentInk: Color(hex: 0x141416),
+                paper: Color(hex: 0x161A20),
+                surface: Color(hex: 0x1F252E),
+                surface2: Color(hex: 0x28303B),
+                ink: Color(hex: 0xE8EEF5),
+                muted: Color(hex: 0x94A3B8),
+                accent: Color(hex: 0x22B8CF),
+                accentInk: Color(hex: 0x0A1418),
                 ok: Color(hex: 0x34D399),
-                warn: Color(hex: 0xFB923C),
-                danger: Color(hex: 0xF0444E),
+                warn: Color(hex: 0xF59E0B),
+                danger: Color(hex: 0xDC2626),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x5A5A63),
-                border: Color(hex: 0x44444C),
+                tab: Color(hex: 0x556275),
+                border: Color(hex: 0x3E4A59),
+                shadow: Color(hex: 0x080A0D),
+                isDark: true
+            )
+        case .windowsXP:
+            return ThemePalette(
+                paper: Color(hex: 0xECE9D8),
+                surface: Color(hex: 0xFFFFFF),
+                surface2: Color(hex: 0xF5F3EA),
+                ink: Color(hex: 0x111827),
+                muted: Color(hex: 0x4B5563),
+                accent: Color(hex: 0x0054E3),
+                accentInk: Color(hex: 0xFFFFFF),
+                ok: Color(hex: 0x2E9E36),
+                warn: Color(hex: 0xE07A00),
+                danger: Color(hex: 0xD12C2C),
+                dangerInk: Color(hex: 0xFFFFFF),
+                tab: Color(hex: 0x8A94A6),
+                border: Color(hex: 0x003C74),
+                shadow: Color(hex: 0x003C74),
+                isDark: false
+            )
+        case .ilford:
+            return ThemePalette(
+                paper: Color(hex: 0x131314),
+                surface: Color(hex: 0x1D1D20),
+                surface2: Color(hex: 0x27272B),
+                ink: Color(hex: 0xF2F2F3),
+                muted: Color(hex: 0x9B9BA3),
+                accent: Color(hex: 0xE4E4E7),
+                accentInk: Color(hex: 0x131314),
+                ok: Color(hex: 0x4ADE80),
+                warn: Color(hex: 0xF59E0B),
+                danger: Color(hex: 0xD92B2B),
+                dangerInk: Color(hex: 0xFFFFFF),
+                tab: Color(hex: 0x5A5A62),
+                border: Color(hex: 0x45454C),
                 shadow: Color(hex: 0x060607),
                 isDark: true
             )
-        case .safelightRed:
+        case .cinestill:
             return ThemePalette(
-                paper: Color(hex: 0x120E0E),
-                surface: Color(hex: 0x1C1515),
-                surface2: Color(hex: 0x251C1C),
-                ink: Color(hex: 0xF2E5DC),
-                muted: Color(hex: 0xA88F88),
-                accent: Color(hex: 0xD93829),
-                accentInk: Color(hex: 0xFFF8F5),
-                ok: Color(hex: 0x4ADE80),
-                warn: Color(hex: 0xF59E0B),
-                danger: Color(hex: 0xFF5A5F),
-                dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x66524E),
-                border: Color(hex: 0x4D3532),
-                shadow: Color(hex: 0x070404),
-                isDark: true
-            )
-        case .cyanotype:
-            return ThemePalette(
-                paper: Color(hex: 0xEBF1F6),
-                surface: Color(hex: 0xF8FBFE),
-                surface2: Color(hex: 0xE0EAF3),
-                ink: Color(hex: 0x0F243B),
-                muted: Color(hex: 0x476380),
-                accent: Color(hex: 0x1D6CE0),
+                paper: Color(hex: 0x10131A),
+                surface: Color(hex: 0x181D28),
+                surface2: Color(hex: 0x212836),
+                ink: Color(hex: 0xEDF1F7),
+                muted: Color(hex: 0x94A0B8),
+                accent: Color(hex: 0xD43139),
                 accentInk: Color(hex: 0xFFFFFF),
-                ok: Color(hex: 0x0D9488),
-                warn: Color(hex: 0xD97706),
-                danger: Color(hex: 0xDC2626),
+                ok: Color(hex: 0x34D399),
+                warn: Color(hex: 0xF59E0B),
+                danger: Color(hex: 0xD62828),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x89A2BA),
-                border: Color(hex: 0x0F243B),
-                shadow: Color(hex: 0x0F243B),
-                isDark: false
+                tab: Color(hex: 0x535E75),
+                border: Color(hex: 0x3B455C),
+                shadow: Color(hex: 0x06080C),
+                isDark: true
             )
         }
     }
 
-    public private(set) static var currentTheme: AppTheme = .kodakPaper
-    public private(set) static var currentPalette: ThemePalette = palette(for: .kodakPaper)
+    public private(set) static var currentTheme: AppTheme = .kodak
+    public private(set) static var currentPalette: ThemePalette = palette(for: .kodak)
 
     public static func apply(_ theme: AppTheme) {
         currentTheme = theme
