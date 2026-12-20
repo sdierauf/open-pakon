@@ -381,7 +381,7 @@ public struct ScanView: View {
                     if scanner.scanStripCount > 0 || scanner.scanStrips {
                         telemetryCounter(
                             label: "STRIP",
-                            value: "Strip \(scanner.scanStripCount)"
+                            value: String(scanner.scanStripCount)
                         )
                     }
                 }
