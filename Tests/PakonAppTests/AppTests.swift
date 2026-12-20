@@ -1050,4 +1050,333 @@ struct AppTests {
         }()
         #expect(renderedAfterCancel == [1])
     }
+
+    private func writePlanarFile(at url: URL, width: Int = 2, height: Int = 2) throws {
+        var bytes = Data(count: 16 + width * height * 6)
+        func putU32(_ offset: Int, _ value: UInt32) {
+            bytes[offset] = UInt8(value & 0xFF)
+            bytes[offset + 1] = UInt8((value >> 8) & 0xFF)
+            bytes[offset + 2] = UInt8((value >> 16) & 0xFF)
+            bytes[offset + 3] = UInt8((value >> 24) & 0xFF)
+        }
+        putU32(0, 16)
+        putU32(4, UInt32(width))
+        putU32(8, UInt32(height))
+        putU32(12, 48)
+        try bytes.write(to: url)
+    }
+
+    @MainActor
+    @Test("scanWorkDir discovers nested rolls, honors planar precedence, skips noise, and dedupes rollContainerDirs")
+    func scanWorkDirNestedRollsAndDedupe() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let workDir = paths.defaultWorkDir
+
+        // 1. Nested single-raw roll with exports + sidecar + depth-2 ignored folder
+        let roll001 = workDir.appendingPathComponent("000001")
+        try fm.createDirectory(at: roll001.appendingPathComponent("jpeg"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: roll001.appendingPathComponent("nlp"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: roll001.appendingPathComponent("raw"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: roll001.appendingPathComponent("ab_test_1"), withIntermediateDirectories: true)
+        let raw001 = roll001.appendingPathComponent("2026-12-15-07-13-scan.raw")
+        try Data(repeating: 0x11, count: 128).write(to: raw001)
+        try Data(repeating: 0x22, count: 128).write(to: roll001.appendingPathComponent("2026-12-15-07-13-scan_IR.raw"))
+        try Data(repeating: 0x33, count: 128).write(to: roll001.appendingPathComponent("ab_test_1/depth2.raw"))
+        try Data("jpg".utf8).write(to: roll001.appendingPathComponent("jpeg/frame_01.jpg"))
+        try Data("jpg".utf8).write(to: roll001.appendingPathComponent("jpeg/frame_02.jpg"))
+        try Data("cs".utf8).write(to: roll001.appendingPathComponent("contact_sheet.jpg"))
+        try Sidecar.set(raw001, section: .film, value: "c41")
+
+        // 2. Nested single-raw roll with spaces in folder name + tiff/raw exports
+        let ektar = workDir.appendingPathComponent("ektar engadine")
+        try fm.createDirectory(at: ektar.appendingPathComponent("tiff"), withIntermediateDirectories: true)
+        try fm.createDirectory(at: ektar.appendingPathComponent("raw"), withIntermediateDirectories: true)
+        let ektarRaw = ektar.appendingPathComponent("2026-12-15-16-23-scan.raw")
+        try Data(repeating: 0x44, count: 128).write(to: ektarRaw)
+        try Data("tif".utf8).write(to: ektar.appendingPathComponent("tiff/frame_01.tif"))
+
+        // 3. Nested multi-raw folder keeps each distinct
+        let multi = workDir.appendingPathComponent("multi roll")
+        try fm.createDirectory(at: multi, withIntermediateDirectories: true)
+        try Data(repeating: 0x55, count: 128).write(to: multi.appendingPathComponent("a.raw"))
+        try Data(repeating: 0x66, count: 128).write(to: multi.appendingPathComponent("b.raw"))
+
+        // 4. Planar folder emits 1 planar item (NOT individual planar .raws)
+        let planarDir = workDir.appendingPathComponent("planar_set")
+        try fm.createDirectory(at: planarDir, withIntermediateDirectories: true)
+        try writePlanarFile(at: planarDir.appendingPathComponent("frame_01.raw"))
+        try writePlanarFile(at: planarDir.appendingPathComponent("frame_02.raw"))
+        // Also place a non-planar .raw inside planarDir to prove planar precedence
+        try Data(repeating: 0x77, count: 128).write(to: planarDir.appendingPathComponent("extra_non_planar.raw"))
+
+        // 5. Skipped depth-0 files and directories
+        try writePlanarFile(at: workDir.appendingPathComponent("loose_planar.raw"))
+        try Data(repeating: 0x88, count: 128).write(to: workDir.appendingPathComponent("loose_scan_IR.raw"))
+        let looseRaw = workDir.appendingPathComponent("loose_scan.raw")
+        try Data(repeating: 0x99, count: 128).write(to: looseRaw)
+
+        for skipName in ["jpeg", "tiff", "raw", "nlp", "raw_tiff", "planar", "calcache", "SomeTool.app", ".hidden_roll"] {
+            let skipDir = workDir.appendingPathComponent(skipName)
+            try fm.createDirectory(at: skipDir, withIntermediateDirectories: true)
+            try Data(repeating: 0xAA, count: 128).write(to: skipDir.appendingPathComponent("ignored.raw"))
+        }
+
+        // 6. Export-only folder remains in recentOrders
+        let exportOnly = workDir.appendingPathComponent("export_only_order")
+        try fm.createDirectory(at: exportOnly.appendingPathComponent("jpeg"), withIntermediateDirectories: true)
+        try Data("jpg".utf8).write(to: exportOnly.appendingPathComponent("jpeg/frame_01.jpg"))
+        try Data("cs".utf8).write(to: exportOnly.appendingPathComponent("contact_sheet.jpg"))
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.refreshWorkDirListings()
+
+        #expect(app.workDirExists == true)
+
+        let rawNames = Set(app.recentRaws.map(\.name))
+        #expect(rawNames == Set([
+            "000001",
+            "ektar engadine",
+            "multi roll / a.raw",
+            "multi roll / b.raw",
+            "planar_set",
+            "loose_scan.raw",
+        ]))
+
+        let item001 = try #require(app.recentRaws.first { $0.name == "000001" })
+        #expect(item001.url.standardizedFileURL == raw001.standardizedFileURL)
+        #expect(item001.containerURL?.standardizedFileURL == roll001.standardizedFileURL)
+        #expect(item001.subtitle?.contains("2026-12-15-07-13-scan.raw") == true)
+        #expect(item001.filmBadge == "C-41")
+        #expect(item001.exportedFormats == ["jpeg", "raw", "nlp"])
+        #expect(item001.exportedOrderURL?.standardizedFileURL == roll001.standardizedFileURL)
+        #expect(item001.contactSheetURL?.standardizedFileURL == roll001.appendingPathComponent("contact_sheet.jpg").standardizedFileURL)
+        #expect(item001.exportedFrameCount == 2)
+
+        let itemEktar = try #require(app.recentRaws.first { $0.name == "ektar engadine" })
+        #expect(itemEktar.exportedFormats == ["tiff", "raw"])
+        #expect(itemEktar.exportedFrameCount == 1)
+        #expect(itemEktar.contactSheetURL == nil)
+
+        let planarItems = app.recentRaws.filter { $0.containerURL?.standardizedFileURL == planarDir.standardizedFileURL }
+        #expect(planarItems.count == 1)
+        #expect(planarItems[0].isPlanarFolder == true)
+        #expect(planarItems[0].frameCount == 2)
+
+        // Rolls with export folders are NOT duplicated in recentOrders; export-only remains
+        #expect(app.recentOrders.map(\.name) == ["export_only_order"])
+        #expect(app.recentOrders[0].exportedFormats == ["jpeg"])
+        #expect(app.recentOrders[0].exportedFrameCount == 1)
+    }
+
+    @MainActor
+    @Test("workDirExists reflects missing folder and setWorkDir saves and refreshes")
+    func workDirExistsAndSetWorkDir() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.refreshWorkDirListings()
+        #expect(app.workDirExists == true)
+
+        let missing = root.appendingPathComponent("does_not_exist")
+        app.setWorkDir(missing)
+        #expect(app.workDirExists == false)
+        #expect(app.recentRaws.isEmpty)
+        #expect(app.recentOrders.isEmpty)
+        #expect(app.settingsStore.loadSettings().resolvedWorkDir.standardizedFileURL == missing.standardizedFileURL)
+
+        let other = root.appendingPathComponent("other_work")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        try Data(repeating: 0x01, count: 64).write(to: other.appendingPathComponent("hello.raw"))
+        app.setWorkDir(other)
+        #expect(app.workDirExists == true)
+        #expect(app.recentRaws.map(\.name) == ["hello.raw"])
+    }
+
+    @MainActor
+    @Test("rollDisplayName uses direct child subfolder of workDir and never arbitrary parents outside workDir")
+    func rollDisplayNameScoping() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let workDir = paths.defaultWorkDir
+
+        let nestedRaw = workDir.appendingPathComponent("opticolor saastal/2026-12-15-16-45-scan.raw")
+        let depth0Raw = workDir.appendingPathComponent("scan.raw")
+        let exportSubRaw = workDir.appendingPathComponent("jpeg/scan.raw")
+        let deepRaw = workDir.appendingPathComponent("opticolor saastal/ab_test/scan.raw")
+        let downloadsRaw = root.appendingPathComponent("Downloads/scan.raw")
+        let planarFolder = root.appendingPathComponent("Downloads/my_planar")
+
+        #expect(app.rollDisplayName(for: nestedRaw) == "opticolor saastal")
+        #expect(app.rollDisplayName(for: depth0Raw) == "scan.raw")
+        #expect(app.rollDisplayName(for: exportSubRaw) == "scan.raw")
+        #expect(app.rollDisplayName(for: deepRaw) == "scan.raw")
+        #expect(app.rollDisplayName(for: downloadsRaw) == "scan.raw")
+        #expect(app.rollDisplayName(for: planarFolder, isPlanar: true) == "my_planar")
+    }
+
+    @MainActor
+    @Test("openRollOrFolder handles raw, planar, single-raw folder, multi-raw folder, and unsupported items")
+    func openRollOrFolderBehavior() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let workDir = paths.defaultWorkDir
+        let app = AppState(paths: paths, configureSharedLogger: false)
+
+        let looseRaw = workDir.appendingPathComponent("loose.raw")
+        try Data(repeating: 0x10, count: 64).write(to: looseRaw)
+        #expect(app.openRollOrFolder(looseRaw, startPrescan: false) == .openedRaw(looseRaw))
+        #expect(app.roll.openedURL == looseRaw)
+
+        let planarDir = workDir.appendingPathComponent("planar_open")
+        try fm.createDirectory(at: planarDir, withIntermediateDirectories: true)
+        try writePlanarFile(at: planarDir.appendingPathComponent("01.raw"))
+        #expect(app.openRollOrFolder(planarDir, startPrescan: false) == .openedPlanar(planarDir))
+        #expect(app.roll.openedURL == planarDir)
+        #expect(app.roll.isPlanarRoll == true)
+
+        let singleDir = workDir.appendingPathComponent("single_roll")
+        try fm.createDirectory(at: singleDir, withIntermediateDirectories: true)
+        let singleRaw = singleDir.appendingPathComponent("roll.raw")
+        try Data(repeating: 0x20, count: 64).write(to: singleRaw)
+        try Data(repeating: 0x21, count: 64).write(to: singleDir.appendingPathComponent("roll_IR.raw"))
+        let singleResult = app.openRollOrFolder(singleDir, startPrescan: false)
+        if case .openedRaw(let opened) = singleResult {
+            #expect(opened.resolvingSymlinksInPath().standardizedFileURL.path == singleRaw.resolvingSymlinksInPath().standardizedFileURL.path)
+        } else {
+            Issue.record("Expected .openedRaw for singleDir, got \(singleResult)")
+        }
+        #expect(app.roll.openedURL?.resolvingSymlinksInPath().standardizedFileURL.path == singleRaw.resolvingSymlinksInPath().standardizedFileURL.path)
+        #expect(app.roll.isPlanarRoll == false)
+
+        let multiDir = workDir.appendingPathComponent("multi_roll")
+        try fm.createDirectory(at: multiDir, withIntermediateDirectories: true)
+        let m1 = multiDir.appendingPathComponent("b.raw")
+        let m2 = multiDir.appendingPathComponent("a.raw")
+        try Data(repeating: 0x30, count: 64).write(to: m1)
+        try Data(repeating: 0x31, count: 64).write(to: m2)
+        let multiResult = app.openRollOrFolder(multiDir, startPrescan: false)
+        if case .needsChoice(let folder, let raws) = multiResult {
+            #expect(folder.resolvingSymlinksInPath().standardizedFileURL.path == multiDir.resolvingSymlinksInPath().standardizedFileURL.path)
+            #expect(raws.map { $0.resolvingSymlinksInPath().standardizedFileURL.path } == [m2, m1].map { $0.resolvingSymlinksInPath().standardizedFileURL.path })
+        } else {
+            Issue.record("Expected .needsChoice for multiDir, got \(multiResult)")
+        }
+
+        let emptyDir = workDir.appendingPathComponent("empty_dir")
+        try fm.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        #expect(app.openRollOrFolder(emptyDir, startPrescan: false) == .unsupported(emptyDir))
+
+        let txtFile = workDir.appendingPathComponent("notes.txt")
+        try Data("hi".utf8).write(to: txtFile)
+        #expect(app.openRollOrFolder(txtFile, startPrescan: false) == .unsupported(txtFile))
+
+        let planarFile = workDir.appendingPathComponent("single_planar.raw")
+        try writePlanarFile(at: planarFile)
+        #expect(app.openRollOrFolder(planarFile, startPrescan: false) == .unsupported(planarFile))
+    }
+
+    @Test("ScannerManager.sanitizeRollPrefix collapses whitespace and dashes cleanly")
+    func sanitizeRollPrefixNormalization() {
+        #expect(ScannerManager.sanitizeRollPrefix("  portra   tokyo  ") == "portra-tokyo")
+        #expect(ScannerManager.sanitizeRollPrefix("portra--400  /  tokyo!") == "portra-400-tokyo")
+        #expect(ScannerManager.sanitizeRollPrefix("  ---  ") == "")
+        #expect(ScannerManager.sanitizeRollPrefix("-tri_x  2026-") == "tri_x-2026")
+        #expect(ScannerManager.sanitizeRollPrefix("a\tb\nc") == "a-b-c")
+    }
+
+    @MainActor
+    @Test("previewExportDestination, defaultOrderSlug, and exportIntoRollFolder auto-enable match rules")
+    func exportDestinationPreviewAndNestedRollDefaults() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let workDir = paths.defaultWorkDir
+        let app = AppState(paths: paths, configureSharedLogger: false)
+
+        // Clean folder
+        let fresh = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: false)
+        #expect(fresh.directory.lastPathComponent == "myroll")
+        #expect(!fresh.willReplaceExisting)
+        #expect(!fresh.hasCollisionSuffix)
+
+        // Existing folder without overwrite -> -2 suffix (then -3 when -2 exists)
+        try fm.createDirectory(at: workDir.appendingPathComponent("myroll"), withIntermediateDirectories: true)
+        let dup2 = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: false)
+        #expect(dup2.directory.lastPathComponent == "myroll-2")
+        #expect(!dup2.willReplaceExisting)
+        #expect(dup2.hasCollisionSuffix)
+
+        try fm.createDirectory(at: workDir.appendingPathComponent("myroll-2"), withIntermediateDirectories: true)
+        let dup3 = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: false)
+        #expect(dup3.directory.lastPathComponent == "myroll-3")
+        #expect(!dup3.willReplaceExisting)
+        #expect(dup3.hasCollisionSuffix)
+
+        // Existing folder with overwrite -> replaces in place
+        let replace = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: true)
+        #expect(replace.directory.lastPathComponent == "myroll")
+        #expect(replace.willReplaceExisting)
+        #expect(!replace.hasCollisionSuffix)
+
+        // Blank name -> sequential
+        let seq = app.roll.previewExportDestination(baseDir: workDir, customName: "   ", overwriteExisting: false)
+        #expect(seq.directory.lastPathComponent == "000001")
+        #expect(!seq.willReplaceExisting)
+        #expect(!seq.hasCollisionSuffix)
+
+        // Nested roll inside workDir without custom exportDir -> uses folder slug & auto-enables exportIntoRollFolder
+        let nestedDir = workDir.appendingPathComponent("ektar engadine")
+        try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
+        let nestedRaw = nestedDir.appendingPathComponent("2026-12-15-16-23-scan.raw")
+        try Data(repeating: 0x01, count: 64).write(to: nestedRaw)
+        app.roll.openRaw(nestedRaw)
+        #expect(app.roll.exportOrderName == "ektar engadine")
+        #expect(app.roll.exportIntoRollFolder == true)
+        #expect(app.roll.rollContainerFolder?.standardizedFileURL == nestedDir.standardizedFileURL)
+
+        // Depth-0 raw -> exportIntoRollFolder disabled
+        let depth0Raw = workDir.appendingPathComponent("top-scan.raw")
+        try Data(repeating: 0x02, count: 64).write(to: depth0Raw)
+        app.roll.openRaw(depth0Raw)
+        #expect(app.roll.exportOrderName == "top-scan")
+        #expect(app.roll.exportIntoRollFolder == false)
+        #expect(app.roll.rollContainerFolder == nil)
+
+        // With global custom exportDir -> exportIntoRollFolder stays false even for nested roll
+        let customExport = root.appendingPathComponent("custom_exports")
+        app.settings.exportDir = customExport.path
+        app.saveSettings()
+        app.roll.openRaw(nestedRaw)
+        #expect(app.roll.exportOrderName == "ektar engadine")
+        #expect(app.roll.exportIntoRollFolder == false)
+    }
+
+    @MainActor
+    @Test("previewNextRawDestination returns expected Base 16 path without creating files or directories")
+    func previewNextRawDestinationNoSideEffects() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(paths: paths)
+        let scanner = ScannerManager(paths: paths, settingsStore: store)
+
+        let nonexistentWorkDir = root.appendingPathComponent("future_work_dir")
+        let fixedDate = Date(timeIntervalSince1970: 1_765_800_000)
+        let url = scanner.previewNextRawDestination(
+            workDir: nonexistentWorkDir,
+            film: .c41,
+            base: 8, // must lock to Base 16
+            prefix: "  portra   tokyo  ",
+            date: fixedDate
+        )
+        #expect(url.deletingLastPathComponent().standardizedFileURL.path == nonexistentWorkDir.standardizedFileURL.path)
+        #expect(url.lastPathComponent.hasPrefix("portra-tokyo-scan-c41-base16-"))
+        #expect(url.pathExtension == "raw")
+        #expect(!FileManager.default.fileExists(atPath: nonexistentWorkDir.path))
+        #expect(!FileManager.default.fileExists(atPath: url.path))
+    }
 }

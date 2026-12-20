@@ -38,6 +38,10 @@ public struct RecentFileItem: Identifiable, Equatable, Sendable {
     public var filmBadge: String?
     public var frameCount: Int?
     public var contactSheetURL: URL?
+    public var containerURL: URL?
+    public var exportedFormats: [String]
+    public var exportedOrderURL: URL?
+    public var exportedFrameCount: Int?
 
     public init(
         id: String,
@@ -49,7 +53,11 @@ public struct RecentFileItem: Identifiable, Equatable, Sendable {
         subtitle: String? = nil,
         filmBadge: String? = nil,
         frameCount: Int? = nil,
-        contactSheetURL: URL? = nil
+        contactSheetURL: URL? = nil,
+        containerURL: URL? = nil,
+        exportedFormats: [String] = [],
+        exportedOrderURL: URL? = nil,
+        exportedFrameCount: Int? = nil
     ) {
         self.id = id
         self.url = url
@@ -61,7 +69,18 @@ public struct RecentFileItem: Identifiable, Equatable, Sendable {
         self.filmBadge = filmBadge
         self.frameCount = frameCount
         self.contactSheetURL = contactSheetURL
+        self.containerURL = containerURL
+        self.exportedFormats = exportedFormats
+        self.exportedOrderURL = exportedOrderURL
+        self.exportedFrameCount = exportedFrameCount
     }
+}
+
+public enum RollOpenResult: Equatable, Sendable {
+    case openedRaw(URL)
+    case openedPlanar(URL)
+    case needsChoice(folder: URL, raws: [URL])
+    case unsupported(URL)
 }
 
 public struct ExportOrderInfo: Equatable, Sendable {
@@ -127,6 +146,7 @@ public final class SpaceBarState: ObservableObject {
 }
 
 private struct WorkDirSnapshot: Sendable {
+    let workDirExists: Bool
     let recentRaws: [RecentFileItem]
     let recentOrders: [RecentFileItem]
     let calCacheBytes: Int64
@@ -136,6 +156,7 @@ private struct WorkDirSnapshot: Sendable {
 public final class AppState: ObservableObject {
     @Published public var space: AppSpace = .home
     @Published public var settings: AppSettings
+    @Published public private(set) var workDirExists: Bool = true
     @Published public var recentRaws: [RecentFileItem] = []
     @Published public var recentOrders: [RecentFileItem] = []
     @Published public var calCacheBytes: Int64 = 0
@@ -248,6 +269,14 @@ public final class AppState: ObservableObject {
             }
             .store(in: &cancellables)
 
+        self.roll.workDirProvider = { [weak self] in
+            guard let self else { return store.loadSettings().resolvedWorkDir }
+            return self.settings.resolvedWorkDir
+        }
+        self.roll.hasCustomExportDirProvider = { [weak self] in
+            guard let self else { return store.loadSettings().hasCustomExportDir }
+            return self.settings.hasCustomExportDir
+        }
         self.roll.onExportComplete = { [weak self] in
             self?.refreshWorkDirListingsAsync()
         }
@@ -331,6 +360,10 @@ public final class AppState: ObservableObject {
     }
 
     public func saveSettings() {
+        saveSettings(refreshWorkDir: true)
+    }
+
+    private func saveSettings(refreshWorkDir: Bool) {
         do {
             try settingsStore.saveSettings(settings)
         } catch {
@@ -338,6 +371,7 @@ public final class AppState: ObservableObject {
         }
         Self.syncScanLogger(level: settings.parsedLogLevel)
         AppLogger.shared.info("settings saved (workDir=\(settings.resolvedWorkDir.path) exportDir=\(settings.resolvedExportDir.path) logLevel=\(settings.parsedLogLevel.name))", category: "app")
+        guard refreshWorkDir else { return }
         let nextWorkDir = settings.resolvedWorkDir.standardizedFileURL
         let nextExportDir = settings.resolvedExportDir.standardizedFileURL
         if lastListedWorkDir != nextWorkDir || lastListedExportDir != nextExportDir {
@@ -345,7 +379,63 @@ public final class AppState: ObservableObject {
         }
     }
 
+    public func setWorkDir(_ url: URL) {
+        settings.workDir = url.standardizedFileURL.path
+        saveSettings(refreshWorkDir: false)
+        refreshWorkDirListings()
+    }
+
     nonisolated private static let exportFormatSubdirs = ["jpeg", "tiff", "raw", "nlp", "raw_tiff", "planar"]
+    nonisolated private static let exportFormatSubdirSet: Set<String> = Set(exportFormatSubdirs)
+
+    nonisolated private static func isSkippableWorkSubdir(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        let lower = name.lowercased()
+        return name.hasPrefix(".") ||
+            lower == "calcache" ||
+            url.pathExtension.lowercased() == "app" ||
+            exportFormatSubdirSet.contains(lower)
+    }
+
+    nonisolated static func nestedRollFolder(for rawURL: URL, in workDir: URL) -> URL? {
+        let workPath = workDir.resolvingSymlinksInPath().standardizedFileURL.path
+        let resolvedParent = rawURL.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent()
+        let grandParentPath = resolvedParent.deletingLastPathComponent().path
+        guard resolvedParent.path != workPath, grandParentPath == workPath else { return nil }
+        let parent = rawURL.standardizedFileURL.deletingLastPathComponent()
+        guard !isSkippableWorkSubdir(parent) else { return nil }
+        return parent
+    }
+
+    public func rollDisplayName(for url: URL, isPlanar: Bool = false) -> String {
+        if isPlanar {
+            return url.lastPathComponent
+        }
+        if let folder = Self.nestedRollFolder(for: url, in: settings.resolvedWorkDir) {
+            return folder.lastPathComponent
+        }
+        return url.lastPathComponent
+    }
+
+    nonisolated private static func directNonPlanarRawFiles(in dir: URL) -> [URL] {
+        let fm = FileManager.default
+        guard let items = try? fm.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return []
+        }
+        return items.filter { u in
+            let isFile = (try? u.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false
+            guard isFile, u.pathExtension.lowercased() == "raw" else { return false }
+            let stemUpper = u.deletingPathExtension().lastPathComponent.uppercased()
+            guard !stemUpper.hasSuffix("_IR") else { return false }
+            return !PlanarFolder.isPlanar(u)
+        }.sorted {
+            $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased()
+        }
+    }
 
     /// Inspects a candidate export order directory and returns metadata if it contains
     /// `contact_sheet.jpg` or at least one recognized export format subfolder.
@@ -452,18 +542,29 @@ public final class AppState: ObservableObject {
         resourceRoot: URL
     ) -> WorkDirSnapshot {
         let fm = FileManager.default
+        var isWorkDir: ObjCBool = false
+        let workDirExists = fm.fileExists(atPath: workDir.path, isDirectory: &isWorkDir) && isWorkDir.boolValue
         let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: resourceRoot))
         var raws: [RecentFileItem] = []
         var orders: [RecentFileItem] = []
         var seenOrderPaths: Set<String> = []
+        var rollContainerDirs: Set<String> = []
+        var attachedOrders: [String: (url: URL, info: ExportOrderInfo)] = [:]
 
-        if let items = try? fm.contentsOfDirectory(at: workDir, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
+        if workDirExists,
+           let items = try? fm.contentsOfDirectory(
+               at: workDir,
+               includingPropertiesForKeys: [.isDirectoryKey, .isRegularFileKey, .contentModificationDateKey, .fileSizeKey],
+               options: [.skipsHiddenFiles]
+           ) {
             for u in items {
-                let rv = try? u.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
+                let rv = try? u.resourceValues(forKeys: [.isDirectoryKey, .isRegularFileKey, .contentModificationDateKey, .fileSizeKey])
                 let isDir = rv?.isDirectory ?? false
                 let mod = rv?.contentModificationDate ?? .distantPast
                 let sz = Int64(rv?.fileSize ?? 0)
-                if !isDir && u.pathExtension.lowercased() == "raw" {
+                if !isDir && (rv?.isRegularFile ?? false) && u.pathExtension.lowercased() == "raw" {
+                    let stemUpper = u.deletingPathExtension().lastPathComponent.uppercased()
+                    guard !stemUpper.hasSuffix("_IR"), !PlanarFolder.isPlanar(u) else { continue }
                     let meta = inspectRawSidecar(u, prodTable: prodTable)
                     raws.append(RecentFileItem(
                         id: u.path,
@@ -476,9 +577,15 @@ public final class AppState: ObservableObject {
                         filmBadge: meta.filmBadge,
                         frameCount: meta.frameCount
                     ))
-                } else if isDir, u.lastPathComponent != "calcache" {
+                } else if isDir, !isSkippableWorkSubdir(u) {
+                    let containerKey = u.resolvingSymlinksInPath().standardizedFileURL.path
                     let planarFiles = PlanarFolder.planarFiles(in: u)
                     if !planarFiles.isEmpty {
+                        rollContainerDirs.insert(containerKey)
+                        let orderInfo = inspectExportOrder(u)
+                        if let orderInfo {
+                            attachedOrders[containerKey] = (u, orderInfo)
+                        }
                         raws.append(RecentFileItem(
                             id: u.path,
                             url: u,
@@ -487,7 +594,50 @@ public final class AppState: ObservableObject {
                             sizeBytes: sz,
                             isPlanarFolder: true,
                             filmBadge: "Planar",
-                            frameCount: planarFiles.count
+                            frameCount: planarFiles.count,
+                            contactSheetURL: orderInfo?.contactSheetURL,
+                            containerURL: u,
+                            exportedFormats: orderInfo?.formats ?? [],
+                            exportedOrderURL: orderInfo != nil ? u : nil,
+                            exportedFrameCount: orderInfo?.frameCount
+                        ))
+                        continue
+                    }
+
+                    let nestedRaws = directNonPlanarRawFiles(in: u)
+                    guard !nestedRaws.isEmpty else { continue }
+                    rollContainerDirs.insert(containerKey)
+                    let orderInfo = inspectExportOrder(u)
+                    if let orderInfo {
+                        attachedOrders[containerKey] = (u, orderInfo)
+                    }
+                    let isSingle = nestedRaws.count == 1
+                    for f in nestedRaws {
+                        let frv = try? f.resourceValues(forKeys: [.contentModificationDateKey, .fileSizeKey])
+                        let fMod = frv?.contentModificationDate ?? .distantPast
+                        let fSz = Int64(frv?.fileSize ?? 0)
+                        let meta = inspectRawSidecar(f, prodTable: prodTable)
+                        let displayName = isSingle
+                            ? u.lastPathComponent
+                            : "\(u.lastPathComponent) / \(f.lastPathComponent)"
+                        let subtitle: String? = isSingle
+                            ? (meta.subtitle.map { "\(f.lastPathComponent) · \($0)" } ?? f.lastPathComponent)
+                            : meta.subtitle
+                        raws.append(RecentFileItem(
+                            id: f.path,
+                            url: f,
+                            name: displayName,
+                            modified: fMod,
+                            sizeBytes: fSz,
+                            isPlanarFolder: false,
+                            subtitle: subtitle,
+                            filmBadge: meta.filmBadge,
+                            frameCount: meta.frameCount,
+                            contactSheetURL: orderInfo?.contactSheetURL,
+                            containerURL: u,
+                            exportedFormats: orderInfo?.formats ?? [],
+                            exportedOrderURL: orderInfo != nil ? u : nil,
+                            exportedFrameCount: orderInfo?.frameCount
                         ))
                     }
                 }
@@ -497,11 +647,23 @@ public final class AppState: ObservableObject {
         if let items = try? fm.contentsOfDirectory(at: exportDir, includingPropertiesForKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey], options: [.skipsHiddenFiles]) {
             for u in items {
                 let name = u.lastPathComponent
-                guard !name.hasPrefix("."), name != "calcache" else { continue }
+                guard !name.hasPrefix("."), name.lowercased() != "calcache", u.pathExtension.lowercased() != "app" else { continue }
                 let rv = try? u.resourceValues(forKeys: [.isDirectoryKey, .contentModificationDateKey, .fileSizeKey])
                 let isDir = rv?.isDirectory ?? false
                 guard isDir, let orderInfo = inspectExportOrder(u) else { continue }
-                let key = u.standardizedFileURL.path
+                let key = u.resolvingSymlinksInPath().standardizedFileURL.path
+                if rollContainerDirs.contains(key) {
+                    if attachedOrders[key] == nil {
+                        attachedOrders[key] = (u, orderInfo)
+                        for idx in raws.indices where raws[idx].containerURL?.resolvingSymlinksInPath().standardizedFileURL.path == key {
+                            raws[idx].exportedFormats = orderInfo.formats
+                            raws[idx].exportedOrderURL = u
+                            raws[idx].contactSheetURL = orderInfo.contactSheetURL
+                            raws[idx].exportedFrameCount = orderInfo.frameCount
+                        }
+                    }
+                    continue
+                }
                 guard seenOrderPaths.insert(key).inserted else { continue }
                 let mod = rv?.contentModificationDate ?? .distantPast
                 let sz = Int64(rv?.fileSize ?? 0)
@@ -517,7 +679,11 @@ public final class AppState: ObservableObject {
                     isPlanarFolder: false,
                     subtitle: subtitle,
                     frameCount: orderInfo.frameCount,
-                    contactSheetURL: orderInfo.contactSheetURL
+                    contactSheetURL: orderInfo.contactSheetURL,
+                    containerURL: u,
+                    exportedFormats: orderInfo.formats,
+                    exportedOrderURL: u,
+                    exportedFrameCount: orderInfo.frameCount
                 ))
             }
         }
@@ -538,6 +704,7 @@ public final class AppState: ObservableObject {
             }
         }
         return WorkDirSnapshot(
+            workDirExists: workDirExists,
             recentRaws: raws.sorted { $0.modified > $1.modified },
             recentOrders: orders.sorted { $0.modified > $1.modified },
             calCacheBytes: cacheSz
@@ -558,6 +725,7 @@ public final class AppState: ObservableObject {
             eepromDir: paths.eepromDir,
             resourceRoot: paths.resourceRoot
         )
+        workDirExists = snap.workDirExists
         recentRaws = snap.recentRaws
         recentOrders = snap.recentOrders
         calCacheBytes = snap.calCacheBytes
@@ -584,6 +752,9 @@ public final class AppState: ObservableObject {
             )
             Task { @MainActor [weak self] in
                 guard let self, self.workDirListingGen == gen else { return }
+                if self.workDirExists != snap.workDirExists {
+                    self.workDirExists = snap.workDirExists
+                }
                 if self.recentRaws != snap.recentRaws {
                     self.recentRaws = snap.recentRaws
                 }
@@ -641,6 +812,34 @@ public final class AppState: ObservableObject {
         if startPrescan {
             roll.runPrescan()
         }
+    }
+
+    @discardableResult
+    public func openRollOrFolder(_ url: URL, startPrescan: Bool = true) -> RollOpenResult {
+        var isDir: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir) else {
+            return .unsupported(url)
+        }
+        if isDir.boolValue {
+            if !PlanarFolder.planarFiles(in: url).isEmpty {
+                openPlanarAndProcess(url, startPrescan: startPrescan)
+                return roll.openedURL == url ? .openedPlanar(url) : .unsupported(url)
+            }
+            let raws = Self.directNonPlanarRawFiles(in: url)
+            if raws.count == 1, let only = raws.first {
+                openRawAndProcess(only, startPrescan: startPrescan)
+                return .openedRaw(only)
+            }
+            if raws.count > 1 {
+                return .needsChoice(folder: url, raws: raws)
+            }
+            return .unsupported(url)
+        }
+        if url.pathExtension.lowercased() == "raw" && !PlanarFolder.isPlanar(url) {
+            openRawAndProcess(url, startPrescan: startPrescan)
+            return .openedRaw(url)
+        }
+        return .unsupported(url)
     }
 
     public func openPlanarAndProcess(_ dir: URL, startPrescan: Bool = true) {

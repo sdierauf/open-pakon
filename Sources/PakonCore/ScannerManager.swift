@@ -1304,15 +1304,63 @@ public final class ScannerManager: ObservableObject {
         NSSound(named: NSSound.Name(soundName))?.play()
     }
 
-    private static func sanitizeRollPrefix(_ raw: String) -> String {
-        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
-        return String(String.UnicodeScalarView(raw.unicodeScalars.filter { allowed.contains($0) }))
+    nonisolated public static func sanitizeRollPrefix(_ raw: String) -> String {
+        var out = String.UnicodeScalarView()
+        var pendingDash = false
+        for scalar in raw.unicodeScalars {
+            if CharacterSet.whitespacesAndNewlines.contains(scalar) || scalar == "-" {
+                if !out.isEmpty {
+                    pendingDash = true
+                }
+            } else if CharacterSet.alphanumerics.contains(scalar) || scalar == "_" {
+                if pendingDash {
+                    out.append("-")
+                    pendingDash = false
+                }
+                out.append(scalar)
+            }
+        }
+        return String(out)
+    }
+
+    nonisolated private static func buildRawDestination(
+        workDir: URL,
+        film: FilmKind,
+        base: UInt32,
+        prefix: String,
+        date: Date
+    ) -> URL {
+        let effectiveBase: UInt32 = 16
+        _ = base
+        let clean = sanitizeRollPrefix(prefix)
+        let prefixPart = clean.isEmpty ? "" : "\(clean)-"
+        let name = "\(prefixPart)scan-\(film.name)-base\(effectiveBase)-\(makeStampFormatter().string(from: date)).raw"
+        return workDir.appendingPathComponent(name)
+    }
+
+    public func previewNextRawDestination(
+        workDir: URL,
+        film: FilmKind? = nil,
+        base: UInt32 = 16,
+        prefix: String? = nil,
+        date: Date = Date()
+    ) -> URL {
+        Self.buildRawDestination(
+            workDir: workDir,
+            film: film ?? scanFilm,
+            base: base,
+            prefix: prefix ?? scanRollPrefix,
+            date: date
+        )
     }
 
     private func defaultRawDestination(film: FilmKind, base: UInt32, prefix: String = "") -> URL {
-        let clean = Self.sanitizeRollPrefix(prefix)
-        let prefixPart = clean.isEmpty ? "" : "\(clean)-"
-        let name = "\(prefixPart)scan-\(film.name)-base\(base)-\(Self.makeStampFormatter().string(from: Date())).raw"
-        return settingsStore.loadSettings().resolvedWorkDir.appendingPathComponent(name)
+        Self.buildRawDestination(
+            workDir: settingsStore.loadSettings().resolvedWorkDir,
+            film: film,
+            base: base,
+            prefix: prefix,
+            date: Date()
+        )
     }
 }
