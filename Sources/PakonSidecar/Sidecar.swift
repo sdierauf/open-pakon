@@ -7,6 +7,7 @@ public enum SidecarSection: String, CaseIterable, Sendable {
     case dx
     case strips
     case crops
+    case edits
 
     public var key: String { rawValue }
 
@@ -18,6 +19,7 @@ public enum SidecarSection: String, CaseIterable, Sendable {
         case .dx: return ".dx.json"
         case .strips: return ".strips.json"
         case .crops: return ".crops.json"
+        case .edits: return ".edits.json"
         }
     }
 

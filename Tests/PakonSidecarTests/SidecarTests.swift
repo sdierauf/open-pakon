@@ -184,4 +184,57 @@ struct SidecarTests {
         let flat = obj?["flat"] as? [String: Any]
         #expect(flat?["ok"] as? Bool == true)
     }
+
+    @Test func editsSectionRoundTripAndPreservesKeyOrder() throws {
+        let d = try makeTempDir("edits")
+        defer { try? FileManager.default.removeItem(at: d) }
+        let raw = d.appendingPathComponent("scan.raw")
+
+        let rollEdits: [String: Any] = [
+            "preset": "warm",
+            "frames": [
+                ["index": 0, "exposure": 0.25, "contrast": 1.1],
+                ["index": 1, "exposure": -0.5, "rotation": 90]
+            ]
+        ]
+
+        try Sidecar.set(raw, section: .edits, value: rollEdits)
+        try Sidecar.set(raw, section: .crops, value: ["rows": 100, "centres": [10], "widths": [40]])
+        try Sidecar.set(raw, section: .flat, value: ["line_px": 30])
+        try Sidecar.set(raw, section: .film, value: "c41")
+
+        let loaded = Sidecar.getDict(raw, section: .edits)
+        #expect(loaded?["preset"] as? String == "warm")
+        let frames = loaded?["frames"] as? [[String: Any]]
+        #expect(frames?.count == 2)
+        #expect(frames?[0]["index"] as? Int == 0)
+        #expect(frames?[0]["exposure"] as? Double == 0.25)
+        #expect(frames?[1]["rotation"] as? Int == 90)
+
+        let data = try Data(contentsOf: Sidecar.path(for: raw))
+        let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+        #expect(obj?["version"] as? Int == 1)
+
+        let text = try String(contentsOf: Sidecar.path(for: raw), encoding: .utf8)
+        #expect(text.hasPrefix("{\n  \"version\": 1,\n  \"film\": \"c41\",\n  \"flat\": {"))
+        let cropsRange = try #require(text.range(of: "\n  \"crops\": "))
+        let editsRange = try #require(text.range(of: "\n  \"edits\": "))
+        #expect(cropsRange.upperBound < editsRange.lowerBound)
+
+        let legacyRaw = d.appendingPathComponent("legacy.raw")
+        try Data().write(to: legacyRaw)
+        try #"{"preset": "cool", "frames": [{"index": 2, "exposure": 0.5}]}"#
+            .write(to: d.appendingPathComponent("legacy.raw.edits.json"), atomically: true, encoding: .utf8)
+
+        #expect(Sidecar.getDict(legacyRaw, section: .edits)?["preset"] as? String == "cool")
+        #expect(try Sidecar.consolidate(legacyRaw) == 1)
+        #expect(try files(in: d).contains("legacy.raw.edits.json") == false)
+        #expect(try files(in: d).contains("legacy.raw.json"))
+        let consolidated = Sidecar.getDict(legacyRaw, section: .edits)
+        #expect(consolidated?["preset"] as? String == "cool")
+        let consolidatedFrames = consolidated?["frames"] as? [[String: Any]]
+        #expect(consolidatedFrames?.count == 1)
+        #expect(consolidatedFrames?[0]["index"] as? Int == 2)
+        #expect(consolidatedFrames?[0]["exposure"] as? Double == 0.5)
+    }
 }
