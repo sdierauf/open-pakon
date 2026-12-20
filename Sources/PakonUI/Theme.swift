@@ -12,6 +12,7 @@ public enum BrutalTheme {
     public static let warn = Color(hex: 0xEA580C)
     public static let danger = Color(hex: 0xE32636)
     public static let tab = Color(hex: 0x9A968E)
+    public static let border = ink
 
     public static let borderWidth: CGFloat = 2
     public static let radius: CGFloat = 4
@@ -345,5 +346,435 @@ public struct KeyHintChip: View {
                 .font(.system(size: 10, weight: .medium))
                 .foregroundColor(BrutalTheme.muted)
         }
+    }
+}
+
+private final class BipolarSliderDragState: ObservableObject {
+    @Published var isDragging = false
+}
+
+/// Dark-mode-immune brutalist slider supporting both centered bipolar tracks and unipolar ranges.
+public struct BrutalBipolarSlider: View {
+    @Binding public var value: Double
+    public let range: ClosedRange<Double>
+    public let step: Double?
+    public let isBipolar: Bool
+    public let isMixed: Bool
+    public let accentColor: Color
+    public let onEditingChanged: ((Bool) -> Void)?
+    public let onReset: (() -> Void)?
+
+    @StateObject private var dragState = BipolarSliderDragState()
+
+    private let trackHeight: CGFloat = 8
+    private let thumbWidth: CGFloat = 10
+    private let thumbHeight: CGFloat = 16
+
+    public init(
+        value: Binding<Double>,
+        range: ClosedRange<Double> = -50...50,
+        step: Double? = nil,
+        isBipolar: Bool = true,
+        isMixed: Bool = false,
+        accentColor: Color = BrutalTheme.accent,
+        onEditingChanged: ((Bool) -> Void)? = nil,
+        onReset: (() -> Void)? = nil
+    ) {
+        self._value = value
+        self.range = range
+        self.step = step
+        self.isBipolar = isBipolar
+        self.isMixed = isMixed
+        self.accentColor = accentColor
+        self.onEditingChanged = onEditingChanged
+        self.onReset = onReset
+    }
+
+    public init<I: BinaryInteger>(
+        value: Binding<I>,
+        range: ClosedRange<I> = -50...50,
+        step: I = 1,
+        isBipolar: Bool = true,
+        isMixed: Bool = false,
+        accentColor: Color = BrutalTheme.accent,
+        onEditingChanged: ((Bool) -> Void)? = nil,
+        onReset: (() -> Void)? = nil
+    ) {
+        let lower = Double(range.lowerBound)
+        let upper = Double(range.upperBound)
+        let stepDouble = Double(max(1, Int(step)))
+        self._value = Binding(
+            get: { Double(value.wrappedValue) },
+            set: { newVal in
+                let snapped = (newVal / stepDouble).rounded() * stepDouble
+                let clamped = min(max(I(snapped.rounded()), range.lowerBound), range.upperBound)
+                if clamped != value.wrappedValue {
+                    value.wrappedValue = clamped
+                }
+            }
+        )
+        self.range = lower...upper
+        self.step = stepDouble
+        self.isBipolar = isBipolar
+        self.isMixed = isMixed
+        self.accentColor = accentColor
+        self.onEditingChanged = onEditingChanged
+        self.onReset = onReset
+    }
+
+    public var body: some View {
+        GeometryReader { geo in
+            let width = geo.size.width
+            let height = geo.size.height
+            let span = range.upperBound - range.lowerBound
+            let clamped = min(max(value, range.lowerBound), range.upperBound)
+            let fraction: CGFloat = span > 0 ? CGFloat((clamped - range.lowerBound) / span) : 0
+            let thumbHalf = thumbWidth / 2
+            let usableWidth = max(1, width - thumbWidth)
+            let thumbCenterX = thumbHalf + fraction * usableWidth
+            let zeroFraction: CGFloat = span > 0 ? min(max(CGFloat((0 - range.lowerBound) / span), 0), 1) : 0.5
+            let originX: CGFloat = isBipolar ? (thumbHalf + zeroFraction * usableWidth) : 0
+            let fillMinX = min(originX, thumbCenterX)
+            let fillMaxX = max(originX, thumbCenterX)
+            let fillWidth = max(0, fillMaxX - fillMinX)
+
+            ZStack(alignment: .leading) {
+                // Track + fill / mixed indicator
+                ZStack(alignment: .leading) {
+                    RoundedRectangle(cornerRadius: 2)
+                        .fill(BrutalTheme.surface2)
+
+                    if !isMixed {
+                        Rectangle()
+                            .fill(accentColor)
+                            .frame(width: fillWidth, height: trackHeight)
+                            .offset(x: fillMinX)
+                    } else {
+                        Path { path in
+                            let y = trackHeight / 2
+                            path.move(to: CGPoint(x: 4, y: y))
+                            path.addLine(to: CGPoint(x: max(4, width - 4), y: y))
+                        }
+                        .stroke(BrutalTheme.muted, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                    }
+                }
+                .frame(width: width, height: trackHeight)
+                .clipShape(RoundedRectangle(cornerRadius: 2))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .stroke(BrutalTheme.ink, lineWidth: 1.5)
+                )
+
+                // Center zero-tick mark for bipolar sliders
+                if isBipolar {
+                    Rectangle()
+                        .fill(BrutalTheme.ink)
+                        .frame(width: 1, height: trackHeight + 6)
+                        .position(x: originX, y: height / 2)
+                }
+
+                // Thumb
+                RoundedRectangle(cornerRadius: 2)
+                    .fill(thumbFillColor)
+                    .frame(width: thumbWidth, height: thumbHeight)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2)
+                            .stroke(BrutalTheme.ink, lineWidth: 1.5)
+                    )
+                    .position(x: thumbCenterX, y: height / 2)
+            }
+            .frame(width: width, height: height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { gesture in
+                        if !dragState.isDragging {
+                            dragState.isDragging = true
+                            onEditingChanged?(true)
+                        }
+                        updateValue(at: gesture.location.x, width: width)
+                    }
+                    .onEnded { _ in
+                        dragState.isDragging = false
+                        onEditingChanged?(false)
+                    }
+            )
+            .simultaneousGesture(
+                TapGesture(count: 2)
+                    .onEnded {
+                        dragState.isDragging = false
+                        onReset?()
+                    }
+            )
+            .transaction { $0.animation = nil }
+        }
+        .frame(height: 22)
+    }
+
+    private var thumbFillColor: Color {
+        if dragState.isDragging {
+            return accentColor
+        }
+        return isMixed ? BrutalTheme.surface : BrutalTheme.ink
+    }
+
+    private func updateValue(at x: CGFloat, width: CGFloat) {
+        let span = range.upperBound - range.lowerBound
+        guard span > 0 else { return }
+        let thumbHalf = thumbWidth / 2
+        let usableWidth = max(1, width - thumbWidth)
+        let fraction = min(max((x - thumbHalf) / usableWidth, 0), 1)
+        var next = range.lowerBound + Double(fraction) * span
+        if let step, step > 0 {
+            next = (next / step).rounded() * step
+        }
+        let clamped = min(max(next, range.lowerBound), range.upperBound)
+        if clamped != value {
+            value = clamped
+        }
+    }
+}
+
+/// RGB + Luma histogram view rendered in SwiftUI Canvas with explicit Brutalist framing and clip indicators.
+public struct BrutalHistogramView: View {
+    public let r: [Float]
+    public let g: [Float]
+    public let b: [Float]
+    public let luma: [Float]
+    public let clippedLowPct: Double
+    public let clippedHighPct: Double
+    public let height: CGFloat
+
+    private static let redColor = Color(red: 0.82, green: 0.18, blue: 0.15)
+    private static let greenColor = Color(red: 0.16, green: 0.62, blue: 0.28)
+    private static let blueColor = Color(red: 0.18, green: 0.38, blue: 0.82)
+
+    public init(
+        r: [Float],
+        g: [Float],
+        b: [Float],
+        luma: [Float],
+        clippedLowPct: Double = 0,
+        clippedHighPct: Double = 0,
+        height: CGFloat = 78
+    ) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.luma = luma
+        self.clippedLowPct = clippedLowPct
+        self.clippedHighPct = clippedHighPct
+        self.height = height
+    }
+
+    public var body: some View {
+        Canvas { context, size in
+            guard size.width > 1, size.height > 1 else { return }
+
+            // Subtle quarter vertical guides
+            for q in 1...3 {
+                let x = size.width * CGFloat(q) / 4.0
+                var grid = Path()
+                grid.move(to: CGPoint(x: x, y: 0))
+                grid.addLine(to: CGPoint(x: x, y: size.height))
+                context.stroke(grid, with: .color(BrutalTheme.ink.opacity(0.08)), lineWidth: 1)
+            }
+
+            let scale = normalizationScale()
+            let channels: [([Float], Color)] = [
+                (r, Self.redColor),
+                (g, Self.greenColor),
+                (b, Self.blueColor)
+            ]
+
+            for (bins, color) in channels {
+                if let path = fillPath(for: bins, in: size, scale: scale) {
+                    context.fill(path, with: .color(color.opacity(0.28)))
+                }
+            }
+
+            if let lumaPath = strokePath(for: luma, in: size, scale: scale) {
+                context.stroke(
+                    lumaPath,
+                    with: .color(BrutalTheme.ink),
+                    style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
+                )
+            }
+        }
+        .frame(height: height)
+        .background(BrutalTheme.paper)
+        .overlay(alignment: .top) {
+            clippingOverlay
+        }
+        .overlay(
+            Rectangle()
+                .stroke(BrutalTheme.border, lineWidth: 1)
+        )
+    }
+
+    private var clippingOverlay: some View {
+        let lowClipped = clippedLowPct > 0.5
+        let highClipped = clippedHighPct > 0.5
+
+        return HStack {
+            HStack(spacing: 3) {
+                Circle()
+                    .fill(lowClipped ? Self.blueColor : BrutalTheme.surface2)
+                    .frame(width: 6, height: 6)
+                    .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+                Text("LO")
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundColor(lowClipped ? BrutalTheme.ink : BrutalTheme.muted)
+            }
+            Spacer()
+            HStack(spacing: 3) {
+                Text("HI")
+                    .font(.system(size: 8, weight: .bold, design: .monospaced))
+                    .foregroundColor(highClipped ? BrutalTheme.ink : BrutalTheme.muted)
+                Circle()
+                    .fill(highClipped ? BrutalTheme.accent : BrutalTheme.surface2)
+                    .frame(width: 6, height: 6)
+                    .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+            }
+        }
+        .padding(.horizontal, 5)
+        .padding(.top, 4)
+        .allowsHitTesting(false)
+    }
+
+    private func normalizationScale() -> Float {
+        var peak: Float = 0
+        for series in [r, g, b, luma] {
+            for val in series where val.isFinite && val > peak {
+                peak = val
+            }
+        }
+        return peak > 1.0 ? (1.0 / peak) : 1.0
+    }
+
+    private func strokePath(for bins: [Float], in size: CGSize, scale: Float) -> Path? {
+        guard bins.count >= 2 else { return nil }
+        let usableHeight = max(1, size.height - 4)
+        let denom = CGFloat(bins.count - 1)
+        var path = Path()
+        for idx in bins.indices {
+            let raw = bins[idx]
+            let norm = raw.isFinite ? min(max(raw * scale, 0), 1) : 0
+            let x = CGFloat(idx) / denom * size.width
+            let y = size.height - CGFloat(norm) * usableHeight
+            let pt = CGPoint(x: x, y: y)
+            if idx == 0 {
+                path.move(to: pt)
+            } else {
+                path.addLine(to: pt)
+            }
+        }
+        return path
+    }
+
+    private func fillPath(for bins: [Float], in size: CGSize, scale: Float) -> Path? {
+        guard var path = strokePath(for: bins, in: size, scale: scale) else { return nil }
+        path.addLine(to: CGPoint(x: size.width, y: size.height))
+        path.addLine(to: CGPoint(x: 0, y: size.height))
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Collapsible brutalist card with a clickable header, optional summary badge, and 1 pt hairline divider.
+public struct BrutalDisclosureCard<Content: View>: View {
+    public let title: String
+    public let badge: String?
+    public let padding: CGFloat
+    @Binding public var isExpanded: Bool
+    @ViewBuilder public let content: () -> Content
+
+    public init(
+        title: String,
+        badge: String? = nil,
+        padding: CGFloat = 10,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.title = title
+        self.badge = badge
+        self.padding = padding
+        self._isExpanded = isExpanded
+        self.content = content
+    }
+
+    public init(
+        _ title: String,
+        badge: String? = nil,
+        padding: CGFloat = 10,
+        isExpanded: Binding<Bool>,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            title: title,
+            badge: badge,
+            padding: padding,
+            isExpanded: isExpanded,
+            content: content
+        )
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                isExpanded.toggle()
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
+                        .frame(width: 12, alignment: .center)
+                    Text(title.uppercased())
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundColor(BrutalTheme.muted)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    if let badge, !badge.isEmpty {
+                        Text(badge)
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(BrutalTheme.surface2)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2)
+                                    .stroke(BrutalTheme.ink, lineWidth: 1)
+                            )
+                    }
+                }
+                .padding(.horizontal, padding)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .transaction { $0.animation = nil }
+
+            if isExpanded {
+                Rectangle()
+                    .fill(BrutalTheme.ink)
+                    .frame(height: 1)
+
+                content()
+                    .padding(padding)
+            }
+        }
+        .foregroundColor(BrutalTheme.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrutalTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .stroke(BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+        )
+        .background(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .fill(BrutalTheme.ink)
+                .offset(x: 3, y: 3)
+        )
     }
 }
