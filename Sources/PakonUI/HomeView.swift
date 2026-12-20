@@ -67,8 +67,8 @@ public struct HomeView: View {
                             .foregroundColor(BrutalTheme.muted)
                         Spacer(minLength: 0)
                         HStack(spacing: 10) {
-                            BrutalButton("Open .raw", kind: .primary) {
-                                pickRawFile()
+                            BrutalButton("Open Roll…", kind: .primary) {
+                                OpenRollPanel.openRollOrFolder(app: app)
                             }
                             BrutalButton("Open planar RAWs", kind: .normal) {
                                 pickPlanarFolder()
@@ -409,20 +409,6 @@ public struct HomeView: View {
         }
     }
 
-    private func pickRawFile() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-        if app.workDirExists {
-            panel.directoryURL = app.settings.resolvedWorkDir
-        }
-        if panel.runModal() == .OK, let u = panel.url {
-            app.openRawAndProcess(u)
-        }
-    }
-
     private func pickPlanarFolder() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -434,6 +420,58 @@ public struct HomeView: View {
         if panel.runModal() == .OK, let u = panel.url {
             app.openPlanarAndProcess(u)
         }
+    }
+}
+
+public enum OpenRollPanel {
+    @MainActor
+    public static func openRollOrFolder(app: AppState) {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data, .folder]
+        if app.workDirExists {
+            panel.directoryURL = app.settings.resolvedWorkDir
+        }
+        if panel.runModal() == .OK, let url = panel.url {
+            handleOpenURL(url, app: app)
+        }
+    }
+
+    @MainActor
+    public static func handleOpenURL(_ url: URL, app: AppState) {
+        switch app.openRollOrFolder(url) {
+        case .openedRaw, .openedPlanar:
+            break
+        case .needsChoice(let folder, let raws):
+            let picker = NSOpenPanel()
+            picker.canChooseFiles = true
+            picker.canChooseDirectories = false
+            picker.allowsMultipleSelection = false
+            picker.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
+            picker.directoryURL = folder
+            picker.prompt = "Open Roll"
+            picker.message = "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
+            if picker.runModal() == .OK, let chosen = picker.url {
+                if case .unsupported(let bad) = app.openRollOrFolder(chosen) {
+                    showUnsupportedAlert(for: bad)
+                }
+            }
+        case .unsupported(let bad):
+            showUnsupportedAlert(for: bad)
+        }
+    }
+
+    @MainActor
+    private static func showUnsupportedAlert(for url: URL) {
+        AppLogger.shared.warn("unsupported open selection: \(url.path)", category: "ui")
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Cannot Open \"\(url.lastPathComponent)\""
+        alert.informativeText = "Select a .raw scan file, a folder containing .raw roll files, or a planar RAW folder."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
     }
 }
 

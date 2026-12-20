@@ -253,6 +253,7 @@ public struct FramesView: View {
                     BrutalButton("−", kind: .ghost, disabled: local.zoomScale <= 0.5) {
                         local.zoomScale = max(0.5, local.zoomScale - 0.25)
                     }
+                    .help("Zoom Out (−)")
                     Text("\(String(Int((local.zoomScale * 100).rounded())))%")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.ink)
@@ -260,6 +261,7 @@ public struct FramesView: View {
                     BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= 2.5) {
                         local.zoomScale = min(2.5, local.zoomScale + 0.25)
                     }
+                    .help("Zoom In (+)")
                 }
 
                 BrutalButton("Undo", kind: .ghost, disabled: !roll.canUndoFrames || roll.isBusy) {
@@ -579,8 +581,8 @@ public struct FramesView: View {
                     }
 
                     HStack(spacing: 10) {
-                        BrutalButton("Open .raw…", kind: .primary) {
-                            pickAndOpenRaw()
+                        BrutalButton("Open Roll…", kind: .primary) {
+                            OpenRollPanel.openRollOrFolder(app: app)
                         }
                         BrutalButton("Open Planar Folder…") {
                             pickAndOpenPlanar()
@@ -884,18 +886,6 @@ public struct FramesView: View {
         }
     }
 
-    private func pickAndOpenRaw() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = false
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-        panel.directoryURL = app.settings.resolvedWorkDir
-        if panel.runModal() == .OK, let u = panel.url {
-            app.openRawAndProcess(u)
-        }
-    }
-
     private func pickAndOpenPlanar() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -991,6 +981,19 @@ public struct FramesView: View {
                 return nil
             } else if chars == "." {
                 nudgeSelectedBox(deltaRow: mods.contains(.option) ? 1 : 10)
+                return nil
+            }
+        }
+
+        if mods.isDisjoint(with: [.control, .option]) {
+            if chars == "=" || chars == "+" {
+                local.zoomScale = min(2.5, local.zoomScale + 0.25)
+                return nil
+            } else if chars == "-" {
+                local.zoomScale = max(0.5, local.zoomScale - 0.25)
+                return nil
+            } else if chars == "0" {
+                local.zoomScale = 1.0
                 return nil
             }
         }

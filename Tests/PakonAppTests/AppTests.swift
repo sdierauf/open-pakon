@@ -173,6 +173,38 @@ struct AppTests {
         #expect(app.roll.frameEdits[1].orient.rotate == 0)
     }
 
+    @MainActor
+    @Test("RollManager selectFrameRange extends, contracts, reverses, and clamps cleanly")
+    func rollManagerSelectFrameRangeExtendsContractsAndClamps() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.boxes = (0..<5).map { i in
+            FrameBox(r0: i * 1100, c0: 0, r1: i * 1100 + 1000, c1: 2000)
+        }
+        app.roll.resetEditsToBoxCount()
+
+        // Forward extension
+        app.roll.selectFrameRange(anchor: 1, active: 3)
+        #expect(app.roll.selectedFrameIndices == Set([1, 2, 3]))
+        #expect(app.roll.primarySelectedFrameIndex == 3)
+
+        // Contraction back toward anchor
+        app.roll.selectFrameRange(anchor: 1, active: 2)
+        #expect(app.roll.selectedFrameIndices == Set([1, 2]))
+        #expect(app.roll.primarySelectedFrameIndex == 2)
+
+        // Reverse extension (active < anchor)
+        app.roll.selectFrameRange(anchor: 3, active: 0)
+        #expect(app.roll.selectedFrameIndices == Set([0, 1, 2, 3]))
+        #expect(app.roll.primarySelectedFrameIndex == 0)
+
+        // Out-of-bounds clamping
+        app.roll.selectFrameRange(anchor: -2, active: 99)
+        #expect(app.roll.selectedFrameIndices == Set([0, 1, 2, 3, 4]))
+        #expect(app.roll.primarySelectedFrameIndex == 4)
+    }
+
     @Test("AppLogger writes timestamped lines safely across threads, filters by level, and clears cleanly")
     func appLoggerFormattingFilteringAndConcurrency() throws {
         let (root, paths) = try makeTempPaths()

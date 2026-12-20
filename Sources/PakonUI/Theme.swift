@@ -517,6 +517,8 @@ public struct KeyHintChip: View {
             Text(key)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundColor(BrutalTheme.ink)
+                .lineLimit(1)
+                .fixedSize()
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .background(BrutalTheme.surface2)
@@ -524,6 +526,8 @@ public struct KeyHintChip: View {
             Text(label)
                 .font(.system(size: 10, weight: .medium))
                 .foregroundColor(BrutalTheme.muted)
+                .lineLimit(1)
+                .fixedSize()
         }
     }
 }

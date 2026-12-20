@@ -2746,6 +2746,14 @@ public final class RollManager: ObservableObject {
         }
     }
 
+    public func selectFrameRange(anchor: Int, active: Int) {
+        guard !boxes.isEmpty else { return }
+        let a = min(max(0, anchor), boxes.count - 1)
+        let b = min(max(0, active), boxes.count - 1)
+        selectedFrameIndices = Set(min(a, b)...max(a, b))
+        primarySelectedFrameIndex = b
+    }
+
     public func selectAllFrames() {
         selectedFrameIndices = Set(0..<boxes.count)
         if primarySelectedFrameIndex == nil && !boxes.isEmpty {

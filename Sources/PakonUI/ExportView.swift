@@ -355,6 +355,8 @@ public struct ExportView: View {
                                 destinationRoot: isExportingIntoRollFolder ? nil : app.settings.resolvedExportDir
                             )
                         }
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .help("Export selected formats (⌘↩)")
                     }
                 }
             }
@@ -465,7 +467,7 @@ public struct ExportView: View {
                         .scaledToFit()
                         .frame(maxWidth: .infinity)
                         .frame(maxHeight: previewHeight)
-                        .background(BrutalTheme.surface2)
+                        .background(Color(red: 0.13, green: 0.13, blue: 0.13))
                         .overlay(
                             Rectangle()
                                 .stroke(BrutalTheme.border, lineWidth: 2)

@@ -57,6 +57,7 @@ private final class AdjustLocalState: ObservableObject {
     var clippingCacheKey: String = ""
     var lastVisualFrameIndex: Int? = nil
     var lastGridCols: Int = 1
+    var shiftSelectionAnchor: Int? = nil
 }
 
 private struct FrameTileView: View, Equatable {
@@ -160,7 +161,7 @@ public struct AdjustView: View {
     private static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
     private static let frameWellBackdrop = Color(red: 0.13, green: 0.13, blue: 0.13)
     private static let viewShortcutCharacters = AdjustShortcut.handledCharacters
-        .union(CharacterSet(charactersIn: "\\1240xXjJzZ"))
+        .union(CharacterSet(charactersIn: "\\1240xXjJzZiI"))
     private static let defaultEdit = FrameEdit()
 
     private let app: AppState
@@ -322,7 +323,7 @@ public struct AdjustView: View {
             .focusable()
             .focused($canvasFocused)
             .focusEffectDisabled()
-            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .escape, .space]) { press in
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .escape, .space, .return]) { press in
                 handleSpecialKey(press)
             }
             .onKeyPress(characters: Self.viewShortcutCharacters) { press in
@@ -365,6 +366,7 @@ public struct AdjustView: View {
             roll.commitContinuousEdit()
         }
         local.isEyedropperMode = false
+        local.shiftSelectionAnchor = nil
         exitLoupeMode()
         NSCursor.arrow.set()
         roll.preferBigSinglePreview = true
@@ -374,6 +376,7 @@ public struct AdjustView: View {
     }
 
     private func handleModeChange(_ newMode: AdjustViewMode) {
+        local.shiftSelectionAnchor = nil
         if newMode != .one {
             local.isEyedropperMode = false
             exitLoupeMode()
@@ -404,18 +407,28 @@ public struct AdjustView: View {
             return handleEscapeKey()
         }
         guard !hasSystemModifiers(press.modifiers) else { return .ignored }
+        let extendSelection = press.modifiers.contains(.shift) && roll.adjustViewMode != .one
         switch press.key {
         case .leftArrow:
-            stepPrimarySelection(delta: -1)
+            stepPrimarySelection(delta: -1, extendSelection: extendSelection)
             return .handled
         case .rightArrow:
-            stepPrimarySelection(delta: 1)
+            stepPrimarySelection(delta: 1, extendSelection: extendSelection)
             return .handled
         case .upArrow:
-            stepGridVertical(up: true)
+            stepGridVertical(up: true, extendSelection: extendSelection)
             return .handled
         case .downArrow:
-            stepGridVertical(up: false)
+            stepGridVertical(up: false, extendSelection: extendSelection)
+            return .handled
+        case .return:
+            guard roll.adjustViewMode != .one, frameCount > 0, let idx = activeFrameIndex else {
+                return .ignored
+            }
+            local.shiftSelectionAnchor = nil
+            roll.selectFrame(index: idx, shift: false, command: false)
+            roll.adjustViewMode = .one
+            roll.adjustPageStart = idx
             return .handled
         case .space:
             roll.setShowOriginal(!roll.showOriginal)
@@ -451,6 +464,7 @@ public struct AdjustView: View {
             }
             let hasShift = press.modifiers.contains(.shift)
             if ch == "a" && !hasShift {
+                local.shiftSelectionAnchor = nil
                 roll.selectAllFrames()
                 return .handled
             }
@@ -504,6 +518,10 @@ public struct AdjustView: View {
             guard roll.adjustViewMode == .one else { return .ignored }
             toggleLoupeMode()
             return .handled
+        case "i":
+            guard roll.adjustViewMode == .one, frameCount > 0 else { return .ignored }
+            local.isEyedropperMode.toggle()
+            return .handled
         default:
             guard !roll.selectedFrameIndices.isEmpty, AdjustShortcut.handles(ch) else {
                 return .ignored
@@ -546,7 +564,7 @@ public struct AdjustView: View {
                     ),
                     compact: true
                 )
-                .frame(width: 170)
+                .frame(width: 152)
 
                 if roll.adjustViewMode != .roll && frameCount > perPageCount {
                     let curOneIdx = roll.primarySelectedFrameIndex ?? roll.adjustPageStart
@@ -569,7 +587,7 @@ public struct AdjustView: View {
                         )
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.ink)
-                        .frame(minWidth: 64)
+                        .frame(minWidth: 54)
                         compactToolButton("▶", disabled: !canNext) {
                             if roll.adjustViewMode == .one {
                                 stepPrimarySelection(delta: 1)
@@ -587,6 +605,7 @@ public struct AdjustView: View {
                     .foregroundColor(BrutalTheme.ink)
 
                 compactToolButton("All", disabled: frameCount == 0) {
+                    local.shiftSelectionAnchor = nil
                     roll.selectAllFrames()
                 }
                 .keyboardShortcut("a", modifiers: .command)
@@ -601,12 +620,14 @@ public struct AdjustView: View {
                 }
 
                 HStack(spacing: 4) {
-                    compactToolButton("Copy Grade", disabled: roll.selectedFrameIndices.isEmpty || roll.frameEdits.isEmpty) {
+                    compactToolButton("Copy", disabled: roll.selectedFrameIndices.isEmpty || roll.frameEdits.isEmpty) {
                         roll.copyGradeFromSelection()
                     }
+                    .help("Copy Grade (⌘C)")
                     compactToolButton("Paste", disabled: !roll.hasCopiedGrade || roll.selectedFrameIndices.isEmpty) {
                         roll.pasteGradeToSelection(colourOnly: false)
                     }
+                    .help("Paste Grade (⌘V) · ⌥⌘V for Colour Only")
                 }
             }
 
@@ -639,23 +660,17 @@ public struct AdjustView: View {
                     }
                     .help("Inspect full-resolution 100% preview (1-Up mode)")
 
-                    compactToolButton("WB Dropper", active: local.isEyedropperMode, disabled: frameCount == 0) {
+                    compactToolButton("WB Dropper (I)", active: local.isEyedropperMode, disabled: frameCount == 0) {
                         local.isEyedropperMode.toggle()
                     }
-                    .help("Click a neutral area to balance colour (1-Up mode)")
+                    .help("Click a neutral area to balance colour (1-Up mode, I)")
                 } else {
-                    Text("1-Up: Clip (J) · Loupe (Z) · WB Dropper")
+                    Text("1-Up (↩): Clip (J) · Loupe (Z) · WB (I)")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
                         .lineLimit(1)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(BrutalTheme.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3)
-                                .stroke(BrutalTheme.tab, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
-                        )
-                        .help("Switch to 1-Up view (press 1 or double-click a frame) to use Clip, Loupe, and WB Dropper")
+                        .padding(.vertical, 4)
+                        .help("Switch to 1-Up view (press Return, 1, or double-click a frame) to use Clip, Loupe, and WB Dropper")
                 }
 
                 Spacer()
@@ -680,6 +695,7 @@ public struct AdjustView: View {
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(disabled ? BrutalTheme.muted : (active ? BrutalTheme.accentInk : BrutalTheme.ink))
                 .lineLimit(1)
+                .fixedSize()
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface))
@@ -804,10 +820,12 @@ public struct AdjustView: View {
                                                 height: cellH,
                                                 onTap: {
                                                     let flags = NSEvent.modifierFlags
+                                                    local.shiftSelectionAnchor = nil
                                                     roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
                                                     canvasFocused = true
                                                 },
                                                 onDoubleTap: {
+                                                    local.shiftSelectionAnchor = nil
                                                     roll.selectFrame(index: idx, shift: false, command: false)
                                                     roll.adjustViewMode = .one
                                                     roll.adjustPageStart = idx
@@ -1671,17 +1689,27 @@ public struct AdjustView: View {
     }
 
     private var bottomHintBar: some View {
-        HStack(spacing: 10) {
-            KeyHintChip("Click", "Select")
-            KeyHintChip("2×Click", "1-Up")
-            KeyHintChip("Space / \\", "Original")
-            KeyHintChip("⇧A", "Auto")
-            KeyHintChip("J", "Clip")
-            KeyHintChip("Z", "100%")
-            KeyHintChip("X", "Skip")
-            KeyHintChip("1/2/4/0", "View")
-            KeyHintChip("Esc", "Back")
-            KeyHintChip("←→↑↓", "Nav")
+        HStack(spacing: 7) {
+            if roll.adjustViewMode == .one {
+                KeyHintChip("←→", "Nav")
+                KeyHintChip("Esc", "Roll")
+                KeyHintChip("Space", "Orig")
+                KeyHintChip("⇧A", "Auto")
+                KeyHintChip("J", "Clip")
+                KeyHintChip("Z", "100%")
+                KeyHintChip("I", "WB")
+                KeyHintChip("X", "Skip")
+                KeyHintChip("⌘Z", "Undo")
+            } else {
+                KeyHintChip("←→↑↓", "Nav")
+                KeyHintChip("⇧←→", "Range")
+                KeyHintChip("↩", "1-Up")
+                KeyHintChip("Space", "Orig")
+                KeyHintChip("⇧A", "Auto")
+                KeyHintChip("X", "Skip")
+                KeyHintChip("1/2/4/0", "View")
+                KeyHintChip("⌘Z", "Undo")
+            }
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
@@ -1818,15 +1846,22 @@ public struct AdjustView: View {
         }
     }
 
-    private func stepPrimarySelection(delta: Int) {
+    private func stepPrimarySelection(delta: Int, extendSelection: Bool = false) {
         guard frameCount > 0 else { return }
         let cur = roll.primarySelectedFrameIndex ?? 0
         let next = min(max(0, cur + delta), frameCount - 1)
-        roll.selectFrame(index: next, shift: false, command: false)
+        if extendSelection {
+            let anchor = local.shiftSelectionAnchor ?? cur
+            local.shiftSelectionAnchor = anchor
+            roll.selectFrameRange(anchor: anchor, active: next)
+        } else {
+            local.shiftSelectionAnchor = nil
+            roll.selectFrame(index: next, shift: false, command: false)
+        }
         snapPageStart(to: next)
     }
 
-    private func stepGridVertical(up: Bool) {
+    private func stepGridVertical(up: Bool, extendSelection: Bool = false) {
         guard frameCount > 0 else { return }
         let cols: Int
         switch roll.adjustViewMode {
@@ -1840,7 +1875,14 @@ public struct AdjustView: View {
         let cur = roll.primarySelectedFrameIndex ?? 0
         let candidate = up ? (cur - cols) : (cur + cols)
         guard candidate >= 0 && candidate < frameCount else { return }
-        roll.selectFrame(index: candidate, shift: false, command: false)
+        if extendSelection {
+            let anchor = local.shiftSelectionAnchor ?? cur
+            local.shiftSelectionAnchor = anchor
+            roll.selectFrameRange(anchor: anchor, active: candidate)
+        } else {
+            local.shiftSelectionAnchor = nil
+            roll.selectFrame(index: candidate, shift: false, command: false)
+        }
         snapPageStart(to: candidate)
     }
 }
