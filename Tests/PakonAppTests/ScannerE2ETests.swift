@@ -1,5 +1,8 @@
 import Foundation
 import AppKit
+import CoreGraphics
+import ImageIO
+import UniformTypeIdentifiers
 import Testing
 @testable import PakonCore
 import PakonUI
@@ -575,6 +578,298 @@ struct ScannerE2ETests {
             app: app,
             outURL: snapshotDir.appendingPathComponent("real_04_export.png")
         ))
+    }
+
+    private static func saveDocJpeg(
+        fromPngURL pngURL: URL,
+        toJpegURL jpegURL: URL,
+        maxWidth: Int = 2000,
+        quality: Double = 0.90
+    ) throws {
+        guard let src = CGImageSourceCreateWithURL(pngURL as CFURL, nil),
+              let image = CGImageSourceCreateImageAtIndex(src, 0, nil),
+              image.width > 0,
+              image.height > 0 else {
+            throw NSError(domain: "ScannerE2ETests", code: 2, userInfo: [NSLocalizedDescriptionKey: "Failed to read PNG at \(pngURL.path)"])
+        }
+        let targetW = max(1, maxWidth)
+        let targetH = max(1, Int((Double(image.height) * Double(targetW) / Double(image.width)).rounded()))
+        let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
+        guard let ctx = CGContext(
+            data: nil,
+            width: targetW,
+            height: targetH,
+            bitsPerComponent: 8,
+            bytesPerRow: 0,
+            space: colorSpace,
+            bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue
+        ) else {
+            throw NSError(domain: "ScannerE2ETests", code: 3, userInfo: [NSLocalizedDescriptionKey: "Failed to create CGContext for \(jpegURL.lastPathComponent)"])
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+        guard let scaled = ctx.makeImage() else {
+            throw NSError(domain: "ScannerE2ETests", code: 4, userInfo: [NSLocalizedDescriptionKey: "Failed to render scaled image for \(jpegURL.lastPathComponent)"])
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: jpegURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        guard let dest = CGImageDestinationCreateWithURL(jpegURL as CFURL, UTType.jpeg.identifier as CFString, 1, nil) else {
+            throw NSError(domain: "ScannerE2ETests", code: 5, userInfo: [NSLocalizedDescriptionKey: "Failed to create JPEG destination at \(jpegURL.path)"])
+        }
+        let props: [CFString: Any] = [kCGImageDestinationLossyCompressionQuality: quality]
+        CGImageDestinationAddImage(dest, scaled, props as CFDictionary)
+        guard CGImageDestinationFinalize(dest) else {
+            throw NSError(domain: "ScannerE2ETests", code: 6, userInfo: [NSLocalizedDescriptionKey: "Failed to finalize JPEG at \(jpegURL.path)"])
+        }
+    }
+
+    @Test("Regenerate docs/images screenshots (runs only when PAKON_DOC_IMAGES_DIR is set)")
+    func regenerateDocScreenshots() async throws {
+        guard let outDirEnv = ProcessInfo.processInfo.environment["PAKON_DOC_IMAGES_DIR"],
+              !outDirEnv.isEmpty else {
+            return
+        }
+
+        let fm = FileManager.default
+        let ektarRawPath = "/Users/sdierauf/Desktop/pakon/ektar engadine/2026-12-15-16-23-scan.raw"
+        let saastalRawPath = "/Users/sdierauf/Desktop/pakon/opticolor saastal/2026-12-15-16-45-scan.raw"
+        guard fm.fileExists(atPath: ektarRawPath),
+              fm.fileExists(atPath: saastalRawPath) else {
+            return
+        }
+
+        let previousTheme = BrutalTheme.currentTheme
+        BrutalTheme.apply(.kodak)
+        defer { BrutalTheme.apply(previousTheme) }
+
+        let outDir = URL(fileURLWithPath: outDirEnv)
+        try fm.createDirectory(at: outDir, withIntermediateDirectories: true)
+
+        let workRoot = URL(fileURLWithPath: "/tmp/pakon")
+        let supportRoot = URL(fileURLWithPath: "/tmp/pakon-doc-support")
+        try? fm.removeItem(at: workRoot)
+        try? fm.removeItem(at: supportRoot)
+        defer {
+            try? fm.removeItem(at: workRoot)
+            try? fm.removeItem(at: supportRoot)
+        }
+
+        let paths = AppPaths(
+            appSupportDir: supportRoot.appendingPathComponent("support"),
+            logFileURL: supportRoot.appendingPathComponent("logs/pakon.log"),
+            defaultWorkDir: workRoot,
+            tempDir: supportRoot.appendingPathComponent("tmp"),
+            resourceRoot: Self.repoRoot()
+        )
+        paths.ensureDirectories()
+
+        let pngScratchDir = supportRoot.appendingPathComponent("png")
+        try fm.createDirectory(at: pngScratchDir, withIntermediateDirectories: true)
+
+        // Anonymized workspace using APFS clonefile (zero extra disk on APFS, real regular files for scanWorkDir)
+        let saastalDir = workRoot.appendingPathComponent("opticolor-saastal")
+        let ektarDir = workRoot.appendingPathComponent("ektar-engadine")
+        try fm.createDirectory(at: saastalDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: ektarDir, withIntermediateDirectories: true)
+
+        func cloneFile(from src: URL, to dst: URL) throws {
+            let proc = Process()
+            proc.executableURL = URL(fileURLWithPath: "/bin/cp")
+            proc.arguments = ["-c", src.path, dst.path]
+            try proc.run()
+            proc.waitUntilExit()
+            if proc.terminationStatus != 0 {
+                try fm.copyItem(at: src, to: dst)
+            }
+        }
+
+        let saastalSourceRaw = URL(fileURLWithPath: saastalRawPath)
+        let saastalURL = saastalDir.appendingPathComponent(saastalSourceRaw.lastPathComponent)
+        try cloneFile(from: saastalSourceRaw, to: saastalURL)
+        let saastalSourceSidecar = Sidecar.path(for: saastalSourceRaw)
+        if fm.fileExists(atPath: saastalSourceSidecar.path) {
+            let sidecarData = try Data(contentsOf: saastalSourceSidecar)
+            var sidecarObj = try #require(JSONSerialization.jsonObject(with: sidecarData, options: []) as? [String: Any])
+            // Drop saved crops so Auto-Frame computes fresh ~3048 px boxes while preserving flat, film, format, and edits
+            sidecarObj.removeValue(forKey: "crops")
+            let strippedData = try JSONSerialization.data(withJSONObject: sidecarObj, options: [])
+            try strippedData.write(to: Sidecar.path(for: saastalURL), options: .atomic)
+        }
+
+        let ektarSourceRaw = URL(fileURLWithPath: ektarRawPath)
+        let ektarURL = ektarDir.appendingPathComponent(ektarSourceRaw.lastPathComponent)
+        try cloneFile(from: ektarSourceRaw, to: ektarURL)
+        let ektarSourceSidecar = Sidecar.path(for: ektarSourceRaw)
+        if fm.fileExists(atPath: ektarSourceSidecar.path) {
+            try fm.copyItem(at: ektarSourceSidecar, to: Sidecar.path(for: ektarURL))
+        }
+
+        // Copy real F-135+ EEPROM archive (or fixture fallback) and seed calibration from Ektar Engadine
+        let flatDict = Sidecar.get(ektarSourceRaw, section: .flat) as? [String: Any]
+        let rowSamples = (flatDict?["row_samples"] as? Int) ?? 8000
+        let rowBytes = rowSamples * 2
+        let cropsDict = Sidecar.get(ektarSourceRaw, section: .crops) as? [String: Any]
+        let centres = (cropsDict?["centres"] as? [Int]) ?? []
+        let widths = (cropsDict?["widths"] as? [Int]) ?? []
+        let startRow: Int
+        let rowCount: Int
+        if centres.count >= 3 && widths.count >= 3 {
+            let mid = centres.count / 2
+            let i0 = max(0, mid - 1)
+            let i1 = min(centres.count - 1, i0 + 2)
+            let r0 = max(0, centres[i0] - widths[i0] / 2 - 200)
+            let r1 = centres[i1] + widths[i1] / 2 + 200
+            startRow = r0
+            rowCount = max(r1 - r0, 3200)
+        } else if centres.count >= 2 && widths.count >= 2 {
+            let mid = centres.count / 2
+            let i0 = max(0, mid - 1)
+            let i1 = min(centres.count - 1, i0 + 1)
+            let r0 = max(0, centres[i0] - widths[i0] / 2 - 200)
+            let r1 = centres[i1] + widths[i1] / 2 + 200
+            startRow = r0
+            rowCount = max(r1 - r0, 3200)
+        } else {
+            startRow = 2000
+            rowCount = 6400
+        }
+
+        let fh = try FileHandle(forReadingFrom: ektarSourceRaw)
+        defer { try? fh.close() }
+        try fh.seek(toOffset: UInt64(startRow * rowBytes))
+        let excerpt = try fh.read(upToCount: rowCount * rowBytes) ?? Data()
+        #expect(excerpt.count >= 3200 * rowBytes)
+
+        let liveEepromRoot = AppPaths.live().eepromDir
+        let eepromDir = RollEnv.findEepromDir(eepromRoot: liveEepromRoot)
+            ?? Self.repoRoot().appendingPathComponent("test/fixtures/eeprom/F135plus-16402")
+        let eepromSections = VirtualScannerConfig.loadEepromSections(from: eepromDir)
+        let eeprom = try #require(SessionOps.loadEepromArchive(eepromDir))
+
+        let archivedCopy = paths.eepromDir.appendingPathComponent(eepromDir.lastPathComponent)
+        try fm.createDirectory(at: archivedCopy, withIntermediateDirectories: true)
+        for (name, bytes) in eepromSections {
+            try Data(bytes).write(to: archivedCopy.appendingPathComponent(EEPROMReader.filename(for: name)))
+        }
+        let calRec: CalRecord
+        if let flat = flatDict, let fromFlat = Self.makeCalRecord(fromFlatDict: flat, eeprom: eeprom, film: .c41) {
+            calRec = fromFlat
+        } else {
+            calRec = try Self.makeBase16CalRecord(eeprom: eeprom, film: .c41, ir: true)
+        }
+        try Self.seedCachedCalibration(dir: archivedCopy, record: calRec, base: 16, ir: true)
+
+        let cfg = VirtualScannerConfig(
+            model: eeprom.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
+            eepromSections: eepromSections,
+            filmRawData: excerpt,
+            leadWhiteChunks: 6,
+            trailWhiteChunks: 28,
+            paceChunkDelayMs: 1,
+            paceChunkLimit: 1400
+        )
+        let transport = VirtualScannerTransport(config: cfg, startCold: false)
+        let app = AppState(paths: paths, configureSharedLogger: false, transport: transport)
+        app.settings.exportDir = nil
+        app.setWorkDir(workRoot)
+        app.activeTheme = .kodak
+
+        let docSize = CGSize(width: 1400, height: 880)
+        func captureDoc(_ name: String, settleSeconds: TimeInterval = 0.2) async throws {
+            let pngURL = pngScratchDir.appendingPathComponent("\(name).png")
+            let jpegURL = outDir.appendingPathComponent("\(name).jpg")
+            _ = try await TestWindowCapture.renderWindowScreenshot(
+                app: app,
+                size: docSize,
+                hostAppearance: .aqua,
+                settleSeconds: settleSeconds,
+                outURL: pngURL
+            )
+            try Self.saveDocJpeg(fromPngURL: pngURL, toJpegURL: jpegURL, maxWidth: 2000, quality: 0.90)
+        }
+
+        // 1. scan.jpg — live panoramic strip of Ektar Engadine
+        app.scanner.refreshDevices(verbose: true)
+        #expect(await TestWindowCapture.waitUntil(timeout: 10.0) {
+            app.scanner.presence.isWarm && app.scanner.operation == .idle
+        })
+        let scannedOut = workRoot.appendingPathComponent("ektar-scan-live.raw")
+        var doneURL: URL?
+        app.space = .scan
+        app.scanner.startScan(film: .c41, base: 16, ir: true, strips: false, ignoreLamp: true, outputURL: scannedOut) { url in
+            doneURL = url
+        }
+        #expect(await TestWindowCapture.waitUntil(timeout: 35.0) {
+            app.scanner.liveSeq >= 1450 || doneURL != nil
+        })
+        await TestWindowCapture.pumpRunLoop(seconds: 0.2)
+        try await captureDoc("scan", settleSeconds: 0.05)
+
+        #expect(await TestWindowCapture.waitUntil(timeout: 60.0) {
+            doneURL != nil && app.scanner.operation == .idle
+        })
+        try? fm.removeItem(at: scannedOut)
+        try? fm.removeItem(at: Sidecar.path(for: scannedOut))
+        for section in SidecarSection.allCases {
+            try? fm.removeItem(at: Sidecar.legacyPath(for: scannedOut, section: section))
+        }
+
+        // 2. frames.jpg — fresh Auto-Frame on Opticolor Saastal
+        app.roll.openRaw(saastalURL)
+        #expect(await TestWindowCapture.waitUntil(timeout: 10.0) {
+            app.roll.openedURL == saastalURL && app.roll.inferredFilm != nil
+        })
+        var prescanDone = false
+        app.roll.runPrescan { prescanDone = true }
+        #expect(await TestWindowCapture.waitUntil(timeout: 90.0) {
+            prescanDone && app.roll.meta != nil && !app.roll.isBusy
+        })
+        #expect(app.roll.boxes.count >= 30)
+        if !app.roll.boxes.isEmpty {
+            let sortedWidths = app.roll.boxes.map { $0.r1 - $0.r0 }.sorted()
+            let medianWidth = sortedWidths[sortedWidths.count / 2]
+            #expect(medianWidth > 3030)
+        }
+        if app.roll.boxes.indices.contains(9) {
+            app.roll.selectedBoxIndex = 9
+        }
+        app.space = .frames
+        try await captureDoc("frames", settleSeconds: 0.2)
+
+        // 3. adjust.jpg — full Roll grid with Frame #10 selected
+        var previewDone = false
+        app.roll.preparePreviewer { previewDone = true }
+        #expect(await TestWindowCapture.waitUntil(timeout: 90.0) {
+            previewDone && !app.roll.isBusy && app.roll.adjustImages.count == app.roll.boxes.count
+        })
+        app.roll.adjustViewMode = .roll
+        if app.roll.boxes.indices.contains(9) {
+            app.roll.selectFrame(index: 9, shift: false, command: false)
+        }
+        app.space = .adjust
+        try await captureDoc("adjust", settleSeconds: 0.3)
+
+        // 4. export.jpg — JPEG + contact sheet exported into roll folder
+        app.roll.exportIntoRollFolder = true
+        app.roll.exportOrderName = "opticolor-saastal"
+        app.settings.lastExportFormats = ["jpeg", "contact"]
+        app.saveSettings()
+        app.roll.useICE = true
+        app.roll.runExport(requestedOrderName: "opticolor-saastal", formats: [.jpeg, .contact])
+        #expect(await TestWindowCapture.waitUntil(timeout: 90.0) {
+            !app.roll.isExporting && app.roll.exportedOrderDir != nil
+        })
+        app.space = .export
+        try await captureDoc("export", settleSeconds: 0.25)
+
+        // 5. home.jpg — workspace showing exported Opticolor Saastal + Ektar Engadine
+        app.refreshWorkDirListings()
+        app.space = .home
+        try await captureDoc("home", settleSeconds: 0.25)
+
+        // 6. settings.jpg — 6-theme picker with anonymized /tmp/pakon path
+        app.space = .settings
+        try await captureDoc("settings", settleSeconds: 0.2)
     }
 
     /// Placeholder for a full end-to-end test against a real captured USB wire session.
