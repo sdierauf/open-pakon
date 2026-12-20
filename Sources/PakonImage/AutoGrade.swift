@@ -39,11 +39,52 @@ public enum AutoGrade {
         }
     }
 
+    public enum SceneKind: String, Codable, Equatable, Sendable {
+        case standard
+        case brightCloudOrSnow
+        case backlitSilhouette
+        case lowKeyShadow
+        case flatHazy
+    }
+
+    public struct SceneProfile: Equatable, Sendable {
+        public var kind: SceneKind
+        public var targetMidOffset: Double
+        public var targetSpanOffset: Double
+        public var contrastScale: Double
+        public var maxContrastCap: Double?
+        public var lightsOffset: Double
+        public var darksOffset: Double
+
+        public init(
+            kind: SceneKind,
+            targetMidOffset: Double = 0,
+            targetSpanOffset: Double = 0,
+            contrastScale: Double = 1.0,
+            maxContrastCap: Double? = nil,
+            lightsOffset: Double = 0,
+            darksOffset: Double = 0
+        ) {
+            self.kind = kind
+            self.targetMidOffset = targetMidOffset
+            self.targetSpanOffset = targetSpanOffset
+            self.contrastScale = contrastScale
+            self.maxContrastCap = maxContrastCap
+            self.lightsOffset = lightsOffset
+            self.darksOffset = darksOffset
+        }
+    }
+
     private struct FlavorProfile {
         let targetMid: Double
+        let targetWhite: Double
         let hiCeiling: Double
         let brightGain: Double
         let warmBias: (r: Double, g: Double, b: Double)
+        let highlightBias: (r: Double, g: Double, b: Double)
+        let shadowBias: (r: Double, g: Double, b: Double)
+        let lightsBias: Double
+        let darksBias: Double
         let targetSpan: Double
         let baseContrastBoost: Double
         let maxContrast: Double
@@ -56,65 +97,90 @@ public enum AutoGrade {
         switch flavor {
         case .pakon:
             return FlavorProfile(
-                targetMid: 138.0,
-                hiCeiling: 253.0,
+                targetMid: 139.0,
+                targetWhite: 242.0,
+                hiCeiling: 252.0,
                 brightGain: 480.0,
-                warmBias: (r: 20.0, g: -5.0, b: -15.0),
-                targetSpan: 240.0,
-                baseContrastBoost: 40.0,
-                maxContrast: 210.0,
+                warmBias: (r: 12.0, g: 6.0, b: -18.0),
+                highlightBias: (r: 8.0, g: 4.0, b: -12.0),
+                shadowBias: (r: 0.0, g: 4.0, b: -4.0),
+                lightsBias: 5.0,
+                darksBias: 0.0,
+                targetSpan: 238.0,
+                baseContrastBoost: 38.0,
+                maxContrast: 195.0,
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.42,
                 mutedSaturationThreshold: 0.16
             )
         case .frontier:
             return FlavorProfile(
-                targetMid: 136.0,
+                targetMid: 137.0,
+                targetWhite: 245.0,
                 hiCeiling: 254.0,
                 brightGain: 470.0,
-                warmBias: (r: 10.0, g: 10.0, b: -20.0),
-                targetSpan: 248.0,
-                baseContrastBoost: 85.0,
-                maxContrast: 250.0,
+                warmBias: (r: 9.0, g: 11.0, b: -20.0),
+                highlightBias: (r: 11.0, g: 5.0, b: -16.0),
+                shadowBias: (r: -6.0, g: 8.0, b: -2.0),
+                lightsBias: 12.0,
+                darksBias: -12.0,
+                targetSpan: 246.0,
+                baseContrastBoost: 72.0,
+                maxContrast: 210.0,
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.46,
                 mutedSaturationThreshold: 0.22
             )
         case .noritsu:
             return FlavorProfile(
-                targetMid: 142.0,
-                hiCeiling: 251.0,
+                targetMid: 143.0,
+                targetWhite: 240.0,
+                hiCeiling: 250.0,
                 brightGain: 490.0,
-                warmBias: (r: 15.0, g: -10.0, b: -5.0),
-                targetSpan: 232.0,
-                baseContrastBoost: 20.0,
-                maxContrast: 150.0,
+                warmBias: (r: 10.0, g: 5.0, b: -15.0),
+                highlightBias: (r: 6.0, g: 4.0, b: -10.0),
+                shadowBias: (r: 4.0, g: 3.0, b: -7.0),
+                lightsBias: -5.0,
+                darksBias: 18.0,
+                targetSpan: 230.0,
+                baseContrastBoost: 18.0,
+                maxContrast: 145.0,
                 baseSaturation: 1,
                 vividSaturationThreshold: 0.55,
                 mutedSaturationThreshold: 0.24
             )
         case .nlp:
             return FlavorProfile(
-                targetMid: 135.0,
-                hiCeiling: 252.0,
+                targetMid: 137.0,
+                targetWhite: 243.0,
+                hiCeiling: 251.0,
                 brightGain: 475.0,
-                warmBias: (r: 15.0, g: 0.0, b: -15.0),
-                targetSpan: 244.0,
-                baseContrastBoost: 60.0,
-                maxContrast: 225.0,
+                warmBias: (r: 9.0, g: 6.0, b: -15.0),
+                highlightBias: (r: 7.0, g: 4.0, b: -11.0),
+                shadowBias: (r: 0.0, g: 3.0, b: -3.0),
+                lightsBias: 8.0,
+                darksBias: -5.0,
+                targetSpan: 242.0,
+                baseContrastBoost: 48.0,
+                maxContrast: 205.0,
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.38,
                 mutedSaturationThreshold: 0.18
             )
         case .carmencita:
             return FlavorProfile(
-                targetMid: 144.0,
+                targetMid: 145.0,
+                targetWhite: 245.0,
                 hiCeiling: 254.0,
                 brightGain: 500.0,
-                warmBias: (r: 25.0, g: -5.0, b: -20.0),
-                targetSpan: 240.0,
-                baseContrastBoost: 50.0,
-                maxContrast: 200.0,
+                warmBias: (r: 15.0, g: 8.0, b: -23.0),
+                highlightBias: (r: 12.0, g: 6.0, b: -18.0),
+                shadowBias: (r: 2.0, g: 4.0, b: -6.0),
+                lightsBias: 15.0,
+                darksBias: 12.0,
+                targetSpan: 238.0,
+                baseContrastBoost: 40.0,
+                maxContrast: 185.0,
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.52,
                 mutedSaturationThreshold: 0.20
@@ -126,9 +192,11 @@ public enum AutoGrade {
         public var y01: Double
         public var y02: Double
         public var y05: Double
+        public var y10: Double
         public var y25: Double
         public var y50: Double
         public var y75: Double
+        public var y90: Double
         public var y95: Double
         public var y98: Double
         public var y99: Double
@@ -152,13 +220,39 @@ public enum AutoGrade {
         /// Confidence in `[0.15, 1.0]` proportional to neutral midtone & highlight coverage.
         public var wbConfidence: Double
 
+        /// Shadow-zone neutral color cast and confidence.
+        public var shadowCastR: Double
+        public var shadowCastG: Double
+        public var shadowCastB: Double
+        public var shadowWbConfidence: Double
+
+        /// Highlight-zone neutral color cast and confidence.
+        public var highlightCastR: Double
+        public var highlightCastG: Double
+        public var highlightCastB: Double
+        public var highlightWbConfidence: Double
+
+        /// Scene composition fractions.
+        public var brightNeutralFrac: Double
+        public var darkFrac: Double
+        public var skyCoolFrac: Double
+        public var warmSubjectFrac: Double
+        public var foliageFrac: Double
+
+        /// Spatial luma means for scene understanding.
+        public var upperHalfMeanY: Double
+        public var lowerHalfMeanY: Double
+        public var centerMeanY: Double
+
         public init(
             y01: Double = 0,
             y02: Double = 0,
             y05: Double = 0,
+            y10: Double = 0,
             y25: Double = 0,
             y50: Double = 128,
             y75: Double = 128,
+            y90: Double = 255,
             y95: Double = 255,
             y98: Double = 255,
             y99: Double = 255,
@@ -173,14 +267,32 @@ public enum AutoGrade {
             castR: Double = 0,
             castG: Double = 0,
             castB: Double = 0,
-            wbConfidence: Double = 0.15
+            wbConfidence: Double = 0.15,
+            shadowCastR: Double = 0,
+            shadowCastG: Double = 0,
+            shadowCastB: Double = 0,
+            shadowWbConfidence: Double = 0,
+            highlightCastR: Double = 0,
+            highlightCastG: Double = 0,
+            highlightCastB: Double = 0,
+            highlightWbConfidence: Double = 0,
+            brightNeutralFrac: Double = 0,
+            darkFrac: Double = 0,
+            skyCoolFrac: Double = 0,
+            warmSubjectFrac: Double = 0,
+            foliageFrac: Double = 0,
+            upperHalfMeanY: Double = 128,
+            lowerHalfMeanY: Double = 128,
+            centerMeanY: Double = 128
         ) {
             self.y01 = y01
             self.y02 = y02
             self.y05 = y05
+            self.y10 = y10
             self.y25 = y25
             self.y50 = y50
             self.y75 = y75
+            self.y90 = y90
             self.y95 = y95
             self.y98 = y98
             self.y99 = y99
@@ -196,6 +308,22 @@ public enum AutoGrade {
             self.castG = castG
             self.castB = castB
             self.wbConfidence = wbConfidence
+            self.shadowCastR = shadowCastR
+            self.shadowCastG = shadowCastG
+            self.shadowCastB = shadowCastB
+            self.shadowWbConfidence = shadowWbConfidence
+            self.highlightCastR = highlightCastR
+            self.highlightCastG = highlightCastG
+            self.highlightCastB = highlightCastB
+            self.highlightWbConfidence = highlightWbConfidence
+            self.brightNeutralFrac = brightNeutralFrac
+            self.darkFrac = darkFrac
+            self.skyCoolFrac = skyCoolFrac
+            self.warmSubjectFrac = warmSubjectFrac
+            self.foliageFrac = foliageFrac
+            self.upperHalfMeanY = upperHalfMeanY
+            self.lowerHalfMeanY = lowerHalfMeanY
+            self.centerMeanY = centerMeanY
         }
     }
 
@@ -206,6 +334,14 @@ public enum AutoGrade {
         public var brightness: Int32
         public var contrast: Int32
         public var saturation: Int32
+        public var lights: Int32
+        public var darks: Int32
+        public var highlightRed: Int32
+        public var highlightGreen: Int32
+        public var highlightBlue: Int32
+        public var shadowRed: Int32
+        public var shadowGreen: Int32
+        public var shadowBlue: Int32
 
         public init(
             red: Int32 = 0,
@@ -213,7 +349,15 @@ public enum AutoGrade {
             blue: Int32 = 0,
             brightness: Int32 = 0,
             contrast: Int32 = 0,
-            saturation: Int32 = 0
+            saturation: Int32 = 0,
+            lights: Int32 = 0,
+            darks: Int32 = 0,
+            highlightRed: Int32 = 0,
+            highlightGreen: Int32 = 0,
+            highlightBlue: Int32 = 0,
+            shadowRed: Int32 = 0,
+            shadowGreen: Int32 = 0,
+            shadowBlue: Int32 = 0
         ) {
             self.red = red
             self.green = green
@@ -221,7 +365,71 @@ public enum AutoGrade {
             self.brightness = brightness
             self.contrast = contrast
             self.saturation = saturation
+            self.lights = lights
+            self.darks = darks
+            self.highlightRed = highlightRed
+            self.highlightGreen = highlightGreen
+            self.highlightBlue = highlightBlue
+            self.shadowRed = shadowRed
+            self.shadowGreen = shadowGreen
+            self.shadowBlue = shadowBlue
         }
+    }
+
+    public static func understandScene(_ s: FrameStats) -> SceneProfile {
+        let span = max(24.0, s.y98 - s.y02)
+        let isCloudOrSnow = (s.brightNeutralFrac >= 0.16 && s.y75 >= 145.0 && s.y95 >= 180.0)
+            || (s.y50 >= 162.0 && s.y75 >= 178.0 && s.y95 >= 205.0)
+        if isCloudOrSnow {
+            return SceneProfile(
+                kind: .brightCloudOrSnow,
+                targetMidOffset: 56.0,
+                targetSpanOffset: -20.0,
+                contrastScale: 0.45,
+                maxContrastCap: 85.0,
+                lightsOffset: 55.0,
+                darksOffset: (s.darkFrac >= 0.10 || s.y02 <= 12.0) ? -40.0 : -15.0
+            )
+        }
+        let isBacklit = (s.upperHalfMeanY - s.lowerHalfMeanY >= 45.0)
+            && s.darkFrac >= 0.18
+            && s.y95 >= 185.0
+        if isBacklit {
+            return SceneProfile(
+                kind: .backlitSilhouette,
+                targetMidOffset: 18.0,
+                targetSpanOffset: -10.0,
+                contrastScale: 0.55,
+                maxContrastCap: 95.0,
+                lightsOffset: -45.0,
+                darksOffset: 65.0
+            )
+        }
+        let isLowKey = s.y50 < 92.0 && s.darkFrac >= 0.28
+        if isLowKey {
+            return SceneProfile(
+                kind: .lowKeyShadow,
+                targetMidOffset: -36.0,
+                targetSpanOffset: -10.0,
+                contrastScale: 0.60,
+                maxContrastCap: 115.0,
+                lightsOffset: 20.0,
+                darksOffset: 35.0
+            )
+        }
+        let isFlatHazy = span < 165.0 && s.darkFrac < 0.08
+        if isFlatHazy {
+            return SceneProfile(
+                kind: .flatHazy,
+                targetMidOffset: 0.0,
+                targetSpanOffset: 0.0,
+                contrastScale: 0.92,
+                maxContrastCap: nil,
+                lightsOffset: 25.0,
+                darksOffset: -45.0
+            )
+        }
+        return SceneProfile(kind: .standard)
     }
 
     private static func histogramPercentile(_ hist: [Int], total: Int, pct: Double) -> Double {
@@ -286,7 +494,13 @@ public enum AutoGrade {
         return min(max(snapped, range.lowerBound), range.upperBound)
     }
 
-    private static func snapZeroCenteredRGB(_ r: Double, _ g: Double, _ b: Double, limit: Int32 = 200) -> (Int32, Int32, Int32) {
+    private static func snapZeroCenteredRGB(
+        _ r: Double,
+        _ g: Double,
+        _ b: Double,
+        limit: Int32 = 200,
+        deadzone: Double = 8.0
+    ) -> (Int32, Int32, Int32) {
         let mean = (r + g + b) / 3.0
         let cr = min(max(r - mean, Double(-limit)), Double(limit))
         let cg = min(max(g - mean, Double(-limit)), Double(limit))
@@ -298,7 +512,7 @@ public enum AutoGrade {
         let zg = cg - mean2
         let zb = cb - mean2
 
-        if max(abs(zr), max(abs(zg), abs(zb))) < 8.0 {
+        if max(abs(zr), max(abs(zg), abs(zb))) < deadzone {
             return (0, 0, 0)
         }
 
@@ -352,21 +566,38 @@ public enum AutoGrade {
         let roiH = y1 - y0
         let strideStep = (roiW * roiH > 120_000) ? 2 : 1
 
+        let upperEnd = y0 + Int((Double(roiH) * 0.45).rounded())
+        let lowerStart = y1 - Int((Double(roiH) * 0.45).rounded())
+        let centerX0 = x0 + roiW / 4
+        let centerX1 = x1 - roiW / 4
+        let centerY0 = y0 + roiH / 4
+        let centerY1 = y1 - roiH / 4
+
         var yHist = [Int](repeating: 0, count: 256)
         var rHist = [Int](repeating: 0, count: 256)
         var gHist = [Int](repeating: 0, count: 256)
         var bHist = [Int](repeating: 0, count: 256)
         var cHist = [Int](repeating: 0, count: 256)
+        var neutralYHist = [Int](repeating: 0, count: 16)
 
-        var sumMidLogR = 0.0
-        var sumMidLogG = 0.0
-        var sumMidLogB = 0.0
-        var sumMidW = 0.0
+        // Non-sky neutral accumulators (preferred when non-sky neutrals are present so blue sky doesn't tint WB magenta)
+        var sumShR = 0.0, sumShG = 0.0, sumShB = 0.0, sumShW = 0.0
+        var sumMidR = 0.0, sumMidG = 0.0, sumMidB = 0.0, sumMidW = 0.0
+        var sumHiR = 0.0, sumHiG = 0.0, sumHiB = 0.0, sumHiW = 0.0
 
-        var sumHighLogR = 0.0
-        var sumHighLogG = 0.0
-        var sumHighLogB = 0.0
-        var sumHighW = 0.0
+        // Full low-chroma accumulators (fallback when the entire frame carries a strong cool/cyan cast)
+        var sumMidAllR = 0.0, sumMidAllG = 0.0, sumMidAllB = 0.0, sumMidAllW = 0.0
+        var sumHiAllR = 0.0, sumHiAllG = 0.0, sumHiAllB = 0.0, sumHiAllW = 0.0
+
+        var brightNeutralCount = 0
+        var darkCount = 0
+        var skyCoolCount = 0
+        var warmSubjectCount = 0
+        var foliageCount = 0
+
+        var upperYSum = 0.0, upperCount = 0
+        var lowerYSum = 0.0, lowerCount = 0
+        var centerYSum = 0.0, centerCount = 0
 
         var samples = 0
         let inv255 = 1.0 / 255.0
@@ -376,6 +607,9 @@ public enum AutoGrade {
             var y = y0
             while y < y1 {
                 let rowOff = y * cols * ch
+                let inUpper = y < upperEnd
+                let inLower = y >= lowerStart
+                let inCenterY = y >= centerY0 && y < centerY1
                 var x = x0
                 while x < x1 {
                     let off = rowOff + x * ch
@@ -394,27 +628,68 @@ public enum AutoGrade {
                         chroma = mx - mn
 
                         let relChroma = Double(chroma) / Double(max(mx, 24))
-                        let inMid = (luma >= 35 && luma <= 225)
-                        let inHigh = (luma >= 185 && luma <= 248 && mx < 252)
-                        if inMid || inHigh {
+                        let isSkyHue = (b > r + 20 && g > r + 10)
+                        if relChroma < 0.18 {
+                            neutralYHist[min(15, luma >> 4)] += 1
+                            if luma >= 145 {
+                                brightNeutralCount += 1
+                            }
+                        } else if luma >= 170 && relChroma < 0.22 && !isSkyHue {
+                            brightNeutralCount += 1
+                        }
+                        if luma < 45 {
+                            darkCount += 1
+                        }
+                        if isSkyHue && luma >= 60 {
+                            skyCoolCount += 1
+                        } else if r > g + 12 && r > b + 20 && luma >= 50 && luma <= 230 {
+                            warmSubjectCount += 1
+                        } else if g > r + 8 && g > b + 12 && luma >= 35 && luma <= 200 {
+                            foliageCount += 1
+                        }
+
+                        let inSh = (luma >= 18 && luma <= 95)
+                        let inMid = (luma >= 45 && luma <= 215)
+                        let inHigh = (luma >= 160 && luma <= 248 && mx < 253)
+                        if inSh || inMid || inHigh {
                             let lr = log10(max(Double(r), 2.0) * inv255)
                             let lg = log10(max(Double(g), 2.0) * inv255)
                             let lb = log10(max(Double(b), 2.0) * inv255)
+                            if inSh {
+                                let ts = relChroma / 0.18
+                                let ws = exp(-(ts * ts))
+                                sumShR += ws * lr
+                                sumShG += ws * lg
+                                sumShB += ws * lb
+                                sumShW += ws
+                            }
                             if inMid {
-                                let t = relChroma / 0.22
-                                let w = exp(-(t * t))
-                                sumMidLogR += w * lr
-                                sumMidLogG += w * lg
-                                sumMidLogB += w * lb
-                                sumMidW += w
+                                let tm = relChroma / 0.18
+                                let wm = exp(-(tm * tm))
+                                sumMidAllR += wm * lr
+                                sumMidAllG += wm * lg
+                                sumMidAllB += wm * lb
+                                sumMidAllW += wm
+                                if !isSkyHue {
+                                    sumMidR += wm * lr
+                                    sumMidG += wm * lg
+                                    sumMidB += wm * lb
+                                    sumMidW += wm
+                                }
                             }
                             if inHigh {
-                                let th = relChroma / 0.26
+                                let th = relChroma / 0.20
                                 let wh = exp(-(th * th))
-                                sumHighLogR += wh * lr
-                                sumHighLogG += wh * lg
-                                sumHighLogB += wh * lb
-                                sumHighW += wh
+                                sumHiAllR += wh * lr
+                                sumHiAllG += wh * lg
+                                sumHiAllB += wh * lb
+                                sumHiAllW += wh
+                                if !isSkyHue {
+                                    sumHiR += wh * lr
+                                    sumHiG += wh * lg
+                                    sumHiB += wh * lb
+                                    sumHiW += wh
+                                }
                             }
                         }
                     } else {
@@ -424,6 +699,15 @@ public enum AutoGrade {
                         b = v
                         luma = v
                         chroma = 0
+                        neutralYHist[min(15, luma >> 4)] += 1
+                        if luma >= 145 { brightNeutralCount += 1 }
+                        if luma < 45 { darkCount += 1 }
+                    }
+                    if inUpper { upperYSum += Double(luma); upperCount += 1 }
+                    if inLower { lowerYSum += Double(luma); lowerCount += 1 }
+                    if inCenterY && x >= centerX0 && x < centerX1 {
+                        centerYSum += Double(luma)
+                        centerCount += 1
                     }
                     yHist[luma] += 1
                     rHist[r] += 1
@@ -438,13 +722,16 @@ public enum AutoGrade {
         }
 
         guard samples > 0 else { return FrameStats() }
+        _ = neutralYHist
 
         let y01 = histogramPercentile(yHist, total: samples, pct: 1.0)
         let y02 = histogramPercentile(yHist, total: samples, pct: 2.0)
         let y05 = histogramPercentile(yHist, total: samples, pct: 5.0)
+        let y10 = histogramPercentile(yHist, total: samples, pct: 10.0)
         let y25 = histogramPercentile(yHist, total: samples, pct: 25.0)
         let y50 = histogramPercentile(yHist, total: samples, pct: 50.0)
         let y75 = histogramPercentile(yHist, total: samples, pct: 75.0)
+        let y90 = histogramPercentile(yHist, total: samples, pct: 90.0)
         let y95 = histogramPercentile(yHist, total: samples, pct: 95.0)
         let y98 = histogramPercentile(yHist, total: samples, pct: 98.0)
         let y99 = histogramPercentile(yHist, total: samples, pct: 99.0)
@@ -460,49 +747,90 @@ public enum AutoGrade {
         let c50 = histogramPercentile(cHist, total: samples, pct: 50.0) * inv255
         let c85 = histogramPercentile(cHist, total: samples, pct: 85.0) * inv255
 
+        let invSamples = 1.0 / Double(samples)
+        let brightNeutralFrac = Double(brightNeutralCount) * invSamples
+        let darkFrac = Double(darkCount) * invSamples
+        let skyCoolFrac = Double(skyCoolCount) * invSamples
+        let warmSubjectFrac = Double(warmSubjectCount) * invSamples
+        let foliageFrac = Double(foliageCount) * invSamples
+        let upperMeanY = upperCount > 0 ? upperYSum / Double(upperCount) : y50
+        let lowerMeanY = lowerCount > 0 ? lowerYSum / Double(lowerCount) : y50
+        let centerMeanY = centerCount > 0 ? centerYSum / Double(centerCount) : y50
+
         let castR: Double
         let castG: Double
         let castB: Double
         let wbConfidence: Double
+        var shadowCastR = 0.0, shadowCastG = 0.0, shadowCastB = 0.0, shadowWbConfidence = 0.0
+        var highlightCastR = 0.0, highlightCastG = 0.0, highlightCastB = 0.0, highlightWbConfidence = 0.0
 
         if ch >= 3 {
-            let midFrac = sumMidW / Double(samples)
-            let highFrac = sumHighW / Double(samples)
+            // Prefer sky-excluded neutral pools when populated so bright blue sky never tints clouds magenta;
+            // fall back to full low-chroma pools when the entire frame carries a global cyan/blue cast.
+            let useNonSkyMid = (sumMidW * invSamples) >= 0.04
+            let effMidR = useNonSkyMid ? sumMidR : sumMidAllR
+            let effMidG = useNonSkyMid ? sumMidG : sumMidAllG
+            let effMidB = useNonSkyMid ? sumMidB : sumMidAllB
+            let effMidW = useNonSkyMid ? sumMidW : sumMidAllW
+
+            let useNonSkyHi = (sumHiW * invSamples) >= 0.02
+            let effHiR = useNonSkyHi ? sumHiR : sumHiAllR
+            let effHiG = useNonSkyHi ? sumHiG : sumHiAllG
+            let effHiB = useNonSkyHi ? sumHiB : sumHiAllB
+            let effHiW = useNonSkyHi ? sumHiW : sumHiAllW
+
+            let shFrac = sumShW * invSamples
+            let midFrac = effMidW * invSamples
+            let highFrac = effHiW * invSamples
+
+            if shFrac >= 0.015 {
+                let sr = sumShR / sumShW
+                let sg = sumShG / sumShW
+                let sb = sumShB / sumShW
+                let sMean = (sr + sg + sb) / 3.0
+                shadowCastR = sr - sMean
+                shadowCastG = sg - sMean
+                shadowCastB = sb - sMean
+                shadowWbConfidence = min(1.0, shFrac / 0.12)
+            }
+
             let midValid = midFrac >= 0.02
             let highValid = highFrac >= 0.008
 
+            if highValid {
+                let hr = effHiR / effHiW
+                let hg = effHiG / effHiW
+                let hb = effHiB / effHiW
+                let hMean = (hr + hg + hb) / 3.0
+                highlightCastR = hr - hMean
+                highlightCastG = hg - hMean
+                highlightCastB = hb - hMean
+                highlightWbConfidence = min(1.0, highFrac / 0.08)
+            }
+
             if midValid && highValid {
-                let mr = sumMidLogR / sumMidW
-                let mg = sumMidLogG / sumMidW
-                let mb = sumMidLogB / sumMidW
+                let mr = effMidR / effMidW
+                let mg = effMidG / effMidW
+                let mb = effMidB / effMidW
                 let mMean = (mr + mg + mb) / 3.0
 
-                let hr = sumHighLogR / sumHighW
-                let hg = sumHighLogG / sumHighW
-                let hb = sumHighLogB / sumHighW
-                let hMean = (hr + hg + hb) / 3.0
-
-                castR = 0.60 * (mr - mMean) + 0.40 * (hr - hMean)
-                castG = 0.60 * (mg - mMean) + 0.40 * (hg - hMean)
-                castB = 0.60 * (mb - mMean) + 0.40 * (hb - hMean)
+                castR = 0.60 * (mr - mMean) + 0.40 * highlightCastR
+                castG = 0.60 * (mg - mMean) + 0.40 * highlightCastG
+                castB = 0.60 * (mb - mMean) + 0.40 * highlightCastB
                 wbConfidence = min(1.0, max(0.15, min(1.0, midFrac / 0.22) * 0.70 + min(1.0, highFrac / 0.05) * 0.30))
             } else if midValid {
-                let mr = sumMidLogR / sumMidW
-                let mg = sumMidLogG / sumMidW
-                let mb = sumMidLogB / sumMidW
+                let mr = effMidR / effMidW
+                let mg = effMidG / effMidW
+                let mb = effMidB / effMidW
                 let mMean = (mr + mg + mb) / 3.0
                 castR = mr - mMean
                 castG = mg - mMean
                 castB = mb - mMean
                 wbConfidence = min(1.0, max(0.15, min(1.0, midFrac / 0.22) * 0.70 + min(1.0, highFrac / 0.05) * 0.30))
             } else if highValid {
-                let hr = sumHighLogR / sumHighW
-                let hg = sumHighLogG / sumHighW
-                let hb = sumHighLogB / sumHighW
-                let hMean = (hr + hg + hb) / 3.0
-                castR = hr - hMean
-                castG = hg - hMean
-                castB = hb - hMean
+                castR = highlightCastR
+                castG = highlightCastG
+                castB = highlightCastB
                 wbConfidence = min(1.0, max(0.15, min(1.0, midFrac / 0.22) * 0.70 + min(1.0, highFrac / 0.05) * 0.30))
             } else {
                 let lr = log10(max(r50, 4.0) * inv255)
@@ -525,9 +853,11 @@ public enum AutoGrade {
             y01: y01,
             y02: y02,
             y05: y05,
+            y10: y10,
             y25: y25,
             y50: y50,
             y75: y75,
+            y90: y90,
             y95: y95,
             y98: y98,
             y99: y99,
@@ -542,7 +872,23 @@ public enum AutoGrade {
             castR: castR,
             castG: castG,
             castB: castB,
-            wbConfidence: wbConfidence
+            wbConfidence: wbConfidence,
+            shadowCastR: shadowCastR,
+            shadowCastG: shadowCastG,
+            shadowCastB: shadowCastB,
+            shadowWbConfidence: shadowWbConfidence,
+            highlightCastR: highlightCastR,
+            highlightCastG: highlightCastG,
+            highlightCastB: highlightCastB,
+            highlightWbConfidence: highlightWbConfidence,
+            brightNeutralFrac: brightNeutralFrac,
+            darkFrac: darkFrac,
+            skyCoolFrac: skyCoolFrac,
+            warmSubjectFrac: warmSubjectFrac,
+            foliageFrac: foliageFrac,
+            upperHalfMeanY: upperMeanY,
+            lowerHalfMeanY: lowerMeanY,
+            centerMeanY: centerMeanY
         )
     }
 
@@ -554,6 +900,7 @@ public enum AutoGrade {
         guard !frames.isEmpty else { return [:] }
         let n = frames.count
         let p = profile(for: flavor)
+        let scenes = frames.map { understandScene($0.stats) }
 
         // Pooled White Balance (color only)
         let pooledCastR: Double
@@ -573,53 +920,123 @@ public enum AutoGrade {
             pooledCastB = 0
         }
 
-        // Pooled Contrast — brighter, punchier lab curves (mild clipping OK)
-        let targetSpan = isGrey ? max(p.targetSpan, 240.0) : p.targetSpan
-        let maxContrast = isGrey ? max(p.maxContrast, 230.0) : p.maxContrast
+        // Scene-guided Contrast
+        let targetSpanBase = isGrey ? max(p.targetSpan, 240.0) : p.targetSpan
+        let maxContrast = isGrey ? max(p.maxContrast, 220.0) : p.maxContrast
         var rawContrasts = [Double](repeating: 0, count: n)
         for i in 0..<n {
             let s = frames[i].stats
+            let sc = scenes[i]
             let span = max(24.0, s.y98 - s.y02)
+            let targetSpan = targetSpanBase + sc.targetSpanOffset
             let spanStretch = (span < targetSpan) ? ((targetSpan / span) - 1.0) * 580.0 : 0.0
-            var rawC = p.baseContrastBoost + spanStretch
-            if s.y02 <= 2.0 && s.y98 >= 254.0 {
-                rawC = min(rawC, p.baseContrastBoost * 0.5)
+            var rawC: Double
+            switch sc.kind {
+            case .brightCloudOrSnow:
+                rawC = p.baseContrastBoost * sc.contrastScale + spanStretch * 0.35
+            case .backlitSilhouette:
+                rawC = p.baseContrastBoost * sc.contrastScale
+            case .lowKeyShadow:
+                rawC = p.baseContrastBoost * sc.contrastScale + spanStretch * 0.50
+            case .flatHazy:
+                rawC = p.baseContrastBoost + spanStretch * sc.contrastScale
+            case .standard:
+                rawC = p.baseContrastBoost + spanStretch
+                if s.y02 <= 2.0 && s.y98 >= 254.0 {
+                    rawC = min(rawC, p.baseContrastBoost * 0.5)
+                }
             }
-            rawContrasts[i] = min(max(rawC, -60.0), maxContrast)
+            let cap = min(maxContrast, sc.maxContrastCap ?? maxContrast)
+            rawContrasts[i] = min(max(rawC, -60.0), cap)
         }
         let pooledC = (n > 1) ? median(rawContrasts) : 0.0
 
         var solvedContrasts = [Int32](repeating: 0, count: n)
         for i in 0..<n {
-            let effC = (n > 1) ? (0.38 * pooledC + 0.62 * rawContrasts[i]) : rawContrasts[i]
-            solvedContrasts[i] = snapTo5(effC, deadzone: 8.0, range: -60...Int32(maxContrast))
+            let sc = scenes[i]
+            let cap = min(maxContrast, sc.maxContrastCap ?? maxContrast)
+            let poolW = (sc.kind == .brightCloudOrSnow || sc.kind == .backlitSilhouette) ? 0.15 : 0.38
+            let effC = (n > 1) ? (poolW * pooledC + (1.0 - poolW) * rawContrasts[i]) : rawContrasts[i]
+            solvedContrasts[i] = snapTo5(min(effC, cap), deadzone: 8.0, range: -60...Int32(cap))
         }
 
-        // Pooled Density (brightness) — brighter target midtone, relaxed highlight guardrail (mild clipping OK)
+        // Scene-guided Density (brightness), Lights, and Darks
         var rawBrights = [Double](repeating: 0, count: n)
+        var rawLights = [Double](repeating: 0, count: n)
+        var rawDarks = [Double](repeating: 0, count: n)
         for i in 0..<n {
             let s = frames[i].stats
+            let sc = scenes[i]
             let effC = solvedContrasts[i]
             let slopeApprox = 1.0 + 0.65 * (Double(effC) / 2000.0)
             let estY02 = min(max(124.0 + (s.y02 - 124.0) * slopeApprox, 1.0), 254.0)
+            let estY75 = min(max(124.0 + (s.y75 - 124.0) * slopeApprox, 4.0), 252.0)
             let estY95 = min(max(124.0 + (s.y95 - 124.0) * slopeApprox, 2.0), 255.0)
             let estY98 = min(max(124.0 + (s.y98 - 124.0) * slopeApprox, 2.0), 255.0)
             let estMid = min(max(124.0 + (s.y50 - 124.0) * slopeApprox, 4.0), 250.0)
 
-            let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
-            var rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
+            var rawB: Double
+            var lights: Double
+            var darks: Double
 
-            let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 45.0
-            if rawB > maxSafeB {
-                rawB = maxSafeB
+            switch sc.kind {
+            case .brightCloudOrSnow:
+                // Lift bright neutral clouds/snow toward targetWhite instead of crushing midtones to 135.
+                let bWhite = 2.2 * log10((p.targetWhite - 10.0) / max(estY95, 24.0)) * p.brightGain
+                let cloudMass = 0.55 * estMid + 0.45 * estY75
+                let bMid = 2.2 * log10((p.targetMid + sc.targetMidOffset) / max(cloudMass, 24.0)) * p.brightGain
+                rawB = 0.60 * bWhite + 0.40 * bMid
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY98, 24.0)) * p.brightGain + 25.0
+                rawB = min(max(min(rawB, maxSafeB), -60.0), 200.0)
+                lights = p.lightsBias + sc.lightsOffset + max(0.0, (p.targetWhite - 6.0 - estY95) * 1.1)
+                darks = p.darksBias + sc.darksOffset
+
+            case .backlitSilhouette:
+                rawB = 2.2 * log10((p.targetMid + sc.targetMidOffset) / max(estMid, 20.0)) * p.brightGain
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 20.0
+                rawB = min(max(min(rawB, maxSafeB), -80.0), 180.0)
+                lights = p.lightsBias + sc.lightsOffset
+                darks = p.darksBias + sc.darksOffset
+
+            case .lowKeyShadow:
+                let targetLow = max(estMid + 20.0, p.targetMid + sc.targetMidOffset)
+                rawB = 2.2 * log10(targetLow / max(estMid, 18.0)) * p.brightGain
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 35.0
+                rawB = min(max(min(rawB, maxSafeB), -100.0), 120.0)
+                lights = p.lightsBias + sc.lightsOffset
+                darks = p.darksBias + sc.darksOffset
+
+            case .flatHazy:
+                let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
+                rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 35.0
+                rawB = min(max(min(rawB, maxSafeB), -140.0), 200.0)
+                lights = p.lightsBias + sc.lightsOffset
+                darks = p.darksBias + sc.darksOffset
+
+            case .standard:
+                let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
+                rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 45.0
+                if rawB > maxSafeB {
+                    rawB = maxSafeB
+                }
+                if s.y99 >= 253.0 && estMid > 175.0 {
+                    rawB = min(rawB, -20.0)
+                }
+                if rawB < 0.0 && estY02 < 14.0 {
+                    rawB *= 0.45
+                }
+                rawB = min(max(rawB, -180.0), 240.0)
+                let hiAdj = estY95 < 205.0 ? 20.0 : (estY95 > 246.0 ? -15.0 : 0.0)
+                let shAdj = (estY02 < 8.0 && s.darkFrac > 0.15) ? 20.0 : (estY02 > 28.0 ? -15.0 : 0.0)
+                lights = p.lightsBias + hiAdj
+                darks = p.darksBias + shAdj
             }
-            if s.y99 >= 253.0 && estMid > 175.0 {
-                rawB = min(rawB, -20.0)
-            }
-            if rawB < 0.0 && estY02 < 14.0 {
-                rawB *= 0.45
-            }
-            rawBrights[i] = min(max(rawB, -180.0), 240.0)
+
+            rawBrights[i] = rawB
+            rawLights[i] = min(max(lights, -180.0), 180.0)
+            rawDarks[i] = min(max(darks, -180.0), 180.0)
         }
         let pooledB = (n > 1) ? median(rawBrights) : 0.0
 
@@ -631,14 +1048,18 @@ public enum AutoGrade {
         for i in 0..<n {
             let item = frames[i]
             let s = item.stats
+            let sc = scenes[i]
 
             let red: Int32
             let green: Int32
             let blue: Int32
+            let hiRGB: (Int32, Int32, Int32)
+            let shRGB: (Int32, Int32, Int32)
+
             if isGrey {
-                red = 0
-                green = 0
-                blue = 0
+                red = 0; green = 0; blue = 0
+                hiRGB = (0, 0, 0)
+                shRGB = (0, 0, 0)
             } else {
                 let effCastR: Double
                 let effCastG: Double
@@ -675,11 +1096,39 @@ public enum AutoGrade {
                 red = rgb.0
                 green = rgb.1
                 blue = rgb.2
+
+                // Split highlight/shadow color balance (residual relative to global WB + flavor bias)
+                let hiW = s.highlightWbConfidence
+                let hiResR = (s.highlightCastR - s.castR) * hiW * 0.65
+                let hiResG = (s.highlightCastG - s.castG) * hiW * 0.65
+                let hiResB = (s.highlightCastB - s.castB) * hiW * 0.65
+                hiRGB = snapZeroCenteredRGB(
+                    -hiResR * 750.0 + p.highlightBias.r,
+                    -hiResG * 750.0 + p.highlightBias.g,
+                    -hiResB * 750.0 + p.highlightBias.b,
+                    limit: 120,
+                    deadzone: 6.0
+                )
+
+                let shW = s.shadowWbConfidence
+                let shResR = (s.shadowCastR - s.castR) * shW * 0.55
+                let shResG = (s.shadowCastG - s.castG) * shW * 0.55
+                let shResB = (s.shadowCastB - s.castB) * shW * 0.55
+                shRGB = snapZeroCenteredRGB(
+                    -shResR * 650.0 + p.shadowBias.r,
+                    -shResG * 650.0 + p.shadowBias.g,
+                    -shResB * 650.0 + p.shadowBias.b,
+                    limit: 100,
+                    deadzone: 6.0
+                )
             }
 
             let effC = solvedContrasts[i]
-            let effB = (n > 1) ? (0.30 * pooledB + 0.70 * rawBrights[i]) : rawBrights[i]
+            let bPoolW = (sc.kind == .brightCloudOrSnow || sc.kind == .backlitSilhouette) ? 0.10 : 0.30
+            let effB = (n > 1) ? (bPoolW * pooledB + (1.0 - bPoolW) * rawBrights[i]) : rawBrights[i]
             let brightness = snapTo5(effB, deadzone: 8.0, range: -180...240)
+            let lights = snapTo5(rawLights[i], deadzone: 6.0, range: -180...180)
+            let darks = snapTo5(rawDarks[i], deadzone: 6.0, range: -180...180)
 
             let saturation: Int32
             if isGrey {
@@ -703,7 +1152,15 @@ public enum AutoGrade {
                 blue: blue,
                 brightness: brightness,
                 contrast: effC,
-                saturation: saturation
+                saturation: saturation,
+                lights: lights,
+                darks: darks,
+                highlightRed: hiRGB.0,
+                highlightGreen: hiRGB.1,
+                highlightBlue: hiRGB.2,
+                shadowRed: shRGB.0,
+                shadowGreen: shRGB.1,
+                shadowBlue: shRGB.2
             )
         }
         return results

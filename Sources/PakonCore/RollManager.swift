@@ -149,10 +149,42 @@ public enum AdjustField: String, CaseIterable, Sendable {
     case cyan
     case magenta
     case yellow
+    case highlightCyan
+    case highlightMagenta
+    case highlightYellow
+    case shadowCyan
+    case shadowMagenta
+    case shadowYellow
     case density
+    case lights
+    case darks
     case contrast
     case saturation
     case sharpness
+}
+
+public enum ColorBalanceZone: String, CaseIterable, Identifiable, Sendable {
+    case global
+    case highlights
+    case shadows
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .global: return "Global"
+        case .highlights: return "Highlights"
+        case .shadows: return "Shadows"
+        }
+    }
+
+    public var fields: (cyan: AdjustField, magenta: AdjustField, yellow: AdjustField) {
+        switch self {
+        case .global: return (.cyan, .magenta, .yellow)
+        case .highlights: return (.highlightCyan, .highlightMagenta, .highlightYellow)
+        case .shadows: return (.shadowCyan, .shadowMagenta, .shadowYellow)
+        }
+    }
 }
 
 public struct HistogramData: Equatable, Sendable {
@@ -1853,7 +1885,10 @@ public final class RollManager: ObservableObject {
 
     private static func fieldRange(for field: AdjustField) -> ClosedRange<Int32> {
         switch field {
-        case .cyan, .magenta, .yellow, .density, .contrast:
+        case .cyan, .magenta, .yellow,
+             .highlightCyan, .highlightMagenta, .highlightYellow,
+             .shadowCyan, .shadowMagenta, .shadowYellow,
+             .density, .lights, .darks, .contrast:
             return -500...500
         case .saturation:
             return -5...5
@@ -1871,7 +1906,15 @@ public final class RollManager: ObservableObject {
         case .cyan: return Int(edit.adjust.red)
         case .magenta: return Int(edit.adjust.green)
         case .yellow: return Int(edit.adjust.blue)
+        case .highlightCyan: return Int(edit.adjust.highlightRed)
+        case .highlightMagenta: return Int(edit.adjust.highlightGreen)
+        case .highlightYellow: return Int(edit.adjust.highlightBlue)
+        case .shadowCyan: return Int(edit.adjust.shadowRed)
+        case .shadowMagenta: return Int(edit.adjust.shadowGreen)
+        case .shadowYellow: return Int(edit.adjust.shadowBlue)
         case .density: return Int(edit.adjust.brightness)
+        case .lights: return Int(edit.adjust.lights)
+        case .darks: return Int(edit.adjust.darks)
         case .contrast: return Int(edit.adjust.contrast)
         case .saturation: return Int(edit.adjust.saturation)
         case .sharpness: return Int(edit.adjust.sharpness)
@@ -1885,7 +1928,15 @@ public final class RollManager: ObservableObject {
         case .cyan: edit.adjust.red = clamped
         case .magenta: edit.adjust.green = clamped
         case .yellow: edit.adjust.blue = clamped
+        case .highlightCyan: edit.adjust.highlightRed = clamped
+        case .highlightMagenta: edit.adjust.highlightGreen = clamped
+        case .highlightYellow: edit.adjust.highlightBlue = clamped
+        case .shadowCyan: edit.adjust.shadowRed = clamped
+        case .shadowMagenta: edit.adjust.shadowGreen = clamped
+        case .shadowYellow: edit.adjust.shadowBlue = clamped
         case .density: edit.adjust.brightness = clamped
+        case .lights: edit.adjust.lights = clamped
+        case .darks: edit.adjust.darks = clamped
         case .contrast: edit.adjust.contrast = clamped
         case .saturation: edit.adjust.saturation = clamped
         case .sharpness: edit.adjust.sharpness = clamped
@@ -1915,6 +1966,26 @@ public final class RollManager: ObservableObject {
         let def = Int32(Self.defaultFieldValue(for: field))
         applyEditToSelection { edit in
             Self.setValue(def, for: field, in: &edit)
+        }
+    }
+
+    public func selectionHasActiveColor(in zone: ColorBalanceZone) -> Bool {
+        let f = zone.fields
+        let valid = selectedFrameIndices.filter { $0 >= 0 && $0 < frameEdits.count }
+        return valid.contains { idx in
+            let edit = frameEdits[idx]
+            return Self.value(for: f.cyan, in: edit) != 0
+                || Self.value(for: f.magenta, in: edit) != 0
+                || Self.value(for: f.yellow, in: edit) != 0
+        }
+    }
+
+    public func resetSelectedColorZone(_ zone: ColorBalanceZone) {
+        let f = zone.fields
+        applyEditToSelection { edit in
+            Self.setValue(0, for: f.cyan, in: &edit)
+            Self.setValue(0, for: f.magenta, in: &edit)
+            Self.setValue(0, for: f.yellow, in: &edit)
         }
     }
 
@@ -2845,9 +2916,10 @@ public final class RollManager: ObservableObject {
         let isGrey = film.isGrey
         let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox)] = indices.map { idx in
             let b = boxes[idx]
+            let orient = frameEdits[idx].orient
             return (
                 index: idx,
-                crop: FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: Orient(), adj: nil),
+                crop: FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: orient, adj: nil),
                 expectedBox: b
             )
         }
@@ -2949,6 +3021,14 @@ public final class RollManager: ObservableObject {
             next.adjust.brightness = min(max(grade.brightness, -500), 500)
             next.adjust.contrast = min(max(grade.contrast, -500), 500)
             next.adjust.saturation = min(max(grade.saturation, -5), 5)
+            next.adjust.lights = min(max(grade.lights, -500), 500)
+            next.adjust.darks = min(max(grade.darks, -500), 500)
+            next.adjust.highlightRed = min(max(grade.highlightRed, -500), 500)
+            next.adjust.highlightGreen = min(max(grade.highlightGreen, -500), 500)
+            next.adjust.highlightBlue = min(max(grade.highlightBlue, -500), 500)
+            next.adjust.shadowRed = min(max(grade.shadowRed, -500), 500)
+            next.adjust.shadowGreen = min(max(grade.shadowGreen, -500), 500)
+            next.adjust.shadowBlue = min(max(grade.shadowBlue, -500), 500)
             // Preserve sharpness, tone, orient, and skip untouched.
             if next != old {
                 edits[idx] = next

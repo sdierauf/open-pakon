@@ -146,11 +146,14 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
 - **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider. On a QWERTY keyboard, the **upper row (`Q W E R T Y`) always increases (`+`, slider right)** and the **lower row (`A S D F G H`) always decreases (`−`, slider left)**; every row displays `(lower/upper)` to match left-to-right labels:
-  - **Auto (`⇧A` / `⌥⌘A`) & 5 Lab Flavors:** Click **Auto** in the **Adjustments** header or pick one of five researched film-lab looks directly beneath it (**`Pakon`**, **`Frontier`**, **`Noritsu`**, **`NLP`**, **`Carmencita`** — also under **Roll → Auto Grade Flavor**). All flavors bias toward bright, slightly warm, saturated, punchy prints (allowing mild highlight clipping), pool white balance across all selected frames, remain idempotent on repeat clicks, preserve **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commit as a single `⌘Z` undo step.
-  - **CYAN – RED** (`a` / `q`)
-  - **MAGENTA – GREEN** (`s` / `w`)
-  - **YELLOW – BLUE** (`d` / `e`)
+  - **Auto (`⇧A` / `⌥⌘A`) & 5 Lab Flavors:** Click **Auto** in the **Adjustments** header or pick one of five researched film-lab looks directly beneath it (**`Pakon`**, **`Frontier`**, **`Noritsu`**, **`NLP`**, **`Carmencita`** — also under **Roll → Auto Grade Flavor**). Auto Grade runs a **scene understanding** pass (distinguishing bright cloud/snow scenes, backlit silhouettes, low-key shadow frames, flat hazy frames, and standard scenes), protects bright neutral whites and sky hues from pulling midtones dark or magenta, solves **Lights**, **Darks**, and **Highlight/Shadow color balance** alongside global WB/density/contrast/saturation, remains idempotent on repeat clicks, preserves **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commits as a single `⌘Z` undo step.
+  - **Color Balance Zone Tabs (`Global` | `Highlights` | `Shadows`):** Switch between global, highlight, and shadow color balance on the 3 RGB sliders below the flavor buttons. A small indicator dot marks zones with active offsets; double-click a zone tab to reset that zone.
+  - **CYAN – RED** (`a` / `q` in `Global`)
+  - **MAGENTA – GREEN** (`s` / `w` in `Global`)
+  - **YELLOW – BLUE** (`d` / `e` in `Global`)
   - **DENSITY** (`f` / `r`)
+  - **LIGHTS** (independent highlight density)
+  - **DARKS** (independent shadow density)
   - **CONTRAST** (`g` / `t`)
   - **SATURATION** (`h` / `y`)
   - **SHARPNESS** (`0…100`)

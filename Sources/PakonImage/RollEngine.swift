@@ -733,6 +733,11 @@ final class RollRenderer {
         return pfd ? .pfd(t) : .citras(t)
     }
 
+    static func psi24DecisionAdjust(_ adj: Adjust?) -> Adjust? {
+        guard let a = adj else { return nil }
+        return Adjust(red: a.red, green: a.green, blue: a.blue, brightness: a.brightness).cleaned
+    }
+
     func field(frameIndex i: Int, part: ImageU16, adj: Adjust?) -> [Float]? {
         guard let o = oem else { return nil }
         var a = adj ?? Adjust()
@@ -822,25 +827,37 @@ final class RollRenderer {
             var img: ImageU16
             if let d = decisions {
                 img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: d, opts: opts)
-            } else if measureInset > 0.0 {
-                let dy = Output.insetPx(h, inset: measureInset)
-                let dx = Output.insetPx(w, inset: measureInset)
-                if (dy > 0 || dx > 0) && h > 2 * dy && w > 2 * dx {
-                    let iw = w - 2 * dx, ih = h - 2 * dy
-                    var insetF = [Float](repeating: 0, count: ih * iw * 3)
-                    for y in 0..<ih {
-                        let sOff = ((y + dy) * w + dx) * 3
-                        let dOff = y * iw * 3
-                        insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: f[sOff..<(sOff + iw * 3)])
-                    }
-                    var q = PSI24.preEbp(rpd: insetF, width: iw, height: ih)
-                    let params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
-                    img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: params, opts: opts)
-                } else {
-                    img = PSI24.renderHq(rpd: f, width: w, height: h, gamma: .auto(cap: PSI24.gammaCap), opts: opts).0
-                }
             } else {
-                img = PSI24.renderHq(rpd: f, width: w, height: h, gamma: .auto(cap: PSI24.gammaCap), opts: opts).0
+                let decisionAdj = Self.psi24DecisionAdjust(cleanedAdj)
+                let df: [Float]
+                if decisionAdj == cleanedAdj {
+                    df = f
+                } else {
+                    df = field(frameIndex: i, part: part, adj: decisionAdj) ?? f
+                }
+                let params: HqParams
+                if measureInset > 0.0 {
+                    let dy = Output.insetPx(h, inset: measureInset)
+                    let dx = Output.insetPx(w, inset: measureInset)
+                    if (dy > 0 || dx > 0) && h > 2 * dy && w > 2 * dx {
+                        let iw = w - 2 * dx, ih = h - 2 * dy
+                        var insetF = [Float](repeating: 0, count: ih * iw * 3)
+                        for y in 0..<ih {
+                            let sOff = ((y + dy) * w + dx) * 3
+                            let dOff = y * iw * 3
+                            insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: df[sOff..<(sOff + iw * 3)])
+                        }
+                        var q = PSI24.preEbp(rpd: insetF, width: iw, height: ih)
+                        params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
+                    } else {
+                        var q = PSI24.preEbp(rpd: df, width: w, height: h)
+                        params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
+                    }
+                } else {
+                    var q = PSI24.preEbp(rpd: df, width: w, height: h)
+                    params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
+                }
+                img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: params, opts: opts)
             }
 
             if let c = cleanedAdj?.contrast, c != 0 {

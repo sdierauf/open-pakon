@@ -2516,4 +2516,238 @@ struct ImageTests {
         #expect(imgBase == imgBaseRepeat)
         #expect(imgBase != imgGraded)
     }
+
+    @Test func adjustBackwardCompatibleCodableAndClamping() throws {
+        let legacyJSON = Data(#"{"red":15,"green":-5,"blue":-10,"brightness":20,"contrast":30,"sharpness":67,"saturation":2,"tone":"none"}"#.utf8)
+        let decoded = try JSONDecoder().decode(Adjust.self, from: legacyJSON)
+        #expect(decoded.red == 15)
+        #expect(decoded.green == -5)
+        #expect(decoded.blue == -10)
+        #expect(decoded.brightness == 20)
+        #expect(decoded.contrast == 30)
+        #expect(decoded.sharpness == 67)
+        #expect(decoded.saturation == 2)
+        #expect(decoded.tone == .none)
+        #expect(decoded.lights == 0)
+        #expect(decoded.darks == 0)
+        #expect(decoded.highlightRed == 0)
+        #expect(decoded.highlightGreen == 0)
+        #expect(decoded.highlightBlue == 0)
+        #expect(decoded.shadowRed == 0)
+        #expect(decoded.shadowGreen == 0)
+        #expect(decoded.shadowBlue == 0)
+
+        let full = Adjust(
+            lights: 1200, darks: -1200,
+            highlightRed: 1500, highlightGreen: -15, highlightBlue: -15,
+            shadowRed: -10, shadowGreen: 20, shadowBlue: -1200
+        )
+        let cleaned = full.cleaned!
+        #expect(cleaned.lights == 1000)
+        #expect(cleaned.darks == -1000)
+        #expect(cleaned.highlightRed == 1000)
+        #expect(cleaned.shadowBlue == -1000)
+
+        let encoded = try JSONEncoder().encode(cleaned)
+        let roundTrip = try JSONDecoder().decode(Adjust.self, from: encoded)
+        #expect(roundTrip == cleaned)
+        #expect(Adjust(lights: 0, darks: 0).cleaned == nil)
+    }
+
+    @Test func applyZoneAdjustMonotonicIsolationAndToeProtection() {
+        // Extreme lights/darks remain monotonic across 0...4095
+        let extremePos = Adjust(lights: 500, darks: 500).zoneAdjust
+        let extremeNeg = Adjust(lights: -500, darks: -500).zoneAdjust
+        var prevPos: Float = -1
+        var prevNeg: Float = -1
+        for i in stride(from: 0, through: 4095, by: 16) {
+            let v = Float(i)
+            let p = Colour.applyZoneAdjust((v, v, v), zone: extremePos).0
+            let n = Colour.applyZoneAdjust((v, v, v), zone: extremeNeg).0
+            #expect(p >= prevPos)
+            #expect(n >= prevNeg)
+            prevPos = p
+            prevNeg = n
+        }
+
+        // Zone isolation: lights leaves deep shadows unchanged; darks leaves bright highlights unchanged
+        let lightsOnly = Adjust(lights: 150).zoneAdjust
+        let darkOut = Colour.applyZoneAdjust((600, 600, 600), zone: lightsOnly)
+        let hiOut = Colour.applyZoneAdjust((2200, 2200, 2200), zone: lightsOnly)
+        #expect(abs(darkOut.0 - 600) < 0.01)
+        #expect(hiOut.0 > 2280)
+
+        let darksOnly = Adjust(darks: 150).zoneAdjust
+        let shOut = Colour.applyZoneAdjust((600, 600, 600), zone: darksOnly)
+        let hiUntouched = Colour.applyZoneAdjust((2200, 2200, 2200), zone: darksOnly)
+        #expect(shOut.0 > 680)
+        #expect(abs(hiUntouched.0 - 2200) < 0.01)
+
+        // Shadow color toe protection: deep black (0..450) resists tinting
+        let shCol = Adjust(shadowRed: 80, shadowGreen: -40, shadowBlue: -40).zoneAdjust
+        let blackOut = Colour.applyZoneAdjust((0, 0, 0), zone: shCol)
+        #expect(blackOut.0 == 0 && blackOut.1 == 0 && blackOut.2 == 0)
+        let toeOut = Colour.applyZoneAdjust((300, 300, 300), zone: shCol)
+        #expect(abs(toeOut.0 - toeOut.1) < 1.0)
+        let midShOut = Colour.applyZoneAdjust((800, 800, 800), zone: shCol)
+        #expect(midShOut.0 - midShOut.1 > 40.0)
+
+        // Highlight color rolloff: very bright highlights attenuate tint compared to upper mids
+        let hiCol = Adjust(highlightRed: 80, highlightGreen: -40, highlightBlue: -40).zoneAdjust
+        let upperMidOut = Colour.applyZoneAdjust((2100, 2100, 2100), zone: hiCol)
+        let nearClipOut = Colour.applyZoneAdjust((3200, 3200, 3200), zone: hiCol)
+        #expect((upperMidOut.0 - upperMidOut.1) > (nearClipOut.0 - nearClipOut.1))
+    }
+
+    @Test func zoneAdjustCpuGpuParity() throws {
+        guard MetalEngine.shared != nil else { return }
+        let w = 800, h = 640 // >= 500_000 px to engage full-frame Metal paths
+        var data = [UInt16](repeating: 0, count: w * h * 3)
+        for y in 0..<h {
+            let by = (y / 16) * 1800
+            for x in 0..<w {
+                let p = (y * w + x) * 3
+                let bx = (x / 16) * 2400
+                let grain = ((x * 7 + y * 13) % 5) * 20
+                data[p] = UInt16(10000 + (bx + by) % 45000 + grain)
+                data[p + 1] = UInt16(9000 + (bx + by) % 45000 + grain)
+                data[p + 2] = UInt16(8000 + (bx + by) % 45000 + grain)
+            }
+        }
+        let rgb = ImageU16(rows: h, cols: w, channels: 3, data: data)
+        let lut = Colour.cachedC41Lut
+        let mat = Colour.psi24NegMatrixDefault()
+        let tblData = try PakonImageResources.loadData("rpd.srgb52.u8")
+        let table = try Table3D.fromU8(n: 52, bytes: tblData)
+        let zoneAdj = Adjust(
+            red: 15, green: -5, blue: -10,
+            brightness: 45, contrast: 60,
+            lights: 85, darks: -55,
+            highlightRed: 25, highlightGreen: 5, highlightBlue: -30,
+            shadowRed: -15, shadowGreen: 20, shadowBlue: -5
+        )
+        let zoneSharpAdj = Adjust(
+            red: 15, green: -5, blue: -10,
+            brightness: 45, contrast: 60, sharpness: 67,
+            lights: 85, darks: -55,
+            highlightRed: 25, highlightGreen: 5, highlightBlue: -30,
+            shadowRed: -15, shadowGreen: 20, shadowBlue: -5
+        )
+
+        func maxDiff(_ a: ImageU16, _ b: ImageU16) -> Int {
+            var m = 0
+            for i in 0..<a.data.count {
+                m = max(m, abs(Int(a.data[i]) - Int(b.data[i])))
+            }
+            return m
+        }
+
+        // 1. renderOemScp fast path (no nra, no tone, sharp=0)
+        let cpuFast = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneAdj, preferGPU: false)
+        let gpuFast = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneAdj, preferGPU: true)
+        #expect(maxDiff(cpuFast, gpuFast) <= 4)
+
+        // 2. renderOemScp full path (sharp > 0)
+        let cpuFull = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneSharpAdj, preferGPU: false)
+        let gpuFull = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneSharpAdj, preferGPU: true)
+        #expect(maxDiff(cpuFull, gpuFull) <= 4)
+
+        // 3. renderOemScp deferred PFD tone (with NRA, matching metalHybridDeferToneParity)
+        let identityTone = (0..<4096).map { Float($0) }
+        let nra = try makeTestNra()
+        let cpuPfd = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, tone: .pfd(identityTone), nra: nra, adj: zoneSharpAdj, preferGPU: false)
+        let gpuPfd = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, tone: .pfd(identityTone), nra: nra, adj: zoneSharpAdj, preferGPU: true)
+        #expect(maxDiff(cpuPfd, gpuPfd) <= 4)
+
+        // 4. renderFromPostNraBase (.point and .pfd)
+        let postBase = Colour.computePostNraBase(rgb: rgb, matrix: mat, lut: lut, nra: nil, preferGPU: false)
+        let cpuPostPt = Colour.renderFromPostNraBase(base: postBase, rows: h, cols: w, table: table, tone: .point(identityTone), adj: zoneSharpAdj, preferGPU: false)
+        let gpuPostPt = Colour.renderFromPostNraBase(base: postBase, rows: h, cols: w, table: table, tone: .point(identityTone), adj: zoneSharpAdj, preferGPU: true)
+        #expect(maxDiff(cpuPostPt, gpuPostPt) <= 4)
+
+        let cpuPostPfd = Colour.renderFromPostNraBase(base: postBase, rows: h, cols: w, table: table, tone: .pfd(identityTone), adj: zoneSharpAdj, preferGPU: false)
+        let gpuPostPfd = Colour.renderFromPostNraBase(base: postBase, rows: h, cols: w, table: table, tone: .pfd(identityTone), adj: zoneSharpAdj, preferGPU: true)
+        #expect(maxDiff(cpuPostPfd, gpuPostPfd) <= 4)
+
+        // 5. Slide.renderSlideAdjusted (sharp == 0)
+        let profilesDir = repoRoot().appendingPathComponent("profiles")
+        if FileManager.default.fileExists(atPath: profilesDir.appendingPathComponent("ColRevLut1.pf").path) {
+            let sp = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
+            let cpuSlide = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, adj: zoneAdj, table: sp.romm, preferGPU: false)
+            let gpuSlide = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, adj: zoneAdj, table: sp.romm, preferGPU: true)
+            #expect(maxDiff(cpuSlide, gpuSlide) <= 5)
+        }
+    }
+
+    @Test func autoGradeSceneUnderstandingAndAntiMagenta() {
+        // 1. Bright cloud + blue sky + dark tree silhouette (Saastal Frame 12 archetype)
+        let cloudImg = Self.makeAutoGradeImage(width: 120, height: 120) { x, y in
+            if y < 38 && x < 70 {
+                return (62, 108, 148) // pale blue alpine sky
+            } else if y > 90 && (x % 9 < 5) {
+                return (18, 16, 15) // dark silhouetted larch trees
+            } else {
+                let v = UInt8(min(210, 150 + ((x + y) % 52)))
+                return (v, v, v) // bright neutral clouds
+            }
+        }
+        let cloudStats = AutoGrade.analyze(image: cloudImg)
+        #expect(AutoGrade.understandScene(cloudStats).kind == .brightCloudOrSnow)
+        let cloudRes = AutoGrade.solve(frames: [(index: 11, stats: cloudStats)], isGrey: false, flavor: .nlp)[11]!
+        #expect(cloudRes.brightness > 0)
+        #expect(cloudRes.lights > 0)
+        #expect(cloudRes.contrast <= 85)
+        #expect(cloudRes.green >= 0) // sky must not pull clouds magenta
+        #expect(cloudRes.red + cloudRes.green + cloudRes.blue == 0)
+        #expect(cloudRes.highlightRed + cloudRes.highlightGreen + cloudRes.highlightBlue == 0)
+        #expect(cloudRes.shadowRed + cloudRes.shadowGreen + cloudRes.shadowBlue == 0)
+
+        // 2. High-key snow scene
+        let snowStats = AutoGrade.FrameStats(
+            y02: 12, y25: 110, y50: 180, y75: 205, y95: 228, y98: 234, y99: 240,
+            brightNeutralFrac: 0.55, darkFrac: 0.05
+        )
+        #expect(AutoGrade.understandScene(snowStats).kind == .brightCloudOrSnow)
+        let snowRes = AutoGrade.solve(frames: [(index: 0, stats: snowStats)], isGrey: false, flavor: .pakon)[0]!
+        #expect(snowRes.brightness >= -30) // no harsh midtone crush
+
+        // 3. Low-key shadow scene
+        let lowKeyStats = AutoGrade.FrameStats(
+            y02: 2, y25: 15, y50: 45, y75: 85, y95: 155, y98: 180, y99: 195,
+            darkFrac: 0.52
+        )
+        #expect(AutoGrade.understandScene(lowKeyStats).kind == .lowKeyShadow)
+        let lowKeyRes = AutoGrade.solve(frames: [(index: 0, stats: lowKeyStats)], isGrey: false, flavor: .noritsu)[0]!
+        #expect(lowKeyRes.darks > 0)
+
+        // 4. Backlit silhouette scene
+        let backlitStats = AutoGrade.FrameStats(
+            y02: 2, y25: 18, y50: 88, y75: 165, y95: 228, y98: 238, y99: 245,
+            darkFrac: 0.34, upperHalfMeanY: 170, lowerHalfMeanY: 55
+        )
+        #expect(AutoGrade.understandScene(backlitStats).kind == .backlitSilhouette)
+        let backlitRes = AutoGrade.solve(frames: [(index: 0, stats: backlitStats)], isGrey: false, flavor: .nlp)[0]!
+        #expect(backlitRes.darks > 0)
+        #expect(backlitRes.lights < 0)
+
+        // 5. All 5 flavors remain anti-magenta (green >= 0) on a neutral image, and B&W zeros all 9 color fields
+        let neutralImg = Self.makeAutoGradeImage { x, y in
+            let v = UInt8(45 + ((x + y) * 165) / 198)
+            return (v, v, v)
+        }
+        let nStats = AutoGrade.analyze(image: neutralImg)
+        for flavor in AutoGrade.Flavor.allCases {
+            let res = AutoGrade.solve(frames: [(index: 0, stats: nStats)], isGrey: false, flavor: flavor)[0]!
+            #expect(res.red > 0)
+            #expect(res.green >= 0)
+            #expect(res.highlightRed + res.highlightGreen + res.highlightBlue == 0)
+            #expect(res.shadowRed + res.shadowGreen + res.shadowBlue == 0)
+
+            let bw = AutoGrade.solve(frames: [(index: 0, stats: nStats)], isGrey: true, flavor: flavor)[0]!
+            #expect(bw.red == 0 && bw.green == 0 && bw.blue == 0)
+            #expect(bw.highlightRed == 0 && bw.highlightGreen == 0 && bw.highlightBlue == 0)
+            #expect(bw.shadowRed == 0 && bw.shadowGreen == 0 && bw.shadowBlue == 0)
+            #expect(bw.saturation == 0)
+        }
+    }
 }

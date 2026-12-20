@@ -223,6 +223,8 @@ public enum Slide {
             let pivot = Colour.contrastPivot
             let off = adj.offsets
             let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
+            let zone = adj.zoneAdjust
+            let hasZone = zone.isActive
             let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
                 rgb.data.withUnsafeBufferPointer { srcBuf in
                     densityExactU16Lut.withUnsafeBufferPointer { dLutBuf in
@@ -265,6 +267,10 @@ public enum Slide {
                                                                     r0 = min(max(r0 + off.0, 0), 4095)
                                                                     r1 = min(max(r1 + off.1, 0), 4095)
                                                                     r2 = min(max(r2 + off.2, 0), 4095)
+                                                                }
+                                                                if hasZone {
+                                                                    let z = Colour.applyZoneAdjust((r0, r1, r2), zone: zone)
+                                                                    r0 = z.0; r1 = z.1; r2 = z.2
                                                                 }
                                                                 let srgb = Table3D.lookup4(ptr: tblPtr, n: tblN, r0 * inv4095, r1 * inv4095, r2 * inv4095)
                                                                 dst[p] = Colour.toU16(srgb.0)

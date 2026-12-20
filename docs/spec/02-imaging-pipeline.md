@@ -293,7 +293,7 @@ In Swift (`MetalEngine.runICEPipeline`), calibration (`reduce4` + `ICE.calibrate
 4. **Scene Balance** (`rpd * gain + offset`, clamped `[0, 4095]`).
 5. **Lens Falloff** (`min(rpd + falloff[r], max)`).
 6. **AutoTone** *(PSI 3 Premium only)*: PFD (high aggressiveness, default) or Citras (if PFD off) or AST (low aggressiveness) or Point LUT (if Citras off).
-7. **User Adjustments:** Contrast (pivot 1550) → RGB + Brightness offsets → Unsharp mask.
+7. **User Adjustments:** Contrast (pivot 1550) → RGB + Brightness offsets → Zone Adjustments (`lights`/`darks` highlight/shadow density smoothsteps anchored around RPD 850–1350 with ±480 RPD clamp for monotonicity, plus highlight/shadow split color balance with highlight rolloff and shadow toe protection) → Unsharp mask.
 8. *(B&W only)* Average `(R+G+B)/3` across channels.
 9. `rpd.pf` 52³ trilinear LUT (with optional saturation/tone delta) → 16-bit sRGB `round(v * 65535)`.
 

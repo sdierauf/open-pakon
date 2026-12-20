@@ -49,6 +49,7 @@ private final class AdjustLocalState: ObservableObject {
     @Published var loupeFrameIndex: Int? = nil
     @Published var loupePanOffset: CGSize = .zero
     @Published var loupeDragStartOffset: CGSize = .zero
+    @Published var colorZone: ColorBalanceZone = .global
     @Published var histogram: HistogramData = HistogramData()
     @Published var clippingOverlayCG: CGImage? = nil
 
@@ -226,7 +227,7 @@ public struct AdjustView: View {
             "\(roll.colourLock)",
             "\(roll.engine.rawValue)",
             "\(roll.blackPoint)",
-            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.brightness),\(edit.adjust.contrast),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
+            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.contrast),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
             "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)"
         ].joined(separator: "|")
     }
@@ -1219,12 +1220,54 @@ public struct AdjustView: View {
                                     .help("\(flavor.displayName) — \(flavor.subtitle)")
                                 }
                             }
-                            .padding(.bottom, 4)
+                            .padding(.bottom, 3)
 
+                            HStack(spacing: 3) {
+                                ForEach(ColorBalanceZone.allCases) { zone in
+                                    let isSelected = local.colorZone == zone
+                                    let hasActive = roll.selectionHasActiveColor(in: zone)
+                                    Button {
+                                        local.colorZone = zone
+                                        canvasFocused = true
+                                    } label: {
+                                        HStack(spacing: 3) {
+                                            Text(zone.displayName)
+                                                .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
+                                                .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
+                                                .lineLimit(1)
+                                            if hasActive {
+                                                Circle()
+                                                    .fill(isSelected ? BrutalTheme.accentInk : BrutalTheme.accent)
+                                                    .frame(width: 5, height: 5)
+                                            }
+                                        }
+                                        .frame(maxWidth: .infinity)
+                                        .padding(.horizontal, 2)
+                                        .padding(.vertical, 2.5)
+                                        .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface2)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 2.5)
+                                                .stroke(isSelected ? BrutalTheme.border : BrutalTheme.tab, lineWidth: isSelected ? 1.5 : 1)
+                                        )
+                                        .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .highPriorityGesture(TapGesture(count: 2).onEnded {
+                                        roll.resetSelectedColorZone(zone)
+                                        canvasFocused = true
+                                    })
+                                    .transaction { $0.animation = nil }
+                                    .help("\(zone.displayName) color balance (double-click to reset)")
+                                }
+                            }
+                            .padding(.bottom, 3)
+
+                            let zoneFields = local.colorZone.fields
+                            let isGlobalZone = local.colorZone == .global
                             bipolarFieldSlider(
                                 title: "CYAN – RED",
-                                shortcut: "a/q",
-                                field: .cyan,
+                                shortcut: isGlobalZone ? "a/q" : nil,
+                                field: zoneFields.cyan,
                                 range: -50...50,
                                 step: 0.5,
                                 scaleToInternal: 10,
@@ -1235,8 +1278,8 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "MAGENTA – GREEN",
-                                shortcut: "s/w",
-                                field: .magenta,
+                                shortcut: isGlobalZone ? "s/w" : nil,
+                                field: zoneFields.magenta,
                                 range: -50...50,
                                 step: 0.5,
                                 scaleToInternal: 10,
@@ -1247,8 +1290,8 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "YELLOW – BLUE",
-                                shortcut: "d/e",
-                                field: .yellow,
+                                shortcut: isGlobalZone ? "d/e" : nil,
+                                field: zoneFields.yellow,
                                 range: -50...50,
                                 step: 0.5,
                                 scaleToInternal: 10,
@@ -1272,6 +1315,36 @@ public struct AdjustView: View {
                                 negativeTint: BrutalTheme.isDark
                                     ? Color(red: 0.36, green: 0.40, blue: 0.48)
                                     : Color(red: 0.18, green: 0.20, blue: 0.24)
+                            )
+                            bipolarFieldSlider(
+                                title: "LIGHTS",
+                                shortcut: nil,
+                                field: .lights,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: BrutalTheme.isDark
+                                    ? Color(red: 0.94, green: 0.92, blue: 0.84)
+                                    : Color(red: 0.86, green: 0.70, blue: 0.22),
+                                negativeTint: BrutalTheme.muted
+                            )
+                            bipolarFieldSlider(
+                                title: "DARKS",
+                                shortcut: nil,
+                                field: .darks,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: BrutalTheme.isDark
+                                    ? Color(red: 0.78, green: 0.80, blue: 0.86)
+                                    : Color(red: 0.32, green: 0.34, blue: 0.40),
+                                negativeTint: BrutalTheme.isDark
+                                    ? Color(red: 0.28, green: 0.30, blue: 0.36)
+                                    : Color(red: 0.12, green: 0.14, blue: 0.18)
                             )
                             bipolarFieldSlider(
                                 title: "CONTRAST",
@@ -1680,7 +1753,15 @@ public struct AdjustView: View {
             case .cyan: edit.adjust.red = min(max(value, -500), 500)
             case .magenta: edit.adjust.green = min(max(value, -500), 500)
             case .yellow: edit.adjust.blue = min(max(value, -500), 500)
+            case .highlightCyan: edit.adjust.highlightRed = min(max(value, -500), 500)
+            case .highlightMagenta: edit.adjust.highlightGreen = min(max(value, -500), 500)
+            case .highlightYellow: edit.adjust.highlightBlue = min(max(value, -500), 500)
+            case .shadowCyan: edit.adjust.shadowRed = min(max(value, -500), 500)
+            case .shadowMagenta: edit.adjust.shadowGreen = min(max(value, -500), 500)
+            case .shadowYellow: edit.adjust.shadowBlue = min(max(value, -500), 500)
             case .density: edit.adjust.brightness = min(max(value, -500), 500)
+            case .lights: edit.adjust.lights = min(max(value, -500), 500)
+            case .darks: edit.adjust.darks = min(max(value, -500), 500)
             case .contrast: edit.adjust.contrast = min(max(value, -500), 500)
             case .saturation: edit.adjust.saturation = min(max(value, -5), 5)
             case .sharpness: edit.adjust.sharpness = min(max(value, 0), 200)

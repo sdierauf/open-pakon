@@ -474,7 +474,9 @@ public enum ICC {
         let p = Colour.contrastPivot
         let off = adj.offsets
         let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
-        if hasContrast || hasOff {
+        let zone = adj.zoneAdjust
+        let hasZone = zone.isActive
+        if hasContrast || hasOff || hasZone {
             v.data.withUnsafeMutableBufferPointer { buf in
                 guard let ptr = buf.baseAddress else { return }
                 parallelRows(h) { y in
@@ -491,6 +493,10 @@ public enum ICC {
                             v0 = min(max(v0 + off.0, 0), 4095)
                             v1 = min(max(v1 + off.1, 0), 4095)
                             v2 = min(max(v2 + off.2, 0), 4095)
+                        }
+                        if hasZone {
+                            let z = Colour.applyZoneAdjust((v0, v1, v2), zone: zone)
+                            v0 = z.0; v1 = z.1; v2 = z.2
                         }
                         ptr[idx] = v0
                         ptr[idx + 1] = v1

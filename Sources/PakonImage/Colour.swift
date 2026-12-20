@@ -19,6 +19,47 @@ public enum Tone: String, Codable, Hashable, Sendable, CaseIterable {
     }
 }
 
+public struct ZoneAdjust: Equatable, Sendable {
+    public var lights: Float
+    public var darks: Float
+    public var hi0: Float
+    public var hi1: Float
+    public var hi2: Float
+    public var sh0: Float
+    public var sh1: Float
+    public var sh2: Float
+
+    public static let zero = ZoneAdjust()
+
+    public init(
+        lights: Float = 0,
+        darks: Float = 0,
+        hi0: Float = 0,
+        hi1: Float = 0,
+        hi2: Float = 0,
+        sh0: Float = 0,
+        sh1: Float = 0,
+        sh2: Float = 0
+    ) {
+        self.lights = lights
+        self.darks = darks
+        self.hi0 = hi0
+        self.hi1 = hi1
+        self.hi2 = hi2
+        self.sh0 = sh0
+        self.sh1 = sh1
+        self.sh2 = sh2
+    }
+
+    public var hasColor: Bool {
+        hi0 != 0 || hi1 != 0 || hi2 != 0 || sh0 != 0 || sh1 != 0 || sh2 != 0
+    }
+
+    public var isActive: Bool {
+        lights != 0 || darks != 0 || hasColor
+    }
+}
+
 public struct Adjust: Codable, Hashable, Sendable {
     public var red: Int32
     public var green: Int32
@@ -28,6 +69,14 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var sharpness: Int32
     public var saturation: Int32
     public var tone: Tone
+    public var lights: Int32
+    public var darks: Int32
+    public var highlightRed: Int32
+    public var highlightGreen: Int32
+    public var highlightBlue: Int32
+    public var shadowRed: Int32
+    public var shadowGreen: Int32
+    public var shadowBlue: Int32
 
     public init(
         red: Int32 = 0,
@@ -37,7 +86,15 @@ public struct Adjust: Codable, Hashable, Sendable {
         contrast: Int32 = 0,
         sharpness: Int32 = 0,
         saturation: Int32 = 0,
-        tone: Tone = .none
+        tone: Tone = .none,
+        lights: Int32 = 0,
+        darks: Int32 = 0,
+        highlightRed: Int32 = 0,
+        highlightGreen: Int32 = 0,
+        highlightBlue: Int32 = 0,
+        shadowRed: Int32 = 0,
+        shadowGreen: Int32 = 0,
+        shadowBlue: Int32 = 0
     ) {
         self.red = red
         self.green = green
@@ -47,6 +104,41 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.sharpness = sharpness
         self.saturation = saturation
         self.tone = tone
+        self.lights = lights
+        self.darks = darks
+        self.highlightRed = highlightRed
+        self.highlightGreen = highlightGreen
+        self.highlightBlue = highlightBlue
+        self.shadowRed = shadowRed
+        self.shadowGreen = shadowGreen
+        self.shadowBlue = shadowBlue
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case red, green, blue, brightness, contrast, sharpness, saturation, tone
+        case lights, darks
+        case highlightRed, highlightGreen, highlightBlue
+        case shadowRed, shadowGreen, shadowBlue
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.red = try c.decodeIfPresent(Int32.self, forKey: .red) ?? 0
+        self.green = try c.decodeIfPresent(Int32.self, forKey: .green) ?? 0
+        self.blue = try c.decodeIfPresent(Int32.self, forKey: .blue) ?? 0
+        self.brightness = try c.decodeIfPresent(Int32.self, forKey: .brightness) ?? 0
+        self.contrast = try c.decodeIfPresent(Int32.self, forKey: .contrast) ?? 0
+        self.sharpness = try c.decodeIfPresent(Int32.self, forKey: .sharpness) ?? 0
+        self.saturation = try c.decodeIfPresent(Int32.self, forKey: .saturation) ?? 0
+        self.tone = try c.decodeIfPresent(Tone.self, forKey: .tone) ?? .none
+        self.lights = try c.decodeIfPresent(Int32.self, forKey: .lights) ?? 0
+        self.darks = try c.decodeIfPresent(Int32.self, forKey: .darks) ?? 0
+        self.highlightRed = try c.decodeIfPresent(Int32.self, forKey: .highlightRed) ?? 0
+        self.highlightGreen = try c.decodeIfPresent(Int32.self, forKey: .highlightGreen) ?? 0
+        self.highlightBlue = try c.decodeIfPresent(Int32.self, forKey: .highlightBlue) ?? 0
+        self.shadowRed = try c.decodeIfPresent(Int32.self, forKey: .shadowRed) ?? 0
+        self.shadowGreen = try c.decodeIfPresent(Int32.self, forKey: .shadowGreen) ?? 0
+        self.shadowBlue = try c.decodeIfPresent(Int32.self, forKey: .shadowBlue) ?? 0
     }
 
     public var cleaned: Adjust? {
@@ -59,7 +151,15 @@ public struct Adjust: Codable, Hashable, Sendable {
             contrast: c(contrast),
             sharpness: c(sharpness),
             saturation: min(max(saturation, -5), 5),
-            tone: tone
+            tone: tone,
+            lights: c(lights),
+            darks: c(darks),
+            highlightRed: c(highlightRed),
+            highlightGreen: c(highlightGreen),
+            highlightBlue: c(highlightBlue),
+            shadowRed: c(shadowRed),
+            shadowGreen: c(shadowGreen),
+            shadowBlue: c(shadowBlue)
         )
         return a == Adjust() ? nil : a
     }
@@ -74,6 +174,21 @@ public struct Adjust: Codable, Hashable, Sendable {
             Float(red + brightness) * k,
             Float(green + brightness) * k,
             Float(blue + brightness) * k
+        )
+    }
+
+    public var zoneAdjust: ZoneAdjust {
+        let kTone: Float = 0.72
+        let kCol: Float = 4096.0 / 4000.0
+        return ZoneAdjust(
+            lights: min(max(Float(lights) * kTone, -480.0), 480.0),
+            darks: min(max(Float(darks) * kTone, -480.0), 480.0),
+            hi0: Float(highlightRed) * kCol,
+            hi1: Float(highlightGreen) * kCol,
+            hi2: Float(highlightBlue) * kCol,
+            sh0: Float(shadowRed) * kCol,
+            sh1: Float(shadowGreen) * kCol,
+            sh2: Float(shadowBlue) * kCol
         )
     }
 
@@ -436,6 +551,38 @@ public enum Colour {
     }
 
     @inline(__always)
+    public static func smoothstep01(_ edge0: Float, _ invSpan: Float, _ x: Float) -> Float {
+        let t = min(max((x - edge0) * invSpan, 0.0), 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    @inline(__always)
+    public static func applyZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
+        if !zone.isActive { return v }
+        var o0 = v.0, o1 = v.1, o2 = v.2
+        if zone.lights != 0 || zone.darks != 0 {
+            let n = (o0 + o1 + o2) * (1.0 / 3.0)
+            let wHi = smoothstep01(1350.0, 1.0 / 900.0, n)
+            let wSh = 1.0 - smoothstep01(850.0, 1.0 / 900.0, n)
+            let dn = zone.lights * wHi + zone.darks * wSh
+            o0 = min(max(o0 + dn, 0.0), 4095.0)
+            o1 = min(max(o1 + dn, 0.0), 4095.0)
+            o2 = min(max(o2 + dn, 0.0), 4095.0)
+        }
+        if zone.hasColor {
+            let n2 = (o0 + o1 + o2) * (1.0 / 3.0)
+            let wHi = smoothstep01(1350.0, 1.0 / 900.0, n2)
+            let wSh = 1.0 - smoothstep01(850.0, 1.0 / 900.0, n2)
+            let wHiCol = wHi * (1.0 - 0.5 * smoothstep01(2350.0, 1.0 / 750.0, n2))
+            let wShCol = wSh * smoothstep01(450.0, 1.0 / 450.0, n2)
+            o0 = min(max(o0 + zone.hi0 * wHiCol + zone.sh0 * wShCol, 0.0), 4095.0)
+            o1 = min(max(o1 + zone.hi1 * wHiCol + zone.sh1 * wShCol, 0.0), 4095.0)
+            o2 = min(max(o2 + zone.hi2 * wHiCol + zone.sh2 * wShCol, 0.0), 4095.0)
+        }
+        return (o0, o1, o2)
+    }
+
+    @inline(__always)
     public static func rpdAfter(
         _ base: (Float, Float, Float),
         contrast: Float,
@@ -444,7 +591,8 @@ public enum Colour {
         bal: Balance?,
         fall: (Float, Float),
         tone: [Float]?,
-        off: (Float, Float, Float)?
+        off: (Float, Float, Float)?,
+        zone: ZoneAdjust = .zero
     ) -> (Float, Float, Float) {
         @inline(__always)
         func step(_ v: Float, _ c: Int) -> Float {
@@ -479,11 +627,16 @@ public enum Colour {
             o1 = min(max(o1 + dn, 0), 4095)
             o2 = min(max(o2 + dn, 0), 4095)
         }
-        return rpdUser((o0, o1, o2), contrast: contrast, off: off)
+        return rpdUser((o0, o1, o2), contrast: contrast, off: off, zone: zone)
     }
 
     @inline(__always)
-    public static func rpdUser(_ o: (Float, Float, Float), contrast: Float, off: (Float, Float, Float)?) -> (Float, Float, Float) {
+    public static func rpdUser(
+        _ o: (Float, Float, Float),
+        contrast: Float,
+        off: (Float, Float, Float)?,
+        zone: ZoneAdjust = .zero
+    ) -> (Float, Float, Float) {
         @inline(__always) func adj(_ v: Float, _ ov: Float) -> Float {
             var x = v
             if contrast != 0 {
@@ -491,16 +644,19 @@ public enum Colour {
             }
             return min(max(x + ov, 0), 4095)
         }
+        let res: (Float, Float, Float)
         if let off = off {
-            return (adj(o.0, off.0), adj(o.1, off.1), adj(o.2, off.2))
+            res = (adj(o.0, off.0), adj(o.1, off.1), adj(o.2, off.2))
         } else if contrast != 0 {
-            return (
+            res = (
                 min(max((o.0 - contrastPivot) * contrast / 1000.0 + contrastPivot, 0), 4095),
                 min(max((o.1 - contrastPivot) * contrast / 1000.0 + contrastPivot, 0), 4095),
                 min(max((o.2 - contrastPivot) * contrast / 1000.0 + contrastPivot, 0), 4095)
             )
+        } else {
+            res = o
         }
-        return o
+        return zone.isActive ? applyZoneAdjust(res, zone: zone) : res
     }
 
     @inline(__always)
@@ -589,7 +745,8 @@ public enum Colour {
         tonePtr: UnsafePointer<Float>?,
         contrast: Float,
         hasOff: Bool,
-        off0: Float, off1: Float, off2: Float
+        off0: Float, off1: Float, off2: Float,
+        zone: ZoneAdjust = .zero
     ) -> (Float, Float, Float) {
         var o0 = base.0
         var o1 = base.1
@@ -638,6 +795,9 @@ public enum Colour {
             o0 = min(max(o0 + off0, 0), 4095)
             o1 = min(max(o1 + off1, 0), 4095)
             o2 = min(max(o2 + off2, 0), 4095)
+        }
+        if zone.isActive {
+            return applyZoneAdjust((o0, o1, o2), zone: zone)
         }
         return (o0, o1, o2)
     }
@@ -713,6 +873,7 @@ public enum Colour {
         let off = adj?.offsets
         let hasOff = off != nil
         let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let zone = adj?.zoneAdjust ?? .zero
         let sharp = adj?.sharpAmount ?? 0
         let fm = FastMatrix3x10(matrix)
 
@@ -748,6 +909,7 @@ public enum Colour {
                    pointTone: pointTone,
                    contrast: contrast,
                    offsets: off,
+                   zone: zone,
                    grey: grey
                ) {
                 return gpuOut
@@ -794,7 +956,8 @@ public enum Colour {
                                                             hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
                                                             fallVal: fVal, fallMax: fallMax,
                                                             tonePtr: tonePtr,
-                                                            contrast: contrast, hasOff: hasOff, off0: off0, off1: off1, off2: off2
+                                                            contrast: contrast, hasOff: hasOff, off0: off0, off1: off1, off2: off2,
+                                                            zone: zone
                                                         )
                                                         if grey {
                                                             let mean = (v.0 + v.1 + v.2) * (1.0 / 3.0)
@@ -834,6 +997,7 @@ public enum Colour {
                nraSigma: nra?.sigma,
                contrast: contrast,
                offsets: off,
+               zone: zone,
                sharp: sharp,
                grey: grey
            ) {
@@ -910,6 +1074,7 @@ public enum Colour {
                                                 let tonePtr = (!deferTone && pointTone != nil) ? tB.baseAddress : nil
                                                 let effContrast = deferTone ? 0 : contrast
                                                 let effHasOff = deferTone ? false : hasOff
+                                                let effZone = deferTone ? ZoneAdjust.zero : zone
                                                 parallelRows(h) { y in
                                                     let rOff = y * w * 3
                                                     let dy = Float(y - fallCy)
@@ -933,7 +1098,8 @@ public enum Colour {
                                                             hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
                                                             fallVal: fVal, fallMax: fallMax,
                                                             tonePtr: tonePtr,
-                                                            contrast: effContrast, hasOff: effHasOff, off0: off0, off1: off1, off2: off2
+                                                            contrast: effContrast, hasOff: effHasOff, off0: off0, off1: off1, off2: off2,
+                                                            zone: effZone
                                                         )
                                                         dst[p] = v.0
                                                         dst[p + 1] = v.1
@@ -965,15 +1131,16 @@ public enum Colour {
                let metal = MetalEngine.shared,
                let gpuOut = metal.finishRpdUnsharpLut(
                    rpd: rpdBuf, width: w, height: h,
-                   contrast: contrast, offsets: off,
+                   contrast: contrast, offsets: off, zone: zone,
                    sharp: sharp, grey: grey, table: table
                ) {
                 return gpuOut
             }
-            if contrast != 0 || hasOff {
+            if contrast != 0 || hasOff || zone.isActive {
                 rpdBuf.withUnsafeMutableBufferPointer { buf in
                     guard let ptr = buf.baseAddress else { return }
                     let ck = contrast * 0.001
+                    let hasZone = zone.isActive
                     parallelRows(h) { y in
                         let rOff = y * w * 3
                         for x in 0..<w {
@@ -988,6 +1155,10 @@ public enum Colour {
                                 v0 = min(max(v0 + off0, 0), 4095)
                                 v1 = min(max(v1 + off1, 0), 4095)
                                 v2 = min(max(v2 + off2, 0), 4095)
+                            }
+                            if hasZone {
+                                let z = applyZoneAdjust((v0, v1, v2), zone: zone)
+                                v0 = z.0; v1 = z.1; v2 = z.2
                             }
                             ptr[p] = v0
                             ptr[p + 1] = v1
@@ -1125,6 +1296,7 @@ public enum Colour {
         let off = adj?.offsets
         let hasOff = off != nil
         let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let zone = adj?.zoneAdjust ?? .zero
         let sharp = adj?.sharpAmount ?? 0
 
         let bakedScp = bakeScpAndBal(scpF: scpF, scpU: scpU, bal: bal)
@@ -1165,6 +1337,7 @@ public enum Colour {
                                     let tonePtr = (!deferTone && pointTone != nil) ? tB.baseAddress : nil
                                     let effContrast = deferTone ? 0 : contrast
                                     let effHasOff = deferTone ? false : hasOff
+                                    let effZone = deferTone ? ZoneAdjust.zero : zone
                                     parallelRows(h) { y in
                                         let rOff = y * w * 3
                                         let dy = Float(y - fallCy)
@@ -1179,7 +1352,8 @@ public enum Colour {
                                                 hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
                                                 fallVal: fVal, fallMax: fallMax,
                                                 tonePtr: tonePtr,
-                                                contrast: effContrast, hasOff: effHasOff, off0: off0, off1: off1, off2: off2
+                                                contrast: effContrast, hasOff: effHasOff, off0: off0, off1: off1, off2: off2,
+                                                zone: effZone
                                             )
                                             dst[p] = v.0
                                             dst[p + 1] = v.1
@@ -1211,16 +1385,18 @@ public enum Colour {
                height: h,
                contrast: deferTone ? contrast : 0,
                offsets: deferTone ? off : nil,
+               zone: deferTone ? zone : .zero,
                sharp: sharp,
                grey: grey,
                table: table
            ) {
             return gpuOut
         }
-        if deferTone && (contrast != 0 || hasOff) {
+        if deferTone && (contrast != 0 || hasOff || zone.isActive) {
             rpdBuf.withUnsafeMutableBufferPointer { buf in
                 guard let ptr = buf.baseAddress else { return }
                 let ck = contrast * 0.001
+                let hasZone = zone.isActive
                 parallelRows(h) { y in
                     let rOff = y * w * 3
                     for x in 0..<w {
@@ -1235,6 +1411,10 @@ public enum Colour {
                             v0 = min(max(v0 + off0, 0), 4095)
                             v1 = min(max(v1 + off1, 0), 4095)
                             v2 = min(max(v2 + off2, 0), 4095)
+                        }
+                        if hasZone {
+                            let z = applyZoneAdjust((v0, v1, v2), zone: zone)
+                            v0 = z.0; v1 = z.1; v2 = z.2
                         }
                         ptr[p] = v0; ptr[p + 1] = v1; ptr[p + 2] = v2
                     }
@@ -1320,6 +1500,7 @@ public enum Colour {
         let off = adj?.offsets
         let hasOff = off != nil
         let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let zone = adj?.zoneAdjust ?? .zero
         let sharp = adj?.sharpAmount ?? 0
         let fm = FastMatrix3x10(matrix)
         let bakedScp = bakeScpAndBal(scpF: scpF, scpU: scpU, bal: bal)
@@ -1357,7 +1538,8 @@ public enum Colour {
                                             hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
                                             fallVal: 0, fallMax: 4095,
                                             tonePtr: nil,
-                                            contrast: contrast, hasOff: hasOff, off0: off0, off1: off1, off2: off2
+                                            contrast: contrast, hasOff: hasOff, off0: off0, off1: off1, off2: off2,
+                                            zone: zone
                                         )
                                         dst[p] = v.0
                                         dst[p + 1] = v.1

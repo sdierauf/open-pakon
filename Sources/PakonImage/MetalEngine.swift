@@ -361,6 +361,7 @@ public final class MetalEngine {
             pointTone: nil,
             contrast: adj?.contrastSlope ?? 0,
             offsets: adj?.offsets,
+            zone: adj?.zoneAdjust ?? .zero,
             grey: grey
         )
     }
@@ -380,6 +381,9 @@ public final class MetalEngine {
         var off0: Float; var off1: Float; var off2: Float
         var user0: Float; var user1: Float; var user2: Float
         var _pad: Float
+        var zoneLights: Float; var zoneDarks: Float
+        var hi0: Float; var hi1: Float; var hi2: Float
+        var sh0: Float; var sh1: Float; var sh2: Float
     }
 
     private struct UnsharpLutUniforms {
@@ -430,6 +434,7 @@ public final class MetalEngine {
         hasBakedScp: Bool, bal: Balance?,
         fallField: FalloffField?, hasTone: Bool,
         contrast: Float, offsets: (Float, Float, Float)?,
+        zone: ZoneAdjust = .zero,
         grey: Bool, isLinear: Bool,
         useNraInput: Bool = false
     ) -> RenderScpUniforms {
@@ -443,6 +448,7 @@ public final class MetalEngine {
         if grey { flags |= 32 }
         if isLinear { flags |= 64 }
         if useNraInput { flags |= 128 }
+        if zone.isActive { flags |= 256 }
         let b = bal ?? Balance()
         let uOff = offsets ?? (0, 0, 0)
         return RenderScpUniforms(
@@ -459,7 +465,10 @@ public final class MetalEngine {
             gain0: b.gain[0], gain1: b.gain[1], gain2: b.gain[2],
             off0: b.offset[0], off1: b.offset[1], off2: b.offset[2],
             user0: uOff.0, user1: uOff.1, user2: uOff.2,
-            _pad: 0
+            _pad: 0,
+            zoneLights: zone.lights, zoneDarks: zone.darks,
+            hi0: zone.hi0, hi1: zone.hi1, hi2: zone.hi2,
+            sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
         )
     }
 
@@ -474,6 +483,7 @@ public final class MetalEngine {
         pointTone: [Float]?,
         contrast: Float,
         offsets: (Float, Float, Float)?,
+        zone: ZoneAdjust = .zero,
         grey: Bool
     ) -> ImageU16? {
         let h = rgb.rows, w = rgb.cols
@@ -524,7 +534,7 @@ public final class MetalEngine {
             w: w, h: h, tableN: table.n,
             hasBakedScp: scpInfo.has, bal: bal,
             fallField: hasFalloff ? fallField : nil, hasTone: hasTone,
-            contrast: contrast, offsets: offsets,
+            contrast: contrast, offsets: offsets, zone: zone,
             grey: grey, isLinear: isLinear
         )
 
@@ -567,6 +577,7 @@ public final class MetalEngine {
         nraSigma: [[Int16]]?,
         contrast: Float,
         offsets: (Float, Float, Float)?,
+        zone: ZoneAdjust = .zero,
         sharp: Float,
         grey: Bool
     ) -> ImageU16? {
@@ -574,7 +585,7 @@ public final class MetalEngine {
             return renderOemScp(
                 rgb: rgb, matrix: matrix, lut: lut, table: table,
                 bakedScp: bakedScp, bal: bal, fallField: fallField,
-                pointTone: pointTone, contrast: contrast, offsets: offsets, grey: grey
+                pointTone: pointTone, contrast: contrast, offsets: offsets, zone: zone, grey: grey
             )
         }
         let h = rgb.rows, w = rgb.cols
@@ -656,7 +667,7 @@ public final class MetalEngine {
             w: w, h: h, tableN: table.n,
             hasBakedScp: scpInfo.has, bal: bal,
             fallField: hasFalloff ? fallField : nil, hasTone: hasTone,
-            contrast: contrast, offsets: offsets,
+            contrast: contrast, offsets: offsets, zone: zone,
             grey: false, isLinear: isLinear, useNraInput: useNra
         )
         var uUni = UnsharpLutUniforms(
@@ -858,6 +869,7 @@ public final class MetalEngine {
         height h: Int,
         contrast: Float,
         offsets: (Float, Float, Float)?,
+        zone: ZoneAdjust = .zero,
         sharp: Float,
         grey: Bool,
         table: Table3D
@@ -885,15 +897,20 @@ public final class MetalEngine {
         rpd.withUnsafeBytes { raw in
             _ = memcpy(inF3Buf.contents(), raw.baseAddress!, f3Bytes)
         }
+        var pFlags: UInt32 = offsets != nil ? 16 : 0
+        if zone.isActive { pFlags |= 256 }
         var pUni = RenderScpUniforms(
             w: UInt32(w), h: UInt32(h), tableN: UInt32(table.n),
-            flags: offsets != nil ? 16 : 0,
+            flags: pFlags,
             fallCx: 0, fallCy: 0, fallMaxIdx: 0, fallMax: 4095,
             contrast: contrast, pivot: Colour.contrastPivot,
             gain0: 1, gain1: 1, gain2: 1,
             off0: 0, off1: 0, off2: 0,
             user0: offsets?.0 ?? 0, user1: offsets?.1 ?? 0, user2: offsets?.2 ?? 0,
-            _pad: 0
+            _pad: 0,
+            zoneLights: zone.lights, zoneDarks: zone.darks,
+            hi0: zone.hi0, hi1: zone.hi1, hi2: zone.hi2,
+            sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
         )
         var uUni = UnsharpLutUniforms(
             w: UInt32(w), h: UInt32(h), tableN: UInt32(table.n),
@@ -991,10 +1008,16 @@ public final class MetalEngine {
             var ck: Float
             var pivot: Float
             var off0: Float; var off1: Float; var off2: Float
+            var hasZone: UInt32
+            var _padZone: UInt32
+            var zoneLights: Float; var zoneDarks: Float
+            var hi0: Float; var hi1: Float; var hi2: Float
+            var sh0: Float; var sh1: Float; var sh2: Float
         }
 
         let off = adj?.offsets ?? (0, 0, 0)
         let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
+        let zone = adj?.zoneAdjust ?? .zero
         let contrast = adj?.contrast ?? 0
         let ck = Float(1000.0 + Double(contrast) / 2.0) * 0.001
         let (flatMat, _) = packMatrix(sp.posMatrix)
@@ -1011,7 +1034,12 @@ public final class MetalEngine {
             hasOff: hasOff ? 1 : 0,
             flare0: flare?[0] ?? 0, flare1: flare?[1] ?? 0, flare2: flare?[2] ?? 0,
             ck: ck, pivot: Colour.contrastPivot,
-            off0: off.0, off1: off.1, off2: off.2
+            off0: off.0, off1: off.1, off2: off.2,
+            hasZone: zone.isActive ? 1 : 0,
+            _padZone: 0,
+            zoneLights: zone.lights, zoneDarks: zone.darks,
+            hi0: zone.hi0, hi1: zone.hi1, hi2: zone.hi2,
+            sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
         )
 
         rgb.data.withUnsafeBytes { raw in
@@ -1563,7 +1591,44 @@ public final class MetalEngine {
         float off0; float off1; float off2;
         float user0; float user1; float user2;
         float _pad;
+        float zoneLights; float zoneDarks;
+        float hi0; float hi1; float hi2;
+        float sh0; float sh1; float sh2;
     };
+
+    inline float smoothstep01MSL(float edge0, float invSpan, float x) {
+        float t = clamp((x - edge0) * invSpan, 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    inline float3 applyZoneAdjustMSL(
+        float3 v,
+        float zoneLights, float zoneDarks,
+        float hi0, float hi1, float hi2,
+        float sh0, float sh1, float sh2)
+    {
+        float r0 = v.x, r1 = v.y, r2 = v.z;
+        if (zoneLights != 0.0f || zoneDarks != 0.0f) {
+            float n = (r0 + r1 + r2) * (1.0f / 3.0f);
+            float wHi = smoothstep01MSL(1350.0f, 1.0f / 900.0f, n);
+            float wSh = 1.0f - smoothstep01MSL(850.0f, 1.0f / 900.0f, n);
+            float dn = zoneLights * wHi + zoneDarks * wSh;
+            r0 = clamp(r0 + dn, 0.0f, 4095.0f);
+            r1 = clamp(r1 + dn, 0.0f, 4095.0f);
+            r2 = clamp(r2 + dn, 0.0f, 4095.0f);
+        }
+        if (hi0 != 0.0f || hi1 != 0.0f || hi2 != 0.0f || sh0 != 0.0f || sh1 != 0.0f || sh2 != 0.0f) {
+            float n2 = (r0 + r1 + r2) * (1.0f / 3.0f);
+            float wHi = smoothstep01MSL(1350.0f, 1.0f / 900.0f, n2);
+            float wSh = 1.0f - smoothstep01MSL(850.0f, 1.0f / 900.0f, n2);
+            float wHiCol = wHi * (1.0f - 0.5f * smoothstep01MSL(2350.0f, 1.0f / 750.0f, n2));
+            float wShCol = wSh * smoothstep01MSL(450.0f, 1.0f / 450.0f, n2);
+            r0 = clamp(r0 + hi0 * wHiCol + sh0 * wShCol, 0.0f, 4095.0f);
+            r1 = clamp(r1 + hi1 * wHiCol + sh1 * wShCol, 0.0f, 4095.0f);
+            r2 = clamp(r2 + hi2 * wHiCol + sh2 * wShCol, 0.0f, 4095.0f);
+        }
+        return float3(r0, r1, r2);
+    }
 
     inline float poly3x10Full(constant float* k, float r, float g, float b) {
         return k[0]*r + k[1]*g + k[2]*b + k[3]*r*r + k[4]*g*g + k[5]*b*b + k[6]*r*g + k[7]*b*r + k[8]*g*b + k[9];
@@ -1654,6 +1719,10 @@ public final class MetalEngine {
             r0 = clamp(r0 + u.user0, 0.0f, 4095.0f);
             r1 = clamp(r1 + u.user1, 0.0f, 4095.0f);
             r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
+        }
+        if ((u.flags & 256u) != 0u) {
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            r0 = z.x; r1 = z.y; r2 = z.z;
         }
 
         if ((u.flags & 32u) != 0u) {
@@ -1767,6 +1836,10 @@ public final class MetalEngine {
             r1 = clamp(r1 + u.user1, 0.0f, 4095.0f);
             r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
         }
+        if ((u.flags & 256u) != 0u) {
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            r0 = z.x; r1 = z.y; r2 = z.z;
+        }
         return float3(r0, r1, r2);
     }
 
@@ -1873,6 +1946,10 @@ public final class MetalEngine {
             r1 = clamp(r1 + u.user1, 0.0f, 4095.0f);
             r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
         }
+        if ((u.flags & 256u) != 0u) {
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            r0 = z.x; r1 = z.y; r2 = z.z;
+        }
         dst[idx] = float4(r0, r1, r2, 0.0f);
     }
 
@@ -1951,6 +2028,11 @@ public final class MetalEngine {
         float ck;
         float pivot;
         float off0; float off1; float off2;
+        uint hasZone;
+        uint _padZone;
+        float zoneLights; float zoneDarks;
+        float hi0; float hi1; float hi2;
+        float sh0; float sh1; float sh2;
     };
 
     inline float densityExactSample(ushort raw, float flare, device const float* dLut) {
@@ -2008,6 +2090,10 @@ public final class MetalEngine {
             r0 = clamp(r0 + u.off0, 0.0f, 4095.0f);
             r1 = clamp(r1 + u.off1, 0.0f, 4095.0f);
             r2 = clamp(r2 + u.off2, 0.0f, 4095.0f);
+        }
+        if (u.hasZone != 0u) {
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            r0 = z.x; r1 = z.y; r2 = z.z;
         }
         return float3(r0, r1, r2);
     }

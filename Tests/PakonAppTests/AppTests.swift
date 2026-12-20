@@ -1524,8 +1524,20 @@ struct AppTests {
         #expect(!app.roll.canUndoAdjust)
 
         app.roll.applyAutoGradeResults([
-            0: AutoGrade.Result(red: 35, green: -10, blue: -25, brightness: 20, contrast: 45, saturation: 1),
-            1: AutoGrade.Result(red: 30, green: -5, blue: -25, brightness: -15, contrast: 30, saturation: 0),
+            0: AutoGrade.Result(
+                red: 35, green: -10, blue: -25,
+                brightness: 20, contrast: 45, saturation: 1,
+                lights: 65, darks: -35,
+                highlightRed: 15, highlightGreen: 5, highlightBlue: -20,
+                shadowRed: -10, shadowGreen: 15, shadowBlue: -5
+            ),
+            1: AutoGrade.Result(
+                red: 30, green: -5, blue: -25,
+                brightness: -15, contrast: 30, saturation: 0,
+                lights: -25, darks: 40,
+                highlightRed: 10, highlightGreen: 0, highlightBlue: -10,
+                shadowRed: 0, shadowGreen: 10, shadowBlue: -10
+            ),
         ])
 
         #expect(!app.roll.showOriginal)
@@ -1538,6 +1550,14 @@ struct AppTests {
         #expect(app.roll.frameEdits[0].adjust.brightness == 20)
         #expect(app.roll.frameEdits[0].adjust.contrast == 45)
         #expect(app.roll.frameEdits[0].adjust.saturation == 1)
+        #expect(app.roll.frameEdits[0].adjust.lights == 65)
+        #expect(app.roll.frameEdits[0].adjust.darks == -35)
+        #expect(app.roll.frameEdits[0].adjust.highlightRed == 15)
+        #expect(app.roll.frameEdits[0].adjust.highlightGreen == 5)
+        #expect(app.roll.frameEdits[0].adjust.highlightBlue == -20)
+        #expect(app.roll.frameEdits[0].adjust.shadowRed == -10)
+        #expect(app.roll.frameEdits[0].adjust.shadowGreen == 15)
+        #expect(app.roll.frameEdits[0].adjust.shadowBlue == -5)
         // Preserved fields on frame 0
         #expect(app.roll.frameEdits[0].adjust.sharpness == 88)
         #expect(app.roll.frameEdits[0].adjust.tone == .warm)
@@ -1546,6 +1566,10 @@ struct AppTests {
 
         // Preserved fields on frame 1
         #expect(app.roll.frameEdits[1].adjust.red == 30)
+        #expect(app.roll.frameEdits[1].adjust.lights == -25)
+        #expect(app.roll.frameEdits[1].adjust.darks == 40)
+        #expect(app.roll.frameEdits[1].adjust.highlightRed == 10)
+        #expect(app.roll.frameEdits[1].adjust.shadowGreen == 10)
         #expect(app.roll.frameEdits[1].adjust.sharpness == 42)
         #expect(app.roll.frameEdits[1].adjust.tone == .sepia)
         #expect(app.roll.frameEdits[1].orient == Orient(rotate: 270, flipH: false, flipV: true))
@@ -1556,14 +1580,87 @@ struct AppTests {
 
         // Idempotent re-application does not push another undo step
         app.roll.applyAutoGradeResults([
-            0: AutoGrade.Result(red: 35, green: -10, blue: -25, brightness: 20, contrast: 45, saturation: 1),
-            1: AutoGrade.Result(red: 30, green: -5, blue: -25, brightness: -15, contrast: 30, saturation: 0),
+            0: AutoGrade.Result(
+                red: 35, green: -10, blue: -25,
+                brightness: 20, contrast: 45, saturation: 1,
+                lights: 65, darks: -35,
+                highlightRed: 15, highlightGreen: 5, highlightBlue: -20,
+                shadowRed: -10, shadowGreen: 15, shadowBlue: -5
+            ),
+            1: AutoGrade.Result(
+                red: 30, green: -5, blue: -25,
+                brightness: -15, contrast: 30, saturation: 0,
+                lights: -25, darks: 40,
+                highlightRed: 10, highlightGreen: 0, highlightBlue: -10,
+                shadowRed: 0, shadowGreen: 10, shadowBlue: -10
+            ),
         ])
 
         // Single undo reverts BOTH frames cleanly
         app.roll.undoAdjust()
         #expect(app.roll.frameEdits == originalEdits)
         #expect(!app.roll.canUndoAdjust)
+    }
+
+    @MainActor
+    @Test("Zone color balance and lights/darks nudge, mixed state, zone reset, and sidecar round-trip")
+    func zoneControlsSelectionAndSidecarRoundTrip() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000),
+            FrameBox(r0: 1100, c0: 0, r1: 2100, c1: 2000),
+        ]
+        app.roll.resetEditsToBoxCount()
+        app.roll.selectFrame(index: 0, shift: false, command: false)
+
+        #expect(!app.roll.selectionHasActiveColor(in: .highlights))
+        #expect(!app.roll.selectionHasActiveColor(in: .shadows))
+
+        app.roll.nudgeSelectedFrames(field: .highlightCyan, delta: 20)
+        app.roll.nudgeSelectedFrames(field: .shadowMagenta, delta: -15)
+        app.roll.nudgeSelectedFrames(field: .lights, delta: 50)
+        app.roll.nudgeSelectedFrames(field: .darks, delta: -30)
+        #expect(app.roll.selectionHasActiveColor(in: .highlights))
+        #expect(app.roll.selectionHasActiveColor(in: .shadows))
+        #expect(app.roll.frameEdits[0].adjust.highlightRed == 20)
+        #expect(app.roll.frameEdits[0].adjust.shadowGreen == -15)
+        #expect(app.roll.frameEdits[0].adjust.lights == 50)
+        #expect(app.roll.frameEdits[0].adjust.darks == -30)
+
+        // Multi-selection shows mixed state
+        app.roll.selectedFrameIndices = [0, 1]
+        app.roll.primarySelectedFrameIndex = 0
+        #expect(app.roll.selectionFieldState(for: .lights) == .mixed(primary: 50))
+        #expect(app.roll.selectionFieldState(for: .highlightCyan) == .mixed(primary: 20))
+
+        // Resetting highlights clears only highlights, preserving shadows and lights/darks
+        app.roll.resetSelectedColorZone(.highlights)
+        #expect(!app.roll.selectionHasActiveColor(in: .highlights))
+        #expect(app.roll.selectionHasActiveColor(in: .shadows))
+        #expect(app.roll.frameEdits[0].adjust.lights == 50)
+
+        // Sidecar JSON round-trip preserves all new fields
+        let rawURL = root.appendingPathComponent("test.raw")
+        try Data(repeating: 0x33, count: 64).write(to: rawURL)
+        let persisted = PersistedRollEdits(
+            colorEngine: "psi3premium",
+            colourLock: false,
+            anchorBlackPoint: false,
+            frames: app.roll.frameEdits
+        )
+        let encoded = try JSONEncoder().encode(persisted)
+        let dict = try #require(JSONSerialization.jsonObject(with: encoded) as? [String: Any])
+        try Sidecar.set(rawURL, section: .edits, value: dict)
+        let loadedDict = try #require(Sidecar.getDict(rawURL, section: .edits))
+        let loadedData = try JSONSerialization.data(withJSONObject: loadedDict)
+        let loaded = try JSONDecoder().decode(PersistedRollEdits.self, from: loadedData)
+        #expect(loaded.frames[0].adjust.lights == 50)
+        #expect(loaded.frames[0].adjust.darks == -30)
+        #expect(loaded.frames[0].adjust.shadowGreen == -15)
+        #expect(loaded.frames[0].adjust.highlightRed == 0)
     }
 
     @MainActor
