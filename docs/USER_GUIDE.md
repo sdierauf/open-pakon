@@ -144,6 +144,7 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
 - **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider:
+  - **Auto (`⇧A` / `⌥⌘A`):** One-click NLP-style auto grading in the **Adjustments** header. When one frame is selected, it balances colour, density, and contrast for that frame (with conservative highlight/shadow guardrails). When multiple frames (or the entire roll via `⌘A`) are selected, it performs **pooled roll analysis**—estimating a shared white balance bias across all selected frames so colour stays cohesive across the roll while still adapting for real lighting shifts. Always analyzes the unadjusted baseline (so clicking **Auto** repeatedly is idempotent), preserves **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commits as a single undoable step (`⌘Z`).
   - **CYAN – RED** (`q` / `a`)
   - **MAGENTA – GREEN** (`w` / `s`)
   - **YELLOW – BLUE** (`e` / `d`)
@@ -257,6 +258,7 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | Click / `⇧`-Click / `⌘`-Click / `⌘A` | Select single / range / toggle / all frames |
 | Double-Click | Open frame in 1-Up view |
 | `Space` or `\` | Toggle Original before/after (`\` matches Lightroom; `Space` matches Quick Look / NLP) |
+| `⇧A` / `⌥⌘A` | Auto-grade selected frame(s) using pooled roll analysis (**Roll → Auto Grade**) |
 | `J` | Toggle clipping overlay (1-Up) |
 | `Z` | Toggle 100% Loupe (1-Up) |
 | `X` | Toggle Skip frame on export |

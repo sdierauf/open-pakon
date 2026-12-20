@@ -412,6 +412,13 @@ public final class RollManager: ObservableObject {
 
     public var hasCopiedGrade: Bool { copiedGrade != nil }
 
+    @Published public private(set) var isAutoGrading: Bool = false
+    @Published public private(set) var hasPreviewer: Bool = false
+
+    public var canAutoGrade: Bool {
+        !isAutoGrading && !isBusy && hasPreviewer && !boxes.isEmpty && !selectedFrameIndices.isEmpty
+    }
+
     @Published public private(set) var isExporting: Bool = false
     @Published public private(set) var exportProgressStep: String = ""
     @Published public private(set) var exportProgressFraction: Double = 0.0
@@ -455,13 +462,27 @@ public final class RollManager: ObservableObject {
     private var pendingSidecarSaveWorkItem: DispatchWorkItem?
     private var hasPendingSidecarSave: Bool = false
 
-    private var previewer: RollPreviewer?
+    private var previewer: RollPreviewer? {
+        didSet {
+            let available = previewer != nil
+            if hasPreviewer != available {
+                hasPreviewer = available
+            }
+            if previewer !== oldValue {
+                _ = autoGradeGen.next()
+                if isAutoGrading {
+                    isAutoGrading = false
+                }
+            }
+        }
+    }
     private var previewerSignature: String?
     private let previewGen = PreviewGenCounter()
     private let originalGen = PreviewGenCounter()
     private let visualsGen = PreviewGenCounter()
     private let loupeGen = PreviewGenCounter()
     private let eyedropperGen = PreviewGenCounter()
+    private let autoGradeGen = PreviewGenCounter()
     private var previewRenderInFlight: Bool = false
     private var dirtyPreviewIndices: Set<Int> = []
     private var inFlightDirtyIndices: Set<Int> = []
@@ -699,6 +720,8 @@ public final class RollManager: ObservableObject {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
+        _ = autoGradeGen.next()
+        isAutoGrading = false
         exportedFrames = []
         exportedOrderDir = nil
         contactSheetURL = nil
@@ -801,6 +824,8 @@ public final class RollManager: ObservableObject {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
+        _ = autoGradeGen.next()
+        isAutoGrading = false
         exportedFrames = []
         exportedOrderDir = nil
         contactSheetURL = nil
@@ -1006,6 +1031,8 @@ public final class RollManager: ObservableObject {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
+        _ = autoGradeGen.next()
+        isAutoGrading = false
         resetUndoHistory()
         AppLogger.shared.info("prescan start url=\(url.lastPathComponent) planar=\(isPlanar) film=\(curFilm.name) format=\(curFmt.rawValue)", category: "image")
 
@@ -2766,6 +2793,147 @@ public final class RollManager: ObservableObject {
     public func resetSelectedEdits() {
         applyEditToSelection { edit in
             edit = FrameEdit()
+        }
+    }
+
+    // MARK: - Auto Grade (NLP-Style Pooled Analysis)
+
+    public func autoGradeSelectedFrames(onComplete: (() -> Void)? = nil) {
+        guard !isAutoGrading, !isBusy, let prev = previewer, !boxes.isEmpty else {
+            return
+        }
+        let indices = selectedFrameIndices
+            .filter { boxes.indices.contains($0) && $0 < frameEdits.count }
+            .sorted()
+        guard !indices.isEmpty else { return }
+
+        let sessionGen = rollSessionGen
+        let counter = autoGradeGen
+        let gen = counter.next()
+        let isGrey = film.isGrey
+        let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox)] = indices.map { idx in
+            let b = boxes[idx]
+            return (
+                index: idx,
+                crop: FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: Orient(), adj: nil),
+                expectedBox: b
+            )
+        }
+
+        isAutoGrading = true
+        let t0 = Date()
+        AppLogger.shared.info("autoGrade start count=\(items.count) grey=\(isGrey)", category: "image")
+
+        previewQueue.async { [weak self] in
+            var statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: items.count)
+            let statsLock = NSLock()
+            let maxWorkers = min(items.count, min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6))
+
+            if items.count == 1 {
+                if counter.current() == gen {
+                    let item = items[0]
+                    if let img = try? prev.frameImageU8(
+                        index: item.index,
+                        size: "small",
+                        crop: item.crop,
+                        original: false,
+                        icePreview: false
+                    ) {
+                        statsByPos[0] = AutoGrade.analyze(image: img)
+                    }
+                }
+            } else {
+                let nextIdx = WorkIndexCounter(count: items.count)
+                ParallelContext.withOuterParallelism {
+                    DispatchQueue.concurrentPerform(iterations: maxWorkers) { _ in
+                        ParallelContext.withOuterParallelism {
+                            while counter.current() == gen, let pos = nextIdx.next() {
+                                let item = items[pos]
+                                guard let img = try? prev.frameImageU8(
+                                    index: item.index,
+                                    size: "small",
+                                    crop: item.crop,
+                                    original: false,
+                                    icePreview: false
+                                ) else { continue }
+                                let st = AutoGrade.analyze(image: img)
+                                statsLock.lock()
+                                statsByPos[pos] = st
+                                statsLock.unlock()
+                            }
+                        }
+                    }
+                }
+            }
+
+            guard counter.current() == gen else { return }
+
+            var analyzed: [(index: Int, stats: AutoGrade.FrameStats)] = []
+            analyzed.reserveCapacity(items.count)
+            for (pos, st) in statsByPos.enumerated() {
+                if let st {
+                    analyzed.append((index: items[pos].index, stats: st))
+                }
+            }
+
+            let grades = AutoGrade.solve(frames: analyzed, isGrey: isGrey)
+            let dt = Date().timeIntervalSince(t0)
+
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                    self.isAutoGrading = false
+                    guard self.previewer === prev else { return }
+                    for item in items {
+                        guard self.boxes.indices.contains(item.index),
+                              self.boxes[item.index] == item.expectedBox else {
+                            return
+                        }
+                    }
+                    AppLogger.shared.info(
+                        String(format: "autoGrade solved %d frames in %.3fs", grades.count, dt),
+                        category: "image"
+                    )
+                    self.applyAutoGradeResults(grades)
+                    onComplete?()
+                }
+            }
+        }
+    }
+
+    public func applyAutoGradeResults(_ grades: [Int: AutoGrade.Result]) {
+        guard !grades.isEmpty else { return }
+        var edits = frameEdits
+        var editsChanged = false
+        var dirtyIndices: Set<Int> = []
+        let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
+
+        for (idx, grade) in grades where edits.indices.contains(idx) {
+            let old = edits[idx]
+            var next = old
+            next.adjust.red = min(max(grade.red, -500), 500)
+            next.adjust.green = min(max(grade.green, -500), 500)
+            next.adjust.blue = min(max(grade.blue, -500), 500)
+            next.adjust.brightness = min(max(grade.brightness, -500), 500)
+            next.adjust.contrast = min(max(grade.contrast, -500), 500)
+            next.adjust.saturation = min(max(grade.saturation, -5), 5)
+            // Preserve sharpness, tone, orient, and skip untouched.
+            if next != old {
+                edits[idx] = next
+                editsChanged = true
+                dirtyIndices.insert(idx)
+            }
+        }
+
+        if showOriginal {
+            setShowOriginal(false)
+        }
+        if editsChanged {
+            if let preSnapshot {
+                pushAdjustUndo(preSnapshot)
+            }
+            frameEdits = edits
+            refreshEditedPreviews(editedIndices: dirtyIndices)
         }
     }
 

@@ -100,6 +100,10 @@ private struct PakonCommands: Commands {
         }
     }
 
+    private var canAutoGrade: Bool {
+        !isEditingText && app.space == .adjust && roll.canAutoGrade
+    }
+
     private var canCopyGrade: Bool {
         !isEditingText && app.space == .adjust && !roll.selectedFrameIndices.isEmpty && !roll.frameEdits.isEmpty
     }
@@ -272,6 +276,17 @@ private struct PakonCommands: Commands {
         }
 
         CommandMenu("Roll") {
+            Button("Auto Grade") {
+                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+                if app.space == .adjust {
+                    roll.autoGradeSelectedFrames()
+                }
+            }
+            .keyboardShortcut("a", modifiers: [.command, .option])
+            .disabled(!canAutoGrade)
+
+            Divider()
+
             Button("Copy Grade") {
                 if NSApp.keyWindow?.firstResponder is NSTextView {
                     NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)

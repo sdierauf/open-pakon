@@ -2233,4 +2233,201 @@ struct ImageTests {
             #expect(maxDiff <= 1, "renderFromPostNraBase(\(c.name)) GPU/CPU maxDiff=\(maxDiff)")
         }
     }
+
+    private static func makeAutoGradeImage(
+        width: Int = 100,
+        height: Int = 100,
+        pixel: (Int, Int) -> (UInt8, UInt8, UInt8)
+    ) -> ImageU8 {
+        var img = ImageU8(rows: height, cols: width, channels: 3)
+        for y in 0..<height {
+            for x in 0..<width {
+                let p = pixel(x, y)
+                img[y, x, 0] = p.0
+                img[y, x, 1] = p.1
+                img[y, x, 2] = p.2
+            }
+        }
+        return img
+    }
+
+    @Test func autoGradeNeutralizesColorCastAndZeroCenters() {
+        // Synthetic scene with neutral tones shifted strongly cyan/blue (low red, high blue)
+        let img = Self.makeAutoGradeImage { x, y in
+            let t = Double(x + y) / 198.0
+            let r = UInt8(min(255, max(0, Int((40.0 + 135.0 * t).rounded()))))
+            let g = UInt8(min(255, max(0, Int((55.0 + 165.0 * t).rounded()))))
+            let b = UInt8(min(255, max(0, Int((75.0 + 175.0 * t).rounded()))))
+            return (r, g, b)
+        }
+        let stats = AutoGrade.analyze(image: img)
+        let solved = AutoGrade.solve(frames: [(index: 0, stats: stats)], isGrey: false)
+        let res = solved[0]!
+        #expect(res.red > 0)
+        #expect(res.blue < 0)
+        #expect(res.red + res.green + res.blue == 0)
+        #expect(res.red % 5 == 0 && res.green % 5 == 0 && res.blue % 5 == 0)
+        #expect(res.brightness % 5 == 0 && res.contrast % 5 == 0)
+    }
+
+    @Test func autoGradeExpandsFlatContrastAndProtectsHighlights() {
+        // Low-contrast hazy neutral frame (range ~90..150)
+        let flatImg = Self.makeAutoGradeImage { x, y in
+            let t = Double(x + y) / 198.0
+            let v = UInt8(Int((90.0 + 60.0 * t).rounded()))
+            return (v, v, v)
+        }
+        let flatRes = AutoGrade.solve(
+            frames: [(index: 0, stats: AutoGrade.analyze(image: flatImg))],
+            isGrey: false
+        )[0]!
+        #expect(flatRes.contrast > 0)
+
+        // Bright high-key frame with near-white highlights (range ~150..252)
+        let brightImg = Self.makeAutoGradeImage { x, y in
+            let t = Double(x + y) / 198.0
+            let v = UInt8(min(255, Int((150.0 + 102.0 * t).rounded())))
+            return (v, v, v)
+        }
+        let brightRes = AutoGrade.solve(
+            frames: [(index: 0, stats: AutoGrade.analyze(image: brightImg))],
+            isGrey: false
+        )[0]!
+        #expect(brightRes.brightness <= 0)
+    }
+
+    @Test func autoGradeBlackAndWhiteKeepsZeroColor() {
+        let img = Self.makeAutoGradeImage { x, y in
+            let t = Double(x + y) / 198.0
+            // Slight tint in source shouldn't matter for B&W
+            let r = UInt8(Int((70.0 + 80.0 * t).rounded()))
+            let g = UInt8(Int((85.0 + 85.0 * t).rounded()))
+            let b = UInt8(Int((100.0 + 90.0 * t).rounded()))
+            return (r, g, b)
+        }
+        let res = AutoGrade.solve(
+            frames: [(index: 0, stats: AutoGrade.analyze(image: img))],
+            isGrey: true
+        )[0]!
+        #expect(res.red == 0)
+        #expect(res.green == 0)
+        #expect(res.blue == 0)
+        #expect(res.saturation == 0)
+        #expect(res.contrast > 0)
+    }
+
+    @Test func autoGradeMultiFramePoolingBiasesOutlierTowardRoll() {
+        // 6 cool-cast neutral frames (low red, high blue)
+        let coolImg = Self.makeAutoGradeImage { x, y in
+            let t = Double(x + y) / 198.0
+            let r = UInt8(min(255, Int((45.0 + 135.0 * t).rounded())))
+            let g = UInt8(min(255, Int((60.0 + 155.0 * t).rounded())))
+            let b = UInt8(min(255, Int((75.0 + 170.0 * t).rounded())))
+            return (r, g, b)
+        }
+        // 1 strongly saturated orange sunset outlier (high chroma -> low WB confidence)
+        let orangeImg = Self.makeAutoGradeImage { x, y in
+            let t = Double(x + y) / 198.0
+            let r = UInt8(min(255, Int((150.0 + 95.0 * t).rounded())))
+            let g = UInt8(min(255, Int((75.0 + 60.0 * t).rounded())))
+            let b = UInt8(min(255, Int((20.0 + 25.0 * t).rounded())))
+            return (r, g, b)
+        }
+        let coolStats = AutoGrade.analyze(image: coolImg)
+        let orangeStats = AutoGrade.analyze(image: orangeImg)
+        #expect(orangeStats.wbConfidence < coolStats.wbConfidence)
+
+        let soloOrange = AutoGrade.solve(frames: [(index: 6, stats: orangeStats)], isGrey: false)[6]!
+        let coolOnlyBatch: [(index: Int, stats: AutoGrade.FrameStats)] = (0..<6).map { ($0, coolStats) }
+        let pooledCoolOnly = AutoGrade.solve(frames: coolOnlyBatch, isGrey: false)
+
+        var batch = coolOnlyBatch
+        batch.append((6, orangeStats))
+        let pooled = AutoGrade.solve(frames: batch, isGrey: false)
+
+        // Neutral frames should not be skewed by the single orange outlier
+        #expect(abs(pooled[0]!.red - pooledCoolOnly[0]!.red) <= 5)
+        #expect(abs(pooled[0]!.blue - pooledCoolOnly[0]!.blue) <= 5)
+
+        // Outlier should be biased strongly toward the roll's shared WB (less negative red / less positive blue than solo)
+        #expect(pooled[6]!.red > soloOrange.red)
+        #expect(pooled[6]!.blue < soloOrange.blue)
+        #expect(pooled[6]!.red + pooled[6]!.green + pooled[6]!.blue == 0)
+    }
+
+    @Test func autoGradeIsDeterministic() {
+        let img = Self.makeAutoGradeImage { x, y in
+            let r = UInt8((x * 2 + y) % 240 + 8)
+            let g = UInt8((x + y * 2) % 230 + 12)
+            let b = UInt8((x + y) % 220 + 20)
+            return (r, g, b)
+        }
+        let st1 = AutoGrade.analyze(image: img)
+        let st2 = AutoGrade.analyze(image: img)
+        #expect(st1 == st2)
+        let r1 = AutoGrade.solve(frames: [(index: 0, stats: st1)], isGrey: false)
+        let r2 = AutoGrade.solve(frames: [(index: 0, stats: st2)], isGrey: false)
+        #expect(r1 == r2)
+    }
+
+    @Test func autoGradeWithRollPreviewerBaselineIsIdempotent() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-autograde-prev-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let (rib, ribURL, crops) = try Self.makeSyntheticC41GradientRoll(
+            dir: dir,
+            redLow: 9000,
+            redHigh: 40000
+        )
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), noFlat: true)
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .c41,
+            engine: .psi24,
+            frames: crops,
+            dmin: [40000, 32000, 22000],
+            formats: [.jpeg],
+            useICE: false
+        )
+        let meta = RollMeta(
+            ribbon: ribURL,
+            rows: rib.rows,
+            cols: rib.cols,
+            previewScale: 1,
+            previewRows: rib.rows,
+            previewCols: rib.cols,
+            dmin: [40000, 32000, 22000],
+            boxes: crops.map { [$0.r0, $0.c0, $0.r1, $0.c1] },
+            preview: ribURL
+        )
+        let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
+
+        func runBaselinePass() throws -> [Int: AutoGrade.Result] {
+            var analyzed: [(index: Int, stats: AutoGrade.FrameStats)] = []
+            for (i, c) in crops.enumerated() {
+                let baselineCrop = FrameCrop(r0: c.r0, c0: c.c0, r1: c.r1, c1: c.c1, orient: Orient(), adj: nil)
+                let img = try prev.frameImageU8(index: i, size: "small", crop: baselineCrop, original: false, icePreview: false)
+                analyzed.append((index: i, stats: AutoGrade.analyze(image: img)))
+            }
+            return AutoGrade.solve(frames: analyzed, isGrey: false)
+        }
+
+        let pass1 = try runBaselinePass()
+        let pass2 = try runBaselinePass()
+        #expect(pass1.count == crops.count)
+        #expect(pass1 == pass2)
+        for (_, res) in pass1 {
+            #expect(res.red + res.green + res.blue == 0)
+            #expect(res.red % 5 == 0 && res.green % 5 == 0 && res.blue % 5 == 0)
+            #expect(res.brightness % 5 == 0 && res.contrast % 5 == 0)
+            #expect(res.red >= -180 && res.red <= 180)
+            #expect(res.green >= -180 && res.green <= 180)
+            #expect(res.blue >= -180 && res.blue <= 180)
+            #expect(res.brightness >= -220 && res.brightness <= 220)
+            #expect(res.contrast >= -90 && res.contrast <= 160)
+            #expect(res.saturation == 0 || res.saturation == 1)
+        }
+    }
 }

@@ -1451,4 +1451,92 @@ struct AppTests {
             #expect(BrutalTheme.currentPalette == BrutalTheme.palette(for: theme))
         }
     }
+
+    @MainActor
+    @Test("Auto Grade applies only colour/density/contrast/saturation, preserves sharpness/tone/orient/skip, turns off showOriginal, and undoes in one step")
+    func autoGradeAppliesPreservingSharpnessToneOrientAndUndoesInOneStep() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000),
+            FrameBox(r0: 1100, c0: 0, r1: 2100, c1: 2000),
+            FrameBox(r0: 2200, c0: 0, r1: 3200, c1: 2000),
+        ]
+        app.roll.resetEditsToBoxCount()
+        app.roll.frameEdits[0] = FrameEdit(
+            adjust: Adjust(red: 10, green: -5, blue: -5, brightness: 0, contrast: 0, sharpness: 88, saturation: 0, tone: .warm),
+            orient: Orient(rotate: 90, flipH: true, flipV: false),
+            skip: false
+        )
+        app.roll.frameEdits[1] = FrameEdit(
+            adjust: Adjust(sharpness: 42, tone: .sepia),
+            orient: Orient(rotate: 270, flipH: false, flipV: true),
+            skip: true
+        )
+        app.roll.frameEdits[2] = FrameEdit(
+            adjust: Adjust(red: 50, green: -25, blue: -25, sharpness: 67),
+            orient: Orient(),
+            skip: false
+        )
+        let originalEdits = app.roll.frameEdits
+        app.roll.setShowOriginal(true)
+        #expect(app.roll.showOriginal)
+        #expect(!app.roll.canUndoAdjust)
+
+        app.roll.applyAutoGradeResults([
+            0: AutoGrade.Result(red: 35, green: -10, blue: -25, brightness: 20, contrast: 45, saturation: 1),
+            1: AutoGrade.Result(red: 30, green: -5, blue: -25, brightness: -15, contrast: 30, saturation: 0),
+        ])
+
+        #expect(!app.roll.showOriginal)
+        #expect(app.roll.canUndoAdjust)
+
+        // Updated fields on frames 0 and 1
+        #expect(app.roll.frameEdits[0].adjust.red == 35)
+        #expect(app.roll.frameEdits[0].adjust.green == -10)
+        #expect(app.roll.frameEdits[0].adjust.blue == -25)
+        #expect(app.roll.frameEdits[0].adjust.brightness == 20)
+        #expect(app.roll.frameEdits[0].adjust.contrast == 45)
+        #expect(app.roll.frameEdits[0].adjust.saturation == 1)
+        // Preserved fields on frame 0
+        #expect(app.roll.frameEdits[0].adjust.sharpness == 88)
+        #expect(app.roll.frameEdits[0].adjust.tone == .warm)
+        #expect(app.roll.frameEdits[0].orient == Orient(rotate: 90, flipH: true, flipV: false))
+        #expect(app.roll.frameEdits[0].skip == false)
+
+        // Preserved fields on frame 1
+        #expect(app.roll.frameEdits[1].adjust.red == 30)
+        #expect(app.roll.frameEdits[1].adjust.sharpness == 42)
+        #expect(app.roll.frameEdits[1].adjust.tone == .sepia)
+        #expect(app.roll.frameEdits[1].orient == Orient(rotate: 270, flipH: false, flipV: true))
+        #expect(app.roll.frameEdits[1].skip == true)
+
+        // Unselected / ungraded frame 2 untouched
+        #expect(app.roll.frameEdits[2] == originalEdits[2])
+
+        // Idempotent re-application does not push another undo step
+        app.roll.applyAutoGradeResults([
+            0: AutoGrade.Result(red: 35, green: -10, blue: -25, brightness: 20, contrast: 45, saturation: 1),
+            1: AutoGrade.Result(red: 30, green: -5, blue: -25, brightness: -15, contrast: 30, saturation: 0),
+        ])
+
+        // Single undo reverts BOTH frames cleanly
+        app.roll.undoAdjust()
+        #expect(app.roll.frameEdits == originalEdits)
+        #expect(!app.roll.canUndoAdjust)
+    }
+
+    @MainActor
+    @Test("Auto Grade guard exits cleanly when no previewer is loaded")
+    func autoGradeGuardExitsCleanlyWithoutPreviewer() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        #expect(!app.roll.canAutoGrade)
+        app.roll.autoGradeSelectedFrames()
+        #expect(!app.roll.isAutoGrading)
+    }
 }

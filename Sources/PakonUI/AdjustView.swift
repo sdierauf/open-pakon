@@ -451,6 +451,11 @@ public struct AdjustView: View {
         if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
             return .ignored
         }
+        if press.modifiers.contains(.shift) && ch == "a" {
+            guard roll.canAutoGrade else { return .ignored }
+            roll.autoGradeSelectedFrames()
+            return .handled
+        }
         switch ch {
         case "\\":
             roll.setShowOriginal(!roll.showOriginal)
@@ -1055,12 +1060,22 @@ public struct AdjustView: View {
             .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
     }
 
-    private func compactInspectorCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+    private func compactInspectorCard<Trailing: View, Content: View>(
+        _ title: String,
+        @ViewBuilder trailing: () -> Trailing,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(title.uppercased())
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .tracking(0.8)
-                .foregroundColor(BrutalTheme.muted)
+            HStack(spacing: 6) {
+                Text(title.uppercased())
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundColor(BrutalTheme.muted)
+                    .lineLimit(1)
+                    .fixedSize()
+                Spacer(minLength: 4)
+                trailing()
+            }
             content()
         }
         .foregroundColor(BrutalTheme.ink)
@@ -1076,6 +1091,10 @@ public struct AdjustView: View {
                 .fill(BrutalTheme.shadow)
                 .offset(x: 3, y: 3)
         )
+    }
+
+    private func compactInspectorCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        compactInspectorCard(title, trailing: { EmptyView() }, content: content)
     }
 
     private var inspectorSidebar: some View {
@@ -1113,7 +1132,40 @@ public struct AdjustView: View {
                         }
                     }
 
-                    compactInspectorCard("Adjustments") {
+                    let selCount = roll.selectedFrameIndices.count
+                    let autoDisabled = !roll.canAutoGrade
+                    let autoLabel = roll.isAutoGrading ? "Auto…" : (selCount > 1 ? "Auto (\(selCount))" : "Auto")
+                    compactInspectorCard("Adjustments", trailing: {
+                        Button {
+                            roll.autoGradeSelectedFrames()
+                            canvasFocused = true
+                        } label: {
+                            Text(autoLabel)
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(autoDisabled ? BrutalTheme.muted : BrutalTheme.accentInk)
+                                .lineLimit(1)
+                                .fixedSize()
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 3)
+                                .background(autoDisabled ? BrutalTheme.surface2 : BrutalTheme.accent)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                        .stroke(autoDisabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
+                                )
+                                .background(
+                                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                        .fill(autoDisabled ? Color.clear : BrutalTheme.shadow)
+                                        .offset(x: autoDisabled ? 0 : 1.5, y: autoDisabled ? 0 : 1.5)
+                                )
+                                .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        .disabled(autoDisabled)
+                        .transaction { $0.animation = nil }
+                        .help(selCount > 1
+                            ? "Auto-grade \(selCount) selected frames using pooled roll analysis (⇧A)"
+                            : "Auto-grade selected frame for balanced colour, density, and contrast (⇧A)")
+                    }) {
                         VStack(alignment: .leading, spacing: 2) {
                             bipolarFieldSlider(
                                 title: "CYAN – RED",
@@ -1211,9 +1263,9 @@ public struct AdjustView: View {
                                 )
                             }
                         }
+                        .disabled(noSelection)
+                        .opacity(noSelection ? 0.55 : 1.0)
                     }
-                    .disabled(noSelection)
-                    .opacity(noSelection ? 0.55 : 1.0)
 
                     compactInspectorCard("Orientation & Frame Options") {
                         VStack(alignment: .leading, spacing: 5) {
@@ -1575,6 +1627,7 @@ public struct AdjustView: View {
             KeyHintChip("Click", "Select")
             KeyHintChip("2×Click", "1-Up")
             KeyHintChip("Space / \\", "Original")
+            KeyHintChip("⇧A", "Auto")
             KeyHintChip("J", "Clip")
             KeyHintChip("Z", "100%")
             KeyHintChip("X", "Skip")
