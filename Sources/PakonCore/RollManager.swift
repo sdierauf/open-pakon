@@ -4,6 +4,7 @@ import ImageIO
 import Combine
 import PakonProto
 @preconcurrency import PakonImage
+import PakonScan
 import PakonSidecar
 
 public struct FrameEdit: Codable, Equatable, Sendable {
@@ -38,6 +39,128 @@ public struct FrameBox: Identifiable, Equatable, Sendable {
     public var asArray: [Int] { [r0, c0, r1, c1] }
 }
 
+public struct PersistedRollEdits: Codable, Equatable, Sendable {
+    public var colorEngine: String
+    public var colourLock: Bool
+    public var anchorBlackPoint: Bool
+    public var dxFilmOverride: String?
+    public var dxIsoOverride: String?
+    public var frames: [FrameEdit]
+
+    public init(
+        colorEngine: String = ColorEngineKind.psi3.rawValue,
+        colourLock: Bool = false,
+        anchorBlackPoint: Bool = false,
+        dxFilmOverride: String? = nil,
+        dxIsoOverride: String? = nil,
+        frames: [FrameEdit] = []
+    ) {
+        self.colorEngine = colorEngine
+        self.colourLock = colourLock
+        self.anchorBlackPoint = anchorBlackPoint
+        self.dxFilmOverride = dxFilmOverride
+        self.dxIsoOverride = dxIsoOverride
+        self.frames = frames
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.colorEngine = try c.decodeIfPresent(String.self, forKey: .colorEngine) ?? ColorEngineKind.psi3.rawValue
+        self.colourLock = try c.decodeIfPresent(Bool.self, forKey: .colourLock) ?? false
+        self.anchorBlackPoint = try c.decodeIfPresent(Bool.self, forKey: .anchorBlackPoint) ?? false
+        self.dxFilmOverride = try c.decodeIfPresent(String.self, forKey: .dxFilmOverride)
+        self.dxIsoOverride = try c.decodeIfPresent(String.self, forKey: .dxIsoOverride)
+        self.frames = try c.decodeIfPresent([FrameEdit].self, forKey: .frames) ?? []
+    }
+}
+
+public enum AdjustViewMode: String, Codable, CaseIterable, Identifiable, Sendable {
+    case one
+    case two
+    case four
+    case roll
+
+    public var id: String { rawValue }
+}
+
+public struct FrameUndoSnapshot: Equatable, Sendable {
+    public var boxes: [FrameBox]
+    public var frameEdits: [FrameEdit]
+    public var selectedBoxIndex: Int?
+
+    public init(boxes: [FrameBox], frameEdits: [FrameEdit], selectedBoxIndex: Int?) {
+        self.boxes = boxes
+        self.frameEdits = frameEdits
+        self.selectedBoxIndex = selectedBoxIndex
+    }
+}
+
+public struct AdjustUndoSnapshot: Equatable, Sendable {
+    public var frameEdits: [FrameEdit]
+    public var colourLock: Bool
+    public var colorEngine: ColorEngineKind
+    public var anchorBlackPoint: Bool
+
+    public init(frameEdits: [FrameEdit], colourLock: Bool, colorEngine: ColorEngineKind, anchorBlackPoint: Bool) {
+        self.frameEdits = frameEdits
+        self.colourLock = colourLock
+        self.colorEngine = colorEngine
+        self.anchorBlackPoint = anchorBlackPoint
+    }
+}
+
+public struct GradeClipboard: Equatable, Sendable {
+    public var adjust: Adjust
+    public var orient: Orient
+    public var skip: Bool
+
+    public init(adjust: Adjust, orient: Orient, skip: Bool) {
+        self.adjust = adjust
+        self.orient = orient
+        self.skip = skip
+    }
+}
+
+public enum SelectionValueState: Equatable, Sendable {
+    case uniform(Int)
+    case mixed(primary: Int)
+}
+
+public enum AdjustField: String, CaseIterable, Sendable {
+    case cyan
+    case magenta
+    case yellow
+    case density
+    case contrast
+    case saturation
+    case sharpness
+}
+
+public struct HistogramData: Equatable, Sendable {
+    public var r: [Float]
+    public var g: [Float]
+    public var b: [Float]
+    public var luma: [Float]
+    public var clippedLowPct: Double
+    public var clippedHighPct: Double
+
+    public init(
+        r: [Float] = [Float](repeating: 0, count: 64),
+        g: [Float] = [Float](repeating: 0, count: 64),
+        b: [Float] = [Float](repeating: 0, count: 64),
+        luma: [Float] = [Float](repeating: 0, count: 64),
+        clippedLowPct: Double = 0,
+        clippedHighPct: Double = 0
+    ) {
+        self.r = r
+        self.g = g
+        self.b = b
+        self.luma = luma
+        self.clippedLowPct = clippedLowPct
+        self.clippedHighPct = clippedHighPct
+    }
+}
+
 private final class PreviewGenCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value: UInt64 = 0
@@ -58,6 +181,8 @@ private final class PreviewGenCounter: @unchecked Sendable {
 
 @MainActor
 public final class RollManager: ObservableObject {
+    private static let maxUndoDepth = 50
+
     @Published public var openedURL: URL?
     @Published public var isPlanarRoll: Bool = false
     @Published public var film: FilmKind = .c41 {
@@ -75,11 +200,86 @@ public final class RollManager: ObservableObject {
             }
         }
     }
-    @Published public var engine: ColorEngineKind = .psi3
+    @Published public var engine: ColorEngineKind = .psi3 {
+        didSet {
+            if !isApplyingInferredSelection {
+                userModifiedEngine = true
+            }
+            if engine != oldValue && !isRestoringEdits && !isApplyingInferredSelection && !isApplyingUndoRedo && meta != nil {
+                if continuousEditDepth == 0 {
+                    pushAdjustUndo(AdjustUndoSnapshot(
+                        frameEdits: frameEdits,
+                        colourLock: colourLock,
+                        colorEngine: oldValue,
+                        anchorBlackPoint: blackPoint
+                    ))
+                }
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
     @Published public var useICE: Bool = true
     @Published public var rawBorders: Bool = false
-    @Published public var colourLock: Bool = false
-    @Published public var blackPoint: Bool = false
+    @Published public var colourLock: Bool = false {
+        didSet {
+            if colourLock != oldValue && !isRestoringEdits && !isApplyingUndoRedo && meta != nil {
+                if continuousEditDepth == 0 {
+                    pushAdjustUndo(AdjustUndoSnapshot(
+                        frameEdits: frameEdits,
+                        colourLock: oldValue,
+                        colorEngine: engine,
+                        anchorBlackPoint: blackPoint
+                    ))
+                }
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
+    @Published public var blackPoint: Bool = false {
+        didSet {
+            if blackPoint != oldValue && !isRestoringEdits && !isApplyingUndoRedo && meta != nil {
+                if continuousEditDepth == 0 {
+                    pushAdjustUndo(AdjustUndoSnapshot(
+                        frameEdits: frameEdits,
+                        colourLock: colourLock,
+                        colorEngine: engine,
+                        anchorBlackPoint: oldValue
+                    ))
+                }
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
+
+    // Tab-persistent UI state
+    @Published public var adjustViewMode: AdjustViewMode = .roll
+    @Published public var adjustPageStart: Int = 0
+    @Published public var exportOrderName: String = ""
+    @Published public var jpegQuality: Int = 95
+    @Published public var icePreviewEnabled: Bool = false {
+        didSet {
+            if icePreviewEnabled != oldValue && !isRestoringEdits && previewer != nil {
+                refreshAllPreviews()
+            }
+        }
+    }
+    @Published public var showClippingOverlay: Bool = false
+    @Published public var dxFilmOverride: String = "" {
+        didSet {
+            if dxFilmOverride != oldValue && !isRestoringEdits {
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
+    @Published public var dxIsoOverride: String = "" {
+        didSet {
+            if dxIsoOverride != oldValue && !isRestoringEdits {
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
+    @Published public var advancedFormatsExpanded: Bool = false
+    @Published public var rollEdgeInset: Int = 0
 
     @Published public private(set) var isBusy: Bool = false
     @Published public private(set) var progressStep: String = ""
@@ -89,14 +289,47 @@ public final class RollManager: ObservableObject {
     @Published public private(set) var meta: RollMeta?
     @Published public private(set) var previewStripImage: CGImage?
     @Published public var boxes: [FrameBox] = []
-    @Published public var selectedBoxID: UUID?
+    @Published public var selectedBoxID: UUID? {
+        didSet {
+            guard !isSyncingBoxSelection else { return }
+            isSyncingBoxSelection = true
+            defer { isSyncingBoxSelection = false }
+            selectedBoxIndex = selectedBoxID.flatMap { sid in boxes.firstIndex(where: { $0.id == sid }) }
+        }
+    }
+    @Published public var selectedBoxIndex: Int? {
+        didSet {
+            guard !isSyncingBoxSelection else { return }
+            isSyncingBoxSelection = true
+            defer { isSyncingBoxSelection = false }
+            if let idx = selectedBoxIndex, boxes.indices.contains(idx) {
+                selectedBoxID = boxes[idx].id
+            } else {
+                selectedBoxID = nil
+            }
+        }
+    }
 
-    @Published public var frameEdits: [FrameEdit] = []
+    @Published public var frameEdits: [FrameEdit] = [] {
+        didSet {
+            if !isRestoringEdits {
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
     @Published public var selectedFrameIndices: Set<Int> = []
     @Published public var primarySelectedFrameIndex: Int?
     @Published public private(set) var adjustImages: [Int: CGImage] = [:]
     @Published public private(set) var originalAdjustImages: [Int: CGImage] = [:]
     @Published public var showOriginal: Bool = false
+
+    @Published public private(set) var canUndoFrames: Bool = false
+    @Published public private(set) var canRedoFrames: Bool = false
+    @Published public private(set) var canUndoAdjust: Bool = false
+    @Published public private(set) var canRedoAdjust: Bool = false
+    @Published public private(set) var copiedGrade: GradeClipboard?
+
+    public var hasCopiedGrade: Bool { copiedGrade != nil }
 
     @Published public private(set) var isExporting: Bool = false
     @Published public private(set) var exportProgressStep: String = ""
@@ -120,7 +353,25 @@ public final class RollManager: ObservableObject {
     private var rollSessionGen: UInt64 = 0
     private var userModifiedFilm: Bool = false
     private var userModifiedFormat: Bool = false
+    private var userModifiedEngine: Bool = false
     private var isApplyingInferredSelection: Bool = false
+    private var isRestoringEdits: Bool = false
+    private var isApplyingUndoRedo: Bool = false
+    private var isSyncingBoxSelection: Bool = false
+
+    private var frameUndoStack: [FrameUndoSnapshot] = []
+    private var frameRedoStack: [FrameUndoSnapshot] = []
+    private var adjustUndoStack: [AdjustUndoSnapshot] = []
+    private var adjustRedoStack: [AdjustUndoSnapshot] = []
+    private var continuousEditDepth: Int = 0
+    private var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
+
+    private var prescanCancelFlag: AtomicFlag?
+    private var exportCancelFlag: AtomicFlag?
+
+    private var pendingSidecarSaveWorkItem: DispatchWorkItem?
+    private var hasPendingSidecarSave: Bool = false
+
     private var previewer: RollPreviewer?
     private var previewerSignature: String?
     private let previewGen = PreviewGenCounter()
@@ -131,6 +382,7 @@ public final class RollManager: ObservableObject {
     private var persistBoxesInFlight: Bool = false
     private var pendingBoxesPersist: (url: URL, rows: Int, cols: Int, boxes: [[Int]])?
     private let bgQueue = DispatchQueue(label: "pakon.roll.worker", qos: .userInitiated)
+    private let sidecarQueue = DispatchQueue(label: "pakon.roll.sidecar", qos: .utility)
 
     public init(paths: AppPaths, settingsStore: SettingsStore) {
         self.paths = paths
@@ -142,6 +394,7 @@ public final class RollManager: ObservableObject {
         self.useICE = s.lastIce
         self.rawBorders = s.rawBorders
         self.colourLock = s.colourLock
+        self.jpegQuality = s.jpegQuality
     }
 
     public func clearTempDirAsync(full: Bool = true) {
@@ -151,11 +404,90 @@ public final class RollManager: ObservableObject {
         }
     }
 
+    private static func defaultOrderSlug(for url: URL, isPlanar: Bool) -> String {
+        let rawName = isPlanar ? url.lastPathComponent : url.deletingPathExtension().lastPathComponent
+        let sanitizedScalars = rawName.unicodeScalars.map { scalar -> UnicodeScalar in
+            if CharacterSet.alphanumerics.contains(scalar) || scalar == " " || scalar == "-" || scalar == "_" || scalar == "." {
+                return scalar
+            }
+            return "_"
+        }
+        var slug = String(String.UnicodeScalarView(sanitizedScalars))
+            .trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
+        if slug.count > 64 {
+            slug = String(slug.prefix(64)).trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
+        }
+        guard !slug.isEmpty, (try? OrderManager.validateCustomName(slug)) != nil else {
+            return ""
+        }
+        return slug
+    }
+
+    private func resetUndoHistory() {
+        frameUndoStack.removeAll()
+        frameRedoStack.removeAll()
+        adjustUndoStack.removeAll()
+        adjustRedoStack.removeAll()
+        continuousEditDepth = 0
+        pendingContinuousAdjustSnapshot = nil
+        syncUndoAvailability()
+    }
+
+    private func syncUndoAvailability() {
+        canUndoFrames = !frameUndoStack.isEmpty
+        canRedoFrames = !frameRedoStack.isEmpty
+        canUndoAdjust = !adjustUndoStack.isEmpty
+        canRedoAdjust = !adjustRedoStack.isEmpty
+    }
+
+    private func scheduleSidecarEditsSave() {
+        guard !isRestoringEdits, !isPlanarRoll, meta != nil, openedURL != nil else { return }
+        pendingSidecarSaveWorkItem?.cancel()
+        hasPendingSidecarSave = true
+        let item = DispatchWorkItem { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.flushPendingSidecarSave()
+            }
+        }
+        pendingSidecarSaveWorkItem = item
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
+    }
+
+    public func flushPendingSidecarSave() {
+        pendingSidecarSaveWorkItem?.cancel()
+        pendingSidecarSaveWorkItem = nil
+        guard hasPendingSidecarSave else { return }
+        hasPendingSidecarSave = false
+        guard !isPlanarRoll, let url = openedURL, meta != nil else { return }
+        let filmOvr = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isoOvr = dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let payload = PersistedRollEdits(
+            colorEngine: engine.rawValue,
+            colourLock: colourLock,
+            anchorBlackPoint: blackPoint,
+            dxFilmOverride: filmOvr.isEmpty ? nil : filmOvr,
+            dxIsoOverride: isoOvr.isEmpty ? nil : isoOvr,
+            frames: frameEdits
+        )
+        guard let jsonData = try? JSONEncoder().encode(payload) else { return }
+        sidecarQueue.sync {
+            guard let dict = (try? JSONSerialization.jsonObject(with: jsonData, options: [])) as? [String: Any] else { return }
+            try? Sidecar.set(url, section: .edits, value: dict)
+        }
+    }
+
     public func openRaw(_ url: URL) {
+        flushPendingSidecarSave()
+        prescanCancelFlag?.value = true
+        prescanCancelFlag = nil
+        exportCancelFlag?.value = true
+        exportCancelFlag = nil
         rollSessionGen &+= 1
         let sessionGen = rollSessionGen
+        isRestoringEdits = true
         userModifiedFilm = false
         userModifiedFormat = false
+        userModifiedEngine = false
         isBusy = false
         lastError = nil
         openedURL = url
@@ -172,6 +504,11 @@ public final class RollManager: ObservableObject {
         adjustImages = [:]
         originalAdjustImages = [:]
         showOriginal = false
+        adjustPageStart = 0
+        rollEdgeInset = 0
+        dxFilmOverride = ""
+        dxIsoOverride = ""
+        exportOrderName = Self.defaultOrderSlug(for: url, isPlanar: false)
         previewer = nil
         previewerSignature = nil
         previewRenderInFlight = false
@@ -183,26 +520,44 @@ public final class RollManager: ObservableObject {
         exportedOrderDir = nil
         contactSheetURL = nil
         contactSheetImage = nil
+        isRestoringEdits = false
+        resetUndoHistory()
 
         let expectedURL = url
         bgQueue.async { [weak self] in
+            _ = try? Sidecar.consolidate(url)
             let sideFilm = Sidecar.getString(url, section: .film).flatMap(FilmKind.init(name:))
-            let inf: FilmKind? = sideFilm == nil ? FilmClassifier.inferFilmKindFromRaw(url) : nil
+            let flatFilm = (Sidecar.getDict(url, section: .flat)?["film"] as? String).flatMap(FilmKind.init(name:))
+            let classifiedFilm: FilmKind? = (sideFilm == nil && flatFilm == nil) ? FilmClassifier.inferFilmKindFromRaw(url) : nil
+            let resolvedFilm = sideFilm ?? flatFilm ?? classifiedFilm
+            let detectedFilm = flatFilm ?? classifiedFilm ?? sideFilm
             let sideFmt = Sidecar.getString(url, section: .format).flatMap(FrameFormat.init(rawValue:))
+            let savedEdits: PersistedRollEdits? = Self.loadPersistedEdits(for: url)
             Task { @MainActor [weak self] in
                 guard let self, self.rollSessionGen == sessionGen, self.openedURL == expectedURL else { return }
                 self.isApplyingInferredSelection = true
-                defer { self.isApplyingInferredSelection = false }
-                if !self.userModifiedFilm {
-                    if let sideFilm {
-                        self.film = sideFilm
-                    } else if let inf {
-                        self.inferredFilm = inf
-                        self.film = inf
-                    }
+                self.isRestoringEdits = true
+                defer {
+                    self.isApplyingInferredSelection = false
+                    self.isRestoringEdits = false
+                }
+                if let detectedFilm {
+                    self.inferredFilm = detectedFilm
+                }
+                if !self.userModifiedFilm, let resolvedFilm {
+                    self.film = resolvedFilm
                 }
                 if !self.userModifiedFormat, let sideFmt {
                     self.format = sideFmt
+                }
+                if let savedEdits {
+                    if !self.userModifiedEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
+                        self.engine = eng
+                    }
+                    self.colourLock = savedEdits.colourLock
+                    self.blackPoint = savedEdits.anchorBlackPoint
+                    self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
+                    self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
                 }
                 AppLogger.shared.info("openRaw \(url.lastPathComponent) film=\(self.film.name) inferred=\(self.inferredFilm?.name ?? "nil") format=\(self.format.rawValue)", category: "image")
             }
@@ -210,6 +565,7 @@ public final class RollManager: ObservableObject {
     }
 
     public func openPlanarFolder(_ dir: URL) {
+        flushPendingSidecarSave()
         lastError = nil
         let files = PlanarFolder.planarFiles(in: dir)
         guard !files.isEmpty else {
@@ -217,9 +573,15 @@ public final class RollManager: ObservableObject {
             AppLogger.shared.warn("openPlanarFolder empty: \(dir.path)", category: "image")
             return
         }
+        prescanCancelFlag?.value = true
+        prescanCancelFlag = nil
+        exportCancelFlag?.value = true
+        exportCancelFlag = nil
         rollSessionGen &+= 1
+        isRestoringEdits = true
         userModifiedFilm = false
         userModifiedFormat = false
+        userModifiedEngine = false
         isBusy = false
         openedURL = dir
         isPlanarRoll = true
@@ -235,6 +597,11 @@ public final class RollManager: ObservableObject {
         adjustImages = [:]
         originalAdjustImages = [:]
         showOriginal = false
+        adjustPageStart = 0
+        rollEdgeInset = 0
+        dxFilmOverride = ""
+        dxIsoOverride = ""
+        exportOrderName = Self.defaultOrderSlug(for: dir, isPlanar: true)
         previewer = nil
         previewerSignature = nil
         previewRenderInFlight = false
@@ -246,6 +613,8 @@ public final class RollManager: ObservableObject {
         exportedOrderDir = nil
         contactSheetURL = nil
         contactSheetImage = nil
+        isRestoringEdits = false
+        resetUndoHistory()
         AppLogger.shared.info("openPlanarFolder \(dir.lastPathComponent) (\(files.count) files)", category: "image")
     }
 
@@ -254,10 +623,161 @@ public final class RollManager: ObservableObject {
         return RollEnv(repoRoot: paths.resourceRoot, tempDir: paths.tempDir, eepromDir: eepDir)
     }
 
+    nonisolated private static func loadPersistedEdits(for rawURL: URL) -> PersistedRollEdits? {
+        guard let dict = Sidecar.getDict(rawURL, section: .edits),
+              let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
+    }
+
+    nonisolated private static func loadCGImageUncached(from url: URL) -> CGImage? {
+        guard let data = try? Data(contentsOf: url),
+              let src = CGImageSourceCreateWithData(data as CFData, nil) else {
+            return nil
+        }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
+    }
+
+    public func cancelPrescan() {
+        prescanCancelFlag?.value = true
+        if isBusy {
+            progressStep = "Cancelling..."
+        }
+    }
+
+    nonisolated private static func restoreSavedBoxes(
+        url: URL,
+        meta m: RollMeta
+    ) -> [FrameBox]? {
+        guard let saved = Sidecar.getDict(url, section: .crops),
+              let savedRows = saved["rows"] as? Int else {
+            return nil
+        }
+
+        let rowSamples = Flat.flatRowLayout(url)?.0
+            ?? (Sidecar.getDict(url, section: .strips)?["row_samples"] as? Int)
+            ?? (m.ir ? m.cols * 4 : m.cols * 3)
+        let fileRows: Int = {
+            if rowSamples > 0,
+               let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize,
+               size > 0 {
+                return size / (2 * rowSamples)
+            }
+            return savedRows
+        }()
+
+        func resolveRowMap() -> RowMap? {
+            guard savedRows != m.rows else { return nil }
+            if let moved = Strips.planForRaw(url, rows: fileRows, rowSamples: rowSamples)?.moved,
+               savedRows == moved.oldRows {
+                return moved
+            }
+            if savedRows != fileRows,
+               let moved = Strips.planForRaw(url, rows: savedRows, rowSamples: rowSamples)?.moved,
+               savedRows == moved.oldRows {
+                return moved
+            }
+            return nil
+        }
+
+        if let arr = saved["boxes"] as? [[Int]], !arr.isEmpty,
+           saved["cols"] as? Int == m.cols {
+            if savedRows == m.rows {
+                let restored: [FrameBox] = arr.compactMap { b in
+                    guard b.count == 4 else { return nil }
+                    let (r0, c0, r1, c1) = (b[0], b[1], b[2], b[3])
+                    guard 0 <= r0, r0 < r1, r1 <= m.rows,
+                          0 <= c0, c0 < c1, c1 <= m.cols else { return nil }
+                    return FrameBox(r0: r0, c0: c0, r1: r1, c1: c1)
+                }
+                if !restored.isEmpty { return restored }
+            } else if let moved = resolveRowMap() {
+                let restored: [FrameBox] = arr.compactMap { b in
+                    guard b.count == 4 else { return nil }
+                    let (oldR0, c0, oldR1, c1) = (b[0], b[1], b[2], b[3])
+                    guard 0 <= oldR0, oldR0 < oldR1, oldR1 <= savedRows,
+                          0 <= c0, c0 < c1, c1 <= m.cols else { return nil }
+                    let r0 = max(0, min(m.rows - 1, moved.map(oldR0)))
+                    let r1 = min(m.rows, moved.map(oldR1 - 1) + 1)
+                    guard r0 < r1 else { return nil }
+                    return FrameBox(r0: r0, c0: c0, r1: r1, c1: c1)
+                }
+                if !restored.isEmpty { return restored }
+            }
+        }
+
+        // Legacy crops format: {"rows": Int, "centres": [Int], "widths": [Int]}
+        if let centres = saved["centres"] as? [Int],
+           let widths = saved["widths"] as? [Int],
+           !centres.isEmpty, centres.count == widths.count {
+            if savedRows == m.rows {
+                let restored: [FrameBox] = zip(centres, widths).compactMap { centre, width in
+                    guard width > 0 else { return nil }
+                    let r0 = max(0, centre - width / 2)
+                    let r1 = min(m.rows, r0 + width)
+                    guard 0 <= r0, r0 < r1, r1 <= m.rows else { return nil }
+                    return FrameBox(r0: r0, c0: 0, r1: r1, c1: m.cols)
+                }
+                if !restored.isEmpty { return restored }
+            } else if let moved = resolveRowMap() {
+                let restored: [FrameBox] = zip(centres, widths).compactMap { centre, width in
+                    guard width > 0 else { return nil }
+                    let oldR0 = max(0, min(savedRows - 1, centre - width / 2))
+                    let oldR1 = min(savedRows, oldR0 + width)
+                    guard oldR1 > oldR0 else { return nil }
+                    let r0 = max(0, min(m.rows - 1, moved.map(oldR0)))
+                    let r1 = min(m.rows, moved.map(oldR1 - 1) + 1)
+                    guard r0 < r1 else { return nil }
+                    return FrameBox(r0: r0, c0: 0, r1: r1, c1: m.cols)
+                }
+                if !restored.isEmpty { return restored }
+            }
+        }
+
+        return nil
+    }
+
+    private func restoreEditsAfterPrescan(_ savedEdits: PersistedRollEdits?) {
+        isRestoringEdits = true
+        isApplyingInferredSelection = true
+        defer {
+            isRestoringEdits = false
+            isApplyingInferredSelection = false
+        }
+        if let saved = savedEdits {
+            if !userModifiedEngine, let eng = ColorEngineKind(rawValue: saved.colorEngine) {
+                engine = eng
+            }
+            colourLock = saved.colourLock
+            blackPoint = saved.anchorBlackPoint
+            dxFilmOverride = saved.dxFilmOverride ?? ""
+            dxIsoOverride = saved.dxIsoOverride ?? ""
+            frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)
+        } else {
+            frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
+        }
+        selectedFrameIndices = boxes.isEmpty ? [] : [0]
+        primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
+        originalAdjustImages = [:]
+        _ = originalGen.next()
+        resetUndoHistory()
+    }
+
+    private static func resizedEdits(_ edits: [FrameEdit], toCount count: Int) -> [FrameEdit] {
+        if edits.count == count { return edits }
+        if edits.count > count { return Array(edits.prefix(count)) }
+        var out = edits
+        out.append(contentsOf: repeatElement(FrameEdit(), count: count - edits.count))
+        return out
+    }
+
     public func runPrescan(onReady: (() -> Void)? = nil) {
         guard let url = openedURL, !isBusy else { return }
         rollSessionGen &+= 1
         let sessionGen = rollSessionGen
+        let cancelFlag = AtomicFlag(false)
+        prescanCancelFlag = cancelFlag
         isBusy = true
         lastError = nil
         progressStep = "Starting prescan..."
@@ -269,6 +789,7 @@ public final class RollManager: ObservableObject {
         let curFmt = format
         let isPlanar = isPlanarRoll
         let t0 = Date()
+        isRestoringEdits = true
         meta = nil
         previewStripImage = nil
         boxes = []
@@ -285,8 +806,10 @@ public final class RollManager: ObservableObject {
         inFlightPreviewRequest = nil
         pendingPreviewRequest = nil
         showOriginal = false
+        isRestoringEdits = false
         _ = previewGen.next()
         _ = originalGen.next()
+        resetUndoHistory()
         AppLogger.shared.info("prescan start url=\(url.lastPathComponent) planar=\(isPlanar) film=\(curFilm.name) format=\(curFmt.rawValue)", category: "image")
 
         bgQueue.async { [weak self] in
@@ -305,8 +828,9 @@ public final class RollManager: ObservableObject {
                             self.progressFraction = frac
                         }
                     }
+                    if cancelFlag.value { throw PakonImageError.cancelled }
                 } else {
-                    m = try RollEngine.prescan(env: env, rawURL: url, film: curFilm, format: curFmt) { step, frac in
+                    m = try RollEngine.prescan(env: env, rawURL: url, film: curFilm, format: curFmt, cancel: cancelFlag) { step, frac in
                         Task { @MainActor [weak self] in
                             guard let self, self.rollSessionGen == sessionGen else { return }
                             self.progressStep = step
@@ -315,28 +839,14 @@ public final class RollManager: ObservableObject {
                     }
                 }
 
-                // Restore saved crops from sidecar if matching dimensions and valid bounds
                 var initialBoxes = m.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
-                if !isPlanar, let saved = Sidecar.getDict(url, section: .crops),
-                   saved["rows"] as? Int == m.rows,
-                   saved["cols"] as? Int == m.cols,
-                   let arr = saved["boxes"] as? [[Int]], !arr.isEmpty {
-                    let restored: [FrameBox] = arr.compactMap { b in
-                        guard b.count == 4 else { return nil }
-                        let (r0, c0, r1, c1) = (b[0], b[1], b[2], b[3])
-                        guard 0 <= r0, r0 < r1, r1 <= m.rows,
-                              0 <= c0, c0 < c1, c1 <= m.cols else { return nil }
-                        return FrameBox(r0: r0, c0: c0, r1: r1, c1: c1)
-                    }
-                    if !restored.isEmpty {
-                        initialBoxes = restored
-                    }
+                if !isPlanar, let restored = Self.restoreSavedBoxes(url: url, meta: m) {
+                    initialBoxes = restored
                 }
+                initialBoxes.sort { ($0.r0, $0.r1) < ($1.r0, $1.r1) }
 
-                var stripCG: CGImage?
-                if let src = CGImageSourceCreateWithURL(m.preview as CFURL, nil) {
-                    stripCG = CGImageSourceCreateImageAtIndex(src, 0, nil)
-                }
+                let savedEdits: PersistedRollEdits? = isPlanar ? nil : Self.loadPersistedEdits(for: url)
+                let stripCG = Self.loadCGImageUncached(from: m.preview)
 
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(
@@ -346,19 +856,196 @@ public final class RollManager: ObservableObject {
                 )
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.prescanCancelFlag = nil
                     self.meta = m
                     self.previewStripImage = stripCG
                     self.boxes = initialBoxes
                     self.boxesDirty = false
                     self.selectedBoxID = initialBoxes.first?.id
-                    self.resetEditsToBoxCount()
+                    self.restoreEditsAfterPrescan(savedEdits)
                     self.isBusy = false
                     self.progressStep = "Ready"
                     self.progressFraction = 1.0
                     onReady?()
                 }
+            } catch PakonImageError.cancelled {
+                AppLogger.shared.info("prescan cancelled", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.prescanCancelFlag = nil
+                    self.isBusy = false
+                    self.progressStep = "Cancelled"
+                    self.progressFraction = 0.0
+                    self.lastError = nil
+                }
             } catch {
                 AppLogger.shared.error("prescan failed: \(error.localizedDescription)", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.prescanCancelFlag = nil
+                    self.isBusy = false
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func reframeForFormat(_ newFormat: FrameFormat) {
+        isApplyingInferredSelection = true
+        format = newFormat
+        isApplyingInferredSelection = false
+
+        let rawURL = isPlanarRoll ? nil : openedURL
+        if let rawURL {
+            sidecarQueue.async {
+                try? Sidecar.set(rawURL, section: .format, value: newFormat.rawValue)
+            }
+        }
+        guard let m = meta, !isBusy, !isExporting else { return }
+
+        let sessionGen = rollSessionGen
+        let hadPreviewer = (previewer != nil)
+        let curFilm = film
+        let inset = rollEdgeInset
+        isBusy = true
+        lastError = nil
+        progressStep = "Reframing..."
+        progressFraction = 0.2
+        AppLogger.shared.info("reframeForFormat format=\(newFormat.rawValue) film=\(curFilm.name)", category: "image")
+
+        bgQueue.async { [weak self] in
+            do {
+                let af = try RollEngine.autoframe(ribbonURL: m.ribbon, film: curFilm, format: newFormat, strips: m.strips)
+                let minSpan = min(64, m.cols)
+                let maxInset = max(0, (m.cols - minSpan) / 2)
+                let clampedInset = max(0, min(inset, maxInset))
+                let newBoxes = af.boxes
+                    .map { b -> FrameBox in
+                        let c0 = clampedInset > 0 ? clampedInset : b[1]
+                        let c1 = clampedInset > 0 ? (m.cols - clampedInset) : b[3]
+                        return FrameBox(r0: b[0], c0: c0, r1: b[2], c1: c1)
+                    }
+                    .sorted { ($0.r0, $0.r1) < ($1.r0, $1.r1) }
+                AppLogger.shared.info("reframeForFormat found \(newBoxes.count) frames (len=\(af.length) pitch=\(af.pitch))", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    if !self.boxes.isEmpty {
+                        self.pushFrameUndoSnapshot()
+                    }
+                    self.boxes = newBoxes
+                    self.isRestoringEdits = true
+                    self.frameEdits = Self.resizedEdits(self.frameEdits, toCount: newBoxes.count)
+                    self.isRestoringEdits = false
+                    self.selectedBoxID = newBoxes.first?.id
+                    self.selectedFrameIndices = newBoxes.isEmpty ? [] : [0]
+                    self.primarySelectedFrameIndex = newBoxes.isEmpty ? nil : 0
+                    self.adjustImages = [:]
+                    self.originalAdjustImages = [:]
+                    self.previewer = nil
+                    self.previewerSignature = nil
+                    _ = self.previewGen.next()
+                    _ = self.originalGen.next()
+                    self.persistBoxes()
+                    self.scheduleSidecarEditsSave()
+                    self.isBusy = false
+                    self.progressStep = "Ready"
+                    self.progressFraction = 1.0
+                    if hadPreviewer && !newBoxes.isEmpty {
+                        self.preparePreviewer()
+                    }
+                }
+            } catch {
+                AppLogger.shared.error("reframeForFormat failed: \(error.localizedDescription)", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.isBusy = false
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    public func changeFilmKind(_ newFilm: FilmKind) {
+        let oldFilm = film
+        let polarityFlipped = oldFilm.isNegative != newFilm.isNegative
+        isApplyingInferredSelection = true
+        film = newFilm
+        isApplyingInferredSelection = false
+
+        let rawURL = isPlanarRoll ? nil : openedURL
+        if let rawURL {
+            sidecarQueue.async {
+                try? Sidecar.set(rawURL, section: .film, value: newFilm.name)
+            }
+        }
+
+        previewer = nil
+        previewerSignature = nil
+        adjustImages = [:]
+        originalAdjustImages = [:]
+        _ = previewGen.next()
+        _ = originalGen.next()
+
+        guard oldFilm != newFilm, let m = meta, !isBusy, !isExporting else { return }
+
+        let sessionGen = rollSessionGen
+        let env = buildEnv()
+        let curFmt = format
+        let inset = rollEdgeInset
+        isBusy = true
+        lastError = nil
+        progressStep = "Updating film preview..."
+        progressFraction = 0.2
+        AppLogger.shared.info("changeFilmKind \(oldFilm.name) -> \(newFilm.name) polarityFlipped=\(polarityFlipped)", category: "image")
+
+        bgQueue.async { [weak self] in
+            do {
+                let previewURL = try RollEngine.rerenderPreviewStrip(env: env, meta: m, film: newFilm)
+                let stripCG = Self.loadCGImageUncached(from: previewURL)
+                let engines = RollEngine.engines(env: env, film: newFilm)
+
+                var reframedBoxes: [FrameBox]?
+                if polarityFlipped {
+                    let af = try RollEngine.autoframe(ribbonURL: m.ribbon, film: newFilm, format: curFmt, strips: m.strips)
+                    let minSpan = min(64, m.cols)
+                    let maxInset = max(0, (m.cols - minSpan) / 2)
+                    let clampedInset = max(0, min(inset, maxInset))
+                    reframedBoxes = af.boxes
+                        .map { b -> FrameBox in
+                            let c0 = clampedInset > 0 ? clampedInset : b[1]
+                            let c1 = clampedInset > 0 ? (m.cols - clampedInset) : b[3]
+                            return FrameBox(r0: b[0], c0: c0, r1: b[2], c1: c1)
+                        }
+                        .sorted { ($0.r0, $0.r1) < ($1.r0, $1.r1) }
+                }
+
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.meta?.preview = previewURL
+                    self.meta?.engines = engines
+                    self.previewStripImage = stripCG
+                    if let newBoxes = reframedBoxes {
+                        if !self.boxes.isEmpty {
+                            self.pushFrameUndoSnapshot()
+                        }
+                        self.boxes = newBoxes
+                        self.isRestoringEdits = true
+                        self.frameEdits = Self.resizedEdits(self.frameEdits, toCount: newBoxes.count)
+                        self.isRestoringEdits = false
+                        self.selectedBoxID = newBoxes.first?.id
+                        self.selectedFrameIndices = newBoxes.isEmpty ? [] : [0]
+                        self.primarySelectedFrameIndex = newBoxes.isEmpty ? nil : 0
+                        self.persistBoxes()
+                        self.scheduleSidecarEditsSave()
+                    }
+                    self.previewer = nil
+                    self.previewerSignature = nil
+                    self.isBusy = false
+                    self.progressStep = "Ready"
+                    self.progressFraction = 1.0
+                }
+            } catch {
+                AppLogger.shared.error("changeFilmKind failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.isBusy = false
@@ -374,18 +1061,33 @@ public final class RollManager: ObservableObject {
         isBusy = true
         let curFilm = film
         let curFmt = format
+        let inset = rollEdgeInset
         AppLogger.shared.info("autoframe start film=\(curFilm.name) format=\(curFmt.rawValue)", category: "image")
         bgQueue.async { [weak self] in
             do {
                 let af = try RollEngine.autoframe(ribbonURL: m.ribbon, film: curFilm, format: curFmt, strips: m.strips)
-                let newBoxes = af.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
+                let minSpan = min(64, m.cols)
+                let maxInset = max(0, (m.cols - minSpan) / 2)
+                let clampedInset = max(0, min(inset, maxInset))
+                let newBoxes = af.boxes
+                    .map { b -> FrameBox in
+                        let c0 = clampedInset > 0 ? clampedInset : b[1]
+                        let c1 = clampedInset > 0 ? (m.cols - clampedInset) : b[3]
+                        return FrameBox(r0: b[0], c0: c0, r1: b[2], c1: c1)
+                    }
+                    .sorted { ($0.r0, $0.r1) < ($1.r0, $1.r1) }
                 AppLogger.shared.info("autoframe found \(newBoxes.count) frames (len=\(af.length) pitch=\(af.pitch))", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
+                    if !self.boxes.isEmpty {
+                        self.pushFrameUndoSnapshot()
+                    }
                     self.boxes = newBoxes
                     self.boxesDirty = true
                     self.selectedBoxID = newBoxes.first?.id
+                    self.previewer = nil
                     self.previewerSignature = nil
+                    self.adjustImages = [:]
                     self.persistBoxes()
                     self.resetEditsToBoxCount()
                     self.isBusy = false
@@ -401,25 +1103,73 @@ public final class RollManager: ObservableObject {
         }
     }
 
+    private func sortBoxesPreservingEdits(trackingBoxID: UUID? = nil) {
+        isRestoringEdits = true
+        var syncedEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
+        let indexed = boxes.enumerated().map { (idx: $0.offset, box: $0.element, edit: syncedEdits[$0.offset]) }
+        let sorted = indexed.sorted { a, b in
+            if a.box.r0 != b.box.r0 { return a.box.r0 < b.box.r0 }
+            if a.box.r1 != b.box.r1 { return a.box.r1 < b.box.r1 }
+            return a.idx < b.idx
+        }
+
+        var oldToNew: [Int: Int] = [:]
+        oldToNew.reserveCapacity(sorted.count)
+        for (newIdx, item) in sorted.enumerated() {
+            oldToNew[item.idx] = newIdx
+        }
+
+        boxes = sorted.map(\.box)
+        syncedEdits = sorted.map(\.edit)
+        frameEdits = syncedEdits
+        isRestoringEdits = false
+
+        var newAdjust: [Int: CGImage] = [:]
+        for (oldIdx, img) in adjustImages {
+            if let ni = oldToNew[oldIdx] { newAdjust[ni] = img }
+        }
+        adjustImages = newAdjust
+
+        var newOrig: [Int: CGImage] = [:]
+        for (oldIdx, img) in originalAdjustImages {
+            if let ni = oldToNew[oldIdx] { newOrig[ni] = img }
+        }
+        originalAdjustImages = newOrig
+
+        selectedFrameIndices = Set(selectedFrameIndices.compactMap { oldToNew[$0] })
+        if let primary = primarySelectedFrameIndex {
+            primarySelectedFrameIndex = oldToNew[primary] ?? selectedFrameIndices.sorted().first
+        }
+
+        let targetID = trackingBoxID ?? selectedBoxID
+        if let targetID, let newBoxIdx = boxes.firstIndex(where: { $0.id == targetID }) {
+            isSyncingBoxSelection = true
+            selectedBoxID = targetID
+            selectedBoxIndex = newBoxIdx
+            isSyncingBoxSelection = false
+        } else {
+            isSyncingBoxSelection = true
+            selectedBoxID = boxes.first?.id
+            selectedBoxIndex = boxes.isEmpty ? nil : 0
+            isSyncingBoxSelection = false
+        }
+    }
+
     public func addDefaultBox() {
         guard let m = meta else { return }
+        pushFrameUndoSnapshot()
         let len = Framing.geometry(width: m.cols, format: format).length
         let start = boxes.last.map { min($0.r1 + 80, max(0, m.rows - len)) } ?? 0
-        let box = FrameBox(r0: start, c0: 0, r1: min(start + len, m.rows), c1: m.cols)
+        let minSpan = min(64, m.cols)
+        let inset = max(0, min(rollEdgeInset, max(0, (m.cols - minSpan) / 2)))
+        let box = FrameBox(r0: start, c0: inset, r1: min(start + len, m.rows), c1: m.cols - inset)
+        isRestoringEdits = true
+        frameEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
         boxes.append(box)
-        let newIdx = boxes.count - 1
-        if frameEdits.count == newIdx {
-            frameEdits.append(FrameEdit())
-        } else {
-            var edits = frameEdits
-            if edits.count < boxes.count {
-                edits.append(contentsOf: repeatElement(FrameEdit(), count: boxes.count - edits.count))
-            } else if edits.count > boxes.count {
-                edits = Array(edits.prefix(boxes.count))
-            }
-            frameEdits = edits
-        }
-        selectedBoxID = box.id
+        frameEdits.append(FrameEdit())
+        isRestoringEdits = false
+        sortBoxesPreservingEdits(trackingBoxID: box.id)
+        let newIdx = selectedBoxIndex ?? (boxes.count - 1)
         selectedFrameIndices = [newIdx]
         primarySelectedFrameIndex = newIdx
         boxesDirty = true
@@ -427,16 +1177,48 @@ public final class RollManager: ObservableObject {
         _ = previewGen.next()
         _ = originalGen.next()
         persistBoxes()
+        scheduleSidecarEditsSave()
+    }
+
+    public func addBox(atRow row: Int) {
+        guard let m = meta else { return }
+        pushFrameUndoSnapshot()
+        let len = Framing.geometry(width: m.cols, format: format).length
+        let half = len / 2
+        let r0 = min(max(0, row - half), max(0, m.rows - len))
+        let r1 = min(m.rows, r0 + len)
+        let minSpan = min(64, m.cols)
+        let inset = max(0, min(rollEdgeInset, max(0, (m.cols - minSpan) / 2)))
+        let box = FrameBox(r0: r0, c0: inset, r1: r1, c1: m.cols - inset)
+        isRestoringEdits = true
+        frameEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
+        boxes.append(box)
+        frameEdits.append(FrameEdit())
+        isRestoringEdits = false
+        sortBoxesPreservingEdits(trackingBoxID: box.id)
+        if let newIdx = selectedBoxIndex {
+            selectedFrameIndices = [newIdx]
+            primarySelectedFrameIndex = newIdx
+        }
+        boxesDirty = true
+        previewerSignature = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
+        persistBoxes()
+        scheduleSidecarEditsSave()
     }
 
     public func deleteSelectedBox() {
         guard let sid = selectedBoxID, let idx = boxes.firstIndex(where: { $0.id == sid }) else { return }
+        pushFrameUndoSnapshot()
         boxes.remove(at: idx)
+        isRestoringEdits = true
         if idx < frameEdits.count {
             frameEdits.remove(at: idx)
         } else if frameEdits.count > boxes.count {
             frameEdits = Array(frameEdits.prefix(boxes.count))
         }
+        isRestoringEdits = false
 
         var newAdjust: [Int: CGImage] = [:]
         newAdjust.reserveCapacity(adjustImages.count)
@@ -492,9 +1274,72 @@ public final class RollManager: ObservableObject {
         _ = previewGen.next()
         _ = originalGen.next()
         persistBoxes()
+        scheduleSidecarEditsSave()
+    }
+
+    public func rippleMoveBox(at index: Int, deltaRow: Int) {
+        guard let m = meta, boxes.indices.contains(index), deltaRow != 0 else { return }
+        pushFrameUndoSnapshot()
+        let trackedID = selectedBoxID ?? boxes[index].id
+        for i in index..<boxes.count {
+            let len = boxes[i].r1 - boxes[i].r0
+            let maxR0 = max(0, m.rows - len)
+            let newR0 = min(max(0, boxes[i].r0 + deltaRow), maxR0)
+            boxes[i].r0 = newR0
+            boxes[i].r1 = min(m.rows, newR0 + len)
+        }
+        sortBoxesPreservingEdits(trackingBoxID: trackedID)
+        boxesDirty = true
+        previewerSignature = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
+        persistBoxes()
+    }
+
+    public func updateBoxVerticalCrop(at index: Int, c0: Int, c1: Int) {
+        guard let m = meta, boxes.indices.contains(index) else { return }
+        let minSpan = min(64, m.cols)
+        let clampedC0 = max(0, min(c0, m.cols - minSpan))
+        let clampedC1 = min(m.cols, max(c1, clampedC0 + minSpan))
+        if boxes[index].c0 == clampedC0 && boxes[index].c1 == clampedC1 { return }
+        pushFrameUndoSnapshot()
+        boxes[index].c0 = clampedC0
+        boxes[index].c1 = clampedC1
+        boxesDirty = true
+        previewerSignature = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
+        persistBoxes()
+    }
+
+    public func applyRollEdgeInset(_ inset: Int) {
+        guard let m = meta else {
+            rollEdgeInset = max(0, inset)
+            return
+        }
+        let minSpan = min(64, m.cols)
+        let maxInset = max(0, (m.cols - minSpan) / 2)
+        let clamped = max(0, min(inset, maxInset))
+        let targetC0 = clamped
+        let targetC1 = m.cols - clamped
+        let anyChanged = boxes.contains { $0.c0 != targetC0 || $0.c1 != targetC1 }
+        if anyChanged {
+            pushFrameUndoSnapshot()
+            for i in boxes.indices {
+                boxes[i].c0 = targetC0
+                boxes[i].c1 = targetC1
+            }
+            boxesDirty = true
+            previewerSignature = nil
+            _ = previewGen.next()
+            _ = originalGen.next()
+            persistBoxes()
+        }
+        rollEdgeInset = clamped
     }
 
     public func persistBoxes() {
+        sortBoxesPreservingEdits()
         boxesDirty = false
         previewerSignature = nil
         guard !isPlanarRoll, let url = openedURL, let m = meta else { return }
@@ -522,16 +1367,409 @@ public final class RollManager: ObservableObject {
     }
 
     public func resetEditsToBoxCount() {
+        isRestoringEdits = true
         frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
+        isRestoringEdits = false
         selectedFrameIndices = boxes.isEmpty ? [] : [0]
         primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
         originalAdjustImages = [:]
         _ = originalGen.next()
     }
 
+    // MARK: - Undo / Redo
+
+    private func currentFrameSnapshot() -> FrameUndoSnapshot {
+        FrameUndoSnapshot(boxes: boxes, frameEdits: frameEdits, selectedBoxIndex: selectedBoxIndex)
+    }
+
+    private func currentAdjustSnapshot() -> AdjustUndoSnapshot {
+        AdjustUndoSnapshot(frameEdits: frameEdits, colourLock: colourLock, colorEngine: engine, anchorBlackPoint: blackPoint)
+    }
+
+    public func recordFrameUndoSnapshot() {
+        pushFrameUndoSnapshot()
+    }
+
+    private func pushFrameUndoSnapshot() {
+        let snap = currentFrameSnapshot()
+        if frameUndoStack.count >= Self.maxUndoDepth {
+            frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        frameUndoStack.append(snap)
+        frameRedoStack.removeAll()
+        syncUndoAvailability()
+    }
+
+    private func pushAdjustUndo(_ snap: AdjustUndoSnapshot) {
+        if adjustUndoStack.count >= Self.maxUndoDepth {
+            adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        adjustUndoStack.append(snap)
+        adjustRedoStack.removeAll()
+        syncUndoAvailability()
+    }
+
+    public func beginContinuousEdit() {
+        if continuousEditDepth == 0 {
+            pendingContinuousAdjustSnapshot = currentAdjustSnapshot()
+        }
+        continuousEditDepth += 1
+    }
+
+    public func commitContinuousEdit() {
+        guard continuousEditDepth > 0 else { return }
+        continuousEditDepth -= 1
+        if continuousEditDepth == 0, let pre = pendingContinuousAdjustSnapshot {
+            pendingContinuousAdjustSnapshot = nil
+            if pre != currentAdjustSnapshot() {
+                pushAdjustUndo(pre)
+            }
+        }
+    }
+
+    public func undoFrames() {
+        guard let snap = frameUndoStack.popLast() else { return }
+        let redoSnap = currentFrameSnapshot()
+        if frameRedoStack.count >= Self.maxUndoDepth {
+            frameRedoStack.removeFirst(frameRedoStack.count - Self.maxUndoDepth + 1)
+        }
+        frameRedoStack.append(redoSnap)
+        applyFrameSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    public func redoFrames() {
+        guard let snap = frameRedoStack.popLast() else { return }
+        let undoSnap = currentFrameSnapshot()
+        if frameUndoStack.count >= Self.maxUndoDepth {
+            frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        frameUndoStack.append(undoSnap)
+        applyFrameSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    private func applyFrameSnapshot(_ snap: FrameUndoSnapshot) {
+        isRestoringEdits = true
+        boxes = snap.boxes
+        frameEdits = Self.resizedEdits(snap.frameEdits, toCount: snap.boxes.count)
+        isRestoringEdits = false
+
+        isSyncingBoxSelection = true
+        if let idx = snap.selectedBoxIndex, boxes.indices.contains(idx) {
+            selectedBoxIndex = idx
+            selectedBoxID = boxes[idx].id
+        } else if !boxes.isEmpty {
+            selectedBoxIndex = 0
+            selectedBoxID = boxes[0].id
+        } else {
+            selectedBoxIndex = nil
+            selectedBoxID = nil
+        }
+        isSyncingBoxSelection = false
+
+        let validSel = Set(selectedFrameIndices.filter { boxes.indices.contains($0) })
+        if validSel.isEmpty {
+            selectedFrameIndices = boxes.isEmpty ? [] : [selectedBoxIndex ?? 0]
+        } else {
+            selectedFrameIndices = validSel
+        }
+        if let p = primarySelectedFrameIndex, !boxes.indices.contains(p) {
+            primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+        }
+
+        boxesDirty = true
+        previewer = nil
+        previewerSignature = nil
+        adjustImages = [:]
+        originalAdjustImages = [:]
+        _ = previewGen.next()
+        _ = originalGen.next()
+        persistBoxes()
+        scheduleSidecarEditsSave()
+    }
+
+    public func undoAdjust() {
+        guard let snap = adjustUndoStack.popLast() else { return }
+        let redoSnap = currentAdjustSnapshot()
+        if adjustRedoStack.count >= Self.maxUndoDepth {
+            adjustRedoStack.removeFirst(adjustRedoStack.count - Self.maxUndoDepth + 1)
+        }
+        adjustRedoStack.append(redoSnap)
+        applyAdjustSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    public func redoAdjust() {
+        guard let snap = adjustRedoStack.popLast() else { return }
+        let undoSnap = currentAdjustSnapshot()
+        if adjustUndoStack.count >= Self.maxUndoDepth {
+            adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        adjustUndoStack.append(undoSnap)
+        applyAdjustSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    private func applyAdjustSnapshot(_ snap: AdjustUndoSnapshot) {
+        let needsRebuild = (engine != snap.colorEngine || blackPoint != snap.anchorBlackPoint)
+        let lockChanged = (colourLock != snap.colourLock)
+
+        isApplyingUndoRedo = true
+        isApplyingInferredSelection = true
+        isRestoringEdits = true
+        frameEdits = Self.resizedEdits(snap.frameEdits, toCount: boxes.count)
+        colourLock = snap.colourLock
+        engine = snap.colorEngine
+        blackPoint = snap.anchorBlackPoint
+        isRestoringEdits = false
+        isApplyingInferredSelection = false
+        isApplyingUndoRedo = false
+
+        originalAdjustImages = [:]
+        _ = originalGen.next()
+        scheduleSidecarEditsSave()
+
+        if needsRebuild {
+            previewer = nil
+            previewerSignature = nil
+            adjustImages = [:]
+            _ = previewGen.next()
+        } else {
+            if lockChanged {
+                previewer?.setColourLock(colourLock)
+            }
+            if previewer != nil {
+                refreshAllPreviews()
+                if showOriginal {
+                    ensureOriginalPreviewsLoaded()
+                }
+            }
+        }
+    }
+
+    // MARK: - Copy / Paste Grade & Multi-Selection Adjust Helpers
+
+    public func copyGradeFromSelection() {
+        let valid = selectedFrameIndices.filter { $0 >= 0 && $0 < frameEdits.count }.sorted()
+        guard let idx = (primarySelectedFrameIndex.flatMap { valid.contains($0) ? $0 : nil }) ?? valid.first else { return }
+        let edit = frameEdits[idx]
+        copiedGrade = GradeClipboard(adjust: edit.adjust, orient: edit.orient, skip: edit.skip)
+    }
+
+    public func pasteGradeToSelection(colourOnly: Bool = false) {
+        guard let clip = copiedGrade, !selectedFrameIndices.isEmpty else { return }
+        applyEditToSelection { edit in
+            edit.adjust = clip.adjust
+            if !colourOnly {
+                edit.orient = clip.orient
+                edit.skip = clip.skip
+            }
+        }
+    }
+
+    private static func fieldRange(for field: AdjustField) -> ClosedRange<Int32> {
+        switch field {
+        case .cyan, .magenta, .yellow, .density, .contrast:
+            return -500...500
+        case .saturation:
+            return -5...5
+        case .sharpness:
+            return 0...200
+        }
+    }
+
+    private static func defaultFieldValue(for field: AdjustField) -> Int {
+        field == .sharpness ? Int(FrameEdit.defaultSharpness) : 0
+    }
+
+    private static func value(for field: AdjustField, in edit: FrameEdit) -> Int {
+        switch field {
+        case .cyan: return Int(edit.adjust.red)
+        case .magenta: return Int(edit.adjust.green)
+        case .yellow: return Int(edit.adjust.blue)
+        case .density: return Int(edit.adjust.brightness)
+        case .contrast: return Int(edit.adjust.contrast)
+        case .saturation: return Int(edit.adjust.saturation)
+        case .sharpness: return Int(edit.adjust.sharpness)
+        }
+    }
+
+    private static func setValue(_ val: Int32, for field: AdjustField, in edit: inout FrameEdit) {
+        let r = fieldRange(for: field)
+        let clamped = min(max(val, r.lowerBound), r.upperBound)
+        switch field {
+        case .cyan: edit.adjust.red = clamped
+        case .magenta: edit.adjust.green = clamped
+        case .yellow: edit.adjust.blue = clamped
+        case .density: edit.adjust.brightness = clamped
+        case .contrast: edit.adjust.contrast = clamped
+        case .saturation: edit.adjust.saturation = clamped
+        case .sharpness: edit.adjust.sharpness = clamped
+        }
+    }
+
+    public func selectionFieldState(for field: AdjustField) -> SelectionValueState {
+        let valid = selectedFrameIndices.filter { $0 >= 0 && $0 < frameEdits.count }.sorted()
+        guard !valid.isEmpty else {
+            return .uniform(Self.defaultFieldValue(for: field))
+        }
+        let primary = (primarySelectedFrameIndex.flatMap { valid.contains($0) ? $0 : nil }) ?? valid[0]
+        let primaryVal = Self.value(for: field, in: frameEdits[primary])
+        let allSame = valid.allSatisfy { Self.value(for: field, in: frameEdits[$0]) == primaryVal }
+        return allSame ? .uniform(primaryVal) : .mixed(primary: primaryVal)
+    }
+
+    public func nudgeSelectedFrames(field: AdjustField, delta: Int) {
+        guard delta != 0 else { return }
+        applyEditToSelection { edit in
+            let cur = Int32(Self.value(for: field, in: edit))
+            Self.setValue(cur + Int32(delta), for: field, in: &edit)
+        }
+    }
+
+    public func resetSelectedField(_ field: AdjustField) {
+        let def = Int32(Self.defaultFieldValue(for: field))
+        applyEditToSelection { edit in
+            Self.setValue(def, for: field, in: &edit)
+        }
+    }
+
+    // MARK: - Histogram & Neutral WB Eyedropper
+
+    nonisolated public static func computeHistogram(from img: ImageU8) -> HistogramData {
+        let totalPx = img.rows * img.cols
+        guard totalPx > 0, img.channels > 0 else {
+            return HistogramData()
+        }
+        let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
+        var rBins = [Int](repeating: 0, count: 64)
+        var gBins = [Int](repeating: 0, count: 64)
+        var bBins = [Int](repeating: 0, count: 64)
+        var yBins = [Int](repeating: 0, count: 64)
+        var lowClip = 0
+        var highClip = 0
+        var samples = 0
+
+        let ch = img.channels
+        let cols = img.cols
+        let rows = img.rows
+        img.data.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            var y = 0
+            while y < rows {
+                let rowOff = y * cols * ch
+                var x = 0
+                while x < cols {
+                    let off = rowOff + x * ch
+                    let r: Int
+                    let g: Int
+                    let b: Int
+                    let luma: Int
+                    if ch >= 3 {
+                        r = Int(ptr[off])
+                        g = Int(ptr[off + 1])
+                        b = Int(ptr[off + 2])
+                        luma = min(255, (54 * r + 183 * g + 19 * b) >> 8)
+                    } else {
+                        let v = Int(ptr[off])
+                        r = v; g = v; b = v; luma = v
+                    }
+                    rBins[r >> 2] += 1
+                    gBins[g >> 2] += 1
+                    bBins[b >> 2] += 1
+                    yBins[luma >> 2] += 1
+                    if r == 0 && g == 0 && b == 0 { lowClip += 1 }
+                    if r == 255 && g == 255 && b == 255 { highClip += 1 }
+                    samples += 1
+                    x += strideStep
+                }
+                y += strideStep
+            }
+        }
+
+        guard samples > 0 else { return HistogramData() }
+        var peak = 1
+        for i in 0..<64 {
+            peak = max(peak, rBins[i], gBins[i], bBins[i], yBins[i])
+        }
+        let invPeak = 1.0 / Float(peak)
+        return HistogramData(
+            r: rBins.map { Float($0) * invPeak },
+            g: gBins.map { Float($0) * invPeak },
+            b: bBins.map { Float($0) * invPeak },
+            luma: yBins.map { Float($0) * invPeak },
+            clippedLowPct: Double(lowClip) * 100.0 / Double(samples),
+            clippedHighPct: Double(highClip) * 100.0 / Double(samples)
+        )
+    }
+
+    public func applyNeutralEyedropper(normalizedPoint: CGPoint, for index: Int) {
+        guard let prev = previewer, boxes.indices.contains(index) else { return }
+        let crop = makeFrameCrop(at: index)
+        guard let img = try? prev.frameImageU8(index: index, size: "big", crop: crop, original: false, icePreview: icePreviewEnabled),
+              img.rows > 0, img.cols > 0, img.channels >= 3 else {
+            return
+        }
+
+        let nx = min(max(Double(normalizedPoint.x), 0.0), 1.0)
+        let ny = min(max(Double(normalizedPoint.y), 0.0), 1.0)
+        let cx = min(max(Int((nx * Double(img.cols)).rounded(.down)), 0), img.cols - 1)
+        let cy = min(max(Int((ny * Double(img.rows)).rounded(.down)), 0), img.rows - 1)
+
+        let y0 = max(0, cy - 2), y1 = min(img.rows - 1, cy + 2)
+        let x0 = max(0, cx - 2), x1 = min(img.cols - 1, cx + 2)
+        var sumR = 0.0, sumG = 0.0, sumB = 0.0
+        var count = 0
+        for y in y0...y1 {
+            for x in x0...x1 {
+                sumR += Double(img[y, x, 0])
+                sumG += Double(img[y, x, 1])
+                sumB += Double(img[y, x, 2])
+                count += 1
+            }
+        }
+        guard count > 0 else { return }
+
+        let mr = max(sumR / Double(count), 1.0)
+        let mg = max(sumG / Double(count), 1.0)
+        let mb = max(sumB / Double(count), 1.0)
+
+        let lr = 2.2 * log10(mr / 255.0)
+        let lg = 2.2 * log10(mg / 255.0)
+        let lb = 2.2 * log10(mb / 255.0)
+        let lMean = (lr + lg + lb) / 3.0
+
+        let scale = 500.0
+        let dR = Int32(((lMean - lr) * scale).rounded())
+        let dG = Int32(((lMean - lg) * scale).rounded())
+        let dB = Int32(((lMean - lb) * scale).rounded())
+        guard dR != 0 || dG != 0 || dB != 0 else { return }
+
+        if !selectedFrameIndices.contains(index) {
+            selectedFrameIndices = [index]
+            primarySelectedFrameIndex = index
+        }
+        applyEditToSelection { edit in
+            edit.adjust.red = min(max(edit.adjust.red + dR, -500), 500)
+            edit.adjust.green = min(max(edit.adjust.green + dG, -500), 500)
+            edit.adjust.blue = min(max(edit.adjust.blue + dB, -500), 500)
+        }
+    }
+
+    // MARK: - Previewer & Convenience Image Accessors
+
     public func currentPreviewSignature() -> String {
         let boxStr = boxes.map { "\($0.r0),\($0.c0),\($0.r1),\($0.c1)" }.joined(separator: ";")
         return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(rawBorders)|\(blackPoint)|\(boxStr)"
+    }
+
+    private var activePreviewerIfMatching: RollPreviewer? {
+        guard let prev = previewer, previewerSignature == currentPreviewSignature() else {
+            return nil
+        }
+        prev.setColourLock(colourLock)
+        return prev
     }
 
     public func ensurePreviewerReady() {
@@ -608,6 +1846,34 @@ public final class RollManager: ObservableObject {
                 }
             }
         }
+    }
+
+    public func previewImageU8(for index: Int, size: String = "big", original: Bool = false, icePreview: Bool? = nil) -> ImageU8? {
+        guard let prev = previewer, boxes.indices.contains(index) else { return nil }
+        let crop = makeFrameCrop(at: index)
+        let useIce = icePreview ?? icePreviewEnabled
+        return try? prev.frameImageU8(index: index, size: size, crop: crop, original: original, icePreview: useIce)
+    }
+
+    public func previewImage(for index: Int, size: String = "big", original: Bool = false, icePreview: Bool? = nil) -> CGImage? {
+        if let prev = previewer, boxes.indices.contains(index) {
+            let crop = makeFrameCrop(at: index)
+            let useIce = icePreview ?? icePreviewEnabled
+            return try? prev.frameCGImage(index: index, size: size, crop: crop, original: original, icePreview: useIce)
+        }
+        return original ? originalAdjustImages[index] : adjustImages[index]
+    }
+
+    public func loupeImage(for index: Int, icePreview: Bool? = nil) -> CGImage? {
+        guard let prev = previewer, boxes.indices.contains(index) else {
+            return displayImage(for: index)
+        }
+        let crop = makeFrameCrop(at: index)
+        let useIce = icePreview ?? icePreviewEnabled
+        guard let u8 = try? prev.renderFullResForLoupe(index: index, crop: crop, icePreview: useIce) else {
+            return nil
+        }
+        return Output.cgImage(fromRGB8: u8)
     }
 
     public func displayImage(for index: Int) -> CGImage? {
@@ -734,13 +2000,14 @@ public final class RollManager: ObservableObject {
         let sessionGen = rollSessionGen
         let counter = previewGen
         let gen = counter.current()
+        let useIce = icePreviewEnabled
         bgQueue.async { [weak self] in
             var rendered: [Int: CGImage] = [:]
             rendered.reserveCapacity(items.count)
             if items.count == 1 {
                 let (i, crop) = items[0]
                 if counter.current() == gen,
-                   let cg = try? prev.frameCGImage(index: i, size: size, crop: crop, original: false) {
+                   let cg = try? prev.frameCGImage(index: i, size: size, crop: crop, original: false, icePreview: useIce) {
                     rendered[i] = cg
                 }
             } else if items.count > 1 {
@@ -750,7 +2017,7 @@ public final class RollManager: ObservableObject {
                         if counter.current() != gen { return }
                         ParallelContext.withOuterParallelism {
                             let (i, crop) = items[k]
-                            if let cg = try? prev.frameCGImage(index: i, size: size, crop: crop, original: false) {
+                            if let cg = try? prev.frameCGImage(index: i, size: size, crop: crop, original: false, icePreview: useIce) {
                                 lock.lock()
                                 rendered[i] = cg
                                 lock.unlock()
@@ -826,6 +2093,9 @@ public final class RollManager: ObservableObject {
             }
         }
         if changed {
+            if continuousEditDepth == 0 {
+                pushAdjustUndo(currentAdjustSnapshot())
+            }
             frameEdits = edits
         }
     }
@@ -836,6 +2106,7 @@ public final class RollManager: ObservableObject {
         var editsChanged = false
         var needsPreviewRefresh = false
         var invalidatedOriginal = false
+        let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
         for i in selectedFrameIndices where i < edits.count {
             let old = edits[i]
             mutate(&edits[i])
@@ -852,6 +2123,9 @@ public final class RollManager: ObservableObject {
             }
         }
         if editsChanged {
+            if let preSnapshot {
+                pushAdjustUndo(preSnapshot)
+            }
             frameEdits = edits
         }
         if invalidatedOriginal {
@@ -889,8 +2163,60 @@ public final class RollManager: ObservableObject {
         return out
     }
 
+    private func parsedDxOverride(meta m: RollMeta) -> FilmInfo? {
+        let trimmedName = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmedIso = dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let isoVal = UInt32(trimmedIso)
+        if !trimmedName.isEmpty {
+            return FilmInfo(
+                name: trimmedName,
+                iso: isoVal ?? m.dx?.iso ?? 0,
+                product: m.dx?.product ?? 0,
+                generation: m.dx?.generation ?? 0
+            )
+        }
+        if let isoVal {
+            return FilmInfo(
+                name: m.dx?.name,
+                iso: isoVal,
+                product: m.dx?.product ?? 0,
+                generation: m.dx?.generation ?? 0
+            )
+        }
+        return nil
+    }
+
+    private func buildContactSheetHeader(outDir: URL, meta m: RollMeta, dxOverride: FilmInfo?, frameCount: Int) -> ContactSheetHeader {
+        let filmLine: String = {
+            if let name = dxOverride?.name, !name.isEmpty {
+                return dxOverride!.iso > 0 ? "\(name) (\(dxOverride!.iso))" : name
+            }
+            if let dx = m.dx, let name = dx.name, !name.isEmpty {
+                return dx.iso > 0 ? "\(name) (\(dx.iso))" : name
+            }
+            return film.name.uppercased()
+        }()
+        let df = DateFormatter()
+        df.locale = Locale(identifier: "en_US_POSIX")
+        df.dateFormat = "yyyy-MM-dd"
+        return ContactSheetHeader(
+            orderName: outDir.lastPathComponent,
+            filmLine: filmLine,
+            frameCount: frameCount,
+            dateString: df.string(from: Date())
+        )
+    }
+
+    public func cancelExport() {
+        exportCancelFlag?.value = true
+        if isExporting {
+            exportProgressStep = "Cancelling..."
+        }
+    }
+
     public func runExport(requestedOrderName: String?, formats: Set<ExportFormat>, destinationRoot: URL? = nil) {
         guard let m = meta, !isExporting, !isBusy else { return }
+        flushPendingSidecarSave()
         let sessionGen = rollSessionGen
         lastError = nil
         let destRoot = destinationRoot ?? settingsStore.loadSettings().resolvedExportDir
@@ -903,6 +2229,8 @@ public final class RollManager: ObservableObject {
             return
         }
 
+        let cancelFlag = AtomicFlag(false)
+        exportCancelFlag = cancelFlag
         let tempDir = paths.tempDir
         isExporting = true
         exportProgressStep = "Exporting..."
@@ -911,8 +2239,12 @@ public final class RollManager: ObservableObject {
         let crops = makeFrameCrops(forAll: false)
         let env = buildEnv()
         let t0 = Date()
+        let dxOverride = parsedDxOverride(meta: m)
+        let header = buildContactSheetHeader(outDir: outDir, meta: m, dxOverride: dxOverride, frameCount: crops.count)
+        let quality = min(max(jpegQuality, 1), 100)
+        let matchedPreviewer = activePreviewerIfMatching
         let fmtNames = formats.map(\.rawValue).sorted().joined(separator: ",")
-        AppLogger.shared.info("export start outDir=\(outDir.path) frames=\(crops.count) formats=[\(fmtNames)]", category: "image")
+        AppLogger.shared.info("export start outDir=\(outDir.path) frames=\(crops.count) formats=[\(fmtNames)] quality=\(quality)", category: "image")
         let req = ExportRequest(
             ribbonURL: m.ribbon,
             irRibbonURL: m.irRibbon,
@@ -928,13 +2260,21 @@ public final class RollManager: ObservableObject {
             rawBorders: rawBorders,
             lockRollColour: colourLock,
             rawURL: openedURL,
-            baseK: m.baseK
+            baseK: m.baseK,
+            jpegQuality: quality,
+            dxFilmOverride: dxOverride,
+            contactHeader: header
         )
 
         bgQueue.async { [weak self] in
             AppPaths.clearTempDir(tempDir, full: false)
             do {
-                let files = try RollEngine.exportFrames(env: env, req: req) { step, frac in
+                let files = try RollEngine.exportFrames(
+                    env: env,
+                    req: req,
+                    previewer: matchedPreviewer,
+                    cancel: cancelFlag
+                ) { step, frac in
                     Task { @MainActor [weak self] in
                         guard let self, self.rollSessionGen == sessionGen else { return }
                         self.exportProgressStep = step
@@ -942,14 +2282,12 @@ public final class RollManager: ObservableObject {
                     }
                 }
                 let cs = formats.contains(.contact) ? outDir.appendingPathComponent("contact_sheet.jpg") : nil
-                var csCG: CGImage?
-                if let cs, let src = CGImageSourceCreateWithURL(cs as CFURL, nil) {
-                    csCG = CGImageSourceCreateImageAtIndex(src, 0, nil)
-                }
+                let csCG = cs.flatMap { Self.loadCGImageUncached(from: $0) }
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "export finished in %.2fs frames=%d dir=%@", dt, files.count, outDir.lastPathComponent), category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.exportCancelFlag = nil
                     self.exportedFrames = files
                     self.exportedOrderDir = outDir
                     self.contactSheetURL = cs
@@ -959,10 +2297,21 @@ public final class RollManager: ObservableObject {
                     self.exportProgressFraction = 1.0
                     self.onExportComplete?()
                 }
+            } catch PakonImageError.cancelled {
+                AppLogger.shared.info("export cancelled", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.exportCancelFlag = nil
+                    self.isExporting = false
+                    self.exportProgressStep = "Cancelled"
+                    self.exportProgressFraction = 0.0
+                    self.lastError = nil
+                }
             } catch {
                 AppLogger.shared.error("export failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.exportCancelFlag = nil
                     self.isExporting = false
                     self.lastError = error.localizedDescription
                 }
@@ -984,6 +2333,7 @@ public final class RollManager: ObservableObject {
         contactSheetURL: URL? = nil,
         contactSheetImage: CGImage? = nil
     ) {
+        isRestoringEdits = true
         self.openedURL = openedURL
         self.inferredFilm = inferredFilm
         self.meta = meta
@@ -1008,5 +2358,7 @@ public final class RollManager: ObservableObject {
             self.contactSheetImage = nil
         }
         self.previewerSignature = currentPreviewSignature()
+        isRestoringEdits = false
+        resetUndoHistory()
     }
 }
