@@ -942,4 +942,108 @@ struct AppTests {
         }
         #expect(zeroRows == 0)
     }
+
+    @Test("LivePreviewPump coalesces rapid bursts, converges trailing edge to 500, and respects cancel")
+    func livePreviewPumpCoalescesAndCancels() throws {
+        final class CounterState: @unchecked Sendable {
+            let lock = NSLock()
+            var latestInput: UInt64 = 0
+            var rendered: [UInt64] = []
+        }
+
+        let queue = DispatchQueue(label: "test.live.pump.coalesce")
+        let state = CounterState()
+        let converged = DispatchSemaphore(value: 0)
+
+        let pump = LivePreviewPump(renderQueue: queue, minFrameIntervalNs: 16_000_000) { ack in
+            let current: UInt64 = {
+                state.lock.lock()
+                defer { state.lock.unlock() }
+                let s = state.latestInput
+                state.rendered.append(s)
+                return s
+            }()
+            if current == 500 {
+                converged.signal()
+            }
+            ack(current)
+        }
+
+        for s: UInt64 in 1...500 {
+            state.lock.lock()
+            state.latestInput = s
+            state.lock.unlock()
+            pump.notify(seq: s)
+        }
+
+        #expect(converged.wait(timeout: .now() + 2.0) == .success)
+
+        let renderedAfterBurst: [UInt64] = {
+            state.lock.lock()
+            defer { state.lock.unlock() }
+            return state.rendered
+        }()
+        #expect(renderedAfterBurst.count < 50)
+        #expect(renderedAfterBurst.last == 500)
+        #expect(pump.renderedSeq == 500)
+
+        // Nil-render ack(0) must still advance renderedSeq to attemptedSeq so it never spins.
+        let nilState = CounterState()
+        let nilDone = DispatchSemaphore(value: 0)
+        let nilPump = LivePreviewPump(renderQueue: queue, minFrameIntervalNs: 1_000_000) { ack in
+            nilState.lock.lock()
+            nilState.rendered.append(0)
+            nilState.lock.unlock()
+            ack(0)
+            nilDone.signal()
+        }
+        nilPump.notify(seq: 7)
+        #expect(nilDone.wait(timeout: .now() + 1.0) == .success)
+        Thread.sleep(forTimeInterval: 0.03)
+        let nilRenderCount: Int = {
+            nilState.lock.lock()
+            defer { nilState.lock.unlock() }
+            return nilState.rendered.count
+        }()
+        #expect(nilRenderCount == 1)
+        #expect(nilPump.renderedSeq == 7)
+
+        // cancel() must cancel any scheduled pace work item and block future deliveries.
+        let cancelState = CounterState()
+        let firstDone = DispatchSemaphore(value: 0)
+        let cancelPump = LivePreviewPump(renderQueue: queue, minFrameIntervalNs: 50_000_000) { ack in
+            cancelState.lock.lock()
+            let seq = cancelState.latestInput
+            cancelState.rendered.append(seq)
+            cancelState.lock.unlock()
+            ack(seq)
+            if seq == 1 {
+                firstDone.signal()
+            }
+        }
+        cancelState.lock.lock()
+        cancelState.latestInput = 1
+        cancelState.lock.unlock()
+        cancelPump.notify(seq: 1)
+        #expect(firstDone.wait(timeout: .now() + 1.0) == .success)
+
+        // Notify inside the 50 ms pacing window so a paceWorkItem is scheduled, then cancel immediately.
+        cancelState.lock.lock()
+        cancelState.latestInput = 2
+        cancelState.lock.unlock()
+        cancelPump.notify(seq: 2)
+        cancelPump.cancel()
+        cancelState.lock.lock()
+        cancelState.latestInput = 3
+        cancelState.lock.unlock()
+        cancelPump.notify(seq: 3)
+
+        Thread.sleep(forTimeInterval: 0.08)
+        let renderedAfterCancel: [UInt64] = {
+            cancelState.lock.lock()
+            defer { cancelState.lock.unlock() }
+            return cancelState.rendered
+        }()
+        #expect(renderedAfterCancel == [1])
+    }
 }

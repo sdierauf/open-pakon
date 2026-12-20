@@ -1342,6 +1342,159 @@ struct ImageTests {
         #expect(incSnap.image == freshSnap.image)
     }
 
+    @Test func liveStripIncrementalSlideMatchesFreshRender() throws {
+        let width = 200
+        let rowSamples = width * 3
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: false,
+            grey: false,
+            negMatrix: nil
+        )
+
+        func makeRows(count: Int, basePixel: (UInt16, UInt16, UInt16), borderPixel: (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let isBorder = px < 5
+                    let r = (isBorder ? borderPixel.0 : basePixel.0) & ~1
+                    let g = (isBorder ? borderPixel.1 : basePixel.1) & ~1
+                    let b = (isBorder ? borderPixel.2 : basePixel.2) & ~1
+                    let w0 = (px == 0) ? (r | 1) : r
+                    for w in [w0, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        let chunk1 = makeRows(count: 24, basePixel: (20000, 16000, 12000), borderPixel: (20000, 16000, 12000))
+        let chunk2 = makeRows(count: 4, basePixel: (28000, 22000, 17000), borderPixel: (10000, 25000, 18000))
+
+        let liveInc = LiveStrip(config: cfg)
+        liveInc.push(chunk1)
+        let snap1 = try #require(liveInc.snapshotU8())
+        liveInc.push(chunk2)
+        let incSnap = try #require(liveInc.snapshotU8())
+
+        let liveFresh = LiveStrip(config: cfg)
+        liveFresh.push(chunk1)
+        liveFresh.push(chunk2)
+        let freshSnap = try #require(liveFresh.snapshotU8())
+
+        #expect(incSnap.image.cols == snap1.image.cols + 4)
+        #expect(incSnap.image == freshSnap.image)
+        // Confirm incremental tail columns reflect chunk2's distinct interior pixel values
+        let tailCol = incSnap.image.cols - 1
+        #expect(incSnap.image[0, tailCol, 0] == UInt8(28000 >> 8))
+        #expect(incSnap.image[0, tailCol, 1] == UInt8(22000 >> 8))
+        #expect(incSnap.image[0, tailCol, 2] == UInt8(17000 >> 8))
+    }
+
+    @Test func liveStripOnUpdateCallbackAndNonDeadlock() throws {
+        final class CallbackState: @unchecked Sendable {
+            let lock = NSLock()
+            var events: [(callbackSeq: UInt64, stripSeq: UInt64, snapSeq: UInt64?, snapCols: Int?)] = []
+        }
+
+        let width = 2000
+        let rowSamples = 8000
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: true,
+            isNegative: true,
+            grey: false,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+        let strip = LiveStrip(config: cfg)
+        let state = CallbackState()
+
+        strip.setOnUpdate { callbackSeq in
+            // Re-entering strip.seq and strip.snapshotU8() inside the callback
+            // must not deadlock (LiveStrip.lock is released before invocation).
+            let observedSeq = strip.seq
+            let snap = strip.snapshotU8()
+            state.lock.lock()
+            state.events.append((callbackSeq, observedSeq, snap?.seq, snap?.image.cols))
+            state.lock.unlock()
+        }
+
+        func makeRows(count: Int) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let r: UInt16 = 20000 & ~1
+                    let g: UInt16 = 16000 & ~1
+                    let b: UInt16 = 12000 & ~1
+                    let w0 = (px == 0) ? (r | 1) : r
+                    for w in [w0, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+                for _ in 0..<width {
+                    var ir: UInt16 = 0
+                    withUnsafeBytes(of: &ir) { data.append(contentsOf: $0) }
+                }
+            }
+            return data
+        }
+
+        func eventCount() -> Int {
+            state.lock.lock()
+            defer { state.lock.unlock() }
+            return state.events.count
+        }
+
+        // Prime marker lock and trilinear history (histCap = 17 for width = 2000).
+        strip.push(makeRows(count: 16))
+        #expect(strip.seq == 0)
+        #expect(eventCount() == 0)
+
+        // Row 17 writes column 0 (filled == 1 < 4): still 0 callbacks.
+        strip.push(makeRows(count: 1))
+        #expect(strip.seq == 1)
+        #expect(eventCount() == 0)
+
+        // Chunks that do not cross a ds = 10 boundary (regRowIdx 1..9): 0 callbacks.
+        strip.push(makeRows(count: 4))
+        strip.push(makeRows(count: 5))
+        #expect(strip.seq == 1)
+        #expect(eventCount() == 0)
+
+        // Crossing ds boundaries at rows 10 and 20 leaves filled == 3 (< 4): 0 callbacks.
+        strip.push(makeRows(count: 20))
+        #expect(strip.seq == 3)
+        #expect(eventCount() == 0)
+
+        // 200-row burst (regRowIdx 30..229 -> 20 columns, filled == 23 >= 4):
+        // callback fires exactly once with the final seq.
+        strip.push(makeRows(count: 200))
+        #expect(strip.seq == 23)
+        state.lock.lock()
+        let burstEvents = state.events
+        state.lock.unlock()
+        #expect(burstEvents.count == 1)
+        let ev = try #require(burstEvents.first)
+        #expect(ev.callbackSeq == 23)
+        #expect(ev.stripSeq == 23)
+        #expect(ev.snapSeq == 23)
+        #expect(ev.snapCols == 23)
+
+        // Advance past row 230 (fires once at seq 24), then push chunks not crossing ds = 10
+        // while filled >= 4: callback count must remain unchanged.
+        strip.push(makeRows(count: 1))
+        #expect(strip.seq == 24)
+        #expect(eventCount() == 2)
+        strip.push(makeRows(count: 4))
+        strip.push(makeRows(count: 5))
+        #expect(strip.seq == 24)
+        #expect(eventCount() == 2)
+    }
+
     @Test func contactSheetHeaderAddsHeightAndSingleIccProfile() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-cs-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: dir) }

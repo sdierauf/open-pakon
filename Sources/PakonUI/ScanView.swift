@@ -223,39 +223,10 @@ public struct ScanView: View {
                     batchCompleteBanner(for: completedURL)
                 }
 
-                BrutalCard("Live Strip Preview") {
-                    if let cg = scanner.liveImage {
-                        ScrollViewReader { proxy in
-                            ScrollView(.horizontal) {
-                                HStack(spacing: 0) {
-                                    Image(decorative: cg, scale: 1.0)
-                                        .resizable()
-                                        .aspectRatio(contentMode: .fit)
-                                        .frame(height: 280)
-                                    Color.clear
-                                        .frame(width: 1, height: 280)
-                                        .id("live-tail")
-                                }
-                            }
-                            .frame(minHeight: 260, maxHeight: 300)
-                            .onChange(of: scanner.liveSeq) { _, _ in
-                                proxy.scrollTo("live-tail", anchor: .trailing)
-                            }
-                        }
-                        .background(Color.black)
-                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))
-                    } else {
-                        ZStack {
-                            Rectangle()
-                                .fill(BrutalTheme.surface2)
-                                .frame(minHeight: 260, maxHeight: 300)
-                            Text(scanner.operation == .scanning ? "Waiting for film rows..." : "Live rolling strip appears here during scan")
-                                .font(.system(size: 12, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
-                        }
-                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))
-                    }
-                }
+                LiveStripPreviewCard(
+                    livePreview: scanner.livePreview,
+                    isScanning: scanner.operation == .scanning
+                )
 
                 BrutalDisclosureCard("Hardware Log", badge: latestLogSnippet, isExpanded: $local.logExpanded) {
                     VStack(alignment: .leading, spacing: 8) {
@@ -537,6 +508,47 @@ public struct ScanView: View {
                         scanner.loadDefaultFirmware(pakfwURL: u)
                     }
                 }
+            }
+        }
+    }
+}
+
+private struct LiveStripPreviewCard: View {
+    @ObservedObject var livePreview: LivePreviewState
+    let isScanning: Bool
+
+    var body: some View {
+        BrutalCard("Live Strip Preview") {
+            if let cg = livePreview.image {
+                ScrollViewReader { proxy in
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 0) {
+                            Image(decorative: cg, scale: 1.0)
+                                .resizable()
+                                .aspectRatio(contentMode: .fit)
+                                .frame(height: 280)
+                            Color.clear
+                                .frame(width: 1, height: 280)
+                                .id("live-tail")
+                        }
+                    }
+                    .frame(minHeight: 260, maxHeight: 300)
+                    .onChange(of: livePreview.seq) { _, _ in
+                        proxy.scrollTo("live-tail", anchor: .trailing)
+                    }
+                }
+                .background(Color.black)
+                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))
+            } else {
+                ZStack {
+                    Rectangle()
+                        .fill(BrutalTheme.surface2)
+                        .frame(minHeight: 260, maxHeight: 300)
+                    Text(isScanning ? "Waiting for film rows..." : "Live rolling strip appears here during scan")
+                        .font(.system(size: 12, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+                }
+                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))
             }
         }
     }

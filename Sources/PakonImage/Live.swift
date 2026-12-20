@@ -42,7 +42,11 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         return try! Table3D.fromU8(n: 52, bytes: data)
     }()
 
-    private static let balanceCacheInterval: UInt64 = 8
+    private static func balanceCacheInterval(forCols cols: Int) -> UInt64 {
+        if cols < 64 { return 8 }
+        if cols < 256 { return 24 }
+        return 48
+    }
 
     private struct LiveAnselCache {
         let id: UInt64
@@ -80,9 +84,11 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     private var geometryGen: UInt64 = 0
     private var cachedAnsel: LiveAnselCache?
     private var cachedAnselSeq: UInt64 = 0
+    private var onUpdateHandler: (@Sendable (UInt64) -> Void)?
 
     // Guarded exclusively by renderLock (never acquired while holding `lock`).
     private var renderedCanvas: [UInt8] = []
+    private var renderScratch: [UInt16] = []
     private var lastRenderedCols: Int = 0
     private var lastRenderedH: Int = 0
     private var lastRenderedTotal: UInt64 = 0
@@ -94,6 +100,12 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return _seq
+    }
+
+    public func setOnUpdate(_ handler: (@Sendable (UInt64) -> Void)?) {
+        lock.lock()
+        onUpdateHandler = handler
+        lock.unlock()
     }
 
     public init(config: LiveConfig = LiveConfig()) {
@@ -212,7 +224,13 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     public func push(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
         lock.lock()
-        defer { lock.unlock() }
+        var unlocked = false
+        defer {
+            if !unlocked {
+                lock.unlock()
+            }
+        }
+        let prevSeq = _seq
 
         if cfg.rowSamples == 0 {
             guard autoDetect else {
@@ -375,6 +393,18 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         } else if cursor > 0 {
             pending.removeSubrange(pending.startIndex..<(pending.startIndex + cursor))
         }
+
+        let callback: ((@Sendable (UInt64) -> Void), UInt64)?
+        if _seq != prevSeq && filled >= 4, let handler = onUpdateHandler {
+            callback = (handler, _seq)
+        } else {
+            callback = nil
+        }
+        unlocked = true
+        lock.unlock()
+        if let (handler, newSeq) = callback {
+            handler(newSeq)
+        }
     }
 
     private func pushRowBytes(_ srcBytes: UnsafeRawPointer) {
@@ -435,75 +465,155 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     public func snapshotU8() -> (image: ImageU8, seq: UInt64)? {
         renderLock.lock()
         defer { renderLock.unlock() }
+        guard let state = updateRenderedCanvasLocked() else { return nil }
+        return (makeImageU8FromCanvas(hh: state.hh, cols: state.cols), state.seq)
+    }
 
-        lock.lock()
-        let cols = filled
-        let hh = h
-        let curSeq = _seq
-        let curGen = geometryGen
-        let curTotal = totalColsWritten
-        if cols < 4 || hh == 0 {
-            lock.unlock()
-            return nil
+    private func runRowWork(rows: Int, workPixels: Int, _ body: (Range<Int>) -> Void) {
+        if workPixels < 16_384 {
+            body(0..<rows)
+        } else {
+            parallelRowRanges(rows, body)
         }
-        let isNeg = cfg.isNegative
-        let isGrey = cfg.grey
-        let negMat = cfg.negMatrix
-        let reusableAnsel: LiveAnselCache? = {
-            guard isNeg, let a = cachedAnsel, curSeq &- cachedAnselSeq < Self.balanceCacheInterval else { return nil }
-            return a
-        }()
+    }
 
-        let delta64 = curTotal &- lastRenderedTotal
-        let canReuseCanvas = curGen == lastRenderedGen
-            && hh == lastRenderedH
-            && lastRenderedCols > 0
-            && renderedCanvas.count == hh * Self.maxCols * 3
-
-        if canReuseCanvas,
-           delta64 == 0,
-           lastRenderedCols == cols,
-           (!isNeg || reusableAnsel?.id == lastRenderedAnselID) {
-            lock.unlock()
-            return (makeImageU8FromCanvas(hh: hh, cols: cols), curSeq)
+    private func renderOemScpSlice(
+        rgb: ImageU16,
+        matrix: Matrix3x10,
+        lut: [Float],
+        ansel: LiveAnselCache,
+        grey: Bool,
+        slicePixels: Int
+    ) -> ImageU16 {
+        let run: () -> ImageU16 = {
+            Colour.renderOemScp(
+                rgb: rgb,
+                matrix: matrix,
+                lut: lut,
+                table: Self.cachedRpdTable,
+                scpU: ansel.scpU,
+                bal: ansel.bal,
+                grey: grey,
+                preferGPU: true
+            )
         }
+        return slicePixels < 16_384 ? ParallelContext.withOuterParallelism(run) : run()
+    }
 
-        let isIncremental = canReuseCanvas
-            && isNeg
-            && reusableAnsel != nil
-            && reusableAnsel!.id == lastRenderedAnselID
-            && delta64 > 0
-            && delta64 < UInt64(cols)
+    private func updateRenderedCanvasLocked() -> (hh: Int, cols: Int, seq: UInt64)? {
+        var minScratchSamples = Self.maxCols * max(lastRenderedH, Self.targetHeight) * 3
+        let cols: Int
+        let hh: Int
+        let curSeq: UInt64
+        let curGen: UInt64
+        let curTotal: UInt64
+        let isNeg: Bool
+        let isGrey: Bool
+        let negMat: Matrix3x10?
+        let reusableAnsel: LiveAnselCache?
+        let isIncremental: Bool
+        let copyCols: Int
+        let colStride: Int
 
-        let copyCols = isIncremental ? Int(delta64) : cols
-        let oldestCol = filled < Self.maxCols ? 0 : head
-        let startCol = (oldestCol + (cols - copyCols)) % Self.maxCols
-        let firstCols = min(copyCols, Self.maxCols - startCol)
-        let secondCols = copyCols - firstCols
-        let colStride = hh * 3
-        let totalSamples = copyCols * colStride
-        var scratch = [UInt16](unsafeUninitializedCapacity: totalSamples) { _, initializedCount in
-            initializedCount = totalSamples
-        }
-        ring.withUnsafeBufferPointer { src in
-            scratch.withUnsafeMutableBufferPointer { dst in
-                guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
-                let firstSamples = firstCols * colStride
-                memcpy(dBase, sBase.advanced(by: startCol * colStride), firstSamples * MemoryLayout<UInt16>.stride)
-                if secondCols > 0 {
-                    let secondSamples = secondCols * colStride
-                    memcpy(dBase.advanced(by: firstSamples), sBase, secondSamples * MemoryLayout<UInt16>.stride)
+        while true {
+            if renderScratch.count < minScratchSamples {
+                renderScratch = [UInt16](unsafeUninitializedCapacity: minScratchSamples) { _, initializedCount in
+                    initializedCount = minScratchSamples
                 }
             }
-        }
-        lock.unlock()
 
+            lock.lock()
+            let curCols = filled
+            let curH = h
+            let seqNow = _seq
+            let genNow = geometryGen
+            let totalNow = totalColsWritten
+            if curCols < 4 || curH == 0 {
+                lock.unlock()
+                return nil
+            }
+            let negNow = cfg.isNegative
+            let greyNow = cfg.grey
+            let matNow = cfg.negMatrix
+            let cacheInterval = Self.balanceCacheInterval(forCols: curCols)
+            let anselNow: LiveAnselCache? = {
+                guard negNow, let a = cachedAnsel, seqNow &- cachedAnselSeq < cacheInterval else { return nil }
+                return a
+            }()
+
+            let delta64 = totalNow &- lastRenderedTotal
+            let canReuseCanvas = genNow == lastRenderedGen
+                && curH == lastRenderedH
+                && lastRenderedCols > 0
+                && renderedCanvas.count == curH * Self.maxCols * 3
+
+            if canReuseCanvas,
+               delta64 == 0,
+               lastRenderedCols == curCols,
+               (!negNow || anselNow?.id == lastRenderedAnselID) {
+                lock.unlock()
+                return (hh: curH, cols: curCols, seq: seqNow)
+            }
+
+            let incrementalNow: Bool
+            if canReuseCanvas, delta64 > 0, delta64 < UInt64(curCols) {
+                if negNow {
+                    incrementalNow = anselNow != nil && anselNow!.id == lastRenderedAnselID
+                } else {
+                    incrementalNow = lastRenderedAnselID == 0
+                }
+            } else {
+                incrementalNow = false
+            }
+
+            let copyCount = incrementalNow ? Int(delta64) : curCols
+            let stride = curH * 3
+            let totalSamples = copyCount * stride
+            if totalSamples > renderScratch.count {
+                minScratchSamples = Self.maxCols * stride
+                lock.unlock()
+                continue
+            }
+
+            let oldestCol = filled < Self.maxCols ? 0 : head
+            let startCol = (oldestCol + (curCols - copyCount)) % Self.maxCols
+            let firstCols = min(copyCount, Self.maxCols - startCol)
+            let secondCols = copyCount - firstCols
+            ring.withUnsafeBufferPointer { src in
+                renderScratch.withUnsafeMutableBufferPointer { dst in
+                    guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
+                    let firstSamples = firstCols * stride
+                    memcpy(dBase, sBase.advanced(by: startCol * stride), firstSamples * MemoryLayout<UInt16>.stride)
+                    if secondCols > 0 {
+                        let secondSamples = secondCols * stride
+                        memcpy(dBase.advanced(by: firstSamples), sBase, secondSamples * MemoryLayout<UInt16>.stride)
+                    }
+                }
+            }
+            lock.unlock()
+
+            cols = curCols
+            hh = curH
+            curSeq = seqNow
+            curGen = genNow
+            curTotal = totalNow
+            isNeg = negNow
+            isGrey = greyNow
+            negMat = matNow
+            reusableAnsel = anselNow
+            isIncremental = incrementalNow
+            copyCols = copyCount
+            colStride = stride
+            break
+        }
+
+        let slicePixels = copyCols * hh
         var u16 = ImageU16(uninitializedRows: hh, cols: copyCols, channels: 3)
-        scratch.withUnsafeBufferPointer { src in
+        renderScratch.withUnsafeBufferPointer { src in
             u16.data.withUnsafeMutableBufferPointer { dst in
                 guard let sBase = src.baseAddress, let dBase = dst.baseAddress else { return }
                 let rowStride = copyCols * 3
-                parallelRowRanges(hh) { yRange in
+                runRowWork(rows: hh, workPixels: slicePixels) { yRange in
                     for y in yRange {
                         let sRowOff = y * 3
                         let dRowOff = y * rowStride
@@ -519,19 +629,25 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
             }
         }
 
-        if isIncremental, let ansel = reusableAnsel {
-            let mat = negMat ?? Colour.psi24NegMatrixDefault()
-            let lut = Colour.cachedC41Lut
-            let rendered = Colour.renderOemScp(
-                rgb: u16,
-                matrix: mat,
-                lut: lut,
-                table: Self.cachedRpdTable,
-                scpU: ansel.scpU,
-                bal: ansel.bal,
-                grey: isGrey,
-                preferGPU: true
-            )
+        if isIncremental {
+            let rendered: ImageU16
+            let anselID: UInt64
+            if isNeg, let ansel = reusableAnsel {
+                let mat = negMat ?? Colour.psi24NegMatrixDefault()
+                let lut = Colour.cachedC41Lut
+                rendered = renderOemScpSlice(
+                    rgb: u16,
+                    matrix: mat,
+                    lut: lut,
+                    ansel: ansel,
+                    grey: isGrey,
+                    slicePixels: slicePixels
+                )
+                anselID = ansel.id
+            } else {
+                rendered = u16
+                anselID = 0
+            }
             let delta = copyCols
             let newCols = min(lastRenderedCols + delta, Self.maxCols)
             let dropCols = max(0, lastRenderedCols + delta - Self.maxCols)
@@ -540,10 +656,11 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
             let dstRowStride = Self.maxCols * 3
             let dropBytes = dropCols * 3
             let keepBytes = keepCols * 3
+            let canvasWorkPixels = (dropBytes > 0 ? newCols : delta) * hh
             rendered.data.withUnsafeBufferPointer { sBuf in
                 renderedCanvas.withUnsafeMutableBufferPointer { dBuf in
                     guard let sBase = sBuf.baseAddress, let dBase = dBuf.baseAddress else { return }
-                    parallelRowRanges(hh) { yRange in
+                    runRowWork(rows: hh, workPixels: canvasWorkPixels) { yRange in
                         for y in yRange {
                             let dRow = dBase.advanced(by: y * dstRowStride)
                             if dropBytes > 0 && keepBytes > 0 {
@@ -562,8 +679,8 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
             lastRenderedH = hh
             lastRenderedTotal = curTotal
             lastRenderedGen = curGen
-            lastRenderedAnselID = ansel.id
-            return (makeImageU8FromCanvas(hh: hh, cols: newCols), curSeq)
+            lastRenderedAnselID = anselID
+            return (hh: hh, cols: newCols, seq: curSeq)
         }
 
         let rendered: ImageU16
@@ -592,15 +709,13 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
                 lock.unlock()
                 ansel = computed
             }
-            rendered = Colour.renderOemScp(
+            rendered = renderOemScpSlice(
                 rgb: u16,
                 matrix: mat,
                 lut: lut,
-                table: Self.cachedRpdTable,
-                scpU: ansel.scpU,
-                bal: ansel.bal,
+                ansel: ansel,
                 grey: isGrey,
-                preferGPU: true
+                slicePixels: slicePixels
             )
             anselID = ansel.id
         }
@@ -614,7 +729,7 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         rendered.data.withUnsafeBufferPointer { sBuf in
             renderedCanvas.withUnsafeMutableBufferPointer { dBuf in
                 guard let sBase = sBuf.baseAddress, let dBase = dBuf.baseAddress else { return }
-                parallelRowRanges(hh) { yRange in
+                runRowWork(rows: hh, workPixels: cols * hh) { yRange in
                     for y in yRange {
                         let sRow = sBase.advanced(by: y * srcRowStride)
                         let dRow = dBase.advanced(by: y * dstRowStride)
@@ -630,7 +745,7 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         lastRenderedTotal = curTotal
         lastRenderedGen = curGen
         lastRenderedAnselID = anselID
-        return (makeImageU8FromCanvas(hh: hh, cols: cols), curSeq)
+        return (hh: hh, cols: cols, seq: curSeq)
     }
 
     private func makeImageU8FromCanvas(hh: Int, cols: Int) -> ImageU8 {
@@ -651,11 +766,46 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         return out
     }
 
+    private func makeCGImageFromCanvas(hh: Int, cols: Int) -> CGImage? {
+        guard cols > 0, hh > 0 else { return nil }
+        let outStride = cols * 3
+        let byteCount = hh * outStride
+        guard let mutable = NSMutableData(length: byteCount) else { return nil }
+        let dBase = mutable.mutableBytes.assumingMemoryBound(to: UInt8.self)
+        let canvasStride = Self.maxCols * 3
+        renderedCanvas.withUnsafeBufferPointer { src in
+            guard let sBase = src.baseAddress else { return }
+            if cols == Self.maxCols {
+                memcpy(dBase, sBase, byteCount)
+            } else {
+                for y in 0..<hh {
+                    memcpy(dBase.advanced(by: y * outStride), sBase.advanced(by: y * canvasStride), outStride)
+                }
+            }
+        }
+        guard let provider = CGDataProvider(data: mutable as CFData) else { return nil }
+        return CGImage(
+            width: cols,
+            height: hh,
+            bitsPerComponent: 8,
+            bitsPerPixel: 24,
+            bytesPerRow: outStride,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: true,
+            intent: .defaultIntent
+        )
+    }
+
     public func renderCGImage() -> (image: CGImage, seq: UInt64)? {
-        guard let snap = snapshotU8(),
-              let cg = Output.cgImage(fromRGB8: snap.image) else {
+        renderLock.lock()
+        defer { renderLock.unlock() }
+        guard let state = updateRenderedCanvasLocked(),
+              let cg = makeCGImageFromCanvas(hh: state.hh, cols: state.cols) else {
             return nil
         }
-        return (cg, snap.seq)
+        return (cg, state.seq)
     }
 }

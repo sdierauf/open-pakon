@@ -101,17 +101,136 @@ public struct LogLine: Identifiable, Sendable {
 }
 
 @MainActor
-public final class ScannerManager: ObservableObject {
-    private struct LiveFrame {
-        let image: CGImage
-        let seq: UInt64
+public final class LivePreviewState: ObservableObject {
+    @Published public private(set) var image: CGImage?
+    @Published public private(set) var seq: UInt64 = 0
+
+    public init() {}
+
+    public func reset() {
+        image = nil
+        seq = 0
     }
 
+    public func update(image: CGImage, seq: UInt64) {
+        self.image = image
+        self.seq = seq
+    }
+
+    public func setMock(image: CGImage?) {
+        self.image = image
+        if image == nil {
+            self.seq = 0
+        }
+    }
+}
+
+public final class LivePreviewPump: @unchecked Sendable {
+    private let renderQueue: DispatchQueue
+    private let minFrameIntervalNs: UInt64
+    private let render: @Sendable (@escaping @Sendable (UInt64) -> Void) -> Void
+    private let lock = NSLock()
+    private var latestSeq: UInt64 = 0
+    private var _renderedSeq: UInt64 = 0
+    private var renderInFlight = false
+    private var paceScheduled = false
+    private var paceWorkItem: DispatchWorkItem?
+    private var lastRenderStartNs: UInt64 = 0
+    private var hasStartedRender = false
+    private var cancelled = false
+
+    public var renderedSeq: UInt64 {
+        lock.lock()
+        defer { lock.unlock() }
+        return _renderedSeq
+    }
+
+    public init(
+        renderQueue: DispatchQueue,
+        minFrameIntervalNs: UInt64 = 16_000_000,
+        render: @escaping @Sendable (@escaping @Sendable (UInt64) -> Void) -> Void
+    ) {
+        self.renderQueue = renderQueue
+        self.minFrameIntervalNs = minFrameIntervalNs
+        self.render = render
+    }
+
+    public func notify(seq: UInt64) {
+        lock.lock()
+        latestSeq = max(latestSeq, seq)
+        maybeScheduleLocked()
+        lock.unlock()
+    }
+
+    public func cancel() {
+        lock.lock()
+        cancelled = true
+        paceScheduled = false
+        let work = paceWorkItem
+        paceWorkItem = nil
+        lock.unlock()
+        work?.cancel()
+    }
+
+    private func completeDelivery(deliveredSeq: UInt64) {
+        lock.lock()
+        renderInFlight = false
+        _renderedSeq = max(_renderedSeq, deliveredSeq)
+        maybeScheduleLocked()
+        lock.unlock()
+    }
+
+    private func maybeScheduleLocked() {
+        guard !cancelled, !renderInFlight, !paceScheduled, latestSeq > _renderedSeq else { return }
+        let now = DispatchTime.now().uptimeNanoseconds
+        let elapsed = hasStartedRender && now >= lastRenderStartNs ? (now - lastRenderStartNs) : minFrameIntervalNs
+        if elapsed >= minFrameIntervalNs {
+            dispatchRenderLocked(now: now)
+        } else {
+            schedulePaceLocked(delayNs: minFrameIntervalNs - elapsed)
+        }
+    }
+
+    private func dispatchRenderLocked(now: UInt64) {
+        renderInFlight = true
+        hasStartedRender = true
+        lastRenderStartNs = now
+        let attemptedSeq = latestSeq
+        let renderBlock = render
+        renderQueue.async { [weak self] in
+            renderBlock { [weak self] deliveredSeq in
+                self?.completeDelivery(deliveredSeq: max(deliveredSeq, attemptedSeq))
+            }
+        }
+    }
+
+    private func schedulePaceLocked(delayNs: UInt64) {
+        paceScheduled = true
+        let item = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            self.paceScheduled = false
+            self.paceWorkItem = nil
+            guard !self.cancelled, !self.renderInFlight, self.latestSeq > self._renderedSeq else {
+                self.lock.unlock()
+                return
+            }
+            let now = DispatchTime.now().uptimeNanoseconds
+            self.dispatchRenderLocked(now: now)
+            self.lock.unlock()
+        }
+        paceWorkItem = item
+        let clampedDelay = Int(min(delayNs, UInt64(Int.max)))
+        renderQueue.asyncAfter(deadline: .now() + .nanoseconds(clampedDelay), execute: item)
+    }
+}
+
+@MainActor
+public final class ScannerManager: ObservableObject {
     @Published public private(set) var presence: ScannerPresence = .disconnected
     @Published public private(set) var operation: ScannerOperationKind = .idle
     @Published public private(set) var logs: [String] = []
     @Published public private(set) var logLines: [LogLine] = []
-    @Published private var liveFrame: LiveFrame?
     @Published public private(set) var statusText: String = "Scanner not connected"
     @Published public private(set) var lastScanURL: URL?
     @Published public private(set) var eepromArchives: [URL] = []
@@ -141,8 +260,9 @@ public final class ScannerManager: ObservableObject {
     @Published public var scanIgnoreLamp: Bool = false
     @Published public var scanRollPrefix: String = ""
 
-    public var liveImage: CGImage? { liveFrame?.image }
-    public var liveSeq: UInt64 { liveFrame?.seq ?? 0 }
+    public let livePreview = LivePreviewState()
+    public var liveImage: CGImage? { livePreview.image }
+    public var liveSeq: UInt64 { livePreview.seq }
 
     public let paths: AppPaths
     public let settingsStore: SettingsStore
@@ -152,11 +272,10 @@ public final class ScannerManager: ObservableObject {
     private let liveRenderQueue = DispatchQueue(label: "pakon.live.render", qos: .userInitiated)
     private var hotplug: AnyObject?
     private var pollTimer: Timer?
-    private var liveTimer: Timer?
     private var stopFlag = AtomicFlag(false)
-    private var liveRenderInFlight = AtomicFlag(false)
     private var checkedWarmKeys: Set<String> = []
-    private var lastLiveSeq: UInt64 = 0
+    private var scanSessionID: UInt64 = 0
+    private var activeLivePump: LivePreviewPump?
     private var nextLogID: UInt64 = 0
     private var lastDeviceSig: String = "<uninitialized>"
     private var playedWaitingCue = false
@@ -646,8 +765,11 @@ public final class ScannerManager: ObservableObject {
         _ = base
         operation = .scanning
         stopFlag = AtomicFlag(false)
-        liveFrame = nil
-        lastLiveSeq = 0
+        scanSessionID &+= 1
+        let sessionID = scanSessionID
+        activeLivePump?.cancel()
+        activeLivePump = nil
+        livePreview.reset()
         scanPhase = .idle
         scanBytesWritten = 0
         scanRowsApprox = 0
@@ -664,9 +786,6 @@ public final class ScannerManager: ObservableObject {
         let resourceRoot = paths.resourceRoot
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
         let flag = self.stopFlag
-        let renderQueue = self.liveRenderQueue
-        let renderInFlight = AtomicFlag(false)
-        self.liveRenderInFlight = renderInFlight
         let transport = self.transport
         let t0 = Date()
         AppLogger.shared.info(
@@ -674,33 +793,35 @@ public final class ScannerManager: ObservableObject {
             category: "scan"
         )
 
-        // Live strip polling timer — renders off MainActor with seq guard and in-flight coalescing
-        liveTimer?.invalidate()
-        liveTimer = Timer.scheduledTimer(withTimeInterval: 0.05, repeats: true) { [weak self] _ in
-            Task { @MainActor [weak self] in
-                guard let self, self.operation == .scanning else { return }
-                let curSeq = tap.seq
-                guard curSeq != self.lastLiveSeq else { return }
-                guard !renderInFlight.value else { return }
-                renderInFlight.value = true
-                renderQueue.async { [weak self] in
-                    defer { renderInFlight.value = false }
-                    guard let snap = tap.renderCGImage() else { return }
-                    Task { @MainActor [weak self] in
-                        guard let self, self.operation == .scanning, snap.seq != self.lastLiveSeq else { return }
-                        self.lastLiveSeq = snap.seq
-                        self.liveFrame = LiveFrame(image: snap.image, seq: snap.seq)
-                    }
-                }
+        let pump = LivePreviewPump(renderQueue: liveRenderQueue, minFrameIntervalNs: 16_000_000) { [weak self, weak tap] ack in
+            guard let tap, let snap = tap.renderCGImage() else {
+                ack(0)
+                return
             }
+            Task { @MainActor [weak self] in
+                defer { ack(snap.seq) }
+                guard let self,
+                      self.scanSessionID == sessionID,
+                      self.operation == .scanning else {
+                    return
+                }
+                self.livePreview.update(image: snap.image, seq: snap.seq)
+            }
+        }
+        self.activeLivePump = pump
+        tap.setOnUpdate { [weak pump] seq in
+            pump?.notify(seq: seq)
         }
 
         usbQueue.async { [weak self, tracker] in
             defer {
+                tap.setOnUpdate(nil)
+                pump.cancel()
                 tracker.leave()
                 Task { @MainActor [weak self] in
-                    self?.liveTimer?.invalidate()
-                    self?.liveTimer = nil
+                    if self?.scanSessionID == sessionID {
+                        self?.activeLivePump = nil
+                    }
                     self?.operation = .idle
                     self?.scanPhase = .idle
                     self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
@@ -963,7 +1084,7 @@ public final class ScannerManager: ObservableObject {
             nextLogID &+= 1
             return LogLine(id: nextLogID, text: line)
         }
-        self.liveFrame = liveImage.map { LiveFrame(image: $0, seq: self.liveSeq) }
+        self.livePreview.setMock(image: liveImage)
         if let eepromArchives {
             self.eepromArchives = eepromArchives
         }
