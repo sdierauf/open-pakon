@@ -23,9 +23,25 @@ public struct ICCLink {
         return nil
     }
 
+    private static let cacheLock = NSLock()
+    private static var linkCache: [String: (mtime: Date?, link: ICCLink)] = [:]
+
     public static func read(url: URL) throws -> ICCLink {
+        let key = url.standardizedFileURL.path
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: key)[.modificationDate]) as? Date
+        cacheLock.lock()
+        if let hit = linkCache[key], hit.mtime == mtime {
+            cacheLock.unlock()
+            return hit.link
+        }
+        cacheLock.unlock()
         let d = try Data(contentsOf: url)
-        return try parse(d, source: url.path)
+        let parsed = try parse(d, source: url.path)
+        cacheLock.lock()
+        if linkCache.count >= 24 { linkCache.removeAll() }
+        linkCache[key] = (mtime: mtime, link: parsed)
+        cacheLock.unlock()
+        return parsed
     }
 
     public static func parse(_ d: Data, source: String = "ICC") throws -> ICCLink {
@@ -119,10 +135,26 @@ public enum ICCInput {
     case link(ICCLink)
     case matrixTrc(gamma: [Double], m: [[Double]])
 
+    private static let cacheLock = NSLock()
+    private static var inputCache: [String: (mtime: Date?, input: ICCInput)] = [:]
+
     public static func read(url: URL) throws -> ICCInput {
+        let key = url.standardizedFileURL.path
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: key)[.modificationDate]) as? Date
+        cacheLock.lock()
+        if let hit = inputCache[key], hit.mtime == mtime {
+            cacheLock.unlock()
+            return hit.input
+        }
+        cacheLock.unlock()
         let d = try Data(contentsOf: url)
         if let link = try? ICCLink.parse(d, source: url.path) {
-            return .link(link)
+            let res = ICCInput.link(link)
+            cacheLock.lock()
+            if inputCache.count >= 16 { inputCache.removeAll() }
+            inputCache[key] = (mtime: mtime, input: res)
+            cacheLock.unlock()
+            return res
         }
         func be32(_ p: Int) -> UInt32? {
             guard p >= 0, p + 4 <= d.count else { return nil }
@@ -146,7 +178,12 @@ public enum ICCInput {
                 m[r][c] = Double(Int32(bitPattern: v)) / 65536.0
             }
         }
-        return .matrixTrc(gamma: gamma, m: m)
+        let parsed = ICCInput.matrixTrc(gamma: gamma, m: m)
+        cacheLock.lock()
+        if inputCache.count >= 16 { inputCache.removeAll() }
+        inputCache[key] = (mtime: mtime, input: parsed)
+        cacheLock.unlock()
+        return parsed
     }
 
     public func toLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
@@ -264,6 +301,13 @@ public enum ICC {
         guard n >= 2 else {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
+        let cacheKey = "srgb|\(folder.standardizedFileURL.path)|\(n)|\(saturation)|\(tone.rawValue)"
+        tableCacheLock.lock()
+        if let hit = adjustedTableCache.get(cacheKey) {
+            tableCacheLock.unlock()
+            return hit
+        }
+        tableCacheLock.unlock()
         var steps: [String] = []
         if let sp = saturationProfile(saturation) { steps.append(sp) }
         if let tp = tone.profileFilename { steps.append(tp) }
@@ -290,13 +334,20 @@ public enum ICC {
                 }
             }
         }
-        return Table3D(n: n, data: data)
+        let built = Table3D(n: n, data: data)
+        tableCacheLock.lock()
+        adjustedTableCache.put(cacheKey, built)
+        tableCacheLock.unlock()
+        return built
     }
 
-    public static func applySrgbTable(_ img: inout ImageU16, table: Table3D) {
+    public static func applySrgbTable(_ img: inout ImageU16, table: Table3D, preferGPU: Bool = true) {
         let w = img.cols
         let h = img.rows
         if w == 0 || h == 0 { return }
+        if preferGPU, w * h >= 500_000, MetalEngine.shared?.applyTable3DU16(&img, table: table) == true {
+            return
+        }
         let tblN = table.n
         let inv65535: Float = 1.0 / 65535.0
         img.data.withUnsafeMutableBufferPointer { buf in
@@ -322,11 +373,22 @@ public enum ICC {
         }
     }
 
+    private static let tableCacheLock = NSLock()
+    private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
+
     public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone) throws -> Table3D {
         var steps: [String] = []
         if let sp = saturationProfile(saturation) { steps.append(sp) }
         if let tp = tone.profileFilename { steps.append(tp) }
         if steps.isEmpty { return base }
+
+        let cacheKey = "\(input.standardizedFileURL.path)|\(base.n)|\(saturation)|\(tone.rawValue)"
+        tableCacheLock.lock()
+        if let hit = adjustedTableCache.get(cacheKey) {
+            tableCacheLock.unlock()
+            return hit
+        }
+        tableCacheLock.unlock()
 
         let folder = input.deletingLastPathComponent()
         let src = try ICCInput.read(url: input)
@@ -356,7 +418,11 @@ public enum ICC {
                 }
             }
         }
-        return Table3D(n: n, data: data)
+        let built = Table3D(n: n, data: data)
+        tableCacheLock.lock()
+        adjustedTableCache.put(cacheKey, built)
+        tableCacheLock.unlock()
+        return built
     }
 
     public static func unsharp(_ v: inout ImageF32, amount: Float) {

@@ -7,6 +7,20 @@ import UniformTypeIdentifiers
 
 public typealias TiffTag = (tag: UInt16, type: UInt16, count: UInt32, value: Data)
 
+public struct ContactSheetHeader: Equatable, Sendable {
+    public var orderName: String
+    public var filmLine: String
+    public var frameCount: Int
+    public var dateString: String
+
+    public init(orderName: String, filmLine: String, frameCount: Int, dateString: String) {
+        self.orderName = orderName
+        self.filmLine = filmLine
+        self.frameCount = frameCount
+        self.dateString = dateString
+    }
+}
+
 public enum Output {
     @inline(__always)
     public static func ifdLen(_ n: Int) -> Int {
@@ -1126,10 +1140,14 @@ public enum Output {
         }
     }
 
+    private static let srgbU16ToLinearLut: [Float] = (0..<65536).map { i in
+        let s = Float(i) / 65535.0
+        return s <= 0.04045 ? (s / 12.92) : pow((s + 0.055) / 1.055, 2.4)
+    }
+
     @inline(__always)
     private static func srgbToLinear(_ v: UInt16) -> Float {
-        let s = Float(v) / 65535.0
-        return s <= 0.04045 ? (s / 12.92) : pow((s + 0.055) / 1.055, 2.4)
+        srgbU16ToLinearLut[Int(v)]
     }
 
     @inline(__always)
@@ -1358,10 +1376,12 @@ public enum Output {
     }
 
     private static func renderContactSheetContext(
-        thumbnails items: [(index: Int, image: CGImage, turnDeg: Int)]
+        thumbnails items: [(index: Int, image: CGImage, turnDeg: Int)],
+        header: ContactSheetHeader? = nil
     ) throws -> (ctx: CGContext, width: Int, height: Int)? {
         if items.isEmpty { return nil }
         let colsLimit = 6, longSide = contactSheetLongSide, pad = 10, labelH = 26
+        let headerH = header != nil ? 84 : 0
 
         func quarter(_ turn: Int) -> Bool {
             posMod(turn, 180) == 90
@@ -1382,7 +1402,7 @@ public enum Output {
         let cols = min(colsLimit, items.count)
         let rows = (items.count + cols - 1) / cols
         let sw = cols * cellW + (cols + 1) * pad
-        let sh = rows * (cellH + labelH) + (rows + 1) * pad
+        let sh = headerH + rows * (cellH + labelH) + (rows + 1) * pad
 
         let colorSpace = CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB()
         guard let ctx = CGContext(
@@ -1404,11 +1424,44 @@ public enum Output {
         let font = CTFontCreateWithName("Helvetica" as CFString, 15.0, nil)
         let fgColor = CGColor(colorSpace: colorSpace, components: [226.0 / 255.0, 226.0 / 255.0, 226.0 / 255.0, 1.0])!
 
+        if let hdr = header {
+            let titleFont = CTFontCreateWithName("Helvetica-Bold" as CFString, 26.0, nil)
+            let metaFont = CTFontCreateWithName("Menlo" as CFString, 14.0, nil)
+            let dimColor = CGColor(colorSpace: colorSpace, components: [168.0 / 255.0, 168.0 / 255.0, 168.0 / 255.0, 1.0])!
+            let accentColor = CGColor(colorSpace: colorSpace, components: [232.0 / 255.0, 93.0 / 255.0, 4.0 / 255.0, 1.0])!
+
+            // Header divider rule
+            ctx.setFillColor(red: 60.0 / 255.0, green: 60.0 / 255.0, blue: 60.0 / 255.0, alpha: 1.0)
+            ctx.fill(CGRect(x: pad, y: sh - headerH + 6, width: sw - 2 * pad, height: 2))
+            ctx.setFillColor(accentColor)
+            ctx.fill(CGRect(x: pad, y: sh - 46, width: 6, height: 28))
+
+            let titleText = hdr.orderName.isEmpty ? "OPENPAKON ROLL" : hdr.orderName.uppercased()
+            let titleAttr = NSAttributedString(string: titleText, attributes: [
+                kCTFontAttributeName as NSAttributedString.Key: titleFont,
+                kCTForegroundColorAttributeName as NSAttributedString.Key: fgColor,
+            ])
+            let titleLine = CTLineCreateWithAttributedString(titleAttr)
+            ctx.textMatrix = .identity
+            ctx.textPosition = CGPoint(x: CGFloat(pad + 16), y: CGFloat(sh - 41))
+            CTLineDraw(titleLine, ctx)
+
+            let noun = hdr.frameCount == 1 ? "FRAME" : "FRAMES"
+            let metaParts = [hdr.filmLine, "\(hdr.frameCount) \(noun)", hdr.dateString].filter { !$0.isEmpty }
+            let metaAttr = NSAttributedString(string: metaParts.joined(separator: "  •  "), attributes: [
+                kCTFontAttributeName as NSAttributedString.Key: metaFont,
+                kCTForegroundColorAttributeName as NSAttributedString.Key: dimColor,
+            ])
+            let metaLine = CTLineCreateWithAttributedString(metaAttr)
+            ctx.textPosition = CGPoint(x: CGFloat(pad + 16), y: CGFloat(sh - 66))
+            CTLineDraw(metaLine, ctx)
+        }
+
         for (k, item) in items.enumerated() {
             let cg = item.image
             let r = k / cols, c = k % cols
             let cellX = pad + c * (cellW + pad)
-            let cellTopY = pad + r * (cellH + labelH + pad)
+            let cellTopY = headerH + pad + r * (cellH + labelH + pad)
 
             let tw = quarter(item.turnDeg) ? cg.height : cg.width
             let th = quarter(item.turnDeg) ? cg.width : cg.height
@@ -1446,9 +1499,9 @@ public enum Output {
         return (ctx, sw, sh)
     }
 
-    public static func contactSheet(frames: [(index: Int, url: URL, turnDeg: Int)]) throws -> ImageU8? {
+    public static func contactSheet(frames: [(index: Int, url: URL, turnDeg: Int)], header: ContactSheetHeader? = nil) throws -> ImageU8? {
         let thumbs = try decodeContactThumbnails(frames: frames)
-        guard let (ctx, sw, sh) = try renderContactSheetContext(thumbnails: thumbs) else { return nil }
+        guard let (ctx, sw, sh) = try renderContactSheetContext(thumbnails: thumbs, header: header) else { return nil }
         guard let rgbaData = ctx.data else {
             throw PakonImageError.message("missing contact sheet pixel buffer")
         }
@@ -1468,8 +1521,12 @@ public enum Output {
         return rgbOut
     }
 
-    public static func writeContactSheet(url: URL, thumbnails: [(index: Int, image: CGImage, turnDeg: Int)]) throws -> Bool {
-        guard let (ctx, _, _) = try renderContactSheetContext(thumbnails: thumbnails) else { return false }
+    public static func writeContactSheet(
+        url: URL,
+        thumbnails: [(index: Int, image: CGImage, turnDeg: Int)],
+        header: ContactSheetHeader? = nil
+    ) throws -> Bool {
+        guard let (ctx, _, _) = try renderContactSheetContext(thumbnails: thumbnails, header: header) else { return false }
         guard let cg = ctx.makeImage() else {
             throw PakonImageError.message("failed to snapshot contact sheet CGImage")
         }
@@ -1479,8 +1536,12 @@ public enum Output {
         return true
     }
 
-    public static func writeContactSheet(url: URL, frames: [(index: Int, url: URL, turnDeg: Int)]) throws -> Bool {
+    public static func writeContactSheet(
+        url: URL,
+        frames: [(index: Int, url: URL, turnDeg: Int)],
+        header: ContactSheetHeader? = nil
+    ) throws -> Bool {
         let thumbs = try decodeContactThumbnails(frames: frames)
-        return try writeContactSheet(url: url, thumbnails: thumbs)
+        return try writeContactSheet(url: url, thumbnails: thumbs, header: header)
     }
 }
