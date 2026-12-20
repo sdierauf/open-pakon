@@ -352,7 +352,7 @@ public struct FramesView: View {
                         ),
                         compact: true
                     )
-                    .frame(width: 264)
+                    .frame(width: 304)
                     .disabled(roll.isBusy || meta == nil)
                 }
 
@@ -375,7 +375,7 @@ public struct FramesView: View {
                         ),
                         compact: true
                     )
-                    .frame(width: 210)
+                    .frame(width: 228)
                     .disabled(roll.isBusy || meta == nil)
                 }
 
