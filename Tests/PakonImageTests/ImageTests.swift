@@ -1899,4 +1899,188 @@ struct ImageTests {
             }
         }
     }
+
+    private func makeSyntheticRibbon(cols: Int, rowValues: [UInt16]) -> ImageU16 {
+        let rows = rowValues.count
+        let rowCount = cols * 3
+        var img = ImageU16(rows: rows, cols: cols, channels: 3)
+        img.data.withUnsafeMutableBufferPointer { dst in
+            guard let dstBase = dst.baseAddress else { return }
+            var cache: [UInt16: [UInt16]] = [:]
+            for y in 0..<rows {
+                let v = rowValues[y]
+                if cache[v] == nil {
+                    cache[v] = [UInt16](repeating: v, count: rowCount)
+                }
+                cache[v]!.withUnsafeBufferPointer { src in
+                    guard let srcBase = src.baseAddress else { return }
+                    memcpy(dstBase.advanced(by: y * rowCount), srcBase, rowCount * 2)
+                }
+            }
+        }
+        return img
+    }
+
+    private func appendRampedFrame(
+        to rows: inout [UInt16],
+        base: UInt16,
+        pic: UInt16,
+        length: Int,
+        ramp: Int
+    ) {
+        for k in 0..<length {
+            if ramp > 0 && k < ramp {
+                let t = (Double(k) + 0.5) / Double(ramp)
+                rows.append(UInt16((Double(base) + (Double(pic) - Double(base)) * t).rounded()))
+            } else if ramp > 0 && k >= length - ramp {
+                let t = (Double(length - 1 - k) + 0.5) / Double(ramp)
+                rows.append(UInt16((Double(base) + (Double(pic) - Double(base)) * t).rounded()))
+            } else {
+                rows.append(pic)
+            }
+        }
+    }
+
+    @Test func refineRunEdgesSharpStepIsExact() {
+        let (base, pic): (UInt16, UInt16) = (40000, 15000)
+        let p = 103
+        let frameLen = 1500
+        var rowValues = [UInt16](repeating: base, count: 1800)
+        for y in p..<(p + frameLen) {
+            rowValues[y] = pic
+        }
+        let img = makeSyntheticRibbon(cols: 1000, rowValues: rowValues)
+        let refined = Framing.refineRunEdges(
+            rowMean: { Framing.rowMeanBin(ribbon: img, row: $0, positive: false) },
+            approxL: p,
+            approxR: p + frameLen,
+            rows: img.rows,
+            block: 4,
+            thresh: 130
+        )
+        #expect(refined.exactL == p)
+        #expect(refined.exactR == p + frameLen)
+        #expect(refined.exactR - refined.exactL == frameLen)
+        #expect(refined.leftContrast >= 12 && refined.rightContrast >= 12)
+    }
+
+    @Test func autoDetectWider35mmRollWithOpticalRamps() {
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (60000, 40000, 15000)
+        let frameLen = 3050
+        let pitch = 3220
+        let gap = pitch - frameLen
+        var rowValues: [UInt16] = []
+        rowValues.reserveCapacity(14000)
+        rowValues.append(contentsOf: [UInt16](repeating: gate, count: 200))
+        rowValues.append(contentsOf: [UInt16](repeating: base, count: 180))
+        var trueStarts: [Int] = []
+        for i in 0..<4 {
+            trueStarts.append(rowValues.count)
+            appendRampedFrame(to: &rowValues, base: base, pic: pic, length: frameLen, ramp: 6)
+            rowValues.append(contentsOf: [UInt16](repeating: base, count: i < 3 ? gap : 180))
+        }
+        rowValues.append(contentsOf: [UInt16](repeating: gate, count: 200))
+
+        let img = makeSyntheticRibbon(cols: 2000, rowValues: rowValues)
+        let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .full)
+        #expect((3042...3054).contains(length), "got length \(length)")
+        #expect(starts.count == trueStarts.count)
+        for (s, p) in zip(starts, trueStarts) {
+            #expect(abs(s - p) <= 4, "got start \(s) expected \(p)")
+        }
+    }
+
+    @Test func autoDetectNarrowerXPanRoll() {
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (60000, 40000, 15000)
+        let frameLen = 5448
+        let pitch = 5584
+        let gap = pitch - frameLen
+        var rowValues: [UInt16] = []
+        rowValues.reserveCapacity(18000)
+        rowValues.append(contentsOf: [UInt16](repeating: gate, count: 200))
+        rowValues.append(contentsOf: [UInt16](repeating: base, count: 180))
+        var trueStarts: [Int] = []
+        for i in 0..<3 {
+            trueStarts.append(rowValues.count)
+            appendRampedFrame(to: &rowValues, base: base, pic: pic, length: frameLen, ramp: 0)
+            rowValues.append(contentsOf: [UInt16](repeating: base, count: i < 2 ? gap : 180))
+        }
+        rowValues.append(contentsOf: [UInt16](repeating: gate, count: 200))
+
+        let img = makeSyntheticRibbon(cols: 2000, rowValues: rowValues)
+        let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .pano)
+        #expect((5440...5454).contains(length), "got length \(length)")
+        #expect(starts.count == trueStarts.count)
+        for (s, p) in zip(starts, trueStarts) {
+            #expect(abs(s - p) <= 4, "got start \(s) expected \(p)")
+        }
+    }
+
+    @Test func autoDetectRejectsDarkOutlierFrame() {
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (60000, 40000, 15000)
+        let frameLen = 3050
+        let pitch = 3220
+        let gap = pitch - frameLen
+        var rowValues: [UInt16] = []
+        rowValues.reserveCapacity(14000)
+        rowValues.append(contentsOf: [UInt16](repeating: gate, count: 200))
+        rowValues.append(contentsOf: [UInt16](repeating: base, count: 180))
+        for i in 0..<4 {
+            if i == 1 {
+                // Dark/low-key outlier: 500 px shorter apparent run aligned at the right edge
+                rowValues.append(contentsOf: [UInt16](repeating: base, count: 500))
+                appendRampedFrame(to: &rowValues, base: base, pic: pic, length: frameLen - 500, ramp: 6)
+            } else {
+                appendRampedFrame(to: &rowValues, base: base, pic: pic, length: frameLen, ramp: 6)
+            }
+            rowValues.append(contentsOf: [UInt16](repeating: base, count: i < 3 ? gap : 180))
+        }
+        rowValues.append(contentsOf: [UInt16](repeating: gate, count: 200))
+
+        let img = makeSyntheticRibbon(cols: 2000, rowValues: rowValues)
+        let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .full)
+        #expect((3042...3054).contains(length), "got length \(length)")
+        #expect(starts.count == 4)
+    }
+
+    @Test func multiStripRollSharesConsistentFrameLength() {
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (60000, 40000, 15000)
+        let frameLen = 1530
+        let pitch = 1630
+        let gap = pitch - frameLen
+        var rowValues: [UInt16] = []
+        var strips: [StripInfo] = []
+        var trueStarts: [Int] = []
+
+        for sIdx in 0..<2 {
+            let start = rowValues.count
+            rowValues.append(contentsOf: [UInt16](repeating: gate, count: 160))
+            rowValues.append(contentsOf: [UInt16](repeating: base, count: 120))
+            for k in 0..<2 {
+                if sIdx == 1 && k == 1 {
+                    // Shorter apparent frame in strip 1: strip 1 alone would have median 1505
+                    trueStarts.append(rowValues.count)
+                    rowValues.append(contentsOf: [UInt16](repeating: base, count: 50))
+                    appendRampedFrame(to: &rowValues, base: base, pic: pic, length: frameLen - 50, ramp: 0)
+                } else {
+                    trueStarts.append(rowValues.count)
+                    appendRampedFrame(to: &rowValues, base: base, pic: pic, length: frameLen, ramp: 0)
+                }
+                rowValues.append(contentsOf: [UInt16](repeating: base, count: k == 0 ? gap : 120))
+            }
+            rowValues.append(contentsOf: [UInt16](repeating: gate, count: 160))
+            strips.append(StripInfo(start: start, end: rowValues.count, fed: sIdx + 1))
+        }
+
+        let img = makeSyntheticRibbon(cols: 1000, rowValues: rowValues)
+        let (starts, length, _) = Strips.frameStrips(rgb: img, strips: strips, positive: false, format: .full)
+        #expect((1526...1534).contains(length), "got length \(length)")
+        #expect(starts.count == trueStarts.count)
+        for i in 0..<3 {
+            #expect(abs(starts[i] - trueStarts[i]) <= 4, "frame \(i): got start \(starts[i]) expected \(trueStarts[i])")
+        }
+        // Outlier frame 3 has visible exposure at (trueStarts[3] + 50)..<(trueStarts[3] + frameLen)
+        #expect(starts[3] <= trueStarts[3] + 50)
+        #expect(starts[3] + length >= trueStarts[3] + frameLen)
+    }
 }

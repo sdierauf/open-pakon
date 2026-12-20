@@ -145,17 +145,49 @@ public enum Strips {
             return Framing.frameGrid(ribbon: rgb, positive: positive, format: format)
         }
         let rows = rgb.rows
-        let (_, length, pitch) = Framing.geometry(width: rgb.cols, format: format)
-        var starts: [Int] = []
-        for st in strips {
+        let (block, nomLength, nomPitch) = Framing.geometry(width: rgb.cols, format: format)
+        let minStripRows = nomLength * 88 / 100
+        let validRanges: [Range<Int>] = strips.compactMap { st in
             let lo = max(0, min(st.start, rows))
             let hi = max(lo, min(st.end, rows))
             let r = lo..<hi
-            if r.count < length { continue }
-            let (s, _, _) = Framing.frameGrid(ribbon: rgb, rowRange: r, positive: positive, format: format)
+            return r.count >= minStripRows ? r : nil
+        }
+        guard !validRanges.isEmpty else {
+            return ([], nomLength, nomPitch)
+        }
+        if validRanges.count == 1 {
+            let r = validRanges[0]
+            let (s, len, pitch) = Framing.frameGrid(ribbon: rgb, rowRange: r, positive: positive, format: format)
+            return (s.map { $0 + r.lowerBound }, len, pitch)
+        }
+        var allWidths: [Int] = []
+        var allPitches: [Int] = []
+        for r in validRanges {
+            let m = Framing.measureSegment(ribbon: rgb, rowRange: r, positive: positive, format: format)
+            allWidths.append(contentsOf: m.widths)
+            allPitches.append(contentsOf: m.pitches)
+        }
+        let (effLength, effPitch) = Framing.consistentGeometry(
+            widths: allWidths,
+            pitches: allPitches,
+            nomLength: nomLength,
+            nomPitch: nomPitch,
+            block: block
+        )
+        var starts: [Int] = []
+        for r in validRanges {
+            let (s, _, _) = Framing.frameGrid(
+                ribbon: rgb,
+                rowRange: r,
+                positive: positive,
+                format: format,
+                forcedLength: effLength,
+                forcedPitch: effPitch
+            )
             starts.append(contentsOf: s.map { $0 + r.lowerBound })
         }
-        return (starts, length, pitch)
+        return (starts, effLength, effPitch)
     }
 
     public static func frameStrips(mapped: NpyArray, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
@@ -164,16 +196,48 @@ public enum Strips {
         }
         let rows = mapped.shape.count >= 1 ? mapped.shape[0] : 0
         let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
-        let (_, length, pitch) = Framing.geometry(width: cols, format: format)
-        var starts: [Int] = []
-        for st in strips {
+        let (block, nomLength, nomPitch) = Framing.geometry(width: cols, format: format)
+        let minStripRows = nomLength * 88 / 100
+        let validRanges: [Range<Int>] = strips.compactMap { st in
             let lo = max(0, min(st.start, rows))
             let hi = max(lo, min(st.end, rows))
             let r = lo..<hi
-            if r.count < length { continue }
-            let (s, _, _) = Framing.frameGrid(mapped: mapped, rowRange: r, positive: positive, format: format)
+            return r.count >= minStripRows ? r : nil
+        }
+        guard !validRanges.isEmpty else {
+            return ([], nomLength, nomPitch)
+        }
+        if validRanges.count == 1 {
+            let r = validRanges[0]
+            let (s, len, pitch) = Framing.frameGrid(mapped: mapped, rowRange: r, positive: positive, format: format)
+            return (s.map { $0 + r.lowerBound }, len, pitch)
+        }
+        var allWidths: [Int] = []
+        var allPitches: [Int] = []
+        for r in validRanges {
+            let m = Framing.measureSegment(mapped: mapped, rowRange: r, positive: positive, format: format)
+            allWidths.append(contentsOf: m.widths)
+            allPitches.append(contentsOf: m.pitches)
+        }
+        let (effLength, effPitch) = Framing.consistentGeometry(
+            widths: allWidths,
+            pitches: allPitches,
+            nomLength: nomLength,
+            nomPitch: nomPitch,
+            block: block
+        )
+        var starts: [Int] = []
+        for r in validRanges {
+            let (s, _, _) = Framing.frameGrid(
+                mapped: mapped,
+                rowRange: r,
+                positive: positive,
+                format: format,
+                forcedLength: effLength,
+                forcedPitch: effPitch
+            )
             starts.append(contentsOf: s.map { $0 + r.lowerBound })
         }
-        return (starts, length, pitch)
+        return (starts, effLength, effPitch)
     }
 }

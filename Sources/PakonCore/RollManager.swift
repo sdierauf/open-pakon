@@ -1356,10 +1356,22 @@ public final class RollManager: ObservableObject {
         }
     }
 
+    private func preferredFrameLength(meta m: RollMeta) -> Int {
+        guard !boxes.isEmpty else {
+            return Framing.geometry(width: m.cols, format: format).length
+        }
+        let lengths = boxes.map { max(100, $0.r1 - $0.r0) }.sorted()
+        let mid = lengths.count / 2
+        if lengths.count % 2 == 1 {
+            return lengths[mid]
+        }
+        return (lengths[mid - 1] + lengths[mid]) / 2
+    }
+
     public func addDefaultBox() {
         guard let m = meta else { return }
         pushFrameUndoSnapshot()
-        let len = Framing.geometry(width: m.cols, format: format).length
+        let len = preferredFrameLength(meta: m)
         let start = boxes.last.map { min($0.r1 + 80, max(0, m.rows - len)) } ?? 0
         let minSpan = min(64, m.cols)
         let inset = max(0, min(rollEdgeInset, max(0, (m.cols - minSpan) / 2)))
@@ -1384,7 +1396,7 @@ public final class RollManager: ObservableObject {
     public func addBox(atRow row: Int) {
         guard let m = meta else { return }
         pushFrameUndoSnapshot()
-        let len = Framing.geometry(width: m.cols, format: format).length
+        let len = preferredFrameLength(meta: m)
         let half = len / 2
         let r0 = min(max(0, row - half), max(0, m.rows - len))
         let r1 = min(m.rows, r0 + len)
