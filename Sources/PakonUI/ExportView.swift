@@ -377,6 +377,8 @@ public struct ExportView: View {
                         Text("Quality")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
                             .foregroundColor(jpegSelected ? BrutalTheme.muted : BrutalTheme.tab)
+                            .lineLimit(1)
+                            .fixedSize()
                         BrutalSegmentedControl(
                             options: [(85, "85"), (92, "92"), (95, "95"), (98, "98")],
                             selection: jpegQualityBinding,
@@ -386,6 +388,7 @@ public struct ExportView: View {
                         .disabled(!jpegSelected)
                         .opacity(jpegSelected ? 1.0 : 0.45)
                     }
+                    .fixedSize()
                 }
 
                 BrutalCheckbox("TIFF (16-bit sRGB)", isOn: formatBinding(.tiff))

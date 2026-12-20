@@ -24,8 +24,6 @@ private enum FrameDragKind {
     case move
     case resizeLeft
     case resizeRight
-    case resizeTop
-    case resizeBottom
 }
 
 private struct StripAnchorItem: Identifiable {
@@ -68,10 +66,8 @@ private struct FrameOverlayView: View, Equatable {
         let y1 = CGFloat(totalCols - box.c0) / cols * height
         let boxW = max(8, x1 - x0)
         let boxH = max(8, y1 - y0)
-        let sideHandleH = boxH > 24 ? boxH - 16 : boxH
-        let sideHandleY: CGFloat = boxH > 24 ? 8 : 0
-        let vertHandleW = boxW > 28 ? boxW - 20 : boxW
-        let vertHandleX: CGFloat = boxW > 28 ? 10 : 0
+        let sideHandleH = boxH
+        let sideHandleY: CGFloat = 0
 
         return ZStack(alignment: .topLeading) {
             Rectangle()
@@ -160,60 +156,6 @@ private struct FrameOverlayView: View, Equatable {
                     }
                     .onEnded { _ in
                         onDragEnded(.resizeRight)
-                    }
-            )
-
-            // Top vertical crop handle (c1)
-            ZStack(alignment: .top) {
-                Color.clear
-                if isSelected {
-                    HStack {
-                        Spacer()
-                        Rectangle()
-                            .fill(BrutalTheme.accent)
-                            .frame(width: min(36, vertHandleW), height: 4)
-                            .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
-                        Spacer()
-                    }
-                }
-            }
-            .frame(width: vertHandleW, height: 10)
-            .offset(x: vertHandleX, y: 0)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
-                    .onChanged { value in
-                        onDragChanged(value.translation, .resizeTop)
-                    }
-                    .onEnded { _ in
-                        onDragEnded(.resizeTop)
-                    }
-            )
-
-            // Bottom vertical crop handle (c0)
-            ZStack(alignment: .bottom) {
-                Color.clear
-                if isSelected {
-                    HStack {
-                        Spacer()
-                        Rectangle()
-                            .fill(BrutalTheme.accent)
-                            .frame(width: min(36, vertHandleW), height: 4)
-                            .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
-                        Spacer()
-                    }
-                }
-            }
-            .frame(width: vertHandleW, height: 10)
-            .offset(x: vertHandleX, y: max(0, boxH - 10))
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
-                    .onChanged { value in
-                        onDragChanged(value.translation, .resizeBottom)
-                    }
-                    .onEnded { _ in
-                        onDragEnded(.resizeBottom)
                     }
             )
         }
@@ -349,6 +291,8 @@ public struct FramesView: View {
                     Text("FILM")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
+                        .lineLimit(1)
+                        .fixedSize()
                     BrutalSegmentedControl(
                         options: [
                             (FilmKind.c41, "C-41"),
@@ -368,11 +312,14 @@ public struct FramesView: View {
                     .frame(width: 304)
                     .disabled(roll.isBusy || meta == nil)
                 }
+                .fixedSize()
 
                 HStack(spacing: 6) {
                     Text("FORMAT")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
+                        .lineLimit(1)
+                        .fixedSize()
                     BrutalSegmentedControl(
                         options: [
                             (FrameFormat.full, "Full"),
@@ -391,11 +338,14 @@ public struct FramesView: View {
                     .frame(width: 228)
                     .disabled(roll.isBusy || meta == nil)
                 }
+                .fixedSize()
 
                 HStack(spacing: 5) {
                     Text("EDGE INSET")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
+                        .lineLimit(1)
+                        .fixedSize()
                     BrutalButton("−", kind: .ghost, disabled: roll.isBusy || meta == nil || roll.rollEdgeInset <= 0) {
                         let step = NSEvent.modifierFlags.contains(.option) ? 5 : 1
                         roll.applyRollEdgeInset(max(0, roll.rollEdgeInset - step))
@@ -409,15 +359,19 @@ public struct FramesView: View {
                         roll.applyRollEdgeInset(min(40, roll.rollEdgeInset + step))
                     }
                 }
+                .fixedSize()
 
                 BrutalCheckbox("Show Leader", isOn: $local.showLeader)
+                    .fixedSize()
                     .disabled(meta == nil)
 
-                Spacer()
+                Spacer(minLength: 0)
 
                 if local.isRippleDragging {
                     Text("⌥ RIPPLE")
                         .font(.system(size: 11, weight: .black, design: .monospaced))
+                        .lineLimit(1)
+                        .fixedSize()
                         .foregroundColor(BrutalTheme.ink)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
@@ -738,9 +692,6 @@ public struct FramesView: View {
         }
 
         let deltaRows = Int((translation.width / max(fullWidth, 1)) * rows)
-        let cols = max(CGFloat(m.cols), 1)
-        let deltaCols = Int((translation.height / max(height, 1)) * cols)
-        let minSpan = min(64, m.cols)
 
         switch kind {
         case .move:
@@ -782,16 +733,6 @@ public struct FramesView: View {
             local.isRippleDragging = false
             let newR1 = min(m.rows, max(initial.r1 + deltaRows, min(m.rows, initial.r0 + 100)))
             updateBoxHorizontal(id: boxID, r0: initial.r0, r1: newR1)
-
-        case .resizeTop:
-            local.isRippleDragging = false
-            let newC1 = min(m.cols, max(initial.c1 - deltaCols, initial.c0 + minSpan))
-            updateBoxVertical(id: boxID, c0: initial.c0, c1: newC1)
-
-        case .resizeBottom:
-            local.isRippleDragging = false
-            let newC0 = max(0, min(initial.c0 - deltaCols, initial.c1 - minSpan))
-            updateBoxVertical(id: boxID, c0: newC0, c1: initial.c1)
         }
     }
 
@@ -813,16 +754,6 @@ public struct FramesView: View {
         let current = roll.boxes[currentIdx]
 
         switch kind {
-        case .resizeTop, .resizeBottom:
-            if current.c0 != initial.c0 || current.c1 != initial.c1 {
-                let finalC0 = current.c0
-                let finalC1 = current.c1
-                // Restore pre-drag vertical bounds so updateBoxVerticalCrop records a clean undo snapshot
-                roll.boxes[currentIdx].c0 = initial.c0
-                roll.boxes[currentIdx].c1 = initial.c1
-                roll.updateBoxVerticalCrop(at: currentIdx, c0: finalC0, c1: finalC1)
-            }
-
         case .move:
             if wasRipple, let dragIdx = startOrder.firstIndex(of: boxID) {
                 let deltaRow = current.r0 - initial.r0
@@ -907,16 +838,6 @@ public struct FramesView: View {
         if updated.r0 == r0 && updated.r1 == r1 { return }
         updated.r0 = r0
         updated.r1 = r1
-        roll.boxes[idx] = updated
-        roll.boxesDirty = true
-    }
-
-    private func updateBoxVertical(id: UUID, c0: Int, c1: Int) {
-        guard let idx = roll.boxes.firstIndex(where: { $0.id == id }) else { return }
-        var updated = roll.boxes[idx]
-        if updated.c0 == c0 && updated.c1 == c1 { return }
-        updated.c0 = c0
-        updated.c1 = c1
         roll.boxes[idx] = updated
         roll.boxesDirty = true
     }
