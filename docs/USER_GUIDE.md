@@ -46,6 +46,7 @@ Both layouts are supported automatically:
 
 - **Work Folder bar:** Shows the active work directory with **Change Folder…**, **Reveal** (in Finder), and **Refresh** (`⌘R`). If the folder is unavailable (for example, an unmounted external drive), a warning banner lets you pick another folder or refresh once mounted.
 - **Automatic nested roll discovery:** OpenPakon scans both top-level `.raw` files and **depth-1 subfolders** (nested `.raw` roll folders and planar RAW folders). Each row displays its film badge, frame count, DX stock subtitle, size, and relative date—plus attached export format pills, exported frame counts, and contact sheet thumbnails when exports already live in that roll's folder. Click **Show all (N)** when you have more than 12 rolls, **Open** to load a roll into **Frames**, or **Reveal** to select its container folder in Finder.
+- **Open Roll card:** Click **Open Roll…** to pick either a `.raw` file or a roll subfolder (matching `⌘O`), or **Open planar RAWs** for a planar RAW folder.
 - **Smart open & drag-and-drop:**
   - Press **`⌘O`** (**Open Roll or Folder…**) or drag and drop a `.raw` file, a roll subfolder, or a planar RAW folder anywhere onto the window. If a folder holds multiple `.raw` files, OpenPakon prompts you to choose one.
   - Press **`⇧⌘O`** (**Open Planar Folder…**) to open a planar RAW folder directly.
@@ -101,7 +102,7 @@ Opening a roll or finishing a scan enters **Frames** (`⌘3`) directly—there i
 - **Older rolls with saved crops:** Existing `.crops` entries inside `<raw>.json` are preserved when you reopen a roll so manual adjustments are never overwritten. To benefit from the improved roll-consistent auto-framer and edge refinement on an older roll, click **Auto-Frame** once.
 
 ### Toolbar Controls
-- **Primary row:** Frame count (`FRAME CROPS (N)`), roll badge, ribbon dimensions (`rows × cols ribbon px · FILM · format`), **Zoom** (`−` / `50%…250%` / `+`), **Undo** / **Redo**, **Auto-Frame**, **+ Add**, **Delete**, and **Next: Adjust →** (`↩`).
+- **Primary row:** Frame count (`FRAME CROPS (N)`), roll badge, ribbon dimensions (`rows × cols ribbon px · FILM · format`), **Zoom** (`−` / `50%…250%` / `+`; keyboard `−` / `+` / `=` / `0`, optional `⌘`), **Undo** / **Redo**, **Auto-Frame**, **+ Add**, **Delete**, and **Next: Adjust →** (`↩`).
 - **Film & Format row:**
   - **FILM:** `C-41`, `B&W`, `Slide` (updates the sidecar and re-runs prescan cleanly).
   - **FORMAT:** `Full`, `Half`, `Panorama` (updates the sidecar and reframes crops).
@@ -129,8 +130,8 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 
 ### Views & Selection
 - **View modes:** Switch between **Roll** (`0`), **4**-Up (`4`), **2**-Up (`2`), and **1**-Up (`1`) using the top bar or number keys. The **Roll** grid is aspect-aware—panoramic rolls automatically choose fewer columns so wide frames stay large and legible.
-- **Multi-frame selection:** Click a frame, **`⇧`-Click** a range, **`⌘`-Click** to toggle, **`⌘A`** to select all, or double-click any frame to jump into **1**-Up. Navigate with `←` / `→` / `↑` / `↓`.
-- **Copy / Paste Grade:** Click **Copy Grade** / **Paste** (or **`⌘C`** / **`⌘V`**). To copy only colour/density/tone/contrast/saturation/sharpness adjustments without overwriting orientation, use **Roll → Paste Colour Only (`⌥⌘V`)**.
+- **Multi-frame selection:** Click a frame, **`⇧`-Click** a range, **`⌘`-Click** to toggle, **`⌘A`** to select all, or press **`↩` (Return)** / double-click any frame to jump into **1**-Up. Navigate with `←` / `→` / `↑` / `↓`, or hold **`⇧`** with arrow keys in grid views to extend/contract a contiguous range.
+- **Copy / Paste Grade:** Click **Copy** / **Paste** (or **`⌘C`** / **`⌘V`**). To copy only colour/density/tone/contrast/saturation/sharpness adjustments without overwriting orientation, use **Roll → Paste Colour Only (`⌥⌘V`)**.
 - **Badges:** Edited frames display an **EDITED** dot badge; skipped frames dim and display a red **SKIP** badge.
 
 ### Stage Inspection Tools
@@ -138,20 +139,20 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 - **1-Up tools:**
   - **Clip (`J`):** Highlights clipped shadows (blue) and blown-out highlights (red) in **1**-Up view.
   - **Loupe 100% (`Z`):** Inspect native 1:1 pixels (click and drag to pan).
-  - **WB Dropper:** Click any neutral gray/white area in the image to auto-balance colour casts.
+  - **WB Dropper (`I`):** Click any neutral gray/white area in the image to auto-balance colour casts.
 - **Neutral Dark Gray Stage:** Both **Frames** and **Adjust** surround your film with a dark neutral gray backdrop (`#2E2E2E` / `#212121`) for accurate perceptual colour and exposure grading across all themes.
 - **Always-on Scratch Removal Previews:** Digital ICE dust & scratch removal runs automatically in **Adjust** previews whenever the scan has an IR channel and **Scratch Removal** is enabled (cached at post-NRA stage so slider drags stay responsive).
 
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
-- **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider:
+- **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider. On a QWERTY keyboard, the **upper row (`Q W E R T Y`) always increases (`+`, slider right)** and the **lower row (`A S D F G H`) always decreases (`−`, slider left)**; every row displays `(lower/upper)` to match left-to-right labels:
   - **Auto (`⇧A` / `⌥⌘A`) & 5 Lab Flavors:** Click **Auto** in the **Adjustments** header or pick one of five researched film-lab looks directly beneath it (**`Pakon`**, **`Frontier`**, **`Noritsu`**, **`NLP`**, **`Carmencita`** — also under **Roll → Auto Grade Flavor**). All flavors bias toward bright, slightly warm, saturated, punchy prints (allowing mild highlight clipping), pool white balance across all selected frames, remain idempotent on repeat clicks, preserve **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commit as a single `⌘Z` undo step.
-  - **CYAN – RED** (`q` / `a`)
-  - **MAGENTA – GREEN** (`w` / `s`)
-  - **YELLOW – BLUE** (`e` / `d`)
-  - **DENSITY** (`r` / `f`)
-  - **CONTRAST** (`t` / `g`)
-  - **SATURATION** (`y` / `h`)
+  - **CYAN – RED** (`a` / `q`)
+  - **MAGENTA – GREEN** (`s` / `w`)
+  - **YELLOW – BLUE** (`d` / `e`)
+  - **DENSITY** (`f` / `r`)
+  - **CONTRAST** (`g` / `t`)
+  - **SATURATION** (`h` / `y`)
   - **SHARPNESS** (`0…100`)
   - **B&W TONE** *(B&W rolls only)*: `None`, `Warm`, `Cold`, `Sepia`
 - **Orientation & Frame Options:** `↺ −90°` (`[`), `↻ +90°` (`]`), `Flip H` (`m`), `Flip V` (`v`), **Skip frame on export (`X`)**, and **Reset Selected Frame(s)**.
@@ -174,7 +175,7 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 - **Export into roll folder:** Shown when the open roll resides inside its own subfolder. Checking it writes exports directly into that roll folder (replacing previous exported files there).
 - **Destination preview (dry-run):** Shows the exact output path before exporting, with **Reveal**, **Change...**, and **Reset** buttons. Inline warnings tell you if existing exports will be replaced or if a collision suffix (`name-2`) will be used to avoid overwriting another order.
 - **DX Film Stock & ISO overrides:** Override or supply film name and ISO metadata embedded into exported files and the contact sheet header (saved to the sidecar).
-- **Open Folder** / **Export N Frames:** Exports all non-skipped frames (with a cancelable progress bar), updates the contact sheet preview, and refreshes **Home** listings.
+- **Open Folder** / **Export N Frames (`⌘↩`):** Exports all non-skipped frames (with a cancelable progress bar), updates the dark-framed contact sheet preview, and refreshes **Home** listings.
 
 ### Export Formats
 Selections persist across launches:
@@ -246,6 +247,7 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | `,` / `.` | Nudge selected frame ±10 rows |
 | `⌥,` / `⌥.` | Nudge selected frame ±1 row |
 | `⌥`-Drag | Ripple shift (moves selected frame and all subsequent frames) |
+| `=` / `+`, `-`, `0` *(or with `⌘`)* | Zoom strip in / out / reset to 100% |
 | `⌫` / Forward Delete | Delete selected frame |
 | `↩` / Enter | Save crops and proceed to Adjust |
 | `⌘Z` / `⇧⌘Z` | Undo / Redo crop changes |
@@ -254,23 +256,30 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | Shortcut | Action |
 |---|---|
 | `1` / `2` / `4` / `0` | Switch view to 1-Up / 2-Up / 4-Up / Roll |
+| `↩` / Double-Click | Open selected frame in 1-Up view (from Roll / 2-Up / 4-Up) |
 | `Esc` | Cancel WB Dropper → exit Loupe → return to Roll view |
 | `←` / `→` / `↑` / `↓` | Navigate frames |
+| `⇧←` / `⇧→` / `⇧↑` / `⇧↓` | Extend/contract contiguous range selection (grid views) |
 | Click / `⇧`-Click / `⌘`-Click / `⌘A` | Select single / range / toggle / all frames |
-| Double-Click | Open frame in 1-Up view |
 | `Space` or `\` | Toggle Original before/after (`\` matches Lightroom; `Space` matches Quick Look / NLP) |
 | `⇧A` / `⌥⌘A` | Auto-grade selected frame(s) using pooled roll analysis (**Roll → Auto Grade**) |
 | `J` | Toggle clipping overlay (1-Up) |
 | `Z` | Toggle 100% Loupe (1-Up) |
+| `I` | Toggle WB Dropper (1-Up) |
 | `X` | Toggle Skip frame on export |
-| `Q` / `A` | Cyan – Red (−2.5 Cyan / +2.5 Red UI; ±25 internal) |
-| `W` / `S` | Magenta – Green (−2.5 Magenta / +2.5 Green UI; ±25 internal) |
-| `E` / `D` | Yellow – Blue (−2.5 Yellow / +2.5 Blue UI; ±25 internal) |
-| `R` / `F` | Density (+2.5 / −2.5 UI; ±25 internal) |
-| `T` / `G` | Contrast (+2.5 / −2.5 UI; ±25 internal) |
-| `Y` / `H` | Saturation (+1 / −1) |
+| `A` / `Q` | Cyan – Red (`a` −2.5 Cyan / `q` +2.5 Red UI; ±25 internal) |
+| `S` / `W` | Magenta – Green (`s` −2.5 Magenta / `w` +2.5 Green UI; ±25 internal) |
+| `D` / `E` | Yellow – Blue (`d` −2.5 Yellow / `e` +2.5 Blue UI; ±25 internal) |
+| `F` / `R` | Density (`f` −2.5 / `r` +2.5 UI; ±25 internal) |
+| `G` / `T` | Contrast (`g` −2.5 / `t` +2.5 UI; ±25 internal) |
+| `H` / `Y` | Saturation (`h` −1 / `y` +1) |
 | `[` / `]` | Rotate −90° / +90° |
 | `M` / `V` | Flip Horizontal / Flip Vertical |
+
+### Export
+| Shortcut | Action |
+|---|---|
+| `⌘↩` | Start exporting selected formats |
 
 ---
 

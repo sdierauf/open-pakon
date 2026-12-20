@@ -111,7 +111,7 @@ Global entry points active from any space:
 - **Resume Active Roll Banner** *(conditional, shown when `roll.meta != nil || roll.isBusy` or roll error)*:
   - Highlights the currently open roll display name, film badge, DX stock pill (if known), `Planar` pill (if planar), frame count (`N frames`), progress bar when busy, and quick-jump buttons (`Frames`, `Adjust`, `Export`).
 - **Primary Actions Card ("Open Roll")**:
-  - `Open .raw` (primary) → native `NSOpenPanel` filtered to `.raw`, rooted at `settings.resolvedWorkDir` → `openRawAndProcess`.
+  - `Open Roll…` (primary) → shared `OpenRollPanel.openRollOrFolder(app:)` accepting either a `.raw` file or a roll/planar folder (matching `⌘O` and drag-and-drop).
   - `Open planar RAWs` → directory `NSOpenPanel` → `openPlanarAndProcess`.
 - **Scanner Status Card ("Scanner Ready")**:
   - `StatusDot` (green when warm, orange when cold, gray when disconnected; pulsing when hardware op active), `presence.label`, monospace `statusText`, and `Go to Scan` / `Settings` shortcut buttons.
@@ -126,10 +126,10 @@ Global entry points active from any space:
   - Shown automatically when `scanner.presence` is `.cold` (*"Scanner Bootloader Detected — Firmware Required"*) or `.warm(..., foreignFirmware: true)` (*"Foreign Firmware Detected — Reload Recommended"*).
   - Actions: `Load Bundled Firmware` (`PknLdr.hex` + `Pakon7.hex`) and `Load Custom .pakfw...` (`NSOpenPanel`). Records load timestamp, kind, source, and SHA-256 into `firmware-loads.json`.
 - **Scan Settings & Controls Card**:
-  - **Film Type** (`BrutalSegmentedControl`): `C-41 Color` (`.c41`), `B&W` (`.bw` / `.bwc41`), `Slide (E-6)` (`.slide`). When `B&W` is selected, an inline `Chromogenic B&W (C-41 / XP2 — enables IR dust removal)` checkbox toggles between `.bw` and `.bwc41`.
+  - **Film Type** (`BrutalSegmentedControl`): `C-41` (`.c41`), `B&W` (`.bw` / `.bwc41`), `Slide` (`.slide`).
   - **Resolution Lock Badge**: Static monospace badge `MAX RES · BASE 16 (2000px)`. Base 16 is unconditionally enforced in UI, `AppSettings.effectiveBase`, `SettingsStore.loadSettings()`, and `ScannerManager.startScan`/`calibrate`.
   - **Option Checkboxes & Batch Controls**:
-    - `Infrared Dust Channel (IR)` (auto-disabled for silver B&W)
+    - `Scratch Removal` (changes label to `Scratch Removal (only for C-41 B&W)` when `B&W` is selected, toggling `.bw` ↔ `.bwc41`)
     - `Strip Mode (cut film)`
     - `Force Calibration` (`recalibrate`)
     - `Skip Lamp Warmup` (`ignoreLamp`)
@@ -168,7 +168,7 @@ Global entry points active from any space:
     - Boxes remain sorted by `r0` via `sortBoxesPreservingEdits` so per-frame `frameEdits` follow their boxes across insertions and reorders.
     - Top-left `#N` index badge highlighted in accent color when selected.
 - **Footer Bar & Keyboard Shortcuts**:
-  - Displays selected frame index, row span, and column span (`SELECTED: #N  rows r0…r1 (len px)  cols c0…c1 (w px)`), plus key hint chips: `← / →` (Prev/Next), `⇧← / ⇧→` (`10px`), `, / .` (Nudge; add `⌥` for 1 px), `⌥-Drag` (Ripple), `⌘Z` (Undo), `⌫` (Delete), `↩` (Adjust).
+  - Displays selected frame index, row span, and column span (`SELECTED: #N  rows r0…r1 (len px)  cols c0…c1 (w px)`), plus key hint chips: `← / →` (Prev/Next), `⇧← / ⇧→` (`10px`), `, / .` (Nudge; add `⌥` for 1 px), `⌥-Drag` (Ripple), `⌘Z` (Undo), `⌫` (Delete), `↩` (Adjust). Keyboard zoom also supports `=`/`+`, `-`, and `0` (with or without `⌘`).
 - **Sidecar Persistence**: Every add/delete/auto-frame/ripple/drag-end triggers `roll.persistBoxes()`, which sorts boxes and coalesces writes via `drainPendingBoxesPersist()` to `<raw>.json` section `.crops` (`{rows, cols, boxes}`) on `sidecarQueue` (skipped for planar folders).
 
 #### 4. `Adjust` (`AdjustView.swift` ← legacy `AdjustSpace.vue`)
@@ -176,17 +176,18 @@ Global entry points active from any space:
 - **Stage Top Bar**:
   - `VIEW` segmented control: `Roll` (aspect-aware `AdjustView.gridLayout` maximizing tile area for the roll's `medianAspectRatio` — giving panoramic `2.7:1` rolls fewer columns and larger tiles than `3:2` or `4×4`), `4` (2×2), `2` (2×1), `1` (single frame).
   - Page navigation (`◀`, `start…end / total`, `▶`) in paginated modes.
-  - Selection counter (`X of N sel`), `All` (`⌘A`), `Undo` / `Redo` (`undoAdjust` / `redoAdjust`), `Copy Grade` / `Paste` (`copyGradeFromSelection`, `pasteGradeToSelection`).
-  - Toggle tools: `Original (Space)` (`roll.showOriginal`, toggled by either `Space` or `\` using pre-cached `originalAdjustImages`), and in `1`-up mode: `Clip (J)` (`roll.showClippingOverlay`), `Loupe 100% (Z)` (displays the already-rendered full native resolution preview instantly when Original is off), and `WB Dropper` (neutral eyedropper). Digital ICE scratch removal (`roll.effectivePreviewICE`) is applied automatically in previews whenever available and cached at post-NRA stage. Both **Frames** and **Adjust** frame backdrops use a dark neutral gray (`#2E2E2E` / `#212121`).
+  - Selection counter (`X of N sel`), `All` (`⌘A`), `Undo` / `Redo` (`undoAdjust` / `redoAdjust`), `Copy` / `Paste` (`copyGradeFromSelection`, `pasteGradeToSelection`).
+  - Toggle tools: `Original (Space)` (`roll.showOriginal`, toggled by either `Space` or `\` using pre-cached `originalAdjustImages`), and in `1`-up mode: `Clip (J)` (`roll.showClippingOverlay`), `Loupe 100% (Z)` (displays the already-rendered full native resolution preview instantly when Original is off), and `WB Dropper (I)` (neutral eyedropper). Digital ICE scratch removal (`roll.effectivePreviewICE`) is applied automatically in previews whenever available and cached at post-NRA stage. Both **Frames** and **Adjust** frame backdrops use a dark neutral gray (`#2E2E2E` / `#212121`).
+  - **Context-Aware `bottomHintBar`**: Shows non-wrapping `KeyHintChip`s tailored to `1`-Up (`←→ Nav`, `Esc Roll`, `Space Orig`, `⇧A Auto`, `J Clip`, `Z 100%`, `I WB`, `X Skip`, `⌘Z Undo`) vs grid views (`←→↑↓ Nav`, `⇧←→ Range`, `↩ 1-Up`, `Space Orig`, `⇧A Auto`, `X Skip`, `1/2/4/0 View`, `⌘Z Undo`).
   - **Auto Grade & 5 Lab Flavors**: Header **Auto** button (`⇧A` / `⌥⌘A`) plus a 5-flavor row (**`Pakon`**, **`Frontier`**, **`Noritsu`**, **`NLP`**, **`Carmencita`**) persisted via `settings.autoGradeFlavor`.
   - **Undo / Redo**: `CommandGroup(replacing: .undoRedo)` plus direct `⌘Z` / `⇧⌘Z` handling in `AdjustView` ensures reliable undo/redo across both **Frames** and **Adjust**.
 - **Frame Grid & Multi-Selection**:
   - Each `FrameTileView` (`.equatable()`, comparing `CGImage` by pointer identity `===`) renders the frame, `#N` badge (accent fill on primary selection), red `SKIP` badge + `0.32` opacity when skipped, and `3 pt` accent selection border.
-  - **Selection interactions**: `Click` (single), `⇧ Click` (range), `⌘ Click` (toggle), `⌘A` (all), `← / → / ↑ / ↓` (navigate grid).
+  - **Selection interactions**: `Click` (single), `⇧ Click` / `⇧`+arrows in grid views (range via `selectFrameRange(anchor:active:)`), `⌘ Click` (toggle), `⌘A` (all), `← / → / ↑ / ↓` (navigate grid), `↩` / double-click (open `1`-Up).
 - **Inspector Sidebar** (displays `primarySelectedFrameIndex` values; edits apply to all `selectedFrameIndices`, coalescing continuous slider drags into single undo snapshots via `beginContinuousEdit` / `commitContinuousEdit`):
   - **Histogram Card**: Live 64-bin RGB + Luma `BrutalHistogramView` with `LO %` / `HI %` clipping readouts.
   - **Adjustments (Bipolar TLX Sliders)** — `BrutalBipolarSlider` rows with `.uniform` vs `.mixed` multi-selection readout (`selectionFieldState`), `−` / `+` nudge buttons (`nudgeSelectedFrames`), and double-click reset (`resetSelectedField`):
-    - `CYAN – RED` (`q/a`), `MAGENTA – GREEN` (`w/s`), `YELLOW – BLUE` (`e/d`), `DENSITY` (`r/f`), `CONTRAST` (`t/g`), `SATURATION` (`y/h`), `SHARPNESS` (`0…200`, default `67`).
+    - `CYAN – RED` (`a/q`), `MAGENTA – GREEN` (`s/w`), `YELLOW – BLUE` (`d/e`), `DENSITY` (`f/r`), `CONTRAST` (`g/t`), `SATURATION` (`h/y`), `SHARPNESS` (`0…200`, default `67`). Upper row (`Q W E R T Y`) always increases (`+`, slider right); lower row (`A S D F G H`) always decreases (`−`, slider left).
     - `B&W TONE` *(when `roll.film.isGrey`)*: `None`, `Warm`, `Cold`, `Sepia`.
   - **Orientation & Frame Options**:
     - `↺ −90°` (`[`), `↻ +90°` (`]`), `Flip H` (`m`), `Flip V` (`v`), `Skip frame on export (X)`, `Reset Selected Frame(s)`.
@@ -203,7 +204,7 @@ Global entry points active from any space:
   - `ORDER NAME` (`BrutalTextField`): defaults to sanitized roll slug or next sequential 6-digit folder (`000001`); validated and deduplicated via `OrderManager.resolveOrderDirectory`. When a roll resides in its own subfolder, `Export into roll folder` writes directly into that container directory.
   - `DESTINATION`: dry-run preview of the resolved output path with `Reveal`, `Change...`, `Reset`, and inline collision-suffix / replace-existing warnings.
   - `DX FILM STOCK` & `ISO` overrides (`roll.dxFilmOverride`, `roll.dxIsoOverride`, persisted in sidecar `.edits`).
-  - `Open Folder` (`NSWorkspace.shared.activateFileViewerSelecting`) and `Export N Frames` (primary, `N` = non-skipped frames; runs `RollEngine.exportFrames` with sequential EXIF/XMP/filesystem capture timestamps preserving frame order, pre-decodes `contact_sheet.jpg`, refreshes workspace listings).
+  - `Open Folder` (`NSWorkspace.shared.activateFileViewerSelecting`) and `Export N Frames` (`⌘↩`, primary, `N` = non-skipped frames; runs `RollEngine.exportFrames` with sequential EXIF/XMP/filesystem capture timestamps preserving frame order, pre-decodes `contact_sheet.jpg`, refreshes workspace listings).
 - **Export Formats Card**:
   - Multi-select checkboxes persisted to `settings.lastExportFormats` (defaults: `["jpeg", "contact"]`):
     - `JPEG (8-bit sRGB)` + `Quality` (`85`, `92`, `95`, `98`)
@@ -213,7 +214,7 @@ Global entry points active from any space:
     - `Contact Sheet` (`contact_sheet.jpg`)
     - Collapsible `Advanced Formats` disclosure (`NLP ProPhoto 16-bit TIFF`, `Raw Linear 16-bit TIFF`, `Pakon Planar RAW`).
 - **Contact Sheet & Exported Frames Cards**:
-  - Renders `contactSheetImage` (or placeholder preview) with `Reveal JPEG` shortcut, followed by per-frame rows (`Frame 01`, …) with monospace file chips for generated artifacts (`jpeg`, `tiff`, `raw`, `nlp`, `raw_tiff`, `planar`).
+  - Renders `contactSheetImage` inside a dark neutral gray (`#212121`) well (or placeholder preview) with `Reveal JPEG` shortcut, followed by per-frame rows (`Frame 01`, …) with monospace file chips for generated artifacts (`jpeg`, `tiff`, `raw`, `nlp`, `raw_tiff`, `planar`).
 
 #### 6. `Settings` (`SettingsView.swift` ← legacy `SettingsSpace.vue`)
 - **Appearance & Theme Card**: 3×2 swatch grid for all 6 `AppTheme` palettes (`Kodak`, `Fuji`, `Noritsu`, `Windows XP`, `Ilford`, `CineStill`), persisted in `settings.theme` and mirrored in `View → Theme`.
