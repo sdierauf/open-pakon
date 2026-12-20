@@ -40,20 +40,21 @@ public enum AdjustShortcut {
     }
 }
 
-public enum AdjustViewMode: String, CaseIterable, Identifiable {
-    case roll = "Roll"
-    case four = "4"
-    case two = "2"
-    case one = "1"
-
-    public var id: String { rawValue }
-}
-
 @MainActor
 private final class AdjustLocalState: ObservableObject {
-    @Published var viewMode: AdjustViewMode = .roll
-    @Published var pageStart: Int = 0
+    @Published var isEyedropperMode: Bool = false
+    @Published var isLoupeMode: Bool = false
+    @Published var loupeImage: CGImage? = nil
+    @Published var loupeFrameIndex: Int? = nil
+    @Published var loupePanOffset: CGSize = .zero
+    @Published var loupeDragStartOffset: CGSize = .zero
+    @Published var histogram: HistogramData = HistogramData()
+    @Published var clippingOverlayCG: CGImage? = nil
+
     var isScrubbing: Bool = false
+    var histogramCacheKey: String = ""
+    var clippingCacheKey: String = ""
+    var lastGridCols: Int = 1
 }
 
 private struct FrameTileView: View, Equatable {
@@ -62,9 +63,11 @@ private struct FrameTileView: View, Equatable {
     let isSelected: Bool
     let isPrimary: Bool
     let isSkipped: Bool
+    let isEdited: Bool
     let width: CGFloat
     let height: CGFloat
     let onTap: () -> Void
+    let onDoubleTap: () -> Void
 
     static func == (lhs: FrameTileView, rhs: FrameTileView) -> Bool {
         lhs.index == rhs.index
@@ -72,6 +75,7 @@ private struct FrameTileView: View, Equatable {
             && lhs.isSelected == rhs.isSelected
             && lhs.isPrimary == rhs.isPrimary
             && lhs.isSkipped == rhs.isSkipped
+            && lhs.isEdited == rhs.isEdited
             && lhs.width == rhs.width
             && lhs.height == rhs.height
     }
@@ -85,7 +89,7 @@ private struct FrameTileView: View, Equatable {
                 Image(decorative: cg, scale: 1.0)
                     .resizable()
                     .scaledToFit()
-                    .frame(maxWidth: width - 8, maxHeight: height - 24)
+                    .frame(maxWidth: max(1, width - 8), maxHeight: max(1, height - 24))
                     .opacity(isSkipped ? 0.32 : 1.0)
                     .frame(width: width, height: height)
             } else {
@@ -101,6 +105,24 @@ private struct FrameTileView: View, Equatable {
                     .padding(.vertical, 2)
                     .background(isPrimary ? BrutalTheme.accent : BrutalTheme.surface)
                     .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+
+                if isEdited {
+                    HStack(spacing: 3) {
+                        Circle()
+                            .fill(BrutalTheme.accent)
+                            .frame(width: 6, height: 6)
+                            .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+                        if width >= 125 {
+                            Text("EDITED")
+                                .font(.system(size: 8, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                        }
+                    }
+                    .padding(.horizontal, 4)
+                    .padding(.vertical, 2)
+                    .background(BrutalTheme.surface)
+                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                }
 
                 if isSkipped {
                     Text("SKIP")
@@ -119,16 +141,20 @@ private struct FrameTileView: View, Equatable {
                 .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.ink, lineWidth: isSelected ? 3 : 1.5)
         )
         .contentShape(Rectangle())
-        .onTapGesture(perform: onTap)
+        .onTapGesture(count: 2, perform: onDoubleTap)
+        .onTapGesture(count: 1, perform: onTap)
     }
 }
 
 public struct AdjustView: View {
+    private static let viewShortcutCharacters = AdjustShortcut.handledCharacters
+        .union(CharacterSet(charactersIn: "\\1240xXjJzZ"))
+    private static let defaultEdit = FrameEdit()
+
     private let app: AppState
     @ObservedObject private var roll: RollManager
     @StateObject private var local = AdjustLocalState()
     @FocusState private var canvasFocused: Bool
-    @GestureState private var isHoldingOriginal: Bool = false
 
     public init(app: AppState) {
         self.app = app
@@ -137,6 +163,21 @@ public struct AdjustView: View {
 
     private var frameCount: Int { roll.boxes.count }
 
+    private var isEditingText: Bool {
+        NSApp.keyWindow?.firstResponder is NSTextView
+    }
+
+    private var activeFrameIndex: Int? {
+        guard frameCount > 0 else { return nil }
+        if roll.adjustViewMode == .one {
+            return min(max(0, roll.primarySelectedFrameIndex ?? roll.adjustPageStart), frameCount - 1)
+        }
+        if let p = roll.primarySelectedFrameIndex, p >= 0, p < frameCount {
+            return p
+        }
+        return 0
+    }
+
     private var primaryEdit: FrameEdit {
         if let idx = roll.primarySelectedFrameIndex, idx < roll.frameEdits.count {
             return roll.frameEdits[idx]
@@ -144,7 +185,146 @@ public struct AdjustView: View {
         return roll.frameEdits.first ?? FrameEdit()
     }
 
+    private var activeVisualKey: String {
+        guard let idx = activeFrameIndex else { return "none" }
+        let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
+        let cgPtr: Int = roll.displayImage(for: idx).map {
+            Int(bitPattern: Unmanaged.passUnretained($0).toOpaque())
+        } ?? 0
+        let cgW = roll.displayImage(for: idx)?.width ?? 0
+        let cgH = roll.displayImage(for: idx)?.height ?? 0
+        return [
+            "\(idx)",
+            "\(roll.adjustViewMode.rawValue)",
+            "\(roll.showOriginal)",
+            "\(roll.showClippingOverlay)",
+            "\(roll.icePreviewEnabled)",
+            "\(roll.colourLock)",
+            "\(roll.engine.rawValue)",
+            "\(roll.blackPoint)",
+            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.brightness),\(edit.adjust.contrast),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
+            "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)",
+            "\(cgPtr):\(cgW)x\(cgH)"
+        ].joined(separator: "|")
+    }
+
+    private var activeLoupeKey: String {
+        guard roll.adjustViewMode == .one, local.isLoupeMode, let idx = activeFrameIndex else {
+            return "off"
+        }
+        let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
+        return [
+            "\(idx)",
+            "\(roll.icePreviewEnabled)",
+            "\(roll.colourLock)",
+            "\(roll.engine.rawValue)",
+            "\(roll.blackPoint)",
+            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.brightness),\(edit.adjust.contrast),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
+            "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)"
+        ].joined(separator: "|")
+    }
+
+    public static func frameDisplayAspect(box: FrameBox, orient: Orient, baseK: Int = 1) -> CGFloat {
+        let rows = max(1, box.r1 - box.r0)
+        let cols = max(1, box.c1 - box.c0)
+        let cw = ((Int(orient.rotate) / 90) % 4 + 4) % 4
+        let k = (baseK + 4 - cw) % 4
+        if (k & 1) != 0 {
+            return CGFloat(rows) / CGFloat(cols)
+        }
+        return CGFloat(cols) / CGFloat(rows)
+    }
+
+    public static func medianAspectRatio(of aspects: [CGFloat]) -> CGFloat {
+        let valid = aspects.filter { $0.isFinite && $0 > 0.05 }.sorted()
+        guard !valid.isEmpty else { return 1.5 }
+        let mid = valid.count / 2
+        if valid.count % 2 == 1 {
+            return valid[mid]
+        }
+        return (valid[mid - 1] + valid[mid]) * 0.5
+    }
+
+    public static func gridLayout(
+        for count: Int,
+        in size: CGSize,
+        viewMode: AdjustViewMode = .roll,
+        medianAspect: CGFloat = 1.5
+    ) -> (cols: Int, rows: Int) {
+        switch viewMode {
+        case .one:
+            return (1, 1)
+        case .two:
+            return (2, 1)
+        case .four:
+            return (2, 2)
+        case .roll:
+            if count <= 1 { return (1, 1) }
+            let safeAspect = (medianAspect.isFinite && medianAspect > 0.05) ? medianAspect : 1.5
+            let pad: CGFloat = 14
+            let spacing: CGFloat = 8
+            let viewportW = max(size.width, 80)
+            let viewportH = max(size.height, 80)
+
+            var bestCols = 1
+            var bestRows = count
+            var bestArea: CGFloat = -1
+
+            for cols in 1...count {
+                let rows = (count + cols - 1) / cols
+                let cellW = (viewportW - pad * 2 - spacing * CGFloat(cols - 1)) / CGFloat(cols)
+                let cellH = (viewportH - pad * 2 - spacing * CGFloat(rows - 1)) / CGFloat(rows)
+                guard cellW > 8, cellH > 24 else { continue }
+
+                let imgAvailW = max(1, cellW - 8)
+                let imgAvailH = max(1, cellH - 24)
+                let fitW = min(imgAvailW, imgAvailH * safeAspect)
+                let fitH = fitW / safeAspect
+                let area = fitW * fitH
+
+                if area > bestArea + 0.5 {
+                    bestArea = area
+                    bestCols = cols
+                    bestRows = rows
+                }
+            }
+
+            if bestArea < 0 {
+                let aspect = max(0.5, viewportW / max(viewportH, 1))
+                let cols = max(2, min(8, Int((sqrt(Double(count) * aspect)).rounded(.up))))
+                let rows = max(1, (count + cols - 1) / cols)
+                return (cols, rows)
+            }
+            return (bestCols, bestRows)
+        }
+    }
+
     public var body: some View {
+        mainLayout
+            .modifier(AdjustObserversModifier(
+                roll: roll,
+                local: local,
+                activeVisualKey: activeVisualKey,
+                activeLoupeKey: activeLoupeKey,
+                onAppearAction: handleOnAppear,
+                onDisappearAction: handleOnDisappear,
+                onModeChange: handleModeChange,
+                onPrimaryChange: handlePrimaryChange,
+                onSyncVisuals: syncActiveFrameVisuals,
+                onRefreshLoupe: refreshLoupeImage
+            ))
+            .focusable()
+            .focused($canvasFocused)
+            .focusEffectDisabled()
+            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .escape, .space]) { press in
+                handleSpecialKey(press)
+            }
+            .onKeyPress(characters: Self.viewShortcutCharacters) { press in
+                handleCharacterKey(press)
+            }
+    }
+
+    private var mainLayout: some View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 topBar
@@ -162,59 +342,139 @@ public struct AdjustView: View {
                 .background(BrutalTheme.surface2)
         }
         .background(BrutalTheme.paper)
-        .onAppear {
-            canvasFocused = true
-            roll.preferBigSinglePreview = (local.viewMode == .one) && !local.isScrubbing
-            roll.ensurePreviewerReady()
-        }
-        .onDisappear {
+    }
+
+    private func handleOnAppear() {
+        canvasFocused = true
+        snapPageStart(to: roll.primarySelectedFrameIndex)
+        roll.preferBigSinglePreview = (roll.adjustViewMode == .one) && !local.isScrubbing
+        roll.ensurePreviewerReady()
+        syncActiveFrameVisuals()
+    }
+
+    private func handleOnDisappear() {
+        if local.isScrubbing {
             local.isScrubbing = false
-            roll.preferBigSinglePreview = false
-            if roll.showOriginal {
-                roll.setShowOriginal(false)
-            }
+            roll.commitContinuousEdit()
         }
-        .onChange(of: local.viewMode) { _, newMode in
-            snapPageStart(to: roll.primarySelectedFrameIndex)
-            let wantBig = (newMode == .one) && !local.isScrubbing
-            roll.preferBigSinglePreview = wantBig
-            if wantBig {
-                roll.refreshSelectedPreviews(preferBig: true)
-            }
+        local.isEyedropperMode = false
+        exitLoupeMode()
+        NSCursor.arrow.set()
+        roll.preferBigSinglePreview = false
+        if roll.showOriginal {
+            roll.setShowOriginal(false)
         }
-        .onChange(of: roll.primarySelectedFrameIndex) { _, newIdx in
-            snapPageStart(to: newIdx)
-            if local.viewMode == .one && !local.isScrubbing {
-                roll.preferBigSinglePreview = true
-                roll.refreshSelectedPreviews(preferBig: true)
-            }
+    }
+
+    private func handleModeChange(_ newMode: AdjustViewMode) {
+        if newMode != .one {
+            local.isEyedropperMode = false
+            exitLoupeMode()
+            NSCursor.arrow.set()
         }
-        .onChange(of: isHoldingOriginal) { _, holding in
-            roll.setShowOriginal(holding)
+        snapPageStart(to: roll.primarySelectedFrameIndex)
+        let wantBig = (newMode == .one) && !local.isScrubbing
+        roll.preferBigSinglePreview = wantBig
+        if wantBig {
+            roll.refreshSelectedPreviews(preferBig: true)
         }
-        .focusable()
-        .focused($canvasFocused)
-        .focusEffectDisabled()
-        .onKeyPress(.leftArrow) {
+        syncActiveFrameVisuals()
+    }
+
+    private func handlePrimaryChange(_ newIdx: Int?) {
+        snapPageStart(to: newIdx)
+        if roll.adjustViewMode == .one && !local.isScrubbing {
+            roll.preferBigSinglePreview = true
+            roll.refreshSelectedPreviews(preferBig: true)
+        }
+        syncActiveFrameVisuals()
+    }
+
+    private func handleSpecialKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isEditingText else { return .ignored }
+        if press.key == .escape {
+            return handleEscapeKey()
+        }
+        guard !hasSystemModifiers(press.modifiers) else { return .ignored }
+        switch press.key {
+        case .leftArrow:
             stepPrimarySelection(delta: -1)
             return .handled
-        }
-        .onKeyPress(.rightArrow) {
+        case .rightArrow:
             stepPrimarySelection(delta: 1)
             return .handled
+        case .upArrow:
+            stepGridVertical(up: true)
+            return .handled
+        case .downArrow:
+            stepGridVertical(up: false)
+            return .handled
+        case .space:
+            roll.setShowOriginal(!roll.showOriginal)
+            return .handled
+        default:
+            return .ignored
         }
-        .onKeyPress(characters: AdjustShortcut.handledCharacters) { press in
-            let ch = press.characters.lowercased()
-            if press.modifiers.contains(.command) {
-                if ch == "a" {
-                    roll.selectAllFrames()
-                    return .handled
-                }
-                return .ignored
+    }
+
+    private func handleEscapeKey() -> KeyPress.Result {
+        guard !isEditingText else { return .ignored }
+        if local.isEyedropperMode {
+            local.isEyedropperMode = false
+            return .handled
+        }
+        if local.isLoupeMode {
+            exitLoupeMode()
+            return .handled
+        }
+        if roll.adjustViewMode != .roll {
+            roll.adjustViewMode = .roll
+            return .handled
+        }
+        return .ignored
+    }
+
+    private func handleCharacterKey(_ press: KeyPress) -> KeyPress.Result {
+        guard !isEditingText else { return .ignored }
+        let ch = press.characters.lowercased()
+        if press.modifiers.contains(.command) {
+            if ch == "a" {
+                roll.selectAllFrames()
+                return .handled
             }
-            if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
-                return .ignored
-            }
+            return .ignored
+        }
+        if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
+            return .ignored
+        }
+        switch ch {
+        case "\\":
+            roll.setShowOriginal(!roll.showOriginal)
+            return .handled
+        case "1":
+            roll.adjustViewMode = .one
+            return .handled
+        case "2":
+            roll.adjustViewMode = .two
+            return .handled
+        case "4":
+            roll.adjustViewMode = .four
+            return .handled
+        case "0":
+            roll.adjustViewMode = .roll
+            return .handled
+        case "x":
+            guard !roll.selectedFrameIndices.isEmpty else { return .ignored }
+            roll.setSkipForSelection(!primaryEdit.skip)
+            return .handled
+        case "j":
+            roll.showClippingOverlay.toggle()
+            return .handled
+        case "z":
+            guard roll.adjustViewMode == .one else { return .ignored }
+            toggleLoupeMode()
+            return .handled
+        default:
             guard !roll.selectedFrameIndices.isEmpty, AdjustShortcut.handles(ch) else {
                 return .ignored
             }
@@ -225,87 +485,164 @@ public struct AdjustView: View {
         }
     }
 
+    private func hasSystemModifiers(_ modifiers: EventModifiers) -> Bool {
+        modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.option)
+    }
+
+    private static func modeLabel(_ mode: AdjustViewMode) -> String {
+        switch mode {
+        case .one: return "1"
+        case .two: return "2"
+        case .four: return "4"
+        case .roll: return "Roll"
+        }
+    }
+
     private var topBar: some View {
-        HStack(spacing: 10) {
-            Text("VIEW")
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.muted)
+        VStack(spacing: 6) {
+            HStack(spacing: 8) {
+                Text("VIEW")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.muted)
 
-            BrutalSegmentedControl(
-                options: AdjustViewMode.allCases.map { ($0, $0.rawValue) },
-                selection: $local.viewMode,
-                compact: true
-            )
-            .frame(width: 210)
+                BrutalSegmentedControl(
+                    options: AdjustViewMode.allCases.map { ($0, Self.modeLabel($0)) },
+                    selection: $roll.adjustViewMode,
+                    compact: true
+                )
+                .frame(width: 170)
 
-            if local.viewMode != .roll && frameCount > perPageCount {
-                let canPrev = local.viewMode == .one
-                    ? (roll.primarySelectedFrameIndex ?? local.pageStart) > 0
-                    : local.pageStart > 0
-                let canNext = local.viewMode == .one
-                    ? (roll.primarySelectedFrameIndex ?? local.pageStart) + 1 < frameCount
-                    : local.pageStart + perPageCount < frameCount
-                HStack(spacing: 4) {
-                    BrutalButton("◀", kind: .ghost, disabled: !canPrev) {
-                        if local.viewMode == .one {
-                            stepPrimarySelection(delta: -1)
-                        } else {
-                            local.pageStart = max(0, local.pageStart - perPageCount)
+                if roll.adjustViewMode != .roll && frameCount > perPageCount {
+                    let curOneIdx = roll.primarySelectedFrameIndex ?? roll.adjustPageStart
+                    let canPrev = roll.adjustViewMode == .one ? curOneIdx > 0 : roll.adjustPageStart > 0
+                    let canNext = roll.adjustViewMode == .one
+                        ? curOneIdx + 1 < frameCount
+                        : roll.adjustPageStart + perPageCount < frameCount
+                    HStack(spacing: 4) {
+                        compactToolButton("◀", disabled: !canPrev) {
+                            if roll.adjustViewMode == .one {
+                                stepPrimarySelection(delta: -1)
+                            } else {
+                                roll.adjustPageStart = max(0, roll.adjustPageStart - perPageCount)
+                            }
+                        }
+                        Text(
+                            roll.adjustViewMode == .one
+                                ? "\(curOneIdx + 1) / \(frameCount)"
+                                : "\(roll.adjustPageStart + 1)…\(min(frameCount, roll.adjustPageStart + perPageCount)) / \(frameCount)"
+                        )
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
+                        .frame(minWidth: 64)
+                        compactToolButton("▶", disabled: !canNext) {
+                            if roll.adjustViewMode == .one {
+                                stepPrimarySelection(delta: 1)
+                            } else {
+                                roll.adjustPageStart = min(max(0, frameCount - perPageCount), roll.adjustPageStart + perPageCount)
+                            }
                         }
                     }
-                    Text(
-                        local.viewMode == .one
-                            ? "\(local.pageStart + 1) / \(frameCount)"
-                            : "\(local.pageStart + 1)…\(min(frameCount, local.pageStart + perPageCount)) / \(frameCount)"
-                    )
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .frame(minWidth: 70)
-                    BrutalButton("▶", kind: .ghost, disabled: !canNext) {
-                        if local.viewMode == .one {
-                            stepPrimarySelection(delta: 1)
-                        } else {
-                            local.pageStart = min(max(0, frameCount - perPageCount), local.pageStart + perPageCount)
-                        }
+                }
+
+                Spacer(minLength: 4)
+
+                Text("\(roll.selectedFrameIndices.count) of \(frameCount) sel")
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.ink)
+
+                compactToolButton("All", disabled: frameCount == 0) {
+                    roll.selectAllFrames()
+                }
+                .keyboardShortcut("a", modifiers: .command)
+
+                HStack(spacing: 4) {
+                    compactToolButton("Undo", disabled: !roll.canUndoAdjust) {
+                        roll.undoAdjust()
+                    }
+                    compactToolButton("Redo", disabled: !roll.canRedoAdjust) {
+                        roll.redoAdjust()
+                    }
+                }
+
+                HStack(spacing: 4) {
+                    compactToolButton("Copy Grade", disabled: roll.selectedFrameIndices.isEmpty || roll.frameEdits.isEmpty) {
+                        roll.copyGradeFromSelection()
+                    }
+                    compactToolButton("Paste", disabled: !roll.hasCopiedGrade || roll.selectedFrameIndices.isEmpty) {
+                        roll.pasteGradeToSelection(colourOnly: false)
                     }
                 }
             }
 
-            Spacer()
+            HStack(spacing: 6) {
+                compactToolButton(
+                    roll.showOriginal ? "ORIGINAL" : "Original (Space)",
+                    active: roll.showOriginal,
+                    disabled: frameCount == 0
+                ) {
+                    roll.setShowOriginal(!roll.showOriginal)
+                }
 
-            Text("\(roll.selectedFrameIndices.count) of \(frameCount) selected")
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                compactToolButton("Clip (J)", active: roll.showClippingOverlay, disabled: frameCount == 0) {
+                    roll.showClippingOverlay.toggle()
+                }
 
-            BrutalButton("Select All", kind: .ghost) {
-                roll.selectAllFrames()
+                if roll.adjustViewMode == .one {
+                    Rectangle()
+                        .fill(BrutalTheme.ink.opacity(0.25))
+                        .frame(width: 1, height: 18)
+
+                    compactToolButton("Loupe 100% (Z)", active: local.isLoupeMode, disabled: frameCount == 0) {
+                        toggleLoupeMode()
+                    }
+
+                    compactToolButton("WB Dropper", active: local.isEyedropperMode, disabled: frameCount == 0) {
+                        local.isEyedropperMode.toggle()
+                    }
+
+                    let iceEnabled = (roll.meta?.ir == true) && (roll.film != .bw)
+                    compactToolButton("Preview ICE", active: roll.icePreviewEnabled && iceEnabled, disabled: !iceEnabled) {
+                        roll.icePreviewEnabled.toggle()
+                    }
+                }
+
+                Spacer()
             }
-            .keyboardShortcut("a", modifiers: .command)
-
-            holdOriginalButton
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
         .background(BrutalTheme.surface2)
     }
 
-    private var holdOriginalButton: some View {
-        Text(roll.showOriginal ? "SHOWING ORIGINAL" : "Hold: Original")
-            .font(.system(size: 11, weight: .bold, design: .monospaced))
-            .foregroundColor(BrutalTheme.ink)
-            .padding(.horizontal, 10)
-            .padding(.vertical, 6)
-            .background(roll.showOriginal ? BrutalTheme.accent : BrutalTheme.surface)
-            .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 2))
-            .gesture(
-                DragGesture(minimumDistance: 0)
-                    .updating($isHoldingOriginal) { _, state, _ in
-                        state = true
-                    }
-            )
+    private func compactToolButton(
+        _ title: String,
+        active: Bool = false,
+        disabled: Bool = false,
+        action: @escaping () -> Void
+    ) -> some View {
+        Button(action: {
+            action()
+            canvasFocused = true
+        }) {
+            Text(title)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(disabled ? BrutalTheme.muted : BrutalTheme.ink)
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface))
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3)
+                        .stroke(disabled ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: 1.5)
+                )
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .transaction { $0.animation = nil }
     }
 
     private var perPageCount: Int {
-        switch local.viewMode {
+        switch roll.adjustViewMode {
         case .roll: return max(frameCount, 1)
         case .four: return 4
         case .two: return 2
@@ -315,31 +652,30 @@ public struct AdjustView: View {
 
     private var visibleIndices: [Int] {
         guard frameCount > 0 else { return [] }
-        switch local.viewMode {
+        switch roll.adjustViewMode {
         case .roll:
             return Array(0..<frameCount)
         case .one:
-            let idx = min(max(0, roll.primarySelectedFrameIndex ?? local.pageStart), frameCount - 1)
+            let idx = min(max(0, roll.primarySelectedFrameIndex ?? roll.adjustPageStart), frameCount - 1)
             return [idx]
         case .two, .four:
-            let start = min(max(0, local.pageStart), max(0, frameCount - 1))
+            let start = min(max(0, roll.adjustPageStart), max(0, frameCount - 1))
             let end = min(frameCount, start + perPageCount)
             return Array(start..<end)
         }
     }
 
-    private func gridLayout(for count: Int, in size: CGSize) -> (cols: Int, rows: Int) {
-        switch local.viewMode {
-        case .one: return (1, 1)
-        case .two: return (2, 1)
-        case .four: return (2, 2)
-        case .roll:
-            if count <= 1 { return (1, 1) }
-            let aspect = max(0.5, size.width / max(size.height, 1))
-            let cols = max(2, min(8, Int((sqrt(Double(count) * aspect)).rounded(.up))))
-            let rows = max(1, (count + cols - 1) / cols)
-            return (cols, rows)
+    private func currentMedianAspect(for indices: [Int]) -> CGFloat {
+        let baseK = roll.meta?.baseK ?? 1
+        let aspects: [CGFloat] = indices.compactMap { idx in
+            if let cg = roll.displayImage(for: idx), cg.width > 0, cg.height > 0 {
+                return CGFloat(cg.width) / CGFloat(cg.height)
+            }
+            guard idx < roll.boxes.count else { return nil }
+            let orient = idx < roll.frameEdits.count ? roll.frameEdits[idx].orient : Orient()
+            return Self.frameDisplayAspect(box: roll.boxes[idx], orient: orient, baseK: baseK)
         }
+        return Self.medianAspectRatio(of: aspects)
     }
 
     @ViewBuilder
@@ -358,11 +694,20 @@ public struct AdjustView: View {
                     .frame(width: 320)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        } else if roll.adjustViewMode == .one, let idx = visibleIndices.first {
+            singleFrameStage(index: idx)
         } else {
             GeometryReader { geo in
                 let indices = visibleIndices
-                let layout = gridLayout(for: indices.count, in: geo.size)
-                let spacing: CGFloat = local.viewMode == .roll ? 8 : 14
+                let medianAspect = currentMedianAspect(for: indices)
+                let layout = Self.gridLayout(
+                    for: indices.count,
+                    in: geo.size,
+                    viewMode: roll.adjustViewMode,
+                    medianAspect: medianAspect
+                )
+                let _ = { local.lastGridCols = layout.cols }()
+                let spacing: CGFloat = roll.adjustViewMode == .roll ? 8 : 14
                 let pad: CGFloat = 14
                 let cellW = max(40, (geo.size.width - pad * 2 - spacing * CGFloat(layout.cols - 1)) / CGFloat(layout.cols))
                 let cellH = max(40, (geo.size.height - pad * 2 - spacing * CGFloat(layout.rows - 1)) / CGFloat(layout.rows))
@@ -374,20 +719,29 @@ public struct AdjustView: View {
                                 let pos = r * layout.cols + c
                                 if pos < indices.count {
                                     let idx = indices[pos]
-                                    let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : FrameEdit()
+                                    let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
+                                    let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
                                     FrameTileView(
                                         index: idx,
                                         image: roll.displayImage(for: idx),
                                         isSelected: roll.selectedFrameIndices.contains(idx),
                                         isPrimary: roll.primarySelectedFrameIndex == idx,
                                         isSkipped: edit.skip,
+                                        isEdited: isEdited,
                                         width: cellW,
-                                        height: cellH
-                                    ) {
-                                        let flags = NSEvent.modifierFlags
-                                        roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
-                                        canvasFocused = true
-                                    }
+                                        height: cellH,
+                                        onTap: {
+                                            let flags = NSEvent.modifierFlags
+                                            roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
+                                            canvasFocused = true
+                                        },
+                                        onDoubleTap: {
+                                            roll.selectFrame(index: idx, shift: false, command: false)
+                                            roll.adjustViewMode = .one
+                                            roll.adjustPageStart = idx
+                                            canvasFocused = true
+                                        }
+                                    )
                                     .equatable()
                                 } else {
                                     Color.clear.frame(width: cellW, height: cellH)
@@ -402,59 +756,277 @@ public struct AdjustView: View {
         }
     }
 
+    @ViewBuilder
+    private func singleFrameStage(index idx: Int) -> some View {
+        let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
+        let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
+        let activeLoupeCG: CGImage? = (!roll.showOriginal && local.isLoupeMode) ? (local.loupeImage ?? roll.displayImage(for: idx)) : nil
+
+        GeometryReader { geo in
+            let pad: CGFloat = 16
+            let availW = max(80, geo.size.width - pad * 2)
+            let availH = max(80, geo.size.height - pad * 2)
+
+            ZStack {
+                Rectangle()
+                    .fill(BrutalTheme.ink.opacity(0.08))
+
+                if let loupeCG = activeLoupeCG {
+                    let imgW = CGFloat(loupeCG.width)
+                    let imgH = CGFloat(loupeCG.height)
+                    let maxX = max(0, (imgW - availW) * 0.5)
+                    let maxY = max(0, (imgH - availH) * 0.5)
+                    let clampedX = min(max(local.loupePanOffset.width, -maxX), maxX)
+                    let clampedY = min(max(local.loupePanOffset.height, -maxY), maxY)
+
+                    Image(decorative: loupeCG, scale: 1.0)
+                        .interpolation(.none)
+                        .offset(x: clampedX, y: clampedY)
+                        .frame(width: availW, height: availH)
+                        .clipped()
+                        .opacity(edit.skip ? 0.35 : 1.0)
+                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                        .contentShape(Rectangle())
+                        .gesture(
+                            DragGesture()
+                                .onChanged { g in
+                                    let rawX = local.loupeDragStartOffset.width + g.translation.width
+                                    let rawY = local.loupeDragStartOffset.height + g.translation.height
+                                    local.loupePanOffset = CGSize(
+                                        width: min(max(rawX, -maxX), maxX),
+                                        height: min(max(rawY, -maxY), maxY)
+                                    )
+                                }
+                                .onEnded { _ in
+                                    local.loupeDragStartOffset = local.loupePanOffset
+                                }
+                        )
+                } else if let cg = roll.displayImage(for: idx) {
+                    let scale = min(availW / CGFloat(max(cg.width, 1)), availH / CGFloat(max(cg.height, 1)))
+                    let fitW = max(1, CGFloat(cg.width) * scale)
+                    let fitH = max(1, CGFloat(cg.height) * scale)
+
+                    ZStack {
+                        Image(decorative: cg, scale: 1.0)
+                            .resizable()
+                            .frame(width: fitW, height: fitH)
+                            .opacity(edit.skip ? 0.35 : 1.0)
+
+                        if roll.showClippingOverlay, let clipCG = local.clippingOverlayCG {
+                            Image(decorative: clipCG, scale: 1.0)
+                                .resizable()
+                                .interpolation(.none)
+                                .frame(width: fitW, height: fitH)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .frame(width: fitW, height: fitH)
+                    .overlay(
+                        Rectangle()
+                            .stroke(local.isEyedropperMode ? BrutalTheme.accent : BrutalTheme.ink, lineWidth: local.isEyedropperMode ? 2 : 1.5)
+                    )
+                    .contentShape(Rectangle())
+                    .onContinuousHover { phase in
+                        guard local.isEyedropperMode else { return }
+                        switch phase {
+                        case .active:
+                            NSCursor.crosshair.set()
+                        case .ended:
+                            NSCursor.arrow.set()
+                        }
+                    }
+                    .gesture(
+                        SpatialTapGesture()
+                            .onEnded { event in
+                                canvasFocused = true
+                                guard local.isEyedropperMode else { return }
+                                let nx = min(max(event.location.x / max(fitW, 1), 0), 1)
+                                let ny = min(max(event.location.y / max(fitH, 1), 0), 1)
+                                roll.applyNeutralEyedropper(normalizedPoint: CGPoint(x: nx, y: ny), for: idx)
+                                local.isEyedropperMode = false
+                            }
+                    )
+                } else {
+                    ProgressView()
+                }
+            }
+            .frame(width: availW, height: availH)
+            .overlay(alignment: .topLeading) {
+                HStack(spacing: 6) {
+                    stageBadge("#\(idx + 1)", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                    if isEdited {
+                        HStack(spacing: 4) {
+                            Circle()
+                                .fill(BrutalTheme.accent)
+                                .frame(width: 6, height: 6)
+                                .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+                            Text("EDITED")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(BrutalTheme.surface)
+                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                    }
+                    if edit.skip {
+                        stageBadge("SKIP", bg: BrutalTheme.danger, fg: .white)
+                    }
+                }
+                .padding(8)
+            }
+            .overlay(alignment: .topTrailing) {
+                HStack(spacing: 6) {
+                    if roll.showOriginal {
+                        stageBadge("ORIGINAL", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                    }
+                    if local.isLoupeMode && !roll.showOriginal {
+                        stageBadge("100%", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                    }
+                    if roll.showClippingOverlay {
+                        stageBadge("CLIP", bg: BrutalTheme.surface, fg: BrutalTheme.ink)
+                    }
+                    if local.isEyedropperMode {
+                        stageBadge("CLICK NEUTRAL WB", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                    }
+                }
+                .padding(8)
+            }
+            .padding(pad)
+            .frame(width: geo.size.width, height: geo.size.height)
+        }
+    }
+
+    private func stageBadge(_ text: String, bg: Color, fg: Color) -> some View {
+        Text(text)
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundColor(fg)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 3)
+            .background(bg)
+            .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+    }
+
     private var inspectorSidebar: some View {
         let noSelection = roll.selectedFrameIndices.isEmpty
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 12) {
-                    BrutalCard("Colour & Density", padding: 10) {
-                        VStack(spacing: 8) {
-                            tlxSlider(title: "RED / CYAN", shortcut: "q/a", value: primaryEdit.adjust.red, range: -500...500, step: 25, tint: .red) { v in
-                                roll.applyEditToSelection { $0.adjust.red = v }
-                            }
-                            tlxSlider(title: "GREEN / MAGENTA", shortcut: "w/s", value: primaryEdit.adjust.green, range: -500...500, step: 25, tint: .green) { v in
-                                roll.applyEditToSelection { $0.adjust.green = v }
-                            }
-                            tlxSlider(title: "BLUE / YELLOW", shortcut: "e/d", value: primaryEdit.adjust.blue, range: -500...500, step: 25, tint: .blue) { v in
-                                roll.applyEditToSelection { $0.adjust.blue = v }
-                            }
-                            tlxSlider(title: "DENSITY", shortcut: "r/f", value: primaryEdit.adjust.brightness, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
-                                roll.applyEditToSelection { $0.adjust.brightness = v }
-                            }
-                            tlxSlider(title: "CONTRAST", shortcut: "t/g", value: primaryEdit.adjust.contrast, range: -500...500, step: 25, tint: BrutalTheme.ink) { v in
-                                roll.applyEditToSelection { $0.adjust.contrast = v }
-                            }
-                            tlxSlider(title: "SATURATION", shortcut: "y/h", value: primaryEdit.adjust.saturation, range: -5...5, step: 1, tint: BrutalTheme.warn) { v in
-                                roll.applyEditToSelection { $0.adjust.saturation = v }
+                    BrutalCard("Histogram", padding: 10) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            BrutalHistogramView(
+                                r: local.histogram.r,
+                                g: local.histogram.g,
+                                b: local.histogram.b,
+                                luma: local.histogram.luma,
+                                clippedLowPct: local.histogram.clippedLowPct,
+                                clippedHighPct: local.histogram.clippedHighPct,
+                                height: 78
+                            )
+
+                            HStack {
+                                Text(String(format: "LO %.1f%%", local.histogram.clippedLowPct))
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(local.histogram.clippedLowPct > 0.5 ? BrutalTheme.ink : BrutalTheme.muted)
+                                Spacer()
+                                if let idx = activeFrameIndex {
+                                    Text("FRAME #\(idx + 1)")
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .foregroundColor(BrutalTheme.muted)
+                                }
+                                Spacer()
+                                Text(String(format: "HI %.1f%%", local.histogram.clippedHighPct))
+                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(local.histogram.clippedHighPct > 0.5 ? BrutalTheme.ink : BrutalTheme.muted)
                             }
                         }
                     }
-                    .disabled(noSelection)
-                    .opacity(noSelection ? 0.55 : 1.0)
 
-                    BrutalCard(roll.film.isGrey ? "Sharpness & B&W Tone" : "Sharpness", padding: 10) {
+                    BrutalCard("Adjustments", padding: 10) {
                         VStack(alignment: .leading, spacing: 8) {
-                            if roll.film.isGrey {
-                                Text("SHARPNESS")
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
-                            }
-                            BrutalSegmentedControl(
-                                options: [(Int32(0), "Off"), (Int32(67), "Low"), (Int32(133), "Med"), (Int32(200), "High")],
-                                selection: Binding(
-                                    get: { primaryEdit.adjust.sharpness },
-                                    set: { v in roll.applyEditToSelection { $0.adjust.sharpness = v } }
-                                ),
-                                compact: true
+                            bipolarFieldSlider(
+                                title: "CYAN – RED",
+                                shortcut: "q/a",
+                                field: .cyan,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: Color(red: 0.82, green: 0.18, blue: 0.15)
                             )
-                            Text("Applies to rendered and Raw DNG exports")
-                                .font(.system(size: 10, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                            bipolarFieldSlider(
+                                title: "MAGENTA – GREEN",
+                                shortcut: "w/s",
+                                field: .magenta,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: Color(red: 0.16, green: 0.62, blue: 0.28)
+                            )
+                            bipolarFieldSlider(
+                                title: "YELLOW – BLUE",
+                                shortcut: "e/d",
+                                field: .yellow,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: Color(red: 0.18, green: 0.38, blue: 0.82)
+                            )
+                            bipolarFieldSlider(
+                                title: "DENSITY",
+                                shortcut: "r/f",
+                                field: .density,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: BrutalTheme.ink
+                            )
+                            bipolarFieldSlider(
+                                title: "CONTRAST",
+                                shortcut: "t/g",
+                                field: .contrast,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: BrutalTheme.ink
+                            )
+                            bipolarFieldSlider(
+                                title: "SATURATION",
+                                shortcut: "y/h",
+                                field: .saturation,
+                                range: -5...5,
+                                step: 1,
+                                scaleToInternal: 1,
+                                nudgeInternalDelta: 1,
+                                isBipolar: true,
+                                tint: BrutalTheme.warn
+                            )
+                            bipolarFieldSlider(
+                                title: "SHARPNESS",
+                                shortcut: nil,
+                                field: .sharpness,
+                                range: 0...100,
+                                step: 1,
+                                scaleToInternal: 2,
+                                nudgeInternalDelta: 10,
+                                isBipolar: false,
+                                tint: BrutalTheme.ink
+                            )
 
                             if roll.film.isGrey {
                                 Text("B&W TONE")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(BrutalTheme.muted)
+                                    .padding(.top, 4)
                                 BrutalSegmentedControl(
                                     options: [(Tone.none, "None"), (Tone.warm, "Warm"), (Tone.cold, "Cold"), (Tone.sepia, "Sepia")],
                                     selection: Binding(
@@ -469,8 +1041,8 @@ public struct AdjustView: View {
                     .disabled(noSelection)
                     .opacity(noSelection ? 0.55 : 1.0)
 
-                    BrutalCard("Orientation", padding: 10) {
-                        VStack(spacing: 6) {
+                    BrutalCard("Orientation & Frame Options", padding: 10) {
+                        VStack(alignment: .leading, spacing: 8) {
                             HStack(spacing: 6) {
                                 orientButton("↺ −90°", shortcut: "[", disabled: noSelection) {
                                     roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 270) % 360 }
@@ -489,33 +1061,25 @@ public struct AdjustView: View {
                                     roll.applyEditToSelection { $0.orient.flipV = next }
                                 }
                             }
-                        }
-                    }
-                    .opacity(noSelection ? 0.55 : 1.0)
 
-                    BrutalCard("Frame Options", padding: 10) {
-                        VStack(alignment: .leading, spacing: 8) {
-                            BrutalCheckbox("Skip frame on export", isOn: Binding(
+                            Rectangle()
+                                .fill(BrutalTheme.ink.opacity(0.15))
+                                .frame(height: 1)
+
+                            BrutalCheckbox("Skip frame on export (X)", isOn: Binding(
                                 get: { primaryEdit.skip },
                                 set: { v in roll.setSkipForSelection(v) }
                             ))
                             .disabled(noSelection)
                             .opacity(noSelection ? 0.55 : 1.0)
 
-                            BrutalCheckbox("Roll Colour Lock", isOn: Binding(
-                                get: { roll.colourLock },
-                                set: { v in
-                                    app.settings.colourLock = v
-                                    app.saveSettings()
-                                    roll.setColourLock(v)
-                                }
-                            ))
-
                             BrutalButton("Reset Selected Frame(s)", kind: .danger, disabled: noSelection) {
                                 roll.resetSelectedEdits()
                             }
                         }
                     }
+
+                    rollSettingsCard
                 }
                 .padding(12)
             }
@@ -530,6 +1094,103 @@ public struct AdjustView: View {
         }
     }
 
+    private var rollSettingsCard: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack {
+                Text("ROLL SETTINGS")
+                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                    .tracking(0.8)
+                    .foregroundColor(BrutalTheme.ink)
+                Spacer()
+                Text("ENTIRE ROLL")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.ink)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(BrutalTheme.surface)
+                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(BrutalTheme.accent.opacity(0.35))
+
+            Rectangle()
+                .fill(BrutalTheme.ink)
+                .frame(height: 1.5)
+
+            VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 5) {
+                    Text("COLOUR ENGINE")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+
+                    VStack(spacing: 4) {
+                        ForEach(ColorEngineKind.allCases, id: \.self) { kind in
+                            let selected = roll.engine == kind
+                            Button {
+                                guard roll.engine != kind else { return }
+                                roll.engine = kind
+                                app.settings.lastEngine = kind.rawValue
+                                app.saveSettings()
+                                roll.ensurePreviewerReady()
+                            } label: {
+                                HStack(spacing: 8) {
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(selected ? BrutalTheme.accent : BrutalTheme.surface2)
+                                        .frame(width: 12, height: 12)
+                                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1.5))
+                                    Text(kind.displayName)
+                                        .font(.system(size: 11, weight: selected ? .bold : .medium, design: .monospaced))
+                                        .foregroundColor(BrutalTheme.ink)
+                                    Spacer()
+                                }
+                                .padding(.horizontal, 8)
+                                .padding(.vertical, 5)
+                                .background(selected ? BrutalTheme.surface2 : BrutalTheme.surface)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 3)
+                                        .stroke(selected ? BrutalTheme.ink : BrutalTheme.tab, lineWidth: selected ? 1.5 : 1)
+                                )
+                            }
+                            .buttonStyle(.plain)
+                            .transaction { $0.animation = nil }
+                        }
+                    }
+                }
+
+                BrutalCheckbox("Roll Colour Lock", isOn: Binding(
+                    get: { roll.colourLock },
+                    set: { v in
+                        app.settings.colourLock = v
+                        app.saveSettings()
+                        roll.setColourLock(v)
+                    }
+                ))
+
+                BrutalCheckbox("Anchor black point", isOn: Binding(
+                    get: { roll.blackPoint },
+                    set: { v in
+                        roll.blackPoint = v
+                        roll.ensurePreviewerReady()
+                    }
+                ))
+            }
+            .padding(10)
+        }
+        .foregroundColor(BrutalTheme.ink)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrutalTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .stroke(BrutalTheme.ink, lineWidth: 2.5)
+        )
+        .background(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .fill(BrutalTheme.ink)
+                .offset(x: 3, y: 3)
+        )
+    }
+
     private func orientButton(
         _ label: String,
         shortcut: String,
@@ -541,6 +1202,7 @@ public struct AdjustView: View {
             HStack(spacing: 4) {
                 Text(label)
                     .font(.system(size: 11, weight: .semibold))
+                    .foregroundColor(disabled ? BrutalTheme.muted : BrutalTheme.ink)
                 Text("(\(shortcut))")
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
                     .foregroundColor(BrutalTheme.muted)
@@ -552,17 +1214,48 @@ public struct AdjustView: View {
         .disabled(disabled)
     }
 
-    private func tlxSlider(
+    private func bipolarFieldSlider(
         title: String,
-        shortcut: String? = nil,
-        value: Int32,
-        range: ClosedRange<Int32>,
-        step: Int32,
-        tint: Color,
-        onCommit: @escaping (Int32) -> Void
+        shortcut: String?,
+        field: AdjustField,
+        range: ClosedRange<Double>,
+        step: Double,
+        scaleToInternal: Double,
+        nudgeInternalDelta: Int,
+        isBipolar: Bool,
+        tint: Color
     ) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
+        let state = roll.selectionFieldState(for: field)
+        let isMixed: Bool
+        let primaryInternal: Int
+        switch state {
+        case .uniform(let v):
+            isMixed = false
+            primaryInternal = v
+        case .mixed(let p):
+            isMixed = true
+            primaryInternal = p
+        }
+
+        let readout: String = {
+            if isMixed { return "Mixed" }
+            let scaled = Double(primaryInternal) / scaleToInternal
+            if !isBipolar {
+                if Int(scaleToInternal) == 2 && primaryInternal % 2 != 0 {
+                    return String(format: "%.1f", scaled)
+                }
+                return "\(Int(scaled.rounded()))"
+            }
+            if primaryInternal == 0 { return "0" }
+            if Int(scaleToInternal) == 10 && primaryInternal % 10 != 0 {
+                return String(format: "%+.1f", scaled)
+            }
+            let rounded = Int(scaled.rounded())
+            return rounded > 0 ? "+\(rounded)" : "\(rounded)"
+        }()
+
+        return VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 4) {
                 HStack(spacing: 4) {
                     Text(title)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -573,78 +1266,287 @@ public struct AdjustView: View {
                             .foregroundColor(BrutalTheme.muted.opacity(0.75))
                     }
                 }
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) {
+                    roll.resetSelectedField(field)
+                }
+
                 Spacer()
+
                 Button("−") {
-                    onCommit(max(range.lowerBound, value - step))
+                    roll.nudgeSelectedFrames(field: field, delta: -nudgeInternalDelta)
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                Text(value > 0 ? "+\(value)" : "\(value)")
+                .foregroundColor(BrutalTheme.ink)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
+
+                Text(readout)
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
-                    .frame(width: 44, alignment: .center)
+                    .foregroundColor(isMixed ? BrutalTheme.warn : BrutalTheme.ink)
+                    .frame(width: 46, alignment: .center)
+
                 Button("+") {
-                    onCommit(min(range.upperBound, value + step))
+                    roll.nudgeSelectedFrames(field: field, delta: nudgeInternalDelta)
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundColor(BrutalTheme.ink)
+                .frame(width: 16, height: 16)
+                .contentShape(Rectangle())
             }
 
-            Slider(
+            BrutalBipolarSlider(
                 value: Binding(
-                    get: { Double(value) },
-                    set: { raw in
-                        let snapped = Int32((raw / Double(step)).rounded()) * step
-                        let clamped = min(max(snapped, range.lowerBound), range.upperBound)
-                        if clamped != value {
-                            onCommit(clamped)
-                        }
+                    get: { Double(primaryInternal) / scaleToInternal },
+                    set: { newDisplay in
+                        let newInternal = Int32((newDisplay * scaleToInternal).rounded())
+                        Self.applyFieldValue(newInternal, for: field, on: roll)
                     }
                 ),
-                in: Double(range.lowerBound)...Double(range.upperBound),
-                step: Double(step),
+                range: range,
+                step: step,
+                isBipolar: isBipolar,
+                isMixed: isMixed,
+                accentColor: tint,
                 onEditingChanged: { editing in
                     local.isScrubbing = editing
-                    roll.preferBigSinglePreview = (local.viewMode == .one) && !editing
-                    if !editing && local.viewMode == .one {
-                        roll.refreshSelectedPreviews(preferBig: true)
+                    if editing {
+                        roll.beginContinuousEdit()
+                    } else {
+                        roll.commitContinuousEdit()
                     }
+                    roll.preferBigSinglePreview = (roll.adjustViewMode == .one) && !editing
+                    if !editing && roll.adjustViewMode == .one {
+                        roll.refreshSelectedPreviews(preferBig: true)
+                        if local.isLoupeMode {
+                            refreshLoupeImage()
+                        }
+                    }
+                },
+                onReset: {
+                    roll.resetSelectedField(field)
                 }
             )
-            .tint(tint)
+        }
+    }
+
+    private static func applyFieldValue(_ value: Int32, for field: AdjustField, on roll: RollManager) {
+        roll.applyEditToSelection { edit in
+            switch field {
+            case .cyan: edit.adjust.red = min(max(value, -500), 500)
+            case .magenta: edit.adjust.green = min(max(value, -500), 500)
+            case .yellow: edit.adjust.blue = min(max(value, -500), 500)
+            case .density: edit.adjust.brightness = min(max(value, -500), 500)
+            case .contrast: edit.adjust.contrast = min(max(value, -500), 500)
+            case .saturation: edit.adjust.saturation = min(max(value, -5), 5)
+            case .sharpness: edit.adjust.sharpness = min(max(value, 0), 200)
+            }
         }
     }
 
     private var bottomHintBar: some View {
-        HStack(spacing: 12) {
+        HStack(spacing: 10) {
             KeyHintChip("Click", "Select")
-            KeyHintChip("⇧ Click", "Range")
-            KeyHintChip("⌘ Click", "Multi")
-            KeyHintChip("⌘A", "All")
-            KeyHintChip("← / →", "Step")
-            Spacer()
+            KeyHintChip("2×Click", "1-Up")
+            KeyHintChip("Space / \\", "Original")
+            KeyHintChip("J", "Clip")
+            KeyHintChip("Z", "100%")
+            KeyHintChip("X", "Skip")
+            KeyHintChip("1/2/4/0", "View")
+            KeyHintChip("Esc", "Back")
+            KeyHintChip("←→↑↓", "Nav")
+            Spacer(minLength: 0)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 6)
         .background(BrutalTheme.surface2)
     }
 
-    private func snapPageStart(to index: Int?) {
-        guard frameCount > 0, local.viewMode != .roll else {
-            local.pageStart = 0
+    private func toggleLoupeMode() {
+        guard roll.adjustViewMode == .one else { return }
+        if local.isLoupeMode {
+            exitLoupeMode()
+        } else {
+            local.isEyedropperMode = false
+            local.isLoupeMode = true
+            local.loupePanOffset = .zero
+            local.loupeDragStartOffset = .zero
+            refreshLoupeImage()
+        }
+    }
+
+    private func exitLoupeMode() {
+        local.isLoupeMode = false
+        local.loupeImage = nil
+        local.loupeFrameIndex = nil
+        local.loupePanOffset = .zero
+        local.loupeDragStartOffset = .zero
+    }
+
+    private func refreshLoupeImage() {
+        guard roll.adjustViewMode == .one, local.isLoupeMode, let idx = activeFrameIndex else { return }
+        if local.loupeFrameIndex != idx {
+            local.loupePanOffset = .zero
+            local.loupeDragStartOffset = .zero
+        }
+        local.loupeFrameIndex = idx
+        local.loupeImage = roll.loupeImage(for: idx)
+    }
+
+    private func syncActiveFrameVisuals() {
+        guard let idx = activeFrameIndex else {
+            local.histogram = HistogramData()
+            local.histogramCacheKey = ""
+            local.clippingOverlayCG = nil
+            local.clippingCacheKey = ""
             return
         }
-        let target = min(max(0, index ?? local.pageStart), frameCount - 1)
+
+        let key = activeVisualKey
+        let needHist = (local.histogramCacheKey != key)
+        let needClip = (roll.adjustViewMode == .one && roll.showClippingOverlay) && (local.clippingCacheKey != key)
+        if !roll.showClippingOverlay || roll.adjustViewMode != .one {
+            local.clippingOverlayCG = nil
+            local.clippingCacheKey = ""
+        }
+        guard needHist || needClip else { return }
+
+        guard let cg = roll.displayImage(for: idx) else {
+            if needHist {
+                local.histogram = HistogramData()
+                local.histogramCacheKey = key
+            }
+            if needClip {
+                local.clippingOverlayCG = nil
+                local.clippingCacheKey = key
+            }
+            return
+        }
+
+        let preferredSize: String = {
+            if roll.showOriginal { return "small" }
+            if max(cg.width, cg.height) > 640 { return "big" }
+            return "small"
+        }()
+
+        guard let u8 = roll.previewImageU8(for: idx, size: preferredSize, original: roll.showOriginal) else {
+            if needHist {
+                local.histogram = HistogramData()
+                local.histogramCacheKey = key
+            }
+            if needClip {
+                local.clippingOverlayCG = nil
+                local.clippingCacheKey = key
+            }
+            return
+        }
+
+        if needHist {
+            local.histogram = RollManager.computeHistogram(from: u8)
+            local.histogramCacheKey = key
+        }
+        if needClip {
+            local.clippingOverlayCG = Self.makeClippingOverlay(from: u8)
+            local.clippingCacheKey = key
+        }
+    }
+
+    private static func makeClippingOverlay(from img: ImageU8) -> CGImage? {
+        let w = img.cols
+        let h = img.rows
+        let ch = img.channels
+        guard w > 0, h > 0, ch > 0, img.data.count >= w * h * ch else { return nil }
+
+        let totalPixels = w * h
+        var rgba = [UInt8](repeating: 0, count: totalPixels * 4)
+        var hasClipped = false
+
+        img.data.withUnsafeBufferPointer { srcBuf in
+            rgba.withUnsafeMutableBufferPointer { dstBuf in
+                guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress else { return }
+                if ch >= 3 {
+                    for i in 0..<totalPixels {
+                        let s = i * ch
+                        let r = sp[s]
+                        let g = sp[s + 1]
+                        let b = sp[s + 2]
+                        if r >= 254 && g >= 254 && b >= 254 {
+                            let d = i * 4
+                            dp[d] = 210
+                            dp[d + 1] = 28
+                            dp[d + 2] = 36
+                            dp[d + 3] = 210
+                            hasClipped = true
+                        } else if r <= 1 && g <= 1 && b <= 1 {
+                            let d = i * 4
+                            dp[d] = 24
+                            dp[d + 1] = 92
+                            dp[d + 2] = 210
+                            dp[d + 3] = 210
+                            hasClipped = true
+                        }
+                    }
+                } else {
+                    for i in 0..<totalPixels {
+                        let v = sp[i * ch]
+                        if v >= 254 {
+                            let d = i * 4
+                            dp[d] = 210
+                            dp[d + 1] = 28
+                            dp[d + 2] = 36
+                            dp[d + 3] = 210
+                            hasClipped = true
+                        } else if v <= 1 {
+                            let d = i * 4
+                            dp[d] = 24
+                            dp[d + 1] = 92
+                            dp[d + 2] = 210
+                            dp[d + 3] = 210
+                            hasClipped = true
+                        }
+                    }
+                }
+            }
+        }
+
+        guard hasClipped else { return nil }
+        let data = Data(rgba) as CFData
+        guard let provider = CGDataProvider(data: data) else { return nil }
+        return CGImage(
+            width: w,
+            height: h,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: w * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
+
+    private func snapPageStart(to index: Int?) {
+        guard frameCount > 0, roll.adjustViewMode != .roll else {
+            if roll.adjustPageStart != 0 {
+                roll.adjustPageStart = 0
+            }
+            return
+        }
+        let target = min(max(0, index ?? roll.adjustPageStart), frameCount - 1)
         let per = perPageCount
         let snapped: Int
-        if local.viewMode == .one {
+        if roll.adjustViewMode == .one {
             snapped = target
         } else {
             let maxStart = max(0, frameCount - per)
             snapped = min((target / per) * per, maxStart)
         }
-        if local.pageStart != snapped {
-            local.pageStart = snapped
+        if roll.adjustPageStart != snapped {
+            roll.adjustPageStart = snapped
         }
     }
 
@@ -654,5 +1556,73 @@ public struct AdjustView: View {
         let next = min(max(0, cur + delta), frameCount - 1)
         roll.selectFrame(index: next, shift: false, command: false)
         snapPageStart(to: next)
+    }
+
+    private func stepGridVertical(up: Bool) {
+        guard frameCount > 0 else { return }
+        let cols: Int
+        switch roll.adjustViewMode {
+        case .one, .two:
+            cols = 1
+        case .four:
+            cols = 2
+        case .roll:
+            cols = max(1, local.lastGridCols)
+        }
+        let cur = roll.primarySelectedFrameIndex ?? 0
+        let candidate = up ? (cur - cols) : (cur + cols)
+        guard candidate >= 0 && candidate < frameCount else { return }
+        roll.selectFrame(index: candidate, shift: false, command: false)
+        snapPageStart(to: candidate)
+    }
+}
+
+private struct AdjustObserversModifier: ViewModifier {
+    @ObservedObject var roll: RollManager
+    @ObservedObject var local: AdjustLocalState
+    let activeVisualKey: String
+    let activeLoupeKey: String
+    let onAppearAction: () -> Void
+    let onDisappearAction: () -> Void
+    let onModeChange: (AdjustViewMode) -> Void
+    let onPrimaryChange: (Int?) -> Void
+    let onSyncVisuals: () -> Void
+    let onRefreshLoupe: () -> Void
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear(perform: onAppearAction)
+            .onDisappear(perform: onDisappearAction)
+            .onChange(of: roll.adjustViewMode) { _, newMode in
+                onModeChange(newMode)
+            }
+            .onChange(of: roll.primarySelectedFrameIndex) { _, newIdx in
+                onPrimaryChange(newIdx)
+            }
+            .onChange(of: roll.engine) { _, _ in
+                roll.ensurePreviewerReady()
+            }
+            .onChange(of: roll.blackPoint) { _, _ in
+                roll.ensurePreviewerReady()
+            }
+            .onChange(of: local.isEyedropperMode) { _, on in
+                if on {
+                    local.isLoupeMode = false
+                    local.loupeImage = nil
+                    local.loupeFrameIndex = nil
+                    local.loupePanOffset = .zero
+                    local.loupeDragStartOffset = .zero
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            .onChange(of: activeVisualKey) { _, _ in
+                onSyncVisuals()
+            }
+            .onChange(of: activeLoupeKey) { _, _ in
+                if local.isLoupeMode && !local.isScrubbing {
+                    onRefreshLoupe()
+                }
+            }
     }
 }
