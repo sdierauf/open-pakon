@@ -503,9 +503,8 @@ public final class AppState: ObservableObject {
         }
         switch raw.lowercased() {
         case "c41": return "C-41"
-        case "bw": return "B&W"
+        case "bw", "bwc41": return "B&W"
         case "slide": return "Slide"
-        case "bwc41": return "B&W C-41"
         default: return raw.uppercased()
         }
     }

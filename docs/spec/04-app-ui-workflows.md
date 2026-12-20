@@ -154,7 +154,7 @@ Global entry points active from any space:
 - **Top & Secondary Toolbars**:
   - **Primary Toolbar**: Frame count (`FRAME CROPS (N)`), ribbon readout (`rows × cols ribbon px · FILM · format`), **Zoom Controls** (`−` / `50%…250%` / `+`), `Undo` / `Redo` (`undoFrames` / `redoFrames`), `Auto-Frame`, `+ Add`, `Delete`, and `Next: Adjust →` (persists sorted boxes, builds `RollPreviewer`, transitions to `.adjust`).
   - **Film & Format Live Controls** *(relocated here from legacy `Process`)*:
-    - `FILM` (`C-41`, `B&W`, `B&W C-41`, `Slide` → `roll.changeFilmKind`, updates `SettingsStore` and sidecar `.film`, re-runs prescan/reframes cleanly).
+    - `FILM` (`C-41`, `B&W`, `Slide` → `roll.changeFilmKind`, updates `SettingsStore` and sidecar `.film`, re-runs prescan/reframes cleanly; legacy `.bwc41` sidecars display under `B&W`).
     - `FORMAT` (`Full`, `Half`, `Panorama` → `roll.reframeForFormat`, updates sidecar `.format` and re-frames boxes).
     - `EDGE INSET` (`−` / `N px` / `+`, `0…40 px`, `⌥` for 5 px step → `roll.applyRollEdgeInset`).
     - `Show Leader` toggle (`local.showLeader`).
@@ -177,7 +177,7 @@ Global entry points active from any space:
   - `VIEW` segmented control: `Roll` (aspect-aware `AdjustView.gridLayout` maximizing tile area for the roll's `medianAspectRatio` — giving panoramic `2.7:1` rolls fewer columns and larger tiles than `3:2` or `4×4`), `4` (2×2), `2` (2×1), `1` (single frame).
   - Page navigation (`◀`, `start…end / total`, `▶`) in paginated modes.
   - Selection counter (`X of N sel`), `All` (`⌘A`), `Undo` / `Redo` (`undoAdjust` / `redoAdjust`), `Copy Grade` / `Paste` (`copyGradeFromSelection`, `pasteGradeToSelection`).
-  - Toggle tools: `Original (Space)` (`roll.showOriginal`, toggled by either `Space` or `\` using pre-cached `originalAdjustImages`), `Clip (J)` (`roll.showClippingOverlay`), and in `1`-up mode: `Loupe 100% (Z)` (displays the already-rendered full native resolution preview instantly when ICE/Original are off), `WB Dropper` (neutral eyedropper), and **`Preview ICE`** (`roll.icePreviewEnabled` — live Digital ICE dust-removal preview in 1-up `Adjust`).
+  - Toggle tools: `Original (Space)` (`roll.showOriginal`, toggled by either `Space` or `\` using pre-cached `originalAdjustImages`), and in `1`-up mode: `Clip (J)` (`roll.showClippingOverlay`), `Loupe 100% (Z)` (displays the already-rendered full native resolution preview instantly when ICE/Original are off), `WB Dropper` (neutral eyedropper), and **`Scratch Removal`** (`roll.icePreviewEnabled` — changes label to **`Scratch Removal (only for C-41 B&W)`** when `B&W` is selected).
 - **Frame Grid & Multi-Selection**:
   - Each `FrameTileView` (`.equatable()`, comparing `CGImage` by pointer identity `===`) renders the frame, `#N` badge (accent fill on primary selection), red `SKIP` badge + `0.32` opacity when skipped, and `3 pt` accent selection border.
   - **Selection interactions**: `Click` (single), `⇧ Click` (range), `⌘ Click` (toggle), `⌘A` (all), `← / → / ↑ / ↓` (navigate grid).
@@ -207,7 +207,7 @@ Global entry points active from any space:
     - `JPEG (8-bit sRGB)` + `Quality` (`85`, `92`, `95`, `98`)
     - `TIFF (16-bit sRGB)`
     - `Raw DNG (16-bit linear)` + conditional `Raw borders (±24px)`
-    - **`Digital ICE (IR dust removal)`** (`roll.useICE` — Digital ICE export toggle lives here; disabled with reason when B&W or scan has no IR channel)
+    - **`Scratch Removal`** (`roll.useICE` — changes label to **`Scratch Removal (only for C-41 B&W)`** when `B&W` is selected; disabled only when scan has no IR channel)
     - `Contact Sheet` (`contact_sheet.jpg`)
     - Collapsible `Advanced Formats` disclosure (`NLP ProPhoto 16-bit TIFF`, `Raw Linear 16-bit TIFF`, `Pakon Planar RAW`).
 - **Contact Sheet & Exported Frames Cards**:

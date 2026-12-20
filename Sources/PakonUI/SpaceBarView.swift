@@ -249,8 +249,7 @@ private struct ActiveRollPill: View {
     private var filmLabel: String {
         switch roll.film {
         case .c41: return "C-41"
-        case .bw: return "B&W"
-        case .bwc41: return "B&W C-41"
+        case .bw, .bwc41: return "B&W"
         case .slide: return "Slide"
         }
     }

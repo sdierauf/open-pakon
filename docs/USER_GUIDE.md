@@ -64,9 +64,9 @@ Open **Scan** (`⌘2`) to load firmware, calibrate, scan film, and eject strips.
 Shown automatically when the scanner is in cold bootloader mode (*"Scanner Bootloader Detected — Firmware Required"*) or running unrecognized firmware (*"Foreign Firmware Detected — Reload Recommended"*). Click **Load Bundled Firmware** or **Load Custom .pakfw...**.
 
 ### Film & Scan Options
-- **Film Type:** Choose **C-41 Color**, **B&W**, or **Slide (E-6)**. Under **B&W**, toggle **Chromogenic B&W (C-41 / XP2 — enables IR dust removal)** for C-41-process monochrome stocks; for traditional silver B&W, the IR channel is disabled automatically because metallic silver absorbs infrared light.
+- **Film Type:** Choose **C-41**, **B&W**, or **Slide**.
 - **Max Resolution Lock (`MAX RES · BASE 16 (2000px)`):** Scanning and calibration always run at **Base 16**, the scanner's maximum sensor resolution. (Older Base 4 and Base 8 `.raw` files still open and process normally.)
-- **Infrared Dust Channel (IR):** Captures the IR plane for Digital ICE dust and scratch removal.
+- **Scratch Removal:** Captures the infrared channel for Digital ICE dust and scratch removal. When **B&W** is selected, the control reads **Scratch Removal (only for C-41 B&W)**—turn it on only for chromogenic C-41 B&W stocks (such as Ilford XP2) and leave it off for traditional silver B&W, since metallic silver absorbs infrared light.
 - **Strip Mode (cut film):** Enables scanning shorter cut film strips.
 - **Force Calibration:** Runs a fresh light calibration instead of reusing cached calibration data.
 - **Skip Lamp Warmup:** Skips waiting for lamp warmup when scanning back-to-back rolls with an already-warm scanner.
@@ -103,7 +103,7 @@ Opening a roll or finishing a scan enters **Frames** (`⌘3`) directly—there i
 ### Toolbar Controls
 - **Primary row:** Frame count (`FRAME CROPS (N)`), roll badge, ribbon dimensions (`rows × cols ribbon px · FILM · format`), **Zoom** (`−` / `50%…250%` / `+`), **Undo** / **Redo**, **Auto-Frame**, **+ Add**, **Delete**, and **Next: Adjust →** (`↩`).
 - **Film & Format row:**
-  - **FILM:** `C-41`, `B&W`, `B&W C-41`, `Slide` (updates the sidecar and re-runs prescan cleanly).
+  - **FILM:** `C-41`, `B&W`, `Slide` (updates the sidecar and re-runs prescan cleanly).
   - **FORMAT:** `Full`, `Half`, `Panorama` (updates the sidecar and reframes crops).
   - **EDGE INSET:** `−` / `N px` / `+` (`0…40 px`; hold `⌥` when clicking for `5 px` steps) to trim film edges uniformly across the entire roll.
   - **Show Leader:** Toggles display of the unexposed leading film strip (hidden by default so Frame #1 starts near the left edge). While dragging, the strip origin stays frozen so frames never jump underneath your cursor.
@@ -139,7 +139,7 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
   - **Clip (`J`):** Highlights clipped shadows (blue) and blown-out highlights (red) in **1**-Up view.
   - **Loupe 100% (`Z`):** Inspect native 1:1 pixels (click and drag to pan).
   - **WB Dropper:** Click any neutral gray/white area in the image to auto-balance colour casts.
-  - **Preview ICE:** Previews Digital ICE infrared dust removal live in 1-Up (requires an IR channel and non-B&W film).
+  - **Scratch Removal:** Previews IR dust and scratch removal live in 1-Up (requires an IR channel in the scan). When **B&W** is selected, it reads **Scratch Removal (only for C-41 B&W)**.
 
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
@@ -181,7 +181,7 @@ Selections persist across launches:
 - **TIFF (16-bit sRGB):** Full 16-bit sRGB output.
 - **Raw DNG (16-bit linear):** Camera-adapted 16-bit Linear DNGs ready for **Negative Lab Pro** (includes the bundled `.dcp` profile and optional **Raw borders (±24px)**).
 - **Sequential capture timestamps:** Exports embed sequential EXIF/XMP `DateTimeOriginal` metadata and matching filesystem `creationDate` / `modificationDate` timestamps so Lightroom, Negative Lab Pro, and Photos preserve exact roll frame order automatically.
-- **Digital ICE (IR dust removal):** Runs full-resolution Metal Digital ICE on export (disabled automatically for silver B&W or scans without an IR channel).
+- **Scratch Removal:** Runs full-resolution Metal Digital ICE on export (disabled only when the scan has no IR channel). When **B&W** is selected, it reads **Scratch Removal (only for C-41 B&W)**.
 - **Contact Sheet:** Generates `contact_sheet.jpg` with a header banner summarizing the order/roll, film stock/ISO, and frame count.
 - **Advanced Formats** *(collapsible)*:
   - **NLP ProPhoto 16-bit TIFF**

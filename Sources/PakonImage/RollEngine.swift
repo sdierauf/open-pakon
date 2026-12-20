@@ -1054,7 +1054,7 @@ public final class RollPreviewer {
 
     public func frameImageU8(index i: Int, size: String, crop: FrameCrop, original: Bool = false, icePreview: Bool = false) throws -> ImageU8 {
         let isBig = (size == "big" || size == "full")
-        let effectiveICE = !original && icePreview && meta.ir && film != .bw && irRibbonURL != nil
+        let effectiveICE = !original && icePreview && meta.ir && irRibbonURL != nil
         let colourLocked = renderer.isColourLocked()
         let cleanedAdj = original ? nil : crop.adj?.cleaned
         let u8Key = UnorientedCacheKey(

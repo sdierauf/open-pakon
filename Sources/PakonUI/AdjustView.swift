@@ -624,13 +624,18 @@ public struct AdjustView: View {
                     }
                     .help("Click a neutral area to balance colour (1-Up mode)")
 
-                    let iceEnabled = (roll.meta?.ir == true) && (roll.film != .bw)
-                    compactToolButton("Preview ICE", active: roll.icePreviewEnabled && iceEnabled, disabled: !iceEnabled) {
+                    let hasIR = (roll.meta?.ir == true)
+                    let scratchLabel = roll.film.isGrey ? "Scratch Removal (only for C-41 B&W)" : "Scratch Removal"
+                    compactToolButton(scratchLabel, active: roll.icePreviewEnabled && hasIR, disabled: !hasIR) {
                         roll.icePreviewEnabled.toggle()
                     }
-                    .help(iceEnabled ? "Preview IR dust removal" : "Requires IR channel on non-B&W film")
+                    .help(hasIR
+                        ? (roll.film.isGrey
+                            ? "Preview IR scratch removal (only for C-41 B&W such as XP2 — leave off for silver B&W)"
+                            : "Preview IR dust & scratch removal")
+                        : "Requires IR channel in scan")
                 } else {
-                    Text("1-Up: Clip (J) · Loupe (Z) · WB Dropper · ICE")
+                    Text("1-Up: Clip (J) · Loupe (Z) · WB Dropper · Scratch Removal")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
                         .lineLimit(1)

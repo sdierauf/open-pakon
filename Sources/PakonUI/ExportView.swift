@@ -96,7 +96,6 @@ public struct ExportView: View {
 
     private var iceUnavailableReason: String? {
         guard let meta = roll.meta else { return "No roll loaded" }
-        if roll.film == .bw { return "Disabled for B&W film" }
         if !meta.ir { return "No IR channel in scan" }
         return nil
     }
@@ -112,10 +111,11 @@ public struct ExportView: View {
             let iso = ovrIso ?? dx.iso
             return iso > 0 ? "\(name) (\(iso))" : name
         }
+        let fallbackFilm = roll.film.isGrey ? "B&W" : roll.film.name.uppercased()
         if let iso = ovrIso, iso > 0 {
-            return "\(roll.film.name.uppercased()) (\(iso))"
+            return "\(fallbackFilm) (\(iso))"
         }
-        return roll.film.name.uppercased()
+        return fallbackFilm
     }
 
     private var contactHeaderSummary: String {
@@ -403,7 +403,7 @@ public struct ExportView: View {
 
                 HStack(spacing: 8) {
                     BrutalCheckbox(
-                        "Digital ICE (IR dust removal)",
+                        roll.film.isGrey ? "Scratch Removal (only for C-41 B&W)" : "Scratch Removal",
                         isOn: Binding(
                             get: { iceEnabled && roll.useICE },
                             set: { if iceEnabled { roll.useICE = $0 } }

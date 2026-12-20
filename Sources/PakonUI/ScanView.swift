@@ -19,9 +19,7 @@ private enum FilmTab: Hashable {
 
 @MainActor
 private final class ScanLocalState: ObservableObject {
-    @Published var chromogenicBW: Bool = false
     @Published var logExpanded: Bool = false
-    var didInitFromSettings = false
 }
 
 public struct ScanView: View {
@@ -35,9 +33,9 @@ public struct ScanView: View {
     }
 
     private let filmOptions: [(FilmTab, String)] = [
-        (.c41, "C-41 Color"),
+        (.c41, "C-41"),
         (.bw, "B&W"),
-        (.slide, "Slide (E-6)"),
+        (.slide, "Slide"),
     ]
 
     private var filmTabBinding: Binding<FilmTab> {
@@ -49,8 +47,10 @@ public struct ScanView: View {
                     scanner.scanFilm = .c41
                     scanner.scanIr = true
                 case .bw:
-                    scanner.scanFilm = local.chromogenicBW ? .bwc41 : .bw
-                    scanner.scanIr = local.chromogenicBW
+                    if !scanner.scanFilm.isGrey {
+                        scanner.scanFilm = .bw
+                        scanner.scanIr = false
+                    }
                 case .slide:
                     scanner.scanFilm = .slide
                     scanner.scanIr = true
@@ -59,13 +59,16 @@ public struct ScanView: View {
         )
     }
 
-    private var chromogenicBinding: Binding<Bool> {
+    private var scratchRemovalBinding: Binding<Bool> {
         Binding(
-            get: { scanner.scanFilm == .bwc41 },
-            set: { isChromogenic in
-                local.chromogenicBW = isChromogenic
-                scanner.scanFilm = isChromogenic ? .bwc41 : .bw
-                scanner.scanIr = isChromogenic
+            get: { scanner.scanFilm == .bw ? false : scanner.scanIr },
+            set: { enabled in
+                if scanner.scanFilm.isGrey {
+                    scanner.scanFilm = enabled ? .bwc41 : .bw
+                    scanner.scanIr = enabled
+                } else {
+                    scanner.scanIr = enabled
+                }
             }
         )
     }
@@ -125,25 +128,18 @@ public struct ScanView: View {
                                 .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
                         }
                         BrutalSegmentedControl(options: filmOptions, selection: filmTabBinding)
-                        if scanner.scanFilm.isGrey {
-                            BrutalCheckbox("Chromogenic B&W (C-41 / XP2 — enables IR dust removal)", isOn: chromogenicBinding)
-                                .padding(.top, 4)
-                        }
                     }
                     .frame(maxWidth: .infinity)
 
-                    let isSilverBW = scanner.scanFilm == .bw
-                    HStack(alignment: .top, spacing: 20) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            BrutalCheckbox("Infrared Dust Channel (IR)", isOn: $scanner.scanIr)
-                                .disabled(isSilverBW)
-                                .opacity(isSilverBW ? 0.45 : 1.0)
-                            if isSilverBW {
-                                Text("Disabled for silver B&W (metallic silver absorbs IR)")
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.muted)
-                            }
-                        }
+                    let isBW = scanner.scanFilm.isGrey
+                    HStack(alignment: .center, spacing: 20) {
+                        BrutalCheckbox(
+                            isBW ? "Scratch Removal (only for C-41 B&W)" : "Scratch Removal",
+                            isOn: scratchRemovalBinding
+                        )
+                        .help(isBW
+                            ? "Enable IR dust & scratch removal for chromogenic C-41 B&W films (e.g. Ilford XP2). Leave off for traditional silver B&W."
+                            : "Capture infrared channel for Digital ICE dust & scratch removal")
                         BrutalCheckbox("Strip Mode (cut film)", isOn: $scanner.scanStrips)
                         BrutalCheckbox("Force Calibration", isOn: $scanner.scanRecalibrate)
                         BrutalCheckbox("Skip Lamp Warmup", isOn: $scanner.scanIgnoreLamp)
@@ -320,30 +316,22 @@ public struct ScanView: View {
         }
         .background(BrutalTheme.paper)
         .onAppear {
-            if !local.didInitFromSettings {
-                local.chromogenicBW = (scanner.scanFilm == .bwc41)
-                local.didInitFromSettings = true
-            }
-            if scanner.scanFilm == .bw && scanner.scanIr {
+            if scanner.scanFilm == .bwc41 && !scanner.scanIr {
+                scanner.scanIr = true
+            } else if scanner.scanFilm == .bw && scanner.scanIr {
                 scanner.scanIr = false
             }
             scanner.refreshCalibrationStatus()
         }
         .onChange(of: scanner.scanFilm) { _, newFilm in
-            if newFilm == .bw && scanner.scanIr {
+            if newFilm == .bwc41 && !scanner.scanIr {
+                scanner.scanIr = true
+            } else if newFilm == .bw && scanner.scanIr {
                 scanner.scanIr = false
-            }
-            if newFilm == .bwc41 {
-                local.chromogenicBW = true
-            } else if newFilm == .bw {
-                local.chromogenicBW = false
             }
             scanner.refreshCalibrationStatus()
         }
-        .onChange(of: scanner.scanIr) { _, newIr in
-            if scanner.scanFilm == .bw && newIr {
-                scanner.scanIr = false
-            }
+        .onChange(of: scanner.scanIr) { _, _ in
             scanner.refreshCalibrationStatus()
         }
     }

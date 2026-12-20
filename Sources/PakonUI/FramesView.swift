@@ -236,7 +236,8 @@ public struct FramesView: View {
                         }
                     }
                     if let m = meta {
-                        Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(roll.film.name.uppercased()) · \(roll.format.rawValue)")
+                        let filmText = roll.film.isGrey ? "B&W" : (roll.film == .c41 ? "C-41" : "SLIDE")
+                        Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(filmText) · \(roll.format.rawValue)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(BrutalTheme.muted)
                     } else {
@@ -297,19 +298,20 @@ public struct FramesView: View {
                         options: [
                             (FilmKind.c41, "C-41"),
                             (FilmKind.bw, "B&W"),
-                            (FilmKind.bwc41, "B&W C-41"),
                             (FilmKind.slide, "Slide")
                         ],
                         selection: Binding(
-                            get: { roll.film },
+                            get: { roll.film.isGrey ? .bw : roll.film },
                             set: { newFilm in
-                                guard !roll.isBusy, newFilm != roll.film else { return }
+                                guard !roll.isBusy else { return }
+                                if newFilm == .bw && roll.film.isGrey { return }
+                                guard newFilm != roll.film else { return }
                                 roll.changeFilmKind(newFilm)
                             }
                         ),
                         compact: true
                     )
-                    .frame(width: 304)
+                    .frame(width: 216)
                     .disabled(roll.isBusy || meta == nil)
                 }
                 .fixedSize()

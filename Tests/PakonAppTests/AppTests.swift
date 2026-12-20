@@ -1542,4 +1542,37 @@ struct AppTests {
         app.roll.autoGradeSelectedFrames()
         #expect(!app.roll.isAutoGrading)
     }
+
+    @MainActor
+    @Test("changeFilmKind updates Scratch Removal (useICE / icePreviewEnabled) for .bw, .bwc41, and restores lastIce for .c41")
+    func changeFilmKindUpdatesScratchRemovalDefaults() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let store = SettingsStore(paths: paths)
+        var s = store.loadSettings()
+        s.lastIce = true
+        try store.saveSettings(s)
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        #expect(app.roll.useICE == true)
+
+        app.roll.changeFilmKind(.bw)
+        #expect(app.roll.film == .bw)
+        #expect(app.roll.useICE == false)
+        #expect(app.roll.icePreviewEnabled == false)
+
+        app.roll.changeFilmKind(.bwc41)
+        #expect(app.roll.film == .bwc41)
+        #expect(app.roll.useICE == true)
+
+        app.roll.icePreviewEnabled = true
+        app.roll.changeFilmKind(.bw)
+        #expect(app.roll.useICE == false)
+        #expect(app.roll.icePreviewEnabled == false)
+
+        app.roll.changeFilmKind(.c41)
+        #expect(app.roll.film == .c41)
+        #expect(app.roll.useICE == true)
+    }
 }

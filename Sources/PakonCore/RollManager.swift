@@ -753,6 +753,14 @@ public final class RollManager: ObservableObject {
                 }
                 if !self.userModifiedFilm, let resolvedFilm {
                     self.film = resolvedFilm
+                    if resolvedFilm == .bw {
+                        self.useICE = false
+                        self.icePreviewEnabled = false
+                    } else if resolvedFilm == .bwc41 {
+                        self.useICE = true
+                    } else {
+                        self.useICE = self.settingsStore.loadSettings().lastIce
+                    }
                 }
                 if !self.userModifiedFormat, let sideFmt {
                     self.format = sideFmt
@@ -1202,6 +1210,15 @@ public final class RollManager: ObservableObject {
         isApplyingInferredSelection = true
         film = newFilm
         isApplyingInferredSelection = false
+
+        if newFilm == .bw {
+            useICE = false
+            icePreviewEnabled = false
+        } else if newFilm == .bwc41 {
+            useICE = true
+        } else if oldFilm.isGrey {
+            useICE = settingsStore.loadSettings().lastIce
+        }
 
         let rawURL = isPlanarRoll ? nil : openedURL
         if let rawURL {
