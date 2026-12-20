@@ -546,6 +546,10 @@ struct AppTests {
         app.roll.setSkipForSelection(true)
         app.roll.flushPendingSidecarSave()
 
+        let flushed = await TestWindowCapture.waitUntil(timeout: 5.0) {
+            Sidecar.getDict(rawURL, section: .edits) != nil
+        }
+        #expect(flushed)
         let dict = try #require(Sidecar.getDict(rawURL, section: .edits))
         let jsonData = try JSONSerialization.data(withJSONObject: dict, options: [])
         let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: jsonData)

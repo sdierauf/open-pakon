@@ -44,6 +44,7 @@ public enum AdjustShortcut {
 private final class AdjustLocalState: ObservableObject {
     @Published var isEyedropperMode: Bool = false
     @Published var isLoupeMode: Bool = false
+    @Published var isLoupeLoading: Bool = false
     @Published var loupeImage: CGImage? = nil
     @Published var loupeFrameIndex: Int? = nil
     @Published var loupePanOffset: CGSize = .zero
@@ -54,6 +55,7 @@ private final class AdjustLocalState: ObservableObject {
     var isScrubbing: Bool = false
     var histogramCacheKey: String = ""
     var clippingCacheKey: String = ""
+    var lastVisualFrameIndex: Int? = nil
     var lastGridCols: Int = 1
 }
 
@@ -187,23 +189,17 @@ public struct AdjustView: View {
 
     private var activeVisualKey: String {
         guard let idx = activeFrameIndex else { return "none" }
-        let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
-        let cgPtr: Int = roll.displayImage(for: idx).map {
+        let cg = roll.displayImage(for: idx)
+        let cgPtr: Int = cg.map {
             Int(bitPattern: Unmanaged.passUnretained($0).toOpaque())
         } ?? 0
-        let cgW = roll.displayImage(for: idx)?.width ?? 0
-        let cgH = roll.displayImage(for: idx)?.height ?? 0
+        let cgW = cg?.width ?? 0
+        let cgH = cg?.height ?? 0
         return [
             "\(idx)",
             "\(roll.adjustViewMode.rawValue)",
             "\(roll.showOriginal)",
             "\(roll.showClippingOverlay)",
-            "\(roll.icePreviewEnabled)",
-            "\(roll.colourLock)",
-            "\(roll.engine.rawValue)",
-            "\(roll.blackPoint)",
-            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.brightness),\(edit.adjust.contrast),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
-            "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)",
             "\(cgPtr):\(cgW)x\(cgH)"
         ].joined(separator: "|")
     }
@@ -377,6 +373,8 @@ public struct AdjustView: View {
         roll.preferBigSinglePreview = wantBig
         if wantBig {
             roll.refreshSelectedPreviews(preferBig: true)
+        } else {
+            roll.reprioritizeVisiblePreviewsIfDirty()
         }
         syncActiveFrameVisuals()
     }
@@ -881,7 +879,21 @@ public struct AdjustView: View {
                         stageBadge("ORIGINAL", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
                     }
                     if local.isLoupeMode && !roll.showOriginal {
-                        stageBadge("100%", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                        if local.isLoupeLoading {
+                            HStack(spacing: 4) {
+                                ProgressView()
+                                    .controlSize(.mini)
+                                Text("100%")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
+                            }
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 3)
+                            .background(BrutalTheme.accent)
+                            .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                        } else {
+                            stageBadge("100%", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                        }
                     }
                     if roll.showClippingOverlay {
                         stageBadge("CLIP", bg: BrutalTheme.surface, fg: BrutalTheme.ink)
@@ -1435,24 +1447,40 @@ public struct AdjustView: View {
 
     private func exitLoupeMode() {
         local.isLoupeMode = false
+        local.isLoupeLoading = false
         local.loupeImage = nil
         local.loupeFrameIndex = nil
         local.loupePanOffset = .zero
         local.loupeDragStartOffset = .zero
+        roll.cancelLoupeRequests()
     }
 
     private func refreshLoupeImage() {
         guard roll.adjustViewMode == .one, local.isLoupeMode, let idx = activeFrameIndex else { return }
         if local.loupeFrameIndex != idx {
+            local.loupeImage = nil
             local.loupePanOffset = .zero
             local.loupeDragStartOffset = .zero
         }
         local.loupeFrameIndex = idx
-        local.loupeImage = roll.loupeImage(for: idx)
+        local.isLoupeLoading = true
+        let requestedKey = activeLoupeKey
+        roll.requestLoupeImage(for: idx) { cg in
+            guard local.isLoupeMode, activeFrameIndex == idx else {
+                local.isLoupeLoading = false
+                return
+            }
+            local.loupeImage = cg
+            if activeLoupeKey == requestedKey || cg != nil {
+                local.isLoupeLoading = false
+            }
+        }
     }
 
     private func syncActiveFrameVisuals() {
         guard let idx = activeFrameIndex else {
+            roll.cancelActiveVisuals()
+            local.lastVisualFrameIndex = nil
             local.histogram = HistogramData()
             local.histogramCacheKey = ""
             local.clippingOverlayCG = nil
@@ -1460,129 +1488,41 @@ public struct AdjustView: View {
             return
         }
 
+        if local.lastVisualFrameIndex != idx {
+            local.lastVisualFrameIndex = idx
+            local.clippingOverlayCG = nil
+            local.clippingCacheKey = ""
+        }
+
         let key = activeVisualKey
         let needHist = (local.histogramCacheKey != key)
-        let needClip = (roll.adjustViewMode == .one && roll.showClippingOverlay) && (local.clippingCacheKey != key)
-        if !roll.showClippingOverlay || roll.adjustViewMode != .one {
+        let wantClip = (roll.adjustViewMode == .one && roll.showClippingOverlay)
+        let needClip = wantClip && (local.clippingCacheKey != key)
+        if !wantClip {
             local.clippingOverlayCG = nil
             local.clippingCacheKey = ""
         }
         guard needHist || needClip else { return }
 
         guard let cg = roll.displayImage(for: idx) else {
-            if needHist {
-                local.histogram = HistogramData()
-                local.histogramCacheKey = key
-            }
-            if needClip {
-                local.clippingOverlayCG = nil
-                local.clippingCacheKey = key
-            }
+            roll.cancelActiveVisuals()
             return
         }
 
-        let preferredSize: String = {
-            if roll.showOriginal { return "small" }
-            if max(cg.width, cg.height) > 640 { return "big" }
-            return "small"
-        }()
-
-        guard let u8 = roll.previewImageU8(for: idx, size: preferredSize, original: roll.showOriginal) else {
-            if needHist {
-                local.histogram = HistogramData()
+        roll.requestActiveVisuals(
+            image: cg,
+            computeHistogram: needHist,
+            computeClipping: needClip
+        ) { hist, clip in
+            if needHist, let hist {
+                local.histogram = hist
                 local.histogramCacheKey = key
             }
-            if needClip {
-                local.clippingOverlayCG = nil
+            if needClip && roll.adjustViewMode == .one && roll.showClippingOverlay {
+                local.clippingOverlayCG = clip
                 local.clippingCacheKey = key
             }
-            return
         }
-
-        if needHist {
-            local.histogram = RollManager.computeHistogram(from: u8)
-            local.histogramCacheKey = key
-        }
-        if needClip {
-            local.clippingOverlayCG = Self.makeClippingOverlay(from: u8)
-            local.clippingCacheKey = key
-        }
-    }
-
-    private static func makeClippingOverlay(from img: ImageU8) -> CGImage? {
-        let w = img.cols
-        let h = img.rows
-        let ch = img.channels
-        guard w > 0, h > 0, ch > 0, img.data.count >= w * h * ch else { return nil }
-
-        let totalPixels = w * h
-        var rgba = [UInt8](repeating: 0, count: totalPixels * 4)
-        var hasClipped = false
-
-        img.data.withUnsafeBufferPointer { srcBuf in
-            rgba.withUnsafeMutableBufferPointer { dstBuf in
-                guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress else { return }
-                if ch >= 3 {
-                    for i in 0..<totalPixels {
-                        let s = i * ch
-                        let r = sp[s]
-                        let g = sp[s + 1]
-                        let b = sp[s + 2]
-                        if r >= 254 && g >= 254 && b >= 254 {
-                            let d = i * 4
-                            dp[d] = 210
-                            dp[d + 1] = 28
-                            dp[d + 2] = 36
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        } else if r <= 1 && g <= 1 && b <= 1 {
-                            let d = i * 4
-                            dp[d] = 24
-                            dp[d + 1] = 92
-                            dp[d + 2] = 210
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        }
-                    }
-                } else {
-                    for i in 0..<totalPixels {
-                        let v = sp[i * ch]
-                        if v >= 254 {
-                            let d = i * 4
-                            dp[d] = 210
-                            dp[d + 1] = 28
-                            dp[d + 2] = 36
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        } else if v <= 1 {
-                            let d = i * 4
-                            dp[d] = 24
-                            dp[d + 1] = 92
-                            dp[d + 2] = 210
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        }
-                    }
-                }
-            }
-        }
-
-        guard hasClipped else { return nil }
-        let data = Data(rgba) as CFData
-        guard let provider = CGDataProvider(data: data) else { return nil }
-        return CGImage(
-            width: w,
-            height: h,
-            bitsPerComponent: 8,
-            bitsPerPixel: 32,
-            bytesPerRow: w * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
-            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
-            provider: provider,
-            decode: nil,
-            shouldInterpolate: false,
-            intent: .defaultIntent
-        )
     }
 
     private func snapPageStart(to index: Int?) {
@@ -1655,6 +1595,9 @@ private struct AdjustObserversModifier: ViewModifier {
             .onChange(of: roll.primarySelectedFrameIndex) { _, newIdx in
                 onPrimaryChange(newIdx)
             }
+            .onChange(of: roll.adjustPageStart) { _, _ in
+                roll.reprioritizeVisiblePreviewsIfDirty()
+            }
             .onChange(of: roll.engine) { _, _ in
                 roll.ensurePreviewerReady()
             }
@@ -1664,10 +1607,12 @@ private struct AdjustObserversModifier: ViewModifier {
             .onChange(of: local.isEyedropperMode) { _, on in
                 if on {
                     local.isLoupeMode = false
+                    local.isLoupeLoading = false
                     local.loupeImage = nil
                     local.loupeFrameIndex = nil
                     local.loupePanOffset = .zero
                     local.loupeDragStartOffset = .zero
+                    roll.cancelLoupeRequests()
                 } else {
                     NSCursor.arrow.set()
                 }
