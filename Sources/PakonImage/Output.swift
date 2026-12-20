@@ -216,7 +216,45 @@ public enum Output {
         return d
     }
 
-    private static func tiff16Header(pic: Picture16, film: FilmInfo?, icc: Data?) -> Data {
+    private static func assembleTiffHeader(tags initialTags: [TiffTag], exifTags: [TiffTag]) -> Data {
+        var tags = initialTags
+        if !exifTags.isEmpty {
+            tags.append((34665, 4, 1, longLE(0)))
+        }
+        tags.sort { $0.tag < $1.tag }
+
+        let ifdAt = 8
+        let ifd0End = ifdAt + ifdLen(tags.count)
+        var (entries, extra) = ifdEntries(tags, dataAt: ifd0End)
+
+        var exifBlock = Data()
+        if !exifTags.isEmpty {
+            let exifAt = ifd0End + extra.count
+            if let k = tags.firstIndex(where: { $0.tag == 34665 }) {
+                let eLE = longLE(UInt32(exifAt))
+                for i in 0..<4 { entries[k][8 + i] = eLE[i] }
+            }
+            let exifDataAt = exifAt + ifdLen(exifTags.count)
+            let (exifEntries, exifExtra) = ifdEntries(exifTags, dataAt: exifDataAt)
+            pushIfd(&exifBlock, entries: exifEntries)
+            exifBlock.append(exifExtra)
+        }
+
+        let stripAt = UInt32(ifd0End + extra.count + exifBlock.count)
+        if let k = tags.firstIndex(where: { $0.tag == 273 }) {
+            let sLE = longLE(stripAt)
+            for i in 0..<4 { entries[k][8 + i] = sLE[i] }
+        }
+
+        var out = Data([0x49, 0x49, 0x2A, 0x00])
+        out.append(longLE(UInt32(ifdAt)))
+        pushIfd(&out, entries: entries)
+        out.append(extra)
+        out.append(exifBlock)
+        return out
+    }
+
+    private static func tiff16Header(pic: Picture16, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) -> Data {
         let h = pic.rows
         let w = pic.cols
         let spp: UInt16
@@ -244,26 +282,18 @@ public enum Output {
         tags.append((278, 4, 1, longLE(UInt32(h))))
         tags.append((279, 4, 1, longLE(UInt32(pixelBytes))))
         tags.append((284, 3, 1, shortLE(1)))
-        if let f = film {
-            let x = FilmMetadata.xmp(film: f)
+        if let d = captureDate {
+            tags.append((306, 2, 20, asciiZ(FilmMetadata.exifDate(d))))
+        }
+        if let x = FilmMetadata.xmp(film: film, captureDate: captureDate) {
             tags.append((700, 1, UInt32(x.count), x))
         }
         if let icc = icc, !icc.isEmpty {
             tags.append((34675, 7, UInt32(icc.count), icc))
         }
 
-        let ifdAt = 8
-        var (entries, extra) = ifdEntries(tags, dataAt: ifdAt + ifdLen(tags.count))
-        let stripAt = UInt32(ifdAt + ifdLen(tags.count) + extra.count)
-        if let k = tags.firstIndex(where: { $0.tag == 273 }) {
-            let sLE = longLE(stripAt)
-            for i in 0..<4 { entries[k][8 + i] = sLE[i] }
-        }
-        var out = Data([0x49, 0x49, 0x2A, 0x00])
-        out.append(longLE(UInt32(ifdAt)))
-        pushIfd(&out, entries: entries)
-        out.append(extra)
-        return out
+        let exifTags = FilmMetadata.exifIfdTags(film: film, captureDate: captureDate)
+        return assembleTiffHeader(tags: tags, exifTags: exifTags)
     }
 
     private static func appendTiff16Pixels(to fh: FileHandle, pic: Picture16) throws {
@@ -283,17 +313,17 @@ public enum Output {
         }
     }
 
-    public static func tiff16Bytes(pic: Picture16, film: FilmInfo? = nil) -> Data {
+    public static func tiff16Bytes(pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) -> Data {
         let icc: Data? = if case .rgb = pic { srgbIccProfile } else { nil }
-        return tiff16Bytes(pic: pic, film: film, icc: icc)
+        return tiff16Bytes(pic: pic, film: film, icc: icc, captureDate: captureDate)
     }
 
-    public static func tiff16BytesRaw(pic: Picture16, film: FilmInfo? = nil) -> Data {
-        tiff16Bytes(pic: pic, film: film, icc: nil)
+    public static func tiff16BytesRaw(pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) -> Data {
+        tiff16Bytes(pic: pic, film: film, icc: nil, captureDate: captureDate)
     }
 
-    public static func tiff16Bytes(pic: Picture16, film: FilmInfo?, icc: Data?) -> Data {
-        var out = tiff16Header(pic: pic, film: film, icc: icc)
+    public static func tiff16Bytes(pic: Picture16, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) -> Data {
+        var out = tiff16Header(pic: pic, film: film, icc: icc, captureDate: captureDate)
         switch pic {
         case .rgb(let im):
             im.data.withUnsafeBytes { out.append(contentsOf: $0) }
@@ -303,16 +333,24 @@ public enum Output {
         return out
     }
 
-    public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo? = nil) throws {
+    public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
         let icc: Data? = if case .rgb = pic { srgbIccProfile } else { nil }
-        try writeTiff16(url: url, pic: pic, film: film, icc: icc)
+        try writeTiff16(url: url, pic: pic, film: film, icc: icc, captureDate: captureDate)
     }
 
-    public static func writeTiff16Raw(url: URL, pic: Picture16, film: FilmInfo? = nil) throws {
-        try writeTiff16(url: url, pic: pic, film: film, icc: nil)
+    public static func writeTiff16Raw(url: URL, pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
+        try writeTiff16(url: url, pic: pic, film: film, icc: nil, captureDate: captureDate)
     }
 
-    private static func writeFileAtomically(url: URL, _ writer: (FileHandle) throws -> Void) throws {
+    private static func applyCaptureTimestamp(_ date: Date?, to url: URL) {
+        guard let date = date else { return }
+        try? FileManager.default.setAttributes(
+            [.creationDate: date, .modificationDate: date],
+            ofItemAtPath: url.path
+        )
+    }
+
+    private static func writeFileAtomically(url: URL, captureDate: Date? = nil, _ writer: (FileHandle) throws -> Void) throws {
         let dir = url.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let tmp = dir.appendingPathComponent(".\(url.lastPathComponent).\(UUID().uuidString).tmp")
@@ -332,15 +370,16 @@ public enum Output {
                 let code = errno
                 throw PakonImageError.message("\(url.path): atomic rename failed (errno \(code))")
             }
+            applyCaptureTimestamp(captureDate, to: url)
         } catch {
             try? FileManager.default.removeItem(at: tmp)
             throw error
         }
     }
 
-    public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo?, icc: Data?) throws {
-        try writeFileAtomically(url: url) { fh in
-            try fh.write(contentsOf: tiff16Header(pic: pic, film: film, icc: icc))
+    public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) throws {
+        try writeFileAtomically(url: url, captureDate: captureDate) { fh in
+            try fh.write(contentsOf: tiff16Header(pic: pic, film: film, icc: icc, captureDate: captureDate))
             try appendTiff16Pixels(to: fh, pic: pic)
         }
     }
@@ -577,9 +616,9 @@ public enum Output {
         return out
     }
 
-    public static func writeNlpTiff16(url: URL, raw: ImageU16, negmat: Matrix3x10?, base: [Double]?, film: FilmInfo?) throws {
+    public static func writeNlpTiff16(url: URL, raw: ImageU16, negmat: Matrix3x10?, base: [Double]?, film: FilmInfo?, captureDate: Date? = nil) throws {
         let prepared = nlpNegative(raw: raw, negmat: negmat, base: base)
-        try writeTiff16(url: url, pic: .rgb(prepared), film: film, icc: prophotoIccProfile)
+        try writeTiff16(url: url, pic: .rgb(prepared), film: film, icc: prophotoIccProfile, captureDate: captureDate)
     }
 
     private static let pakonToCameraDensity: [[Double]] = [
@@ -733,7 +772,7 @@ public enum Output {
         return d
     }
 
-    private static func linearDngHeader(w: Int, h: Int, c41: Bool, film: FilmInfo?) -> Data {
+    private static func linearDngHeader(w: Int, h: Int, c41: Bool, film: FilmInfo?, captureDate: Date? = nil) -> Data {
         let pixelBytes = w * h * 6
         let cm = c41 ? cmPakonCamD65 : cmProphotoD65
         var tags: [TiffTag] = []
@@ -756,9 +795,11 @@ public enum Output {
         tags.append((279, 4, 1, longLE(UInt32(pixelBytes))))
         tags.append((284, 3, 1, shortLE(1)))
         let sw = asciiZ("OpenPakon"); tags.append((305, 2, UInt32(sw.count), sw))
+        if let d = captureDate {
+            tags.append((306, 2, 20, asciiZ(FilmMetadata.exifDate(d))))
+        }
         tags.append((339, 3, 3, shortsLE([1, 1, 1])))
-        if let f = film {
-            let x = FilmMetadata.xmp(film: f)
+        if let x = FilmMetadata.xmp(film: film, captureDate: captureDate) {
             tags.append((700, 1, UInt32(x.count), x))
         }
         tags.append((50706, 1, 4, Data([1, 4, 0, 0])))
@@ -776,32 +817,21 @@ public enum Output {
         tags.append((50779, 3, 1, shortLE(21)))
         tags.append((50829, 4, 4, longsLE([0, 0, UInt32(h), UInt32(w)])))
 
-        tags.sort { $0.tag < $1.tag }
-        let ifdAt = 8
-        var (entries, extra) = ifdEntries(tags, dataAt: ifdAt + ifdLen(tags.count))
-        let stripAt = UInt32(ifdAt + ifdLen(tags.count) + extra.count)
-        if let k = tags.firstIndex(where: { $0.tag == 273 }) {
-            let sLE = longLE(stripAt)
-            for i in 0..<4 { entries[k][8 + i] = sLE[i] }
-        }
-        var out = Data([0x49, 0x49, 0x2A, 0x00])
-        out.append(longLE(UInt32(ifdAt)))
-        pushIfd(&out, entries: entries)
-        out.append(extra)
-        return out
+        let exifTags = FilmMetadata.exifIfdTags(film: film, captureDate: captureDate)
+        return assembleTiffHeader(tags: tags, exifTags: exifTags)
     }
 
-    public static func linearDngBytes(raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?) -> Data {
+    public static func linearDngBytes(raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?, captureDate: Date? = nil) -> Data {
         let prepared = pakonCameraDngPixels(raw: raw, base: base, c41: c41, redScale: redScale)
-        var out = linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film)
+        var out = linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film, captureDate: captureDate)
         prepared.data.withUnsafeBytes { out.append(contentsOf: $0) }
         return out
     }
 
-    public static func writeLinearDng(url: URL, raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?) throws {
+    public static func writeLinearDng(url: URL, raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?, captureDate: Date? = nil) throws {
         let prepared = pakonCameraDngPixels(raw: raw, base: base, c41: c41, redScale: redScale)
-        try writeFileAtomically(url: url) { fh in
-            try fh.write(contentsOf: linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film))
+        try writeFileAtomically(url: url, captureDate: captureDate) { fh in
+            try fh.write(contentsOf: linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film, captureDate: captureDate))
             try appendTiff16Pixels(to: fh, pic: .rgb(prepared))
         }
     }
@@ -870,7 +900,7 @@ public enum Output {
         try pakonF135DcpBytes().write(to: url, options: .atomic)
     }
 
-    public static func writePlanarRaw(url: URL, rgb: ImageU16) throws {
+    public static func writePlanarRaw(url: URL, rgb: ImageU16, captureDate: Date? = nil) throws {
         guard rgb.channels == 3 else {
             throw PakonImageError.message("\(url.path): a planar raw needs RGB, not \(rgb.channels) channels")
         }
@@ -907,7 +937,7 @@ public enum Output {
         } else {
             planes = []
         }
-        try writeFileAtomically(url: url) { fh in
+        try writeFileAtomically(url: url, captureDate: captureDate) { fh in
             try fh.write(contentsOf: longsLE([16, UInt32(w), UInt32(h), 48]))
             if !planes.isEmpty {
                 try planes.withUnsafeBytes { raw in
@@ -939,7 +969,7 @@ public enum Output {
         )
     }
 
-    private static func encodeJpeg(cgImage cg: CGImage, quality: Int, isColour: Bool, film: FilmInfo?) throws -> Data {
+    private static func encodeJpeg(cgImage cg: CGImage, quality: Int, isColour: Bool, film: FilmInfo?, captureDate: Date? = nil) throws -> Data {
         let mutable = NSMutableData()
         guard let dest = CGImageDestinationCreateWithData(mutable, UTType.jpeg.identifier as CFString, 1, nil) else {
             throw PakonImageError.message("failed to create JPEG destination")
@@ -953,13 +983,13 @@ public enum Output {
         }
 
         let baseData = mutable as Data
-        if !isColour && film == nil {
+        if !isColour && film == nil && captureDate == nil {
             return baseData
         }
-        return injectJpegMetadata(baseData, film: film, icc: isColour ? srgbIccProfile : nil)
+        return injectJpegMetadata(baseData, film: film, icc: isColour ? srgbIccProfile : nil, captureDate: captureDate)
     }
 
-    public static func jpegBytes(img: ImageU8, quality: Int = 92, film: FilmInfo? = nil) throws -> Data {
+    public static func jpegBytes(img: ImageU8, quality: Int = 92, film: FilmInfo? = nil, captureDate: Date? = nil) throws -> Data {
         let h = img.rows, w = img.cols, ch = img.channels
         guard w > 0, h > 0, (ch == 1 || ch == 3) else {
             throw PakonImageError.message("failed to create CGImage for JPEG")
@@ -987,19 +1017,20 @@ public enum Output {
                   ) else {
                 throw PakonImageError.message("failed to create CGImage for JPEG")
             }
-            return try encodeJpeg(cgImage: cg, quality: quality, isColour: ch == 3, film: film)
+            return try encodeJpeg(cgImage: cg, quality: quality, isColour: ch == 3, film: film, captureDate: captureDate)
         }
     }
 
-    private static func injectJpegMetadata(_ jpeg: Data, film: FilmInfo?, icc: Data?) -> Data {
+    private static func injectJpegMetadata(_ jpeg: Data, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) -> Data {
         guard jpeg.count >= 2, jpeg[0] == 0xFF, jpeg[1] == 0xD8 else { return jpeg }
 
         let maxAppPayload = 65_533
         let maxIccChunk = 65_519 // 65533 - 12 ("ICC_PROFILE\0") - 2 (seq, total)
-        let exifPayload: Data? = film.map { FilmMetadata.exif(film: $0) }.flatMap { $0.count <= maxAppPayload ? $0 : nil }
-        let xmpRaw: Data? = film.map { FilmMetadata.xmp(film: $0) }
+        let exifPayload: Data? = FilmMetadata.exif(film: film, captureDate: captureDate).flatMap { $0.count <= maxAppPayload ? $0 : nil }
+        let xmpRaw: Data? = FilmMetadata.xmp(film: film, captureDate: captureDate)
         let xmpPrefix = Data("http://ns.adobe.com/xap/1.0/\0".utf8)
         let xmpPayloadOk: Data? = xmpRaw.flatMap { (xmpPrefix.count + $0.count) <= maxAppPayload ? $0 : nil }
+        let exifPrefix = Data("Exif\0\0".utf8)
         let iccPrefix = Data("ICC_PROFILE\0".utf8)
         let iccChunks: Int = icc.map { $0.isEmpty ? 0 : (($0.count + maxIccChunk - 1) / maxIccChunk) } ?? 0
         let hasIcc = (icc != nil && iccChunks > 0 && iccChunks <= 255)
@@ -1057,7 +1088,7 @@ public enum Output {
             }
         }
 
-        if hasIcc {
+        if hasIcc || exifPayload != nil || xmpPayloadOk != nil {
             var pos = bodyStart
             while pos < jpeg.count && jpeg[pos] == 0xFF {
                 var mPos = pos + 1
@@ -1079,10 +1110,19 @@ public enum Output {
                 let segEnd = mPos + 1 + segLen
                 guard segLen >= 2 && segEnd <= jpeg.count else { break }
                 let payloadStart = mPos + 3
-                let isExistingIcc = marker == 0xE2
+                let isExistingIcc = hasIcc
+                    && marker == 0xE2
                     && segLen >= 2 + iccPrefix.count
                     && jpeg[payloadStart..<(payloadStart + iccPrefix.count)].elementsEqual(iccPrefix)
-                if !isExistingIcc {
+                let isExistingExif = exifPayload != nil
+                    && marker == 0xE1
+                    && segLen >= 2 + exifPrefix.count
+                    && jpeg[payloadStart..<(payloadStart + exifPrefix.count)].elementsEqual(exifPrefix)
+                let isExistingXmp = xmpPayloadOk != nil
+                    && marker == 0xE1
+                    && segLen >= 2 + xmpPrefix.count
+                    && jpeg[payloadStart..<(payloadStart + xmpPrefix.count)].elementsEqual(xmpPrefix)
+                if !isExistingIcc && !isExistingExif && !isExistingXmp {
                     out.append(jpeg[pos..<segEnd])
                 }
                 pos = segEnd
@@ -1094,10 +1134,11 @@ public enum Output {
         return out
     }
 
-    public static func writeJpeg(url: URL, img: ImageU8, quality: Int = 92, film: FilmInfo? = nil) throws {
-        let data = try jpegBytes(img: img, quality: quality, film: film)
+    public static func writeJpeg(url: URL, img: ImageU8, quality: Int = 92, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
+        let data = try jpegBytes(img: img, quality: quality, film: film, captureDate: captureDate)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
+        applyCaptureTimestamp(captureDate, to: url)
     }
 
     public static func toU8(_ pic: Picture16) -> ImageU8 {

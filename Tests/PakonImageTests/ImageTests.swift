@@ -1394,4 +1394,134 @@ struct ImageTests {
         }
         #expect(iccMarkerCount == 1)
     }
+
+    @Test func sequentialCaptureTimestampsAcrossAllExportFormats() throws {
+        // Thread-safe Gregorian formatting helpers with explicit timezones
+        let pst = try #require(TimeZone(secondsFromGMT: -8 * 3600))
+        let ist = try #require(TimeZone(secondsFromGMT: 5 * 3600 + 1800))
+        let sampleDate = Date(timeIntervalSince1970: 1_766_246_405) // 2025-12-20 16:00:05 UTC
+        #expect(FilmMetadata.exifDate(sampleDate, timeZone: pst) == "2025:12:20 08:00:05")
+        #expect(FilmMetadata.exifOffset(sampleDate, timeZone: pst) == "-08:00")
+        #expect(FilmMetadata.xmpIsoDate(sampleDate, timeZone: pst) == "2025-12-20T08:00:05-08:00")
+        #expect(FilmMetadata.exifOffset(sampleDate, timeZone: ist) == "+05:30")
+        #expect(FilmMetadata.xmpIsoDate(sampleDate, timeZone: ist) == "2025-12-20T21:30:05+05:30")
+        #expect(FilmMetadata.xmp(film: nil, captureDate: nil) == nil)
+        #expect(FilmMetadata.exif(film: nil, captureDate: nil) == nil)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-ts-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // 3-frame synthetic C-41 ribbon (256x256 per frame with base gaps; RawCamera requires >= 256px for DNG metadata)
+        let rows = 820, cols = 256
+        var rib = ImageU16(rows: rows, cols: cols, channels: 3)
+        let crops = [
+            FrameCrop(r0: 10, c0: 0, r1: 266, c1: cols),
+            FrameCrop(r0: 276, c0: 0, r1: 532, c1: cols),
+            FrameCrop(r0: 542, c0: 0, r1: 798, c1: cols),
+        ]
+        for y in 0..<rows {
+            let inFrame = crops.contains { y >= $0.r0 && y < $0.r1 }
+            for x in 0..<cols {
+                let g = UInt16((x * 90 + y * 30) % 4000)
+                if inFrame {
+                    rib[y, x, 0] = 16000 + g
+                    rib[y, x, 1] = 13000 + g
+                    rib[y, x, 2] = 10000 + g
+                } else {
+                    rib[y, x, 0] = 38000
+                    rib[y, x, 1] = 28000
+                    rib[y, x, 2] = 18000
+                }
+            }
+        }
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribURL, rib)
+
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), noFlat: true)
+        let baseWhole = Date(timeIntervalSince1970: 1_766_246_400)
+        let baseWithFraction = baseWhole.addingTimeInterval(0.75)
+        let film = FilmInfo(name: "Kodak Portra 400", iso: 400, product: 1, generation: 2)
+
+        for (label, dxFilm): (String, FilmInfo?) in [("noFilm", nil), ("withFilm", film)] {
+            let outDir = dir.appendingPathComponent("out_\(label)")
+            let req = ExportRequest(
+                ribbonURL: ribURL,
+                outDir: outDir,
+                film: .c41,
+                engine: .psi24,
+                frames: crops,
+                dmin: [38000, 28000, 18000],
+                formats: [.raw, .tiff, .nlp, .rawTiff, .jpeg, .planar],
+                useICE: false,
+                dxFilmOverride: dxFilm,
+                baseCaptureDate: baseWithFraction
+            )
+            let exported = try RollEngine.exportFrames(env: env, req: req)
+            #expect(exported.count == 3)
+
+            var seenDates: [Date] = []
+            for (i, ff) in exported.enumerated() {
+                let expectedDate = baseWhole.addingTimeInterval(Double(i))
+                let expectedExif = FilmMetadata.exifDate(expectedDate)
+                let expectedXmp = FilmMetadata.xmpIsoDate(expectedDate)
+                seenDates.append(expectedDate)
+
+                let allURLs: [URL] = [
+                    try #require(ff.rawURL),
+                    try #require(ff.tiffURL),
+                    try #require(ff.nlpURL),
+                    try #require(ff.rawTiffURL),
+                    try #require(ff.jpegURL),
+                    try #require(ff.planarURL),
+                ]
+
+                // Filesystem timestamps strictly ascending (+1s per frame) across all 6 formats
+                for u in allURLs {
+                    let attrs = try FileManager.default.attributesOfItem(atPath: u.path)
+                    let cDate = try #require(attrs[.creationDate] as? Date)
+                    let mDate = try #require(attrs[.modificationDate] as? Date)
+                    #expect(cDate == expectedDate, "\(label) frame \(i) \(u.lastPathComponent) creationDate")
+                    #expect(mDate == expectedDate, "\(label) frame \(i) \(u.lastPathComponent) modificationDate")
+                }
+
+                // ImageIO EXIF DateTimeOriginal strictly ascending on DNG, TIFF, NLP TIFF, Raw TIFF, JPEG
+                for u in [ff.rawURL!, ff.tiffURL!, ff.nlpURL!, ff.rawTiffURL!, ff.jpegURL!] {
+                    let src = try #require(CGImageSourceCreateWithURL(u as CFURL, nil), "CGImageSourceCreateWithURL \(u.path)")
+                    let props = try #require(CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [String: Any], "CGImageSourceCopyPropertiesAtIndex nil for \(label) \(u.path)")
+                    let exif = try #require(props[kCGImagePropertyExifDictionary as String] as? [String: Any])
+                    let dto = try #require(exif[kCGImagePropertyExifDateTimeOriginal as String] as? String)
+                    #expect(dto == expectedExif, "\(label) frame \(i) \(u.lastPathComponent) DateTimeOriginal=\(dto)")
+                    if u != ff.rawURL {
+                        let oto = exif[kCGImagePropertyExifOffsetTimeOriginal as String] as? String
+                        #expect(oto == FilmMetadata.exifOffset(expectedDate), "\(label) frame \(i) \(u.lastPathComponent) OffsetTimeOriginal=\(String(describing: oto))")
+                    }
+                    if u != ff.rawURL && u != ff.jpegURL {
+                        let tiff = try #require(props[kCGImagePropertyTIFFDictionary as String] as? [String: Any], "missing TIFF dict for \(label) \(u.path) keys=\(props.keys.sorted())")
+                        let dt = try #require(tiff[kCGImagePropertyTIFFDateTime as String] as? String)
+                        #expect(dt == expectedExif, "\(label) frame \(i) \(u.lastPathComponent) DateTime=\(dt)")
+                        if let f = dxFilm {
+                            #expect(tiff[kCGImagePropertyTIFFImageDescription as String] as? String == f.name)
+                        }
+                    }
+                    if let f = dxFilm {
+                        let iso = exif[kCGImagePropertyExifISOSpeedRatings as String] as? [Int]
+                        #expect(iso == [Int(f.iso)], "\(label) frame \(i) \(u.lastPathComponent) ISO")
+                    }
+
+                    // Raw XMP contains DateTimeOriginal and CreateDate
+                    let fileBytes = try Data(contentsOf: u)
+                    #expect(fileBytes.range(of: Data("<exif:DateTimeOriginal>\(expectedXmp)</exif:DateTimeOriginal>".utf8)) != nil)
+                    #expect(fileBytes.range(of: Data("<xmp:CreateDate>\(expectedXmp)</xmp:CreateDate>".utf8)) != nil)
+                }
+
+                // TIFF readers still decode cleanly
+                for tif in [ff.tiffURL!, ff.nlpURL!, ff.rawTiffURL!] {
+                    let decoded = try Output.readTiff16RGB(url: tif)
+                    #expect(decoded.rows == cols && decoded.cols == 256 && decoded.channels == 3)
+                }
+            }
+            #expect(seenDates == [baseWhole, baseWhole.addingTimeInterval(1), baseWhole.addingTimeInterval(2)])
+        }
+    }
 }

@@ -301,6 +301,7 @@ public struct ExportRequest {
     public var jpegQuality: Int
     public var dxFilmOverride: FilmInfo?
     public var contactHeader: ContactSheetHeader?
+    public var baseCaptureDate: Date?
 
     public init(
         ribbonURL: URL,
@@ -322,7 +323,8 @@ public struct ExportRequest {
         baseK: Int = 1,
         jpegQuality: Int = 92,
         dxFilmOverride: FilmInfo? = nil,
-        contactHeader: ContactSheetHeader? = nil
+        contactHeader: ContactSheetHeader? = nil,
+        baseCaptureDate: Date? = nil
     ) {
         self.ribbonURL = ribbonURL
         self.irRibbonURL = irRibbonURL
@@ -344,6 +346,7 @@ public struct ExportRequest {
         self.jpegQuality = jpegQuality
         self.dxFilmOverride = dxFilmOverride
         self.contactHeader = contactHeader
+        self.baseCaptureDate = baseCaptureDate
     }
 }
 
@@ -2752,6 +2755,10 @@ public enum RollEngine {
         }
 
         let total = req.frames.count
+        let baseSeconds = req.baseCaptureDate.map { floor($0.timeIntervalSince1970) }
+            ?? (floor(Date().timeIntervalSince1970) - Double(max(0, total - 1)))
+        let baseDate = Date(timeIntervalSince1970: baseSeconds)
+        let padWidth = max(2, String(total).count)
         var results = [FrameFiles?](repeating: nil, count: total)
         let wantContact = req.formats.contains(.contact)
         var contactThumbs = [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: wantContact ? total : 0)
@@ -2785,7 +2792,8 @@ public enum RollEngine {
                 }
                 let runFrame: () throws -> Void = {
                     if cancel?.value == true { throw PakonImageError.cancelled }
-                    let numStr = String(format: "frame_%02d", i + 1)
+                    let numStr = String(format: "frame_%0*d", padWidth, i + 1)
+                    let frameDate = baseDate.addingTimeInterval(Double(i))
 
                     let expandedForDng: ImageU16?
                     let fullOpt: ImageU16?
@@ -2843,7 +2851,7 @@ public enum RollEngine {
                             let turnedU8 = crop.orient.applyU8(u8, baseK: req.baseK)
                             if req.formats.contains(.jpeg) {
                                 let url = req.outDir.appendingPathComponent("jpeg/\(numStr).jpg")
-                                try Output.writeJpeg(url: url, img: turnedU8, quality: req.jpegQuality, film: dxFilm)
+                                try Output.writeJpeg(url: url, img: turnedU8, quality: req.jpegQuality, film: dxFilm, captureDate: frameDate)
                                 jpegURL = url
                             }
                             if wantContact {
@@ -2858,7 +2866,7 @@ public enum RollEngine {
                             case .grey(let p): turned16 = .grey(crop.orient.applyPlane(p, baseK: req.baseK))
                             }
                             let url = req.outDir.appendingPathComponent("tiff/\(numStr).tif")
-                            try Output.writeTiff16(url: url, pic: turned16, film: dxFilm)
+                            try Output.writeTiff16(url: url, pic: turned16, film: dxFilm, captureDate: frameDate)
                             tiffURL = url
                         }
                     }
@@ -2883,28 +2891,28 @@ public enum RollEngine {
                             dngSource = rawSharp > 0 ? Colour.unsharpRawLinear(oriented, amount: rawSharp) : oriented
                         }
                         let url = req.outDir.appendingPathComponent("raw/\(numStr).dng")
-                        try Output.writeLinearDng(url: url, raw: dngSource, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm)
+                        try Output.writeLinearDng(url: url, raw: dngSource, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm, captureDate: frameDate)
                         rawOutURL = url
                     }
 
                     var nlpURL: URL?
                     if needsNlp, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("nlp/\(numStr).tif")
-                        try Output.writeNlpTiff16(url: url, raw: turnedRaw, negmat: nlpNegMatrix, base: interframeDmin, film: dxFilm)
+                        try Output.writeNlpTiff16(url: url, raw: turnedRaw, negmat: nlpNegMatrix, base: interframeDmin, film: dxFilm, captureDate: frameDate)
                         nlpURL = url
                     }
 
                     var rawTiffURL: URL?
                     if needsRawTiff, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("raw_tiff/\(numStr).tif")
-                        try Output.writeTiff16Raw(url: url, pic: .rgb(turnedRaw), film: dxFilm)
+                        try Output.writeTiff16Raw(url: url, pic: .rgb(turnedRaw), film: dxFilm, captureDate: frameDate)
                         rawTiffURL = url
                     }
 
                     var planarURL: URL?
                     if needsPlanar, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("planar/\(numStr).raw")
-                        try Output.writePlanarRaw(url: url, rgb: turnedRaw)
+                        try Output.writePlanarRaw(url: url, rgb: turnedRaw, captureDate: frameDate)
                         planarURL = url
                     }
 
