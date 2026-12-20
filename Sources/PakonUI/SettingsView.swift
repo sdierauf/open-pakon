@@ -208,7 +208,7 @@ public struct SettingsView: View {
                                     .foregroundColor(BrutalTheme.ink)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Text("Scanned RAW rolls live here (and export orders by default).")
+                                Text("Scanned RAW rolls live here (and exported rolls by default).")
                                     .font(.system(size: 11))
                                     .foregroundColor(BrutalTheme.muted)
                             }
@@ -231,9 +231,8 @@ public struct SettingsView: View {
                             .fill(BrutalTheme.border.opacity(0.25))
                             .frame(height: 1)
 
-                        let rawExportDir = app.settings.exportDir?.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let hasExportOverride = !(rawExportDir?.isEmpty ?? true)
-                        let exportDisplayPath = (hasExportOverride ? rawExportDir : nil) ?? app.settings.resolvedExportDir.path
+                        let hasExportOverride = app.settings.hasCustomExportDir
+                        let exportDisplayPath = app.settings.resolvedExportDir.path
 
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
@@ -245,7 +244,7 @@ public struct SettingsView: View {
                                     .foregroundColor(hasExportOverride ? BrutalTheme.ink : BrutalTheme.muted)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Text(hasExportOverride ? "Custom destination for numbered export orders." : "Defaulting to Work Directory for numbered export orders.")
+                                Text(hasExportOverride ? "Custom base folder for exported rolls." : "Defaulting to Work Directory for exported rolls.")
                                     .font(.system(size: 11))
                                     .foregroundColor(BrutalTheme.muted)
                             }
@@ -258,15 +257,11 @@ public struct SettingsView: View {
                                     panel.canCreateDirectories = true
                                     panel.directoryURL = app.settings.resolvedExportDir
                                     if panel.runModal() == .OK, let u = panel.url {
-                                        app.settings.exportDir = u.path
-                                        app.saveSettings()
-                                        app.refreshWorkDirListingsAsync()
+                                        app.setExportDir(u)
                                     }
                                 }
                                 BrutalButton("Reset Default", kind: .ghost, disabled: !hasExportOverride) {
-                                    app.settings.exportDir = nil
-                                    app.saveSettings()
-                                    app.refreshWorkDirListingsAsync()
+                                    app.setExportDir(nil)
                                 }
                             }
                         }

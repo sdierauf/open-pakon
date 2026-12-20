@@ -174,9 +174,8 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 **Export** (`⌘5`) puts **Order Output**, **Export Formats**, and the **Contact Sheet** preview all above the fold.
 
 ### Order Output
-- **Order Name:** Enter a custom folder name, or leave blank for sequential 6-digit folders (`000001`, `000002`, …).
-- **Export into roll folder:** Shown when the open roll resides inside its own subfolder. Checking it writes exports directly into that roll folder (replacing previous exported files there).
-- **Destination preview (dry-run):** Shows the exact output path before exporting, with **Reveal**, **Change...**, and **Reset** buttons. Inline warnings tell you if existing exports will be replaced or if a collision suffix (`name-2`) will be used to avoid overwriting another order.
+- **Order Name:** Enter a custom folder name, or leave blank for sequential 6-digit folders (`000001`, `000002`, …). When a roll resides in its own subfolder inside your work folder, Order Name defaults to that subfolder name so exports stay right beside your scan.
+- **Destination preview (dry-run):** Always resolves to `<Export Directory>/<Order Name>`, with **Reveal**, **Folder...** (shared with **Settings → Export Directory**), and **Reset** buttons. Re-exporting to an existing folder is allowed directly—OpenPakon shows an inline notice listing which selected formats will be overwritten (and only replaces those formats, preserving other existing formats and unrelated files).
 - **DX Film Stock & ISO overrides:** Override or supply film name and ISO metadata embedded into exported files and the contact sheet header (saved to the sidecar).
 - **Open Folder** / **Export N Frames (`⌘↩`):** Exports all non-skipped frames (with a cancelable progress bar), updates the dark-framed contact sheet preview, and refreshes **Home** listings.
 
@@ -303,7 +302,7 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 - Export **Raw DNG (16-bit linear)**, optionally with **Raw borders (±24px)** so NLP sees the film border for cleaner conversions.
 - Leave sequential capture timestamps as written—Lightroom sorts imported frames in exact roll order when sorting by **Capture Time**.
 - Use the **DX Film Stock** and **ISO** fields in **Export** to record film stock metadata when scanning bulk-loaded or non-DX cassettes.
-- Install/select the bundled Pakon `.dcp` profile in Lightroom if desired, and use **Export into roll folder** to keep scans, sidecars, contact sheets, and DNGs together.
+- Install/select the bundled Pakon `.dcp` profile in Lightroom if desired, and keep **Order Name** set to your roll's subfolder name to store scans, sidecars, contact sheets, and DNGs together.
 
 ### Re-Running Auto-Frame on Older Rolls
 When you reopen a roll that already has a `.crops` section in `<raw>.json`, OpenPakon restores those saved crop boxes verbatim so your manual work is safe. Click **Auto-Frame** once in **Frames** to apply the improved roll-consistent frame width detection and 1-row edge refinement.

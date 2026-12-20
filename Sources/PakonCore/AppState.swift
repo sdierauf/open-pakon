@@ -275,10 +275,6 @@ public final class AppState: ObservableObject {
             guard let self else { return store.loadSettings().resolvedWorkDir }
             return self.settings.resolvedWorkDir
         }
-        self.roll.hasCustomExportDirProvider = { [weak self] in
-            guard let self else { return store.loadSettings().hasCustomExportDir }
-            return self.settings.hasCustomExportDir
-        }
         self.roll.onExportComplete = { [weak self] in
             self?.refreshWorkDirListingsAsync()
         }
@@ -391,6 +387,15 @@ public final class AppState: ObservableObject {
         settings.workDir = url.standardizedFileURL.path
         saveSettings(refreshWorkDir: false)
         refreshWorkDirListings()
+    }
+
+    public func setExportDir(_ url: URL?) {
+        if let url, url.standardizedFileURL != settings.resolvedWorkDir.standardizedFileURL {
+            settings.exportDir = url.standardizedFileURL.path
+        } else {
+            settings.exportDir = nil
+        }
+        saveSettings()
     }
 
     nonisolated private static let exportFormatSubdirs = ["jpeg", "tiff", "raw", "nlp", "raw_tiff", "planar"]

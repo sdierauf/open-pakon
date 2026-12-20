@@ -53,10 +53,6 @@ public struct ExportView: View {
         return "Auto"
     }
 
-    private var isExportingIntoRollFolder: Bool {
-        roll.exportIntoRollFolder && roll.rollContainerFolder != nil
-    }
-
     private var orderNameValidationError: String? {
         let trimmed = roll.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -68,23 +64,11 @@ public struct ExportView: View {
         }
     }
 
-    private var activeOrderNameValidationError: String? {
-        guard !isExportingIntoRollFolder else { return nil }
-        return orderNameValidationError
-    }
-
     private var destinationPreview: ExportDestinationPreview {
-        if let rollFolder = roll.rollContainerFolder, roll.exportIntoRollFolder {
-            return roll.previewExportDestination(
-                baseDir: rollFolder.deletingLastPathComponent(),
-                customName: rollFolder.lastPathComponent,
-                overwriteExisting: true
-            )
-        }
-        return roll.previewExportDestination(
+        roll.previewExportDestination(
             baseDir: app.settings.resolvedExportDir,
             customName: roll.exportOrderName,
-            overwriteExisting: false
+            selectedFormats: local.selectedFormats
         )
     }
 
@@ -224,25 +208,14 @@ public struct ExportView: View {
 
     private var orderOutputCard: some View {
         let preview = destinationPreview
-        let previewExists = FileManager.default.fileExists(atPath: preview.directory.path)
         return BrutalCard("Order Output", padding: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     fieldLabel("ORDER NAME")
                     BrutalTextField("Blank for sequential (e.g. 000001)", text: $roll.exportOrderName)
-                        .disabled(isExportingIntoRollFolder)
-                        .opacity(isExportingIntoRollFolder ? 0.55 : 1.0)
-                    if let rollFolder = roll.rollContainerFolder {
-                        BrutalCheckbox(
-                            "Export into roll folder",
-                            subtitle: rollFolder.lastPathComponent,
-                            isOn: $roll.exportIntoRollFolder
-                        )
                         .disabled(roll.isExporting)
                         .opacity(roll.isExporting ? 0.55 : 1.0)
-                        .padding(.top, 2)
-                    }
-                    if let err = activeOrderNameValidationError {
+                    if let err = orderNameValidationError {
                         Text(err)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(BrutalTheme.danger)
@@ -257,15 +230,16 @@ public struct ExportView: View {
                         compactActionButton("Reveal") {
                             revealDestination(preview.directory)
                         }
-                        .help(previewExists ? "Reveal destination folder in Finder" : "Reveal parent folder in Finder")
-                        compactActionButton("Change...", disabled: roll.isExporting) {
+                        .help(preview.directoryExists ? "Reveal destination folder in Finder" : "Reveal parent folder in Finder")
+                        compactActionButton("Folder...", disabled: roll.isExporting) {
                             chooseExportDirectory()
                         }
-                        if app.settings.hasCustomExportDir && !isExportingIntoRollFolder {
+                        .help("Choose base export folder (shared with Settings)")
+                        if app.settings.hasCustomExportDir {
                             compactActionButton("Reset", disabled: roll.isExporting) {
-                                app.settings.exportDir = nil
-                                app.saveSettings()
+                                app.setExportDir(nil)
                             }
+                            .help("Reset export folder to Work Directory")
                         }
                     }
                     Text(preview.directory.path)
@@ -278,10 +252,10 @@ public struct ExportView: View {
                         .padding(.vertical, 6)
                         .background(BrutalTheme.surface2)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
-                    if preview.willReplaceExisting {
-                        destinationWarning("Existing exports in \(preview.directory.lastPathComponent) will be replaced.")
-                    } else if preview.hasCollisionSuffix {
-                        destinationWarning("Name exists — exporting to \(preview.directory.lastPathComponent) to avoid overwriting.")
+                    if preview.willOverwriteExisting {
+                        destinationNotice(preview.label, isWarning: true)
+                    } else if !preview.existingFormats.isEmpty {
+                        destinationNotice(preview.label, isWarning: false)
                     }
                 }
 
@@ -344,7 +318,7 @@ public struct ExportView: View {
                         BrutalButton(
                             exportCTATitle,
                             kind: .primary,
-                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || roll.isExporting || roll.isBusy || activeOrderNameValidationError != nil
+                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || roll.isExporting || roll.isBusy || orderNameValidationError != nil
                         ) {
                             app.settings.rawBorders = roll.rawBorders
                             app.settings.jpegQuality = roll.jpegQuality
@@ -352,7 +326,7 @@ public struct ExportView: View {
                             roll.runExport(
                                 requestedOrderName: roll.exportOrderName,
                                 formats: local.selectedFormats,
-                                destinationRoot: isExportingIntoRollFolder ? nil : app.settings.resolvedExportDir
+                                destinationRoot: app.settings.resolvedExportDir
                             )
                         }
                         .keyboardShortcut(.return, modifiers: .command)
@@ -565,13 +539,17 @@ public struct ExportView: View {
         .transaction { $0.animation = nil }
     }
 
-    private func destinationWarning(_ text: String) -> some View {
-        HStack(spacing: 6) {
-            Text("!")
+    private func destinationNotice(_ text: String, isWarning: Bool) -> some View {
+        let badgeText = isWarning ? "!" : "i"
+        let badgeFill = isWarning ? BrutalTheme.warn : BrutalTheme.muted
+        let bgFill = isWarning ? BrutalTheme.warn.opacity(0.14) : BrutalTheme.surface2
+        let strokeColor = isWarning ? BrutalTheme.warn : BrutalTheme.border
+        return HStack(spacing: 6) {
+            Text(badgeText)
                 .font(.system(size: 10, weight: .black, design: .monospaced))
                 .foregroundColor(BrutalTheme.surface)
                 .frame(width: 14, height: 14)
-                .background(BrutalTheme.warn)
+                .background(badgeFill)
                 .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
             Text(text)
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
@@ -581,8 +559,8 @@ public struct ExportView: View {
         .padding(.horizontal, 7)
         .padding(.vertical, 5)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BrutalTheme.warn.opacity(0.14))
-        .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.warn, lineWidth: 1.5))
+        .background(bgFill)
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(strokeColor, lineWidth: 1.5))
     }
 
     private func revealDestination(_ url: URL) {
@@ -606,10 +584,10 @@ public struct ExportView: View {
         panel.canChooseDirectories = true
         panel.canCreateDirectories = true
         panel.directoryURL = app.settings.resolvedExportDir
+        panel.prompt = "Choose Export Folder"
+        panel.message = "Exports are saved in a folder named after Order Name inside this directory."
         if panel.runModal() == .OK, let u = panel.url {
-            roll.exportIntoRollFolder = false
-            app.settings.exportDir = u.path
-            app.saveSettings()
+            app.setExportDir(u)
         }
     }
 
