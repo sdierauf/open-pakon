@@ -14,18 +14,36 @@
 </p>
 
 <details>
-<summary>More screenshots (Adjust &amp; Export views)</summary>
+<summary>More screenshots (Home, Frames, Adjust, Export &amp; Settings views)</summary>
 
-<p align="center"><strong>Adjust</strong> — Roll grid, per-frame colour/density controls with keyboard shortcuts, sharpening, and orientation.</p>
+<p align="center"><strong>Home</strong> — Work folder bar, nested roll &amp; planar folder discovery with contact sheet thumbnails, and recent export orders.</p>
 
 <p align="center">
-  <img src="docs/images/adjust.jpg" alt="OpenPakon for macOS Adjust view showing a 21-frame panoramic 35mm colour roll">
+  <img src="docs/images/home.jpg" alt="OpenPakon for macOS Home view showing the Work Folder bar, nested rolls, and recent export orders">
 </p>
 
-<p align="center"><strong>Export</strong> — JPEG, 16-bit TIFF, camera-adapted Linear DNG, and contact sheet output.</p>
+<p align="center"><strong>Frames</strong> — Auto-detected roll-consistent frame widths with 1-row edge refinement, horizontal-only drag handles, and Option-drag ripple shift.</p>
 
 <p align="center">
-  <img src="docs/images/export.jpg" alt="OpenPakon for macOS Export view showing formats and contact sheet preview">
+  <img src="docs/images/frames.jpg" alt="OpenPakon for macOS Frames view showing the 35-frame Opticolor Saastal roll strip">
+</p>
+
+<p align="center"><strong>Adjust</strong> — Full native resolution Metal-accelerated previews, roll grid, per-frame colour/density controls with keyboard shortcuts, sharpening, and orientation.</p>
+
+<p align="center">
+  <img src="docs/images/adjust.jpg" alt="OpenPakon for macOS Adjust view showing the improved 35-frame Opticolor Saastal colour roll">
+</p>
+
+<p align="center"><strong>Export</strong> — JPEG, 16-bit TIFF, camera-adapted Linear DNG with sequential capture timestamps, and contact sheet output.</p>
+
+<p align="center">
+  <img src="docs/images/export.jpg" alt="OpenPakon for macOS Export view showing formats and contact sheet preview for the 35-frame Opticolor Saastal roll">
+</p>
+
+<p align="center"><strong>Settings</strong> — 6 analog &amp; classic themes, workspace/export directories, EEPROM backups, calibration cache, and live debug logs.</p>
+
+<p align="center">
+  <img src="docs/images/settings.jpg" alt="OpenPakon for macOS Settings view showing the 6-theme swatch grid and diagnostics">
 </p>
 
 </details>
@@ -40,10 +58,12 @@ This fork drops the cross-platform webview/HTTP/Rust layering and rewrites the a
 
 A few opinionated choices here:
 
-- **Apple Silicon first.** Digital ICE, 3D LUT colour rendering, and NRA noise reduction run on Metal; decoding, flat-fielding, and DNG conversion use Accelerate/SIMD. Exporting a 36-frame roll with ICE takes around a second.
+- **Apple Silicon first.** Digital ICE, 3D LUT colour rendering, and NRA noise reduction run on Metal; **Adjust** renders full native scanner resolution previews with Metal GPU acceleration (post-NRA caching + GPU unsharp/LUT finishing), while decoding, flat-fielding, and DNG conversion use Accelerate/SIMD. Exporting a 36-frame roll with ICE takes around a second.
 - **Max resolution only.** Scanning and calibration always run at Base 16 (2000 px). Older Base 4 and Base 8 `.raw` files still open and process fine.
-- **Native scene balance.** Instead of emulating Kodak's 32-bit `PakonIMAu.dll`, scene balance runs natively in Swift alongside PSI 3, PSI 3 Premium, PSI 2.4 (65³ CMM + EBP), E-6 slide, and B&W paths.
-- **Linear DNGs ready for Negative Lab Pro.** Exports camera-adapted 16-bit Linear DNGs with inter-frame Dmin, roll-adaptive C-41 red normalization, optional ±24 px borders, and a bundled `.dcp` profile—plus JPEGs, 16-bit TIFFs, and contact sheets to whatever export folder you choose.
+- **Smarter auto-framing & roll discovery.** Auto-framing detects roll-consistent frame widths with 1-row edge refinement, and **Home** automatically discovers both top-level `.raw` files and depth-1 nested roll & planar folders with attached export pills and contact sheet thumbnails.
+- **Native scene balance & roll-adaptive colour.** Instead of emulating Kodak's 32-bit `PakonIMAu.dll`, scene balance runs natively in Swift alongside PSI 3, PSI 3 Premium, PSI 2.4 (65³ CMM + EBP), roll-adaptive C-41 red normalization (for low-red-slope emulsions like Opticolor 200), E-6 slide, and B&W paths.
+- **Linear DNGs ready for Negative Lab Pro.** Exports camera-adapted 16-bit Linear DNGs with inter-frame Dmin, roll-adaptive C-41 red normalization, optional ±24 px borders, a bundled `.dcp` profile, and sequential EXIF/XMP/filesystem capture timestamps so Lightroom and Negative Lab Pro preserve exact frame order—plus JPEGs, 16-bit TIFFs, and contact sheets.
+- **6 analog & classic themes.** Built-in light and dark palettes (**Kodak**, **Fuji**, **Noritsu**, **Windows XP**, **Ilford**, and **CineStill**) with explicit color tokens immune to macOS host appearance overrides.
 
 ## Supported scanners
 
@@ -69,11 +89,16 @@ You can override the bundle version with `make VERSION=0.2.0`.
 
 ## Using the app
 
-1. **Connect and load firmware.** Plug in your F-135 or F-135+ over USB and power it on. On a cold boot (`0F05:F235`), open **Scan** and click **Load Bundled Firmware** (`PknLdr.hex` + `Pakon7.hex`). The first time Pakon sees your scanner warm, it backs up your factory EEPROM to `~/Library/Application Support/Pakon/eeprom/`—keep a copy of that folder somewhere safe.
-2. **Scan.** Pick your film type (`C-41`, `B&W` with optional Chromogenic C-41 / XP2 mode, or `Slide`), toggle IR dust removal or strip mode if needed, and click **Start Scan**. Let it finish calibrating before feeding the film.
-3. **Process and frame.** Once scanned (or after opening/dropping any `.raw` file or planar folder), pick your frame format, colour engine, and ICE setting in **Process**, then verify or tweak the crop boxes in **Frames**. Boxes are saved alongside the `.raw` in `<raw>.json`.
-4. **Adjust.** View the whole roll or 4/2/1-up, select one or multiple frames (`Shift`-click, `Cmd`-click, `Cmd+A`), adjust colour/density/contrast/saturation/sharpness/orientation, or press **Hold: Original** for an instant before/after.
-5. **Export.** Give the order a name (or leave it blank for `000001`, `000002`, …), change the destination folder if you want it outside `~/pakon`, pick your formats, and export.
+For a full visual walkthrough, theme gallery, and keyboard shortcut reference, see the **[User Guide](docs/USER_GUIDE.md)**.
+
+OpenPakon uses a streamlined 6-space workflow (`Home → Scan → Frames → Adjust → Export → Settings`):
+
+1. **Home (`⌘1`).** Browse top-level `.raw` scans, depth-1 nested roll subfolders, and planar RAW folders, or drag and drop / press `⌘O` to open any roll. Check **Recent Export Orders** or jump straight back into your active roll.
+2. **Scan (`⌘2`).** Plug in your F-135 or F-135+ over USB and power it on. On a cold boot (`0F05:F235`), click **Load Bundled Firmware** (`PknLdr.hex` + `Pakon7.hex`)—Pakon automatically backs up your factory EEPROM to `~/Library/Application Support/Pakon/eeprom/` the first time it sees your scanner warm. Pick your film type (`C-41`, `B&W` with optional Chromogenic C-41 / XP2 mode, or `Slide`), toggle IR dust removal or strip mode if needed, and click **Start Scan**.
+3. **Frames (`⌘3`).** Scanning or opening a roll flows directly into **Frames** (no separate Process step). Switch film type, format (`Full`, `Half`, `Panorama`), or **Edge Inset**, click **Auto-Frame** to run roll-consistent width detection and 1-row edge refinement, drag horizontally or `⌥`-drag to ripple-shift frames, and press `↩` for Adjust. Crops save to `<raw>.json`.
+4. **Adjust (`⌘4`).** Inspect full native resolution Metal-accelerated previews in **Roll** / **4** / **2** / **1**-Up views, multi-select frames (`Shift`-click, `Cmd`-click, `Cmd+A`), copy/paste grades (`⌘C`/`⌘V`, or `⌥⌘V` for colour only), toggle **Original** (`Space` or `\`), use **Loupe 100% (`Z`)**, **Clip (`J`)**, **WB Dropper**, or **Preview ICE**, and set roll-wide colour engine / Colour Lock / Anchor black point.
+5. **Export (`⌘5`).** Give the order a name (or leave blank for `000001`, `000002`, …), optionally export straight into a roll's subfolder, review the dry-run destination preview and contact sheet banner, pick JPEG/TIFF/Linear DNG/ICE/Contact Sheet (plus Advanced Formats), and export with sequential capture timestamps.
+6. **Settings (`⌘6` / `⌘,`).** Pick any of the 6 themes (**Kodak**, **Fuji**, **Noritsu**, **Windows XP**, **Ilford**, **CineStill**), change work/export folders, toggle audio cues or batch scan mode, inspect EEPROM backups, clear the calibration cache, or view live debug logs.
 
 ## Where files live
 
@@ -86,12 +111,14 @@ You can override the bundle version with `make VERSION=0.2.0`.
 
 ## Documentation
 
+Start with the **[User Guide](docs/USER_GUIDE.md)** for day-to-day workflows, screenshots, themes, and keyboard shortcuts.
+
 The component specs derived from the original Rust + Vue codebase live in [`docs/spec/`](docs/spec/README.md):
 
 - [`01-hardware-usb-scan.md`](docs/spec/01-hardware-usb-scan.md) — protocol, EEPROM, cal cache, IOKit USB, calibration & scan loop
 - [`02-imaging-pipeline.md`](docs/spec/02-imaging-pipeline.md) — decode, flat-field, framing, Metal Digital ICE, colour engines & Ansel stages
 - [`03-sidecar-roll-export.md`](docs/spec/03-sidecar-roll-export.md) — `.raw.json` sidecar, `.npy` cache, Linear DNG / TIFF / JPEG / contact sheet & orders
-- [`04-app-ui-workflows.md`](docs/spec/04-app-ui-workflows.md) — SwiftUI architecture and 7-space workflow
+- [`04-app-ui-workflows.md`](docs/spec/04-app-ui-workflows.md) — SwiftUI architecture and 6-space workflow
 
 Upstream's hardware reverse-engineering docs are also right here in [`docs/`](docs/): [`PROTOCOL.md`](docs/PROTOCOL.md), [`REGISTERS.md`](docs/REGISTERS.md), [`EEPROM.md`](docs/EEPROM.md), [`SCANNER_FAMILY.md`](docs/SCANNER_FAMILY.md), [`IMAGING.md`](docs/IMAGING.md), and [`SLIDE_ICE.md`](docs/SLIDE_ICE.md).
 

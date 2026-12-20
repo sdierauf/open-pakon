@@ -82,7 +82,8 @@ PAKON_E2E_SNAPSHOT_DIR=/tmp/pakon-e2e-snapshots \
    - Uses the real `test/fixtures/eeprom/F135plus-16402` archive, `test/fixtures/dx/pakon_scan.hex` DX blocks, and a synthetic 2-frame Base-16+IR stream.
    - Records the full virtual session to `wire.jsonl` + `image.bin`, drives Cold → Firmware → Warm → Scan (live strip) → Process → Frames → Adjust → Export, saves `01_scan_cold.png` through `07_export_complete.png`, and then **replays** the exact recorded trace strictly through `ReplayScannerTransport` to verify byte-identical output.
 2. **`realDesktopRollE2EWithScreenshots`** (runs locally when present; skips cleanly in CI)
-   - Streams a compact 2-frame excerpt from `/Users/sdierauf/Desktop/pakon/opticolor saastal/2026-12-15-16-45-scan.raw` (override with `PAKON_E2E_REAL_RAW=...`) using its real `.raw.json` flat-field calibration and real EEPROM archive, saving `real_01_scan_live.png` through `real_04_export.png`.
+   - Streams a compact 2–3 frame excerpt from `/Users/sdierauf/Desktop/pakon/ektar engadine/2026-12-15-16-23-scan.raw` or `/Users/sdierauf/Desktop/pakon/opticolor saastal/2026-12-15-16-45-scan.raw` (override with `PAKON_E2E_REAL_RAW=...`) using its real `.raw.json` flat-field calibration and real EEPROM archive, saving `real_01_scan_live.png` through `real_04_export.png`.
+   - Reads excerpt row bounds from sidecar `crops.centres`/`crops.widths`, falling back to **`crops.boxes`** (`[r0, c0, r1, c1]` entries) when `centres`/`widths` are absent (and a fixed row window if neither is present).
 3. **`realRecordedScannerSessionE2E`** (placeholder for your next live capture)
    - Looks for `PAKON_REAL_CAPTURE_DIR` or `test/fixtures/captures/f135plus-live/manifest.json`.
    - When present, replays the real USB capture through the full app stack and saves `captured_01_initial.png` through `captured_07_export.png`.
@@ -92,3 +93,21 @@ PAKON_E2E_SNAPSHOT_DIR=/tmp/pakon-e2e-snapshots \
      PAKON_E2E_SNAPSHOT_DIR=/tmp/pakon-captured-snapshots \
        swift test --filter realRecordedScannerSessionE2E
      ```
+
+## Theme Matrix & Documentation Screenshots
+
+### All 6 Themes (`UIScreenshotTests.renderAllSixThemes`)
+Renders both **Settings** and **Adjust** across every `AppTheme` (`Kodak`, `Fuji`, `Noritsu`, `Windows XP`, `Ilford`, `CineStill`), matching each theme's light/dark host appearance and asserting ink-contrast ratios:
+
+```bash
+PAKON_THEME_SNAPSHOT_DIR=/tmp/pakon-theme-snapshots \
+  swift test --filter renderAllSixThemes
+```
+
+### Regenerating Documentation Screenshots (`docs/images/*.jpg`)
+To regenerate the README and User Guide screenshots from the current UI build:
+
+```bash
+PAKON_DOC_IMAGES_DIR=docs/images \
+  swift test -c release --filter regenerateDocScreenshots
+```
