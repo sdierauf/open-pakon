@@ -663,7 +663,7 @@ public struct BrutalBipolarSlider: View {
 
                 // Thumb
                 RoundedRectangle(cornerRadius: 2)
-                    .fill(thumbFillColor)
+                    .fill(thumbFillColor(activeColor: activeFillColor))
                     .frame(width: thumbWidth, height: thumbHeight)
                     .overlay(
                         RoundedRectangle(cornerRadius: 2)
@@ -699,9 +699,9 @@ public struct BrutalBipolarSlider: View {
         .frame(height: 22)
     }
 
-    private var thumbFillColor: Color {
+    private func thumbFillColor(activeColor: Color) -> Color {
         if dragState.isDragging {
-            return accentColor ?? BrutalTheme.accent
+            return activeColor
         }
         return isMixed ? BrutalTheme.surface : BrutalTheme.ink
     }

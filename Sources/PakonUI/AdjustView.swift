@@ -19,12 +19,12 @@ public enum AdjustShortcut {
     @discardableResult
     public static func applyKey(_ key: String, to edit: inout FrameEdit) -> Bool {
         switch key.lowercased() {
-        case "q": edit.adjust.red = max(edit.adjust.red - 25, -500); return true
-        case "a": edit.adjust.red = min(edit.adjust.red + 25, 500); return true
-        case "w": edit.adjust.green = max(edit.adjust.green - 25, -500); return true
-        case "s": edit.adjust.green = min(edit.adjust.green + 25, 500); return true
-        case "e": edit.adjust.blue = max(edit.adjust.blue - 25, -500); return true
-        case "d": edit.adjust.blue = min(edit.adjust.blue + 25, 500); return true
+        case "q": edit.adjust.red = min(edit.adjust.red + 25, 500); return true
+        case "a": edit.adjust.red = max(edit.adjust.red - 25, -500); return true
+        case "w": edit.adjust.green = min(edit.adjust.green + 25, 500); return true
+        case "s": edit.adjust.green = max(edit.adjust.green - 25, -500); return true
+        case "e": edit.adjust.blue = min(edit.adjust.blue + 25, 500); return true
+        case "d": edit.adjust.blue = max(edit.adjust.blue - 25, -500); return true
         case "r": edit.adjust.brightness = min(edit.adjust.brightness + 25, 500); return true
         case "f": edit.adjust.brightness = max(edit.adjust.brightness - 25, -500); return true
         case "t": edit.adjust.contrast = min(edit.adjust.contrast + 25, 500); return true
@@ -1205,7 +1205,7 @@ public struct AdjustView: View {
 
                             bipolarFieldSlider(
                                 title: "CYAN – RED",
-                                shortcut: "q/a",
+                                shortcut: "a/q",
                                 field: .cyan,
                                 range: -50...50,
                                 step: 0.5,
@@ -1217,7 +1217,7 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "MAGENTA – GREEN",
-                                shortcut: "w/s",
+                                shortcut: "s/w",
                                 field: .magenta,
                                 range: -50...50,
                                 step: 0.5,
@@ -1229,7 +1229,7 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "YELLOW – BLUE",
-                                shortcut: "e/d",
+                                shortcut: "d/e",
                                 field: .yellow,
                                 range: -50...50,
                                 step: 0.5,
@@ -1241,7 +1241,7 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "DENSITY",
-                                shortcut: "r/f",
+                                shortcut: "f/r",
                                 field: .density,
                                 range: -50...50,
                                 step: 0.5,
@@ -1257,7 +1257,7 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "CONTRAST",
-                                shortcut: "t/g",
+                                shortcut: "g/t",
                                 field: .contrast,
                                 range: -50...50,
                                 step: 0.5,
@@ -1269,7 +1269,7 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "SATURATION",
-                                shortcut: "y/h",
+                                shortcut: "h/y",
                                 field: .saturation,
                                 range: -5...5,
                                 step: 1,
