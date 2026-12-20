@@ -907,13 +907,36 @@ public struct AdjustView: View {
             .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
     }
 
+    private func compactInspectorCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 5) {
+            Text(title.uppercased())
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundColor(BrutalTheme.muted)
+            content()
+        }
+        .foregroundColor(BrutalTheme.ink)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrutalTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .stroke(BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+        )
+        .background(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .fill(BrutalTheme.ink)
+                .offset(x: 3, y: 3)
+        )
+    }
+
     private var inspectorSidebar: some View {
         let noSelection = roll.selectedFrameIndices.isEmpty
         return VStack(spacing: 0) {
             ScrollView {
-                VStack(alignment: .leading, spacing: 12) {
-                    BrutalCard("Histogram", padding: 10) {
-                        VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: 7) {
+                    compactInspectorCard("Histogram") {
+                        VStack(alignment: .leading, spacing: 3) {
                             BrutalHistogramView(
                                 r: local.histogram.r,
                                 g: local.histogram.g,
@@ -921,7 +944,7 @@ public struct AdjustView: View {
                                 luma: local.histogram.luma,
                                 clippedLowPct: local.histogram.clippedLowPct,
                                 clippedHighPct: local.histogram.clippedHighPct,
-                                height: 78
+                                height: 58
                             )
 
                             HStack {
@@ -942,8 +965,8 @@ public struct AdjustView: View {
                         }
                     }
 
-                    BrutalCard("Adjustments", padding: 10) {
-                        VStack(alignment: .leading, spacing: 8) {
+                    compactInspectorCard("Adjustments") {
+                        VStack(alignment: .leading, spacing: 2) {
                             bipolarFieldSlider(
                                 title: "CYAN – RED",
                                 shortcut: "q/a",
@@ -1041,8 +1064,8 @@ public struct AdjustView: View {
                     .disabled(noSelection)
                     .opacity(noSelection ? 0.55 : 1.0)
 
-                    BrutalCard("Orientation & Frame Options", padding: 10) {
-                        VStack(alignment: .leading, spacing: 8) {
+                    compactInspectorCard("Orientation & Frame Options") {
+                        VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 6) {
                                 orientButton("↺ −90°", shortcut: "[", disabled: noSelection) {
                                     roll.applyEditToSelection { $0.orient.rotate = ($0.orient.rotate + 270) % 360 }
@@ -1073,15 +1096,35 @@ public struct AdjustView: View {
                             .disabled(noSelection)
                             .opacity(noSelection ? 0.55 : 1.0)
 
-                            BrutalButton("Reset Selected Frame(s)", kind: .danger, disabled: noSelection) {
+                            Button {
                                 roll.resetSelectedEdits()
+                            } label: {
+                                Text("Reset Selected Frame(s)")
+                                    .font(.system(size: 11, weight: .semibold))
+                                    .foregroundColor(noSelection ? BrutalTheme.muted : .white)
+                                    .padding(.horizontal, 10)
+                                    .padding(.vertical, 4)
+                                    .background(noSelection ? BrutalTheme.surface2 : BrutalTheme.danger)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                            .stroke(noSelection ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+                                    )
+                                    .background(
+                                        RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                            .fill(noSelection ? Color.clear : BrutalTheme.ink)
+                                            .offset(x: noSelection ? 0 : 1.5, y: noSelection ? 0 : 1.5)
+                                    )
+                                    .contentShape(Rectangle())
                             }
+                            .buttonStyle(.plain)
+                            .disabled(noSelection)
                         }
                     }
 
                     rollSettingsCard
                 }
-                .padding(12)
+                .padding(.horizontal, 10)
+                .padding(.vertical, 8)
             }
 
             Divider().background(BrutalTheme.ink)
@@ -1090,7 +1133,8 @@ public struct AdjustView: View {
                 Spacer()
                 BrutalButton("Export →", kind: .primary) { app.space = .export }
             }
-            .padding(12)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
         }
     }
 
@@ -1110,21 +1154,21 @@ public struct AdjustView: View {
                     .background(BrutalTheme.surface)
                     .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
             .background(BrutalTheme.accent.opacity(0.35))
 
             Rectangle()
                 .fill(BrutalTheme.ink)
                 .frame(height: 1.5)
 
-            VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 3) {
                     Text("COLOUR ENGINE")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
 
-                    VStack(spacing: 4) {
+                    HStack(spacing: 4) {
                         ForEach(ColorEngineKind.allCases, id: \.self) { kind in
                             let selected = roll.engine == kind
                             Button {
@@ -1134,23 +1178,20 @@ public struct AdjustView: View {
                                 app.saveSettings()
                                 roll.ensurePreviewerReady()
                             } label: {
-                                HStack(spacing: 8) {
-                                    RoundedRectangle(cornerRadius: 2)
-                                        .fill(selected ? BrutalTheme.accent : BrutalTheme.surface2)
-                                        .frame(width: 12, height: 12)
-                                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1.5))
-                                    Text(kind.displayName)
-                                        .font(.system(size: 11, weight: selected ? .bold : .medium, design: .monospaced))
-                                        .foregroundColor(BrutalTheme.ink)
-                                    Spacer()
-                                }
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 5)
-                                .background(selected ? BrutalTheme.surface2 : BrutalTheme.surface)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: 3)
-                                        .stroke(selected ? BrutalTheme.ink : BrutalTheme.tab, lineWidth: selected ? 1.5 : 1)
-                                )
+                                Text(kind.displayName)
+                                    .font(.system(size: 10, weight: selected ? .bold : .semibold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
+                                    .lineLimit(1)
+                                    .minimumScaleFactor(0.85)
+                                    .frame(maxWidth: .infinity)
+                                    .padding(.horizontal, 4)
+                                    .padding(.vertical, 5)
+                                    .background(selected ? BrutalTheme.accent : BrutalTheme.surface)
+                                    .overlay(
+                                        RoundedRectangle(cornerRadius: 3)
+                                            .stroke(selected ? BrutalTheme.ink : BrutalTheme.tab, lineWidth: selected ? 1.5 : 1)
+                                    )
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
                             .transaction { $0.animation = nil }
@@ -1175,7 +1216,7 @@ public struct AdjustView: View {
                     }
                 ))
             }
-            .padding(10)
+            .padding(8)
         }
         .foregroundColor(BrutalTheme.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -1198,7 +1239,8 @@ public struct AdjustView: View {
         disabled: Bool = false,
         action: @escaping () -> Void
     ) -> some View {
-        Button(action: action) {
+        let bgColor = disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface2)
+        return Button(action: action) {
             HStack(spacing: 4) {
                 Text(label)
                     .font(.system(size: 11, weight: .semibold))
@@ -1209,9 +1251,23 @@ public struct AdjustView: View {
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(bgColor)
+            .overlay(
+                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+            )
+            .background(
+                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                    .fill(disabled ? Color.clear : BrutalTheme.ink)
+                    .offset(x: disabled ? 0 : 1.5, y: disabled ? 0 : 1.5)
+            )
+            .contentShape(Rectangle())
         }
-        .buttonStyle(BrutalButtonStyle(kind: active ? .primary : .ghost, disabled: disabled))
+        .buttonStyle(.plain)
         .disabled(disabled)
+        .transaction { $0.animation = nil }
     }
 
     private func bipolarFieldSlider(
@@ -1254,7 +1310,7 @@ public struct AdjustView: View {
             return rounded > 0 ? "+\(rounded)" : "\(rounded)"
         }()
 
-        return VStack(alignment: .leading, spacing: 2) {
+        return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 4) {
                 HStack(spacing: 4) {
                     Text(title)
@@ -1279,7 +1335,7 @@ public struct AdjustView: View {
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundColor(BrutalTheme.ink)
-                .frame(width: 16, height: 16)
+                .frame(width: 16, height: 14)
                 .contentShape(Rectangle())
 
                 Text(readout)
@@ -1293,7 +1349,7 @@ public struct AdjustView: View {
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
                 .foregroundColor(BrutalTheme.ink)
-                .frame(width: 16, height: 16)
+                .frame(width: 16, height: 14)
                 .contentShape(Rectangle())
             }
 

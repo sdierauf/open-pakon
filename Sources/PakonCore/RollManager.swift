@@ -1639,7 +1639,7 @@ public final class RollManager: ObservableObject {
 
     nonisolated public static func computeHistogram(from img: ImageU8) -> HistogramData {
         let totalPx = img.rows * img.cols
-        guard totalPx > 0, img.channels > 0 else {
+        guard totalPx > 0, img.channels > 0, img.data.count >= totalPx * img.channels else {
             return HistogramData()
         }
         let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
@@ -1849,10 +1849,58 @@ public final class RollManager: ObservableObject {
     }
 
     public func previewImageU8(for index: Int, size: String = "big", original: Bool = false, icePreview: Bool? = nil) -> ImageU8? {
-        guard let prev = previewer, boxes.indices.contains(index) else { return nil }
-        let crop = makeFrameCrop(at: index)
-        let useIce = icePreview ?? icePreviewEnabled
-        return try? prev.frameImageU8(index: index, size: size, crop: crop, original: original, icePreview: useIce)
+        if let prev = previewer {
+            guard boxes.indices.contains(index) else { return nil }
+            let crop = makeFrameCrop(at: index)
+            let useIce = icePreview ?? icePreviewEnabled
+            return try? prev.frameImageU8(index: index, size: size, crop: crop, original: original, icePreview: useIce)
+        }
+        guard let cg = original ? (originalAdjustImages[index] ?? adjustImages[index]) : adjustImages[index] else {
+            return nil
+        }
+        return Self.imageU8(from: cg)
+    }
+
+    private nonisolated static func imageU8(from cg: CGImage) -> ImageU8? {
+        let w = cg.width
+        let h = cg.height
+        guard w > 0, h > 0 else { return nil }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let drew: Bool = rgba.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: w * 4,
+                      space: cs,
+                      bitmapInfo: bitmapInfo
+                  ) else {
+                return false
+            }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drew else { return nil }
+
+        let count = w * h
+        var out = ImageU8(uninitializedRows: h, cols: w, channels: 3)
+        rgba.withUnsafeBufferPointer { srcBuf in
+            out.data.withUnsafeMutableBufferPointer { dstBuf in
+                guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress else { return }
+                for i in 0..<count {
+                    let s = i * 4
+                    let d = i * 3
+                    dp[d] = sp[s]
+                    dp[d + 1] = sp[s + 1]
+                    dp[d + 2] = sp[s + 2]
+                }
+            }
+        }
+        return out
     }
 
     public func previewImage(for index: Int, size: String = "big", original: Bool = false, icePreview: Bool? = nil) -> CGImage? {
