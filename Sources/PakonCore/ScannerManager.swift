@@ -226,20 +226,108 @@ public final class LivePreviewPump: @unchecked Sendable {
 }
 
 @MainActor
-public final class ScannerManager: ObservableObject {
-    @Published public private(set) var presence: ScannerPresence = .disconnected
-    @Published public private(set) var operation: ScannerOperationKind = .idle
-    @Published public private(set) var logs: [String] = []
-    @Published public private(set) var logLines: [LogLine] = []
-    @Published public private(set) var statusText: String = "Scanner not connected"
-    @Published public private(set) var lastScanURL: URL?
-    @Published public private(set) var eepromArchives: [URL] = []
+public final class ScanTelemetryState: ObservableObject {
     @Published public private(set) var scanPhase: ScanPhase = .idle
     @Published public private(set) var scanBytesWritten: UInt64 = 0
     @Published public private(set) var scanRowsApprox: Int = 0
     @Published public private(set) var scanStripCount: Int = 0
     @Published public private(set) var liveDxLabel: String? = nil
+
+    public init() {}
+
+    public func reset() {
+        setScanPhase(.idle)
+        setScanBytesWritten(0)
+        setScanRowsApprox(0)
+        setScanStripCount(0)
+        setLiveDxLabel(nil)
+    }
+
+    public func setScanPhase(_ next: ScanPhase) {
+        if scanPhase != next {
+            scanPhase = next
+        }
+    }
+
+    public func setScanBytesWritten(_ next: UInt64) {
+        if scanBytesWritten != next {
+            scanBytesWritten = next
+        }
+    }
+
+    public func setScanRowsApprox(_ next: Int) {
+        if scanRowsApprox != next {
+            scanRowsApprox = next
+        }
+    }
+
+    public func setScanStripCount(_ next: Int) {
+        if scanStripCount != next {
+            scanStripCount = next
+        }
+    }
+
+    public func setLiveDxLabel(_ next: String?) {
+        if liveDxLabel != next {
+            liveDxLabel = next
+        }
+    }
+
+    public func applyProgress(
+        phase: ScanPhase,
+        bytesWritten: UInt64,
+        rowsApprox: Int,
+        stripCount: Int,
+        dxLabel: String?
+    ) {
+        setScanPhase(phase)
+        if bytesWritten > scanBytesWritten {
+            scanBytesWritten = bytesWritten
+        }
+        if rowsApprox > scanRowsApprox {
+            scanRowsApprox = rowsApprox
+        }
+        if stripCount > scanStripCount {
+            scanStripCount = stripCount
+        }
+        if let dxLabel {
+            setLiveDxLabel(dxLabel)
+        }
+    }
+
+    public func setMock(
+        scanPhase: ScanPhase,
+        scanBytesWritten: UInt64,
+        scanRowsApprox: Int,
+        scanStripCount: Int,
+        liveDxLabel: String?
+    ) {
+        setScanPhase(scanPhase)
+        setScanBytesWritten(scanBytesWritten)
+        setScanRowsApprox(scanRowsApprox)
+        setScanStripCount(scanStripCount)
+        setLiveDxLabel(liveDxLabel)
+    }
+}
+
+@MainActor
+public final class ScannerManager: ObservableObject {
+    @Published public private(set) var presence: ScannerPresence = .disconnected
+    @Published public private(set) var operation: ScannerOperationKind = .idle
+    @Published public private(set) var logLines: [LogLine] = []
+    @Published public private(set) var statusText: String = "Scanner not connected"
+    @Published public private(set) var lastScanURL: URL?
+    @Published public private(set) var eepromArchives: [URL] = []
     @Published public private(set) var calibrationStatus: CalibrationCacheStatus = .unavailable
+
+    public var logs: [String] { logLines.map(\.text) }
+
+    public let telemetry = ScanTelemetryState()
+    public var scanPhase: ScanPhase { telemetry.scanPhase }
+    public var scanBytesWritten: UInt64 { telemetry.scanBytesWritten }
+    public var scanRowsApprox: Int { telemetry.scanRowsApprox }
+    public var scanStripCount: Int { telemetry.scanStripCount }
+    public var liveDxLabel: String? { telemetry.liveDxLabel }
 
     @Published public var scanFilm: FilmKind = .c41 {
         didSet {
@@ -305,7 +393,69 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
+    private final class PendingLogBuffer: @unchecked Sendable {
+        private let lock = NSLock()
+        private var lines: [String] = []
+        private var flushScheduled = false
+        private var lastFlushNs: UInt64 = 0
+        private var workItem: DispatchWorkItem?
+        private let intervalNs: UInt64 = 100_000_000
+
+        func append(_ line: String, scheduleFlush: @escaping @Sendable () -> Void) {
+            lock.lock()
+            lines.append(line)
+            if lines.count > 400 {
+                lines.removeFirst(lines.count - 400)
+            }
+            guard !flushScheduled else {
+                lock.unlock()
+                return
+            }
+            flushScheduled = true
+            let now = DispatchTime.now().uptimeNanoseconds
+            let elapsed = (lastFlushNs > 0 && now >= lastFlushNs) ? (now - lastFlushNs) : intervalNs
+            let delayNs = elapsed >= intervalNs ? 0 : (intervalNs - elapsed)
+            let item = DispatchWorkItem {
+                scheduleFlush()
+            }
+            workItem = item
+            lock.unlock()
+            if delayNs == 0 {
+                DispatchQueue.main.async(execute: item)
+            } else {
+                DispatchQueue.main.asyncAfter(
+                    deadline: .now() + .nanoseconds(Int(min(delayNs, UInt64(Int.max)))),
+                    execute: item
+                )
+            }
+        }
+
+        func drain() -> [String] {
+            lock.lock()
+            let out = lines
+            lines.removeAll(keepingCapacity: true)
+            flushScheduled = false
+            lastFlushNs = DispatchTime.now().uptimeNanoseconds
+            let pending = workItem
+            workItem = nil
+            lock.unlock()
+            pending?.cancel()
+            return out
+        }
+
+        func clear() {
+            lock.lock()
+            lines.removeAll()
+            flushScheduled = false
+            let pending = workItem
+            workItem = nil
+            lock.unlock()
+            pending?.cancel()
+        }
+    }
+
     private let opTracker = OpTracker()
+    private let logBuffer = PendingLogBuffer()
 
     nonisolated private static func makeStampFormatter() -> DateFormatter {
         let fmt = DateFormatter()
@@ -361,6 +511,18 @@ public final class ScannerManager: ObservableObject {
         refreshCalibrationStatus()
     }
 
+    private func setStatusText(_ text: String) {
+        if statusText != text {
+            statusText = text
+        }
+    }
+
+    private func setCalibrationStatus(_ next: CalibrationCacheStatus) {
+        if calibrationStatus != next {
+            calibrationStatus = next
+        }
+    }
+
     public func refreshCalibrationStatus(film: FilmKind? = nil, base: UInt32 = 16, ir: Bool? = nil) {
         let effectiveBase: UInt32 = 16
         _ = base
@@ -368,7 +530,7 @@ public final class ScannerManager: ObservableObject {
         let useIr = ir ?? scanIr
         guard let dir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir),
               let eep = SessionOps.loadEepromArchive(dir) else {
-            calibrationStatus = .unavailable
+            setCalibrationStatus(.unavailable)
             return
         }
         guard let url = CalCache.path(dir: dir, film: f, base: effectiveBase, ir: useIr),
@@ -379,7 +541,7 @@ public final class ScannerManager: ObservableObject {
                   film: f,
                   linePx: 0
               ) else {
-            calibrationStatus = .missing
+            setCalibrationStatus(.missing)
             return
         }
         let now = Int64(Date().timeIntervalSince1970)
@@ -387,29 +549,40 @@ public final class ScannerManager: ObservableObject {
         let ageMinutes = max(0, Int((now - rec.when) / 60))
         switch action {
         case .reuse:
-            calibrationStatus = .cached(ageMinutes: ageMinutes, refreshDue: false)
+            setCalibrationStatus(.cached(ageMinutes: ageMinutes, refreshDue: false))
         case .refresh:
-            calibrationStatus = .cached(ageMinutes: ageMinutes, refreshDue: true)
+            setCalibrationStatus(.cached(ageMinutes: ageMinutes, refreshDue: true))
         case .full:
-            calibrationStatus = .missing
+            setCalibrationStatus(.missing)
         }
     }
 
-    public func appendLog(_ line: String) {
-        nextLogID &+= 1
-        logs.append(line)
-        logLines.append(LogLine(id: nextLogID, text: line))
-        if logs.count > 400 {
-            logs.removeFirst(logs.count - 400)
+    nonisolated public func appendLog(_ line: String) {
+        settingsStore.appendLog(line)
+        logBuffer.append(line) { [weak self] in
+            Task { @MainActor [weak self] in
+                self?.flushPendingLogs()
+            }
         }
+    }
+
+    public func flushPendingLogs() {
+        let batch = logBuffer.drain()
+        guard !batch.isEmpty else { return }
+        var appended: [LogLine] = []
+        appended.reserveCapacity(batch.count)
+        for line in batch {
+            nextLogID &+= 1
+            appended.append(LogLine(id: nextLogID, text: line))
+        }
+        logLines.append(contentsOf: appended)
         if logLines.count > 400 {
             logLines.removeFirst(logLines.count - 400)
         }
-        settingsStore.appendLog(line)
     }
 
     public func clearLogs() {
-        logs.removeAll()
+        logBuffer.clear()
         logLines.removeAll()
     }
 
@@ -432,7 +605,7 @@ public final class ScannerManager: ObservableObject {
             } catch {
                 AppLogger.shared.error("USBDevice.list() failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "USB enumeration error: \(error.localizedDescription)"
+                    self?.setStatusText("USB enumeration error: \(error.localizedDescription)")
                 }
                 return
             }
@@ -469,7 +642,7 @@ public final class ScannerManager: ObservableObject {
                     guard let self, self.operation == .idle else { return }
                     if self.presence != .disconnected {
                         self.presence = .disconnected
-                        self.statusText = "No Pakon scanner connected"
+                        self.setStatusText("No Pakon scanner connected")
                     }
                     self.checkedWarmKeys.removeAll()
                 }
@@ -483,7 +656,7 @@ public final class ScannerManager: ObservableObject {
                     let next: ScannerPresence = .cold(bus: first.bus, address: first.address)
                     if self.presence != next {
                         self.presence = next
-                        self.statusText = "Bootloader detected — load firmware"
+                        self.setStatusText("Bootloader detected — load firmware")
                     }
                 }
                 return
@@ -520,7 +693,7 @@ public final class ScannerManager: ObservableObject {
                         self.presence = next
                     }
                     if !wasWarm {
-                        self.statusText = "Ready"
+                        self.setStatusText("Ready")
                     }
                     if !self.checkedWarmKeys.contains(key) {
                         self.autoCheckAndArchiveWarmDevice(bus: first.bus, address: first.address)
@@ -545,6 +718,7 @@ public final class ScannerManager: ObservableObject {
             defer {
                 tracker.leave()
                 Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
                     self?.operation = .idle
                 }
             }
@@ -555,7 +729,8 @@ public final class ScannerManager: ObservableObject {
                 AppLogger.shared.error("autoCheck openWarm failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
                     self?.appendLog("Warm probe failed: \(error.localizedDescription)")
-                    self?.statusText = "USB open failed: \(error.localizedDescription)"
+                    self?.flushPendingLogs()
+                    self?.setStatusText("USB open failed: \(error.localizedDescription)")
                 }
                 return
             }
@@ -625,7 +800,7 @@ public final class ScannerManager: ObservableObject {
     public func readEEPROM() {
         guard operation == .idle else { return }
         operation = .readingEeprom
-        statusText = "Reading scanner EEPROM..."
+        setStatusText("Reading scanner EEPROM...")
         let tracker = opTracker
         tracker.enter()
         let eepromRoot = paths.eepromDir
@@ -637,6 +812,7 @@ public final class ScannerManager: ObservableObject {
             defer {
                 tracker.leave()
                 Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
                     self?.operation = .idle
                 }
             }
@@ -647,15 +823,16 @@ public final class ScannerManager: ObservableObject {
                 let sections = EEPROMReader.readSections(link, timeoutMs: 2000)
                 if let err = sections.error {
                     AppLogger.shared.warn("readEEPROM section warning: \(err)", category: "usb")
-                    Task { @MainActor [weak self] in self?.appendLog("EEPROM read warning: \(err)") }
+                    self?.appendLog("EEPROM read warning: \(err)")
                 }
                 let decoded = EepromLayout.decode(sections.data.map { Optional($0.1) })
                 guard decoded.decodable else {
                     let msg = decoded.warnings.joined(separator: "; ")
                     AppLogger.shared.error("readEEPROM undecodable: \(msg)", category: "usb")
                     Task { @MainActor [weak self] in
-                        self?.statusText = "EEPROM undecodable"
+                        self?.setStatusText("EEPROM undecodable")
                         self?.appendLog("ERROR: EEPROM undecodable (\(msg))")
+                        self?.flushPendingLogs()
                     }
                     return
                 }
@@ -669,7 +846,8 @@ public final class ScannerManager: ObservableObject {
                 Task { @MainActor [weak self] in
                     self?.reloadArchives()
                     self?.appendLog("Read & archived EEPROM \(tag) #\(decoded.serial) -> \(dir.lastPathComponent)")
-                    self?.statusText = "EEPROM archived (\(tag) #\(decoded.serial))"
+                    self?.flushPendingLogs()
+                    self?.setStatusText("EEPROM archived (\(tag) #\(decoded.serial))")
                     if case .warm(let bus, let addr, _, _, let foreign) = curPresence {
                         self?.presence = .warm(
                             bus: bus,
@@ -683,8 +861,9 @@ public final class ScannerManager: ObservableObject {
             } catch {
                 AppLogger.shared.error("readEEPROM failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "EEPROM read failed: \(error.localizedDescription)"
+                    self?.setStatusText("EEPROM read failed: \(error.localizedDescription)")
                     self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
                 }
             }
         }
@@ -693,7 +872,7 @@ public final class ScannerManager: ObservableObject {
     public func loadDefaultFirmware(pakfwURL: URL? = nil, hexPair: (URL, URL)? = nil) {
         guard operation == .idle else { return }
         operation = .firmware
-        statusText = "Loading firmware..."
+        setStatusText("Loading firmware...")
         checkedWarmKeys.removeAll()
         let tracker = opTracker
         tracker.enter()
@@ -715,6 +894,7 @@ public final class ScannerManager: ObservableObject {
             defer {
                 tracker.leave()
                 Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
                     self?.operation = .idle
                     self?.checkedWarmKeys.removeAll()
                     self?.refreshDevices(verbose: true)
@@ -723,13 +903,13 @@ public final class ScannerManager: ObservableObject {
             do {
                 if let fw = usePakfw {
                     try transport.loadFirmwarePakfwFile(fw) { line in
-                        Task { @MainActor [weak self] in self?.appendLog(line) }
+                        self?.appendLog(line)
                     }
                     let sha = (try? Data(contentsOf: fw)).map(EEPROMReader.sha256Hex) ?? ""
                     try? store.appendFirmwareLoad(FirmwareLoadRecord(source: fw.lastPathComponent, kind: "pakfw", sha256: sha))
                 } else {
                     try transport.loadFirmwareHexFiles(stage1URL: useHex.0, mainURL: useHex.1) { line in
-                        Task { @MainActor [weak self] in self?.appendLog(line) }
+                        self?.appendLog(line)
                     }
                     let sha = (try? Data(contentsOf: useHex.1)).map(EEPROMReader.sha256Hex) ?? ""
                     try? store.appendFirmwareLoad(FirmwareLoadRecord(source: "\(useHex.0.lastPathComponent)+\(useHex.1.lastPathComponent)", kind: "hex", sha256: sha))
@@ -737,13 +917,14 @@ public final class ScannerManager: ObservableObject {
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "firmware load succeeded in %.2fs", dt), category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "Firmware loaded — scanner ready"
+                    self?.setStatusText("Firmware loaded — scanner ready")
                 }
             } catch {
                 AppLogger.shared.error("firmware load failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "Firmware load failed: \(error.localizedDescription)"
+                    self?.setStatusText("Firmware load failed: \(error.localizedDescription)")
                     self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
                 }
             }
         }
@@ -770,13 +951,9 @@ public final class ScannerManager: ObservableObject {
         activeLivePump?.cancel()
         activeLivePump = nil
         livePreview.reset()
-        scanPhase = .idle
-        scanBytesWritten = 0
-        scanRowsApprox = 0
-        scanStripCount = 0
-        liveDxLabel = nil
+        telemetry.reset()
         playedWaitingCue = false
-        statusText = "Preparing scan..."
+        setStatusText("Preparing scan...")
         let tracker = opTracker
         tracker.enter()
 
@@ -821,16 +998,17 @@ public final class ScannerManager: ObservableObject {
                 Task { @MainActor [weak self] in
                     if self?.scanSessionID == sessionID {
                         self?.activeLivePump = nil
+                        self?.telemetry.setScanPhase(.idle)
                     }
+                    self?.flushPendingLogs()
                     self?.operation = .idle
-                    self?.scanPhase = .idle
                     self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
                 AppLogger.shared.error("scan aborted: no EEPROM archive found in \(self?.paths.eepromDir.path ?? "")", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "No EEPROM archive found; click Read EEPROM or reconnect scanner"
+                    self?.setStatusText("No EEPROM archive found; click Read EEPROM or reconnect scanner")
                 }
                 return
             }
@@ -872,20 +1050,16 @@ public final class ScannerManager: ObservableObject {
                         let bytes = t.bytesWritten
                         let rows = t.rowsApprox
                         Task { @MainActor [weak self] in
-                            guard let self else { return }
-                            self.scanPhase = nextPhase
-                            if bytes > self.scanBytesWritten {
-                                self.scanBytesWritten = bytes
-                            }
-                            if rows > self.scanRowsApprox {
-                                self.scanRowsApprox = rows
-                            }
-                            if stripCount > self.scanStripCount {
-                                self.scanStripCount = stripCount
-                            }
-                            if let dxLabel {
-                                self.liveDxLabel = dxLabel
-                            }
+                            guard let self,
+                                  self.scanSessionID == sessionID,
+                                  self.operation == .scanning else { return }
+                            self.telemetry.applyProgress(
+                                phase: nextPhase,
+                                bytesWritten: bytes,
+                                rowsApprox: rows,
+                                stripCount: stripCount,
+                                dxLabel: dxLabel
+                            )
                             if nextPhase == .waitingForFilm && !self.playedWaitingCue {
                                 self.playedWaitingCue = true
                                 self.playCueIfEnabled("Tink")
@@ -893,9 +1067,9 @@ public final class ScannerManager: ObservableObject {
                         }
                     }
                 ) { line in
+                    self?.appendLog(line)
                     Task { @MainActor [weak self] in
-                        self?.appendLog(line)
-                        self?.statusText = line
+                        self?.setStatusText(line)
                     }
                 }
                 let dt = Date().timeIntervalSince(t0)
@@ -906,22 +1080,24 @@ public final class ScannerManager: ObservableObject {
                 )
                 Task { @MainActor [weak self] in
                     guard let self else { return }
+                    self.flushPendingLogs()
                     self.lastScanURL = targetURL
-                    if stats.written > self.scanBytesWritten {
-                        self.scanBytesWritten = stats.written
+                    if stats.written > self.telemetry.scanBytesWritten {
+                        self.telemetry.setScanBytesWritten(stats.written)
                     }
-                    if stats.strips.count > self.scanStripCount {
-                        self.scanStripCount = stats.strips.count
+                    if stats.strips.count > self.telemetry.scanStripCount {
+                        self.telemetry.setScanStripCount(stats.strips.count)
                     }
-                    self.statusText = "Scan complete (\(stats.written) bytes)"
+                    self.setStatusText("Scan complete (\(stats.written) bytes)")
                     self.playCueIfEnabled("Glass")
                     onComplete?(targetURL)
                 }
             } catch {
                 AppLogger.shared.error("scan failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "Scan failed: \(error.localizedDescription)"
+                    self?.setStatusText("Scan failed: \(error.localizedDescription)")
                     self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
                 }
             }
         }
@@ -933,7 +1109,7 @@ public final class ScannerManager: ObservableObject {
         _ = base
         operation = .calibrating
         stopFlag = AtomicFlag(false)
-        statusText = "Calibrating (\(film.name), base \(effectiveBase)\(ir ? "+IR" : ""))..."
+        setStatusText("Calibrating (\(film.name), base \(effectiveBase)\(ir ? "+IR" : ""))...")
         let tracker = opTracker
         tracker.enter()
 
@@ -947,6 +1123,7 @@ public final class ScannerManager: ObservableObject {
             defer {
                 tracker.leave()
                 Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
                     self?.operation = .idle
                     self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
                 }
@@ -954,7 +1131,7 @@ public final class ScannerManager: ObservableObject {
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
                 AppLogger.shared.error("calibration aborted: no EEPROM archive found", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "No EEPROM archive found; click Read EEPROM first"
+                    self?.setStatusText("No EEPROM archive found; click Read EEPROM first")
                 }
                 return
             }
@@ -963,9 +1140,9 @@ public final class ScannerManager: ObservableObject {
                 defer { dev.close() }
                 let link = dev.link
                 let logOut: ScanOut = { msg in
+                    self?.appendLog(msg)
                     Task { @MainActor [weak self] in
-                        self?.appendLog(msg)
-                        self?.statusText = msg
+                        self?.setStatusText(msg)
                     }
                 }
                 let session = try SessionOps.setupSession(link, eeprom: eep, base: effectiveBase, ir: ir, timeoutMs: 2000, out: logOut)
@@ -984,13 +1161,15 @@ public final class ScannerManager: ObservableObject {
                 )
                 Task { @MainActor [weak self] in
                     self?.appendLog("Calibration saved (\(film.name) base \(effectiveBase)\(ir ? "+IR" : ""))")
-                    self?.statusText = "Calibration saved"
+                    self?.flushPendingLogs()
+                    self?.setStatusText("Calibration saved")
                 }
             } catch {
                 AppLogger.shared.error("calibration failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "Calibration failed: \(error.localizedDescription)"
+                    self?.setStatusText("Calibration failed: \(error.localizedDescription)")
                     self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
                 }
             }
         }
@@ -998,7 +1177,7 @@ public final class ScannerManager: ObservableObject {
 
     public func stopActiveOperation() {
         stopFlag.value = true
-        statusText = "Stopping scanner..."
+        setStatusText("Stopping scanner...")
         AppLogger.shared.warn("stop requested for operation \(operation.rawValue)", category: "usb")
     }
 
@@ -1006,7 +1185,7 @@ public final class ScannerManager: ObservableObject {
         guard operation == .idle else { return }
         operation = .ejecting
         stopFlag = AtomicFlag(false)
-        statusText = "Ejecting film..."
+        setStatusText("Ejecting film...")
         let tracker = opTracker
         tracker.enter()
 
@@ -1019,13 +1198,14 @@ public final class ScannerManager: ObservableObject {
             defer {
                 tracker.leave()
                 Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
                     self?.operation = .idle
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
                 AppLogger.shared.error("ejectFilm aborted: no EEPROM archive", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "No EEPROM archive available for eject"
+                    self?.setStatusText("No EEPROM archive available for eject")
                 }
                 return
             }
@@ -1034,24 +1214,27 @@ public final class ScannerManager: ObservableObject {
                 defer { dev.close() }
                 let link = dev.link
                 let end = try Transport.transport(link, eeprom: eep, eject: true, limitSeconds: 60.0, timeoutMs: 2000, stop: flag) { msg in
-                    Task { @MainActor [weak self] in self?.appendLog(msg) }
+                    self?.appendLog(msg)
                 }
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "ejectFilm finished in %.2fs: %@", dt, end.text), category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "Eject: \(end.text)"
+                    self?.flushPendingLogs()
+                    self?.setStatusText("Eject: \(end.text)")
                 }
             } catch {
                 AppLogger.shared.error("ejectFilm failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.statusText = "Eject failed: \(error.localizedDescription)"
+                    self?.setStatusText("Eject failed: \(error.localizedDescription)")
                     self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
                 }
             }
         }
     }
 
     public func beginTeardownWait() -> DispatchGroup? {
+        flushPendingLogs()
         guard opTracker.isActive || operation != .idle else { return nil }
         stopFlag.value = true
         return opTracker.group
@@ -1060,6 +1243,7 @@ public final class ScannerManager: ObservableObject {
     public func waitForTeardownOnQuit(timeoutSeconds: TimeInterval = 120.0) {
         guard let group = beginTeardownWait() else { return }
         _ = group.wait(timeout: .now() + timeoutSeconds)
+        flushPendingLogs()
     }
 
     public func applyMockState(
@@ -1078,8 +1262,8 @@ public final class ScannerManager: ObservableObject {
     ) {
         self.presence = presence
         self.operation = operation
-        self.statusText = statusText
-        self.logs = logs
+        setStatusText(statusText)
+        self.logBuffer.clear()
         self.logLines = logs.map { line in
             nextLogID &+= 1
             return LogLine(id: nextLogID, text: line)
@@ -1088,14 +1272,16 @@ public final class ScannerManager: ObservableObject {
         if let eepromArchives {
             self.eepromArchives = eepromArchives
         }
-        self.scanPhase = scanPhase
         if let calibrationStatus {
-            self.calibrationStatus = calibrationStatus
+            setCalibrationStatus(calibrationStatus)
         }
-        self.liveDxLabel = liveDxLabel
-        self.scanBytesWritten = scanBytesWritten
-        self.scanRowsApprox = scanRowsApprox
-        self.scanStripCount = scanStripCount
+        self.telemetry.setMock(
+            scanPhase: scanPhase,
+            scanBytesWritten: scanBytesWritten,
+            scanRowsApprox: scanRowsApprox,
+            scanStripCount: scanStripCount,
+            liveDxLabel: liveDxLabel
+        )
     }
 
     nonisolated private static func mapTelemetryPhase(_ phase: ScanTelemetryPhase) -> ScanPhase {

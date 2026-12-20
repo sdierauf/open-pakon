@@ -1,5 +1,6 @@
 import Foundation
 import PakonProto
+import PakonScan
 
 public enum PlanarFolder {
     private static let rawExts: Set<String> = [
@@ -136,6 +137,7 @@ public enum PlanarFolder {
         env: RollEnv,
         dir: URL,
         film: FilmKind,
+        cancel: AtomicFlag? = nil,
         progress: ((String, Double) -> Void)? = nil
     ) throws -> RollMeta {
         let files = planarFiles(in: dir)
@@ -149,6 +151,7 @@ public enum PlanarFolder {
         var targetWidth = 0
         var totalRows = 0
         for u in files {
+            if cancel?.value == true { throw PakonImageError.cancelled }
             let hdr = try readHeader(u)
             let (nextRows, ov) = totalRows.addingReportingOverflow(hdr.h)
             guard !ov else {
@@ -169,6 +172,7 @@ public enum PlanarFolder {
             guard let dstBase = dst.baseAddress else { return }
             let rowWords = targetWidth * 3
             for (i, item) in headers.enumerated() {
+                if cancel?.value == true { throw PakonImageError.cancelled }
                 let data = try Data(contentsOf: item.url, options: .mappedIfSafe)
                 guard data.count == item.totalBytes else {
                     throw PakonImageError.message("\(item.url.path): invalid planar raw size")
@@ -188,16 +192,18 @@ public enum PlanarFolder {
             }
         }
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         try FileManager.default.createDirectory(at: env.tempDir, withIntermediateDirectories: true)
         let ribbonURL = env.tempDir.appendingPathComponent("ribbon.npy")
         try Npy.writeImageU16(ribbonURL, ribbon)
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         let dmin = BalanceEngine.dmin(rgb: ribbon)
         progress?("Building preview", 0.70)
 
         let previewFile = env.tempDir.appendingPathComponent("preview.jpg")
         let previewScale = max(ribbon.rows / 3000, ribbon.cols / 400, 1)
-        let small = RollEngine.downsample(ribbon, step: previewScale)
+        let small = RollEngine.downsampleBoxAvg(ribbon, step: previewScale)
         let previewRGB: ImageU8
         if film.isGrey {
             let greyLut = Colour.cachedC41Lut

@@ -47,6 +47,7 @@ public final class AppLogger: @unchecked Sendable {
     public static let subsystem = "com.pakon.scanner"
     public static let maxFileBytes: UInt64 = 10 * 1024 * 1024
     public static let maxRingLines = 500
+    private static let errorSyncIntervalNs: UInt64 = 250_000_000
 
     private let lock = NSLock()
     private let ioQueue = DispatchQueue(label: "com.pakon.scanner.logger.io", qos: .utility)
@@ -69,6 +70,9 @@ public final class AppLogger: @unchecked Sendable {
     private var ioFileURL: URL?
     private var ioFileHandle: FileHandle?
     private var ioWrittenBytes: UInt64 = 0
+    private var ioLastSyncNs: UInt64 = 0
+    private var ioPendingSync = false
+    private var ioSyncWorkItem: DispatchWorkItem?
 
     public init() {}
 
@@ -168,11 +172,18 @@ public final class AppLogger: @unchecked Sendable {
         let hasLogFile = logFileURL != nil
         lock.unlock()
 
-        if hasLogFile {
-            let payload = Data((line + "\n").utf8)
+        let echoStderr = Self.stderrEchoEnabled
+        if hasLogFile || echoStderr {
+            let payload = hasLogFile ? Data((line + "\n").utf8) : Data()
             let syncAfterWrite = (level == .error)
             ioQueue.async {
-                self.writeToFileOnIOQueue(payload, sync: syncAfterWrite)
+                if hasLogFile {
+                    self.writeToFileOnIOQueue(payload, sync: syncAfterWrite)
+                }
+                if echoStderr {
+                    fputs(line + "\n", stderr)
+                    fflush(stderr)
+                }
             }
         }
 
@@ -185,11 +196,6 @@ public final class AppLogger: @unchecked Sendable {
             osLog.warning("\(cleaned, privacy: .public)")
         case .error:
             osLog.error("\(cleaned, privacy: .public)")
-        }
-
-        if Self.stderrEchoEnabled {
-            fputs(line + "\n", stderr)
-            fflush(stderr)
         }
     }
 
@@ -212,7 +218,11 @@ public final class AppLogger: @unchecked Sendable {
 
     public func flush() {
         ioQueue.sync {
+            self.ioSyncWorkItem?.cancel()
+            self.ioSyncWorkItem = nil
+            self.ioPendingSync = false
             try? self.ioFileHandle?.synchronize()
+            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
         }
     }
 
@@ -246,6 +256,7 @@ public final class AppLogger: @unchecked Sendable {
             try? Data().write(to: url, options: .atomic)
             self.openHandleIfNeededOnIOQueue()
             try? self.ioFileHandle?.synchronize()
+            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
         }
     }
 
@@ -260,10 +271,14 @@ public final class AppLogger: @unchecked Sendable {
             try? Data().write(to: url, options: .atomic)
             self.openHandleIfNeededOnIOQueue()
             try? self.ioFileHandle?.synchronize()
+            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
         }
     }
 
     private func closeHandleOnIOQueue() {
+        ioSyncWorkItem?.cancel()
+        ioSyncWorkItem = nil
+        ioPendingSync = false
         if let fh = ioFileHandle {
             try? fh.close()
             ioFileHandle = nil
@@ -304,7 +319,33 @@ public final class AppLogger: @unchecked Sendable {
             try fh.write(contentsOf: data)
             ioWrittenBytes += UInt64(data.count)
             if sync {
-                try fh.synchronize()
+                let now = DispatchTime.now().uptimeNanoseconds
+                let elapsed = (ioLastSyncNs > 0 && now >= ioLastSyncNs) ? (now - ioLastSyncNs) : Self.errorSyncIntervalNs
+                if elapsed >= Self.errorSyncIntervalNs {
+                    ioSyncWorkItem?.cancel()
+                    ioSyncWorkItem = nil
+                    ioPendingSync = false
+                    try fh.synchronize()
+                    ioLastSyncNs = now
+                } else {
+                    ioPendingSync = true
+                    if ioSyncWorkItem == nil {
+                        let remainingNs = Self.errorSyncIntervalNs - elapsed
+                        let item = DispatchWorkItem { [weak self] in
+                            guard let self else { return }
+                            self.ioSyncWorkItem = nil
+                            guard self.ioPendingSync, let fh = self.ioFileHandle else { return }
+                            self.ioPendingSync = false
+                            try? fh.synchronize()
+                            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
+                        }
+                        ioSyncWorkItem = item
+                        ioQueue.asyncAfter(
+                            deadline: .now() + .nanoseconds(Int(min(remainingNs, UInt64(Int.max)))),
+                            execute: item
+                        )
+                    }
+                }
             }
         } catch {
             closeHandleOnIOQueue()

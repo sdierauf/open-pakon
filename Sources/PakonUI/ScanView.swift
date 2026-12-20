@@ -217,7 +217,11 @@ public struct ScanView: View {
                     }
                 }
 
-                telemetryBar
+                ScanTelemetryBar(
+                    telemetry: scanner.telemetry,
+                    scanStrips: scanner.scanStrips,
+                    calibrationStatus: scanner.calibrationStatus
+                )
 
                 if let completedURL = app.lastCompletedScanURL {
                     batchCompleteBanner(for: completedURL)
@@ -335,136 +339,6 @@ public struct ScanView: View {
         .transaction { $0.animation = nil }
     }
 
-    private var telemetryBar: some View {
-        BrutalCard(padding: 10) {
-            HStack(spacing: 12) {
-                phasePill
-
-                HStack(spacing: 14) {
-                    telemetryCounter(
-                        label: "WRITTEN",
-                        value: String(format: "%.1f MB", Double(scanner.scanBytesWritten) / 1_048_576.0)
-                    )
-                    telemetryCounter(
-                        label: "ROWS",
-                        value: String(scanner.scanRowsApprox)
-                    )
-                    if scanner.scanStripCount > 0 || scanner.scanStrips {
-                        telemetryCounter(
-                            label: "STRIP",
-                            value: String(scanner.scanStripCount)
-                        )
-                    }
-                }
-
-                if let dxLabel = scanner.liveDxLabel, !dxLabel.isEmpty {
-                    Text(dxLabel)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 3)
-                        .background(BrutalTheme.accent.opacity(0.28))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 2)
-                                .stroke(BrutalTheme.ink, lineWidth: 1)
-                        )
-                }
-
-                Spacer(minLength: 8)
-
-                calibrationStatusBadge
-            }
-        }
-    }
-
-    private var phasePill: some View {
-        let phase = scanner.scanPhase
-        let bg: Color
-        let fg: Color
-        let border: Color
-        switch phase {
-        case .scanning, .waitingForFilm, .stripReady:
-            bg = BrutalTheme.accent
-            fg = BrutalTheme.ink
-            border = BrutalTheme.ink
-        case .calibrating, .warmingLamp, .ejecting:
-            bg = BrutalTheme.ink
-            fg = BrutalTheme.paper
-            border = BrutalTheme.ink
-        case .idle:
-            bg = BrutalTheme.surface2
-            fg = BrutalTheme.muted
-            border = BrutalTheme.tab
-        }
-        return Text(phase.displayLabel.uppercased())
-            .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundColor(fg)
-            .padding(.horizontal, 8)
-            .padding(.vertical, 4)
-            .background(bg)
-            .overlay(
-                RoundedRectangle(cornerRadius: 3)
-                    .stroke(border, lineWidth: 1.5)
-            )
-    }
-
-    private func telemetryCounter(label: String, value: String) -> some View {
-        HStack(spacing: 4) {
-            Text(label)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.muted)
-            Text(value)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
-        }
-    }
-
-    private var calibrationStatusBadge: some View {
-        let status = scanner.calibrationStatus
-        let dotColor: Color
-        let bg: Color
-        let fg: Color
-        let border: Color
-
-        switch status {
-        case .cached(_, let refreshDue):
-            if refreshDue {
-                dotColor = BrutalTheme.warn
-                bg = BrutalTheme.accent.opacity(0.22)
-                fg = BrutalTheme.ink
-                border = BrutalTheme.ink
-            } else {
-                dotColor = BrutalTheme.ok
-                bg = BrutalTheme.ok.opacity(0.12)
-                fg = BrutalTheme.ink
-                border = BrutalTheme.ok
-            }
-        case .missing, .unavailable:
-            dotColor = BrutalTheme.tab
-            bg = BrutalTheme.surface2
-            fg = BrutalTheme.muted
-            border = BrutalTheme.tab
-        }
-
-        return HStack(spacing: 5) {
-            Circle()
-                .fill(dotColor)
-                .frame(width: 7, height: 7)
-                .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
-            Text(status.displayLabel)
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundColor(fg)
-                .lineLimit(1)
-        }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(bg)
-        .overlay(
-            RoundedRectangle(cornerRadius: 3)
-                .stroke(border, lineWidth: 1.5)
-        )
-    }
-
     private func batchCompleteBanner(for url: URL) -> some View {
         HStack(spacing: 10) {
             StatusDot(color: BrutalTheme.ok)
@@ -510,6 +384,142 @@ public struct ScanView: View {
                 }
             }
         }
+    }
+}
+
+private struct ScanTelemetryBar: View {
+    @ObservedObject var telemetry: ScanTelemetryState
+    let scanStrips: Bool
+    let calibrationStatus: CalibrationCacheStatus
+
+    var body: some View {
+        BrutalCard(padding: 10) {
+            HStack(spacing: 12) {
+                phasePill
+
+                HStack(spacing: 14) {
+                    telemetryCounter(
+                        label: "WRITTEN",
+                        value: String(format: "%.1f MB", Double(telemetry.scanBytesWritten) / 1_048_576.0)
+                    )
+                    telemetryCounter(
+                        label: "ROWS",
+                        value: String(telemetry.scanRowsApprox)
+                    )
+                    if telemetry.scanStripCount > 0 || scanStrips {
+                        telemetryCounter(
+                            label: "STRIP",
+                            value: String(telemetry.scanStripCount)
+                        )
+                    }
+                }
+
+                if let dxLabel = telemetry.liveDxLabel, !dxLabel.isEmpty {
+                    Text(dxLabel)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(BrutalTheme.accent.opacity(0.28))
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2)
+                                .stroke(BrutalTheme.ink, lineWidth: 1)
+                        )
+                }
+
+                Spacer(minLength: 8)
+
+                calibrationStatusBadge
+            }
+        }
+    }
+
+    private var phasePill: some View {
+        let phase = telemetry.scanPhase
+        let bg: Color
+        let fg: Color
+        let border: Color
+        switch phase {
+        case .scanning, .waitingForFilm, .stripReady:
+            bg = BrutalTheme.accent
+            fg = BrutalTheme.ink
+            border = BrutalTheme.ink
+        case .calibrating, .warmingLamp, .ejecting:
+            bg = BrutalTheme.ink
+            fg = BrutalTheme.paper
+            border = BrutalTheme.ink
+        case .idle:
+            bg = BrutalTheme.surface2
+            fg = BrutalTheme.muted
+            border = BrutalTheme.tab
+        }
+        return Text(phase.displayLabel.uppercased())
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundColor(fg)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(bg)
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(border, lineWidth: 1.5)
+            )
+    }
+
+    private func telemetryCounter(label: String, value: String) -> some View {
+        HStack(spacing: 4) {
+            Text(label)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundColor(BrutalTheme.muted)
+            Text(value)
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundColor(BrutalTheme.ink)
+        }
+    }
+
+    private var calibrationStatusBadge: some View {
+        let status = calibrationStatus
+        let dotColor: Color
+        let bg: Color
+        let fg: Color
+        let border: Color
+
+        switch status {
+        case .cached(_, let refreshDue):
+            if refreshDue {
+                dotColor = BrutalTheme.warn
+                bg = BrutalTheme.accent.opacity(0.22)
+                fg = BrutalTheme.ink
+                border = BrutalTheme.ink
+            } else {
+                dotColor = BrutalTheme.ok
+                bg = BrutalTheme.ok.opacity(0.12)
+                fg = BrutalTheme.ink
+                border = BrutalTheme.ok
+            }
+        case .missing, .unavailable:
+            dotColor = BrutalTheme.tab
+            bg = BrutalTheme.surface2
+            fg = BrutalTheme.muted
+            border = BrutalTheme.tab
+        }
+
+        return HStack(spacing: 5) {
+            Circle()
+                .fill(dotColor)
+                .frame(width: 7, height: 7)
+                .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+            Text(status.displayLabel)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundColor(fg)
+                .lineLimit(1)
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(bg)
+        .overlay(
+            RoundedRectangle(cornerRadius: 3)
+                .stroke(border, lineWidth: 1.5)
+        )
     }
 }
 

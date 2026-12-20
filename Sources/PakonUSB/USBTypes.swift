@@ -10,7 +10,8 @@ public enum PakonUSBIDs {
     public static let epCmdIn: UInt8 = 0x81
     public static let epImageIn: UInt8 = 0x86
 
-    public static let defaultRingDepth = 8
+    /// 32 × 20 KiB = 640 KiB (~95 ms headroom at 6.7 MB/s).
+    public static let defaultRingDepth = 32
     public static let fx2TimeoutMs: UInt32 = 1000
     public static let drainTimeoutMs: UInt32 = 2000
     public static let forbiddenRequest: UInt8 = 0xA2

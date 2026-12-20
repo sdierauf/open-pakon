@@ -2548,13 +2548,16 @@ public enum RollEngine {
         mapped: NpyArray,
         frames: [FrameCrop],
         maxPx: Int,
+        cancel: AtomicFlag? = nil,
         progress: ((Int, Int) -> Void)? = nil
     ) throws -> [ImageU16] {
         guard !frames.isEmpty else { return [] }
+        if cancel?.value == true { throw PakonImageError.cancelled }
         let count = frames.count
         if count == 1 {
             let f = frames[0]
             let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
+            if cancel?.value == true { throw PakonImageError.cancelled }
             progress?(1, 1)
             return [shrunk]
         }
@@ -2564,9 +2567,16 @@ public enum RollEngine {
         var done = 0
         DispatchQueue.concurrentPerform(iterations: count) { i in
             ParallelContext.withOuterParallelism {
+                if cancel?.value == true {
+                    lock.lock()
+                    if firstError == nil { firstError = PakonImageError.cancelled }
+                    lock.unlock()
+                    return
+                }
                 let f = frames[i]
                 do {
                     let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
+                    if cancel?.value == true { throw PakonImageError.cancelled }
                     lock.lock()
                     out[i] = shrunk
                     done += 1
@@ -2581,6 +2591,7 @@ public enum RollEngine {
             }
         }
         if let err = firstError { throw err }
+        if cancel?.value == true { throw PakonImageError.cancelled }
         return out.map { $0 ?? ImageU16(rows: 0, cols: 0, channels: 3) }
     }
 
@@ -2588,8 +2599,10 @@ public enum RollEngine {
         env: RollEnv,
         req: ExportRequest,
         meta: RollMeta,
+        cancel: AtomicFlag? = nil,
         progress: ((String, Double) -> Void)? = nil
     ) throws -> RollPreviewer {
+        if cancel?.value == true { throw PakonImageError.cancelled }
         progress?("Preparing previews", 0.0)
         let irNoise: [Float]
         if let u = req.irNoiseURL {
@@ -2604,15 +2617,23 @@ public enum RollEngine {
 
         // Interactive previews skip dust removal (ICE runs at full resolution during export)
         // and block-average directly from the memory-mapped ribbon in parallel.
-        let smallParts = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: RollPreviewer.smallPreviewMaxPx) { done, total in
+        let smallParts = try shrinkFramesParallel(
+            mapped: ribArr,
+            frames: req.frames,
+            maxPx: RollPreviewer.smallPreviewMaxPx,
+            cancel: cancel
+        ) { done, total in
             progress?("Prepared \(done)/\(total)", 0.5 * Double(done) / Double(max(1, total)))
         }
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         progress?("Balancing roll", 0.6)
         let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
+        if cancel?.value == true { throw PakonImageError.cancelled }
         let redScale = (req.film == .c41)
             ? measureRollRedDensityScale(mapped: ribArr, frameRows: req.frames.map { ($0.r0, $0.r1) })
             : 1.0
+        if cancel?.value == true { throw PakonImageError.cancelled }
         let renderer = try RollRenderer(
             env: env,
             req: req,
@@ -2742,7 +2763,7 @@ public enum RollEngine {
                 nlpNegMatrix = existing.oem?.negMatrix
             } else {
                 progress?("Balancing roll", 0.05)
-                let cropsForBalance = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600)
+                let cropsForBalance = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600, cancel: cancel)
                 let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
                 let r = try RollRenderer(
                     env: env,
@@ -2819,12 +2840,16 @@ public enum RollEngine {
         var results = [FrameFiles?](repeating: nil, count: total)
         let wantContact = req.formats.contains(.contact)
         var contactThumbs = [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: wantContact ? total : 0)
-        let framePx = Int64(req.frames.first.map { max(1, ($0.r1 - $0.r0) * ($0.c1 - $0.c0)) } ?? (2250 * 1500))
+        let maxFramePx = req.frames.lazy
+            .map { Int64(max(0, $0.r1 - $0.r0)) * Int64(max(0, $0.c1 - $0.c0)) }
+            .max() ?? Int64(2250 * 1500)
+        let framePx = max(Int64(1), maxFramePx)
         let memBudget: Int64 = req.useICE
             ? max(400 * 1024 * 1024, framePx * 220)
             : max(200 * 1024 * 1024, framePx * 90)
         let physMem = Int64(ProcessInfo.processInfo.physicalMemory)
-        let maxWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, Int(max(1, (physMem / 2) / memBudget))))
+        let rawMaxWorkers = max(1, min(ProcessInfo.processInfo.activeProcessorCount, Int(max(1, (physMem / 2) / memBudget))))
+        let maxWorkers = req.useICE ? min(rawMaxWorkers, 3) : rawMaxWorkers
         let suppressNestedParallel = min(total, maxWorkers) > 1
         let sem = DispatchSemaphore(value: maxWorkers)
         let queue = DispatchQueue(label: "pakon.export", attributes: .concurrent)

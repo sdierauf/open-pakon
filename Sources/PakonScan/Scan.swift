@@ -228,22 +228,26 @@ public enum Scanner {
     }
 
     private final class AsyncChunkWriter: @unchecked Sendable {
+        private static let ringSlots = 4
         private let fh: FileHandle
         private let queue = DispatchQueue(label: "pakon.scan.writer", qos: .utility)
         private let bufferLimit: Int
-        private let inFlightSem = DispatchSemaphore(value: 1)
+        private let inFlightSem = DispatchSemaphore(value: ringSlots - 1)
         private let stateLock = NSLock()
         private var writeError: Error?
         private var activeBuffer: Data
-        private var spareBuffer: Data
+        private var freeBuffers: [Data]
 
         init(fileHandle: FileHandle, bufferLimit: Int = 1 << 20) {
             self.fh = fileHandle
             self.bufferLimit = bufferLimit
             self.activeBuffer = Data()
             self.activeBuffer.reserveCapacity(bufferLimit)
-            self.spareBuffer = Data()
-            self.spareBuffer.reserveCapacity(bufferLimit)
+            self.freeBuffers = (0..<(Self.ringSlots - 1)).map { _ in
+                var d = Data()
+                d.reserveCapacity(bufferLimit)
+                return d
+            }
         }
 
         private func currentError() -> Error? {
@@ -274,16 +278,16 @@ public enum Scanner {
             }
             stateLock.lock()
             var toWrite = activeBuffer
-            activeBuffer = spareBuffer
-            activeBuffer.removeAll(keepingCapacity: true)
-            spareBuffer = Data()
+            var next = freeBuffers.popLast() ?? Data()
+            next.removeAll(keepingCapacity: true)
+            activeBuffer = next
             stateLock.unlock()
 
             queue.async { [self] in
                 defer {
                     toWrite.removeAll(keepingCapacity: true)
                     self.stateLock.lock()
-                    self.spareBuffer = toWrite
+                    self.freeBuffers.append(toWrite)
                     self.stateLock.unlock()
                     self.inFlightSem.signal()
                 }
@@ -404,7 +408,8 @@ public enum Scanner {
         var holding = true
         var lead = LeadBuffer(cap: pakonLeadRows * row, row: row)
         var pendingDark = Data()
-        var lastTelemetryCmds: UInt64 = 0
+        let telemetryIntervalNs: UInt64 = 100_000_000
+        var lastTelemetryNs: UInt64 = 0
         var lastTelemetryDx: (UInt8, UInt8)? = nil
         var scanningTelemetrySent = false
 
@@ -605,8 +610,9 @@ public enum Scanner {
                         default: return true
                         }
                     }()
-                    if !scanningTelemetrySent || dxChanged || s.cmds - lastTelemetryCmds >= 8 {
-                        lastTelemetryCmds = s.cmds
+                    let nowNs = DispatchTime.now().uptimeNanoseconds
+                    if !scanningTelemetrySent || dxChanged || (nowNs &- lastTelemetryNs) >= telemetryIntervalNs {
+                        lastTelemetryNs = nowNs
                         lastTelemetryDx = curDx
                         scanningTelemetrySent = true
                         telemetry?(ScanTelemetry(phase: .scanning, bytesWritten: s.written, rowsApprox: rowsWritten(), stripIndex: s.strips.count, dxFilm: curDx))
@@ -880,7 +886,7 @@ public enum Scanner {
         }
         defer { try? fh.close() }
 
-        // Double-buffered 1 MiB async writer so disk I/O never stalls the USB read loop
+        // 4-slot 1 MiB async ring writer so disk I/O never stalls the USB read loop
         let asyncWriter = AsyncChunkWriter(fileHandle: fh, bufferLimit: 1 << 20)
         defer { asyncWriter.drain() }
         func writeChunk(_ d: Data) throws {
