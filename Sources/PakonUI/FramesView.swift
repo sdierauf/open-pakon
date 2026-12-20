@@ -303,7 +303,7 @@ public struct FramesView: View {
                 Text("No prescan preview loaded.")
                     .font(.system(size: 13, design: .monospaced))
                     .foregroundColor(BrutalTheme.muted)
-                BrutalButton("Go to Process") { app.space = .process }
+                BrutalButton("Open Roll") { app.space = .home }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }

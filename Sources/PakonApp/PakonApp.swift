@@ -65,37 +65,144 @@ struct PakonApp: App {
         }
         .windowStyle(.titleBar)
         .commands {
-            CommandGroup(replacing: .newItem) {
-                Button("Open .raw...") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = true
-                    panel.canChooseDirectories = false
-                    panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-                    panel.directoryURL = app.settings.resolvedWorkDir
-                    if panel.runModal() == .OK, let u = panel.url {
-                        app.openRawAndProcess(u)
-                    }
-                }
-                .keyboardShortcut("o", modifiers: .command)
+            PakonCommands(app: app, roll: app.roll)
+        }
+    }
+}
 
-                Button("Open Planar Folder...") {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = false
-                    panel.canChooseDirectories = true
-                    panel.directoryURL = app.settings.resolvedWorkDir
-                    if panel.runModal() == .OK, let u = panel.url {
-                        app.openPlanarAndProcess(u)
-                    }
-                }
-                .keyboardShortcut("o", modifiers: [.command, .shift])
+@MainActor
+private struct PakonCommands: Commands {
+    @ObservedObject var app: AppState
+    @ObservedObject var roll: RollManager
 
-                Divider()
+    private var isEditingText: Bool {
+        NSApp.keyWindow?.firstResponder is NSTextView
+    }
 
-                Button("Reveal Debug Log in Finder") {
-                    NSWorkspace.shared.activateFileViewerSelecting([app.paths.logFileURL])
+    private var canUndo: Bool {
+        guard !isEditingText else { return false }
+        switch app.space {
+        case .frames: return roll.canUndoFrames
+        case .adjust: return roll.canUndoAdjust
+        default: return false
+        }
+    }
+
+    private var canRedo: Bool {
+        guard !isEditingText else { return false }
+        switch app.space {
+        case .frames: return roll.canRedoFrames
+        case .adjust: return roll.canRedoAdjust
+        default: return false
+        }
+    }
+
+    private var canCopyGrade: Bool {
+        !isEditingText && app.space == .adjust && !roll.selectedFrameIndices.isEmpty && !roll.frameEdits.isEmpty
+    }
+
+    private var canPasteGrade: Bool {
+        !isEditingText && app.space == .adjust && roll.hasCopiedGrade && !roll.selectedFrameIndices.isEmpty
+    }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("Open .raw...") {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = true
+                panel.canChooseDirectories = false
+                panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
+                panel.directoryURL = app.settings.resolvedWorkDir
+                if panel.runModal() == .OK, let u = panel.url {
+                    app.openRawAndProcess(u)
                 }
-                .keyboardShortcut("l", modifiers: [.command, .option])
             }
+            .keyboardShortcut("o", modifiers: .command)
+
+            Button("Open Planar Folder...") {
+                let panel = NSOpenPanel()
+                panel.canChooseFiles = false
+                panel.canChooseDirectories = true
+                panel.directoryURL = app.settings.resolvedWorkDir
+                if panel.runModal() == .OK, let u = panel.url {
+                    app.openPlanarAndProcess(u)
+                }
+            }
+            .keyboardShortcut("o", modifiers: [.command, .shift])
+
+            Divider()
+
+            Button("Reveal Debug Log in Finder") {
+                NSWorkspace.shared.activateFileViewerSelecting([app.paths.logFileURL])
+            }
+            .keyboardShortcut("l", modifiers: [.command, .option])
+        }
+
+        CommandGroup(after: .undoRedo) {
+            Divider()
+
+            Button("Undo") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
+                    return
+                }
+                switch app.space {
+                case .frames: roll.undoFrames()
+                case .adjust: roll.undoAdjust()
+                default: break
+                }
+            }
+            .keyboardShortcut("z", modifiers: .command)
+            .disabled(!canUndo)
+
+            Button("Redo") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(Selector(("redo:")), to: nil, from: nil)
+                    return
+                }
+                switch app.space {
+                case .frames: roll.redoFrames()
+                case .adjust: roll.redoAdjust()
+                default: break
+                }
+            }
+            .keyboardShortcut("z", modifiers: [.command, .shift])
+            .disabled(!canRedo)
+        }
+
+        CommandMenu("Roll") {
+            Button("Copy Grade") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
+                    return
+                }
+                if app.space == .adjust {
+                    roll.copyGradeFromSelection()
+                }
+            }
+            .keyboardShortcut("c", modifiers: .command)
+            .disabled(!canCopyGrade)
+
+            Button("Paste Grade") {
+                if NSApp.keyWindow?.firstResponder is NSTextView {
+                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
+                    return
+                }
+                if app.space == .adjust {
+                    roll.pasteGradeToSelection(colourOnly: false)
+                }
+            }
+            .keyboardShortcut("v", modifiers: .command)
+            .disabled(!canPasteGrade)
+
+            Button("Paste Colour Only") {
+                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+                if app.space == .adjust {
+                    roll.pasteGradeToSelection(colourOnly: true)
+                }
+            }
+            .keyboardShortcut("v", modifiers: [.command, .option])
+            .disabled(!canPasteGrade)
         }
     }
 }

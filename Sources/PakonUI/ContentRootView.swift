@@ -19,8 +19,6 @@ public struct ContentRootView: View {
                     HomeView(app: app)
                 case .scan:
                     ScanView(app: app)
-                case .process:
-                    ProcessView(app: app)
                 case .frames:
                     FramesView(app: app)
                 case .adjust:
