@@ -277,9 +277,22 @@ public struct FramesView: View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("FRAME CROPS (\(String(boxes.count)))")
-                        .font(.system(size: 12, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                    HStack(spacing: 8) {
+                        Text("FRAME CROPS (\(String(boxes.count)))")
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
+                        if let url = roll.openedURL {
+                            Text(app.rollDisplayName(for: url, isPlanar: roll.isPlanarRoll))
+                                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                                .padding(.horizontal, 6)
+                                .padding(.vertical, 1)
+                                .background(BrutalTheme.surface)
+                                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                        }
+                    }
                     if let m = meta {
                         Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(roll.film.name.uppercased()) · \(roll.format.rawValue)")
                             .font(.system(size: 11, design: .monospaced))
@@ -563,14 +576,16 @@ public struct FramesView: View {
     private var busyProgressView: some View {
         ZStack {
             BrutalTheme.paper.ignoresSafeArea()
-            BrutalCard("PRESCAN / PROCESSING") {
+            BrutalCard(roll.busyTitle) {
                 VStack(alignment: .leading, spacing: 12) {
                     BrutalProgressBar(
                         fraction: roll.progressFraction,
                         label: roll.progressStep.isEmpty ? "Working..." : roll.progressStep
                     )
                     HStack {
-                        Text("Please wait while OpenPakon prepares the roll strip.")
+                        Text(roll.busyTitle == "PREPARING PREVIEWS"
+                             ? "Please wait while OpenPakon prepares frame previews."
+                             : "Please wait while OpenPakon prepares the roll strip.")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(BrutalTheme.muted)
                         Spacer()
@@ -852,25 +867,34 @@ public struct FramesView: View {
     }
 
     private var footerBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 8) {
             if let idx = selectedIndex, idx < boxes.count {
                 let b = boxes[idx]
                 Text("SELECTED: #\(String(idx + 1))  rows \(String(b.r0))…\(String(b.r1)) (\(String(b.r1 - b.r0)) px)  cols \(String(b.c0))…\(String(b.c1)) (\(String(b.c1 - b.c0)) px)")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
                     .foregroundColor(BrutalTheme.ink)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             } else {
                 Text("Click empty strip to insert frame, click frame to select, drag edges to crop.")
                     .font(.system(size: 11, design: .monospaced))
                     .foregroundColor(BrutalTheme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
             }
 
-            Spacer()
+            Spacer(minLength: 8)
 
-            KeyHintChip("← / →", "Prev/Next")
-            KeyHintChip("⇧← / ⇧→", "Nudge 10px")
-            KeyHintChip("⌥-Drag", "Ripple")
-            KeyHintChip("⌫", "Delete")
-            KeyHintChip("↩", "Adjust")
+            HStack(spacing: 6) {
+                KeyHintChip("← / →", "Prev/Next")
+                KeyHintChip("⇧← / ⇧→", "10px")
+                KeyHintChip(", / .", "Nudge")
+                KeyHintChip("⌥-Drag", "Ripple")
+                KeyHintChip("⌘Z", "Undo")
+                KeyHintChip("⌫", "Delete")
+                KeyHintChip("↩", "Adjust")
+            }
+            .fixedSize()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)

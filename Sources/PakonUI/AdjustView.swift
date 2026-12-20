@@ -62,6 +62,7 @@ private final class AdjustLocalState: ObservableObject {
 private struct FrameTileView: View, Equatable {
     let index: Int
     let image: CGImage?
+    let hasError: Bool
     let isSelected: Bool
     let isPrimary: Bool
     let isSkipped: Bool
@@ -74,6 +75,7 @@ private struct FrameTileView: View, Equatable {
     static func == (lhs: FrameTileView, rhs: FrameTileView) -> Bool {
         lhs.index == rhs.index
             && lhs.image === rhs.image
+            && lhs.hasError == rhs.hasError
             && lhs.isSelected == rhs.isSelected
             && lhs.isPrimary == rhs.isPrimary
             && lhs.isSkipped == rhs.isSkipped
@@ -93,6 +95,11 @@ private struct FrameTileView: View, Equatable {
                     .scaledToFit()
                     .frame(maxWidth: max(1, width - 8), maxHeight: max(1, height - 24))
                     .opacity(isSkipped ? 0.32 : 1.0)
+                    .frame(width: width, height: height)
+            } else if hasError {
+                Text("PREVIEW ERR")
+                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.danger)
                     .frame(width: width, height: height)
             } else {
                 ProgressView()
@@ -505,7 +512,13 @@ public struct AdjustView: View {
 
                 BrutalSegmentedControl(
                     options: AdjustViewMode.allCases.map { ($0, Self.modeLabel($0)) },
-                    selection: $roll.adjustViewMode,
+                    selection: Binding(
+                        get: { roll.adjustViewMode },
+                        set: { newMode in
+                            roll.adjustViewMode = newMode
+                            canvasFocused = true
+                        }
+                    ),
                     compact: true
                 )
                 .frame(width: 170)
@@ -573,6 +586,7 @@ public struct AdjustView: View {
             }
 
             HStack(spacing: 6) {
+                let isOneUp = roll.adjustViewMode == .one
                 compactToolButton(
                     roll.showOriginal ? "ORIGINAL" : "Original (Space)",
                     active: roll.showOriginal,
@@ -581,27 +595,53 @@ public struct AdjustView: View {
                     roll.setShowOriginal(!roll.showOriginal)
                 }
 
-                compactToolButton("Clip (J)", active: roll.showClippingOverlay, disabled: frameCount == 0) {
+                compactToolButton(
+                    "Clip (J)",
+                    active: roll.showClippingOverlay,
+                    disabled: frameCount == 0,
+                    hint: isOneUp ? nil : "1-Up"
+                ) {
                     roll.showClippingOverlay.toggle()
                 }
+                .help("Highlight clipped shadows/highlights (displayed in 1-Up view)")
 
-                if roll.adjustViewMode == .one {
-                    Rectangle()
-                        .fill(BrutalTheme.ink.opacity(0.25))
-                        .frame(width: 1, height: 18)
+                Rectangle()
+                    .fill(BrutalTheme.ink.opacity(0.25))
+                    .frame(width: 1, height: 18)
+
+                if isOneUp {
+                    Text("1-UP")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
 
                     compactToolButton("Loupe 100% (Z)", active: local.isLoupeMode, disabled: frameCount == 0) {
                         toggleLoupeMode()
                     }
+                    .help("Inspect full-resolution 100% preview (1-Up mode)")
 
                     compactToolButton("WB Dropper", active: local.isEyedropperMode, disabled: frameCount == 0) {
                         local.isEyedropperMode.toggle()
                     }
+                    .help("Click a neutral area to balance colour (1-Up mode)")
 
                     let iceEnabled = (roll.meta?.ir == true) && (roll.film != .bw)
                     compactToolButton("Preview ICE", active: roll.icePreviewEnabled && iceEnabled, disabled: !iceEnabled) {
                         roll.icePreviewEnabled.toggle()
                     }
+                    .help(iceEnabled ? "Preview IR dust removal" : "Requires IR channel on non-B&W film")
+                } else {
+                    Text("1-Up: Loupe (Z) · WB Dropper · ICE")
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+                        .lineLimit(1)
+                        .padding(.horizontal, 7)
+                        .padding(.vertical, 3)
+                        .background(BrutalTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3)
+                                .stroke(BrutalTheme.tab, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
+                        )
+                        .help("Switch to 1-Up view (press 1 or double-click a frame) to use Loupe, WB Dropper, Clipping overlay, and Preview ICE")
                 }
 
                 Spacer()
@@ -616,23 +656,35 @@ public struct AdjustView: View {
         _ title: String,
         active: Bool = false,
         disabled: Bool = false,
+        hint: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: {
             action()
             canvasFocused = true
         }) {
-            Text(title)
-                .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(disabled ? BrutalTheme.muted : BrutalTheme.ink)
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface))
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3)
-                        .stroke(disabled ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: 1.5)
-                )
+            HStack(spacing: 4) {
+                Text(title)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(disabled ? BrutalTheme.muted : BrutalTheme.ink)
+                if let hint {
+                    Text(hint)
+                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+                        .padding(.horizontal, 3)
+                        .padding(.vertical, 1)
+                        .background(BrutalTheme.surface2)
+                        .overlay(Rectangle().stroke(BrutalTheme.tab, lineWidth: 1))
+                }
+            }
+            .lineLimit(1)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface))
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: 1.5)
+            )
         }
         .buttonStyle(.plain)
         .disabled(disabled)
@@ -678,12 +730,20 @@ public struct AdjustView: View {
 
     @ViewBuilder
     private var stageArea: some View {
+        let errorMessage = (roll.lastError?.isEmpty == false) ? roll.lastError : nil
+        let indices = visibleIndices
+        let hasAnyVisibleImage = indices.contains { roll.displayImage(for: $0) != nil }
+
         if frameCount == 0 {
             VStack(spacing: 12) {
-                Text("No frames available.")
-                    .font(.system(size: 13, design: .monospaced))
-                    .foregroundColor(BrutalTheme.muted)
-                BrutalButton("Go to Frames") { app.space = .frames }
+                if let err = errorMessage {
+                    previewErrorCard(err)
+                } else {
+                    Text("No frames available.")
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+                    BrutalButton("Go to Frames") { app.space = .frames }
+                }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if roll.isBusy {
@@ -692,66 +752,141 @@ public struct AdjustView: View {
                     .frame(width: 320)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-        } else if roll.adjustViewMode == .one, let idx = visibleIndices.first {
-            singleFrameStage(index: idx)
+        } else if let err = errorMessage, !hasAnyVisibleImage {
+            VStack(spacing: 12) {
+                previewErrorCard(err)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else {
-            GeometryReader { geo in
-                let indices = visibleIndices
-                let medianAspect = currentMedianAspect(for: indices)
-                let layout = Self.gridLayout(
-                    for: indices.count,
-                    in: geo.size,
-                    viewMode: roll.adjustViewMode,
-                    medianAspect: medianAspect
-                )
-                let _ = { local.lastGridCols = layout.cols }()
-                let spacing: CGFloat = roll.adjustViewMode == .roll ? 8 : 14
-                let pad: CGFloat = 14
-                let cellW = max(40, (geo.size.width - pad * 2 - spacing * CGFloat(layout.cols - 1)) / CGFloat(layout.cols))
-                let cellH = max(40, (geo.size.height - pad * 2 - spacing * CGFloat(layout.rows - 1)) / CGFloat(layout.rows))
+            VStack(spacing: 0) {
+                if let err = errorMessage {
+                    previewErrorBanner(err)
+                }
 
-                VStack(spacing: spacing) {
-                    ForEach(0..<layout.rows, id: \.self) { r in
-                        HStack(spacing: spacing) {
-                            ForEach(0..<layout.cols, id: \.self) { c in
-                                let pos = r * layout.cols + c
-                                if pos < indices.count {
-                                    let idx = indices[pos]
-                                    let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
-                                    let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
-                                    FrameTileView(
-                                        index: idx,
-                                        image: roll.displayImage(for: idx),
-                                        isSelected: roll.selectedFrameIndices.contains(idx),
-                                        isPrimary: roll.primarySelectedFrameIndex == idx,
-                                        isSkipped: edit.skip,
-                                        isEdited: isEdited,
-                                        width: cellW,
-                                        height: cellH,
-                                        onTap: {
-                                            let flags = NSEvent.modifierFlags
-                                            roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
-                                            canvasFocused = true
-                                        },
-                                        onDoubleTap: {
-                                            roll.selectFrame(index: idx, shift: false, command: false)
-                                            roll.adjustViewMode = .one
-                                            roll.adjustPageStart = idx
-                                            canvasFocused = true
+                if roll.adjustViewMode == .one, let idx = indices.first {
+                    singleFrameStage(index: idx)
+                } else {
+                    GeometryReader { geo in
+                        let medianAspect = currentMedianAspect(for: indices)
+                        let layout = Self.gridLayout(
+                            for: indices.count,
+                            in: geo.size,
+                            viewMode: roll.adjustViewMode,
+                            medianAspect: medianAspect
+                        )
+                        let _ = { local.lastGridCols = layout.cols }()
+                        let spacing: CGFloat = roll.adjustViewMode == .roll ? 8 : 14
+                        let pad: CGFloat = 14
+                        let cellW = max(40, (geo.size.width - pad * 2 - spacing * CGFloat(layout.cols - 1)) / CGFloat(layout.cols))
+                        let cellH = max(40, (geo.size.height - pad * 2 - spacing * CGFloat(layout.rows - 1)) / CGFloat(layout.rows))
+
+                        VStack(spacing: spacing) {
+                            ForEach(0..<layout.rows, id: \.self) { r in
+                                HStack(spacing: spacing) {
+                                    ForEach(0..<layout.cols, id: \.self) { c in
+                                        let pos = r * layout.cols + c
+                                        if pos < indices.count {
+                                            let idx = indices[pos]
+                                            let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
+                                            let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
+                                            FrameTileView(
+                                                index: idx,
+                                                image: roll.displayImage(for: idx),
+                                                hasError: errorMessage != nil,
+                                                isSelected: roll.selectedFrameIndices.contains(idx),
+                                                isPrimary: roll.primarySelectedFrameIndex == idx,
+                                                isSkipped: edit.skip,
+                                                isEdited: isEdited,
+                                                width: cellW,
+                                                height: cellH,
+                                                onTap: {
+                                                    let flags = NSEvent.modifierFlags
+                                                    roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
+                                                    canvasFocused = true
+                                                },
+                                                onDoubleTap: {
+                                                    roll.selectFrame(index: idx, shift: false, command: false)
+                                                    roll.adjustViewMode = .one
+                                                    roll.adjustPageStart = idx
+                                                    canvasFocused = true
+                                                }
+                                            )
+                                            .equatable()
+                                        } else {
+                                            Color.clear.frame(width: cellW, height: cellH)
                                         }
-                                    )
-                                    .equatable()
-                                } else {
-                                    Color.clear.frame(width: cellW, height: cellH)
+                                    }
                                 }
                             }
                         }
+                        .padding(pad)
+                        .frame(width: geo.size.width, height: geo.size.height)
                     }
                 }
-                .padding(pad)
-                .frame(width: geo.size.width, height: geo.size.height)
             }
         }
+    }
+
+    private func previewErrorCard(_ message: String) -> some View {
+        BrutalCard("PREVIEW ERROR") {
+            VStack(alignment: .leading, spacing: 12) {
+                Text(message)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(BrutalTheme.surface2)
+                    .overlay(Rectangle().stroke(BrutalTheme.danger, lineWidth: 1.5))
+
+                HStack(spacing: 8) {
+                    BrutalButton("Retry", kind: .primary, disabled: roll.isBusy || roll.meta == nil) {
+                        retryPreviews()
+                    }
+                    BrutalButton("Frames", kind: .ghost) {
+                        app.space = .frames
+                    }
+                    Spacer()
+                }
+            }
+        }
+        .frame(maxWidth: 460)
+        .padding(24)
+    }
+
+    private func previewErrorBanner(_ message: String) -> some View {
+        HStack(spacing: 10) {
+            Text("ERROR")
+                .font(.system(size: 9, weight: .black, design: .monospaced))
+                .foregroundColor(BrutalTheme.surface)
+                .padding(.horizontal, 5)
+                .padding(.vertical, 2)
+                .background(BrutalTheme.danger)
+                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+            Text(message)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(BrutalTheme.danger)
+                .lineLimit(2)
+                .truncationMode(.middle)
+            Spacer(minLength: 8)
+            compactToolButton("Retry", disabled: roll.isBusy || roll.meta == nil) {
+                retryPreviews()
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 7)
+        .background(BrutalTheme.surface2)
+        .overlay(
+            Rectangle()
+                .fill(BrutalTheme.danger)
+                .frame(height: 1.5),
+            alignment: .bottom
+        )
+    }
+
+    private func retryPreviews() {
+        roll.preparePreviewer()
+        canvasFocused = true
     }
 
     @ViewBuilder
@@ -844,6 +979,8 @@ public struct AdjustView: View {
                                 local.isEyedropperMode = false
                             }
                     )
+                } else if let err = roll.lastError, !err.isEmpty {
+                    previewErrorCard(err)
                 } else {
                     ProgressView()
                 }
@@ -1066,7 +1203,10 @@ public struct AdjustView: View {
                                     options: [(Tone.none, "None"), (Tone.warm, "Warm"), (Tone.cold, "Cold"), (Tone.sepia, "Sepia")],
                                     selection: Binding(
                                         get: { primaryEdit.adjust.tone },
-                                        set: { v in roll.applyEditToSelection { $0.adjust.tone = v } }
+                                        set: { v in
+                                            roll.applyEditToSelection { $0.adjust.tone = v }
+                                            canvasFocused = true
+                                        }
                                     ),
                                     compact: true
                                 )
@@ -1103,13 +1243,17 @@ public struct AdjustView: View {
 
                             BrutalCheckbox("Skip frame on export (X)", isOn: Binding(
                                 get: { primaryEdit.skip },
-                                set: { v in roll.setSkipForSelection(v) }
+                                set: { v in
+                                    roll.setSkipForSelection(v)
+                                    canvasFocused = true
+                                }
                             ))
                             .disabled(noSelection)
                             .opacity(noSelection ? 0.55 : 1.0)
 
                             Button {
                                 roll.resetSelectedEdits()
+                                canvasFocused = true
                             } label: {
                                 Text("Reset Selected Frame(s)")
                                     .font(.system(size: 11, weight: .semibold))
@@ -1184,6 +1328,7 @@ public struct AdjustView: View {
                         ForEach(ColorEngineKind.allCases, id: \.self) { kind in
                             let selected = roll.engine == kind
                             Button {
+                                defer { canvasFocused = true }
                                 guard roll.engine != kind else { return }
                                 roll.engine = kind
                                 app.settings.lastEngine = kind.rawValue
@@ -1217,6 +1362,7 @@ public struct AdjustView: View {
                         app.settings.colourLock = v
                         app.saveSettings()
                         roll.setColourLock(v)
+                        canvasFocused = true
                     }
                 ))
 
@@ -1225,6 +1371,7 @@ public struct AdjustView: View {
                     set: { v in
                         roll.blackPoint = v
                         roll.ensurePreviewerReady()
+                        canvasFocused = true
                     }
                 ))
             }
@@ -1252,7 +1399,10 @@ public struct AdjustView: View {
         action: @escaping () -> Void
     ) -> some View {
         let bgColor = disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface2)
-        return Button(action: action) {
+        return Button(action: {
+            action()
+            canvasFocused = true
+        }) {
             HStack(spacing: 4) {
                 Text(label)
                     .font(.system(size: 11, weight: .semibold))
@@ -1337,12 +1487,14 @@ public struct AdjustView: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) {
                     roll.resetSelectedField(field)
+                    canvasFocused = true
                 }
 
                 Spacer()
 
                 Button("−") {
                     roll.nudgeSelectedFrames(field: field, delta: -nudgeInternalDelta)
+                    canvasFocused = true
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -1357,6 +1509,7 @@ public struct AdjustView: View {
 
                 Button("+") {
                     roll.nudgeSelectedFrames(field: field, delta: nudgeInternalDelta)
+                    canvasFocused = true
                 }
                 .buttonStyle(.plain)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -1386,15 +1539,19 @@ public struct AdjustView: View {
                         roll.commitContinuousEdit()
                     }
                     roll.preferBigSinglePreview = (roll.adjustViewMode == .one) && !editing
-                    if !editing && roll.adjustViewMode == .one {
-                        roll.refreshSelectedPreviews(preferBig: true)
-                        if local.isLoupeMode {
-                            refreshLoupeImage()
+                    if !editing {
+                        canvasFocused = true
+                        if roll.adjustViewMode == .one {
+                            roll.refreshSelectedPreviews(preferBig: true)
+                            if local.isLoupeMode {
+                                refreshLoupeImage()
+                            }
                         }
                     }
                 },
                 onReset: {
                     roll.resetSelectedField(field)
+                    canvasFocused = true
                 }
             )
         }

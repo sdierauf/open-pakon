@@ -25,6 +25,22 @@ public struct SpaceBarView: View {
         }
     }
 
+    private func disabledTooltip(for sp: AppSpace) -> String? {
+        guard !state.isSpaceAvailable(sp) else { return nil }
+        switch sp {
+        case .adjust:
+            return state.rollHasMeta
+                ? "Prescan a roll to adjust frames"
+                : "Open a roll to adjust frames"
+        case .export:
+            return state.rollHasMeta
+                ? "Prescan a roll to export"
+                : "Open and prescan a roll to export"
+        default:
+            return nil
+        }
+    }
+
     public var body: some View {
         HStack(spacing: 8) {
             Button {
@@ -55,7 +71,7 @@ public struct SpaceBarView: View {
                     let active = state.space == sp
                     let enabled = state.isSpaceAvailable(sp)
                     let busy = state.isSpaceBusy(sp)
-                    Button {
+                    let tabButton = Button {
                         app.space = sp
                     } label: {
                         HStack(spacing: 5) {
@@ -82,8 +98,16 @@ public struct SpaceBarView: View {
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .disabled(!enabled)
                     .transaction { $0.animation = nil }
+
+                    if let tip = disabledTooltip(for: sp) {
+                        tabButton
+                            .disabled(true)
+                            .overlay(Color.clear.contentShape(Rectangle()))
+                            .help(tip)
+                    } else {
+                        tabButton
+                    }
                 }
             }
 
@@ -244,15 +268,19 @@ private struct ActiveRollPill: View {
 
     var body: some View {
         if let url = roll.openedURL {
+            let displayName = app.rollDisplayName(for: url, isPlanar: roll.isPlanarRoll)
             Button {
-                if app.isSpaceAvailable(.adjust) && app.space != .adjust {
+                if app.space == .adjust {
+                    return
+                }
+                if app.isSpaceAvailable(.adjust) {
                     app.space = .adjust
                 } else {
                     app.space = .frames
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Text(url.lastPathComponent)
+                    Text(displayName)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(BrutalTheme.ink)
                         .lineLimit(1)
@@ -276,7 +304,7 @@ private struct ActiveRollPill: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help("Jump to loaded roll")
+            .help(app.space == .adjust ? "\(displayName) (current)" : "Jump to \(displayName)")
         }
     }
 }

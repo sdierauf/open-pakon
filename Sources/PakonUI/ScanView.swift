@@ -80,6 +80,15 @@ public struct ScanView: View {
         )
     }
 
+    private var nextRawDestinationPreview: URL {
+        scanner.previewNextRawDestination(
+            workDir: app.settings.resolvedWorkDir,
+            film: scanner.scanFilm,
+            base: 16,
+            prefix: scanner.scanRollPrefix
+        )
+    }
+
     private var latestLogSnippet: String? {
         guard let raw = scanner.logLines.last?.text.trimmingCharacters(in: .whitespacesAndNewlines),
               !raw.isEmpty else {
@@ -156,6 +165,33 @@ public struct ScanView: View {
 
                         audioCuesToggleButton
                     }
+
+                    HStack(spacing: 8) {
+                        Text("NEXT FILE")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(BrutalTheme.muted)
+                        Text(nextRawDestinationPreview.path)
+                            .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(app.workDirExists ? BrutalTheme.ink : BrutalTheme.warn)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                            .textSelection(.enabled)
+                            .help(nextRawDestinationPreview.path)
+                        if !app.workDirExists {
+                            Text("FOLDER MISSING")
+                                .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.warn)
+                                .padding(.horizontal, 5)
+                                .padding(.vertical, 2)
+                                .background(BrutalTheme.surface)
+                                .overlay(Rectangle().stroke(BrutalTheme.warn, lineWidth: 1))
+                        }
+                        Spacer(minLength: 0)
+                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 5)
+                    .background(BrutalTheme.surface2)
+                    .overlay(Rectangle().stroke(app.workDirExists ? BrutalTheme.tab : BrutalTheme.warn, lineWidth: 1))
 
                     HStack(spacing: 10) {
                         let scanning = scanner.operation == .scanning
@@ -348,6 +384,9 @@ public struct ScanView: View {
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
+            BrutalButton("Reveal in Finder", kind: .normal) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            }
             BrutalButton("Open in Frames →", kind: .primary) {
                 app.openRawAndProcess(url)
             }

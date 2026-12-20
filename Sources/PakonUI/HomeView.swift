@@ -5,10 +5,17 @@ import UniformTypeIdentifiers
 import PakonCore
 import PakonImage
 
+@MainActor
+private final class HomeLocalState: ObservableObject {
+    @Published var showAllRecentRaws: Bool = false
+    static let defaultRecentCap = 12
+}
+
 public struct HomeView: View {
     @ObservedObject var app: AppState
     @ObservedObject private var scanner: ScannerManager
     @ObservedObject private var roll: RollManager
+    @StateObject private var local = HomeLocalState()
 
     public init(app: AppState) {
         self.app = app
@@ -43,6 +50,12 @@ public struct HomeView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                workFolderBar
+
+                if !app.workDirExists {
+                    missingWorkDirBanner
+                }
+
                 resumeActiveRollBanner
 
                 HStack(alignment: .top, spacing: 14) {
@@ -78,11 +91,6 @@ public struct HomeView: View {
                         Text(scanner.statusText)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(BrutalTheme.muted)
-                        Text("Work folder: \(app.settings.resolvedWorkDir.path)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
                         Spacer(minLength: 0)
                         HStack(spacing: 8) {
                             BrutalButton("Go to Scan") { app.space = .scan }
@@ -96,19 +104,59 @@ public struct HomeView: View {
                 HStack(alignment: .top, spacing: 14) {
                     BrutalCard("Recent Scans & Planar Rolls") {
                         if app.recentRaws.isEmpty {
-                            Text("No .raw scans found in \(app.settings.resolvedWorkDir.path).")
+                            VStack(alignment: .leading, spacing: 10) {
+                                Text(
+                                    app.workDirExists
+                                        ? "No .raw rolls (top-level or in roll subfolders) or planar RAW folders found in \(app.settings.resolvedWorkDir.path)."
+                                        : "Work folder is missing or unavailable. Choose a valid folder or refresh."
+                                )
                                 .font(.system(size: 12))
                                 .foregroundColor(BrutalTheme.muted)
+
+                                HStack(spacing: 8) {
+                                    BrutalButton("Change Folder…", kind: .normal) {
+                                        pickWorkDir()
+                                    }
+                                    BrutalButton("Refresh", kind: .normal) {
+                                        app.refreshWorkDirListings()
+                                    }
+                                }
+                            }
                         } else {
+                            let cap = HomeLocalState.defaultRecentCap
+                            let visibleRaws = local.showAllRecentRaws
+                                ? app.recentRaws
+                                : Array(app.recentRaws.prefix(cap))
                             VStack(spacing: 6) {
-                                ForEach(app.recentRaws.prefix(12)) { item in
-                                    RecentScanRow(item: item) {
-                                        if item.isPlanarFolder {
-                                            app.openPlanarAndProcess(item.url)
-                                        } else {
-                                            app.openRawAndProcess(item.url)
+                                ForEach(visibleRaws) { item in
+                                    RecentScanRow(
+                                        item: item,
+                                        onOpen: {
+                                            if item.isPlanarFolder {
+                                                app.openPlanarAndProcess(item.url)
+                                            } else {
+                                                app.openRawAndProcess(item.url)
+                                            }
+                                        },
+                                        onReveal: {
+                                            NSWorkspace.shared.activateFileViewerSelecting([item.containerURL ?? item.url])
+                                        }
+                                    )
+                                }
+
+                                if app.recentRaws.count > cap {
+                                    HStack {
+                                        Spacer()
+                                        BrutalButton(
+                                            local.showAllRecentRaws
+                                                ? "Show less"
+                                                : "Show all (\(app.recentRaws.count))",
+                                            kind: .ghost
+                                        ) {
+                                            local.showAllRecentRaws.toggle()
                                         }
                                     }
+                                    .padding(.top, 4)
                                 }
                             }
                         }
@@ -139,46 +187,198 @@ public struct HomeView: View {
         .onAppear { app.refreshWorkDirListingsAsync() }
     }
 
+    private var workFolderBar: some View {
+        HStack(spacing: 10) {
+            Text("WORK FOLDER")
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundColor(BrutalTheme.muted)
+
+            Text(app.settings.resolvedWorkDir.path)
+                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                .foregroundColor(app.workDirExists ? BrutalTheme.ink : BrutalTheme.warn)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .textSelection(.enabled)
+                .help(app.settings.resolvedWorkDir.path)
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 6) {
+                BrutalButton("Change Folder…", kind: .normal) {
+                    pickWorkDir()
+                }
+                BrutalButton("Reveal", kind: .ghost, disabled: !app.workDirExists) {
+                    NSWorkspace.shared.activateFileViewerSelecting([app.settings.resolvedWorkDir])
+                }
+                BrutalButton("Refresh", kind: .ghost) {
+                    app.refreshWorkDirListings()
+                }
+            }
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrutalTheme.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .stroke(app.workDirExists ? BrutalTheme.ink : BrutalTheme.warn, lineWidth: BrutalTheme.borderWidth)
+        )
+        .background(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .fill(BrutalTheme.ink)
+                .offset(x: 2, y: 2)
+        )
+    }
+
+    private var missingWorkDirBanner: some View {
+        HStack(spacing: 12) {
+            Image(systemName: "exclamationmark.triangle.fill")
+                .font(.system(size: 14, weight: .bold))
+                .foregroundColor(BrutalTheme.warn)
+
+            VStack(alignment: .leading, spacing: 2) {
+                Text("WORK FOLDER UNAVAILABLE")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .tracking(0.7)
+                    .foregroundColor(BrutalTheme.warn)
+                Text("The directory \(app.settings.resolvedWorkDir.path) could not be found. Mount the drive, choose another folder, or refresh.")
+                    .font(.system(size: 12))
+                    .foregroundColor(BrutalTheme.ink)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+            }
+
+            Spacer(minLength: 8)
+
+            HStack(spacing: 8) {
+                BrutalButton("Change Folder…", kind: .primary) {
+                    pickWorkDir()
+                }
+                BrutalButton("Refresh", kind: .normal) {
+                    app.refreshWorkDirListings()
+                }
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrutalTheme.surface2)
+        .overlay(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .stroke(BrutalTheme.warn, lineWidth: BrutalTheme.borderWidth)
+        )
+        .background(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .fill(BrutalTheme.ink)
+                .offset(x: 2, y: 2)
+        )
+    }
+
     @ViewBuilder
     private var resumeActiveRollBanner: some View {
-        if roll.meta != nil {
-            HStack(alignment: .center, spacing: 14) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("RESUME ACTIVE ROLL")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .tracking(0.8)
-                        .foregroundColor(BrutalTheme.muted)
+        let errorText = roll.lastError?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let hasError = !(errorText?.isEmpty ?? true)
 
-                    Text(roll.openedURL?.lastPathComponent ?? "Active Roll")
-                        .font(.system(size: 16, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
+        if roll.meta != nil || roll.isBusy || hasError {
+            let displayName = roll.openedURL.map {
+                app.rollDisplayName(for: $0, isPlanar: roll.isPlanarRoll)
+            } ?? "Active Roll"
+            let borderColor = hasError && !roll.isBusy ? BrutalTheme.danger : BrutalTheme.accent
 
-                    HStack(spacing: 6) {
-                        BrutalPill(activeRollFilmBadge, fill: BrutalTheme.accent)
-                        if let dxName = activeRollDXName {
-                            BrutalPill(dxName, fill: BrutalTheme.paper)
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 14) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        HStack(spacing: 6) {
+                            if roll.isBusy {
+                                StatusDot(color: BrutalTheme.accent, pulsing: true)
+                                Text(roll.busyTitle.uppercased())
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .tracking(0.8)
+                                    .foregroundColor(BrutalTheme.ink)
+                            } else {
+                                Text(roll.meta != nil ? "RESUME ACTIVE ROLL" : "ROLL STATUS")
+                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                    .tracking(0.8)
+                                    .foregroundColor(BrutalTheme.muted)
+                            }
                         }
-                        if roll.isPlanarRoll {
-                            BrutalPill("Planar", fill: BrutalTheme.paper)
+
+                        Text(displayName)
+                            .font(.system(size: 16, weight: .bold, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+
+                        if roll.meta != nil {
+                            HStack(spacing: 6) {
+                                BrutalPill(activeRollFilmBadge, fill: BrutalTheme.accent)
+                                if let dxName = activeRollDXName {
+                                    BrutalPill(dxName, fill: BrutalTheme.paper)
+                                }
+                                if roll.isPlanarRoll {
+                                    BrutalPill("Planar", fill: BrutalTheme.paper)
+                                }
+                                BrutalPill("\(roll.boxes.count) frames", fill: BrutalTheme.surface2)
+                            }
                         }
-                        BrutalPill("\(roll.boxes.count) frames", fill: BrutalTheme.surface2)
+                    }
+
+                    Spacer(minLength: 12)
+
+                    if roll.meta != nil || roll.isBusy {
+                        HStack(spacing: 8) {
+                            BrutalButton("Frames", kind: app.isSpaceAvailable(.adjust) ? .normal : .primary) {
+                                app.space = .frames
+                            }
+                            BrutalButton("Adjust", kind: .primary, disabled: !app.isSpaceAvailable(.adjust)) {
+                                app.space = .adjust
+                            }
+                            BrutalButton("Export", kind: .normal, disabled: !app.isSpaceAvailable(.export)) {
+                                app.space = .export
+                            }
+                        }
                     }
                 }
 
-                Spacer(minLength: 12)
+                if roll.isBusy {
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !roll.progressStep.isEmpty {
+                            Text(roll.progressStep)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(BrutalTheme.muted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
+                        }
+                        GeometryReader { geo in
+                            ZStack(alignment: .leading) {
+                                Rectangle().fill(BrutalTheme.paper)
+                                Rectangle()
+                                    .fill(BrutalTheme.accent)
+                                    .frame(width: geo.size.width * min(max(roll.progressFraction, 0), 1))
+                            }
+                        }
+                        .frame(height: 6)
+                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                    }
+                }
 
-                HStack(spacing: 8) {
-                    BrutalButton("Frames", kind: app.isSpaceAvailable(.adjust) ? .normal : .primary) {
-                        app.space = .frames
+                if let errorText, !errorText.isEmpty {
+                    HStack(spacing: 8) {
+                        Image(systemName: "xmark.octagon.fill")
+                            .font(.system(size: 12, weight: .bold))
+                            .foregroundColor(BrutalTheme.danger)
+                        Text(errorText)
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .foregroundColor(BrutalTheme.danger)
+                            .lineLimit(2)
+                            .truncationMode(.tail)
                     }
-                    BrutalButton("Adjust", kind: .primary, disabled: !app.isSpaceAvailable(.adjust)) {
-                        app.space = .adjust
-                    }
-                    BrutalButton("Export", kind: .normal, disabled: !app.isSpaceAvailable(.export)) {
-                        app.space = .export
-                    }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(BrutalTheme.surface2)
+                    .overlay(Rectangle().stroke(BrutalTheme.danger, lineWidth: 1))
                 }
             }
             .padding(14)
@@ -186,7 +386,7 @@ public struct HomeView: View {
             .background(BrutalTheme.surface)
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(BrutalTheme.accent, lineWidth: 2.5)
+                    .stroke(borderColor, lineWidth: 2.5)
             )
             .background(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
@@ -196,13 +396,29 @@ public struct HomeView: View {
         }
     }
 
+    private func pickWorkDir() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
+        panel.allowsMultipleSelection = false
+        if app.workDirExists {
+            panel.directoryURL = app.settings.resolvedWorkDir
+        }
+        if panel.runModal() == .OK, let u = panel.url {
+            app.setWorkDir(u)
+        }
+    }
+
     private func pickRawFile() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
         panel.allowsMultipleSelection = false
         panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-        panel.directoryURL = app.settings.resolvedWorkDir
+        if app.workDirExists {
+            panel.directoryURL = app.settings.resolvedWorkDir
+        }
         if panel.runModal() == .OK, let u = panel.url {
             app.openRawAndProcess(u)
         }
@@ -213,7 +429,9 @@ public struct HomeView: View {
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
-        panel.directoryURL = app.settings.resolvedWorkDir
+        if app.workDirExists {
+            panel.directoryURL = app.settings.resolvedWorkDir
+        }
         if panel.runModal() == .OK, let u = panel.url {
             app.openPlanarAndProcess(u)
         }
@@ -292,7 +510,10 @@ private struct BrutalPill: View {
 
 private struct RecentScanRow: View {
     let item: RecentFileItem
-    let action: () -> Void
+    let onOpen: () -> Void
+    let onReveal: () -> Void
+    @StateObject private var openHover = RowHoverState()
+    @StateObject private var revealHover = RowHoverState()
 
     private var metadataLine: String {
         var parts: [String] = []
@@ -310,44 +531,109 @@ private struct RecentScanRow: View {
         return parts.joined(separator: " · ")
     }
 
+    private var hasExportBadges: Bool {
+        !item.exportedFormats.isEmpty || item.exportedFrameCount != nil
+    }
+
+    private func formatExportLabel(_ raw: String) -> String {
+        raw.uppercased().replacingOccurrences(of: "_", with: " ")
+    }
+
     var body: some View {
-        BrutalListRow(action: action) { isHovered in
-            HStack(spacing: 10) {
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
-                        Text(item.name)
-                            .font(.system(size: 13, weight: .semibold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        if let badge = item.filmBadge, !badge.isEmpty {
-                            BrutalPill(badge, fill: item.isPlanarFolder ? BrutalTheme.paper : BrutalTheme.accent)
+        HStack(spacing: 6) {
+            Button(action: onOpen) {
+                HStack(spacing: 10) {
+                    if let csURL = item.contactSheetURL {
+                        ContactSheetThumbView(url: csURL, modified: item.modified)
+                    }
+
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 6) {
+                            Text(item.name)
+                                .font(.system(size: 13, weight: .semibold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            if let badge = item.filmBadge, !badge.isEmpty {
+                                BrutalPill(badge, fill: item.isPlanarFolder ? BrutalTheme.paper : BrutalTheme.accent)
+                            }
+                            if let frames = item.frameCount {
+                                BrutalPill("\(frames) fr", fill: BrutalTheme.surface)
+                            }
                         }
-                        if let frames = item.frameCount {
-                            BrutalPill("\(frames) fr", fill: BrutalTheme.surface)
+
+                        if hasExportBadges {
+                            HStack(spacing: 4) {
+                                ForEach(item.exportedFormats, id: \.self) { fmt in
+                                    BrutalPill(formatExportLabel(fmt), fill: BrutalTheme.surface)
+                                }
+                                if let expFrames = item.exportedFrameCount {
+                                    BrutalPill(
+                                        item.frameCount == nil ? "\(expFrames) fr" : "\(expFrames) exp",
+                                        fill: BrutalTheme.paper
+                                    )
+                                }
+                            }
+                        }
+
+                        if !metadataLine.isEmpty {
+                            Text(metadataLine)
+                                .font(.system(size: 11))
+                                .foregroundColor(BrutalTheme.muted)
+                                .lineLimit(1)
+                                .truncationMode(.tail)
                         }
                     }
-                    if !metadataLine.isEmpty {
-                        Text(metadataLine)
-                            .font(.system(size: 11))
-                            .foregroundColor(BrutalTheme.muted)
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                    }
+
+                    Spacer(minLength: 6)
+
+                    Text("Open")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 4)
+                        .background(openHover.isHovered ? BrutalTheme.accent : BrutalTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2)
+                                .stroke(BrutalTheme.ink, lineWidth: 1)
+                        )
                 }
-                Spacer(minLength: 6)
-                Text("Open")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 4)
-                    .background(isHovered ? BrutalTheme.accent : BrutalTheme.surface)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 2)
-                            .stroke(BrutalTheme.ink, lineWidth: 1)
-                    )
+                .contentShape(Rectangle())
             }
+            .buttonStyle(.plain)
+            .onHover { openHover.isHovered = $0 }
+
+            Button(action: onReveal) {
+                HStack(spacing: 4) {
+                    Image(systemName: "arrow.up.forward.square")
+                        .font(.system(size: 10, weight: .bold))
+                        .foregroundColor(BrutalTheme.ink)
+                    Text("Reveal")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
+                }
+                .padding(.horizontal, 7)
+                .padding(.vertical, 4)
+                .background(revealHover.isHovered ? BrutalTheme.accent : BrutalTheme.surface)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 2)
+                        .stroke(BrutalTheme.ink, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .onHover { revealHover.isHovered = $0 }
+            .help("Reveal in Finder")
         }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background((openHover.isHovered || revealHover.isHovered) ? BrutalTheme.paper : BrutalTheme.surface2)
+        .overlay(
+            Rectangle()
+                .stroke(BrutalTheme.ink, lineWidth: (openHover.isHovered || revealHover.isHovered) ? 1.5 : 1)
+        )
+        .transaction { $0.animation = nil }
     }
 }
 
@@ -423,12 +709,12 @@ private final class ContactSheetThumbCache {
     }
 
     func cachedImage(url: URL, modified: Date) -> NSImage? {
-        cache.object(forKey: Self.key(url: url, modified: modified))
+        cache.object(forKey: Self.keyString(url: url, modified: modified) as NSString)
     }
 
     func load(url: URL, modified: Date, completion: @escaping @MainActor (NSImage?) -> Void) {
-        let key = Self.key(url: url, modified: modified)
-        if let hit = cache.object(forKey: key) {
+        let keyString = Self.keyString(url: url, modified: modified)
+        if let hit = cache.object(forKey: keyString as NSString) {
             Task { @MainActor in
                 completion(hit)
             }
@@ -442,14 +728,14 @@ private final class ContactSheetThumbCache {
                     return
                 }
                 let img = NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
-                self?.cache.setObject(img, forKey: key)
+                self?.cache.setObject(img, forKey: keyString as NSString)
                 completion(img)
             }
         }
     }
 
-    private static func key(url: URL, modified: Date) -> NSString {
-        "\(url.path)#\(modified.timeIntervalSince1970)" as NSString
+    private static func keyString(url: URL, modified: Date) -> String {
+        "\(url.path)#\(modified.timeIntervalSince1970)"
     }
 
     private static func decodeThumbnailCGImage(url: URL) -> CGImage? {

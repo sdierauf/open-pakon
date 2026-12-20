@@ -105,16 +105,65 @@ private struct PakonCommands: Commands {
         !isEditingText && app.space == .adjust && roll.hasCopiedGrade && !roll.selectedFrameIndices.isEmpty
     }
 
+    private func openRollOrFolderFromPanel(_ url: URL) {
+        switch app.openRollOrFolder(url) {
+        case .openedRaw, .openedPlanar:
+            break
+        case .needsChoice(let folder, let raws):
+            let picker = NSOpenPanel()
+            picker.canChooseFiles = true
+            picker.canChooseDirectories = false
+            picker.allowsMultipleSelection = false
+            picker.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
+            picker.directoryURL = folder
+            picker.prompt = "Open Roll"
+            picker.message = "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
+            if picker.runModal() == .OK, let chosen = picker.url {
+                if case .unsupported(let bad) = app.openRollOrFolder(chosen) {
+                    showUnsupportedAlert(for: bad)
+                }
+            }
+        case .unsupported(let bad):
+            showUnsupportedAlert(for: bad)
+        }
+    }
+
+    private func showUnsupportedAlert(for url: URL) {
+        AppLogger.shared.warn("unsupported open selection: \(url.path)", category: "ui")
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Cannot Open \"\(url.lastPathComponent)\""
+        alert.informativeText = "Select a .raw scan file, a folder containing .raw roll files, or a planar RAW folder."
+        alert.addButton(withTitle: "OK")
+        alert.runModal()
+    }
+
+    private func switchSpace(_ space: AppSpace) {
+        if app.isSpaceAvailable(space) {
+            app.space = space
+        }
+    }
+
     var body: some Commands {
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings...") {
+                app.space = .settings
+            }
+            .keyboardShortcut(",", modifiers: .command)
+        }
+
         CommandGroup(replacing: .newItem) {
-            Button("Open .raw...") {
+            Button("Open Roll or Folder...") {
                 let panel = NSOpenPanel()
                 panel.canChooseFiles = true
-                panel.canChooseDirectories = false
-                panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-                panel.directoryURL = app.settings.resolvedWorkDir
+                panel.canChooseDirectories = true
+                panel.allowsMultipleSelection = false
+                panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data, .folder]
+                if app.workDirExists {
+                    panel.directoryURL = app.settings.resolvedWorkDir
+                }
                 if panel.runModal() == .OK, let u = panel.url {
-                    app.openRawAndProcess(u)
+                    openRollOrFolderFromPanel(u)
                 }
             }
             .keyboardShortcut("o", modifiers: .command)
@@ -123,7 +172,9 @@ private struct PakonCommands: Commands {
                 let panel = NSOpenPanel()
                 panel.canChooseFiles = false
                 panel.canChooseDirectories = true
-                panel.directoryURL = app.settings.resolvedWorkDir
+                if app.workDirExists {
+                    panel.directoryURL = app.settings.resolvedWorkDir
+                }
                 if panel.runModal() == .OK, let u = panel.url {
                     app.openPlanarAndProcess(u)
                 }
@@ -136,6 +187,35 @@ private struct PakonCommands: Commands {
                 NSWorkspace.shared.activateFileViewerSelecting([app.paths.logFileURL])
             }
             .keyboardShortcut("l", modifiers: [.command, .option])
+        }
+
+        CommandMenu("View") {
+            Button("Home") { switchSpace(.home) }
+                .keyboardShortcut("1", modifiers: .command)
+                .disabled(!app.isSpaceAvailable(.home))
+            Button("Scan") { switchSpace(.scan) }
+                .keyboardShortcut("2", modifiers: .command)
+                .disabled(!app.isSpaceAvailable(.scan))
+            Button("Frames") { switchSpace(.frames) }
+                .keyboardShortcut("3", modifiers: .command)
+                .disabled(!app.isSpaceAvailable(.frames))
+            Button("Adjust") { switchSpace(.adjust) }
+                .keyboardShortcut("4", modifiers: .command)
+                .disabled(!app.isSpaceAvailable(.adjust))
+            Button("Export") { switchSpace(.export) }
+                .keyboardShortcut("5", modifiers: .command)
+                .disabled(!app.isSpaceAvailable(.export))
+            Button("Settings") { switchSpace(.settings) }
+                .keyboardShortcut("6", modifiers: .command)
+                .disabled(!app.isSpaceAvailable(.settings))
+
+            Divider()
+
+            Button("Refresh Work Folder") {
+                app.refreshWorkDirListings()
+            }
+            .keyboardShortcut("r", modifiers: .command)
+            .disabled(app.space != .home)
         }
 
         CommandGroup(after: .undoRedo) {

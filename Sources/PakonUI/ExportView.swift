@@ -7,6 +7,7 @@ import PakonProto
 @MainActor
 private final class ExportLocalState: ObservableObject {
     @Published var selectedFormats: Set<ExportFormat> = [.jpeg, .contact]
+    @Published var hoveredFileURL: URL? = nil
     var didInitFormats: Bool = false
 }
 
@@ -52,6 +53,10 @@ public struct ExportView: View {
         return "Auto"
     }
 
+    private var isExportingIntoRollFolder: Bool {
+        roll.exportIntoRollFolder && roll.rollContainerFolder != nil
+    }
+
     private var orderNameValidationError: String? {
         let trimmed = roll.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
@@ -63,29 +68,24 @@ public struct ExportView: View {
         }
     }
 
-    private var sanitizedOrderName: String {
-        let trimmed = roll.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.isEmpty {
-            return OrderManager.nextSequentialOrderURL(in: app.settings.resolvedExportDir).lastPathComponent
-        }
-        if let valid = try? OrderManager.validateCustomName(trimmed) {
-            return valid
-        }
-        let scalars = trimmed.unicodeScalars.map { scalar -> UnicodeScalar in
-            if CharacterSet.alphanumerics.contains(scalar) || scalar == " " || scalar == "-" || scalar == "_" || scalar == "." {
-                return scalar
-            }
-            return "_"
-        }
-        let cleaned = String(String.UnicodeScalarView(scalars))
-            .trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
-        let capped = String(cleaned.prefix(64))
-            .trimmingCharacters(in: CharacterSet(charactersIn: ". \t\n\r"))
-        return capped.isEmpty ? "000001" : capped
+    private var activeOrderNameValidationError: String? {
+        guard !isExportingIntoRollFolder else { return nil }
+        return orderNameValidationError
     }
 
-    private var resolvedDestinationPreviewPath: String {
-        app.settings.resolvedExportDir.appendingPathComponent(sanitizedOrderName).path
+    private var destinationPreview: ExportDestinationPreview {
+        if let rollFolder = roll.rollContainerFolder, roll.exportIntoRollFolder {
+            return roll.previewExportDestination(
+                baseDir: rollFolder.deletingLastPathComponent(),
+                customName: rollFolder.lastPathComponent,
+                overwriteExisting: true
+            )
+        }
+        return roll.previewExportDestination(
+            baseDir: app.settings.resolvedExportDir,
+            customName: roll.exportOrderName,
+            overwriteExisting: false
+        )
     }
 
     private var advancedFormatsBadge: String? {
@@ -123,7 +123,7 @@ public struct ExportView: View {
             return "\(outDir.lastPathComponent) · \(resolvedFilmLine) · \(activeFrameCount) \(activeFrameCount == 1 ? "frame" : "frames")"
         }
         guard roll.meta != nil else { return "No roll loaded" }
-        return "\(sanitizedOrderName) · \(resolvedFilmLine) · \(activeFrameCount) \(activeFrameCount == 1 ? "frame" : "frames")"
+        return "\(destinationPreview.directory.lastPathComponent) · \(resolvedFilmLine) · \(activeFrameCount) \(activeFrameCount == 1 ? "frame" : "frames")"
     }
 
     private var contactPlaceholderSubtitle: String {
@@ -223,12 +223,26 @@ public struct ExportView: View {
     }
 
     private var orderOutputCard: some View {
-        BrutalCard("Order Output", padding: 12) {
+        let preview = destinationPreview
+        let previewExists = FileManager.default.fileExists(atPath: preview.directory.path)
+        return BrutalCard("Order Output", padding: 12) {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     fieldLabel("ORDER NAME")
                     BrutalTextField("Blank for sequential (e.g. 000001)", text: $roll.exportOrderName)
-                    if let err = orderNameValidationError {
+                        .disabled(isExportingIntoRollFolder)
+                        .opacity(isExportingIntoRollFolder ? 0.55 : 1.0)
+                    if let rollFolder = roll.rollContainerFolder {
+                        BrutalCheckbox(
+                            "Export into roll folder",
+                            subtitle: rollFolder.lastPathComponent,
+                            isOn: $roll.exportIntoRollFolder
+                        )
+                        .disabled(roll.isExporting)
+                        .opacity(roll.isExporting ? 0.55 : 1.0)
+                        .padding(.top, 2)
+                    }
+                    if let err = activeOrderNameValidationError {
                         Text(err)
                             .font(.system(size: 10, design: .monospaced))
                             .foregroundColor(BrutalTheme.danger)
@@ -240,17 +254,21 @@ public struct ExportView: View {
                     HStack(spacing: 6) {
                         fieldLabel("DESTINATION")
                         Spacer(minLength: 4)
+                        compactActionButton("Reveal") {
+                            revealDestination(preview.directory)
+                        }
+                        .help(previewExists ? "Reveal destination folder in Finder" : "Reveal parent folder in Finder")
                         compactActionButton("Change...", disabled: roll.isExporting) {
                             chooseExportDirectory()
                         }
-                        if app.settings.hasCustomExportDir {
+                        if app.settings.hasCustomExportDir && !isExportingIntoRollFolder {
                             compactActionButton("Reset", disabled: roll.isExporting) {
                                 app.settings.exportDir = nil
                                 app.saveSettings()
                             }
                         }
                     }
-                    Text(resolvedDestinationPreviewPath)
+                    Text(preview.directory.path)
                         .font(.system(size: 11, design: .monospaced))
                         .foregroundColor(BrutalTheme.ink)
                         .lineLimit(1)
@@ -260,6 +278,11 @@ public struct ExportView: View {
                         .padding(.vertical, 6)
                         .background(BrutalTheme.surface2)
                         .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
+                    if preview.willReplaceExisting {
+                        destinationWarning("Existing exports in \(preview.directory.lastPathComponent) will be replaced.")
+                    } else if preview.hasCollisionSuffix {
+                        destinationWarning("Name exists — exporting to \(preview.directory.lastPathComponent) to avoid overwriting.")
+                    }
                 }
 
                 HStack(alignment: .top, spacing: 8) {
@@ -321,7 +344,7 @@ public struct ExportView: View {
                         BrutalButton(
                             exportCTATitle,
                             kind: .primary,
-                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || roll.isExporting || roll.isBusy
+                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || roll.isExporting || roll.isBusy || activeOrderNameValidationError != nil
                         ) {
                             app.settings.rawBorders = roll.rawBorders
                             app.settings.jpegQuality = roll.jpegQuality
@@ -329,7 +352,7 @@ public struct ExportView: View {
                             roll.runExport(
                                 requestedOrderName: roll.exportOrderName,
                                 formats: local.selectedFormats,
-                                destinationRoot: app.settings.resolvedExportDir
+                                destinationRoot: isExportingIntoRollFolder ? nil : app.settings.resolvedExportDir
                             )
                         }
                     }
@@ -500,12 +523,12 @@ public struct ExportView: View {
                         Text(String(format: "Frame %02d", ff.index))
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .foregroundColor(BrutalTheme.ink)
-                        if let j = ff.jpegURL { fileChip(j.lastPathComponent) }
-                        if let t = ff.tiffURL { fileChip(t.lastPathComponent) }
-                        if let r = ff.rawURL { fileChip(r.lastPathComponent) }
-                        if let n = ff.nlpURL { fileChip(n.lastPathComponent) }
-                        if let rt = ff.rawTiffURL { fileChip(rt.lastPathComponent) }
-                        if let p = ff.planarURL { fileChip(p.lastPathComponent) }
+                        if let j = ff.jpegURL { fileChip(j) }
+                        if let t = ff.tiffURL { fileChip(t) }
+                        if let r = ff.rawURL { fileChip(r) }
+                        if let n = ff.nlpURL { fileChip(n) }
+                        if let rt = ff.rawTiffURL { fileChip(rt) }
+                        if let p = ff.planarURL { fileChip(p) }
                     }
                 }
             }
@@ -537,6 +560,41 @@ public struct ExportView: View {
         .transaction { $0.animation = nil }
     }
 
+    private func destinationWarning(_ text: String) -> some View {
+        HStack(spacing: 6) {
+            Text("!")
+                .font(.system(size: 10, weight: .black, design: .monospaced))
+                .foregroundColor(BrutalTheme.surface)
+                .frame(width: 14, height: 14)
+                .background(BrutalTheme.warn)
+                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+            Text(text)
+                .font(.system(size: 10, weight: .semibold, design: .monospaced))
+                .foregroundColor(BrutalTheme.ink)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(BrutalTheme.warn.opacity(0.14))
+        .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.warn, lineWidth: 1.5))
+    }
+
+    private func revealDestination(_ url: URL) {
+        let fm = FileManager.default
+        if fm.fileExists(atPath: url.path) {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+            return
+        }
+        var parent = url.deletingLastPathComponent()
+        while !fm.fileExists(atPath: parent.path) && parent.path != "/" {
+            let next = parent.deletingLastPathComponent()
+            if next == parent { break }
+            parent = next
+        }
+        NSWorkspace.shared.activateFileViewerSelecting([parent])
+    }
+
     private func chooseExportDirectory() {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
@@ -544,18 +602,44 @@ public struct ExportView: View {
         panel.canCreateDirectories = true
         panel.directoryURL = app.settings.resolvedExportDir
         if panel.runModal() == .OK, let u = panel.url {
+            roll.exportIntoRollFolder = false
             app.settings.exportDir = u.path
             app.saveSettings()
         }
     }
 
-    private func fileChip(_ name: String) -> some View {
-        Text(name)
-            .font(.system(size: 10, design: .monospaced))
-            .foregroundColor(BrutalTheme.ink)
-            .padding(.horizontal, 6)
-            .padding(.vertical, 2)
-            .background(BrutalTheme.surface2)
-            .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1))
+    private func fileChip(_ url: URL) -> some View {
+        let isHovered = local.hoveredFileURL == url
+        return Button {
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        } label: {
+            Text(url.lastPathComponent)
+                .font(.system(size: 10, design: .monospaced))
+                .underline(isHovered)
+                .foregroundColor(BrutalTheme.ink)
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(isHovered ? BrutalTheme.accent.opacity(0.35) : BrutalTheme.surface2)
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: isHovered ? 1.5 : 1))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Reveal in Finder")
+        .onHover { hovering in
+            if hovering {
+                local.hoveredFileURL = url
+                NSCursor.pointingHand.set()
+            } else if local.hoveredFileURL == url {
+                local.hoveredFileURL = nil
+                NSCursor.arrow.set()
+            }
+        }
+        .onDisappear {
+            if local.hoveredFileURL == url {
+                local.hoveredFileURL = nil
+                NSCursor.arrow.set()
+            }
+        }
+        .transaction { $0.animation = nil }
     }
 }
