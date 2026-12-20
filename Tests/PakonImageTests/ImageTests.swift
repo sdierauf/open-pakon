@@ -1061,4 +1061,189 @@ struct ImageTests {
         }
         #expect(maxDiff <= 4, "applyTable3DU16 GPU/CPU maxDiff=\(maxDiff)")
     }
+
+    @Test func rollPreviewerPostNraAndUnorientedCacheParity() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-cache-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let eepromDir = repoRoot().appendingPathComponent("test/fixtures/eeprom/F135plus-16402")
+        guard FileManager.default.fileExists(atPath: eepromDir.path) else { return }
+
+        let rows = 140, cols = 80
+        var rib = ImageU16(rows: rows, cols: cols, channels: 3)
+        var ir = PlaneU16(rows: rows, cols: cols)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let isFrame1 = y < 64
+                let isFrame2 = y >= 76
+                if isFrame1 || isFrame2 {
+                    let gx = UInt16((x * 137 + y * 53) % 6000)
+                    let baseR: UInt16 = isFrame1 ? 14000 : 18000
+                    let baseG: UInt16 = isFrame1 ? 17000 : 15000
+                    let baseB: UInt16 = isFrame1 ? 20000 : 13000
+                    rib[y, x, 0] = baseR + gx
+                    rib[y, x, 1] = baseG + gx
+                    rib[y, x, 2] = baseB + gx
+                } else {
+                    rib[y, x, 0] = 40000
+                    rib[y, x, 1] = 35000
+                    rib[y, x, 2] = 30000
+                }
+                ir[y, x] = (y == 20 && x == 20) ? 2000 : 45000
+            }
+        }
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        let irURL = dir.appendingPathComponent("ir_ribbon.npy")
+        try Npy.writeImageU16(ribURL, rib)
+        try Npy.writePlaneU16(irURL, ir)
+
+        let crops = [
+            FrameCrop(r0: 0, c0: 0, r1: 64, c1: cols),
+            FrameCrop(r0: 76, c0: 0, r1: 140, c1: cols),
+        ]
+        let meta = RollMeta(
+            ribbon: ribURL,
+            irRibbon: irURL,
+            ir: true,
+            rows: rows,
+            cols: cols,
+            previewRows: rows,
+            previewCols: cols,
+            dmin: [40000, 35000, 30000],
+            boxes: [[0, 0, 64, cols], [76, 0, 140, cols]],
+            preview: dir.appendingPathComponent("preview.jpg")
+        )
+        let env = RollEnv(
+            repoRoot: repoRoot(),
+            tempDir: dir.appendingPathComponent("tmp"),
+            eepromDir: eepromDir,
+            noFlat: true,
+            preferGPU: false
+        )
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            irRibbonURL: irURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .c41,
+            engine: .psi3premium,
+            frames: crops,
+            dmin: meta.dmin,
+            formats: [.jpeg],
+            useICE: false,
+            baseK: 1
+        )
+
+        let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
+        let renderer = prev.cachedRenderer
+        let oem = try #require(renderer.oem)
+
+        // 1. Warm postNraCache and unorientedCache
+        let baseU8 = try prev.frameImageU8(index: 0, size: "small", crop: crops[0])
+        #expect(baseU8.rows == cols && baseU8.cols == 64)
+
+        // 2. Orientation-only edits must hit unorientedCache and match non-cached transform bit-for-bit
+        let part0 = rib.sliceRows(0..<64)
+        let (_, unorientedRef) = try renderer.render(frameIndex: 0, part: part0, adj: nil, film: .c41)
+        for orient in [
+            Orient(rotate: 90, flipH: true, flipV: false),
+            Orient(rotate: 270, flipH: false, flipV: true),
+            Orient(rotate: 180, flipH: true, flipV: true),
+        ] {
+            var orientedCrop = crops[0]
+            orientedCrop.orient = orient
+            let cachedOriented = try prev.frameImageU8(index: 0, size: "small", crop: orientedCrop)
+            let directOriented = orient.applyU8(unorientedRef, baseK: req.baseK)
+            #expect(cachedOriented == directOriented)
+        }
+
+        // 3. Slider edit after warming postNraCache must match Colour.renderOemScp bit-for-bit
+        var adjCrop = crops[0]
+        adjCrop.orient = Orient(rotate: 90, flipH: false, flipV: true)
+        adjCrop.adj = Adjust(red: 25, green: -15, blue: 10, brightness: 20, contrast: 80, sharpness: 60)
+        let cachedAdjU8 = try prev.frameImageU8(index: 0, size: "small", crop: adjCrop)
+
+        let direct16 = Colour.renderOemScp(
+            rgb: part0,
+            matrix: oem.negMatrix,
+            lut: oem.lut,
+            table: oem.table,
+            scpU: renderer.scpLuts,
+            bal: renderer.balanceOf(frameIndex: 0),
+            falloff: renderer.falloff,
+            tone: renderer.toneOf(frameIndex: 0),
+            nra: renderer.nra,
+            adj: adjCrop.adj?.cleaned,
+            grey: renderer.grey,
+            preferGPU: false
+        )
+        let directAdjU8 = adjCrop.orient.applyU8(Output.toU8(.rgb(direct16)), baseK: req.baseK)
+        #expect(cachedAdjU8 == directAdjU8)
+
+        // 4. Loupe helper and on-demand ICE preview path
+        let loupeU8 = try prev.renderFullResForLoupe(index: 0, crop: adjCrop, icePreview: false)
+        #expect(loupeU8 == directAdjU8)
+        let iceU8 = try prev.frameImageU8(index: 0, size: "big", crop: adjCrop, icePreview: true)
+        #expect(iceU8.rows == directAdjU8.rows && iceU8.cols == directAdjU8.cols)
+        let loupeIceU8 = try prev.renderFullResForLoupe(index: 0, crop: adjCrop, icePreview: true)
+        #expect(loupeIceU8 == iceU8)
+
+        // 5. Reusing cachedRenderer in exportFrames skips re-balancing and produces valid output
+        let exported = try RollEngine.exportFrames(env: env, req: req, existingRenderer: renderer)
+        #expect(exported.count == 2)
+        #expect(FileManager.default.fileExists(atPath: exported[0].jpegURL!.path))
+    }
+
+    @Test func slideMeasureFlareAndComputeSlideFlare() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-flare-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Synthetic slide ribbon: bright frames at top & bottom, dark inter-frame gap slightly above rawBlack + floor
+        let rows = 360, cols = 64
+        var rib = ImageU16(rows: rows, cols: cols, channels: 3)
+        for y in 0..<rows {
+            let isGap = (y >= 120 && y < 220)
+            for x in 0..<cols {
+                if isGap {
+                    rib[y, x, 0] = 360
+                    rib[y, x, 1] = 350
+                    rib[y, x, 2] = 340
+                } else {
+                    rib[y, x, 0] = 20000
+                    rib[y, x, 1] = 22000
+                    rib[y, x, 2] = 24000
+                }
+            }
+        }
+
+        let flare = Slide.measureSlideFlare(rgb: rib)
+        #expect(flare.count == 3)
+        #expect(flare[0] > 0 && flare[1] > 0 && flare[2] > 0)
+        #expect(flare[0] > flare[1] && flare[1] > flare[2])
+
+        let ribURL = dir.appendingPathComponent("slide_ribbon.npy")
+        try Npy.writeImageU16(ribURL, rib)
+        let mapped = try Npy.mapRead(ribURL)
+        let computed = try #require(RollRenderer.computeSlideFlare(mapped: mapped))
+        #expect(computed == flare)
+
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), noFlat: true)
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .slide,
+            engine: .psi3,
+            frames: [FrameCrop(r0: 0, c0: 0, r1: 120, c1: cols), FrameCrop(r0: 220, c0: 0, r1: 360, c1: cols)],
+            useICE: false
+        )
+        let renderer = try RollRenderer(
+            env: env,
+            req: req,
+            crops: [rib.sliceRows(0..<120), rib.sliceRows(220..<360)],
+            rollFrames: nil,
+            slideFlare: computed
+        )
+        #expect(renderer.flare == flare)
+    }
 }
