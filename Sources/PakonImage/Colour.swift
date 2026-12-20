@@ -1115,7 +1115,8 @@ public enum Colour {
         falloff: Falloff? = nil,
         tone: ToneScale? = nil,
         adj: Adjust? = nil,
-        grey: Bool = false
+        grey: Bool = false,
+        preferGPU: Bool = true
     ) -> ImageU16 {
         let n3 = h * w * 3
         if h == 0 || w == 0 || base.count != n3 { return ImageU16(rows: h, cols: w, channels: 3) }
@@ -1201,27 +1202,41 @@ public enum Colour {
             case .pfd(let t): pfdTone(&rpdBuf, width: w, height: h, tone: t)
             default: break
             }
-            if contrast != 0 || hasOff {
-                rpdBuf.withUnsafeMutableBufferPointer { buf in
-                    guard let ptr = buf.baseAddress else { return }
-                    let ck = contrast * 0.001
-                    parallelRows(h) { y in
-                        let rOff = y * w * 3
-                        for x in 0..<w {
-                            let p = rOff + x * 3
-                            var v0 = ptr[p], v1 = ptr[p + 1], v2 = ptr[p + 2]
-                            if contrast != 0 {
-                                v0 = min(max((v0 - contrastPivot) * ck + contrastPivot, 0), 4095)
-                                v1 = min(max((v1 - contrastPivot) * ck + contrastPivot, 0), 4095)
-                                v2 = min(max((v2 - contrastPivot) * ck + contrastPivot, 0), 4095)
-                            }
-                            if hasOff {
-                                v0 = min(max(v0 + off0, 0), 4095)
-                                v1 = min(max(v1 + off1, 0), 4095)
-                                v2 = min(max(v2 + off2, 0), 4095)
-                            }
-                            ptr[p] = v0; ptr[p + 1] = v1; ptr[p + 2] = v2
+        }
+        if preferGPU && w * h >= 500_000,
+           let metal = MetalEngine.shared,
+           let gpuOut = metal.finishRpdUnsharpLut(
+               rpd: rpdBuf,
+               width: w,
+               height: h,
+               contrast: deferTone ? contrast : 0,
+               offsets: deferTone ? off : nil,
+               sharp: sharp,
+               grey: grey,
+               table: table
+           ) {
+            return gpuOut
+        }
+        if deferTone && (contrast != 0 || hasOff) {
+            rpdBuf.withUnsafeMutableBufferPointer { buf in
+                guard let ptr = buf.baseAddress else { return }
+                let ck = contrast * 0.001
+                parallelRows(h) { y in
+                    let rOff = y * w * 3
+                    for x in 0..<w {
+                        let p = rOff + x * 3
+                        var v0 = ptr[p], v1 = ptr[p + 1], v2 = ptr[p + 2]
+                        if contrast != 0 {
+                            v0 = min(max((v0 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                            v1 = min(max((v1 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                            v2 = min(max((v2 - contrastPivot) * ck + contrastPivot, 0), 4095)
                         }
+                        if hasOff {
+                            v0 = min(max(v0 + off0, 0), 4095)
+                            v1 = min(max(v1 + off1, 0), 4095)
+                            v2 = min(max(v2 + off2, 0), 4095)
+                        }
+                        ptr[p] = v0; ptr[p + 1] = v1; ptr[p + 2] = v2
                     }
                 }
             }

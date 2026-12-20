@@ -2083,4 +2083,154 @@ struct ImageTests {
         #expect(starts[3] <= trueStarts[3] + 50)
         #expect(starts[3] + length >= trueStarts[3] + frameLen)
     }
+
+    @Test func rollPreviewerBigReturnsFullNativeResolutionAndMatchesLoupe() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-fullres-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let cropH = 800
+        let cropW = 1200
+        let rows = cropH
+        let cols = cropW
+        var rib = ImageU16(uninitializedRows: rows, cols: cols, channels: 3)
+        rib.data.withUnsafeMutableBufferPointer { dstBuf in
+            guard let dst = dstBuf.baseAddress else { return }
+            for y in 0..<rows {
+                let rowOff = y * cols * 3
+                let by = (y / 20) * 500
+                for x in 0..<cols {
+                    let p = rowOff + x * 3
+                    let bx = (x / 20) * 400
+                    let grain = ((x * 7 + y * 13) % 7) * 35
+                    dst[p]     = UInt16(12000 + bx % 18000 + by % 10000 + grain)
+                    dst[p + 1] = UInt16(10000 + bx % 16000 + by % 9000 + grain)
+                    dst[p + 2] = UInt16(8000 + bx % 14000 + by % 8000 + grain)
+                }
+            }
+        }
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribURL, rib)
+
+        let eepromCandidate = repoRoot().appendingPathComponent("test/fixtures/eeprom/F135plus-16402")
+        let hasEeprom = FileManager.default.fileExists(atPath: eepromCandidate.path)
+        let eepromDir: URL? = hasEeprom ? eepromCandidate : nil
+        let engine: ColorEngineKind = hasEeprom ? .psi3premium : .psi24
+
+        let crop = FrameCrop(
+            r0: 0,
+            c0: 0,
+            r1: cropH,
+            c1: cropW,
+            orient: Orient(),
+            adj: Adjust(red: 15, green: -10, blue: 12, brightness: 18, contrast: 60, sharpness: 67)
+        )
+        let meta = RollMeta(
+            ribbon: ribURL,
+            rows: rows,
+            cols: cols,
+            previewRows: rows,
+            previewCols: cols,
+            dmin: [40000, 35000, 30000],
+            boxes: [[0, 0, cropH, cropW]],
+            baseK: 0,
+            preview: dir.appendingPathComponent("preview.jpg")
+        )
+        let env = RollEnv(
+            repoRoot: repoRoot(),
+            tempDir: dir.appendingPathComponent("tmp"),
+            eepromDir: eepromDir,
+            noFlat: true,
+            preferGPU: true
+        )
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .c41,
+            engine: engine,
+            frames: [crop],
+            dmin: meta.dmin,
+            formats: [.jpeg],
+            useICE: false,
+            baseK: 0
+        )
+
+        #expect(RollPreviewer.smallPreviewMaxPx == 640)
+        #expect(RollPreviewer.previewMaxPx == 16384)
+
+        let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
+        let bigU8 = try prev.frameImageU8(index: 0, size: "big", crop: crop)
+        #expect(bigU8.rows == cropH && bigU8.cols == cropW)
+
+        let fullU8 = try prev.frameImageU8(index: 0, size: "full", crop: crop)
+        #expect(fullU8 == bigU8)
+
+        let loupeU8 = try prev.renderFullResForLoupe(index: 0, crop: crop)
+        #expect(loupeU8 == bigU8)
+
+        let origBigU8 = try prev.frameImageU8(index: 0, size: "big", crop: crop, original: true)
+        #expect(origBigU8.rows == cropH && origBigU8.cols == cropW)
+
+        let smallU8 = try prev.frameImageU8(index: 0, size: "small", crop: crop)
+        #expect(smallU8.rows == 400 && smallU8.cols == 600)
+    }
+
+    @Test func renderFromPostNraBaseGpuCpuParity() throws {
+        guard MetalEngine.shared != nil else { return }
+        let w = 800
+        let h = 640
+        let count = w * h
+        #expect(count >= 500_000)
+
+        var raw = ImageU16(uninitializedRows: h, cols: w, channels: 3)
+        raw.data.withUnsafeMutableBufferPointer { dstBuf in
+            guard let dst = dstBuf.baseAddress else { return }
+            for y in 0..<h {
+                let rowOff = y * w * 3
+                let by = (y / 16) * 1800
+                for x in 0..<w {
+                    let p = rowOff + x * 3
+                    let bx = (x / 16) * 2400
+                    let grain = ((x * 7 + y * 13) % 5) * 20
+                    dst[p]     = UInt16(10000 + (bx + by) % 45000 + grain)
+                    dst[p + 1] = UInt16(9000 + (bx + by) % 45000 + grain)
+                    dst[p + 2] = UInt16(8000 + (bx + by) % 45000 + grain)
+                }
+            }
+        }
+        let m = Colour.psi24NegMatrixDefault()
+        let lut = Colour.cachedC41Lut
+        let table = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+        let base = Colour.computePostNraBase(rgb: raw, matrix: m, lut: lut, nra: nil, preferGPU: false)
+        let bal = Balance(gain: [1.03, 0.97, 1.04], offset: [45, -25, 20])
+        let falloff = Falloff(scale: 400, max: 4095, stops: 1.5)
+        let pointTone: [Float] = (0..<4096).map { min(max(Float($0) * 1.06 - 60.0, 0), 4095) }
+        let pfdToneCurve: [Float] = (0..<4096).map { min(max(Float($0) * 1.04 - 30.0, 0), 4095) }
+        let adj = Adjust(red: 25, green: -15, blue: 10, brightness: 30, contrast: 80, sharpness: 120)
+
+        let cases: [(name: String, tone: ToneScale?, grey: Bool)] = [
+            ("point_rgb", .point(pointTone), false),
+            ("point_grey", .point(pointTone), true),
+            ("pfd_rgb", .pfd(pfdToneCurve), false),
+        ]
+
+        for c in cases {
+            let cpuOut = Colour.renderFromPostNraBase(
+                base: base, rows: h, cols: w, table: table,
+                bal: bal, falloff: falloff, tone: c.tone,
+                adj: adj, grey: c.grey, preferGPU: false
+            )
+            let gpuOut = Colour.renderFromPostNraBase(
+                base: base, rows: h, cols: w, table: table,
+                bal: bal, falloff: falloff, tone: c.tone,
+                adj: adj, grey: c.grey, preferGPU: true
+            )
+            var maxDiff = 0
+            for (cv, gv) in zip(cpuOut.data, gpuOut.data) {
+                maxDiff = max(maxDiff, abs(Int(cv) - Int(gv)))
+            }
+            print("[PARITY] renderFromPostNraBase(\(c.name)) \(w)x\(h) maxDiff=\(maxDiff)")
+            #expect(maxDiff <= 1, "renderFromPostNraBase(\(c.name)) GPU/CPU maxDiff=\(maxDiff)")
+        }
+    }
 }

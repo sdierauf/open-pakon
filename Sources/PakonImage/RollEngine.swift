@@ -913,7 +913,8 @@ final class RollRenderer {
             falloff: falloff,
             tone: toneOf(frameIndex: i),
             adj: cleanedAdj,
-            grey: grey
+            grey: grey,
+            preferGPU: preferGPU
         )
         return finishOemRender(out, cleanedAdj: cleanedAdj, needU8: needU8)
     }
@@ -951,7 +952,7 @@ final class RollRenderer {
 
 public final class RollPreviewer {
     public static let smallPreviewMaxPx = 640
-    public static let previewMaxPx = 1000
+    public static let previewMaxPx = 16384
 
     private let meta: RollMeta
     private let film: FilmKind
@@ -996,14 +997,11 @@ public final class RollPreviewer {
     }
 
     private let lock = NSLock()
-    private let bigCache = LruCache<BigCacheKey, (ImageU16, ImageU8?, [Float]?)>(capacity: 8)
-    private let postNraCache = LruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(capacity: 24)
-    private let unorientedCache = LruCache<UnorientedCacheKey, ImageU8>(capacity: 48)
-    private let iceCropCache = LruCache<BigCacheKey, ImageU16>(capacity: 4)
+    private let bigCache = LruCache<BigCacheKey, (ImageU16, ImageU8?, [Float]?)>(capacity: 4)
+    private let postNraCache = LruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(capacity: 6)
+    private let unorientedCache = LruCache<UnorientedCacheKey, ImageU8>(capacity: 6)
+    private let iceCropCache = LruCache<BigCacheKey, ImageU16>(capacity: 3)
     private var mappedIrRibbon: NpyArray?
-    private var loupeRaw: (key: BigCacheKey, img: ImageU16)?
-    private var loupePostNra: (key: PostNraKey, icePreview: Bool, base: [UInt16], rows: Int, cols: Int)?
-    private var loupeU8: (key: UnorientedCacheKey, img: ImageU8)?
     private var smallParts: [ImageU16] = []
     private let smallBoxes: [(Int, Int, Int, Int)]
     private var fullDecisions: [HqParams?] = []
@@ -1055,12 +1053,13 @@ public final class RollPreviewer {
     }
 
     public func frameImageU8(index i: Int, size: String, crop: FrameCrop, original: Bool = false, icePreview: Bool = false) throws -> ImageU8 {
+        let isBig = (size == "big" || size == "full")
         let effectiveICE = !original && icePreview && meta.ir && film != .bw && irRibbonURL != nil
         let colourLocked = renderer.isColourLocked()
         let cleanedAdj = original ? nil : crop.adj?.cleaned
         let u8Key = UnorientedCacheKey(
             index: i,
-            size: size,
+            size: isBig ? "big" : size,
             r0: crop.r0,
             c0: crop.c0,
             r1: crop.r1,
@@ -1079,12 +1078,11 @@ public final class RollPreviewer {
 
         let unoriented: ImageU8
         if original {
-            let part = try loadSmallPart(index: i, crop: crop)
+            let part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
             unoriented = Output.toU8(.rgb(part))
         } else if effectiveICE {
             let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop, colourLocked: colourLocked)
-            let isBig = (size == "big")
-            let part = Self.shrinkImageU16(fullCleaned, maxPx: isBig ? Self.previewMaxPx : Self.smallPreviewMaxPx)
+            let part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
             let decisions: HqParams?
             if isBig, renderer.engine == .psi24 && !renderer.grey,
                let bf = renderer.field(frameIndex: i, part: part, adj: nil) {
@@ -1095,7 +1093,6 @@ public final class RollPreviewer {
             let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: decisions, film: film)
             unoriented = rendered
         } else if renderer.oem != nil && renderer.engine != .psi24 && film != .slide {
-            let isBig = (size == "big")
             let postKey = PostNraKey(
                 index: i,
                 r0: crop.r0,
@@ -1136,7 +1133,7 @@ public final class RollPreviewer {
                 film: film
             )
             unoriented = rendered
-        } else if size == "big" {
+        } else if isBig {
             let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
             let decisions: HqParams?
             if let bf = origBase, renderer.engine == .psi24 && !renderer.grey {
@@ -1160,107 +1157,7 @@ public final class RollPreviewer {
     }
 
     public func renderFullResForLoupe(index i: Int, crop: FrameCrop, icePreview: Bool = false) throws -> ImageU8 {
-        let effectiveICE = icePreview && meta.ir && film != .bw && irRibbonURL != nil
-        let colourLocked = renderer.isColourLocked()
-        let cleanedAdj = crop.adj?.cleaned
-        let u8Key = UnorientedCacheKey(
-            index: i,
-            size: "loupe",
-            r0: crop.r0,
-            c0: crop.c0,
-            r1: crop.r1,
-            c1: crop.c1,
-            adj: cleanedAdj,
-            colourLocked: colourLocked,
-            original: false,
-            icePreview: effectiveICE
-        )
-        lock.lock()
-        if let cached = loupeU8, cached.key == u8Key {
-            lock.unlock()
-            return crop.orient.applyU8(cached.img, baseK: baseK)
-        }
-        lock.unlock()
-
-        let fullPart: ImageU16
-        if effectiveICE {
-            fullPart = try loadCleanedFullCrop(index: i, crop: crop, colourLocked: colourLocked)
-        } else {
-            let rawKey = BigCacheKey(
-                index: i,
-                r0: crop.r0,
-                c0: crop.c0,
-                r1: crop.r1,
-                c1: crop.c1,
-                colourLocked: false
-            )
-            lock.lock()
-            let cachedRaw = (loupeRaw?.key == rawKey) ? loupeRaw?.img : nil
-            lock.unlock()
-            if let hit = cachedRaw {
-                fullPart = hit
-            } else {
-                let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
-                let read = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
-                lock.lock()
-                loupeRaw = (rawKey, read)
-                lock.unlock()
-                fullPart = read
-            }
-        }
-
-        let unoriented: ImageU8
-        if let oem = renderer.oem, renderer.engine != .psi24 && film != .slide {
-            let postKey = PostNraKey(
-                index: i,
-                r0: crop.r0,
-                c0: crop.c0,
-                r1: crop.r1,
-                c1: crop.c1,
-                useNra: renderer.nra != nil,
-                isBig: true
-            )
-            lock.lock()
-            let cachedBase: (base: [UInt16], rows: Int, cols: Int)? = (loupePostNra?.key == postKey && loupePostNra?.icePreview == effectiveICE)
-                ? (loupePostNra!.base, loupePostNra!.rows, loupePostNra!.cols)
-                : nil
-            lock.unlock()
-
-            let entry: (base: [UInt16], rows: Int, cols: Int)
-            if let hit = cachedBase {
-                entry = hit
-            } else {
-                let base = Colour.computePostNraBase(
-                    rgb: fullPart,
-                    matrix: oem.negMatrix,
-                    lut: oem.lut,
-                    nra: renderer.nra,
-                    preferGPU: renderer.preferGPU
-                )
-                entry = (base: base, rows: fullPart.rows, cols: fullPart.cols)
-                lock.lock()
-                loupePostNra = (postKey, effectiveICE, entry.base, entry.rows, entry.cols)
-                lock.unlock()
-            }
-            let (_, rendered) = try renderer.renderFromPostNraBase(
-                frameIndex: i,
-                base: entry.base,
-                rows: entry.rows,
-                cols: entry.cols,
-                adj: cleanedAdj,
-                film: film
-            )
-            unoriented = rendered
-        } else {
-            let dec = fullDecisions[safe: i] ?? nil
-            let (_, rendered) = try renderer.render(frameIndex: i, part: fullPart, adj: cleanedAdj, decisions: dec, film: film)
-            unoriented = rendered
-        }
-
-        lock.lock()
-        loupeU8 = (u8Key, unoriented)
-        lock.unlock()
-        return crop.orient.applyU8(unoriented, baseK: baseK)
+        try frameImageU8(index: i, size: "big", crop: crop, original: false, icePreview: icePreview)
     }
 
     private func getIrRibbon() throws -> NpyArray? {
@@ -1388,7 +1285,7 @@ public final class RollPreviewer {
 
         // Interactive previews skip dust removal (ICE runs at full resolution during export).
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
-        let resized = try rib.shrinkCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1, maxPx: Self.previewMaxPx)
+        let resized = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
         let baseF = (renderer.engine == .psi24 && !renderer.grey) ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
         lock.lock()
         bigCache.put(key, (resized, nil, baseF))

@@ -350,7 +350,7 @@ public struct AdjustView: View {
     private func handleOnAppear() {
         canvasFocused = true
         snapPageStart(to: roll.primarySelectedFrameIndex)
-        roll.preferBigSinglePreview = (roll.adjustViewMode == .one) && !local.isScrubbing
+        roll.preferBigSinglePreview = true
         roll.ensurePreviewerReady()
         syncActiveFrameVisuals()
     }
@@ -363,7 +363,7 @@ public struct AdjustView: View {
         local.isEyedropperMode = false
         exitLoupeMode()
         NSCursor.arrow.set()
-        roll.preferBigSinglePreview = false
+        roll.preferBigSinglePreview = true
         if roll.showOriginal {
             roll.setShowOriginal(false)
         }
@@ -376,9 +376,8 @@ public struct AdjustView: View {
             NSCursor.arrow.set()
         }
         snapPageStart(to: roll.primarySelectedFrameIndex)
-        let wantBig = (newMode == .one) && !local.isScrubbing
-        roll.preferBigSinglePreview = wantBig
-        if wantBig {
+        roll.preferBigSinglePreview = true
+        if newMode == .one {
             roll.refreshSelectedPreviews(preferBig: true)
         } else {
             roll.reprioritizeVisiblePreviewsIfDirty()
@@ -388,7 +387,7 @@ public struct AdjustView: View {
 
     private func handlePrimaryChange(_ newIdx: Int?) {
         snapPageStart(to: newIdx)
-        if roll.adjustViewMode == .one && !local.isScrubbing {
+        if roll.adjustViewMode == .one {
             roll.preferBigSinglePreview = true
             roll.refreshSelectedPreviews(preferBig: true)
         }
@@ -1538,7 +1537,7 @@ public struct AdjustView: View {
                     } else {
                         roll.commitContinuousEdit()
                     }
-                    roll.preferBigSinglePreview = (roll.adjustViewMode == .one) && !editing
+                    roll.preferBigSinglePreview = true
                     if !editing {
                         canvasFocused = true
                         if roll.adjustViewMode == .one {
@@ -1619,6 +1618,13 @@ public struct AdjustView: View {
             local.loupePanOffset = .zero
             local.loupeDragStartOffset = .zero
         }
+        if !roll.icePreviewEnabled, !roll.showOriginal, let existing = roll.displayImage(for: idx) {
+            roll.cancelLoupeRequests()
+            local.loupeImage = existing
+            local.loupeFrameIndex = idx
+            local.isLoupeLoading = false
+            return
+        }
         local.loupeFrameIndex = idx
         local.isLoupeLoading = true
         let requestedKey = activeLoupeKey
@@ -1643,6 +1649,14 @@ public struct AdjustView: View {
             local.clippingOverlayCG = nil
             local.clippingCacheKey = ""
             return
+        }
+
+        if roll.adjustViewMode == .one, local.isLoupeMode, !roll.icePreviewEnabled, !roll.showOriginal,
+           let existing = roll.displayImage(for: idx),
+           (local.loupeImage !== existing || local.loupeFrameIndex != idx || local.isLoupeLoading) {
+            local.loupeImage = existing
+            local.loupeFrameIndex = idx
+            local.isLoupeLoading = false
         }
 
         if local.lastVisualFrameIndex != idx {

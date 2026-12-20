@@ -198,6 +198,25 @@ private final class PreviewGenCounter: @unchecked Sendable {
     }
 }
 
+private final class WorkIndexCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var nextIndex: Int = 0
+    private let count: Int
+
+    init(count: Int) {
+        self.count = count
+    }
+
+    func next() -> Int? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard nextIndex < count else { return nil }
+        let idx = nextIndex
+        nextIndex += 1
+        return idx
+    }
+}
+
 private final class TileBatchStreamer: @unchecked Sendable {
     private let lock = NSLock()
     private var pending: [Int: CGImage] = [:]
@@ -406,7 +425,7 @@ public final class RollManager: ObservableObject {
     public var workDirProvider: (() -> URL)?
     public var hasCustomExportDirProvider: (() -> Bool)?
     public var onExportComplete: (() -> Void)?
-    public var preferBigSinglePreview: Bool = false
+    public var preferBigSinglePreview: Bool = true
     public var boxesDirty: Bool = false
 
     private struct FocusedPreviewRequest {
@@ -2014,7 +2033,7 @@ public final class RollManager: ObservableObject {
 
         previewQueue.async { [weak self] in
             guard counter.current() == gen else { return }
-            guard let u8 = Self.imageU8(from: cg) else {
+            guard let u8 = Self.imageU8(from: cg, maxSide: needClipping ? 1200 : 640) else {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
@@ -2234,10 +2253,20 @@ public final class RollManager: ObservableObject {
         return Self.imageU8(from: cg)
     }
 
-    private nonisolated static func imageU8(from cg: CGImage) -> ImageU8? {
-        let w = cg.width
-        let h = cg.height
-        guard w > 0, h > 0 else { return nil }
+    private nonisolated static func imageU8(from cg: CGImage, maxSide: Int? = nil) -> ImageU8? {
+        let srcW = cg.width
+        let srcH = cg.height
+        guard srcW > 0, srcH > 0 else { return nil }
+        let w: Int
+        let h: Int
+        if let maxSide, maxSide > 0, max(srcW, srcH) > maxSide {
+            let scale = Double(maxSide) / Double(max(srcW, srcH))
+            w = min(maxSide, max(1, Int((Double(srcW) * scale).rounded())))
+            h = min(maxSide, max(1, Int((Double(srcH) * scale).rounded())))
+        } else {
+            w = srcW
+            h = srcH
+        }
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         let cs = CGColorSpaceCreateDeviceRGB()
         let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
@@ -2407,7 +2436,7 @@ public final class RollManager: ObservableObject {
             }
 
             Self.renderBatch(
-                items: priorityItems.map { ($0.0, $0.1, "small") },
+                items: priorityItems.map { ($0.0, $0.1, "big") },
                 prev: prev,
                 original: true,
                 icePreview: false,
@@ -2417,7 +2446,7 @@ public final class RollManager: ObservableObject {
                 flushAfterCompletion: true
             )
             Self.renderBatch(
-                items: remainingItems.map { ($0.0, $0.1, "small") },
+                items: remainingItems.map { ($0.0, $0.1, "big") },
                 prev: prev,
                 original: true,
                 icePreview: false,
@@ -2448,14 +2477,17 @@ public final class RollManager: ObservableObject {
                 streamer.record(item.index, image: cg, forceFlush: flushAfterCompletion)
             }
         } else {
+            let maxWorkers = min(items.count, min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6))
+            let nextIdx = WorkIndexCounter(count: items.count)
             ParallelContext.withOuterParallelism {
-                DispatchQueue.concurrentPerform(iterations: items.count) { k in
-                    if counter.current() != gen { return }
+                DispatchQueue.concurrentPerform(iterations: maxWorkers) { _ in
                     ParallelContext.withOuterParallelism {
-                        let item = items[k]
-                        if let cg = try? prev.frameCGImage(index: item.index, size: item.size, crop: item.crop, original: original, icePreview: icePreview),
-                           counter.current() == gen {
-                            streamer.record(item.index, image: cg, forceFlush: false)
+                        while counter.current() == gen, let k = nextIdx.next() {
+                            let item = items[k]
+                            if let cg = try? prev.frameCGImage(index: item.index, size: item.size, crop: item.crop, original: original, icePreview: icePreview),
+                               counter.current() == gen {
+                                streamer.record(item.index, image: cg, forceFlush: false)
+                            }
                         }
                     }
                 }
@@ -2575,10 +2607,10 @@ public final class RollManager: ObservableObject {
         let remainingDirty = dirty.filter { !seenPriority.contains($0) }.sorted()
 
         let priorityItems: [(index: Int, crop: FrameCrop, size: String)] = priorityOrder.map { i in
-            (i, makeFrameCrop(at: i), bigSet.contains(i) ? "big" : "small")
+            (i, makeFrameCrop(at: i), "big")
         }
         let backgroundItems: [(index: Int, crop: FrameCrop, size: String)] = remainingDirty.map { i in
-            (i, makeFrameCrop(at: i), "small")
+            (i, makeFrameCrop(at: i), "big")
         }
 
         guard !priorityItems.isEmpty || !backgroundItems.isEmpty else { return }
