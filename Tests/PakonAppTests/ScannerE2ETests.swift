@@ -290,15 +290,19 @@ struct ScannerE2ETests {
         #expect(FileManager.default.fileExists(atPath: scannedURL.path))
         #expect(Sidecar.get(scannedURL, section: .flat) != nil)
 
-        // 4. Process view
+        // 4. Open scanned raw in Frames view
         app.roll.openRaw(scannedURL)
         #expect(await TestWindowCapture.waitUntil(timeout: 10.0) {
             app.roll.openedURL == scannedURL && app.roll.inferredFilm != nil
         })
-        app.space = .process
+        let flatDict = Sidecar.getDict(scannedURL, section: .flat)
+        #expect(flatDict?["film"] as? String == "c41")
+        #expect(app.roll.inferredFilm == .c41)
+        #expect(app.roll.film == .c41)
+        app.space = .frames
         Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
             app: app,
-            outURL: snapshotDir.appendingPathComponent("04_process_loaded.png")
+            outURL: snapshotDir.appendingPathComponent("04_frames_loaded.png")
         ))
 
         // 5. Prescan -> Frames view
@@ -616,11 +620,14 @@ struct ScannerE2ETests {
         })
 
         app.roll.openRaw(scannedOut)
-        #expect(await TestWindowCapture.waitUntil(timeout: 15.0) { app.roll.openedURL == scannedOut })
-        app.space = .process
+        #expect(await TestWindowCapture.waitUntil(timeout: 15.0) {
+            app.roll.openedURL == scannedOut && app.roll.inferredFilm != nil
+        })
+        #expect((Sidecar.getDict(scannedOut, section: .flat)?["film"] as? String) != nil)
+        app.space = .frames
         Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
             app: app,
-            outURL: snapshotDir.appendingPathComponent("captured_04_process.png")
+            outURL: snapshotDir.appendingPathComponent("captured_04_frames_loaded.png")
         ))
 
         var prescanDone = false

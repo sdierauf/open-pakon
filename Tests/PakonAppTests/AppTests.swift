@@ -1,10 +1,12 @@
 import Foundation
+import CoreGraphics
 import Testing
 @testable import PakonCore
 import PakonUI
 import PakonImage
 import PakonProto
 import PakonScan
+import PakonSidecar
 
 @Suite("PakonApp & Core Tests")
 struct AppTests {
@@ -461,6 +463,432 @@ struct AppTests {
         #expect(AdjustShortcut.applyKey("H", to: &edit))
         #expect(edit.adjust.saturation == -5)
         #expect(!AdjustShortcut.applyKey("z", to: &edit))
+    }
+
+    @MainActor
+    @Test("openRaw reads flat[\"film\"] without failing when .film sidecar is absent")
+    func openRawReadsFlatFilmWithoutFilmSidecar() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("slide-flat-only.raw")
+        try Data(repeating: 0x5A, count: 4096).write(to: rawURL)
+        try Sidecar.set(rawURL, section: .flat, value: ["film": "slide", "cols": 2000])
+        #expect(Sidecar.getString(rawURL, section: .film) == nil)
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.openRaw(rawURL)
+
+        let loaded = await TestWindowCapture.waitUntil(timeout: 5.0) {
+            app.roll.openedURL == rawURL && app.roll.inferredFilm != nil
+        }
+        #expect(loaded)
+        #expect(app.roll.inferredFilm == .slide)
+        #expect(app.roll.film == .slide)
+        #expect(app.roll.lastError == nil)
+    }
+
+    @MainActor
+    @Test("Sidecar .edits persistence round-trips colorEngine, colourLock, anchorBlackPoint, and frameEdits")
+    func sidecarEditsRoundTrip() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("roundtrip-edits.raw")
+        try Data(repeating: 0x33, count: 4096).write(to: rawURL)
+        let dummyMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: true,
+            rows: 8000,
+            cols: 2000,
+            previewRows: 2000,
+            previewCols: 500,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [[200, 0, 3200, 2000], [3400, 0, 6400, 2000]],
+            oem: true,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: dummyMeta,
+            previewStripImage: nil,
+            boxes: [
+                FrameBox(r0: 200, c0: 0, r1: 3200, c1: 2000),
+                FrameBox(r0: 3400, c0: 0, r1: 6400, c1: 2000),
+            ],
+            frameEdits: [FrameEdit(), FrameEdit()],
+            adjustImages: [:]
+        )
+
+        app.roll.engine = .psi24
+        app.roll.colourLock = true
+        app.roll.blackPoint = true
+        app.roll.dxFilmOverride = "Portra 400"
+        app.roll.dxIsoOverride = "400"
+
+        app.roll.selectFrame(index: 0, shift: false, command: false)
+        app.roll.applyEditToSelection { edit in
+            edit.adjust.red = 50
+            edit.adjust.brightness = -25
+            edit.adjust.contrast = 30
+            edit.adjust.sharpness = 133
+            edit.adjust.saturation = 2
+            edit.adjust.tone = .warm
+            edit.orient.rotate = 90
+        }
+        app.roll.selectFrame(index: 1, shift: false, command: false)
+        app.roll.applyEditToSelection { edit in
+            edit.orient.flipH = true
+        }
+        app.roll.setSkipForSelection(true)
+        app.roll.flushPendingSidecarSave()
+
+        let dict = try #require(Sidecar.getDict(rawURL, section: .edits))
+        let jsonData = try JSONSerialization.data(withJSONObject: dict, options: [])
+        let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: jsonData)
+        #expect(decoded.colorEngine == "psi24")
+        #expect(decoded.colourLock == true)
+        #expect(decoded.anchorBlackPoint == true)
+        #expect(decoded.dxFilmOverride == "Portra 400")
+        #expect(decoded.dxIsoOverride == "400")
+        #expect(decoded.frames.count == 2)
+        #expect(decoded.frames[0].adjust.red == 50)
+        #expect(decoded.frames[0].adjust.brightness == -25)
+        #expect(decoded.frames[0].adjust.sharpness == 133)
+        #expect(decoded.frames[0].adjust.tone == .warm)
+        #expect(decoded.frames[0].orient.rotate == 90)
+        #expect(decoded.frames[1].skip == true)
+        #expect(decoded.frames[1].orient.flipH == true)
+
+        let reloaded = AppState(paths: paths, configureSharedLogger: false)
+        reloaded.roll.openRaw(rawURL)
+        let restored = await TestWindowCapture.waitUntil(timeout: 5.0) {
+            reloaded.roll.openedURL == rawURL &&
+            reloaded.roll.engine == .psi24 &&
+            reloaded.roll.colourLock &&
+            reloaded.roll.blackPoint
+        }
+        #expect(restored)
+        #expect(reloaded.roll.dxFilmOverride == "Portra 400")
+        #expect(reloaded.roll.dxIsoOverride == "400")
+    }
+
+    @MainActor
+    @Test("Frames undo and redo cover move, add, delete, and rippleMoveBox")
+    func framesUndoRedoLifecycle() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let dummyMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 15000,
+            cols: 2000,
+            previewRows: 2500,
+            previewCols: 500,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [[0, 0, 1000, 2000], [1100, 0, 2100, 2000], [2200, 0, 3200, 2000]],
+            oem: false,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        let initialBoxes = [
+            FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000),
+            FrameBox(r0: 1100, c0: 0, r1: 2100, c1: 2000),
+            FrameBox(r0: 2200, c0: 0, r1: 3200, c1: 2000),
+        ]
+        let initialEdits = [
+            FrameEdit(adjust: Adjust(red: 10)),
+            FrameEdit(adjust: Adjust(red: 20)),
+            FrameEdit(adjust: Adjust(red: 30)),
+        ]
+        app.roll.applyMockState(
+            openedURL: nil,
+            meta: dummyMeta,
+            previewStripImage: nil,
+            boxes: initialBoxes,
+            frameEdits: initialEdits,
+            adjustImages: [:]
+        )
+
+        #expect(!app.roll.canUndoFrames)
+        #expect(!app.roll.canRedoFrames)
+
+        // 1. Move box 1
+        app.roll.recordFrameUndoSnapshot()
+        app.roll.boxes[1].r0 += 120
+        app.roll.boxes[1].r1 += 120
+        app.roll.persistBoxes()
+        #expect(app.roll.boxes[1].r0 == 1220)
+        #expect(app.roll.canUndoFrames)
+
+        app.roll.undoFrames()
+        #expect(app.roll.boxes[1].r0 == 1100)
+        #expect(app.roll.canRedoFrames)
+
+        app.roll.redoFrames()
+        #expect(app.roll.boxes[1].r0 == 1220)
+        app.roll.undoFrames()
+
+        // 2. Add box
+        app.roll.addDefaultBox()
+        #expect(app.roll.boxes.count == 4)
+        app.roll.undoFrames()
+        #expect(app.roll.boxes.count == 3)
+        app.roll.redoFrames()
+        #expect(app.roll.boxes.count == 4)
+        app.roll.undoFrames()
+
+        // 3. Ripple move from box 1
+        app.roll.rippleMoveBox(at: 1, deltaRow: 300)
+        #expect(app.roll.boxes[0].r0 == 0)
+        #expect(app.roll.boxes[1].r0 == 1400)
+        #expect(app.roll.boxes[2].r0 == 2500)
+        app.roll.undoFrames()
+        #expect(app.roll.boxes[1].r0 == 1100)
+        #expect(app.roll.boxes[2].r0 == 2200)
+        app.roll.redoFrames()
+        #expect(app.roll.boxes[1].r0 == 1400)
+        #expect(app.roll.boxes[2].r0 == 2500)
+        app.roll.undoFrames()
+
+        // 4. Delete middle box
+        app.roll.selectedBoxID = app.roll.boxes[1].id
+        app.roll.deleteSelectedBox()
+        #expect(app.roll.boxes.count == 2)
+        #expect(app.roll.frameEdits.map(\.adjust.red) == [10, 30])
+        app.roll.undoFrames()
+        #expect(app.roll.boxes.count == 3)
+        #expect(app.roll.frameEdits.map(\.adjust.red) == [10, 20, 30])
+        app.roll.redoFrames()
+        #expect(app.roll.boxes.count == 2)
+        #expect(app.roll.frameEdits.map(\.adjust.red) == [10, 30])
+    }
+
+    @MainActor
+    @Test("Adjust undo and redo cover nudgeSelectedFrames and resetSelectedField")
+    func adjustUndoRedoNudgeAndResetField() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000),
+            FrameBox(r0: 1100, c0: 0, r1: 2100, c1: 2000),
+        ]
+        app.roll.resetEditsToBoxCount()
+        app.roll.selectFrame(index: 0, shift: false, command: false)
+
+        #expect(!app.roll.canUndoAdjust)
+        app.roll.nudgeSelectedFrames(field: .cyan, delta: 25)
+        app.roll.nudgeSelectedFrames(field: .density, delta: -50)
+        app.roll.resetSelectedField(.cyan)
+
+        #expect(app.roll.frameEdits[0].adjust.red == 0)
+        #expect(app.roll.frameEdits[0].adjust.brightness == -50)
+        #expect(app.roll.canUndoAdjust)
+
+        app.roll.undoAdjust()
+        #expect(app.roll.frameEdits[0].adjust.red == 25)
+        #expect(app.roll.frameEdits[0].adjust.brightness == -50)
+
+        app.roll.undoAdjust()
+        #expect(app.roll.frameEdits[0].adjust.red == 25)
+        #expect(app.roll.frameEdits[0].adjust.brightness == 0)
+
+        app.roll.undoAdjust()
+        #expect(app.roll.frameEdits[0].adjust.red == 0)
+        #expect(app.roll.frameEdits[0].adjust.brightness == 0)
+        #expect(app.roll.canRedoAdjust)
+
+        app.roll.redoAdjust()
+        #expect(app.roll.frameEdits[0].adjust.red == 25)
+        app.roll.redoAdjust()
+        #expect(app.roll.frameEdits[0].adjust.brightness == -50)
+        app.roll.redoAdjust()
+        #expect(app.roll.frameEdits[0].adjust.red == 0)
+        #expect(app.roll.frameEdits[0].adjust.brightness == -50)
+    }
+
+    @MainActor
+    @Test("Copy/Paste grade (full and colourOnly) and selectionFieldState (.uniform vs .mixed)")
+    func copyPasteGradeAndSelectionFieldState() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000),
+            FrameBox(r0: 1100, c0: 0, r1: 2100, c1: 2000),
+            FrameBox(r0: 2200, c0: 0, r1: 3200, c1: 2000),
+        ]
+        app.roll.frameEdits = [
+            FrameEdit(
+                adjust: Adjust(red: 50, green: -25, contrast: 40, sharpness: 133),
+                orient: Orient(rotate: 90, flipH: true),
+                skip: true
+            ),
+            FrameEdit(
+                adjust: Adjust(red: 50, green: 10),
+                orient: Orient(rotate: 180),
+                skip: false
+            ),
+            FrameEdit(
+                adjust: Adjust(red: -30),
+                orient: Orient(rotate: 0),
+                skip: false
+            ),
+        ]
+
+        app.roll.selectFrame(index: 0, shift: false, command: false)
+        app.roll.selectFrame(index: 1, shift: false, command: true)
+        #expect(app.roll.selectionFieldState(for: .cyan) == .uniform(50))
+        #expect(app.roll.selectionFieldState(for: .magenta) == .mixed(primary: 10))
+
+        app.roll.selectFrame(index: 0, shift: false, command: false)
+        app.roll.copyGradeFromSelection()
+        #expect(app.roll.hasCopiedGrade)
+
+        // colourOnly: true copies adjust while keeping frame 1's orient & skip intact
+        app.roll.selectFrame(index: 1, shift: false, command: false)
+        app.roll.pasteGradeToSelection(colourOnly: true)
+        #expect(app.roll.frameEdits[1].adjust.red == 50)
+        #expect(app.roll.frameEdits[1].adjust.green == -25)
+        #expect(app.roll.frameEdits[1].adjust.contrast == 40)
+        #expect(app.roll.frameEdits[1].adjust.sharpness == 133)
+        #expect(app.roll.frameEdits[1].orient.rotate == 180)
+        #expect(app.roll.frameEdits[1].skip == false)
+
+        // Full paste copies adjust, orient, and skip
+        app.roll.selectFrame(index: 2, shift: false, command: false)
+        app.roll.pasteGradeToSelection(colourOnly: false)
+        #expect(app.roll.frameEdits[2].adjust == app.roll.frameEdits[0].adjust)
+        #expect(app.roll.frameEdits[2].orient == app.roll.frameEdits[0].orient)
+        #expect(app.roll.frameEdits[2].skip == true)
+    }
+
+    @MainActor
+    @Test("Boxes stay sorted by r0 while preserving per-frame frameEdits")
+    func boxesSortedByR0PreservePerFrameEdits() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let dummyMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 15000,
+            cols: 2000,
+            previewRows: 2500,
+            previewCols: 500,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [[1000, 0, 2000, 2000], [3000, 0, 4000, 2000]],
+            oem: false,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        app.roll.applyMockState(
+            openedURL: nil,
+            meta: dummyMeta,
+            previewStripImage: nil,
+            boxes: [
+                FrameBox(r0: 1000, c0: 0, r1: 2000, c1: 2000),
+                FrameBox(r0: 3000, c0: 0, r1: 4000, c1: 2000),
+            ],
+            frameEdits: [
+                FrameEdit(adjust: Adjust(red: 11)),
+                FrameEdit(adjust: Adjust(red: 22)),
+            ],
+            adjustImages: [:]
+        )
+
+        // Insert box before existing frames -> sorts to index 0, existing edits shift to 1 & 2
+        app.roll.addBox(atRow: 300)
+        #expect(app.roll.boxes.count == 3)
+        #expect(app.roll.boxes[0].r0 < app.roll.boxes[1].r0)
+        #expect(app.roll.boxes[1].r0 < app.roll.boxes[2].r0)
+        #expect(app.roll.frameEdits.map(\.adjust.red) == [0, 11, 22])
+
+        // Move index 1 (red == 11) past index 2 and persistBoxes -> re-sorts and carries edit with box
+        app.roll.boxes[1].r0 = 5000
+        app.roll.boxes[1].r1 = 6000
+        app.roll.persistBoxes()
+        #expect(app.roll.boxes.map(\.r0) == [0, 3000, 5000])
+        #expect(app.roll.frameEdits.map(\.adjust.red) == [0, 22, 11])
+    }
+
+    @Test("AdjustView.gridLayout gives panoramic 2.7:1 rolls fewer columns and larger tile area than 4x4/square")
+    func adjustViewGridLayoutPanoramicVsStandard() {
+        let viewport = CGSize(width: 960, height: 720)
+        let count = 16
+        let square = AdjustView.gridLayout(for: count, in: viewport, viewMode: .roll, medianAspect: 1.0)
+        let standard = AdjustView.gridLayout(for: count, in: viewport, viewMode: .roll, medianAspect: 1.5)
+        let pano = AdjustView.gridLayout(for: count, in: viewport, viewMode: .roll, medianAspect: 2.7)
+
+        #expect(square.cols == 4 && square.rows == 4)
+        #expect(pano.cols < square.cols)
+        #expect(pano.cols < standard.cols)
+        #expect(pano.cols * pano.rows >= count)
+
+        func renderedTileArea(cols: Int, aspect: CGFloat) -> CGFloat {
+            let rows = (count + cols - 1) / cols
+            let pad: CGFloat = 14
+            let spacing: CGFloat = 8
+            let cellW = (viewport.width - pad * 2 - spacing * CGFloat(cols - 1)) / CGFloat(cols)
+            let cellH = (viewport.height - pad * 2 - spacing * CGFloat(rows - 1)) / CGFloat(rows)
+            let availW = max(1, cellW - 8)
+            let availH = max(1, cellH - 24)
+            let fitW = min(availW, availH * aspect)
+            let fitH = fitW / aspect
+            return fitW * fitH
+        }
+
+        let panoAreaWithPanoGrid = renderedTileArea(cols: pano.cols, aspect: 2.7)
+        let panoAreaWithFourByFour = renderedTileArea(cols: square.cols, aspect: 2.7)
+        #expect(panoAreaWithPanoGrid > panoAreaWithFourByFour)
+    }
+
+    @Test("AppState.isExportOrderDirectory filters non-order folders and detects genuine export orders")
+    func isExportOrderDirectoryFilteringAndDetection() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workDir = paths.defaultWorkDir
+
+        let emptyDir = workDir.appendingPathComponent("empty_folder")
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        #expect(!AppState.isExportOrderDirectory(emptyDir))
+
+        let notesDir = workDir.appendingPathComponent("notes_folder")
+        try FileManager.default.createDirectory(at: notesDir, withIntermediateDirectories: true)
+        try Data("hello".utf8).write(to: notesDir.appendingPathComponent("readme.txt"))
+        #expect(!AppState.isExportOrderDirectory(notesDir))
+
+        let planarDir = workDir.appendingPathComponent("planar_roll")
+        try FileManager.default.createDirectory(at: planarDir, withIntermediateDirectories: true)
+        try Data(repeating: 0, count: 64).write(to: planarDir.appendingPathComponent("frame_01.raw"))
+        #expect(!AppState.isExportOrderDirectory(planarDir))
+
+        let hiddenOrder = workDir.appendingPathComponent(".hidden_order")
+        try FileManager.default.createDirectory(at: hiddenOrder, withIntermediateDirectories: true)
+        try Data("cs".utf8).write(to: hiddenOrder.appendingPathComponent("contact_sheet.jpg"))
+        #expect(!AppState.isExportOrderDirectory(hiddenOrder))
+
+        let regularFile = workDir.appendingPathComponent("not_a_dir.txt")
+        try Data("file".utf8).write(to: regularFile)
+        #expect(!AppState.isExportOrderDirectory(regularFile))
+
+        let contactOnlyOrder = workDir.appendingPathComponent("000001")
+        try FileManager.default.createDirectory(at: contactOnlyOrder, withIntermediateDirectories: true)
+        try Data("cs".utf8).write(to: contactOnlyOrder.appendingPathComponent("contact_sheet.jpg"))
+        #expect(AppState.isExportOrderDirectory(contactOnlyOrder))
+
+        for sub in ["jpeg", "tiff", "raw", "nlp", "raw_tiff", "planar"] {
+            let subOrder = workDir.appendingPathComponent("order_\(sub)")
+            try FileManager.default.createDirectory(at: subOrder.appendingPathComponent(sub), withIntermediateDirectories: true)
+            #expect(AppState.isExportOrderDirectory(subOrder))
+        }
     }
 
     @Test("LiveStrip anchors to row marker after unaligned white leader chunks without wrapping into IR lane")

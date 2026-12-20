@@ -10,6 +10,7 @@ import PakonUI
 import PakonImage
 import PakonProto
 import PakonScan
+import PakonSidecar
 
 @Suite("UI Screenshot Tests (Mock Scanner & Dark Mode Host)")
 @MainActor
@@ -50,8 +51,8 @@ struct UIScreenshotTests {
         return ctx.makeImage()!
     }
 
-    private static func writePNG(_ image: CGImage, to url: URL) throws {
-        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.png.identifier as CFString, 1, nil) else {
+    private static func writeImage(_ image: CGImage, type: UTType, to url: URL) throws {
+        guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             throw NSError(domain: "UIScreenshotTests", code: 1)
         }
         CGImageDestinationAddImage(dest, image, nil)
@@ -74,7 +75,7 @@ struct UIScreenshotTests {
         )
     }
 
-    @Test("Renders all 7 spaces with mock scanner & roll under Dark Mode host without white-on-white regressions")
+    @Test("Renders all 6 spaces with mock scanner & roll under Dark Mode host without white-on-white regressions")
     func renderAllScreensWithMockScanner() throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pakon-ui-test-\(UUID().uuidString)")
@@ -96,28 +97,83 @@ struct UIScreenshotTests {
         )
         paths.ensureDirectories()
 
-        // Seed realistic workspace files & EEPROM archive
-        let rawURL = paths.defaultWorkDir.appendingPathComponent("scan-c41-base8-20261217-180500.raw")
+        // Seed realistic workspace files, sidecars, planar roll, export orders & non-order folder
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("portra400-tokyo-20261217.raw")
         try Data(repeating: 0x42, count: 16384).write(to: rawURL)
+        try Sidecar.set(rawURL, section: .flat, value: ["film": "c41", "cols": 2000])
+        try Sidecar.set(rawURL, section: .crops, value: [
+            "rows": 12000,
+            "cols": 2000,
+            "boxes": [[400, 0, 3000, 2000], [3300, 0, 5900, 2000], [6200, 0, 8800, 2000], [9100, 0, 11700, 2000]]
+        ])
+        try Sidecar.set(rawURL, section: .edits, value: [
+            "colorEngine": "psi3",
+            "colourLock": false,
+            "anchorBlackPoint": false,
+            "dxFilmOverride": "Portra 400",
+            "frames": []
+        ])
 
-        let orderDir = paths.defaultWorkDir.appendingPathComponent("000001")
+        let bwRawURL = paths.defaultWorkDir.appendingPathComponent("trix400-street-20261216.raw")
+        try Data(repeating: 0x33, count: 8192).write(to: bwRawURL)
+        try Sidecar.set(bwRawURL, section: .film, value: "bw")
+        try Sidecar.set(bwRawURL, section: .edits, value: [
+            "colorEngine": "psi3",
+            "colourLock": false,
+            "anchorBlackPoint": false,
+            "dxFilmOverride": "Tri-X 400",
+            "frames": []
+        ])
+        let dummyBoxes36 = (0..<36).map { i in [600 + i * 2400, 0, 2800 + i * 2400, 2000] }
+        try Sidecar.set(bwRawURL, section: .crops, value: [
+            "rows": 90000,
+            "cols": 2000,
+            "boxes": dummyBoxes36
+        ])
+
+        let planarDir = paths.defaultWorkDir.appendingPathComponent("ilford-hp5-planar")
+        try FileManager.default.createDirectory(at: planarDir, withIntermediateDirectories: true)
+        for i in 1...4 {
+            try Data(repeating: 0x24, count: 512).write(to: planarDir.appendingPathComponent("frame_\(i).raw"))
+        }
+
+        // Unrelated non-order folder should be filtered out by AppState.isExportOrderDirectory
+        let nonOrderDir = paths.defaultWorkDir.appendingPathComponent("scratch_notes")
+        try FileManager.default.createDirectory(at: nonOrderDir, withIntermediateDirectories: true)
+        try Data("notes".utf8).write(to: nonOrderDir.appendingPathComponent("notes.txt"))
+
+        let orderDir = paths.defaultWorkDir.appendingPathComponent("tokyo-portra-01")
         try FileManager.default.createDirectory(at: orderDir.appendingPathComponent("jpeg"), withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: orderDir.appendingPathComponent("raw"), withIntermediateDirectories: true)
         let csURL = orderDir.appendingPathComponent("contact_sheet.jpg")
-        try Self.writePNG(Self.makeGradientCGImage(width: 960, height: 320, seed: 2), to: csURL)
+        try Self.writeImage(Self.makeGradientCGImage(width: 960, height: 320, seed: 2), type: .jpeg, to: csURL)
+        for i in 1...4 {
+            try Data(repeating: 0xFF, count: 256).write(to: orderDir.appendingPathComponent(String(format: "jpeg/frame_%02d.jpg", i)))
+            try Data(repeating: 0xAA, count: 256).write(to: orderDir.appendingPathComponent(String(format: "raw/frame_%02d.dng", i)))
+        }
+
+        let orderDir2 = paths.defaultWorkDir.appendingPathComponent("000002")
+        try FileManager.default.createDirectory(at: orderDir2.appendingPathComponent("jpeg"), withIntermediateDirectories: true)
+        try Self.writeImage(Self.makeGradientCGImage(width: 960, height: 320, seed: 3), type: .jpeg, to: orderDir2.appendingPathComponent("contact_sheet.jpg"))
+        for i in 1...6 {
+            try Data(repeating: 0xEE, count: 128).write(to: orderDir2.appendingPathComponent(String(format: "jpeg/frame_%02d.jpg", i)))
+        }
 
         let eepromArchive = paths.eepromDir.appendingPathComponent("F135plus-16421-20261217-180000")
         try FileManager.default.createDirectory(at: eepromArchive, withIntermediateDirectories: true)
         try Data(repeating: 0, count: 398).write(to: eepromArchive.appendingPathComponent(EEPROMReader.filename(for: "sectionA_primary")))
-        try Data(repeating: 0x11, count: 2048).write(to: eepromArchive.appendingPathComponent("calibration-c41-base8.bin"))
+        try Data(repeating: 0x11, count: 2048).write(to: eepromArchive.appendingPathComponent("calibration-c41-base16.bin"))
 
         let app = AppState(paths: paths)
+        app.settings.exportDir = paths.defaultWorkDir.path
+        app.settings.audioCuesEnabled = true
+        app.saveSettings()
         try app.settingsStore.appendFirmwareLoad(
             FirmwareLoadRecord(scannerModel: "F-135+", serial: 16421, source: "PknLdr.hex+Pakon7.hex", kind: "hex", sha256: "a1b2c3d4e5f60718293a4b5c")
         )
         app.refreshWorkDirListings()
 
-        let liveStrip = Self.makeGradientCGImage(width: 1120, height: 180, seed: 0)
+        let liveStrip = Self.makeGradientCGImage(width: 1400, height: 280, seed: 0)
         let previewStrip = Self.makeGradientCGImage(width: 1200, height: 220, seed: 1)
         let frameImgs: [Int: CGImage] = [
             0: Self.makeGradientCGImage(width: 480, height: 320, seed: 0),
@@ -156,7 +212,7 @@ struct UIScreenshotTests {
         )
         let boxes = mockMeta.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
         let edits = [
-            FrameEdit(adjust: Adjust(red: 25, green: 0, blue: -25, brightness: 50, contrast: 25, sharpness: 67, saturation: 1, tone: .none)),
+            FrameEdit(adjust: Adjust(red: 40, green: -20, blue: 15, brightness: 30, contrast: 25, sharpness: 67, saturation: 2, tone: .none)),
             FrameEdit(),
             FrameEdit(orient: Orient(rotate: 90)),
             FrameEdit(skip: true),
@@ -181,14 +237,18 @@ struct UIScreenshotTests {
             exportedOrderDir: orderDir,
             contactSheetURL: csURL
         )
+        app.roll.dxFilmOverride = "Kodak Portra 400"
+        app.roll.dxIsoOverride = "400"
+        app.roll.exportOrderName = "tokyo-portra-01"
 
-        // 1. Home (Warm mock scanner)
+        // 1. Home (Resume Active Roll banner + Recent Scans + Recent Export Orders)
         app.scanner.applyMockState(
             presence: .warm(bus: "0x01100000", address: 2, model: .f135Plus, serial: 16421, foreignFirmware: false),
             statusText: "Ready",
             logs: mockLogs,
             liveImage: liveStrip,
-            eepromArchives: [eepromArchive]
+            eepromArchives: [eepromArchive],
+            calibrationStatus: .cached(ageMinutes: 12, refreshDue: false)
         )
         app.space = .home
         let mHome = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("01_home.png"))
@@ -202,34 +262,36 @@ struct UIScreenshotTests {
             statusText: "Bootloader detected — load firmware",
             logs: ["usb enumerate: 1 device(s) [0f05:f100@0x01100000:1]"],
             liveImage: nil,
-            eepromArchives: [eepromArchive]
+            eepromArchives: [eepromArchive],
+            calibrationStatus: .unavailable
         )
         app.space = .scan
         let mScanCold = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("02_scan_cold.png"))
         #expect(mScanCold.darkInkRatio > 0.02)
         #expect(mScanCold.topControlsInkRatio > 0.015)
 
-        // 3. Scan (Warm + Live Strip — direct regression test for white-on-white controls)
+        // 3. Scan (Live scanning telemetry, DX badge, cal badge, taller live strip, collapsed Hardware Log)
         app.scanner.applyMockState(
             presence: .warm(bus: "0x01100000", address: 2, model: .f135Plus, serial: 16421, foreignFirmware: false),
-            statusText: "Ready",
+            operation: .scanning,
+            statusText: "Scanning film...",
             logs: mockLogs,
             liveImage: liveStrip,
-            eepromArchives: [eepromArchive]
+            eepromArchives: [eepromArchive],
+            scanPhase: .scanning,
+            calibrationStatus: .cached(ageMinutes: 12, refreshDue: false),
+            liveDxLabel: "DX: Portra 400",
+            scanBytesWritten: 48_549_888,
+            scanRowsApprox: 14_200,
+            scanStripCount: 2
         )
         app.space = .scan
-        let mScanWarm = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("03_scan_warm_live.png"))
-        #expect(mScanWarm.darkInkRatio > 0.025)
-        #expect(mScanWarm.topControlsInkRatio > 0.02)
-        #expect(mScanWarm.accentRatio > 0.008)
+        let mScanLive = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("03_scan_live.png"))
+        #expect(mScanLive.darkInkRatio > 0.025)
+        #expect(mScanLive.topControlsInkRatio > 0.02)
+        #expect(mScanLive.accentRatio > 0.008)
 
-        // 4. Process
-        app.space = .process
-        let mProcess = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("04_process.png"))
-        #expect(mProcess.darkInkRatio > 0.02)
-        #expect(mProcess.accentRatio > 0.008)
-
-        // 5. Frames (test realistic 36-frame Base-8 strip proportions: 95569 x 1500)
+        // 4. Frames (36-frame Base-16 strip with boxes starting past leader so #1 is visible)
         let wideStrip = Self.makeGradientCGImage(width: 11946, height: 187, seed: 1)
         let boxes36 = (0..<36).map { i -> [Int] in
             let r0 = 6654 + i * 2450
@@ -261,7 +323,7 @@ struct UIScreenshotTests {
             contactSheetURL: csURL
         )
         app.space = .frames
-        let mFrames = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("05_frames.png"))
+        let mFrames = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("04_frames.png"))
         #expect(mFrames.darkInkRatio > 0.01)
         #expect(mFrames.accentRatio > 0.002)
 
@@ -278,20 +340,86 @@ struct UIScreenshotTests {
             exportedOrderDir: orderDir,
             contactSheetURL: csURL
         )
+        app.roll.dxFilmOverride = "Kodak Portra 400"
+        app.roll.dxIsoOverride = "400"
+        app.roll.exportOrderName = "tokyo-portra-01"
+        app.roll.adjustViewMode = .roll
 
-        // 6. Adjust
+        // 5. Adjust (bipolar sliders, histogram, separated Roll Settings)
         app.space = .adjust
-        let mAdjust = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("06_adjust_roll.png"))
+        let mAdjust = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("05_adjust.png"))
         #expect(mAdjust.darkInkRatio > 0.02)
         #expect(mAdjust.accentRatio > 0.005)
 
-        // 7. Export
+        // 6. Adjust Panoramic (2.7:1 aspect-aware gridLayout)
+        let panoBoxes = (0..<8).map { i -> FrameBox in
+            let r0 = 400 + i * 5800
+            return FrameBox(r0: r0, c0: 0, r1: r0 + 5400, c1: 2000)
+        }
+        let panoMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon_pano.npy"),
+            ir: true,
+            rows: 48000,
+            cols: 2000,
+            previewScale: 4,
+            previewRows: 220,
+            previewCols: 1200,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: panoBoxes.map(\.asArray),
+            oem: true,
+            preview: paths.tempDir.appendingPathComponent("preview_pano.jpg")
+        )
+        let panoImgs: [Int: CGImage] = Dictionary(uniqueKeysWithValues: (0..<8).map { i in
+            (i, Self.makeGradientCGImage(width: 540, height: 200, seed: i))
+        })
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: panoMeta,
+            previewStripImage: previewStrip,
+            boxes: panoBoxes,
+            frameEdits: (0..<8).map { _ in FrameEdit() },
+            adjustImages: panoImgs,
+            exportedFrames: exported,
+            exportedOrderDir: orderDir,
+            contactSheetURL: csURL
+        )
+        app.roll.format = .pano
+        app.roll.adjustViewMode = .roll
+        let mAdjustPano = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("06_adjust_pano.png"))
+        #expect(mAdjustPano.darkInkRatio > 0.02)
+        #expect(mAdjustPano.accentRatio > 0.005)
+
+        // Restore 4-frame roll for Export
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: mockMeta,
+            previewStripImage: previewStrip,
+            boxes: boxes,
+            frameEdits: edits,
+            adjustImages: frameImgs,
+            exportedFrames: exported,
+            exportedOrderDir: orderDir,
+            contactSheetURL: csURL
+        )
+        app.roll.format = .full
+        app.roll.dxFilmOverride = "Kodak Portra 400"
+        app.roll.dxIsoOverride = "400"
+        app.roll.exportOrderName = "tokyo-portra-01"
+
+        // 7. Export (2-column top layout with Contact Sheet visible above the fold)
         app.space = .export
         let mExport = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("07_export.png"))
         #expect(mExport.darkInkRatio > 0.02)
         #expect(mExport.accentRatio > 0.002)
 
-        // 8. Settings
+        // 8. Settings (Export Directory + Audio Cues toggle)
+        let customExportDir = root.appendingPathComponent("custom-exports")
+        try FileManager.default.createDirectory(at: customExportDir, withIntermediateDirectories: true)
+        app.settings.exportDir = customExportDir.path
+        app.settings.audioCuesEnabled = true
+        app.saveSettings()
         app.space = .settings
         let mSettings = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("08_settings.png"))
         #expect(mSettings.darkInkRatio > 0.02)
