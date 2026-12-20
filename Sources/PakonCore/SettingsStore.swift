@@ -77,6 +77,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var audioCuesEnabled: Bool
     public var batchScanStayInScan: Bool
     public var theme: String
+    public var autoGradeFlavor: String
 
     public init(
         workDir: String = "",
@@ -93,7 +94,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         jpegQuality: Int = 95,
         audioCuesEnabled: Bool = true,
         batchScanStayInScan: Bool = false,
-        theme: String = AppTheme.defaultTheme.rawValue
+        theme: String = AppTheme.defaultTheme.rawValue,
+        autoGradeFlavor: String = AutoGrade.Flavor.pakon.rawValue
     ) {
         self.workDir = workDir
         self.exportDir = exportDir
@@ -110,6 +112,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.audioCuesEnabled = audioCuesEnabled
         self.batchScanStayInScan = batchScanStayInScan
         self.theme = theme
+        self.autoGradeFlavor = autoGradeFlavor
     }
 
     public init(from decoder: Decoder) throws {
@@ -129,6 +132,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.audioCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioCuesEnabled) ?? true
         self.batchScanStayInScan = try c.decodeIfPresent(Bool.self, forKey: .batchScanStayInScan) ?? false
         self.theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? AppTheme.defaultTheme.rawValue
+        self.autoGradeFlavor = try c.decodeIfPresent(String.self, forKey: .autoGradeFlavor) ?? AutoGrade.Flavor.pakon.rawValue
+    }
+
+    public var resolvedAutoGradeFlavor: AutoGrade.Flavor {
+        AutoGrade.Flavor.fromStored(autoGradeFlavor)
     }
 
     private static func resolvePath(_ raw: String?) -> String? {

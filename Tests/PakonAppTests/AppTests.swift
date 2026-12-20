@@ -1544,7 +1544,7 @@ struct AppTests {
     }
 
     @MainActor
-    @Test("changeFilmKind updates Scratch Removal (useICE / icePreviewEnabled) for .bw, .bwc41, and restores lastIce for .c41")
+    @Test("changeFilmKind updates Scratch Removal (useICE / effectivePreviewICE) for .bw, .bwc41, and restores lastIce for .c41")
     func changeFilmKindUpdatesScratchRemovalDefaults() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1556,23 +1556,51 @@ struct AppTests {
 
         let app = AppState(paths: paths, configureSharedLogger: false)
         #expect(app.roll.useICE == true)
+        #expect(app.roll.effectivePreviewICE == false) // no roll meta with IR loaded yet
 
         app.roll.changeFilmKind(.bw)
         #expect(app.roll.film == .bw)
         #expect(app.roll.useICE == false)
-        #expect(app.roll.icePreviewEnabled == false)
+        #expect(app.roll.effectivePreviewICE == false)
 
         app.roll.changeFilmKind(.bwc41)
         #expect(app.roll.film == .bwc41)
         #expect(app.roll.useICE == true)
 
-        app.roll.icePreviewEnabled = true
         app.roll.changeFilmKind(.bw)
         #expect(app.roll.useICE == false)
-        #expect(app.roll.icePreviewEnabled == false)
+        #expect(app.roll.effectivePreviewICE == false)
 
         app.roll.changeFilmKind(.c41)
         #expect(app.roll.film == .c41)
         #expect(app.roll.useICE == true)
+    }
+
+    @Test("AppSettings autoGradeFlavor defaults to .pakon and round-trips all 5 flavors")
+    func autoGradeFlavorSettingsRoundTrip() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(paths: paths)
+
+        // Missing key defaults to .pakon
+        let partial = Data(#"{"lastFilm":"c41"}"#.utf8)
+        let decodedPartial = try JSONDecoder().decode(AppSettings.self, from: partial)
+        #expect(decodedPartial.autoGradeFlavor == "pakon")
+        #expect(decodedPartial.resolvedAutoGradeFlavor == .pakon)
+
+        // Unknown value falls back to .pakon
+        let invalid = Data(#"{"autoGradeFlavor":"nonexistent_lab"}"#.utf8)
+        let decodedInvalid = try JSONDecoder().decode(AppSettings.self, from: invalid)
+        #expect(decodedInvalid.resolvedAutoGradeFlavor == .pakon)
+
+        #expect(AutoGrade.Flavor.allCases.count == 5)
+        for flavor in AutoGrade.Flavor.allCases {
+            var s = store.loadSettings()
+            s.autoGradeFlavor = flavor.rawValue
+            try store.saveSettings(s)
+            let reloaded = store.loadSettings()
+            #expect(reloaded.autoGradeFlavor == flavor.rawValue)
+            #expect(reloaded.resolvedAutoGradeFlavor == flavor)
+        }
     }
 }

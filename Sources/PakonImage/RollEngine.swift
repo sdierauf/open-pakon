@@ -973,6 +973,14 @@ public final class RollPreviewer {
         let colourLocked: Bool
     }
 
+    private struct IceCacheKey: Hashable {
+        let index: Int
+        let r0: Int
+        let c0: Int
+        let r1: Int
+        let c1: Int
+    }
+
     private struct PostNraKey: Hashable {
         let index: Int
         let r0: Int
@@ -981,6 +989,7 @@ public final class RollPreviewer {
         let c1: Int
         let useNra: Bool
         let isBig: Bool
+        let useICE: Bool
     }
 
     private struct UnorientedCacheKey: Hashable {
@@ -998,9 +1007,9 @@ public final class RollPreviewer {
 
     private let lock = NSLock()
     private let bigCache = LruCache<BigCacheKey, (ImageU16, ImageU8?, [Float]?)>(capacity: 4)
-    private let postNraCache = LruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(capacity: 6)
+    private let postNraCache = LruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(capacity: 8)
     private let unorientedCache = LruCache<UnorientedCacheKey, ImageU8>(capacity: 6)
-    private let iceCropCache = LruCache<BigCacheKey, ImageU16>(capacity: 3)
+    private let iceCropCache = LruCache<IceCacheKey, ImageU16>(capacity: 6)
     private var mappedIrRibbon: NpyArray?
     private var smallParts: [ImageU16] = []
     private let smallBoxes: [(Int, Int, Int, Int)]
@@ -1080,18 +1089,6 @@ public final class RollPreviewer {
         if original {
             let part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
             unoriented = Output.toU8(.rgb(part))
-        } else if effectiveICE {
-            let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop, colourLocked: colourLocked)
-            let part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
-            let decisions: HqParams?
-            if isBig, renderer.engine == .psi24 && !renderer.grey,
-               let bf = renderer.field(frameIndex: i, part: part, adj: nil) {
-                decisions = renderer.decisionsFrom(baseField: bf, width: part.cols, height: part.rows, adj: cleanedAdj)
-            } else {
-                decisions = fullDecisions[safe: i] ?? nil
-            }
-            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: decisions, film: film)
-            unoriented = rendered
         } else if renderer.oem != nil && renderer.engine != .psi24 && film != .slide {
             let postKey = PostNraKey(
                 index: i,
@@ -1100,7 +1097,8 @@ public final class RollPreviewer {
                 r1: crop.r1,
                 c1: crop.c1,
                 useNra: renderer.nra != nil,
-                isBig: isBig
+                isBig: isBig,
+                useICE: effectiveICE
             )
             lock.lock()
             let cachedBase = postNraCache.get(postKey)
@@ -1110,7 +1108,13 @@ public final class RollPreviewer {
             if let hit = cachedBase {
                 entry = hit
             } else {
-                let part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
+                let part: ImageU16
+                if effectiveICE {
+                    let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
+                    part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
+                } else {
+                    part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
+                }
                 let oem = renderer.oem!
                 let base = Colour.computePostNraBase(
                     rgb: part,
@@ -1132,6 +1136,18 @@ public final class RollPreviewer {
                 adj: cleanedAdj,
                 film: film
             )
+            unoriented = rendered
+        } else if effectiveICE {
+            let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
+            let part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
+            let decisions: HqParams?
+            if isBig, renderer.engine == .psi24 && !renderer.grey,
+               let bf = renderer.field(frameIndex: i, part: part, adj: nil) {
+                decisions = renderer.decisionsFrom(baseField: bf, width: part.cols, height: part.rows, adj: cleanedAdj)
+            } else {
+                decisions = fullDecisions[safe: i] ?? nil
+            }
+            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: decisions, film: film)
             unoriented = rendered
         } else if isBig {
             let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
@@ -1176,14 +1192,13 @@ public final class RollPreviewer {
         return res
     }
 
-    private func loadCleanedFullCrop(index i: Int, crop: FrameCrop, colourLocked: Bool) throws -> ImageU16 {
-        let key = BigCacheKey(
+    private func loadCleanedFullCrop(index i: Int, crop: FrameCrop) throws -> ImageU16 {
+        let key = IceCacheKey(
             index: i,
             r0: crop.r0,
             c0: crop.c0,
             r1: crop.r1,
-            c1: crop.c1,
-            colourLocked: colourLocked
+            c1: crop.c1
         )
         lock.lock()
         if let cached = iceCropCache.get(key) {

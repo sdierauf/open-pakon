@@ -297,7 +297,13 @@ public final class RollManager: ObservableObject {
             }
         }
     }
-    @Published public var useICE: Bool = true
+    @Published public var useICE: Bool = true {
+        didSet {
+            if useICE != oldValue && !isRestoringEdits && previewer != nil {
+                refreshAllPreviews()
+            }
+        }
+    }
     @Published public var rawBorders: Bool = false
     @Published public var colourLock: Bool = false {
         didSet {
@@ -336,12 +342,10 @@ public final class RollManager: ObservableObject {
     @Published public var exportOrderName: String = ""
     @Published public var exportIntoRollFolder: Bool = false
     @Published public var jpegQuality: Int = 95
-    @Published public var icePreviewEnabled: Bool = false {
-        didSet {
-            if icePreviewEnabled != oldValue && !isRestoringEdits && previewer != nil {
-                refreshAllPreviews()
-            }
-        }
+    @Published public var autoGradeFlavor: AutoGrade.Flavor = .pakon
+
+    public var effectivePreviewICE: Bool {
+        useICE && (meta?.ir == true)
     }
     @Published public var showClippingOverlay: Bool = false
     @Published public var dxFilmOverride: String = "" {
@@ -504,6 +508,7 @@ public final class RollManager: ObservableObject {
         self.rawBorders = s.rawBorders
         self.colourLock = s.colourLock
         self.jpegQuality = s.jpegQuality
+        self.autoGradeFlavor = s.resolvedAutoGradeFlavor
     }
 
     public func clearTempDirAsync(full: Bool = true) {
@@ -755,7 +760,6 @@ public final class RollManager: ObservableObject {
                     self.film = resolvedFilm
                     if resolvedFilm == .bw {
                         self.useICE = false
-                        self.icePreviewEnabled = false
                     } else if resolvedFilm == .bwc41 {
                         self.useICE = true
                     } else {
@@ -1213,7 +1217,6 @@ public final class RollManager: ObservableObject {
 
         if newFilm == .bw {
             useICE = false
-            icePreviewEnabled = false
         } else if newFilm == .bwc41 {
             useICE = true
         } else if oldFilm.isGrey {
@@ -2107,7 +2110,7 @@ public final class RollManager: ObservableObject {
         let gen = counter.next()
         let expectedBox = boxes[index]
         let crop = makeFrameCrop(at: index)
-        let useIce = icePreviewEnabled
+        let useIce = effectivePreviewICE
         let nx = min(max(Double(normalizedPoint.x), 0.0), 1.0)
         let ny = min(max(Double(normalizedPoint.y), 0.0), 1.0)
 
@@ -2288,7 +2291,7 @@ public final class RollManager: ObservableObject {
         if let prev = previewer {
             guard boxes.indices.contains(index) else { return nil }
             let crop = makeFrameCrop(at: index)
-            let useIce = icePreview ?? icePreviewEnabled
+            let useIce = icePreview ?? effectivePreviewICE
             return try? prev.frameImageU8(index: index, size: size, crop: crop, original: original, icePreview: useIce)
         }
         guard let cg = original ? (originalAdjustImages[index] ?? adjustImages[index]) : adjustImages[index] else {
@@ -2352,7 +2355,7 @@ public final class RollManager: ObservableObject {
     public func previewImage(for index: Int, size: String = "big", original: Bool = false, icePreview: Bool? = nil) -> CGImage? {
         if let prev = previewer, boxes.indices.contains(index) {
             let crop = makeFrameCrop(at: index)
-            let useIce = icePreview ?? icePreviewEnabled
+            let useIce = icePreview ?? effectivePreviewICE
             return try? prev.frameCGImage(index: index, size: size, crop: crop, original: original, icePreview: useIce)
         }
         return original ? originalAdjustImages[index] : adjustImages[index]
@@ -2363,7 +2366,7 @@ public final class RollManager: ObservableObject {
             return displayImage(for: index)
         }
         let crop = makeFrameCrop(at: index)
-        let useIce = icePreview ?? icePreviewEnabled
+        let useIce = icePreview ?? effectivePreviewICE
         guard let u8 = try? prev.renderFullResForLoupe(index: index, crop: crop, icePreview: useIce) else {
             return nil
         }
@@ -2387,7 +2390,7 @@ public final class RollManager: ObservableObject {
             return
         }
         let crop = makeFrameCrop(at: index)
-        let useIce = icePreview ?? icePreviewEnabled
+        let useIce = icePreview ?? effectivePreviewICE
         previewQueue.async { [weak self] in
             guard counter.current() == gen else { return }
             guard let u8 = try? prev.renderFullResForLoupe(index: index, crop: crop, icePreview: useIce) else {
@@ -2664,7 +2667,7 @@ public final class RollManager: ObservableObject {
         let sessionGen = rollSessionGen
         let counter = previewGen
         let gen = counter.current()
-        let useIce = icePreviewEnabled
+        let useIce = effectivePreviewICE
 
         previewQueue.async { [weak self] in
             let streamer = TileBatchStreamer { batch in
@@ -2815,7 +2818,7 @@ public final class RollManager: ObservableObject {
 
     // MARK: - Auto Grade (NLP-Style Pooled Analysis)
 
-    public func autoGradeSelectedFrames(onComplete: (() -> Void)? = nil) {
+    public func autoGradeSelectedFrames(flavor: AutoGrade.Flavor? = nil, onComplete: (() -> Void)? = nil) {
         guard !isAutoGrading, !isBusy, let prev = previewer, !boxes.isEmpty else {
             return
         }
@@ -2824,6 +2827,10 @@ public final class RollManager: ObservableObject {
             .sorted()
         guard !indices.isEmpty else { return }
 
+        let activeFlavor = flavor ?? autoGradeFlavor
+        if autoGradeFlavor != activeFlavor {
+            autoGradeFlavor = activeFlavor
+        }
         let sessionGen = rollSessionGen
         let counter = autoGradeGen
         let gen = counter.next()
@@ -2839,7 +2846,7 @@ public final class RollManager: ObservableObject {
 
         isAutoGrading = true
         let t0 = Date()
-        AppLogger.shared.info("autoGrade start count=\(items.count) grey=\(isGrey)", category: "image")
+        AppLogger.shared.info("autoGrade start count=\(items.count) grey=\(isGrey) flavor=\(activeFlavor.rawValue)", category: "image")
 
         previewQueue.async { [weak self] in
             var statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: items.count)
@@ -2893,7 +2900,7 @@ public final class RollManager: ObservableObject {
                 }
             }
 
-            let grades = AutoGrade.solve(frames: analyzed, isGrey: isGrey)
+            let grades = AutoGrade.solve(frames: analyzed, isGrey: isGrey, flavor: activeFlavor)
             let dt = Date().timeIntervalSince(t0)
 
             DispatchQueue.main.async {

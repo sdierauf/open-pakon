@@ -2422,12 +2422,98 @@ struct ImageTests {
             #expect(res.red + res.green + res.blue == 0)
             #expect(res.red % 5 == 0 && res.green % 5 == 0 && res.blue % 5 == 0)
             #expect(res.brightness % 5 == 0 && res.contrast % 5 == 0)
-            #expect(res.red >= -180 && res.red <= 180)
-            #expect(res.green >= -180 && res.green <= 180)
-            #expect(res.blue >= -180 && res.blue <= 180)
-            #expect(res.brightness >= -220 && res.brightness <= 220)
-            #expect(res.contrast >= -90 && res.contrast <= 160)
-            #expect(res.saturation == 0 || res.saturation == 1)
+            #expect(res.red >= -200 && res.red <= 200)
+            #expect(res.green >= -200 && res.green <= 200)
+            #expect(res.blue >= -200 && res.blue <= 200)
+            #expect(res.brightness >= -180 && res.brightness <= 240)
+            #expect(res.contrast >= -60 && res.contrast <= 210)
+            #expect(res.saturation >= 0 && res.saturation <= 3)
         }
+    }
+
+    @Test func autoGradeFlavorsProduceDistinctLabSignatures() {
+        let img = Self.makeAutoGradeImage { x, y in
+            let t = Double(x + y) / 198.0
+            let v = UInt8(min(255, max(0, Int((45.0 + 165.0 * t).rounded()))))
+            return (v, v, v)
+        }
+        let stats = AutoGrade.analyze(image: img)
+
+        var byFlavor: [AutoGrade.Flavor: AutoGrade.Result] = [:]
+        for flavor in AutoGrade.Flavor.allCases {
+            let res = AutoGrade.solve(frames: [(index: 0, stats: stats)], isGrey: false, flavor: flavor)[0]!
+            #expect(res.red + res.green + res.blue == 0)
+            #expect(res.red % 5 == 0 && res.green % 5 == 0 && res.blue % 5 == 0)
+            #expect(res.brightness % 5 == 0 && res.contrast % 5 == 0)
+            #expect(res.saturation >= 1 && res.saturation <= 3)
+            #expect(res.red > 0) // warm bias on neutral image
+            byFlavor[flavor] = res
+
+            let bwRes = AutoGrade.solve(frames: [(index: 0, stats: stats)], isGrey: true, flavor: flavor)[0]!
+            #expect(bwRes.red == 0 && bwRes.green == 0 && bwRes.blue == 0)
+            #expect(bwRes.saturation == 0)
+        }
+
+        // Verify distinct lab signatures
+        #expect(byFlavor[.frontier]!.contrast > byFlavor[.noritsu]!.contrast)
+        #expect(byFlavor[.carmencita]!.brightness >= byFlavor[.nlp]!.brightness)
+        #expect(Set(byFlavor.values).count >= 4)
+    }
+
+    @Test func rollPreviewerIcePostNraCacheConsistency() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-ice-postnra-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let (rib, ribURL, crops) = try Self.makeSyntheticC41GradientRoll(
+            dir: dir,
+            redLow: 9000,
+            redHigh: 40000
+        )
+        // Build a synthetic 2D IR ribbon matching rib dimensions (uniform clean IR -> ICE leaves image intact)
+        let irURL = dir.appendingPathComponent("ir_ribbon.npy")
+        let irPlane = PlaneU16(rows: rib.rows, cols: rib.cols, data: [UInt16](repeating: 48000, count: rib.rows * rib.cols))
+        try Npy.writePlaneU16(irURL, irPlane)
+        let noiseURL = dir.appendingPathComponent("ir_noise.npy")
+        try Npy.writeF32(noiseURL, [Float](repeating: 0.0, count: rib.cols))
+
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), noFlat: true)
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            irRibbonURL: irURL,
+            irNoiseURL: noiseURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .c41,
+            engine: .psi24,
+            frames: crops,
+            dmin: [40000, 32000, 22000],
+            formats: [.jpeg],
+            useICE: true
+        )
+        let meta = RollMeta(
+            ribbon: ribURL,
+            irRibbon: irURL,
+            irNoise: noiseURL,
+            ir: true,
+            rows: rib.rows,
+            cols: rib.cols,
+            previewScale: 1,
+            previewRows: rib.rows,
+            previewCols: rib.cols,
+            dmin: [40000, 32000, 22000],
+            boxes: crops.map { [$0.r0, $0.c0, $0.r1, $0.c1] },
+            preview: ribURL
+        )
+        let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
+        let baseCrop = FrameCrop(r0: crops[0].r0, c0: crops[0].c0, r1: crops[0].r1, c1: crops[0].c1)
+        let gradedCrop = FrameCrop(r0: crops[0].r0, c0: crops[0].c0, r1: crops[0].r1, c1: crops[0].c1, adj: Adjust(brightness: 40, contrast: 30))
+
+        let imgBase = try prev.frameImageU8(index: 0, size: "small", crop: baseCrop, original: false, icePreview: true)
+        let imgGraded = try prev.frameImageU8(index: 0, size: "small", crop: gradedCrop, original: false, icePreview: true)
+        let imgBaseRepeat = try prev.frameImageU8(index: 0, size: "small", crop: baseCrop, original: false, icePreview: true)
+
+        #expect(imgBase.rows == imgGraded.rows && imgBase.cols == imgGraded.cols)
+        #expect(imgBase == imgBaseRepeat)
+        #expect(imgBase != imgGraded)
     }
 }

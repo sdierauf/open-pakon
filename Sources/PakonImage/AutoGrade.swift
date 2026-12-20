@@ -1,6 +1,127 @@
 import Foundation
 
 public enum AutoGrade {
+    public enum Flavor: String, CaseIterable, Identifiable, Codable, Sendable {
+        case pakon
+        case frontier
+        case noritsu
+        case nlp
+        case carmencita
+
+        public var id: String { rawValue }
+
+        public var displayName: String {
+            switch self {
+            case .pakon: return "Pakon"
+            case .frontier: return "Frontier"
+            case .noritsu: return "Noritsu"
+            case .nlp: return "NLP"
+            case .carmencita: return "Carmencita"
+            }
+        }
+
+        public var subtitle: String {
+            switch self {
+            case .pakon: return "Classic Kodak PSI minilab snap"
+            case .frontier: return "Fuji SP-3000 punchy contrast & golden-green pop"
+            case .noritsu: return "Noritsu HS-1800 airy open shadows & clean peach"
+            case .nlp: return "Negative Lab Pro crisp stretch & Auto-Warm"
+            case .carmencita: return "Carmencita Film Lab luminous warm editorial"
+            }
+        }
+
+        public static func fromStored(_ raw: String?) -> Flavor {
+            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
+                  let found = Flavor(rawValue: raw) else {
+                return .pakon
+            }
+            return found
+        }
+    }
+
+    private struct FlavorProfile {
+        let targetMid: Double
+        let hiCeiling: Double
+        let brightGain: Double
+        let warmBias: (r: Double, g: Double, b: Double)
+        let targetSpan: Double
+        let baseContrastBoost: Double
+        let maxContrast: Double
+        let baseSaturation: Int32
+        let vividSaturationThreshold: Double
+        let mutedSaturationThreshold: Double
+    }
+
+    private static func profile(for flavor: Flavor) -> FlavorProfile {
+        switch flavor {
+        case .pakon:
+            return FlavorProfile(
+                targetMid: 138.0,
+                hiCeiling: 253.0,
+                brightGain: 480.0,
+                warmBias: (r: 20.0, g: -5.0, b: -15.0),
+                targetSpan: 240.0,
+                baseContrastBoost: 40.0,
+                maxContrast: 210.0,
+                baseSaturation: 2,
+                vividSaturationThreshold: 0.42,
+                mutedSaturationThreshold: 0.16
+            )
+        case .frontier:
+            return FlavorProfile(
+                targetMid: 136.0,
+                hiCeiling: 254.0,
+                brightGain: 470.0,
+                warmBias: (r: 10.0, g: 10.0, b: -20.0),
+                targetSpan: 248.0,
+                baseContrastBoost: 85.0,
+                maxContrast: 250.0,
+                baseSaturation: 2,
+                vividSaturationThreshold: 0.46,
+                mutedSaturationThreshold: 0.22
+            )
+        case .noritsu:
+            return FlavorProfile(
+                targetMid: 142.0,
+                hiCeiling: 251.0,
+                brightGain: 490.0,
+                warmBias: (r: 15.0, g: -10.0, b: -5.0),
+                targetSpan: 232.0,
+                baseContrastBoost: 20.0,
+                maxContrast: 150.0,
+                baseSaturation: 1,
+                vividSaturationThreshold: 0.55,
+                mutedSaturationThreshold: 0.24
+            )
+        case .nlp:
+            return FlavorProfile(
+                targetMid: 135.0,
+                hiCeiling: 252.0,
+                brightGain: 475.0,
+                warmBias: (r: 15.0, g: 0.0, b: -15.0),
+                targetSpan: 244.0,
+                baseContrastBoost: 60.0,
+                maxContrast: 225.0,
+                baseSaturation: 2,
+                vividSaturationThreshold: 0.38,
+                mutedSaturationThreshold: 0.18
+            )
+        case .carmencita:
+            return FlavorProfile(
+                targetMid: 144.0,
+                hiCeiling: 254.0,
+                brightGain: 500.0,
+                warmBias: (r: 25.0, g: -5.0, b: -20.0),
+                targetSpan: 240.0,
+                baseContrastBoost: 50.0,
+                maxContrast: 200.0,
+                baseSaturation: 2,
+                vividSaturationThreshold: 0.52,
+                mutedSaturationThreshold: 0.20
+            )
+        }
+    }
+
     public struct FrameStats: Equatable, Sendable {
         public var y01: Double
         public var y02: Double
@@ -78,7 +199,7 @@ public enum AutoGrade {
         }
     }
 
-    public struct Result: Equatable, Sendable {
+    public struct Result: Equatable, Hashable, Sendable {
         public var red: Int32
         public var green: Int32
         public var blue: Int32
@@ -165,7 +286,7 @@ public enum AutoGrade {
         return min(max(snapped, range.lowerBound), range.upperBound)
     }
 
-    private static func snapZeroCenteredRGB(_ r: Double, _ g: Double, _ b: Double, limit: Int32 = 180) -> (Int32, Int32, Int32) {
+    private static func snapZeroCenteredRGB(_ r: Double, _ g: Double, _ b: Double, limit: Int32 = 200) -> (Int32, Int32, Int32) {
         let mean = (r + g + b) / 3.0
         let cr = min(max(r - mean, Double(-limit)), Double(limit))
         let cg = min(max(g - mean, Double(-limit)), Double(limit))
@@ -199,7 +320,6 @@ public enum AutoGrade {
                 let candidate = snapped[i] + step
                 if candidate < -limit || candidate > limit { continue }
                 let residual = Double(snapped[i]) - raw[i]
-                // Positive residual means snapped is above raw, good candidate for -5 step
                 let score = (step < 0) ? residual : -residual
                 if score > bestScore {
                     bestScore = score
@@ -426,11 +546,16 @@ public enum AutoGrade {
         )
     }
 
-    public static func solve(frames: [(index: Int, stats: FrameStats)], isGrey: Bool) -> [Int: Result] {
+    public static func solve(
+        frames: [(index: Int, stats: FrameStats)],
+        isGrey: Bool,
+        flavor: Flavor = .pakon
+    ) -> [Int: Result] {
         guard !frames.isEmpty else { return [:] }
         let n = frames.count
+        let p = profile(for: flavor)
 
-        // Step 3a: Pooled White Balance (color only)
+        // Pooled White Balance (color only)
         let pooledCastR: Double
         let pooledCastG: Double
         let pooledCastB: Double
@@ -448,67 +573,57 @@ public enum AutoGrade {
             pooledCastB = 0
         }
 
-        // Step 3b: Pooled Contrast
-        let targetSpan = isGrey ? 230.0 : 224.0
-        let maxContrast = isGrey ? 200.0 : 160.0
+        // Pooled Contrast — brighter, punchier lab curves (mild clipping OK)
+        let targetSpan = isGrey ? max(p.targetSpan, 240.0) : p.targetSpan
+        let maxContrast = isGrey ? max(p.maxContrast, 230.0) : p.maxContrast
         var rawContrasts = [Double](repeating: 0, count: n)
         for i in 0..<n {
             let s = frames[i].stats
             let span = max(24.0, s.y98 - s.y02)
-            var rawC: Double
-            if span < targetSpan {
-                rawC = ((targetSpan / span) - 1.0) * 620.0
-                if s.y99 >= 248.0 && s.y02 <= 10.0 {
-                    rawC *= 0.45
-                } else if s.y99 >= 248.0 {
-                    rawC *= 0.70
-                }
-            } else if s.y02 <= 3.0 && s.y98 >= 252.0 {
-                rawC = -45.0
-            } else {
-                rawC = 0.0
+            let spanStretch = (span < targetSpan) ? ((targetSpan / span) - 1.0) * 580.0 : 0.0
+            var rawC = p.baseContrastBoost + spanStretch
+            if s.y02 <= 2.0 && s.y98 >= 254.0 {
+                rawC = min(rawC, p.baseContrastBoost * 0.5)
             }
-            rawContrasts[i] = min(max(rawC, -90.0), maxContrast)
+            rawContrasts[i] = min(max(rawC, -60.0), maxContrast)
         }
         let pooledC = (n > 1) ? median(rawContrasts) : 0.0
 
         var solvedContrasts = [Int32](repeating: 0, count: n)
         for i in 0..<n {
             let effC = (n > 1) ? (0.38 * pooledC + 0.62 * rawContrasts[i]) : rawContrasts[i]
-            solvedContrasts[i] = snapTo5(effC, deadzone: 8.0, range: -90...Int32(maxContrast))
+            solvedContrasts[i] = snapTo5(effC, deadzone: 8.0, range: -60...Int32(maxContrast))
         }
 
-        // Step 3c: Pooled Density (brightness) with Highlight & Shadow Guardrails
-        var estY98s = [Double](repeating: 0, count: n)
+        // Pooled Density (brightness) — brighter target midtone, relaxed highlight guardrail (mild clipping OK)
         var rawBrights = [Double](repeating: 0, count: n)
-        let targetMid = 118.0
         for i in 0..<n {
             let s = frames[i].stats
             let effC = solvedContrasts[i]
             let slopeApprox = 1.0 + 0.65 * (Double(effC) / 2000.0)
             let estY02 = min(max(124.0 + (s.y02 - 124.0) * slopeApprox, 1.0), 254.0)
+            let estY95 = min(max(124.0 + (s.y95 - 124.0) * slopeApprox, 2.0), 255.0)
             let estY98 = min(max(124.0 + (s.y98 - 124.0) * slopeApprox, 2.0), 255.0)
             let estMid = min(max(124.0 + (s.y50 - 124.0) * slopeApprox, 4.0), 250.0)
-            estY98s[i] = estY98
 
-            let sceneMid = 0.55 * estMid + 0.45 * ((estY02 + estY98) * 0.5)
-            var rawB = 2.2 * log10(targetMid / max(sceneMid, 16.0)) * 450.0
+            let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
+            var rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
 
-            let maxSafeB = 2.2 * log10(244.0 / max(estY98, 24.0)) * 450.0
+            let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 45.0
             if rawB > maxSafeB {
-                rawB = min(rawB, max(maxSafeB, -20.0))
+                rawB = maxSafeB
             }
-            if s.y99 >= 253.0 && s.y50 > 135.0 {
-                rawB = min(rawB, -25.0)
+            if s.y99 >= 253.0 && estMid > 175.0 {
+                rawB = min(rawB, -20.0)
             }
-            if rawB < 0.0 && estY02 < 10.0 && estY98 < 238.0 {
-                rawB *= max(0.35, estY02 / 10.0)
+            if rawB < 0.0 && estY02 < 14.0 {
+                rawB *= 0.45
             }
-            rawBrights[i] = min(max(rawB, -220.0), 220.0)
+            rawBrights[i] = min(max(rawB, -180.0), 240.0)
         }
         let pooledB = (n > 1) ? median(rawBrights) : 0.0
 
-        // Step 3d: Pooled saturation metric
+        // Pooled saturation metric
         let pooledC85 = (!isGrey && n > 1) ? median(frames.map(\.stats.c85)) : 0.0
 
         var results: [Int: Result] = [:]
@@ -551,25 +666,35 @@ public enum AutoGrade {
                     effCastG = bG * 0.80
                     effCastB = bB * 0.80
                 }
-                let rgb = snapZeroCenteredRGB(-effCastR * 1100.0, -effCastG * 1100.0, -effCastB * 1100.0, limit: 180)
+                let rgb = snapZeroCenteredRGB(
+                    -effCastR * 1100.0 + p.warmBias.r,
+                    -effCastG * 1100.0 + p.warmBias.g,
+                    -effCastB * 1100.0 + p.warmBias.b,
+                    limit: 200
+                )
                 red = rgb.0
                 green = rgb.1
                 blue = rgb.2
             }
 
             let effC = solvedContrasts[i]
-            var effB = (n > 1) ? (0.30 * pooledB + 0.70 * rawBrights[i]) : rawBrights[i]
-            if estY98s[i] >= 246.0 && effB > 0.0 {
-                effB = 0.0
-            }
-            let brightness = snapTo5(effB, deadzone: 8.0, range: -220...220)
+            let effB = (n > 1) ? (0.30 * pooledB + 0.70 * rawBrights[i]) : rawBrights[i]
+            let brightness = snapTo5(effB, deadzone: 8.0, range: -180...240)
 
             let saturation: Int32
             if isGrey {
                 saturation = 0
             } else {
                 let effC85 = (n > 1) ? (0.5 * pooledC85 + 0.5 * s.c85) : s.c85
-                saturation = (effC85 < 0.19 && effC < 110) ? 1 : 0
+                let rawSat: Int32
+                if effC85 < p.mutedSaturationThreshold {
+                    rawSat = min(3, p.baseSaturation + 1)
+                } else if effC85 > p.vividSaturationThreshold {
+                    rawSat = max(1, p.baseSaturation - 1)
+                } else {
+                    rawSat = p.baseSaturation
+                }
+                saturation = min(max(rawSat, 0), 3)
             }
 
             results[item.index] = Result(

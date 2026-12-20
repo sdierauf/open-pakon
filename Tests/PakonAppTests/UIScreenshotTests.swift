@@ -543,7 +543,7 @@ struct UIScreenshotTests {
             if theme.isDark {
                 #expect(mAdjust.darkInkRatio > 0.45)
             } else {
-                #expect(mAdjust.darkInkRatio < 0.35)
+                #expect(mAdjust.darkInkRatio > 0.15 && mAdjust.darkInkRatio < 0.65)
             }
         }
     }

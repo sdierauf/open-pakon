@@ -2,6 +2,7 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import PakonCore
+import PakonImage
 import PakonUI
 
 @MainActor
@@ -83,19 +84,19 @@ private struct PakonCommands: Commands {
     }
 
     private var canUndo: Bool {
-        guard !isEditingText else { return false }
+        if isEditingText { return true }
         switch app.space {
-        case .frames: return roll.canUndoFrames
-        case .adjust: return roll.canUndoAdjust
+        case .frames: return !roll.isBusy && roll.canUndoFrames
+        case .adjust: return !roll.isBusy && roll.canUndoAdjust
         default: return false
         }
     }
 
     private var canRedo: Bool {
-        guard !isEditingText else { return false }
+        if isEditingText { return true }
         switch app.space {
-        case .frames: return roll.canRedoFrames
-        case .adjust: return roll.canRedoAdjust
+        case .frames: return !roll.isBusy && roll.canRedoFrames
+        case .adjust: return !roll.isBusy && roll.canRedoAdjust
         default: return false
         }
     }
@@ -243,9 +244,7 @@ private struct PakonCommands: Commands {
             .disabled(app.space != .home)
         }
 
-        CommandGroup(after: .undoRedo) {
-            Divider()
-
+        CommandGroup(replacing: .undoRedo) {
             Button("Undo") {
                 if NSApp.keyWindow?.firstResponder is NSTextView {
                     NSApp.sendAction(Selector(("undo:")), to: nil, from: nil)
@@ -284,6 +283,26 @@ private struct PakonCommands: Commands {
             }
             .keyboardShortcut("a", modifiers: [.command, .option])
             .disabled(!canAutoGrade)
+
+            Menu("Auto Grade Flavor") {
+                ForEach(AutoGrade.Flavor.allCases) { flavor in
+                    Toggle(
+                        flavor.displayName,
+                        isOn: Binding(
+                            get: { roll.autoGradeFlavor == flavor },
+                            set: { isOn in
+                                guard isOn else { return }
+                                roll.autoGradeFlavor = flavor
+                                app.settings.autoGradeFlavor = flavor.rawValue
+                                app.saveSettings()
+                                if app.space == .adjust && roll.canAutoGrade {
+                                    roll.autoGradeSelectedFrames(flavor: flavor)
+                                }
+                            }
+                        )
+                    )
+                }
+            }
 
             Divider()
 

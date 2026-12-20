@@ -139,12 +139,13 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
   - **Clip (`J`):** Highlights clipped shadows (blue) and blown-out highlights (red) in **1**-Up view.
   - **Loupe 100% (`Z`):** Inspect native 1:1 pixels (click and drag to pan).
   - **WB Dropper:** Click any neutral gray/white area in the image to auto-balance colour casts.
-  - **Scratch Removal:** Previews IR dust and scratch removal live in 1-Up (requires an IR channel in the scan). When **B&W** is selected, it reads **Scratch Removal (only for C-41 B&W)**.
+- **Neutral Dark Gray Stage:** Both **Frames** and **Adjust** surround your film with a dark neutral gray backdrop (`#2E2E2E` / `#212121`) for accurate perceptual colour and exposure grading across all themes.
+- **Always-on Scratch Removal Previews:** Digital ICE dust & scratch removal runs automatically in **Adjust** previews whenever the scan has an IR channel and **Scratch Removal** is enabled (cached at post-NRA stage so slider drags stay responsive).
 
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
 - **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider:
-  - **Auto (`⇧A` / `⌥⌘A`):** One-click NLP-style auto grading in the **Adjustments** header. When one frame is selected, it balances colour, density, and contrast for that frame (with conservative highlight/shadow guardrails). When multiple frames (or the entire roll via `⌘A`) are selected, it performs **pooled roll analysis**—estimating a shared white balance bias across all selected frames so colour stays cohesive across the roll while still adapting for real lighting shifts. Always analyzes the unadjusted baseline (so clicking **Auto** repeatedly is idempotent), preserves **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commits as a single undoable step (`⌘Z`).
+  - **Auto (`⇧A` / `⌥⌘A`) & 5 Lab Flavors:** Click **Auto** in the **Adjustments** header or pick one of five researched film-lab looks directly beneath it (**`Pakon`**, **`Frontier`**, **`Noritsu`**, **`NLP`**, **`Carmencita`** — also under **Roll → Auto Grade Flavor**). All flavors bias toward bright, slightly warm, saturated, punchy prints (allowing mild highlight clipping), pool white balance across all selected frames, remain idempotent on repeat clicks, preserve **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commit as a single `⌘Z` undo step.
   - **CYAN – RED** (`q` / `a`)
   - **MAGENTA – GREEN** (`w` / `s`)
   - **YELLOW – BLUE** (`e` / `d`)

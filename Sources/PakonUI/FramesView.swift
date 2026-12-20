@@ -490,6 +490,7 @@ public struct FramesView: View {
                         }
                         .frame(minHeight: geo.size.height, alignment: .center)
                     }
+                    .background(Color(red: 0.18, green: 0.18, blue: 0.18))
                     .onAppear {
                         scrollInitialFrameIfNeeded(proxy: proxy, previewURL: m.preview)
                     }

@@ -87,7 +87,7 @@ private struct FrameTileView: View, Equatable {
     var body: some View {
         ZStack(alignment: .topLeading) {
             Rectangle()
-                .fill(BrutalTheme.ink.opacity(0.08))
+                .fill(Color(red: 0.13, green: 0.13, blue: 0.13))
 
             if let cg = image {
                 Image(decorative: cg, scale: 1.0)
@@ -103,6 +103,7 @@ private struct FrameTileView: View, Equatable {
                     .frame(width: width, height: height)
             } else {
                 ProgressView()
+                    .colorScheme(.dark)
                     .frame(width: width, height: height)
             }
 
@@ -147,7 +148,7 @@ private struct FrameTileView: View, Equatable {
         .frame(width: width, height: height)
         .overlay(
             Rectangle()
-                .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.border, lineWidth: isSelected ? 3 : 1.5)
+                .stroke(isSelected ? BrutalTheme.accent : Color(white: 0.30), lineWidth: isSelected ? 3 : 1.5)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onDoubleTap)
@@ -156,6 +157,8 @@ private struct FrameTileView: View, Equatable {
 }
 
 public struct AdjustView: View {
+    private static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
+    private static let frameWellBackdrop = Color(red: 0.13, green: 0.13, blue: 0.13)
     private static let viewShortcutCharacters = AdjustShortcut.handledCharacters
         .union(CharacterSet(charactersIn: "\\1240xXjJzZ"))
     private static let defaultEdit = FrameEdit()
@@ -218,7 +221,7 @@ public struct AdjustView: View {
         let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
         return [
             "\(idx)",
-            "\(roll.icePreviewEnabled)",
+            "\(roll.effectivePreviewICE)",
             "\(roll.colourLock)",
             "\(roll.engine.rawValue)",
             "\(roll.blackPoint)",
@@ -333,6 +336,7 @@ public struct AdjustView: View {
                 topBar
                 Divider().background(BrutalTheme.border)
                 stageArea
+                    .background(Self.stageNeutralBackdrop)
                 Divider().background(BrutalTheme.border)
                 bottomHintBar
             }
@@ -442,8 +446,24 @@ public struct AdjustView: View {
         guard !isEditingText else { return .ignored }
         let ch = press.characters.lowercased()
         if press.modifiers.contains(.command) {
-            if ch == "a" {
+            if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
+                return .ignored
+            }
+            let hasShift = press.modifiers.contains(.shift)
+            if ch == "a" && !hasShift {
                 roll.selectAllFrames()
+                return .handled
+            }
+            if ch == "z" && !hasShift {
+                if !roll.isBusy && roll.canUndoAdjust {
+                    roll.undoAdjust()
+                }
+                return .handled
+            }
+            if ch == "z" && hasShift {
+                if !roll.isBusy && roll.canRedoAdjust {
+                    roll.redoAdjust()
+                }
                 return .handled
             }
             return .ignored
@@ -623,19 +643,8 @@ public struct AdjustView: View {
                         local.isEyedropperMode.toggle()
                     }
                     .help("Click a neutral area to balance colour (1-Up mode)")
-
-                    let hasIR = (roll.meta?.ir == true)
-                    let scratchLabel = roll.film.isGrey ? "Scratch Removal (only for C-41 B&W)" : "Scratch Removal"
-                    compactToolButton(scratchLabel, active: roll.icePreviewEnabled && hasIR, disabled: !hasIR) {
-                        roll.icePreviewEnabled.toggle()
-                    }
-                    .help(hasIR
-                        ? (roll.film.isGrey
-                            ? "Preview IR scratch removal (only for C-41 B&W such as XP2 — leave off for silver B&W)"
-                            : "Preview IR dust & scratch removal")
-                        : "Requires IR channel in scan")
                 } else {
-                    Text("1-Up: Clip (J) · Loupe (Z) · WB Dropper · Scratch Removal")
+                    Text("1-Up: Clip (J) · Loupe (Z) · WB Dropper")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
                         .lineLimit(1)
@@ -646,7 +655,7 @@ public struct AdjustView: View {
                             RoundedRectangle(cornerRadius: 3)
                                 .stroke(BrutalTheme.tab, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
                         )
-                        .help("Switch to 1-Up view (press 1 or double-click a frame) to use Clip, Loupe, WB Dropper, and Preview ICE")
+                        .help("Switch to 1-Up view (press 1 or double-click a frame) to use Clip, Loupe, and WB Dropper")
                 }
 
                 Spacer()
@@ -734,7 +743,7 @@ public struct AdjustView: View {
                 } else {
                     Text("No frames available.")
                         .font(.system(size: 13, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(Color(white: 0.78))
                     BrutalButton("Go to Frames") { app.space = .frames }
                 }
             }
@@ -744,6 +753,7 @@ public struct AdjustView: View {
                 BrutalProgressBar(fraction: roll.progressFraction, label: roll.progressStep)
                     .frame(width: 320)
             }
+            .colorScheme(.dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let err = errorMessage, !hasAnyVisibleImage {
             VStack(spacing: 12) {
@@ -895,7 +905,7 @@ public struct AdjustView: View {
 
             ZStack {
                 Rectangle()
-                    .fill(BrutalTheme.ink.opacity(0.08))
+                    .fill(Self.frameWellBackdrop)
 
                 if let loupeCG = activeLoupeCG {
                     let imgW = CGFloat(loupeCG.width)
@@ -976,6 +986,7 @@ public struct AdjustView: View {
                     previewErrorCard(err)
                 } else {
                     ProgressView()
+                        .colorScheme(.dark)
                 }
             }
             .frame(width: availW, height: availH)
@@ -1152,10 +1163,46 @@ public struct AdjustView: View {
                         .disabled(autoDisabled)
                         .transaction { $0.animation = nil }
                         .help(selCount > 1
-                            ? "Auto-grade \(selCount) selected frames using pooled roll analysis (⇧A)"
-                            : "Auto-grade selected frame for balanced colour, density, and contrast (⇧A)")
+                            ? "Auto-grade \(selCount) selected frames with \(roll.autoGradeFlavor.displayName) look (⇧A)"
+                            : "Auto-grade selected frame with \(roll.autoGradeFlavor.displayName) look (⇧A)")
                     }) {
                         VStack(alignment: .leading, spacing: 2) {
+                            HStack(spacing: 3) {
+                                ForEach(AutoGrade.Flavor.allCases) { flavor in
+                                    let isSelected = roll.autoGradeFlavor == flavor
+                                    let isDisabled = roll.isAutoGrading || roll.isBusy
+                                    Button {
+                                        roll.autoGradeFlavor = flavor
+                                        app.settings.autoGradeFlavor = flavor.rawValue
+                                        app.saveSettings()
+                                        if roll.canAutoGrade {
+                                            roll.autoGradeSelectedFrames(flavor: flavor)
+                                        }
+                                        canvasFocused = true
+                                    } label: {
+                                        Text(flavor.displayName)
+                                            .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
+                                            .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
+                                            .lineLimit(1)
+                                            .minimumScaleFactor(0.75)
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.horizontal, 2)
+                                            .padding(.vertical, 3)
+                                            .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface2)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 2.5)
+                                                    .stroke(isSelected ? BrutalTheme.border : BrutalTheme.tab, lineWidth: isSelected ? 1.5 : 1)
+                                            )
+                                            .contentShape(Rectangle())
+                                    }
+                                    .buttonStyle(.plain)
+                                    .disabled(isDisabled)
+                                    .transaction { $0.animation = nil }
+                                    .help("\(flavor.displayName) — \(flavor.subtitle)")
+                                }
+                            }
+                            .padding(.bottom, 4)
+
                             bipolarFieldSlider(
                                 title: "CYAN – RED",
                                 shortcut: "q/a",
@@ -1672,7 +1719,7 @@ public struct AdjustView: View {
             local.loupePanOffset = .zero
             local.loupeDragStartOffset = .zero
         }
-        if !roll.icePreviewEnabled, !roll.showOriginal, let existing = roll.displayImage(for: idx) {
+        if !roll.showOriginal, let existing = roll.displayImage(for: idx) {
             roll.cancelLoupeRequests()
             local.loupeImage = existing
             local.loupeFrameIndex = idx
@@ -1705,7 +1752,7 @@ public struct AdjustView: View {
             return
         }
 
-        if roll.adjustViewMode == .one, local.isLoupeMode, !roll.icePreviewEnabled, !roll.showOriginal,
+        if roll.adjustViewMode == .one, local.isLoupeMode, !roll.showOriginal,
            let existing = roll.displayImage(for: idx),
            (local.loupeImage !== existing || local.loupeFrameIndex != idx || local.isLoupeLoading) {
             local.loupeImage = existing
