@@ -262,9 +262,9 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | `J` | Toggle clipping overlay (1-Up) |
 | `Z` | Toggle 100% Loupe (1-Up) |
 | `X` | Toggle Skip frame on export |
-| `Q` / `A` | Cyan – Red (+2.5 / −2.5 UI; ±25 internal) |
-| `W` / `S` | Magenta – Green (+2.5 / −2.5 UI; ±25 internal) |
-| `E` / `D` | Yellow – Blue (+2.5 / −2.5 UI; ±25 internal) |
+| `Q` / `A` | Cyan – Red (−2.5 Cyan / +2.5 Red UI; ±25 internal) |
+| `W` / `S` | Magenta – Green (−2.5 Magenta / +2.5 Green UI; ±25 internal) |
+| `E` / `D` | Yellow – Blue (−2.5 Yellow / +2.5 Blue UI; ±25 internal) |
 | `R` / `F` | Density (+2.5 / −2.5 UI; ±25 internal) |
 | `T` / `G` | Contrast (+2.5 / −2.5 UI; ±25 internal) |
 | `Y` / `H` | Saturation (+1 / −1) |

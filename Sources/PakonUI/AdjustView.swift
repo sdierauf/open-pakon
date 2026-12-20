@@ -19,12 +19,12 @@ public enum AdjustShortcut {
     @discardableResult
     public static func applyKey(_ key: String, to edit: inout FrameEdit) -> Bool {
         switch key.lowercased() {
-        case "q": edit.adjust.red = min(edit.adjust.red + 25, 500); return true
-        case "a": edit.adjust.red = max(edit.adjust.red - 25, -500); return true
-        case "w": edit.adjust.green = min(edit.adjust.green + 25, 500); return true
-        case "s": edit.adjust.green = max(edit.adjust.green - 25, -500); return true
-        case "e": edit.adjust.blue = min(edit.adjust.blue + 25, 500); return true
-        case "d": edit.adjust.blue = max(edit.adjust.blue - 25, -500); return true
+        case "q": edit.adjust.red = max(edit.adjust.red - 25, -500); return true
+        case "a": edit.adjust.red = min(edit.adjust.red + 25, 500); return true
+        case "w": edit.adjust.green = max(edit.adjust.green - 25, -500); return true
+        case "s": edit.adjust.green = min(edit.adjust.green + 25, 500); return true
+        case "e": edit.adjust.blue = max(edit.adjust.blue - 25, -500); return true
+        case "d": edit.adjust.blue = min(edit.adjust.blue + 25, 500); return true
         case "r": edit.adjust.brightness = min(edit.adjust.brightness + 25, 500); return true
         case "f": edit.adjust.brightness = max(edit.adjust.brightness - 25, -500); return true
         case "t": edit.adjust.contrast = min(edit.adjust.contrast + 25, 500); return true
@@ -1176,7 +1176,8 @@ public struct AdjustView: View {
                                 scaleToInternal: 10,
                                 nudgeInternalDelta: 10,
                                 isBipolar: true,
-                                tint: Color(red: 0.82, green: 0.18, blue: 0.15)
+                                tint: Color(red: 0.86, green: 0.22, blue: 0.18),
+                                negativeTint: Color(red: 0.00, green: 0.66, blue: 0.78)
                             )
                             bipolarFieldSlider(
                                 title: "MAGENTA – GREEN",
@@ -1187,7 +1188,8 @@ public struct AdjustView: View {
                                 scaleToInternal: 10,
                                 nudgeInternalDelta: 10,
                                 isBipolar: true,
-                                tint: Color(red: 0.16, green: 0.62, blue: 0.28)
+                                tint: Color(red: 0.16, green: 0.68, blue: 0.32),
+                                negativeTint: Color(red: 0.80, green: 0.18, blue: 0.64)
                             )
                             bipolarFieldSlider(
                                 title: "YELLOW – BLUE",
@@ -1198,7 +1200,8 @@ public struct AdjustView: View {
                                 scaleToInternal: 10,
                                 nudgeInternalDelta: 10,
                                 isBipolar: true,
-                                tint: Color(red: 0.18, green: 0.38, blue: 0.82)
+                                tint: Color(red: 0.20, green: 0.44, blue: 0.88),
+                                negativeTint: Color(red: 0.88, green: 0.68, blue: 0.06)
                             )
                             bipolarFieldSlider(
                                 title: "DENSITY",
@@ -1209,7 +1212,12 @@ public struct AdjustView: View {
                                 scaleToInternal: 10,
                                 nudgeInternalDelta: 10,
                                 isBipolar: true,
-                                tint: BrutalTheme.ink
+                                tint: BrutalTheme.isDark
+                                    ? Color(red: 0.90, green: 0.88, blue: 0.80)
+                                    : Color(red: 0.84, green: 0.66, blue: 0.18),
+                                negativeTint: BrutalTheme.isDark
+                                    ? Color(red: 0.36, green: 0.40, blue: 0.48)
+                                    : Color(red: 0.18, green: 0.20, blue: 0.24)
                             )
                             bipolarFieldSlider(
                                 title: "CONTRAST",
@@ -1220,7 +1228,8 @@ public struct AdjustView: View {
                                 scaleToInternal: 10,
                                 nudgeInternalDelta: 10,
                                 isBipolar: true,
-                                tint: BrutalTheme.ink
+                                tint: BrutalTheme.ink,
+                                negativeTint: BrutalTheme.muted
                             )
                             bipolarFieldSlider(
                                 title: "SATURATION",
@@ -1231,7 +1240,8 @@ public struct AdjustView: View {
                                 scaleToInternal: 1,
                                 nudgeInternalDelta: 1,
                                 isBipolar: true,
-                                tint: BrutalTheme.warn
+                                tint: Color(red: 0.90, green: 0.45, blue: 0.14),
+                                negativeTint: BrutalTheme.muted
                             )
                             bipolarFieldSlider(
                                 title: "SHARPNESS",
@@ -1492,7 +1502,8 @@ public struct AdjustView: View {
         scaleToInternal: Double,
         nudgeInternalDelta: Int,
         isBipolar: Bool,
-        tint: Color
+        tint: Color,
+        negativeTint: Color? = nil
     ) -> some View {
         let state = roll.selectionFieldState(for: field)
         let isMixed: Bool
@@ -1582,6 +1593,7 @@ public struct AdjustView: View {
                 isBipolar: isBipolar,
                 isMixed: isMixed,
                 accentColor: tint,
+                negativeColor: negativeTint,
                 onEditingChanged: { editing in
                     local.isScrubbing = editing
                     if editing {

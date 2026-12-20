@@ -422,15 +422,15 @@ struct AppTests {
     func adjustShortcutKeyMappingAndClamping() {
         var edit = FrameEdit()
         #expect(AdjustShortcut.applyKey("q", to: &edit))
-        #expect(edit.adjust.red == 25)
+        #expect(edit.adjust.red == -25)
         #expect(AdjustShortcut.applyKey("a", to: &edit))
         #expect(edit.adjust.red == 0)
         #expect(AdjustShortcut.applyKey("w", to: &edit))
-        #expect(edit.adjust.green == 25)
+        #expect(edit.adjust.green == -25)
         #expect(AdjustShortcut.applyKey("s", to: &edit))
         #expect(edit.adjust.green == 0)
         #expect(AdjustShortcut.applyKey("e", to: &edit))
-        #expect(edit.adjust.blue == 25)
+        #expect(edit.adjust.blue == -25)
         #expect(AdjustShortcut.applyKey("d", to: &edit))
         #expect(edit.adjust.blue == 0)
         #expect(AdjustShortcut.applyKey("r", to: &edit))
@@ -456,8 +456,11 @@ struct AppTests {
         #expect(edit.orient.flipV == true)
 
         // Clamping & unknown keys
-        edit.adjust.red = 500
+        edit.adjust.red = -500
         #expect(AdjustShortcut.applyKey("Q", to: &edit))
+        #expect(edit.adjust.red == -500)
+        edit.adjust.red = 500
+        #expect(AdjustShortcut.applyKey("A", to: &edit))
         #expect(edit.adjust.red == 500)
         edit.adjust.saturation = -5
         #expect(AdjustShortcut.applyKey("H", to: &edit))

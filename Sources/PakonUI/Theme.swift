@@ -540,6 +540,7 @@ public struct BrutalBipolarSlider: View {
     public let isBipolar: Bool
     public let isMixed: Bool
     public let accentColor: Color?
+    public let negativeColor: Color?
     public let onEditingChanged: ((Bool) -> Void)?
     public let onReset: (() -> Void)?
 
@@ -556,6 +557,7 @@ public struct BrutalBipolarSlider: View {
         isBipolar: Bool = true,
         isMixed: Bool = false,
         accentColor: Color? = nil,
+        negativeColor: Color? = nil,
         onEditingChanged: ((Bool) -> Void)? = nil,
         onReset: (() -> Void)? = nil
     ) {
@@ -565,6 +567,7 @@ public struct BrutalBipolarSlider: View {
         self.isBipolar = isBipolar
         self.isMixed = isMixed
         self.accentColor = accentColor
+        self.negativeColor = negativeColor
         self.onEditingChanged = onEditingChanged
         self.onReset = onReset
     }
@@ -576,6 +579,7 @@ public struct BrutalBipolarSlider: View {
         isBipolar: Bool = true,
         isMixed: Bool = false,
         accentColor: Color? = nil,
+        negativeColor: Color? = nil,
         onEditingChanged: ((Bool) -> Void)? = nil,
         onReset: (() -> Void)? = nil
     ) {
@@ -597,6 +601,7 @@ public struct BrutalBipolarSlider: View {
         self.isBipolar = isBipolar
         self.isMixed = isMixed
         self.accentColor = accentColor
+        self.negativeColor = negativeColor
         self.onEditingChanged = onEditingChanged
         self.onReset = onReset
     }
@@ -617,7 +622,9 @@ public struct BrutalBipolarSlider: View {
             let fillMaxX = max(originX, thumbCenterX)
             let fillWidth = max(0, fillMaxX - fillMinX)
 
-            let resolvedAccent = accentColor ?? BrutalTheme.accent
+            let resolvedPositive = accentColor ?? BrutalTheme.accent
+            let resolvedNegative = negativeColor ?? resolvedPositive
+            let activeFillColor = (isBipolar && clamped < 0) ? resolvedNegative : resolvedPositive
 
             ZStack(alignment: .leading) {
                 // Track + fill / mixed indicator
@@ -627,7 +634,7 @@ public struct BrutalBipolarSlider: View {
 
                     if !isMixed {
                         Rectangle()
-                            .fill(resolvedAccent)
+                            .fill(activeFillColor)
                             .frame(width: fillWidth, height: trackHeight)
                             .offset(x: fillMinX)
                     } else {
