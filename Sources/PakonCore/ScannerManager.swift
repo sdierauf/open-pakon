@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import CoreGraphics
 import Combine
 import PakonProto
@@ -50,6 +51,45 @@ public enum ScannerOperationKind: String, Sendable {
     case readingEeprom
 }
 
+public enum ScanPhase: String, Sendable {
+    case idle
+    case warmingLamp
+    case calibrating
+    case waitingForFilm
+    case scanning
+    case stripReady
+    case ejecting
+
+    public var displayLabel: String {
+        switch self {
+        case .idle: return "Idle"
+        case .warmingLamp: return "Lamp Warmup"
+        case .calibrating: return "Calibrating"
+        case .waitingForFilm: return "Feed Film"
+        case .scanning: return "Scanning"
+        case .stripReady: return "Strip Ready"
+        case .ejecting: return "Ejecting"
+        }
+    }
+}
+
+public enum CalibrationCacheStatus: Equatable, Sendable {
+    case cached(ageMinutes: Int, refreshDue: Bool)
+    case missing
+    case unavailable
+
+    public var displayLabel: String {
+        switch self {
+        case .cached(let mins, let refreshDue):
+            if refreshDue { return "Refresh due (\(mins)m ago)" }
+            if mins < 1 { return "Cal cached · just now" }
+            return "Cal cached · \(mins)m ago"
+        case .missing: return "Will calibrate"
+        case .unavailable: return "No EEPROM"
+        }
+    }
+}
+
 public struct LogLine: Identifiable, Sendable {
     public let id: UInt64
     public let text: String
@@ -75,6 +115,31 @@ public final class ScannerManager: ObservableObject {
     @Published public private(set) var statusText: String = "Scanner not connected"
     @Published public private(set) var lastScanURL: URL?
     @Published public private(set) var eepromArchives: [URL] = []
+    @Published public private(set) var scanPhase: ScanPhase = .idle
+    @Published public private(set) var scanBytesWritten: UInt64 = 0
+    @Published public private(set) var scanRowsApprox: Int = 0
+    @Published public private(set) var scanStripCount: Int = 0
+    @Published public private(set) var liveDxLabel: String? = nil
+    @Published public private(set) var calibrationStatus: CalibrationCacheStatus = .unavailable
+
+    @Published public var scanFilm: FilmKind = .c41 {
+        didSet {
+            if oldValue != scanFilm {
+                refreshCalibrationStatus()
+            }
+        }
+    }
+    @Published public var scanIr: Bool = true {
+        didSet {
+            if oldValue != scanIr {
+                refreshCalibrationStatus()
+            }
+        }
+    }
+    @Published public var scanStrips: Bool = false
+    @Published public var scanRecalibrate: Bool = false
+    @Published public var scanIgnoreLamp: Bool = false
+    @Published public var scanRollPrefix: String = ""
 
     public var liveImage: CGImage? { liveFrame?.image }
     public var liveSeq: UInt64 { liveFrame?.seq ?? 0 }
@@ -94,6 +159,7 @@ public final class ScannerManager: ObservableObject {
     private var lastLiveSeq: UInt64 = 0
     private var nextLogID: UInt64 = 0
     private var lastDeviceSig: String = "<uninitialized>"
+    private var playedWaitingCue = false
     private final class OpTracker: @unchecked Sendable {
         private let lock = NSLock()
         let group = DispatchGroup()
@@ -138,6 +204,9 @@ public final class ScannerManager: ObservableObject {
         self.paths = paths
         self.settingsStore = settingsStore
         self.transport = transport
+        let settings = settingsStore.loadSettings()
+        self.scanFilm = settings.filmKind
+        self.scanIr = settings.lastIce
         reloadArchives()
     }
 
@@ -170,6 +239,41 @@ public final class ScannerManager: ObservableObject {
 
     public func reloadArchives() {
         eepromArchives = RollEnv.archives(in: paths.eepromDir)
+        refreshCalibrationStatus()
+    }
+
+    public func refreshCalibrationStatus(film: FilmKind? = nil, base: UInt32 = 16, ir: Bool? = nil) {
+        let effectiveBase: UInt32 = 16
+        _ = base
+        let f = film ?? scanFilm
+        let useIr = ir ?? scanIr
+        guard let dir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir),
+              let eep = SessionOps.loadEepromArchive(dir) else {
+            calibrationStatus = .unavailable
+            return
+        }
+        guard let url = CalCache.path(dir: dir, film: f, base: effectiveBase, ir: useIr),
+              let rec = CalCache.load(
+                  from: url,
+                  serial: eep.serial,
+                  offset: UInt32(eep.base(.b16).offset),
+                  film: f,
+                  linePx: 0
+              ) else {
+            calibrationStatus = .missing
+            return
+        }
+        let now = Int64(Date().timeIntervalSince1970)
+        let action = CalCache.needed(now: now, when: rec.when, whenFull: rec.whenFull)
+        let ageMinutes = max(0, Int((now - rec.when) / 60))
+        switch action {
+        case .reuse:
+            calibrationStatus = .cached(ageMinutes: ageMinutes, refreshDue: false)
+        case .refresh:
+            calibrationStatus = .cached(ageMinutes: ageMinutes, refreshDue: true)
+        case .full:
+            calibrationStatus = .missing
+        }
     }
 
     public func appendLog(_ line: String) {
@@ -533,6 +637,7 @@ public final class ScannerManager: ObservableObject {
         strips: Bool,
         recalibrate: Bool = false,
         ignoreLamp: Bool = false,
+        rollNamePrefix: String? = nil,
         outputURL: URL? = nil,
         onComplete: ((URL) -> Void)? = nil
     ) {
@@ -543,12 +648,20 @@ public final class ScannerManager: ObservableObject {
         stopFlag = AtomicFlag(false)
         liveFrame = nil
         lastLiveSeq = 0
+        scanPhase = .idle
+        scanBytesWritten = 0
+        scanRowsApprox = 0
+        scanStripCount = 0
+        liveDxLabel = nil
+        playedWaitingCue = false
         statusText = "Preparing scan..."
         let tracker = opTracker
         tracker.enter()
 
-        let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase)
+        let effectivePrefix = rollNamePrefix ?? scanRollPrefix
+        let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase, prefix: effectivePrefix)
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let resourceRoot = paths.resourceRoot
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
         let flag = self.stopFlag
         let renderQueue = self.liveRenderQueue
@@ -589,6 +702,8 @@ public final class ScannerManager: ObservableObject {
                     self?.liveTimer?.invalidate()
                     self?.liveTimer = nil
                     self?.operation = .idle
+                    self?.scanPhase = .idle
+                    self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -599,6 +714,7 @@ public final class ScannerManager: ObservableObject {
                 return
             }
             tap.setNegMatrix(eep.negMatrix)
+            let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: resourceRoot))
             do {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
@@ -621,7 +737,40 @@ public final class ScannerManager: ObservableObject {
                     image: targetURL,
                     opt: opt,
                     stop: flag,
-                    tap: tap
+                    tap: tap,
+                    telemetry: { t in
+                        let nextPhase = Self.mapTelemetryPhase(t.phase)
+                        let stripCount = (t.phase == .stripComplete) ? (t.stripIndex + 1) : t.stripIndex
+                        let dxLabel: String? = t.dxFilm.map { (prod, gen) in
+                            if let info = prodTable.lookup(product: Int32(prod), generation: Int32(gen)),
+                               let name = info.name, !name.isEmpty {
+                                return name
+                            }
+                            return "DX \(prod)/\(gen)"
+                        }
+                        let bytes = t.bytesWritten
+                        let rows = t.rowsApprox
+                        Task { @MainActor [weak self] in
+                            guard let self else { return }
+                            self.scanPhase = nextPhase
+                            if bytes > self.scanBytesWritten {
+                                self.scanBytesWritten = bytes
+                            }
+                            if rows > self.scanRowsApprox {
+                                self.scanRowsApprox = rows
+                            }
+                            if stripCount > self.scanStripCount {
+                                self.scanStripCount = stripCount
+                            }
+                            if let dxLabel {
+                                self.liveDxLabel = dxLabel
+                            }
+                            if nextPhase == .waitingForFilm && !self.playedWaitingCue {
+                                self.playedWaitingCue = true
+                                self.playCueIfEnabled("Tink")
+                            }
+                        }
+                    }
                 ) { line in
                     Task { @MainActor [weak self] in
                         self?.appendLog(line)
@@ -635,8 +784,16 @@ public final class ScannerManager: ObservableObject {
                     category: "scan"
                 )
                 Task { @MainActor [weak self] in
-                    self?.lastScanURL = targetURL
-                    self?.statusText = "Scan complete (\(stats.written) bytes)"
+                    guard let self else { return }
+                    self.lastScanURL = targetURL
+                    if stats.written > self.scanBytesWritten {
+                        self.scanBytesWritten = stats.written
+                    }
+                    if stats.strips.count > self.scanStripCount {
+                        self.scanStripCount = stats.strips.count
+                    }
+                    self.statusText = "Scan complete (\(stats.written) bytes)"
+                    self.playCueIfEnabled("Glass")
                     onComplete?(targetURL)
                 }
             } catch {
@@ -670,6 +827,7 @@ public final class ScannerManager: ObservableObject {
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.operation = .idle
+                    self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -789,7 +947,13 @@ public final class ScannerManager: ObservableObject {
         statusText: String = "Ready",
         logs: [String] = [],
         liveImage: CGImage? = nil,
-        eepromArchives: [URL]? = nil
+        eepromArchives: [URL]? = nil,
+        scanPhase: ScanPhase = .idle,
+        calibrationStatus: CalibrationCacheStatus? = nil,
+        liveDxLabel: String? = nil,
+        scanBytesWritten: UInt64 = 0,
+        scanRowsApprox: Int = 0,
+        scanStripCount: Int = 0
     ) {
         self.presence = presence
         self.operation = operation
@@ -803,10 +967,45 @@ public final class ScannerManager: ObservableObject {
         if let eepromArchives {
             self.eepromArchives = eepromArchives
         }
+        self.scanPhase = scanPhase
+        if let calibrationStatus {
+            self.calibrationStatus = calibrationStatus
+        }
+        self.liveDxLabel = liveDxLabel
+        self.scanBytesWritten = scanBytesWritten
+        self.scanRowsApprox = scanRowsApprox
+        self.scanStripCount = scanStripCount
     }
 
-    private func defaultRawDestination(film: FilmKind, base: UInt32) -> URL {
-        let name = "scan-\(film.name)-base\(base)-\(Self.makeStampFormatter().string(from: Date())).raw"
+    nonisolated private static func mapTelemetryPhase(_ phase: ScanTelemetryPhase) -> ScanPhase {
+        switch phase {
+        case .warmingLamp: return .warmingLamp
+        case .calibrating: return .calibrating
+        case .waitingForFilm: return .waitingForFilm
+        case .scanning: return .scanning
+        case .stripComplete: return .stripReady
+        case .ejecting: return .ejecting
+        }
+    }
+
+    private func playCueIfEnabled(_ soundName: String) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
+              NSApp != nil,
+              settingsStore.loadSettings().audioCuesEnabled else {
+            return
+        }
+        NSSound(named: NSSound.Name(soundName))?.play()
+    }
+
+    private static func sanitizeRollPrefix(_ raw: String) -> String {
+        let allowed = CharacterSet.alphanumerics.union(CharacterSet(charactersIn: "-_"))
+        return String(String.UnicodeScalarView(raw.unicodeScalars.filter { allowed.contains($0) }))
+    }
+
+    private func defaultRawDestination(film: FilmKind, base: UInt32, prefix: String = "") -> URL {
+        let clean = Self.sanitizeRollPrefix(prefix)
+        let prefixPart = clean.isEmpty ? "" : "\(clean)-"
+        let name = "\(prefixPart)scan-\(film.name)-base\(base)-\(Self.makeStampFormatter().string(from: Date())).raw"
         return settingsStore.loadSettings().resolvedWorkDir.appendingPathComponent(name)
     }
 }
