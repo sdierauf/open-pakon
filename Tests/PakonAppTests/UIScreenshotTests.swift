@@ -66,8 +66,8 @@ struct UIScreenshotTests {
         size: CGSize = CGSize(width: 1280, height: 820),
         hostAppearance: NSAppearance.Name = .darkAqua,
         outURL: URL
-    ) throws -> TestRenderMetrics {
-        try TestWindowCapture.renderWindowScreenshot(
+    ) async throws -> TestRenderMetrics {
+        try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             size: size,
             hostAppearance: hostAppearance,
@@ -76,7 +76,7 @@ struct UIScreenshotTests {
     }
 
     @Test("Renders all 6 spaces with mock scanner & roll under Dark Mode host without white-on-white regressions")
-    func renderAllScreensWithMockScanner() throws {
+    func renderAllScreensWithMockScanner() async throws {
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pakon-ui-test-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -251,7 +251,7 @@ struct UIScreenshotTests {
             calibrationStatus: .cached(ageMinutes: 12, refreshDue: false)
         )
         app.space = .home
-        let mHome = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("01_home.png"))
+        let mHome = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("01_home.png"))
         #expect(mHome.width >= 1280 && mHome.height >= 820)
         #expect(mHome.darkInkRatio > 0.02)
         #expect(mHome.accentRatio > 0.002)
@@ -266,7 +266,7 @@ struct UIScreenshotTests {
             calibrationStatus: .unavailable
         )
         app.space = .scan
-        let mScanCold = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("02_scan_cold.png"))
+        let mScanCold = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("02_scan_cold.png"))
         #expect(mScanCold.darkInkRatio > 0.02)
         #expect(mScanCold.topControlsInkRatio > 0.015)
 
@@ -286,7 +286,7 @@ struct UIScreenshotTests {
             scanStripCount: 2
         )
         app.space = .scan
-        let mScanLive = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("03_scan_live.png"))
+        let mScanLive = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("03_scan_live.png"))
         #expect(mScanLive.darkInkRatio > 0.025)
         #expect(mScanLive.topControlsInkRatio > 0.02)
         #expect(mScanLive.accentRatio > 0.008)
@@ -323,7 +323,7 @@ struct UIScreenshotTests {
             contactSheetURL: csURL
         )
         app.space = .frames
-        let mFrames = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("04_frames.png"))
+        let mFrames = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("04_frames.png"))
         #expect(mFrames.darkInkRatio > 0.01)
         #expect(mFrames.accentRatio > 0.002)
 
@@ -347,7 +347,7 @@ struct UIScreenshotTests {
 
         // 5. Adjust (bipolar sliders, histogram, separated Roll Settings)
         app.space = .adjust
-        let mAdjust = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("05_adjust.png"))
+        let mAdjust = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("05_adjust.png"))
         #expect(mAdjust.darkInkRatio > 0.02)
         #expect(mAdjust.accentRatio > 0.005)
 
@@ -386,7 +386,7 @@ struct UIScreenshotTests {
         )
         app.roll.format = .pano
         app.roll.adjustViewMode = .roll
-        let mAdjustPano = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("06_adjust_pano.png"))
+        let mAdjustPano = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("06_adjust_pano.png"))
         #expect(mAdjustPano.darkInkRatio > 0.02)
         #expect(mAdjustPano.accentRatio > 0.005)
 
@@ -410,7 +410,7 @@ struct UIScreenshotTests {
 
         // 7. Export (2-column top layout with Contact Sheet visible above the fold)
         app.space = .export
-        let mExport = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("07_export.png"))
+        let mExport = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("07_export.png"))
         #expect(mExport.darkInkRatio > 0.02)
         #expect(mExport.accentRatio > 0.002)
 
@@ -421,7 +421,7 @@ struct UIScreenshotTests {
         app.settings.audioCuesEnabled = true
         app.saveSettings()
         app.space = .settings
-        let mSettings = try Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("08_settings.png"))
+        let mSettings = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("08_settings.png"))
         #expect(mSettings.darkInkRatio > 0.02)
         #expect(mSettings.accentRatio > 0.002)
     }

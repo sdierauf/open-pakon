@@ -234,7 +234,7 @@ struct ScannerE2ETests {
         app.scanner.refreshDevices(verbose: true)
         #expect(await TestWindowCapture.waitUntil(timeout: 5.0) { app.scanner.presence.isCold })
         app.space = .scan
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("01_scan_cold.png")
         ))
@@ -248,7 +248,7 @@ struct ScannerE2ETests {
         let eeprom = try #require(SessionOps.loadEepromArchive(archivedDir))
         #expect(eeprom.decodable)
 
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("02_scan_warm_ready.png")
         ))
@@ -276,7 +276,7 @@ struct ScannerE2ETests {
             app.scanner.liveSeq >= 780 || completedURL != nil
         }
         #expect(gotLive)
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             settleSeconds: 0.08,
             outURL: snapshotDir.appendingPathComponent("03_scan_live_streaming.png")
@@ -300,7 +300,7 @@ struct ScannerE2ETests {
         #expect(app.roll.inferredFilm == .c41)
         #expect(app.roll.film == .c41)
         app.space = .frames
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("04_frames_loaded.png")
         ))
@@ -314,7 +314,7 @@ struct ScannerE2ETests {
             prescanDone && app.roll.meta != nil && !app.roll.isBusy
         })
         app.space = .frames
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("05_frames_autoframed.png")
         ))
@@ -334,7 +334,7 @@ struct ScannerE2ETests {
         }
         await TestWindowCapture.pumpRunLoop(seconds: 0.4)
         app.space = .adjust
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("06_adjust_edited.png")
         ))
@@ -348,7 +348,7 @@ struct ScannerE2ETests {
         #expect(FileManager.default.fileExists(atPath: orderDir.appendingPathComponent("contact_sheet.jpg").path))
         #expect(!app.roll.exportedFrames.isEmpty)
         app.space = .export
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("07_export_complete.png")
         ))
@@ -436,6 +436,7 @@ struct ScannerE2ETests {
         let cropsDict = Sidecar.get(realRawURL, section: .crops) as? [String: Any]
         let centres = (cropsDict?["centres"] as? [Int]) ?? []
         let widths = (cropsDict?["widths"] as? [Int]) ?? []
+        let boxes = ((cropsDict?["boxes"] as? [[Int]]) ?? []).filter { $0.count >= 3 }
         let startRow: Int
         let rowCount: Int
         if centres.count >= 3 && widths.count >= 3 {
@@ -452,6 +453,22 @@ struct ScannerE2ETests {
             let i1 = min(centres.count - 1, i0 + 1)
             let r0 = max(0, centres[i0] - widths[i0] / 2 - 200)
             let r1 = centres[i1] + widths[i1] / 2 + 200
+            startRow = r0
+            rowCount = max(r1 - r0, 3200)
+        } else if boxes.count >= 3 {
+            let mid = boxes.count / 2
+            let i0 = max(0, mid - 1)
+            let i1 = min(boxes.count - 1, i0 + 2)
+            let r0 = max(0, boxes[i0][0] - 200)
+            let r1 = boxes[i1][2] + 200
+            startRow = r0
+            rowCount = max(r1 - r0, 3200)
+        } else if boxes.count >= 2 {
+            let mid = boxes.count / 2
+            let i0 = max(0, mid - 1)
+            let i1 = min(boxes.count - 1, i0 + 1)
+            let r0 = max(0, boxes[i0][0] - 200)
+            let r1 = boxes[i1][2] + 200
             startRow = r0
             rowCount = max(r1 - r0, 3200)
         } else {
@@ -512,7 +529,7 @@ struct ScannerE2ETests {
         if doneURL == nil {
             await TestWindowCapture.pumpRunLoop(seconds: 0.15)
         }
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             settleSeconds: 0.05,
             outURL: snapshotDir.appendingPathComponent("real_01_scan_live.png")
@@ -532,7 +549,7 @@ struct ScannerE2ETests {
             prescanDone && app.roll.meta != nil && !app.roll.isBusy
         })
         app.space = .frames
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("real_02_frames.png")
         ))
@@ -543,8 +560,9 @@ struct ScannerE2ETests {
             previewDone && !app.roll.adjustImages.isEmpty && !app.roll.isBusy
         })
         app.space = .adjust
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
+            settleSeconds: 0.15,
             outURL: snapshotDir.appendingPathComponent("real_03_adjust.png")
         ))
 
@@ -553,7 +571,7 @@ struct ScannerE2ETests {
             !app.roll.isExporting && app.roll.exportedOrderDir != nil
         })
         app.space = .export
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("real_04_export.png")
         ))
@@ -587,7 +605,7 @@ struct ScannerE2ETests {
             app.scanner.presence.isConnected
         })
         app.space = .scan
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("captured_01_initial.png")
         ))
@@ -597,7 +615,7 @@ struct ScannerE2ETests {
             #expect(await TestWindowCapture.waitUntil(timeout: 20.0) {
                 app.scanner.presence.isWarm && app.scanner.operation == .idle
             })
-            Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+            Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
                 app: app,
                 outURL: snapshotDir.appendingPathComponent("captured_02_warm_ready.png")
             ))
@@ -611,7 +629,7 @@ struct ScannerE2ETests {
         #expect(await TestWindowCapture.waitUntil(timeout: 60.0) {
             app.scanner.liveImage != nil || doneURL != nil
         })
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("captured_03_scan_live.png")
         ))
@@ -625,7 +643,7 @@ struct ScannerE2ETests {
         })
         #expect((Sidecar.getDict(scannedOut, section: .flat)?["film"] as? String) != nil)
         app.space = .frames
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("captured_04_frames_loaded.png")
         ))
@@ -634,7 +652,7 @@ struct ScannerE2ETests {
         app.roll.runPrescan { prescanDone = true }
         #expect(await TestWindowCapture.waitUntil(timeout: 60.0) { prescanDone && app.roll.meta != nil && !app.roll.isBusy })
         app.space = .frames
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("captured_05_frames.png")
         ))
@@ -643,7 +661,7 @@ struct ScannerE2ETests {
         app.roll.preparePreviewer { previewDone = true }
         #expect(await TestWindowCapture.waitUntil(timeout: 60.0) { previewDone && !app.roll.adjustImages.isEmpty && !app.roll.isBusy })
         app.space = .adjust
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("captured_06_adjust.png")
         ))
@@ -651,7 +669,7 @@ struct ScannerE2ETests {
         app.roll.runExport(requestedOrderName: "e2e_captured", formats: [.jpeg, .raw, .contact])
         #expect(await TestWindowCapture.waitUntil(timeout: 60.0) { !app.roll.isExporting && app.roll.exportedOrderDir != nil })
         app.space = .export
-        Self.assertDarkModeMetrics(try TestWindowCapture.renderWindowScreenshot(
+        Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
             outURL: snapshotDir.appendingPathComponent("captured_07_export.png")
         ))

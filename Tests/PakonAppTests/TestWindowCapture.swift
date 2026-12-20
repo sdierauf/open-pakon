@@ -43,7 +43,7 @@ public enum TestWindowCapture {
         hostAppearance: NSAppearance.Name = .darkAqua,
         settleSeconds: TimeInterval = 0.08,
         outURL: URL
-    ) throws -> TestRenderMetrics {
+    ) async throws -> TestRenderMetrics {
         let nsApp = NSApplication.shared
         nsApp.setActivationPolicy(.prohibited)
 
@@ -63,7 +63,8 @@ public enum TestWindowCapture {
         window.layoutIfNeeded()
         hosting.layoutSubtreeIfNeeded()
 
-        RunLoop.main.run(until: Date().addingTimeInterval(settleSeconds))
+        await pumpRunLoop(seconds: settleSeconds)
+        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
 
