@@ -14,6 +14,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var rawBorders: Bool
     public var colourLock: Bool
     public var logLevel: String
+    public var jpegQuality: Int
+    public var audioCuesEnabled: Bool
+    public var batchScanStayInScan: Bool
 
     public init(
         workDir: String = "",
@@ -26,7 +29,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lastExportFormats: [String] = ["jpeg", "contact"],
         rawBorders: Bool = false,
         colourLock: Bool = false,
-        logLevel: String = "debug"
+        logLevel: String = "info",
+        jpegQuality: Int = 95,
+        audioCuesEnabled: Bool = true,
+        batchScanStayInScan: Bool = false
     ) {
         self.workDir = workDir
         self.exportDir = exportDir
@@ -39,6 +45,9 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.rawBorders = rawBorders
         self.colourLock = colourLock
         self.logLevel = logLevel
+        self.jpegQuality = jpegQuality
+        self.audioCuesEnabled = audioCuesEnabled
+        self.batchScanStayInScan = batchScanStayInScan
     }
 
     public init(from decoder: Decoder) throws {
@@ -53,7 +62,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastExportFormats = try c.decodeIfPresent([String].self, forKey: .lastExportFormats) ?? ["jpeg", "contact"]
         self.rawBorders = try c.decodeIfPresent(Bool.self, forKey: .rawBorders) ?? false
         self.colourLock = try c.decodeIfPresent(Bool.self, forKey: .colourLock) ?? false
-        self.logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "debug"
+        self.logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "info"
+        self.jpegQuality = try c.decodeIfPresent(Int.self, forKey: .jpegQuality) ?? 95
+        self.audioCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioCuesEnabled) ?? true
+        self.batchScanStayInScan = try c.decodeIfPresent(Bool.self, forKey: .batchScanStayInScan) ?? false
     }
 
     private static func resolvePath(_ raw: String?) -> String? {
@@ -104,7 +116,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 
     public var parsedLogLevel: LogLevel {
-        LogLevel(name: logLevel) ?? .debug
+        LogLevel(name: logLevel) ?? .info
     }
 }
 
