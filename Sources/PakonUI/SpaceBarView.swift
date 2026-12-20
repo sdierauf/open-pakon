@@ -50,13 +50,13 @@ public struct SpaceBarView: View {
                     StatusDot(color: scannerDotColor, pulsing: state.scannerBusy)
                     Text(state.scannerPresence.label)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(local.showScannerPopover ? BrutalTheme.accentInk : BrutalTheme.ink)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
                 .background(local.showScannerPopover ? BrutalTheme.accent : BrutalTheme.surface)
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -76,23 +76,23 @@ public struct SpaceBarView: View {
                     } label: {
                         HStack(spacing: 5) {
                             if busy {
-                                StatusDot(color: BrutalTheme.accent, pulsing: true)
+                                StatusDot(color: active ? BrutalTheme.accentInk : BrutalTheme.accent, pulsing: true)
                             }
                             Text(sp.title)
                                 .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
                         }
-                        .foregroundColor(enabled ? BrutalTheme.ink : BrutalTheme.muted)
+                        .foregroundColor(active ? BrutalTheme.accentInk : (enabled ? BrutalTheme.ink : BrutalTheme.muted))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
                         .background(active ? BrutalTheme.accent : (enabled ? BrutalTheme.surface : BrutalTheme.paper))
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
-                                .stroke(enabled ? BrutalTheme.ink : BrutalTheme.tab, lineWidth: 2)
+                                .stroke(enabled ? BrutalTheme.border : BrutalTheme.tab, lineWidth: 2)
                         )
                         .background(
                             RoundedRectangle(cornerRadius: 3)
-                                .fill(active ? BrutalTheme.ink : Color.clear)
+                                .fill(active ? BrutalTheme.shadow : Color.clear)
                                 .offset(x: 2, y: 2)
                         )
                         .contentShape(Rectangle())
@@ -123,7 +123,7 @@ public struct SpaceBarView: View {
         .overlay(
             Rectangle()
                 .frame(height: 2)
-                .foregroundColor(BrutalTheme.ink),
+                .foregroundColor(BrutalTheme.border),
             alignment: .top
         )
     }
@@ -200,7 +200,7 @@ private struct ScannerPopoverContent: View {
             }
             .padding(8)
             .background(BrutalTheme.surface)
-            .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
 
             Text(scanner.statusText)
                 .font(.system(size: 10, design: .monospaced))
@@ -218,7 +218,7 @@ private struct ScannerPopoverContent: View {
         .frame(width: 270)
         .background(BrutalTheme.paper)
         .foregroundColor(BrutalTheme.ink)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
     }
 
     private func popoverRow(_ key: String, value: String, valueColor: Color) -> some View {
@@ -288,19 +288,19 @@ private struct ActiveRollPill: View {
                         .frame(maxWidth: 150, alignment: .leading)
                     Text(badgeText)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(BrutalTheme.accentInk)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: 120)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
                         .background(BrutalTheme.accent)
-                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1))
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(BrutalTheme.surface)
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

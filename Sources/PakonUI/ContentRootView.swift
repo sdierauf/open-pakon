@@ -35,6 +35,7 @@ public struct ContentRootView: View {
     }
 
     public var body: some View {
+        let _ = BrutalTheme.apply(app.activeTheme)
         VStack(spacing: 0) {
             ZStack {
                 switch app.space {
@@ -73,7 +74,7 @@ public struct ContentRootView: View {
                                     .foregroundColor(BrutalTheme.ink)
                                     .padding(4)
                                     .background(BrutalTheme.surface2)
-                                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                         }
@@ -87,7 +88,7 @@ public struct ContentRootView: View {
                         )
                         .background(
                             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                .fill(BrutalTheme.ink)
+                                .fill(BrutalTheme.shadow)
                                 .offset(x: 2, y: 2)
                         )
                         .padding(14)
@@ -102,21 +103,21 @@ public struct ContentRootView: View {
                             .strokeBorder(BrutalTheme.accent, lineWidth: 4)
                         Rectangle()
                             .inset(by: 4)
-                            .strokeBorder(BrutalTheme.ink, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                            .strokeBorder(BrutalTheme.border, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                         Text("DROP .RAW, ROLL FOLDER, OR PLANAR FOLDER")
                             .font(.system(size: 12, weight: .black, design: .monospaced))
                             .tracking(0.8)
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(BrutalTheme.accentInk)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
                             .background(BrutalTheme.accent)
                             .overlay(
                                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                    .stroke(BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+                                    .stroke(BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
                             )
                             .background(
                                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                    .fill(BrutalTheme.ink)
+                                    .fill(BrutalTheme.shadow)
                                     .offset(x: 3, y: 3)
                             )
                     }
@@ -128,9 +129,10 @@ public struct ContentRootView: View {
 
             SpaceBarView(app: app)
         }
+        .id(app.activeTheme)
         .background(BrutalTheme.paper)
         .foregroundColor(BrutalTheme.ink)
-        .preferredColorScheme(.light)
+        .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
         .onDrop(of: [.fileURL], isTargeted: $local.isDropTargeted) { providers in
             guard let first = providers.first else { return false }
             first.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in

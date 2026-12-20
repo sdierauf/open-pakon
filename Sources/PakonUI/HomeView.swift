@@ -222,11 +222,11 @@ public struct HomeView: View {
         .background(BrutalTheme.surface)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(app.workDirExists ? BrutalTheme.ink : BrutalTheme.warn, lineWidth: BrutalTheme.borderWidth)
+                .stroke(app.workDirExists ? BrutalTheme.border : BrutalTheme.warn, lineWidth: BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.ink)
+                .fill(BrutalTheme.shadow)
                 .offset(x: 2, y: 2)
         )
     }
@@ -270,7 +270,7 @@ public struct HomeView: View {
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.ink)
+                .fill(BrutalTheme.shadow)
                 .offset(x: 2, y: 2)
         )
     }
@@ -312,7 +312,7 @@ public struct HomeView: View {
 
                         if roll.meta != nil {
                             HStack(spacing: 6) {
-                                BrutalPill(activeRollFilmBadge, fill: BrutalTheme.accent)
+                                BrutalPill(activeRollFilmBadge, fill: BrutalTheme.accent, foreground: BrutalTheme.accentInk)
                                 if let dxName = activeRollDXName {
                                     BrutalPill(dxName, fill: BrutalTheme.paper)
                                 }
@@ -359,7 +359,7 @@ public struct HomeView: View {
                             }
                         }
                         .frame(height: 6)
-                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
                     }
                 }
 
@@ -390,7 +390,7 @@ public struct HomeView: View {
             )
             .background(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(BrutalTheme.ink)
+                    .fill(BrutalTheme.shadow)
                     .offset(x: 3, y: 3)
             )
         }
@@ -473,7 +473,7 @@ private struct BrutalListRow<Content: View>: View {
                 .background(hover.isHovered ? BrutalTheme.paper : BrutalTheme.surface2)
                 .overlay(
                     Rectangle()
-                        .stroke(BrutalTheme.ink, lineWidth: hover.isHovered ? 1.5 : 1)
+                        .stroke(BrutalTheme.border, lineWidth: hover.isHovered ? 1.5 : 1)
                 )
                 .contentShape(Rectangle())
         }
@@ -486,16 +486,18 @@ private struct BrutalListRow<Content: View>: View {
 private struct BrutalPill: View {
     let text: String
     let fill: Color
+    let foreground: Color
 
-    init(_ text: String, fill: Color = BrutalTheme.surface2) {
+    init(_ text: String, fill: Color = BrutalTheme.surface2, foreground: Color = BrutalTheme.ink) {
         self.text = text
         self.fill = fill
+        self.foreground = foreground
     }
 
     var body: some View {
         Text(text)
             .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundColor(BrutalTheme.ink)
+            .foregroundColor(foreground)
             .lineLimit(1)
             .truncationMode(.tail)
             .padding(.horizontal, 5)
@@ -503,7 +505,7 @@ private struct BrutalPill: View {
             .background(fill)
             .overlay(
                 RoundedRectangle(cornerRadius: 2)
-                    .stroke(BrutalTheme.ink, lineWidth: 1)
+                    .stroke(BrutalTheme.border, lineWidth: 1)
             )
     }
 }
@@ -555,7 +557,11 @@ private struct RecentScanRow: View {
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             if let badge = item.filmBadge, !badge.isEmpty {
-                                BrutalPill(badge, fill: item.isPlanarFolder ? BrutalTheme.paper : BrutalTheme.accent)
+                                BrutalPill(
+                                    badge,
+                                    fill: item.isPlanarFolder ? BrutalTheme.paper : BrutalTheme.accent,
+                                    foreground: item.isPlanarFolder ? BrutalTheme.ink : BrutalTheme.accentInk
+                                )
                             }
                             if let frames = item.frameCount {
                                 BrutalPill("\(frames) fr", fill: BrutalTheme.surface)
@@ -589,13 +595,13 @@ private struct RecentScanRow: View {
 
                     Text("Open")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(openHover.isHovered ? BrutalTheme.accentInk : BrutalTheme.ink)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
                         .background(openHover.isHovered ? BrutalTheme.accent : BrutalTheme.surface)
                         .overlay(
                             RoundedRectangle(cornerRadius: 2)
-                                .stroke(BrutalTheme.ink, lineWidth: 1)
+                                .stroke(BrutalTheme.border, lineWidth: 1)
                         )
                 }
                 .contentShape(Rectangle())
@@ -607,17 +613,17 @@ private struct RecentScanRow: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.forward.square")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(revealHover.isHovered ? BrutalTheme.accentInk : BrutalTheme.ink)
                     Text("Reveal")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(revealHover.isHovered ? BrutalTheme.accentInk : BrutalTheme.ink)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
                 .background(revealHover.isHovered ? BrutalTheme.accent : BrutalTheme.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
-                        .stroke(BrutalTheme.ink, lineWidth: 1)
+                        .stroke(BrutalTheme.border, lineWidth: 1)
                 )
                 .contentShape(Rectangle())
             }
@@ -631,7 +637,7 @@ private struct RecentScanRow: View {
         .background((openHover.isHovered || revealHover.isHovered) ? BrutalTheme.paper : BrutalTheme.surface2)
         .overlay(
             Rectangle()
-                .stroke(BrutalTheme.ink, lineWidth: (openHover.isHovered || revealHover.isHovered) ? 1.5 : 1)
+                .stroke(BrutalTheme.border, lineWidth: (openHover.isHovered || revealHover.isHovered) ? 1.5 : 1)
         )
         .transaction { $0.animation = nil }
     }
@@ -682,17 +688,17 @@ private struct RecentOrderRow: View {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.forward.square")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(isHovered ? BrutalTheme.accentInk : BrutalTheme.ink)
                     Text("Reveal")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(isHovered ? BrutalTheme.accentInk : BrutalTheme.ink)
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
                 .background(isHovered ? BrutalTheme.accent : BrutalTheme.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
-                        .stroke(BrutalTheme.ink, lineWidth: 1)
+                        .stroke(BrutalTheme.border, lineWidth: 1)
                 )
             }
         }
@@ -810,7 +816,7 @@ private struct ContactSheetThumbView: View {
         .background(BrutalTheme.paper)
         .overlay(
             Rectangle()
-                .stroke(BrutalTheme.ink, lineWidth: 1)
+                .stroke(BrutalTheme.border, lineWidth: 1)
         )
         .onAppear {
             loader.sync(url: url, modified: modified)

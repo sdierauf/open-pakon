@@ -12,7 +12,7 @@ import PakonProto
 import PakonScan
 import PakonSidecar
 
-@Suite("UI Screenshot Tests (Mock Scanner & Dark Mode Host)")
+@Suite("UI Screenshot Tests (Mock Scanner & Dark Mode Host)", .serialized)
 @MainActor
 struct UIScreenshotTests {
     private static func makeGradientCGImage(width: Int, height: Int, seed: Int) -> CGImage {
@@ -424,5 +424,127 @@ struct UIScreenshotTests {
         let mSettings = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("08_settings.png"))
         #expect(mSettings.darkInkRatio > 0.02)
         #expect(mSettings.accentRatio > 0.002)
+    }
+
+    @Test("Renders Settings and Adjust across all 5 AppThemes cleanly")
+    func renderAllFiveThemes() async throws {
+        defer { BrutalTheme.apply(.kodakPaper) }
+
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pakon-theme-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let envOut = ProcessInfo.processInfo.environment["PAKON_THEME_SNAPSHOT_DIR"]
+        let snapshotDir = (envOut != nil && !envOut!.isEmpty)
+            ? URL(fileURLWithPath: envOut!)
+            : root.appendingPathComponent("theme-snapshots")
+        try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+
+        let paths = AppPaths(
+            appSupportDir: root.appendingPathComponent("support"),
+            logFileURL: root.appendingPathComponent("logs/pakon.log"),
+            defaultWorkDir: root.appendingPathComponent("work"),
+            tempDir: root.appendingPathComponent("tmp_web"),
+            resourceRoot: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+        )
+        paths.ensureDirectories()
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("portra400-theme-check.raw")
+        try Data(repeating: 0x42, count: 4096).write(to: rawURL)
+        try Sidecar.set(rawURL, section: .flat, value: ["film": "c41", "cols": 2000])
+
+        let app = AppState(paths: paths)
+        app.settings.exportDir = paths.defaultWorkDir.path
+        app.settings.audioCuesEnabled = true
+        app.saveSettings()
+
+        let liveStrip = Self.makeGradientCGImage(width: 1200, height: 240, seed: 0)
+        let previewStrip = Self.makeGradientCGImage(width: 1200, height: 220, seed: 1)
+        let frameImgs: [Int: CGImage] = [
+            0: Self.makeGradientCGImage(width: 480, height: 320, seed: 0),
+            1: Self.makeGradientCGImage(width: 480, height: 320, seed: 1),
+            2: Self.makeGradientCGImage(width: 480, height: 320, seed: 2),
+            3: Self.makeGradientCGImage(width: 480, height: 320, seed: 3),
+        ]
+        let mockMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: true,
+            rows: 12000,
+            cols: 2000,
+            previewScale: 4,
+            previewRows: 220,
+            previewCols: 1200,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [
+                [400, 0, 3000, 2000],
+                [3300, 0, 5900, 2000],
+                [6200, 0, 8800, 2000],
+                [9100, 0, 11700, 2000],
+            ],
+            oem: true,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        let boxes = mockMeta.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
+        let edits = [
+            FrameEdit(adjust: Adjust(red: 40, green: -20, blue: 15, brightness: 30, contrast: 25, sharpness: 67, saturation: 2, tone: .none)),
+            FrameEdit(),
+            FrameEdit(orient: Orient(rotate: 90)),
+            FrameEdit(skip: true),
+        ]
+
+        app.scanner.applyMockState(
+            presence: .warm(bus: "0x01100000", address: 2, model: .f135Plus, serial: 16421, foreignFirmware: false),
+            statusText: "Ready",
+            logs: ["theme audit"],
+            liveImage: liveStrip,
+            eepromArchives: [],
+            calibrationStatus: .cached(ageMinutes: 12, refreshDue: false)
+        )
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: mockMeta,
+            previewStripImage: previewStrip,
+            boxes: boxes,
+            frameEdits: edits,
+            adjustImages: frameImgs,
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil
+        )
+        app.roll.adjustViewMode = .roll
+
+        for theme in AppTheme.allCases {
+            app.setTheme(theme)
+            BrutalTheme.apply(theme)
+            let hostAppearance: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
+
+            app.space = .settings
+            let mSettings = try await Self.renderWindowScreenshot(
+                app: app,
+                hostAppearance: hostAppearance,
+                outURL: snapshotDir.appendingPathComponent("theme_\(theme.rawValue)_settings.png")
+            )
+            #expect(mSettings.width > 0 && mSettings.height > 0)
+            if theme.isDark {
+                #expect(mSettings.darkInkRatio > 0.45)
+            } else {
+                #expect(mSettings.darkInkRatio < 0.35)
+            }
+
+            app.space = .adjust
+            let mAdjust = try await Self.renderWindowScreenshot(
+                app: app,
+                hostAppearance: hostAppearance,
+                outURL: snapshotDir.appendingPathComponent("theme_\(theme.rawValue)_adjust.png")
+            )
+            #expect(mAdjust.width > 0 && mAdjust.height > 0)
+            if theme.isDark {
+                #expect(mAdjust.darkInkRatio > 0.45)
+            } else {
+                #expect(mAdjust.darkInkRatio < 0.35)
+            }
+        }
     }
 }

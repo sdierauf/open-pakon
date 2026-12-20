@@ -109,18 +109,18 @@ private struct FrameTileView: View, Equatable {
             HStack(spacing: 4) {
                 Text("#\(index + 1)")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(isPrimary ? BrutalTheme.accentInk : BrutalTheme.ink)
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(isPrimary ? BrutalTheme.accent : BrutalTheme.surface)
-                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
 
                 if isEdited {
                     HStack(spacing: 3) {
                         Circle()
                             .fill(BrutalTheme.accent)
                             .frame(width: 6, height: 6)
-                            .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+                            .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1))
                         if width >= 125 {
                             Text("EDITED")
                                 .font(.system(size: 8, weight: .bold, design: .monospaced))
@@ -130,13 +130,13 @@ private struct FrameTileView: View, Equatable {
                     .padding(.horizontal, 4)
                     .padding(.vertical, 2)
                     .background(BrutalTheme.surface)
-                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
                 }
 
                 if isSkipped {
                     Text("SKIP")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundColor(.white)
+                        .foregroundColor(BrutalTheme.dangerInk)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 2)
                         .background(BrutalTheme.danger)
@@ -147,7 +147,7 @@ private struct FrameTileView: View, Equatable {
         .frame(width: width, height: height)
         .overlay(
             Rectangle()
-                .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.ink, lineWidth: isSelected ? 3 : 1.5)
+                .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.border, lineWidth: isSelected ? 3 : 1.5)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onDoubleTap)
@@ -331,14 +331,14 @@ public struct AdjustView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 topBar
-                Divider().background(BrutalTheme.ink)
+                Divider().background(BrutalTheme.border)
                 stageArea
-                Divider().background(BrutalTheme.ink)
+                Divider().background(BrutalTheme.border)
                 bottomHintBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider().background(BrutalTheme.ink)
+            Divider().background(BrutalTheme.border)
 
             inspectorSidebar
                 .frame(width: 320)
@@ -666,7 +666,7 @@ public struct AdjustView: View {
             HStack(spacing: 4) {
                 Text(title)
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundColor(disabled ? BrutalTheme.muted : BrutalTheme.ink)
+                    .foregroundColor(disabled ? BrutalTheme.muted : (active ? BrutalTheme.accentInk : BrutalTheme.ink))
                 if let hint {
                     Text(hint)
                         .font(.system(size: 8, weight: .bold, design: .monospaced))
@@ -683,7 +683,7 @@ public struct AdjustView: View {
             .background(disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface))
             .overlay(
                 RoundedRectangle(cornerRadius: 3)
-                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: 1.5)
+                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: 1.5)
             )
         }
         .buttonStyle(.plain)
@@ -858,11 +858,11 @@ public struct AdjustView: View {
         HStack(spacing: 10) {
             Text("ERROR")
                 .font(.system(size: 9, weight: .black, design: .monospaced))
-                .foregroundColor(BrutalTheme.surface)
+                .foregroundColor(BrutalTheme.dangerInk)
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
                 .background(BrutalTheme.danger)
-                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
             Text(message)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(BrutalTheme.danger)
@@ -918,7 +918,7 @@ public struct AdjustView: View {
                         .frame(width: availW, height: availH)
                         .clipped()
                         .opacity(edit.skip ? 0.35 : 1.0)
-                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
                         .contentShape(Rectangle())
                         .gesture(
                             DragGesture()
@@ -956,7 +956,7 @@ public struct AdjustView: View {
                     .frame(width: fitW, height: fitH)
                     .overlay(
                         Rectangle()
-                            .stroke(local.isEyedropperMode ? BrutalTheme.accent : BrutalTheme.ink, lineWidth: local.isEyedropperMode ? 2 : 1.5)
+                            .stroke(local.isEyedropperMode ? BrutalTheme.accent : BrutalTheme.border, lineWidth: local.isEyedropperMode ? 2 : 1.5)
                     )
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
@@ -988,13 +988,13 @@ public struct AdjustView: View {
             .frame(width: availW, height: availH)
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 6) {
-                    stageBadge("#\(idx + 1)", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                    stageBadge("#\(idx + 1)", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
                     if isEdited {
                         HStack(spacing: 4) {
                             Circle()
                                 .fill(BrutalTheme.accent)
                                 .frame(width: 6, height: 6)
-                                .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+                                .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1))
                             Text("EDITED")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                                 .foregroundColor(BrutalTheme.ink)
@@ -1002,10 +1002,10 @@ public struct AdjustView: View {
                         .padding(.horizontal, 6)
                         .padding(.vertical, 3)
                         .background(BrutalTheme.surface)
-                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
                     }
                     if edit.skip {
-                        stageBadge("SKIP", bg: BrutalTheme.danger, fg: .white)
+                        stageBadge("SKIP", bg: BrutalTheme.danger, fg: BrutalTheme.dangerInk)
                     }
                 }
                 .padding(8)
@@ -1013,7 +1013,7 @@ public struct AdjustView: View {
             .overlay(alignment: .topTrailing) {
                 HStack(spacing: 6) {
                     if roll.showOriginal {
-                        stageBadge("ORIGINAL", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                        stageBadge("ORIGINAL", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
                     }
                     if local.isLoupeMode && !roll.showOriginal {
                         if local.isLoupeLoading {
@@ -1022,21 +1022,21 @@ public struct AdjustView: View {
                                     .controlSize(.mini)
                                 Text("100%")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(BrutalTheme.accentInk)
                             }
                             .padding(.horizontal, 6)
                             .padding(.vertical, 3)
                             .background(BrutalTheme.accent)
-                            .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                            .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
                         } else {
-                            stageBadge("100%", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                            stageBadge("100%", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
                         }
                     }
                     if roll.showClippingOverlay {
                         stageBadge("CLIP", bg: BrutalTheme.surface, fg: BrutalTheme.ink)
                     }
                     if local.isEyedropperMode {
-                        stageBadge("CLICK NEUTRAL WB", bg: BrutalTheme.accent, fg: BrutalTheme.ink)
+                        stageBadge("CLICK NEUTRAL WB", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
                     }
                 }
                 .padding(8)
@@ -1053,7 +1053,7 @@ public struct AdjustView: View {
             .padding(.horizontal, 6)
             .padding(.vertical, 3)
             .background(bg)
-            .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+            .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
     }
 
     private func compactInspectorCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
@@ -1070,11 +1070,11 @@ public struct AdjustView: View {
         .background(BrutalTheme.surface)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+                .stroke(BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.ink)
+                .fill(BrutalTheme.shadow)
                 .offset(x: 3, y: 3)
         )
     }
@@ -1257,17 +1257,17 @@ public struct AdjustView: View {
                             } label: {
                                 Text("Reset Selected Frame(s)")
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(noSelection ? BrutalTheme.muted : .white)
+                                    .foregroundColor(noSelection ? BrutalTheme.muted : BrutalTheme.dangerInk)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
                                     .background(noSelection ? BrutalTheme.surface2 : BrutalTheme.danger)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                            .stroke(noSelection ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+                                            .stroke(noSelection ? BrutalTheme.tab : BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
                                     )
                                     .background(
                                         RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                            .fill(noSelection ? Color.clear : BrutalTheme.ink)
+                                            .fill(noSelection ? Color.clear : BrutalTheme.shadow)
                                             .offset(x: noSelection ? 0 : 1.5, y: noSelection ? 0 : 1.5)
                                     )
                                     .contentShape(Rectangle())
@@ -1283,7 +1283,7 @@ public struct AdjustView: View {
                 .padding(.vertical, 8)
             }
 
-            Divider().background(BrutalTheme.ink)
+            Divider().background(BrutalTheme.border)
             HStack {
                 BrutalButton("← Frames") { app.space = .frames }
                 Spacer()
@@ -1308,14 +1308,14 @@ public struct AdjustView: View {
                     .padding(.horizontal, 5)
                     .padding(.vertical, 2)
                     .background(BrutalTheme.surface)
-                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
             }
             .padding(.horizontal, 9)
             .padding(.vertical, 5)
             .background(BrutalTheme.accent.opacity(0.35))
 
             Rectangle()
-                .fill(BrutalTheme.ink)
+                .fill(BrutalTheme.border)
                 .frame(height: 1.5)
 
             VStack(alignment: .leading, spacing: 5) {
@@ -1337,7 +1337,7 @@ public struct AdjustView: View {
                             } label: {
                                 Text(kind.displayName)
                                     .font(.system(size: 10, weight: selected ? .bold : .semibold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(selected ? BrutalTheme.accentInk : BrutalTheme.ink)
                                     .lineLimit(1)
                                     .minimumScaleFactor(0.85)
                                     .frame(maxWidth: .infinity)
@@ -1346,7 +1346,7 @@ public struct AdjustView: View {
                                     .background(selected ? BrutalTheme.accent : BrutalTheme.surface)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: 3)
-                                            .stroke(selected ? BrutalTheme.ink : BrutalTheme.tab, lineWidth: selected ? 1.5 : 1)
+                                            .stroke(selected ? BrutalTheme.border : BrutalTheme.tab, lineWidth: selected ? 1.5 : 1)
                                     )
                                     .contentShape(Rectangle())
                             }
@@ -1382,11 +1382,11 @@ public struct AdjustView: View {
         .background(BrutalTheme.surface)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(BrutalTheme.ink, lineWidth: 2.5)
+                .stroke(BrutalTheme.border, lineWidth: 2.5)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.ink)
+                .fill(BrutalTheme.shadow)
                 .offset(x: 3, y: 3)
         )
     }
@@ -1406,10 +1406,10 @@ public struct AdjustView: View {
             HStack(spacing: 4) {
                 Text(label)
                     .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(disabled ? BrutalTheme.muted : BrutalTheme.ink)
+                    .foregroundColor(disabled ? BrutalTheme.muted : (active ? BrutalTheme.accentInk : BrutalTheme.ink))
                 Text("(\(shortcut))")
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundColor(BrutalTheme.muted)
+                    .foregroundColor(active && !disabled ? BrutalTheme.accentInk.opacity(0.75) : BrutalTheme.muted)
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity)
@@ -1418,11 +1418,11 @@ public struct AdjustView: View {
             .background(bgColor)
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: BrutalTheme.borderWidth)
+                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
             )
             .background(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(disabled ? Color.clear : BrutalTheme.ink)
+                    .fill(disabled ? Color.clear : BrutalTheme.shadow)
                     .offset(x: disabled ? 0 : 1.5, y: disabled ? 0 : 1.5)
             )
             .contentShape(Rectangle())

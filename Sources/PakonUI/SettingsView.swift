@@ -10,6 +10,139 @@ private final class SettingsLocalState: ObservableObject {
     @Published var recentLogLines: [String] = []
 }
 
+@MainActor
+private final class ThemeCardHoverState: ObservableObject {
+    @Published var isHovered: Bool = false
+}
+
+private struct ThemeSwatchCard: View {
+    let theme: AppTheme
+    let isActive: Bool
+    let action: () -> Void
+    @StateObject private var hover = ThemeCardHoverState()
+
+    var body: some View {
+        let p = BrutalTheme.palette(for: theme)
+        Button(action: action) {
+            VStack(alignment: .leading, spacing: 8) {
+                // Miniature live UI preview swatch
+                ZStack(alignment: .topLeading) {
+                    RoundedRectangle(cornerRadius: 3)
+                        .fill(p.paper)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 3)
+                                .stroke(p.border.opacity(0.55), lineWidth: 1)
+                        )
+
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 4) {
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(p.accent)
+                                .frame(width: 26, height: 8)
+                                .overlay(
+                                    RoundedRectangle(cornerRadius: 0.75)
+                                        .fill(p.accentInk)
+                                        .frame(width: 14, height: 2.5)
+                                )
+                            Spacer(minLength: 0)
+                            Circle()
+                                .fill(p.ok)
+                                .frame(width: 5, height: 5)
+                                .overlay(Circle().stroke(p.border, lineWidth: 0.75))
+                        }
+
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(p.ink)
+                            .frame(maxWidth: 54, maxHeight: 3)
+                            .frame(height: 3)
+
+                        RoundedRectangle(cornerRadius: 1)
+                            .fill(p.muted)
+                            .frame(maxWidth: 38, maxHeight: 2.5)
+                            .frame(height: 2.5)
+                    }
+                    .padding(6)
+                    .background(p.surface)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .stroke(p.border, lineWidth: 1.5)
+                    )
+                    .background(
+                        RoundedRectangle(cornerRadius: 2.5)
+                            .fill(p.shadow)
+                            .offset(x: 2, y: 2)
+                    )
+                    .padding(7)
+                }
+                .frame(height: 54)
+                .frame(maxWidth: .infinity)
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(theme.displayName)
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Text(theme.subtitle)
+                        .font(.system(size: 10))
+                        .foregroundColor(BrutalTheme.muted)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+
+                HStack(spacing: 4) {
+                    Text(theme.isDark ? "DARK" : "LIGHT")
+                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.ink)
+                        .padding(.horizontal, 4)
+                        .padding(.vertical, 1.5)
+                        .background(BrutalTheme.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 2)
+                                .stroke(BrutalTheme.border, lineWidth: 1)
+                        )
+
+                    Spacer(minLength: 2)
+
+                    if isActive {
+                        Text("ACTIVE")
+                            .font(.system(size: 9, weight: .black, design: .monospaced))
+                            .foregroundColor(BrutalTheme.accentInk)
+                            .padding(.horizontal, 4)
+                            .padding(.vertical, 1.5)
+                            .background(BrutalTheme.accent)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2)
+                                    .stroke(BrutalTheme.border, lineWidth: 1)
+                            )
+                    }
+                }
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(isActive ? BrutalTheme.surface : (hover.isHovered ? BrutalTheme.surface : BrutalTheme.surface2))
+            .overlay(
+                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                    .inset(by: 1.5)
+                    .stroke(isActive ? BrutalTheme.accent : Color.clear, lineWidth: 2.5)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                    .stroke(BrutalTheme.border, lineWidth: isActive ? 2 : 1.5)
+            )
+            .background(
+                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                    .fill(BrutalTheme.shadow)
+                    .offset(x: isActive ? 3 : 2, y: isActive ? 3 : 2)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { hover.isHovered = $0 }
+        .transaction { $0.animation = nil }
+    }
+}
+
 public struct SettingsView: View {
     @ObservedObject var app: AppState
     @StateObject private var local = SettingsLocalState()
@@ -21,6 +154,20 @@ public struct SettingsView: View {
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                BrutalCard("Appearance & Theme") {
+                    HStack(alignment: .top, spacing: 10) {
+                        ForEach(AppTheme.allCases) { theme in
+                            ThemeSwatchCard(
+                                theme: theme,
+                                isActive: app.activeTheme == theme
+                            ) {
+                                app.setTheme(theme)
+                            }
+                            .frame(maxWidth: .infinity)
+                        }
+                    }
+                }
+
                 BrutalCard("Workspace & Output Directory") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .center, spacing: 12) {
@@ -53,7 +200,7 @@ public struct SettingsView: View {
                         }
 
                         Rectangle()
-                            .fill(BrutalTheme.ink.opacity(0.2))
+                            .fill(BrutalTheme.border.opacity(0.25))
                             .frame(height: 1)
 
                         let rawExportDir = app.settings.exportDir?.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -182,7 +329,7 @@ public struct SettingsView: View {
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(BrutalTheme.surface2)
-                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1))
+                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
                                 Text(rec.source)
                                     .font(.system(size: 11, design: .monospaced))
                                     .foregroundColor(BrutalTheme.ink)
@@ -279,7 +426,7 @@ public struct SettingsView: View {
                     .frame(height: 180)
                     .padding(6)
                     .background(BrutalTheme.surface2)
-                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
                 }
             }
             .padding(20)

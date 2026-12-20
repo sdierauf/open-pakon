@@ -122,7 +122,7 @@ public struct ScanView: View {
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
                                 .background(BrutalTheme.surface2)
-                                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
                         }
                         BrutalSegmentedControl(options: filmOptions, selection: filmTabBinding)
                         if scanner.scanFilm.isGrey {
@@ -301,7 +301,7 @@ public struct ScanView: View {
                             .frame(height: 160)
                             .padding(8)
                             .background(BrutalTheme.surface2)
-                            .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                            .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
                             .onChange(of: scanner.logLines.last?.id) { _, newId in
                                 if let newId {
                                     proxy.scrollTo(newId, anchor: .bottom)
@@ -367,7 +367,7 @@ public struct ScanView: View {
             .background(enabled ? BrutalTheme.surface2 : BrutalTheme.paper)
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(enabled ? BrutalTheme.ink : BrutalTheme.tab, lineWidth: 1.5)
+                    .stroke(enabled ? BrutalTheme.border : BrutalTheme.tab, lineWidth: 1.5)
             )
             .contentShape(Rectangle())
         }
@@ -462,7 +462,7 @@ private struct ScanTelemetryBar: View {
                         .background(BrutalTheme.accent.opacity(0.28))
                         .overlay(
                             RoundedRectangle(cornerRadius: 2)
-                                .stroke(BrutalTheme.ink, lineWidth: 1)
+                                .stroke(BrutalTheme.border, lineWidth: 1)
                         )
                 }
 
@@ -481,12 +481,12 @@ private struct ScanTelemetryBar: View {
         switch phase {
         case .scanning, .waitingForFilm, .stripReady:
             bg = BrutalTheme.accent
-            fg = BrutalTheme.ink
-            border = BrutalTheme.ink
+            fg = BrutalTheme.accentInk
+            border = BrutalTheme.border
         case .calibrating, .warmingLamp, .ejecting:
             bg = BrutalTheme.ink
             fg = BrutalTheme.paper
-            border = BrutalTheme.ink
+            border = BrutalTheme.border
         case .idle:
             bg = BrutalTheme.surface2
             fg = BrutalTheme.muted
@@ -528,7 +528,7 @@ private struct ScanTelemetryBar: View {
                 dotColor = BrutalTheme.warn
                 bg = BrutalTheme.accent.opacity(0.22)
                 fg = BrutalTheme.ink
-                border = BrutalTheme.ink
+                border = BrutalTheme.border
             } else {
                 dotColor = BrutalTheme.ok
                 bg = BrutalTheme.ok.opacity(0.12)
@@ -546,7 +546,7 @@ private struct ScanTelemetryBar: View {
             Circle()
                 .fill(dotColor)
                 .frame(width: 7, height: 7)
-                .overlay(Circle().stroke(BrutalTheme.ink, lineWidth: 1))
+                .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1))
             Text(status.displayLabel)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundColor(fg)
@@ -587,7 +587,7 @@ private struct LiveStripPreviewCard: View {
                     }
                 }
                 .background(Color.black)
-                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))
+                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 2))
             } else {
                 ZStack {
                     Rectangle()
@@ -597,7 +597,7 @@ private struct LiveStripPreviewCard: View {
                         .font(.system(size: 12, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
                 }
-                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 2))
+                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 2))
             }
         }
     }

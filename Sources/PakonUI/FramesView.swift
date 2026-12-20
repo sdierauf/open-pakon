@@ -71,10 +71,10 @@ private struct FrameOverlayView: View, Equatable {
 
         return ZStack(alignment: .topLeading) {
             Rectangle()
-                .fill(isSelected ? BrutalTheme.accent.opacity(0.20) : Color.white.opacity(0.08))
+                .fill(isSelected ? BrutalTheme.accent.opacity(0.20) : BrutalTheme.ink.opacity(0.04))
                 .overlay(
                     Rectangle()
-                        .stroke(isSelected ? BrutalTheme.accent : BrutalTheme.surface, lineWidth: isSelected ? 2.5 : 1.5)
+                        .stroke(isSelected ? BrutalTheme.accent : Color.white.opacity(0.85), lineWidth: isSelected ? 2.5 : 1.5)
                 )
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
@@ -94,22 +94,22 @@ private struct FrameOverlayView: View, Equatable {
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .lineLimit(1)
                     .fixedSize()
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
                     .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface)
-                    .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
 
                 if isRippleActive {
                     Text("⌥ RIPPLE")
                         .font(.system(size: 10, weight: .black, design: .monospaced))
                         .lineLimit(1)
                         .fixedSize()
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(BrutalTheme.accentInk)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 2)
                         .background(BrutalTheme.accent)
-                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
                 }
             }
             .offset(x: 6, y: 6)
@@ -196,9 +196,9 @@ public struct FramesView: View {
     public var body: some View {
         VStack(spacing: 0) {
             toolbar
-            Divider().background(BrutalTheme.ink)
+            Divider().background(BrutalTheme.border)
             stripWorkspace
-            Divider().background(BrutalTheme.ink)
+            Divider().background(BrutalTheme.border)
             footerBar
         }
         .background(BrutalTheme.paper)
@@ -232,7 +232,7 @@ public struct FramesView: View {
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
                                 .background(BrutalTheme.surface)
-                                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
                         }
                     }
                     if let m = meta {
@@ -372,11 +372,11 @@ public struct FramesView: View {
                         .font(.system(size: 11, weight: .black, design: .monospaced))
                         .lineLimit(1)
                         .fixedSize()
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(BrutalTheme.accentInk)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
                         .background(BrutalTheme.accent)
-                        .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1.5))
+                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
                 }
             }
         }
@@ -434,7 +434,7 @@ public struct FramesView: View {
                                     .offset(x: -hiddenLeftPx)
                                     .frame(width: visibleW, height: displayH, alignment: .leading)
                                     .clipped()
-                                    .border(BrutalTheme.ink, width: 2)
+                                    .border(BrutalTheme.border, width: 2)
                                     .contentShape(Rectangle())
                                     .gesture(
                                         SpatialTapGesture(coordinateSpace: .named("framesStrip"))

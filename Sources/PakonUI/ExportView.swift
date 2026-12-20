@@ -277,7 +277,7 @@ public struct ExportView: View {
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
                         .background(BrutalTheme.surface2)
-                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.ink, lineWidth: 1.5))
+                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
                     if preview.willReplaceExisting {
                         destinationWarning("Existing exports in \(preview.directory.lastPathComponent) will be replaced.")
                     } else if preview.hasCollisionSuffix {
@@ -468,7 +468,7 @@ public struct ExportView: View {
                         .background(BrutalTheme.surface2)
                         .overlay(
                             Rectangle()
-                                .stroke(BrutalTheme.ink, lineWidth: 2)
+                                .stroke(BrutalTheme.border, lineWidth: 2)
                         )
                 } else {
                     contactSheetPlaceholder(height: min(previewHeight, 280))
@@ -494,7 +494,7 @@ public struct ExportView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(BrutalTheme.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
 
                 Text(filmText)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
@@ -502,7 +502,7 @@ public struct ExportView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
                     .background(BrutalTheme.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1))
+                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
             }
 
             Text(contactPlaceholderSubtitle)
@@ -555,7 +555,7 @@ public struct ExportView: View {
                 .background(BrutalTheme.surface2)
                 .overlay(
                     RoundedRectangle(cornerRadius: 3)
-                        .stroke(disabled ? BrutalTheme.tab : BrutalTheme.ink, lineWidth: 1.5)
+                        .stroke(disabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: 1.5)
                 )
         }
         .buttonStyle(.plain)
@@ -570,7 +570,7 @@ public struct ExportView: View {
                 .foregroundColor(BrutalTheme.surface)
                 .frame(width: 14, height: 14)
                 .background(BrutalTheme.warn)
-                .overlay(Rectangle().stroke(BrutalTheme.ink, lineWidth: 1))
+                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
             Text(text)
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
                 .foregroundColor(BrutalTheme.ink)
@@ -623,7 +623,7 @@ public struct ExportView: View {
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
                 .background(isHovered ? BrutalTheme.accent.opacity(0.35) : BrutalTheme.surface2)
-                .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: isHovered ? 1.5 : 1))
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: isHovered ? 1.5 : 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

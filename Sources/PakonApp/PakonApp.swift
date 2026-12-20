@@ -54,13 +54,16 @@ struct PakonApp: App {
             ContentRootView(app: app)
                 .frame(minWidth: 1080, minHeight: 720)
                 .onAppear {
-                    NSApp.appearance = NSAppearance(named: .aqua)
+                    NSApp.appearance = NSAppearance(named: app.activeTheme.isDark ? .darkAqua : .aqua)
                     delegate.appState = app
                     if !app.didBootstrap {
                         app.didBootstrap = true
                         app.roll.clearTempDirAsync(full: true)
                         app.scanner.startMonitoring()
                     }
+                }
+                .onChange(of: app.activeTheme) { _, newTheme in
+                    NSApp.appearance = NSAppearance(named: newTheme.isDark ? .darkAqua : .aqua)
                 }
         }
         .windowStyle(.titleBar)
@@ -208,6 +211,24 @@ private struct PakonCommands: Commands {
             Button("Settings") { switchSpace(.settings) }
                 .keyboardShortcut("6", modifiers: .command)
                 .disabled(!app.isSpaceAvailable(.settings))
+
+            Divider()
+
+            Menu("Theme") {
+                ForEach(AppTheme.allCases) { theme in
+                    Toggle(
+                        theme.displayName,
+                        isOn: Binding(
+                            get: { app.activeTheme == theme },
+                            set: { isOn in
+                                if isOn {
+                                    app.setTheme(theme)
+                                }
+                            }
+                        )
+                    )
+                }
+            }
 
             Divider()
 
