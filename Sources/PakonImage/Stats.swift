@@ -5,9 +5,13 @@ public let rawBlack: Float = 300.0
 
 public enum PakonImageError: Error, LocalizedError, CustomStringConvertible {
     case message(String)
+    case cancelled
 
     public var errorDescription: String? {
-        switch self { case .message(let s): return s }
+        switch self {
+        case .message(let s): return s
+        case .cancelled: return "Cancelled"
+        }
     }
 
     public var description: String {

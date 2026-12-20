@@ -1,4 +1,5 @@
 import Foundation
+import PakonScan
 
 public final class RawFile {
     public let data: Data
@@ -67,10 +68,12 @@ public struct RibbonOptions {
 }
 
 public enum RibbonBuilder {
-    public static func build(rawURL: URL, options: RibbonOptions, progress: (String, Double) -> Void) throws -> Ribbon {
+    public static func build(rawURL: URL, options: RibbonOptions, cancel: AtomicFlag? = nil, progress: (String, Double) -> Void) throws -> Ribbon {
+        if cancel?.value == true { throw PakonImageError.cancelled }
         progress("Loading", 0.0)
         let raw = try RawFile(url: rawURL)
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         progress("Detecting row layout", 0.05)
         // Parse sidecar flat-field JSON at most once per RibbonBuilder.build
         let sidecarFlat: Result<FlatJson, Error>? = (options.layout == nil || !options.noFlat)
@@ -94,6 +97,7 @@ public enum RibbonBuilder {
         let lw = layout.rowSamples
         progress("Layout: \(lw) samples/row, \(width) px (\(layout.irLane ? "RGB+IR" : "RGB"))", 0.08)
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         let lines = raw.sampleCount / lw
         progress("Aligning rows", 0.10)
 
@@ -110,6 +114,7 @@ public enum RibbonBuilder {
             fputs("ribbon: recovered \(ro.resyncs) stream slip(s) (\(ro.glitches) isolated glitch(es)) across \(ro.offsets.count) rows\n", stderr)
         }
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         progress("Registering channels", 0.30)
         let (leads, leadsMeasured): (Leads, Bool)
         if let offsets = resyncOffsets {
@@ -166,6 +171,7 @@ public enum RibbonBuilder {
             }
         }
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         let rgb: ImageU16
         let irPlane: PlaneU16?
         if let offsets = resyncOffsets {
@@ -196,6 +202,7 @@ public enum RibbonBuilder {
             }
         }
 
+        if cancel?.value == true { throw PakonImageError.cancelled }
         if let url = appliedURL {
             progress("Flat field: \(url.lastPathComponent)", 0.55)
         }

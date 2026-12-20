@@ -1,4 +1,6 @@
 import Foundation
+import CoreGraphics
+import ImageIO
 import Testing
 @testable import PakonImage
 @testable import PakonProto
@@ -1245,5 +1247,151 @@ struct ImageTests {
             slideFlare: computed
         )
         #expect(renderer.flare == flare)
+    }
+
+    @Test func clampedBorderRowsRespectsInterframeGap() {
+        let gap20 = [
+            FrameCrop(r0: 100, c0: 0, r1: 200, c1: 50),
+            FrameCrop(r0: 220, c0: 0, r1: 320, c1: 50),
+        ]
+        let b0 = RollEngine.clampedBorderRows(forIndex: 0, in: gap20, ribbonRows: 500)
+        let b1 = RollEngine.clampedBorderRows(forIndex: 1, in: gap20, ribbonRows: 500)
+        #expect(b0 == (76, 210))
+        #expect(b1 == (210, 344))
+        #expect(b0.r1 <= b1.r0)
+
+        let gap100 = [
+            FrameCrop(r0: 100, c0: 0, r1: 200, c1: 50),
+            FrameCrop(r0: 300, c0: 0, r1: 400, c1: 50),
+        ]
+        let a0 = RollEngine.clampedBorderRows(forIndex: 0, in: gap100, ribbonRows: 500)
+        let a1 = RollEngine.clampedBorderRows(forIndex: 1, in: gap100, ribbonRows: 500)
+        #expect(a0 == (76, 224))
+        #expect(a1 == (276, 424))
+    }
+
+    @Test func downsampleBoxAvgExact2x2() throws {
+        var img = ImageU16(rows: 2, cols: 2, channels: 3)
+        img[0, 0, 0] = 100; img[0, 0, 1] = 10; img[0, 0, 2] = 1000
+        img[0, 1, 0] = 200; img[0, 1, 1] = 20; img[0, 1, 2] = 2000
+        img[1, 0, 0] = 300; img[1, 0, 1] = 30; img[1, 0, 2] = 3000
+        img[1, 1, 0] = 400; img[1, 1, 1] = 40; img[1, 1, 2] = 4000
+
+        let out = RollEngine.downsampleBoxAvg(img, step: 2)
+        #expect(out.rows == 1 && out.cols == 1 && out.channels == 3)
+        #expect(out[0, 0, 0] == 250)
+        #expect(out[0, 0, 1] == 25)
+        #expect(out[0, 0, 2] == 2500)
+
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-boxavg-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let npyURL = dir.appendingPathComponent("img.npy")
+        try Npy.writeImageU16(npyURL, img)
+        let mapped = try Npy.mapRead(npyURL)
+        let mappedOut = try RollEngine.downsampleBoxAvg(mapped: mapped, step: 2)
+        #expect(mappedOut == out)
+    }
+
+    @Test func liveStripIncrementalMatchesFreshRender() throws {
+        let width = 200
+        let rowSamples = width * 3
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: false,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+
+        func makeRows(count: Int, borderPixel: (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let isBorder = px < 5
+                    let r = (isBorder ? borderPixel.0 : 20000) & ~1
+                    let g = (isBorder ? borderPixel.1 : 16000) & ~1
+                    let b = (isBorder ? borderPixel.2 : 12000) & ~1
+                    let w0 = (px == 0) ? (r | 1) : r
+                    for w in [w0, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // Keep border differences inside the outer 5% ignored by nativeSceneBalance
+        // so both renders share identical scene-balance parameters while exercising
+        // newly rendered tail pixels in the incremental columns.
+        let chunk1 = makeRows(count: 24, borderPixel: (20000, 16000, 12000))
+        let chunk2 = makeRows(count: 4, borderPixel: (10000, 25000, 18000))
+
+        let liveInc = LiveStrip(config: cfg)
+        liveInc.push(chunk1)
+        let snap1 = try #require(liveInc.snapshotU8())
+        liveInc.push(chunk2)
+        let incSnap = try #require(liveInc.snapshotU8())
+
+        let liveFresh = LiveStrip(config: cfg)
+        liveFresh.push(chunk1)
+        liveFresh.push(chunk2)
+        let freshSnap = try #require(liveFresh.snapshotU8())
+
+        #expect(incSnap.image.cols == snap1.image.cols + 4)
+        #expect(incSnap.image == freshSnap.image)
+    }
+
+    @Test func contactSheetHeaderAddsHeightAndSingleIccProfile() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-cs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let thumbImg = ImageU8(rows: 80, cols: 120, channels: 3, data: [UInt8](repeating: 160, count: 80 * 120 * 3))
+        let cg = try #require(Output.cgImage(fromRGB8: thumbImg))
+        let thumbs = [
+            (index: 1, image: cg, turnDeg: 0),
+            (index: 2, image: cg, turnDeg: 0),
+        ]
+
+        let plainURL = dir.appendingPathComponent("plain.jpg")
+        let headerURL = dir.appendingPathComponent("header.jpg")
+        #expect(try Output.writeContactSheet(url: plainURL, thumbnails: thumbs, header: nil))
+        let hdr = ContactSheetHeader(orderName: "TEST-01", filmLine: "KODAK GOLD 200", frameCount: 2, dateString: "2026-12-20")
+        #expect(try Output.writeContactSheet(url: headerURL, thumbnails: thumbs, header: hdr))
+
+        let plainSrc = try #require(CGImageSourceCreateWithURL(plainURL as CFURL, nil))
+        let plainCg = try #require(CGImageSourceCreateImageAtIndex(plainSrc, 0, nil))
+        let headerSrc = try #require(CGImageSourceCreateWithURL(headerURL as CFURL, nil))
+        let headerCg = try #require(CGImageSourceCreateImageAtIndex(headerSrc, 0, nil))
+        #expect(headerCg.height > plainCg.height)
+
+        let jpeg = try Data(contentsOf: headerURL)
+        #expect(jpeg.count > 4 && jpeg[0] == 0xFF && jpeg[1] == 0xD8)
+        let iccPrefix = Data("ICC_PROFILE\0".utf8)
+        var iccMarkerCount = 0
+        var pos = 2
+        while pos < jpeg.count && jpeg[pos] == 0xFF {
+            var mPos = pos + 1
+            while mPos < jpeg.count && jpeg[mPos] == 0xFF { mPos += 1 }
+            guard mPos < jpeg.count else { break }
+            let marker = jpeg[mPos]
+            if marker == 0xDA || marker == 0xD9 || marker == 0x00 { break }
+            if (0xD0...0xD7).contains(marker) || marker == 0x01 {
+                pos = mPos + 1
+                continue
+            }
+            guard mPos + 2 < jpeg.count else { break }
+            let segLen = Int(UInt16(jpeg[mPos + 1]) << 8 | UInt16(jpeg[mPos + 2]))
+            let segEnd = mPos + 1 + segLen
+            guard segLen >= 2 && segEnd <= jpeg.count else { break }
+            let payloadStart = mPos + 3
+            if marker == 0xE2 && segLen >= 2 + iccPrefix.count
+                && jpeg[payloadStart..<(payloadStart + iccPrefix.count)].elementsEqual(iccPrefix) {
+                iccMarkerCount += 1
+            }
+            pos = segEnd
+        }
+        #expect(iccMarkerCount == 1)
     }
 }
