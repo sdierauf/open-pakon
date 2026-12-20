@@ -969,7 +969,9 @@ public enum EBP {
         if w == 0 || h == 0 { return }
         let n = w * h
 
-        // 1+2. Fused Gain, Offset, and Gamma (single parallel pass)
+        // 1+2. Fused Gain, Offset, and Gamma (Metal on large frames, single parallel CPU pass otherwise)
+        let useGpu = n >= 500_000 && (MetalEngine.shared?.applyEbpGainGamma(f: &f, params: p, lossModel: opts.lossModel) ?? false)
+        if !useGpu {
         let hasKnee = p.gain.knee != nil
         let l2 = p.gain.knee?[0] ?? 0
         let h2 = p.gain.knee?[1] ?? 0
@@ -1058,6 +1060,7 @@ public enum EBP {
             }
         }
         f.p = [gp0, gp1, gp2]
+        }
 
         // 3. Noise Filter
         if opts.noiseFilter && w >= 3 && h >= 3 {

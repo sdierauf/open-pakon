@@ -6,7 +6,7 @@ public final class Nra {
     private static let knee = [700, 1000, 1300]
     private static let slopeBits: [UInt32] = [0x3D1E_54EA, 0x3D17_689D, 0x3D2B_B08D]
 
-    private let sigma: [[Int16]]
+    internal let sigma: [[Int16]]
     private let offsets: [(Int, Int)]
 
     public init(table: [[Float]], falloff: Bool = true, scale: Float = 1.0) {

@@ -125,10 +125,16 @@ public enum Slide {
         }
     }
 
-    public static func renderSlide(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil) -> ImageU16 {
+    public static func renderSlide(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, preferGPU: Bool = true) -> ImageU16 {
         let h = rgb.rows
         let w = rgb.cols
         if h == 0 || w == 0 { return ImageU16(rows: h, cols: w, channels: 3) }
+        if preferGPU, w * h >= 500_000,
+           let gpuOut = MetalEngine.shared?.renderSlide(
+               rgb: rgb, slidePath: sp, densityLut: densityExactU16Lut, flare: flare, adj: nil, table: sp.romm
+           ) {
+            return gpuOut
+        }
         let f0 = flare?[0] ?? 0, f1 = flare?[1] ?? 0, f2 = flare?[2] ?? 0
         let fm = Colour.FastMatrix3x10(sp.posMatrix)
         let n3 = h * w * 3
@@ -192,10 +198,16 @@ public enum Slide {
         return ImageU16(rows: h, cols: w, channels: 3, data: outData)
     }
 
-    public static func renderSlideAdjusted(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, adj: Adjust, table: Table3D) -> ImageU16 {
+    public static func renderSlideAdjusted(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, adj: Adjust, table: Table3D, preferGPU: Bool = true) -> ImageU16 {
         let h = rgb.rows
         let w = rgb.cols
         if h == 0 || w == 0 { return ImageU16(rows: h, cols: w, channels: 3) }
+        if preferGPU, w * h >= 500_000,
+           let gpuOut = MetalEngine.shared?.renderSlide(
+               rgb: rgb, slidePath: sp, densityLut: densityExactU16Lut, flare: flare, adj: adj, table: table
+           ) {
+            return gpuOut
+        }
         let f0 = flare?[0] ?? 0, f1 = flare?[1] ?? 0, f2 = flare?[2] ?? 0
         let fm = Colour.FastMatrix3x10(sp.posMatrix)
         let n3 = h * w * 3

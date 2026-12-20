@@ -890,4 +890,175 @@ struct ImageTests {
             #expect(nraMaxDiff == 0, "applyNra GPU/CPU maxDiff=\(nraMaxDiff)")
         }
     }
+
+    private func makeTestImageU16(width w: Int, height h: Int) -> ImageU16 {
+        var img = ImageU16(rows: h, cols: w, channels: 3)
+        for y in 0..<h {
+            for x in 0..<w {
+                let p = (y * w + x) * 3
+                let bx = (x / 16) * 2400
+                let by = (y / 16) * 1800
+                let grain = ((x * 7 + y * 13) % 5) * 20
+                img.data[p]     = UInt16(10000 + bx + by + grain)
+                img.data[p + 1] = UInt16(9000 + bx + by + grain)
+                img.data[p + 2] = UInt16(8000 + bx + by + grain)
+            }
+        }
+        return img
+    }
+
+    private func makeTestNra() throws -> Nra {
+        let ansel = repoRoot().appendingPathComponent("oem/ansel")
+        if FileManager.default.fileExists(atPath: ansel.appendingPathComponent("noiseTable/negative35-0100.tbl").path) {
+            return try Nra.load(anselDir: ansel)
+        }
+        let tbl = [[Float]](repeating: [Float](repeating: 24.0, count: Nra.codes), count: 3)
+        return Nra(table: tbl, falloff: true, scale: 1.0)
+    }
+
+    @Test func metalRenderOemFullParity() throws {
+        guard let metal = MetalEngine.shared else { return }
+        let (w, h) = (128, 128)
+        let raw = makeTestImageU16(width: w, height: h)
+        let m = Colour.psi24NegMatrixDefault()
+        let lut = Colour.cachedC41Lut
+        let table = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+        let bal = Balance(gain: [1.03, 0.97, 1.04], offset: [45, -25, 20])
+        let falloff = Falloff(scale: 400, max: 4095, stops: 1.5)
+        let fallField = falloff.field(width: w, height: h)
+        let pointTone: [Float] = (0..<4096).map { min(max(Float($0) * 1.06 - 60.0, 0), 4095) }
+        let nra = try makeTestNra()
+        let adj = Adjust(red: 25, green: -15, blue: 10, brightness: 30, contrast: 80, sharpness: 120)
+
+        for grey in [false, true] {
+            let cpuOut = Colour.renderOemScp(
+                rgb: raw, matrix: m, lut: lut, table: table,
+                bal: bal, falloff: falloff, tone: .point(pointTone),
+                nra: nra, adj: adj, grey: grey, preferGPU: false
+            )
+            let gpuOut = try #require(metal.renderOemFull(
+                rgb: raw, matrix: m, lut: lut, table: table,
+                bakedScp: nil, bal: bal, fallField: fallField,
+                pointTone: pointTone, nraSigma: nra.sigma,
+                contrast: adj.contrastSlope, offsets: adj.offsets,
+                sharp: adj.sharpAmount, grey: grey
+            ))
+            var maxDiff = 0
+            for (cv, gv) in zip(cpuOut.data, gpuOut.data) {
+                maxDiff = max(maxDiff, abs(Int(cv) - Int(gv)))
+            }
+            #expect(maxDiff <= 4, "renderOemFull(grey=\(grey)) GPU/CPU maxDiff=\(maxDiff)")
+        }
+    }
+
+    @Test func metalHybridDeferToneParity() throws {
+        guard let metal = MetalEngine.shared else { return }
+        let (w, h) = (128, 128)
+        let raw = makeTestImageU16(width: w, height: h)
+        let m = Colour.psi24NegMatrixDefault()
+        let lut = Colour.cachedC41Lut
+        let table = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+        let bal = Balance(gain: [1.02, 0.99, 1.03], offset: [30, -15, 10])
+        let falloff = Falloff(scale: 350, max: 4095, stops: 1.2)
+        let fallField = falloff.field(width: w, height: h)
+        let pfdToneCurve: [Float] = (0..<4096).map { min(max(Float($0) * 1.04 - 30.0, 0), 4095) }
+        let pfdLut = pfdToneCurve.map { Int16(min(max(floor($0 + 0.5), 0), 4095)) }
+        let nra = try makeTestNra()
+        let adj = Adjust(red: 15, green: -10, blue: 20, brightness: 20, contrast: 70, sharpness: 110)
+
+        let cpuOut = Colour.renderOemScp(
+            rgb: raw, matrix: m, lut: lut, table: table,
+            bal: bal, falloff: falloff, tone: .pfd(pfdToneCurve),
+            nra: nra, adj: adj, grey: false, preferGPU: false
+        )
+
+        var rpd = try #require(metal.renderRpdFrontHalf(
+            rgb: raw, matrix: m, lut: lut,
+            bakedScp: nil, bal: bal, fallField: fallField,
+            nraSigma: nra.sigma
+        ))
+        Pfd.defaultConfig.apply(&rpd, width: w, height: h, lut: pfdLut)
+        let gpuOut = try #require(metal.finishRpdUnsharpLut(
+            rpd: rpd, width: w, height: h,
+            contrast: adj.contrastSlope, offsets: adj.offsets,
+            sharp: adj.sharpAmount, grey: false, table: table
+        ))
+
+        var maxDiff = 0
+        for (cv, gv) in zip(cpuOut.data, gpuOut.data) {
+            maxDiff = max(maxDiff, abs(Int(cv) - Int(gv)))
+        }
+        #expect(maxDiff <= 4, "hybrid deferTone GPU/CPU maxDiff=\(maxDiff)")
+    }
+
+    @Test func metalRenderSlideParity() throws {
+        guard let metal = MetalEngine.shared else { return }
+        let (w, h) = (128, 128)
+        let raw = makeTestImageU16(width: w, height: h)
+        let profilesDir = repoRoot().appendingPathComponent("profiles")
+        let sp: SlidePath
+        if FileManager.default.fileExists(atPath: profilesDir.appendingPathComponent("ColRevLut1.pf").path) {
+            sp = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
+        } else {
+            let n = 9
+            var clutData = [Float](repeating: 0, count: n * n * n * 3)
+            for r in 0..<n {
+                for g in 0..<n {
+                    for b in 0..<n {
+                        let idx = ((r * n + g) * n + b) * 3
+                        clutData[idx] = Float(r) / Float(n - 1)
+                        clutData[idx + 1] = Float(g) / Float(n - 1)
+                        clutData[idx + 2] = Float(b) / Float(n - 1)
+                    }
+                }
+            }
+            let ramp = (0..<256).map { Double($0) / 255.0 }
+            let link = ICCLink(inp: [ramp, ramp, ramp], clut: Table3D(n: n, data: clutData), outp: [ramp, ramp, ramp])
+            let romm = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("romm.srgb52.u8"))
+            sp = SlidePath(posMatrix: Colour.posMatrixDefault(), lut: Colour.cachedC41Lut, link: link, romm: romm)
+        }
+
+        let densityLut: [Float] = (0..<65536).map { Colour.densityExact(Float($0)) }
+        let flare: [Float] = [15.0, 10.0, 8.0]
+
+        // 1. adj == nil
+        let cpuUnadj = Slide.renderSlide(rgb: raw, slidePath: sp, flare: flare, preferGPU: false)
+        let gpuUnadj = try #require(metal.renderSlide(
+            rgb: raw, slidePath: sp, densityLut: densityLut, flare: flare, adj: nil, table: sp.romm
+        ))
+        var maxDiffUnadj = 0
+        for (cv, gv) in zip(cpuUnadj.data, gpuUnadj.data) {
+            maxDiffUnadj = max(maxDiffUnadj, abs(Int(cv) - Int(gv)))
+        }
+        #expect(maxDiffUnadj <= 5, "renderSlide(adj=nil) GPU/CPU maxDiff=\(maxDiffUnadj)")
+
+        // 2. adj with contrast + offsets + sharpness
+        let adj = Adjust(red: 20, green: -12, blue: 15, brightness: 25, contrast: 80, sharpness: 110)
+        let cpuAdj = Slide.renderSlideAdjusted(rgb: raw, slidePath: sp, flare: flare, adj: adj, table: sp.romm, preferGPU: false)
+        let gpuAdj = try #require(metal.renderSlide(
+            rgb: raw, slidePath: sp, densityLut: densityLut, flare: flare, adj: adj, table: sp.romm
+        ))
+        var maxDiffAdj = 0
+        for (cv, gv) in zip(cpuAdj.data, gpuAdj.data) {
+            maxDiffAdj = max(maxDiffAdj, abs(Int(cv) - Int(gv)))
+        }
+        #expect(maxDiffAdj <= 5, "renderSlide(adj) GPU/CPU maxDiff=\(maxDiffAdj)")
+    }
+
+    @Test func metalApplyTable3DU16Parity() throws {
+        guard let metal = MetalEngine.shared else { return }
+        let (w, h) = (128, 128)
+        let table = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+        var cpuImg = makeTestImageU16(width: w, height: h)
+        var gpuImg = cpuImg
+
+        ICC.applySrgbTable(&cpuImg, table: table, preferGPU: false)
+        #expect(metal.applyTable3DU16(&gpuImg, table: table))
+
+        var maxDiff = 0
+        for (cv, gv) in zip(cpuImg.data, gpuImg.data) {
+            maxDiff = max(maxDiff, abs(Int(cv) - Int(gv)))
+        }
+        #expect(maxDiff <= 4, "applyTable3DU16 GPU/CPU maxDiff=\(maxDiff)")
+    }
 }

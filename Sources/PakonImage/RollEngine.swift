@@ -381,7 +381,7 @@ public struct OemData {
     public let table: Table3D
 }
 
-private final class LruCache<Key: Hashable, Value> {
+internal final class LruCache<Key: Hashable, Value> {
     private let capacity: Int
     private var dict: [Key: Value] = [:]
     private var order: [Key] = []
