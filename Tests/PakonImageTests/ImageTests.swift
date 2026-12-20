@@ -1677,4 +1677,226 @@ struct ImageTests {
             #expect(seenDates == [baseWhole, baseWhole.addingTimeInterval(1), baseWhole.addingTimeInterval(2)])
         }
     }
+
+    @Test func scaleNegMatrixRedIdentityAndColumnScaling() {
+        let base: Matrix3x10 = [
+            [0.25, -0.02, -0.01, 0.001, -0.002, 0.003, 0.004, -0.005, 0.006, 164.0],
+            [-0.05, 0.27, 0.03, -0.007, 0.008, -0.009, 0.010, 0.011, -0.012, 435.0],
+            [-0.03, 0.01, 0.26, 0.013, -0.014, 0.015, -0.016, 0.017, 0.018, 645.0],
+        ]
+
+        // 1. scale == 1.0 must return bit-for-bit identity
+        let identical = RollEngine.scaleNegMatrixRed(base, scale: 1.0)
+        for r in 0..<3 {
+            for c in 0..<10 {
+                #expect(identical[r][c].bitPattern == base[r][c].bitPattern)
+            }
+        }
+
+        // 2. scale == 1.8 must scale only d0 (0), d0^2 (3), d0*d1 (6), d2*d0 (7)
+        let rs = 1.8
+        let scaled = RollEngine.scaleNegMatrixRed(base, scale: rs)
+        let scaledCols: Set<Int> = [0, 3, 6, 7]
+        for r in 0..<3 {
+            for c in 0..<10 {
+                if !scaledCols.contains(c) {
+                    #expect(scaled[r][c].bitPattern == base[r][c].bitPattern, "row \(r) col \(c) should be untouched")
+                } else {
+                    let factor = (c == 3) ? (rs * rs) : rs
+                    let expected = Float(Double(base[r][c]) * factor)
+                    #expect(abs(scaled[r][c] - expected) < 1e-6, "row \(r) col \(c) mismatch")
+                }
+            }
+        }
+    }
+
+    private static func makeSyntheticC41GradientRoll(
+        dir: URL,
+        redLow: Double,
+        redHigh: Double,
+        greenLow: Double = 8000,
+        greenHigh: Double = 32000,
+        blueLow: Double = 5500,
+        blueHigh: Double = 22000
+    ) throws -> (rib: ImageU16, ribURL: URL, crops: [FrameCrop]) {
+        let rows = 140
+        let cols = 128
+        var rib = ImageU16(rows: rows, cols: cols, channels: 3)
+        let frameRanges: [(Int, Int)] = [(0, 64), (76, 140)]
+
+        func rawAt(t: Double, lo: Double, hi: Double) -> UInt16 {
+            // Smooth log-density gradient from thin negative (hi) at t=0 to dense negative (lo) at t=1
+            let rb = Double(rawBlack)
+            let loNet = max(lo - rb, 1.0)
+            let hiNet = max(hi - rb, 1.0)
+            let net = hiNet * pow(loNet / hiNet, t)
+            return UInt16(min(max(rb + net, 0.0), 65535.0))
+        }
+
+        for y in 0..<rows {
+            let inFrame = frameRanges.contains { y >= $0.0 && y < $0.1 }
+            for x in 0..<cols {
+                if inFrame {
+                    let t = Double(x) / Double(max(1, cols - 1))
+                    rib[y, x, 0] = rawAt(t: t, lo: redLow, hi: redHigh)
+                    rib[y, x, 1] = rawAt(t: t, lo: greenLow, hi: greenHigh)
+                    rib[y, x, 2] = rawAt(t: t, lo: blueLow, hi: blueHigh)
+                } else {
+                    // Inter-frame base Dmin
+                    rib[y, x, 0] = UInt16(redHigh)
+                    rib[y, x, 1] = UInt16(greenHigh)
+                    rib[y, x, 2] = UInt16(blueHigh)
+                }
+            }
+        }
+
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribURL, rib)
+        let crops = frameRanges.map { FrameCrop(r0: $0.0, c0: 0, r1: $0.1, c1: cols) }
+        return (rib, ribURL, crops)
+    }
+
+    @Test func balancedC41RollHasUnitRedDensityScaleAndUnchangedRender() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-c41-balanced-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // R span == G span == B span (~0.61 log10 units)
+        let (rib, ribURL, crops) = try Self.makeSyntheticC41GradientRoll(
+            dir: dir,
+            redLow: 10500,
+            redHigh: 42000
+        )
+        let mapped = try Npy.mapRead(ribURL)
+        let rowPairs = crops.map { ($0.r0, $0.r1) }
+        let measuredScale = RollEngine.measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs)
+        #expect(measuredScale == 1.0)
+
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), noFlat: true)
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .c41,
+            engine: .psi24,
+            frames: crops,
+            dmin: [42000, 32000, 22000],
+            formats: [.jpeg],
+            useICE: false
+        )
+        let frame0 = rib.sliceRows(0..<64)
+        let rDefault = try RollRenderer(env: env, req: req, crops: [frame0, rib.sliceRows(76..<140)], rollFrames: nil, redDensityScale: 1.0)
+        let rMeasured = try RollRenderer(env: env, req: req, crops: [frame0, rib.sliceRows(76..<140)], rollFrames: nil, redDensityScale: measuredScale)
+
+        let oemDefault = try #require(rDefault.oem)
+        let oemMeasured = try #require(rMeasured.oem)
+        for r in 0..<3 {
+            for c in 0..<10 {
+                #expect(oemDefault.negMatrix[r][c].bitPattern == oemMeasured.negMatrix[r][c].bitPattern)
+            }
+        }
+        let (picDefault, _) = try rDefault.render(frameIndex: 0, part: frame0, adj: nil, film: .c41, needU8: false)
+        let (picMeasured, _) = try rMeasured.render(frameIndex: 0, part: frame0, adj: nil, film: .c41, needU8: false)
+        if case .rgb(let a) = picDefault, case .rgb(let b) = picMeasured {
+            #expect(a == b)
+        } else {
+            Issue.record("expected rgb pictures")
+        }
+    }
+
+    @Test func opticolorLikeHalfRedSlopeRollImprovesRedBalanceInRollRenderer() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-c41-opticolor-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        // Half-red-slope emulsion: R spans ~0.30 log10 units vs G/B ~0.61 log10 units
+        let (rib, ribURL, crops) = try Self.makeSyntheticC41GradientRoll(
+            dir: dir,
+            redLow: 21000,
+            redHigh: 42000
+        )
+        let mapped = try Npy.mapRead(ribURL)
+        let rowPairs = crops.map { ($0.r0, $0.r1) }
+        let measuredScale = RollEngine.measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs)
+        #expect(measuredScale > 1.5)
+
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), noFlat: true)
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .c41,
+            engine: .psi24,
+            frames: crops,
+            dmin: [42000, 32000, 22000],
+            formats: [.jpeg],
+            useICE: false
+        )
+        let frame0 = rib.sliceRows(0..<64)
+        let frame1 = rib.sliceRows(76..<140)
+        let rUnscaled = try RollRenderer(env: env, req: req, crops: [frame0, frame1], rollFrames: nil, redDensityScale: 1.0)
+        let rScaled = try RollRenderer(env: env, req: req, crops: [frame0, frame1], rollFrames: nil, redDensityScale: measuredScale)
+
+        guard case .rgb(let imgUnscaled) = try rUnscaled.render(frameIndex: 0, part: frame0, adj: nil, film: .c41, needU8: false).0,
+              case .rgb(let imgScaled) = try rScaled.render(frameIndex: 0, part: frame0, adj: nil, film: .c41, needU8: false).0 else {
+            Issue.record("expected rgb output")
+            return
+        }
+
+        // Measure highlight region (rightmost columns where dense negative -> bright positive highlights)
+        func highlightRatios(_ img: ImageU16) -> (rOverGB: Double, rOverG: Double, rOverB: Double) {
+            let y0 = img.rows / 4, y1 = (img.rows * 3) / 4
+            let x0 = (img.cols * 3) / 4, x1 = img.cols - 4
+            var sumR = 0.0, sumG = 0.0, sumB = 0.0
+            var count = 0.0
+            for y in y0..<y1 {
+                for x in x0..<x1 {
+                    sumR += Double(img[y, x, 0])
+                    sumG += Double(img[y, x, 1])
+                    sumB += Double(img[y, x, 2])
+                    count += 1.0
+                }
+            }
+            let r = sumR / count
+            let g = sumG / count
+            let b = sumB / count
+            return (r / (0.5 * (g + b)), r / g, r / b)
+        }
+
+        let unscaledH = highlightRatios(imgUnscaled)
+        let scaledH = highlightRatios(imgScaled)
+        #expect(scaledH.rOverGB > unscaledH.rOverGB)
+        #expect(abs(1.0 - scaledH.rOverGB) < abs(1.0 - unscaledH.rOverGB))
+        #expect(abs(1.0 - scaledH.rOverG) < abs(1.0 - unscaledH.rOverG))
+        #expect(abs(1.0 - scaledH.rOverB) < abs(1.0 - unscaledH.rOverB))
+
+        // Also verify RollEngine.previewer automatically applies measuredScale to its RollRenderer
+        let meta = RollMeta(
+            ribbon: ribURL,
+            irRibbon: nil,
+            irNoise: nil,
+            ir: false,
+            rows: rib.rows,
+            cols: rib.cols,
+            previewScale: 1,
+            previewRows: rib.rows,
+            previewCols: rib.cols,
+            dmin: [42000, 32000, 22000],
+            strips: [],
+            boxes: crops.map { [$0.r0, $0.c0, $0.r1, $0.c1] },
+            moved: false,
+            oem: false,
+            oemNote: nil,
+            dx: nil,
+            engines: RollEngine.engines(env: env, film: .c41),
+            baseK: 1,
+            preview: dir.appendingPathComponent("preview.jpg")
+        )
+        let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
+        let prevOem = try #require(prev.cachedRenderer.oem)
+        let scaledOem = try #require(rScaled.oem)
+        for r in 0..<3 {
+            for c in 0..<10 {
+                #expect(prevOem.negMatrix[r][c].bitPattern == scaledOem.negMatrix[r][c].bitPattern)
+            }
+        }
+    }
 }

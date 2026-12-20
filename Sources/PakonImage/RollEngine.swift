@@ -485,7 +485,8 @@ final class RollRenderer {
         req: ExportRequest,
         crops: [ImageU16],
         rollFrames: [ImageU16]?,
-        slideFlare: [Float]? = nil
+        slideFlare: [Float]? = nil,
+        redDensityScale: Double = 1.0
     ) throws {
         self.engine = req.engine
         self.grey = req.film.isGrey
@@ -516,10 +517,14 @@ final class RollRenderer {
             self.oem = nil
         } else {
             self.slide = nil
+            let scaleC41 = (req.film == .c41 && redDensityScale > 1.0)
             if let negMat = eepromDecoded?.negMatrix {
-                self.oem = OemData(negMatrix: negMat, posMatrix: eepromDecoded?.posMatrix ?? Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
+                let scaled = scaleC41 ? RollEngine.scaleNegMatrixRed(negMat, scale: redDensityScale) : negMat
+                self.oem = OemData(negMatrix: scaled, posMatrix: eepromDecoded?.posMatrix ?? Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
             } else if req.engine == .psi24 {
-                self.oem = OemData(negMatrix: Colour.psi24NegMatrixDefault(), posMatrix: Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
+                let defMat = Colour.psi24NegMatrixDefault()
+                let scaled = scaleC41 ? RollEngine.scaleNegMatrixRed(defMat, scale: redDensityScale) : defMat
+                self.oem = OemData(negMatrix: scaled, posMatrix: Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
             } else {
                 self.oem = nil
             }
@@ -2004,7 +2009,8 @@ public enum RollEngine {
         env: RollEnv,
         small: ImageU16,
         dmin: [Float],
-        film: FilmKind
+        film: FilmKind,
+        redDensityScale: Double = 1.0
     ) throws -> ImageU8 {
         let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
         if film.isNegative {
@@ -2012,7 +2018,10 @@ public enum RollEngine {
                 let dec = EepromLayout.decode(EepromLayout.loadDir(dir))
                 return dec.decodable ? dec.negMatrix : nil
             }
-            if let negMat = eepromNegMatrix {
+            if let rawNegMat = eepromNegMatrix {
+                let negMat = (film == .c41 && redDensityScale > 1.0)
+                    ? scaleNegMatrixRed(rawNegMat, scale: redDensityScale)
+                    : rawNegMat
                 let lut = Colour.cachedC41Lut
                 let sb = BalanceEngine.nativeSceneBalance(crops: [small], matrix: negMat, lut: lut, premium: false)
                 let bal = sb.shifts?.first.map { Balance(gain: [1, 1, 1], offset: $0) } ?? Balance()
@@ -2100,7 +2109,9 @@ public enum RollEngine {
         let previewScale = max(rows / 16000, cols / 400, 1)
         let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
         let dminVals: [Float] = meta.dmin.count == 3 ? meta.dmin.map(Float.init) : dmin(mapped: mapped)
-        let previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film)
+        let rowPairs = meta.boxes.compactMap { $0.count >= 3 ? ($0[0], $0[2]) : nil }
+        let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
+        let previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
         try Output.writeJpeg(url: meta.preview, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
         return meta.preview
     }
@@ -2169,7 +2180,9 @@ public enum RollEngine {
             emit("Rendering preview strip", 0.85)
             previewScale = max(rows / 16000, cols / 400, 1)
             let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
-            previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film)
+            let rowPairs = boxes.map { ($0[0], $0[2]) }
+            let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
+            previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
             try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
         } else {
             strips = plan?.strips ?? []
@@ -2223,7 +2236,9 @@ public enum RollEngine {
             emit("Rendering preview strip", 0.85)
             previewScale = max(rows / 16000, cols / 400, 1)
             let small = downsampleBoxAvg(rgbSnapshot, step: previewScale)
-            previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film)
+            let rowPairs = boxes.map { ($0[0], $0[2]) }
+            let redScale = (film == .c41) ? measureRollRedDensityScale(rgb: rgbSnapshot, frameRows: rowPairs) : 1.0
+            previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
             try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
 
             emit("Saving ribbon", 0.95)
@@ -2359,6 +2374,20 @@ public enum RollEngine {
         let medRef = Double(Stats.median(&spansRef))
         if medRef <= 0.0 || medR <= 0.0 { return 1.0 }
         return min(max(targetRedSpanRatio / (medR / medRef), 1.0), maxRedDensityScale)
+    }
+
+    internal static func scaleNegMatrixRed(_ matrix: Matrix3x10, scale rs: Double) -> Matrix3x10 {
+        if rs == 1.0 { return matrix }
+        let rs2 = rs * rs
+        return matrix.map { row in
+            guard row.count >= 8 else { return row }
+            var r = row
+            r[0] = Float(Double(r[0]) * rs)
+            r[3] = Float(Double(r[3]) * rs2)
+            r[6] = Float(Double(r[6]) * rs)
+            r[7] = Float(Double(r[7]) * rs)
+            return r
+        }
     }
 
     public static func extractCleanedCrop(
@@ -2581,7 +2610,17 @@ public enum RollEngine {
 
         progress?("Balancing roll", 0.6)
         let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
-        let renderer = try RollRenderer(env: env, req: req, crops: smallParts, rollFrames: smallParts, slideFlare: slideFlare)
+        let redScale = (req.film == .c41)
+            ? measureRollRedDensityScale(mapped: ribArr, frameRows: req.frames.map { ($0.r0, $0.r1) })
+            : 1.0
+        let renderer = try RollRenderer(
+            env: env,
+            req: req,
+            crops: smallParts,
+            rollFrames: smallParts,
+            slideFlare: slideFlare,
+            redDensityScale: redScale
+        )
         let fullDecisions = [HqParams?](repeating: nil, count: req.frames.count)
 
         let smallBoxes = req.frames.map { ($0.r0, $0.c0, $0.r1, $0.c1) }
@@ -2687,6 +2726,14 @@ public enum RollEngine {
         let needsFullCrop = needsRendered || needsNlp || needsRawTiff || needsPlanar || (needsRaw && !useBorderedDng)
         let needsTurnedRaw = needsNlp || needsRawTiff || needsPlanar || (needsRaw && !useBorderedDng)
 
+        let rowPairs = req.frames.map { ($0.r0, $0.r1) }
+        let needsRedScale = req.film == .c41 && (
+            needsRaw ||
+            (needsRendered && existingRenderer == nil) ||
+            (!needsRendered && needsNlp && existingRenderer?.oem?.negMatrix == nil)
+        )
+        let redScale = needsRedScale ? measureRollRedDensityScale(mapped: ribArr, frameRows: rowPairs) : 1.0
+
         let renderer: RollRenderer?
         let nlpNegMatrix: Matrix3x10?
         if needsRendered {
@@ -2697,7 +2744,14 @@ public enum RollEngine {
                 progress?("Balancing roll", 0.05)
                 let cropsForBalance = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600)
                 let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
-                let r = try RollRenderer(env: env, req: req, crops: cropsForBalance, rollFrames: cropsForBalance, slideFlare: slideFlare)
+                let r = try RollRenderer(
+                    env: env,
+                    req: req,
+                    crops: cropsForBalance,
+                    rollFrames: cropsForBalance,
+                    slideFlare: slideFlare,
+                    redDensityScale: redScale
+                )
                 renderer = r
                 nlpNegMatrix = r.oem?.negMatrix
             }
@@ -2713,10 +2767,18 @@ public enum RollEngine {
                         let dec = EepromLayout.decode(bins)
                         if dec.decodable { eepromDecoded = dec }
                     }
+                    let rawNegMat: Matrix3x10?
                     if let negMat = eepromDecoded?.negMatrix {
-                        nlpNegMatrix = negMat
+                        rawNegMat = negMat
                     } else if req.engine == .psi24 {
-                        nlpNegMatrix = Colour.psi24NegMatrixDefault()
+                        rawNegMat = Colour.psi24NegMatrixDefault()
+                    } else {
+                        rawNegMat = nil
+                    }
+                    if let negMat = rawNegMat {
+                        nlpNegMatrix = (req.film == .c41 && redScale > 1.0)
+                            ? scaleNegMatrixRed(negMat, scale: redScale)
+                            : negMat
                     } else {
                         nlpNegMatrix = nil
                     }
@@ -2730,16 +2792,11 @@ public enum RollEngine {
             return req.rawURL.flatMap { FilmMetadata.codeForRaw($0).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) } }
         }()
 
-        // Optional interframe Dmin & C-41 red density scale for linear DNG / NLP (zero-copy over mapped ribbon)
+        // Optional interframe Dmin for linear DNG / NLP (zero-copy over mapped ribbon)
         var interframeDmin: [Double]? = (req.film == .slide) ? nil : req.dmin
-        var redScale = 1.0
         if req.formats.contains(.raw) || req.formats.contains(.nlp) {
-            let rowPairs = req.frames.map { ($0.r0, $0.r1) }
             if req.film != .slide, let ifd = measureInterframeDmin(mapped: ribArr, frameRows: rowPairs) {
                 interframeDmin = ifd
-            }
-            if req.film == .c41 {
-                redScale = measureRollRedDensityScale(mapped: ribArr, frameRows: rowPairs)
             }
         }
 
