@@ -297,11 +297,65 @@ public enum ICC {
         return String(format: "sat%@%02d.pf", dir, 3 * abs(s))
     }
 
+    @inline(__always)
+    private static func smoothstepRange(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    public static func applyLabColorPunch(_ lab: (Float, Float, Float), saturation rawSat: Int32) -> (Float, Float, Float) {
+        let s = min(max(rawSat, -5), 5)
+        guard s != 0 else { return lab }
+        var L = lab.0 * (65535.0 / 65280.0 * 100.0)
+        var a = lab.1 * (65535.0 / 256.0) - 128.0
+        var b = lab.2 * (65535.0 / 256.0) - 128.0
+        let C = hypotf(a, b)
+        guard C > 0.2 else { return lab }
+
+        if s > 0 {
+            let step = Float(s)
+            let neutralGate = 0.30 + 0.70 * smoothstepRange(1.5, 8.0, C)
+            let vibWeight = 1.0 / (1.0 + (C / 44.0) * (C / 44.0))
+            let boost = step * (0.105 + 0.085 * vibWeight) * neutralGate
+
+            // Skin-tone protection around hue ~50 deg (cos 50 = 0.6427876, sin 50 = 0.7660444)
+            let skinW: Float
+            if a > 0.0 && b > 0.0 {
+                let cosSim = (a * 0.6427876 + b * 0.7660444) / C
+                skinW = smoothstepRange(0.86, 0.98, cosSim)
+                    * smoothstepRange(30.0, 50.0, L)
+                    * smoothstepRange(88.0, 72.0, L)
+            } else {
+                skinW = 0.0
+            }
+
+            let aNew = a * (1.0 + boost * (1.0 - 0.32 * skinW))
+            let bNew = b * (1.0 + boost * (1.0 - 0.14 * skinW))
+            let dC = max(0.0, hypotf(aNew, bNew) - C)
+            // Helmholtz-Kohlrausch / RA-4 subtractive dye-density darkening
+            let lMask = smoothstepRange(18.0, 52.0, L) * smoothstepRange(97.0, 68.0, L)
+            L = min(max(L - dC * 0.11 * lMask, 0.0), 100.0)
+            a = min(max(aNew, -128.0), 127.0)
+            b = min(max(bNew, -128.0), 127.0)
+        } else {
+            let scale = max(0.0, 1.0 + Float(s) * 0.16)
+            a *= scale
+            b *= scale
+        }
+
+        return (
+            min(max(L / 100.0 * 65280.0 / 65535.0, 0.0), 1.0),
+            min(max((a + 128.0) * 256.0 / 65535.0, 0.0), 1.0),
+            min(max((b + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
+        )
+    }
+
     public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
         guard n >= 2 else {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
-        let cacheKey = "srgb|\(folder.standardizedFileURL.path)|\(n)|\(saturation)|\(tone.rawValue)"
+        let s = min(max(saturation, -5), 5)
+        let cacheKey = "srgb_v2|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -309,7 +363,6 @@ public enum ICC {
         }
         tableCacheLock.unlock()
         var steps: [String] = []
-        if let sp = saturationProfile(saturation) { steps.append(sp) }
         if let tp = tone.profileFilename { steps.append(tp) }
         let links = try steps.map { try ICCLink.read(url: folder.appendingPathComponent($0)) }
         var data = [Float](repeating: 0, count: n * n * n * 3)
@@ -322,7 +375,7 @@ public enum ICC {
                     for bIdx in 0..<n {
                         let x2 = Float(bIdx) / denom
                         let lab = srgbToLab((x0, x1, x2))
-                        var cur = lab
+                        var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
                         for l in links { cur = l.apply(cur) }
                         let a = labToSrgb(cur)
                         let b = labToSrgb(lab)
@@ -377,12 +430,12 @@ public enum ICC {
     private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
 
     public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone) throws -> Table3D {
+        let s = min(max(saturation, -5), 5)
         var steps: [String] = []
-        if let sp = saturationProfile(saturation) { steps.append(sp) }
         if let tp = tone.profileFilename { steps.append(tp) }
-        if steps.isEmpty { return base }
+        if s == 0 && steps.isEmpty { return base }
 
-        let cacheKey = "\(input.standardizedFileURL.path)|\(base.n)|\(saturation)|\(tone.rawValue)"
+        let cacheKey = "adj_v2|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -406,7 +459,7 @@ public enum ICC {
                     for bIdx in 0..<n {
                         let x2 = node(bIdx)
                         let lab = src.toLab((x0, x1, x2))
-                        var cur = lab
+                        var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
                         for l in links { cur = l.apply(cur) }
                         let a = labToSrgb(cur)
                         let b = labToSrgb(lab)

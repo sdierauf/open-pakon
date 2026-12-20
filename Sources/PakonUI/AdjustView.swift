@@ -1182,46 +1182,10 @@ public struct AdjustView: View {
                         .disabled(autoDisabled)
                         .transaction { $0.animation = nil }
                         .help(selCount > 1
-                            ? "Auto-grade \(selCount) selected frames with \(roll.autoGradeFlavor.displayName) look (⇧A)"
-                            : "Auto-grade selected frame with \(roll.autoGradeFlavor.displayName) look (⇧A)")
+                            ? "Auto-grade \(selCount) selected frames with \(roll.autoGradeFlavor.displayName) look (⇧A — change profile in Settings)"
+                            : "Auto-grade selected frame with \(roll.autoGradeFlavor.displayName) look (⇧A — change profile in Settings)")
                     }) {
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 3) {
-                                ForEach(AutoGrade.Flavor.allCases) { flavor in
-                                    let isSelected = roll.autoGradeFlavor == flavor
-                                    let isDisabled = roll.isAutoGrading || roll.isBusy
-                                    Button {
-                                        roll.autoGradeFlavor = flavor
-                                        app.settings.autoGradeFlavor = flavor.rawValue
-                                        app.saveSettings()
-                                        if roll.canAutoGrade {
-                                            roll.autoGradeSelectedFrames(flavor: flavor)
-                                        }
-                                        canvasFocused = true
-                                    } label: {
-                                        Text(flavor.displayName)
-                                            .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
-                                            .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
-                                            .lineLimit(1)
-                                            .minimumScaleFactor(0.75)
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.horizontal, 2)
-                                            .padding(.vertical, 3)
-                                            .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface2)
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 2.5)
-                                                    .stroke(isSelected ? BrutalTheme.border : BrutalTheme.tab, lineWidth: isSelected ? 1.5 : 1)
-                                            )
-                                            .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .disabled(isDisabled)
-                                    .transaction { $0.animation = nil }
-                                    .help("\(flavor.displayName) — \(flavor.subtitle)")
-                                }
-                            }
-                            .padding(.bottom, 3)
-
                             HStack(spacing: 3) {
                                 ForEach(ColorBalanceZone.allCases) { zone in
                                     let isSelected = local.colorZone == zone

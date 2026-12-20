@@ -170,6 +170,32 @@ public struct SettingsView: View {
                     }
                 }
 
+                BrutalCard("Auto Grade") {
+                    let activeFlavor = AutoGrade.Flavor.fromStored(app.settings.autoGradeFlavor)
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text("AUTO GRADE PROFILE")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(BrutalTheme.muted)
+                        BrutalSegmentedControl(
+                            options: AutoGrade.Flavor.allCases.map { ($0, $0.displayName) },
+                            selection: Binding(
+                                get: { activeFlavor },
+                                set: { flavor in
+                                    app.settings.autoGradeFlavor = flavor.rawValue
+                                    app.roll.autoGradeFlavor = flavor
+                                    app.saveSettings()
+                                }
+                            ),
+                            compact: true
+                        )
+                        Text(activeFlavor == .pakon
+                            ? "\(activeFlavor.subtitle) (Default)"
+                            : activeFlavor.subtitle)
+                            .font(.system(size: 11))
+                            .foregroundColor(BrutalTheme.muted)
+                    }
+                }
+
                 BrutalCard("Workspace & Output Directory") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .center, spacing: 12) {

@@ -1610,7 +1610,9 @@ public final class MetalEngine {
         float r0 = v.x, r1 = v.y, r2 = v.z;
         if (zoneLights != 0.0f || zoneDarks != 0.0f) {
             float n = (r0 + r1 + r2) * (1.0f / 3.0f);
-            float wHi = smoothstep01MSL(1350.0f, 1.0f / 900.0f, n);
+            float wHi = zoneLights >= 0.0f
+                ? smoothstep01MSL(1350.0f, 1.0f / 900.0f, n)
+                : (0.40f * smoothstep01MSL(1300.0f, 1.0f / 900.0f, n) + 0.60f * smoothstep01MSL(1850.0f, 1.0f / 1500.0f, n));
             float wSh = 1.0f - smoothstep01MSL(850.0f, 1.0f / 900.0f, n);
             float dn = zoneLights * wHi + zoneDarks * wSh;
             r0 = clamp(r0 + dn, 0.0f, 4095.0f);

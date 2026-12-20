@@ -293,7 +293,7 @@ In Swift (`MetalEngine.runICEPipeline`), calibration (`reduce4` + `ICE.calibrate
 4. **Scene Balance** (`rpd * gain + offset`, clamped `[0, 4095]`).
 5. **Lens Falloff** (`min(rpd + falloff[r], max)`).
 6. **AutoTone** *(PSI 3 Premium only)*: PFD (high aggressiveness, default) or Citras (if PFD off) or AST (low aggressiveness) or Point LUT (if Citras off).
-7. **User Adjustments:** Contrast (pivot 1550) → RGB + Brightness offsets → Zone Adjustments (`lights`/`darks` highlight/shadow density smoothsteps anchored around RPD 850–1350 with ±480 RPD clamp for monotonicity, plus highlight/shadow split color balance with highlight rolloff and shadow toe protection) → Unsharp mask.
+7. **User Adjustments:** Contrast (pivot 1550) → RGB + Brightness offsets → Zone Adjustments (`lights`/`darks` highlight/shadow density with a positive smoothstep anchored around RPD 1350–2250 clamped `+480`, a two-stage negative RA-4 highlight shoulder blended across RPD 1300–3350 clamped `-800` at `1.60×` gain, and shadow smoothstep anchored around RPD 850–1750 clamped `±480`, plus highlight/shadow split color balance with highlight rolloff and shadow toe protection) → Unsharp mask.
 8. *(B&W only)* Average `(R+G+B)/3` across channels.
 9. `rpd.pf` 52³ trilinear LUT (with optional saturation/tone delta) → 16-bit sRGB `round(v * 65535)`.
 
@@ -439,7 +439,7 @@ Inputs are clamped to `[-1000, +1000]` (saturation `[-5, +5]`). One TLX click = 
 | Contrast | `clamp((x - 1550) * (1000 + contrast / 2) / 1000 + 1550, 0, 4095)` | Pivot `CONTRAST_PIVOT = 1550.0` (0x60E); 1 click = 1.25% slope |
 | R/G/B + Brightness | `clamp(x + (channel + brightness) * 4096 / 4000, 0, 4095)` | 1 click = 25.6 RPD (~0.025 D) |
 | Unsharp Mask | `clamp(x + (sharpness * 0.01) * (x - blur(x)), 0, 4095)` | Separable 3×3 `[1/4, 1/2, 1/4]` blur (vertical then horizontal, edge-replicated) |
-| Saturation (`-5…+5`) | `satminus15.pf` … `satplus15.pf` (step `3 * |sat|`) | Abstract ICC `mft2` Lab → Lab profile |
+| Saturation (`-5…+5`) | Perceptual Lab Vibrance + RA-4 dye density (`ICC.applyLabColorPunch`) | Smooth chroma-weighted boost with neutral gate, ~50° skin-tone protection, and Helmholtz–Kohlrausch `L*` darkening; linear desaturation for `< 0` |
 | B&W Tone | `warm_bw_ld0_1_4-5.pf`, `cold_bw.pf`, `sepia_ld0_9_22.pf` | Chained after saturation in Lab |
 
 Saturation and tone chains are applied as **delta corrections** (`base + (lab_to_srgb(chain(lab)) - lab_to_srgb(lab))`, D50 Bradford matrix) onto the 52³ input table (PSI 3 / Slide) or 33³ sRGB table (PSI 2.4), guaranteeing bit-exact identity when `saturation == 0 && tone == none`.

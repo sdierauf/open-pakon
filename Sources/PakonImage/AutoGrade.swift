@@ -22,7 +22,7 @@ public enum AutoGrade {
 
         public var subtitle: String {
             switch self {
-            case .pakon: return "Classic Kodak PSI minilab snap"
+            case .pakon: return "Clean, punchy modern lab standard — rich color density & creamy highlights"
             case .frontier: return "Fuji SP-3000 punchy contrast & golden-green pop"
             case .noritsu: return "Noritsu HS-1800 airy open shadows & clean peach"
             case .nlp: return "Negative Lab Pro crisp stretch & Auto-Warm"
@@ -97,93 +97,93 @@ public enum AutoGrade {
         switch flavor {
         case .pakon:
             return FlavorProfile(
-                targetMid: 139.0,
-                targetWhite: 242.0,
-                hiCeiling: 252.0,
-                brightGain: 480.0,
-                warmBias: (r: 12.0, g: 6.0, b: -18.0),
-                highlightBias: (r: 8.0, g: 4.0, b: -12.0),
-                shadowBias: (r: 0.0, g: 4.0, b: -4.0),
-                lightsBias: 5.0,
-                darksBias: 0.0,
-                targetSpan: 238.0,
-                baseContrastBoost: 38.0,
-                maxContrast: 195.0,
+                targetMid: 138.0,
+                targetWhite: 236.0,
+                hiCeiling: 248.0,
+                brightGain: 475.0,
+                warmBias: (r: 11.0, g: 7.0, b: -18.0),
+                highlightBias: (r: 8.0, g: 5.0, b: -13.0),
+                shadowBias: (r: -4.0, g: 4.0, b: 0.0),
+                lightsBias: -12.0,
+                darksBias: -10.0,
+                targetSpan: 240.0,
+                baseContrastBoost: 72.0,
+                maxContrast: 205.0,
                 baseSaturation: 2,
-                vividSaturationThreshold: 0.42,
-                mutedSaturationThreshold: 0.16
+                vividSaturationThreshold: 0.44,
+                mutedSaturationThreshold: 0.27
             )
         case .frontier:
             return FlavorProfile(
-                targetMid: 137.0,
-                targetWhite: 245.0,
-                hiCeiling: 254.0,
+                targetMid: 136.0,
+                targetWhite: 238.0,
+                hiCeiling: 250.0,
                 brightGain: 470.0,
                 warmBias: (r: 9.0, g: 11.0, b: -20.0),
-                highlightBias: (r: 11.0, g: 5.0, b: -16.0),
+                highlightBias: (r: 11.0, g: 6.0, b: -17.0),
                 shadowBias: (r: -6.0, g: 8.0, b: -2.0),
-                lightsBias: 12.0,
-                darksBias: -12.0,
+                lightsBias: -18.0,
+                darksBias: -18.0,
                 targetSpan: 246.0,
-                baseContrastBoost: 72.0,
+                baseContrastBoost: 88.0,
                 maxContrast: 210.0,
                 baseSaturation: 2,
-                vividSaturationThreshold: 0.46,
-                mutedSaturationThreshold: 0.22
+                vividSaturationThreshold: 0.48,
+                mutedSaturationThreshold: 0.30
             )
         case .noritsu:
             return FlavorProfile(
-                targetMid: 143.0,
-                targetWhite: 240.0,
-                hiCeiling: 250.0,
-                brightGain: 490.0,
-                warmBias: (r: 10.0, g: 5.0, b: -15.0),
+                targetMid: 141.0,
+                targetWhite: 235.0,
+                hiCeiling: 247.0,
+                brightGain: 485.0,
+                warmBias: (r: 10.0, g: 6.0, b: -16.0),
                 highlightBias: (r: 6.0, g: 4.0, b: -10.0),
-                shadowBias: (r: 4.0, g: 3.0, b: -7.0),
-                lightsBias: -5.0,
-                darksBias: 18.0,
-                targetSpan: 230.0,
-                baseContrastBoost: 18.0,
-                maxContrast: 145.0,
-                baseSaturation: 1,
-                vividSaturationThreshold: 0.55,
-                mutedSaturationThreshold: 0.24
+                shadowBias: (r: 2.0, g: 3.0, b: -5.0),
+                lightsBias: -15.0,
+                darksBias: 14.0,
+                targetSpan: 232.0,
+                baseContrastBoost: 36.0,
+                maxContrast: 155.0,
+                baseSaturation: 2,
+                vividSaturationThreshold: 0.42,
+                mutedSaturationThreshold: 0.23
             )
         case .nlp:
             return FlavorProfile(
                 targetMid: 137.0,
-                targetWhite: 243.0,
-                hiCeiling: 251.0,
+                targetWhite: 236.0,
+                hiCeiling: 248.0,
                 brightGain: 475.0,
-                warmBias: (r: 9.0, g: 6.0, b: -15.0),
-                highlightBias: (r: 7.0, g: 4.0, b: -11.0),
-                shadowBias: (r: 0.0, g: 3.0, b: -3.0),
-                lightsBias: 8.0,
-                darksBias: -5.0,
+                warmBias: (r: 10.0, g: 6.0, b: -16.0),
+                highlightBias: (r: 8.0, g: 4.0, b: -12.0),
+                shadowBias: (r: -3.0, g: 4.0, b: -1.0),
+                lightsBias: -14.0,
+                darksBias: -12.0,
                 targetSpan: 242.0,
-                baseContrastBoost: 48.0,
+                baseContrastBoost: 76.0,
                 maxContrast: 205.0,
                 baseSaturation: 2,
-                vividSaturationThreshold: 0.38,
-                mutedSaturationThreshold: 0.18
+                vividSaturationThreshold: 0.45,
+                mutedSaturationThreshold: 0.28
             )
         case .carmencita:
             return FlavorProfile(
-                targetMid: 145.0,
-                targetWhite: 245.0,
-                hiCeiling: 254.0,
-                brightGain: 500.0,
-                warmBias: (r: 15.0, g: 8.0, b: -23.0),
-                highlightBias: (r: 12.0, g: 6.0, b: -18.0),
-                shadowBias: (r: 2.0, g: 4.0, b: -6.0),
-                lightsBias: 15.0,
-                darksBias: 12.0,
+                targetMid: 143.0,
+                targetWhite: 237.0,
+                hiCeiling: 249.0,
+                brightGain: 495.0,
+                warmBias: (r: 14.0, g: 8.0, b: -22.0),
+                highlightBias: (r: 11.0, g: 6.0, b: -17.0),
+                shadowBias: (r: 0.0, g: 4.0, b: -4.0),
+                lightsBias: -10.0,
+                darksBias: 6.0,
                 targetSpan: 238.0,
-                baseContrastBoost: 40.0,
-                maxContrast: 185.0,
+                baseContrastBoost: 56.0,
+                maxContrast: 190.0,
                 baseSaturation: 2,
-                vividSaturationThreshold: 0.52,
-                mutedSaturationThreshold: 0.20
+                vividSaturationThreshold: 0.46,
+                mutedSaturationThreshold: 0.26
             )
         }
     }
@@ -378,8 +378,8 @@ public enum AutoGrade {
 
     public static func understandScene(_ s: FrameStats) -> SceneProfile {
         let span = max(24.0, s.y98 - s.y02)
-        let isCloudOrSnow = (s.brightNeutralFrac >= 0.16 && s.y75 >= 145.0 && s.y95 >= 180.0)
-            || (s.y50 >= 162.0 && s.y75 >= 178.0 && s.y95 >= 205.0)
+        let isCloudOrSnow = (s.brightNeutralFrac >= 0.30 && s.y50 >= 155.0 && s.y75 >= 172.0 && s.y95 >= 180.0)
+            || (s.brightNeutralFrac >= 0.20 && s.y50 >= 134.0 && s.y75 >= 158.0 && s.y95 >= 178.0 && (s.skyCoolFrac >= 0.12 || s.darkFrac >= 0.10))
         if isCloudOrSnow {
             return SceneProfile(
                 kind: .brightCloudOrSnow,
@@ -631,10 +631,8 @@ public enum AutoGrade {
                         let isSkyHue = (b > r + 20 && g > r + 10)
                         if relChroma < 0.18 {
                             neutralYHist[min(15, luma >> 4)] += 1
-                            if luma >= 145 {
-                                brightNeutralCount += 1
-                            }
-                        } else if luma >= 170 && relChroma < 0.22 && !isSkyHue {
+                        }
+                        if luma >= 148 && relChroma < 0.11 && abs(r - b) <= 18 && abs(g - r) <= 14 {
                             brightNeutralCount += 1
                         }
                         if luma < 45 {
@@ -982,13 +980,19 @@ public enum AutoGrade {
             switch sc.kind {
             case .brightCloudOrSnow:
                 // Lift bright neutral clouds/snow toward targetWhite instead of crushing midtones to 135.
-                let bWhite = 2.2 * log10((p.targetWhite - 10.0) / max(estY95, 24.0)) * p.brightGain
+                let bWhite = 2.2 * log10((p.targetWhite - 6.0) / max(estY95, 24.0)) * p.brightGain
                 let cloudMass = 0.55 * estMid + 0.45 * estY75
-                let bMid = 2.2 * log10((p.targetMid + sc.targetMidOffset) / max(cloudMass, 24.0)) * p.brightGain
-                rawB = 0.60 * bWhite + 0.40 * bMid
-                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY98, 24.0)) * p.brightGain + 25.0
+                let bMid = 2.2 * log10((p.targetMid + 48.0) / max(cloudMass, 24.0)) * p.brightGain
+                rawB = 0.65 * bWhite + 0.35 * bMid
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY98, 24.0)) * p.brightGain + 15.0
                 rawB = min(max(min(rawB, maxSafeB), -60.0), 200.0)
-                lights = p.lightsBias + sc.lightsOffset + max(0.0, (p.targetWhite - 6.0 - estY95) * 1.1)
+                if estY95 < p.targetWhite - 8.0 {
+                    lights = max(25.0, (p.targetWhite - estY95) * 1.6)
+                } else if estY95 > p.targetWhite + 4.0 || estY98 > 246.0 {
+                    lights = -(max(0.0, estY95 - p.targetWhite) * 2.8 + max(0.0, estY98 - 244.0) * 4.5)
+                } else {
+                    lights = 15.0
+                }
                 darks = p.darksBias + sc.darksOffset
 
             case .backlitSilhouette:
@@ -1009,15 +1013,31 @@ public enum AutoGrade {
             case .flatHazy:
                 let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
                 rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
-                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 35.0
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 22.0
                 rawB = min(max(min(rawB, maxSafeB), -140.0), 200.0)
-                lights = p.lightsBias + sc.lightsOffset
-                darks = p.darksBias + sc.darksOffset
+                let hiAdj: Double
+                if estY95 > p.targetWhite || estY98 > 244.0 {
+                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 2.8 + max(0.0, estY98 - 244.0) * 4.5)
+                } else if estY95 < 212.0 {
+                    hiAdj = min(55.0, (218.0 - estY95) * 1.1)
+                } else {
+                    hiAdj = 0.0
+                }
+                let shAdj: Double
+                if estY02 > 14.0 {
+                    shAdj = -min(95.0, (estY02 - 11.0) * 2.6)
+                } else if estY02 < 7.0 && s.y25 < 52.0 {
+                    shAdj = min(45.0, (54.0 - s.y25) * 0.9)
+                } else {
+                    shAdj = -35.0
+                }
+                lights = p.lightsBias + hiAdj
+                darks = p.darksBias + shAdj
 
             case .standard:
                 let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
                 rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
-                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 45.0
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 22.0
                 if rawB > maxSafeB {
                     rawB = maxSafeB
                 }
@@ -1028,14 +1048,28 @@ public enum AutoGrade {
                     rawB *= 0.45
                 }
                 rawB = min(max(rawB, -180.0), 240.0)
-                let hiAdj = estY95 < 205.0 ? 20.0 : (estY95 > 246.0 ? -15.0 : 0.0)
-                let shAdj = (estY02 < 8.0 && s.darkFrac > 0.15) ? 20.0 : (estY02 > 28.0 ? -15.0 : 0.0)
+                let hiAdj: Double
+                if estY95 > p.targetWhite || estY98 > 244.0 {
+                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 2.8 + max(0.0, estY98 - 244.0) * 4.5)
+                } else if estY95 < 212.0 {
+                    hiAdj = min(55.0, (218.0 - estY95) * 1.1)
+                } else {
+                    hiAdj = 0.0
+                }
+                let shAdj: Double
+                if estY02 > 14.0 {
+                    shAdj = -min(95.0, (estY02 - 11.0) * 2.6)
+                } else if estY02 < 7.0 && s.y25 < 52.0 {
+                    shAdj = min(45.0, (54.0 - s.y25) * 0.9)
+                } else {
+                    shAdj = 0.0
+                }
                 lights = p.lightsBias + hiAdj
                 darks = p.darksBias + shAdj
             }
 
             rawBrights[i] = rawB
-            rawLights[i] = min(max(lights, -180.0), 180.0)
+            rawLights[i] = min(max(lights, -220.0), 180.0)
             rawDarks[i] = min(max(darks, -180.0), 180.0)
         }
         let pooledB = (n > 1) ? median(rawBrights) : 0.0
@@ -1127,7 +1161,7 @@ public enum AutoGrade {
             let bPoolW = (sc.kind == .brightCloudOrSnow || sc.kind == .backlitSilhouette) ? 0.10 : 0.30
             let effB = (n > 1) ? (bPoolW * pooledB + (1.0 - bPoolW) * rawBrights[i]) : rawBrights[i]
             let brightness = snapTo5(effB, deadzone: 8.0, range: -180...240)
-            let lights = snapTo5(rawLights[i], deadzone: 6.0, range: -180...180)
+            let lights = snapTo5(rawLights[i], deadzone: 6.0, range: -220...180)
             let darks = snapTo5(rawDarks[i], deadzone: 6.0, range: -180...180)
 
             let saturation: Int32

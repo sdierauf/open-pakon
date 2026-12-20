@@ -2652,6 +2652,18 @@ struct ImageTests {
         let gpuFull = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneSharpAdj, preferGPU: true)
         #expect(maxDiff(cpuFull, gpuFull) <= 4)
 
+        // 2b. Negative lights (two-stage RA-4 highlight shoulder) CPU/GPU parity
+        let zoneNegAdj = Adjust(
+            red: 15, green: -5, blue: -10,
+            brightness: 45, contrast: 60,
+            lights: -140, darks: -55,
+            highlightRed: 25, highlightGreen: 5, highlightBlue: -30,
+            shadowRed: -15, shadowGreen: 20, shadowBlue: -5
+        )
+        let cpuNeg = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneNegAdj, preferGPU: false)
+        let gpuNeg = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneNegAdj, preferGPU: true)
+        #expect(maxDiff(cpuNeg, gpuNeg) <= 4)
+
         // 3. renderOemScp deferred PFD tone (with NRA, matching metalHybridDeferToneParity)
         let identityTone = (0..<4096).map { Float($0) }
         let nra = try makeTestNra()
@@ -2748,6 +2760,77 @@ struct ImageTests {
             #expect(bw.highlightRed == 0 && bw.highlightGreen == 0 && bw.highlightBlue == 0)
             #expect(bw.shadowRed == 0 && bw.shadowGreen == 0 && bw.shadowBlue == 0)
             #expect(bw.saturation == 0)
+        }
+
+        // 6. Warm sunlit golden-foliage outdoor frame stays .standard (not misclassified as brightCloudOrSnow)
+        // Account for 6% border inset so dark foreground (~y02=24) and bright edge (~y98=252) are inside the ROI.
+        let foliageImg = Self.makeAutoGradeImage(width: 120, height: 120) { x, y in
+            let t = Double(x + y) / 238.0
+            if y >= 96 {
+                return (24, 22, 18) // dark foreground anchor (~14% of ROI, y02=24)
+            } else if y < 22 && x < 65 {
+                return (252, 250, 245) // bright specular edge (~7% of ROI, y98=252)
+            } else if t < 0.25 {
+                return (120, 106, 88)
+            } else {
+                return (186, 166, 144) // warm sunlit golden foliage
+            }
+        }
+        let foliageStats = AutoGrade.analyze(image: foliageImg)
+        #expect(AutoGrade.understandScene(foliageStats).kind == .standard)
+        let foliageRes = AutoGrade.solve(frames: [(index: 0, stats: foliageStats)], isGrey: false, flavor: .pakon)[0]!
+        #expect(foliageRes.lights < 0)
+        #expect(foliageRes.darks < 0)
+        #expect(foliageRes.contrast >= 60)
+        #expect(foliageRes.saturation >= 2)
+    }
+
+    @Test func labColorPunchVibranceNeutralProtectionAndDyeDensity() {
+        func labMetrics(_ srgb: (Float, Float, Float)) -> (L: Float, C: Float) {
+            let lab = ICC.srgbToLab(srgb)
+            let L = lab.0 * (65535.0 / 65280.0 * 100.0)
+            let a = lab.1 * (65535.0 / 256.0) - 128.0
+            let b = lab.2 * (65535.0 / 256.0) - 128.0
+            return (L, hypotf(a, b))
+        }
+
+        // Muted gold receives >= 35% chroma boost at sat=+3
+        let mutedGold: (Float, Float, Float) = (0.72, 0.62, 0.45)
+        let goldInLab = ICC.srgbToLab(mutedGold)
+        let goldInM = labMetrics(mutedGold)
+        let goldOut = ICC.labToSrgb(ICC.applyLabColorPunch(goldInLab, saturation: 3))
+        let goldOutM = labMetrics(goldOut)
+        #expect(goldOutM.C >= goldInM.C * 1.35)
+
+        // Neutral grey stays neutral (< 0.005 channel spread)
+        let grey: (Float, Float, Float) = (0.50, 0.50, 0.50)
+        let greyOut = ICC.labToSrgb(ICC.applyLabColorPunch(ICC.srgbToLab(grey), saturation: 3))
+        #expect(abs(greyOut.0 - greyOut.1) < 0.005)
+        #expect(abs(greyOut.1 - greyOut.2) < 0.005)
+        #expect(abs(greyOut.0 - grey.0) < 0.005)
+
+        // Saturated sky blue deepens slightly via RA-4 dye density (L <= input L)
+        let skyBlue: (Float, Float, Float) = (0.20, 0.48, 0.85)
+        let skyInLab = ICC.srgbToLab(skyBlue)
+        let skyInM = labMetrics(skyBlue)
+        let skyOutLab = ICC.applyLabColorPunch(skyInLab, saturation: 3)
+        let skyOutL = skyOutLab.0 * (65535.0 / 65280.0 * 100.0)
+        #expect(skyOutL <= skyInM.L)
+
+        // Negative saturation desaturates
+        let goldNeg = ICC.labToSrgb(ICC.applyLabColorPunch(goldInLab, saturation: -3))
+        #expect(labMetrics(goldNeg).C < goldInM.C * 0.60)
+
+        // Two-stage negative lights shoulder pulls RPD 2700 down >300 RPD (to ~2396) and stays monotonic across 0...4095
+        let negZone = Adjust(lights: -250).zoneAdjust
+        let pulled = Colour.applyZoneAdjust((2700, 2700, 2700), zone: negZone)
+        #expect(pulled.0 < 2410.0)
+        var prev: Float = -1.0
+        for code in 0...4095 {
+            let v = Float(code)
+            let o = Colour.applyZoneAdjust((v, v, v), zone: negZone).0
+            #expect(o >= prev)
+            prev = o
         }
     }
 }

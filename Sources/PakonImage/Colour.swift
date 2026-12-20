@@ -181,7 +181,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         let kTone: Float = 0.72
         let kCol: Float = 4096.0 / 4000.0
         return ZoneAdjust(
-            lights: min(max(Float(lights) * kTone, -480.0), 480.0),
+            lights: lights >= 0 ? min(Float(lights) * 0.72, 480.0) : max(Float(lights) * 1.60, -800.0),
             darks: min(max(Float(darks) * kTone, -480.0), 480.0),
             hi0: Float(highlightRed) * kCol,
             hi1: Float(highlightGreen) * kCol,
@@ -562,7 +562,9 @@ public enum Colour {
         var o0 = v.0, o1 = v.1, o2 = v.2
         if zone.lights != 0 || zone.darks != 0 {
             let n = (o0 + o1 + o2) * (1.0 / 3.0)
-            let wHi = smoothstep01(1350.0, 1.0 / 900.0, n)
+            let wHi = zone.lights >= 0
+                ? smoothstep01(1350.0, 1.0 / 900.0, n)
+                : (0.40 * smoothstep01(1300.0, 1.0 / 900.0, n) + 0.60 * smoothstep01(1850.0, 1.0 / 1500.0, n))
             let wSh = 1.0 - smoothstep01(850.0, 1.0 / 900.0, n)
             let dn = zone.lights * wHi + zone.darks * wSh
             o0 = min(max(o0 + dn, 0.0), 4095.0)
