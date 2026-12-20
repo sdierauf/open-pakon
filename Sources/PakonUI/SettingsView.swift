@@ -22,25 +22,104 @@ public struct SettingsView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 BrutalCard("Workspace & Output Directory") {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text(app.settings.resolvedWorkDir.path)
-                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                            Text("Scanned RAW rolls and numbered export orders live here.")
-                                .font(.system(size: 11))
-                                .foregroundColor(BrutalTheme.muted)
-                        }
-                        Spacer()
-                        BrutalButton("Change Folder...") {
-                            let panel = NSOpenPanel()
-                            panel.canChooseFiles = false
-                            panel.canChooseDirectories = true
-                            panel.directoryURL = app.settings.resolvedWorkDir
-                            if panel.runModal() == .OK, let u = panel.url {
-                                app.settings.workDir = u.path
-                                app.saveSettings()
+                    VStack(alignment: .leading, spacing: 12) {
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("WORK DIRECTORY")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.muted)
+                                Text(app.settings.resolvedWorkDir.path)
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text("Scanned RAW rolls live here (and export orders by default).")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(BrutalTheme.muted)
+                            }
+                            Spacer()
+                            BrutalButton("Change Folder...") {
+                                let panel = NSOpenPanel()
+                                panel.canChooseFiles = false
+                                panel.canChooseDirectories = true
+                                panel.canCreateDirectories = true
+                                panel.directoryURL = app.settings.resolvedWorkDir
+                                if panel.runModal() == .OK, let u = panel.url {
+                                    app.settings.workDir = u.path
+                                    app.saveSettings()
+                                    app.refreshWorkDirListingsAsync()
+                                }
                             }
                         }
+
+                        Rectangle()
+                            .fill(BrutalTheme.ink.opacity(0.2))
+                            .frame(height: 1)
+
+                        let rawExportDir = app.settings.exportDir?.trimmingCharacters(in: .whitespacesAndNewlines)
+                        let hasExportOverride = !(rawExportDir?.isEmpty ?? true)
+                        let exportDisplayPath = (hasExportOverride ? rawExportDir : nil) ?? app.settings.resolvedExportDir.path
+
+                        HStack(alignment: .center, spacing: 12) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("EXPORT DIRECTORY")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.muted)
+                                Text(exportDisplayPath)
+                                    .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(hasExportOverride ? BrutalTheme.ink : BrutalTheme.muted)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                Text(hasExportOverride ? "Custom destination for numbered export orders." : "Defaulting to Work Directory for numbered export orders.")
+                                    .font(.system(size: 11))
+                                    .foregroundColor(BrutalTheme.muted)
+                            }
+                            Spacer()
+                            HStack(spacing: 8) {
+                                BrutalButton("Choose…") {
+                                    let panel = NSOpenPanel()
+                                    panel.canChooseFiles = false
+                                    panel.canChooseDirectories = true
+                                    panel.canCreateDirectories = true
+                                    panel.directoryURL = app.settings.resolvedExportDir
+                                    if panel.runModal() == .OK, let u = panel.url {
+                                        app.settings.exportDir = u.path
+                                        app.saveSettings()
+                                        app.refreshWorkDirListingsAsync()
+                                    }
+                                }
+                                BrutalButton("Reset Default", kind: .ghost, disabled: !hasExportOverride) {
+                                    app.settings.exportDir = nil
+                                    app.saveSettings()
+                                    app.refreshWorkDirListingsAsync()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                BrutalCard("Workflow & Audio Cues") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        BrutalCheckbox(
+                            "Audio cues (chime on Feed Film & Scan Complete)",
+                            isOn: Binding(
+                                get: { app.settings.audioCuesEnabled },
+                                set: { enabled in
+                                    app.settings.audioCuesEnabled = enabled
+                                    app.saveSettings()
+                                }
+                            )
+                        )
+                        BrutalCheckbox(
+                            "Batch scan: stay in Scan after roll finishes",
+                            isOn: Binding(
+                                get: { app.settings.batchScanStayInScan },
+                                set: { stay in
+                                    app.settings.batchScanStayInScan = stay
+                                    app.saveSettings()
+                                }
+                            )
+                        )
                     }
                 }
 
@@ -54,6 +133,7 @@ public struct SettingsView: View {
                             HStack {
                                 Text(item.name)
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
                                 Spacer()
                                 if item.decodable {
                                     Text("\(item.modelName) · Serial \(item.serial)")
@@ -98,12 +178,14 @@ public struct SettingsView: View {
                                     .foregroundColor(BrutalTheme.muted)
                                 Text(rec.kind.uppercased())
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
                                     .background(BrutalTheme.surface2)
                                     .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.ink, lineWidth: 1))
                                 Text(rec.source)
                                     .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(BrutalTheme.ink)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(String(rec.sha256.prefix(12)))
@@ -115,15 +197,22 @@ public struct SettingsView: View {
                 }
 
                 BrutalCard("Diagnostics & Live Debug Logs") {
+                    let logURL = app.paths.logFileURL
+                    let effectiveLogLevel = LogLevel(name: app.settings.logLevel) ?? .info
+
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Metal GPU: \(app.metalDeviceName)")
                             .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
                         Text("Resource Root: \(app.paths.resourceRoot.path)")
                             .font(.system(size: 11, design: .monospaced))
-                        Text("Log File: \(app.paths.logFileURL.path)")
+                            .foregroundColor(BrutalTheme.ink)
+                        Text("Log File: \(logURL.path)")
                             .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
                         Text("Temp Scratch: \(app.paths.tempDir.path)")
                             .font(.system(size: 11, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
 
                         HStack(spacing: 12) {
                             Text("LOG LEVEL")
@@ -132,16 +221,19 @@ public struct SettingsView: View {
                             BrutalSegmentedControl(
                                 options: LogLevel.allCases.map { ($0, $0.label) },
                                 selection: Binding(
-                                    get: { app.settings.parsedLogLevel },
+                                    get: { effectiveLogLevel },
                                     set: { lvl in
                                         app.settings.logLevel = lvl.name
                                         app.saveSettings()
-                                        local.recentLogLines = AppLogger.shared.recentLines(limit: 120)
+                                        reloadLogTail()
                                     }
                                 ),
                                 compact: true
                             )
                             .frame(width: 280)
+                            Text("Default: \"info\" · Active: \(effectiveLogLevel.name)")
+                                .font(.system(size: 10.5, design: .monospaced))
+                                .foregroundColor(BrutalTheme.muted)
                         }
                     }
 
@@ -149,17 +241,17 @@ public struct SettingsView: View {
                         BrutalButton("Refresh") {
                             app.refreshWorkDirListingsAsync()
                             local.firmwareHistory = app.settingsStore.loadFirmwareHistory()
-                            local.recentLogLines = AppLogger.shared.recentLines(limit: 120)
+                            reloadLogTail()
                         }
                         BrutalButton("Open Log") {
-                            NSWorkspace.shared.open(app.paths.logFileURL)
+                            NSWorkspace.shared.open(logURL)
                         }
-                        BrutalButton("Reveal Log") {
-                            NSWorkspace.shared.activateFileViewerSelecting([app.paths.logFileURL])
+                        BrutalButton("Reveal in Finder") {
+                            NSWorkspace.shared.activateFileViewerSelecting([logURL])
                         }
                         BrutalButton("Copy Log Path", kind: .ghost) {
                             NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(app.paths.logFileURL.path, forType: .string)
+                            NSPasteboard.general.setString(logURL.path, forType: .string)
                         }
                         BrutalButton("Clear Log", kind: .danger) {
                             AppLogger.shared.clearLogFileAsync()
@@ -196,7 +288,18 @@ public struct SettingsView: View {
         .onAppear {
             app.refreshWorkDirListingsAsync()
             local.firmwareHistory = app.settingsStore.loadFirmwareHistory()
-            local.recentLogLines = AppLogger.shared.recentLines(limit: 120)
+            reloadLogTail()
+        }
+    }
+
+    private func reloadLogTail() {
+        let ring = AppLogger.shared.recentLines(limit: 120)
+        if !ring.isEmpty {
+            local.recentLogLines = ring
+        } else {
+            let tail = AppLogger.shared.readFileTail(maxBytes: 32768)
+            let lines = tail.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+            local.recentLogLines = Array(lines.suffix(120))
         }
     }
 }
