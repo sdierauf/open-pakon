@@ -135,8 +135,8 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 
 ### Stage Inspection Tools
 - **Original (`Space` or `\`):** Instant before/after toggle using pre-cached unadjusted previews. OpenPakon supports **both** keys so muscle memory works naturally: **`\`** matches **Adobe Lightroom**, while **`Space`** matches **macOS Quick Look / Negative Lab Pro**.
-- **Clip (`J`):** Highlights clipped shadows and highlights (displayed in **1**-Up view).
 - **1-Up tools:**
+  - **Clip (`J`):** Highlights clipped shadows (blue) and blown-out highlights (red) in **1**-Up view.
   - **Loupe 100% (`Z`):** Inspect native 1:1 pixels (click and drag to pan).
   - **WB Dropper:** Click any neutral gray/white area in the image to auto-balance colour casts.
   - **Preview ICE:** Previews Digital ICE infrared dust removal live in 1-Up (requires an IR channel and non-B&W film).

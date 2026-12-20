@@ -477,6 +477,7 @@ public struct AdjustView: View {
             roll.setSkipForSelection(!primaryEdit.skip)
             return .handled
         case "j":
+            guard roll.adjustViewMode == .one else { return .ignored }
             roll.showClippingOverlay.toggle()
             return .handled
         case "z":
@@ -599,16 +600,6 @@ public struct AdjustView: View {
                     roll.setShowOriginal(!roll.showOriginal)
                 }
 
-                compactToolButton(
-                    "Clip (J)",
-                    active: roll.showClippingOverlay,
-                    disabled: frameCount == 0,
-                    hint: isOneUp ? nil : "1-Up"
-                ) {
-                    roll.showClippingOverlay.toggle()
-                }
-                .help("Highlight clipped shadows/highlights (displayed in 1-Up view)")
-
                 Rectangle()
                     .fill(BrutalTheme.ink.opacity(0.25))
                     .frame(width: 1, height: 18)
@@ -617,6 +608,11 @@ public struct AdjustView: View {
                     Text("1-UP")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
+
+                    compactToolButton("Clip (J)", active: roll.showClippingOverlay, disabled: frameCount == 0) {
+                        roll.showClippingOverlay.toggle()
+                    }
+                    .help("Highlight clipped shadows (blue) and highlights (red) (1-Up mode)")
 
                     compactToolButton("Loupe 100% (Z)", active: local.isLoupeMode, disabled: frameCount == 0) {
                         toggleLoupeMode()
@@ -634,7 +630,7 @@ public struct AdjustView: View {
                     }
                     .help(iceEnabled ? "Preview IR dust removal" : "Requires IR channel on non-B&W film")
                 } else {
-                    Text("1-Up: Loupe (Z) · WB Dropper · ICE")
+                    Text("1-Up: Clip (J) · Loupe (Z) · WB Dropper · ICE")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
                         .lineLimit(1)
@@ -645,7 +641,7 @@ public struct AdjustView: View {
                             RoundedRectangle(cornerRadius: 3)
                                 .stroke(BrutalTheme.tab, style: StrokeStyle(lineWidth: 1, dash: [3, 2]))
                         )
-                        .help("Switch to 1-Up view (press 1 or double-click a frame) to use Loupe, WB Dropper, Clipping overlay, and Preview ICE")
+                        .help("Switch to 1-Up view (press 1 or double-click a frame) to use Clip, Loupe, WB Dropper, and Preview ICE")
                 }
 
                 Spacer()
@@ -660,28 +656,16 @@ public struct AdjustView: View {
         _ title: String,
         active: Bool = false,
         disabled: Bool = false,
-        hint: String? = nil,
         action: @escaping () -> Void
     ) -> some View {
         Button(action: {
             action()
             canvasFocused = true
         }) {
-            HStack(spacing: 4) {
-                Text(title)
-                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundColor(disabled ? BrutalTheme.muted : (active ? BrutalTheme.accentInk : BrutalTheme.ink))
-                if let hint {
-                    Text(hint)
-                        .font(.system(size: 8, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
-                        .padding(.horizontal, 3)
-                        .padding(.vertical, 1)
-                        .background(BrutalTheme.surface2)
-                        .overlay(Rectangle().stroke(BrutalTheme.tab, lineWidth: 1))
-                }
-            }
-            .lineLimit(1)
+            Text(title)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(disabled ? BrutalTheme.muted : (active ? BrutalTheme.accentInk : BrutalTheme.ink))
+                .lineLimit(1)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface))
