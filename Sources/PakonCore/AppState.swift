@@ -156,6 +156,7 @@ private struct WorkDirSnapshot: Sendable {
 public final class AppState: ObservableObject {
     @Published public var space: AppSpace = .home
     @Published public var settings: AppSettings
+    @Published public var activeTheme: AppTheme
     @Published public private(set) var workDirExists: Bool = true
     @Published public var recentRaws: [RecentFileItem] = []
     @Published public var recentOrders: [RecentFileItem] = []
@@ -189,6 +190,7 @@ public final class AppState: ObservableObject {
         let loaded = store.loadSettings()
         self.settingsStore = store
         self.settings = loaded
+        self.activeTheme = loaded.appTheme
 
         if configureSharedLogger {
             AppLogger.shared.configure(logFileURL: paths.logFileURL, level: loaded.parsedLogLevel)
@@ -377,6 +379,12 @@ public final class AppState: ObservableObject {
         if lastListedWorkDir != nextWorkDir || lastListedExportDir != nextExportDir {
             refreshWorkDirListingsAsync()
         }
+    }
+
+    public func setTheme(_ theme: AppTheme) {
+        activeTheme = theme
+        settings.theme = theme.rawValue
+        saveSettings(refreshWorkDir: false)
     }
 
     public func setWorkDir(_ url: URL) {

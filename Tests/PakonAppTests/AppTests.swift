@@ -1379,4 +1379,60 @@ struct AppTests {
         #expect(!FileManager.default.fileExists(atPath: nonexistentWorkDir.path))
         #expect(!FileManager.default.fileExists(atPath: url.path))
     }
+
+    @MainActor
+    @Test("AppTheme defaults, resilient decoding, SettingsStore round-trip, and AppState.setTheme persistence")
+    func appThemeDefaultsDecodingAndPersistence() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(paths: paths)
+
+        // Default theme is Kodak Paper
+        let defaults = AppSettings()
+        #expect(defaults.theme == AppTheme.kodakPaper.rawValue)
+        #expect(defaults.appTheme == .kodakPaper)
+
+        // Partial JSON without "theme" decodes to Kodak Paper
+        let partial = Data(#"{"lastFilm":"c41"}"#.utf8)
+        let decodedPartial = try JSONDecoder().decode(AppSettings.self, from: partial)
+        #expect(decodedPartial.theme == "kodak_paper")
+        #expect(decodedPartial.appTheme == .kodakPaper)
+
+        // Invalid "theme" falls back to Kodak Paper
+        let invalid = Data(#"{"theme":"unknown_future_theme"}"#.utf8)
+        let decodedInvalid = try JSONDecoder().decode(AppSettings.self, from: invalid)
+        #expect(decodedInvalid.theme == "unknown_future_theme")
+        #expect(decodedInvalid.appTheme == .kodakPaper)
+
+        // Round-trip all 5 AppTheme values through SettingsStore
+        for theme in AppTheme.allCases {
+            var s = store.loadSettings()
+            s.theme = theme.rawValue
+            try store.saveSettings(s)
+            let reloaded = store.loadSettings()
+            #expect(reloaded.theme == theme.rawValue)
+            #expect(reloaded.appTheme == theme)
+        }
+
+        // AppState.setTheme updates activeTheme and persists to disk
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.setTheme(.safelightRed)
+        #expect(app.activeTheme == .safelightRed)
+        #expect(app.settings.theme == AppTheme.safelightRed.rawValue)
+        #expect(store.loadSettings().appTheme == .safelightRed)
+
+        app.setTheme(.cyanotype)
+        #expect(app.activeTheme == .cyanotype)
+        #expect(app.settings.theme == AppTheme.cyanotype.rawValue)
+        #expect(store.loadSettings().appTheme == .cyanotype)
+
+        // Verify BrutalTheme.apply swaps active palette and matches metadata isDark
+        defer { BrutalTheme.apply(.kodakPaper) }
+        for theme in AppTheme.allCases {
+            BrutalTheme.apply(theme)
+            #expect(BrutalTheme.currentTheme == theme)
+            #expect(BrutalTheme.isDark == theme.isDark)
+            #expect(BrutalTheme.currentPalette == BrutalTheme.palette(for: theme))
+        }
+    }
 }

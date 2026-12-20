@@ -2,6 +2,47 @@ import Foundation
 import PakonImage
 import PakonProto
 
+public enum AppTheme: String, Codable, CaseIterable, Identifiable, Sendable {
+    case kodakPaper = "kodak_paper"
+    case neutralLab = "neutral_lab"
+    case darkroomSlate = "darkroom_slate"
+    case safelightRed = "safelight_red"
+    case cyanotype = "cyanotype"
+
+    public static let defaultTheme: AppTheme = .kodakPaper
+
+    public var id: String { rawValue }
+
+    public var displayName: String {
+        switch self {
+        case .kodakPaper: return "Kodak Paper"
+        case .neutralLab: return "Neutral Lab"
+        case .darkroomSlate: return "Darkroom Slate"
+        case .safelightRed: return "Safelight Red"
+        case .cyanotype: return "Cyanotype"
+        }
+    }
+
+    public var subtitle: String {
+        switch self {
+        case .kodakPaper: return "Warm proof paper"
+        case .neutralLab: return "Color-neutral studio"
+        case .darkroomSlate: return "Neutral dark grading"
+        case .safelightRed: return "Wet darkroom"
+        case .cyanotype: return "Drafting blueprint"
+        }
+    }
+
+    public var isDark: Bool {
+        switch self {
+        case .kodakPaper, .neutralLab, .cyanotype:
+            return false
+        case .darkroomSlate, .safelightRed:
+            return true
+        }
+    }
+}
+
 public struct AppSettings: Codable, Equatable, Sendable {
     public var workDir: String
     public var exportDir: String?
@@ -17,6 +58,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var jpegQuality: Int
     public var audioCuesEnabled: Bool
     public var batchScanStayInScan: Bool
+    public var theme: String
 
     public init(
         workDir: String = "",
@@ -32,7 +74,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         logLevel: String = "info",
         jpegQuality: Int = 95,
         audioCuesEnabled: Bool = true,
-        batchScanStayInScan: Bool = false
+        batchScanStayInScan: Bool = false,
+        theme: String = AppTheme.defaultTheme.rawValue
     ) {
         self.workDir = workDir
         self.exportDir = exportDir
@@ -48,6 +91,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.jpegQuality = jpegQuality
         self.audioCuesEnabled = audioCuesEnabled
         self.batchScanStayInScan = batchScanStayInScan
+        self.theme = theme
     }
 
     public init(from decoder: Decoder) throws {
@@ -66,6 +110,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.jpegQuality = try c.decodeIfPresent(Int.self, forKey: .jpegQuality) ?? 95
         self.audioCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioCuesEnabled) ?? true
         self.batchScanStayInScan = try c.decodeIfPresent(Bool.self, forKey: .batchScanStayInScan) ?? false
+        self.theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? AppTheme.defaultTheme.rawValue
     }
 
     private static func resolvePath(_ raw: String?) -> String? {
@@ -117,6 +162,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public var parsedLogLevel: LogLevel {
         LogLevel(name: logLevel) ?? .info
+    }
+
+    public var appTheme: AppTheme {
+        AppTheme(rawValue: theme) ?? .defaultTheme
     }
 }
 
