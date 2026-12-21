@@ -35,6 +35,7 @@ public enum RollSessionGraph {
         public var summary: AutoGrade.AutoGradeSessionSummary
         public var pooledCastBySession: [Int: SIMD3<Double>]
         public var pooledHighlightResBySession: [Int: SIMD3<Double>]
+        public var pooledShadowResBySession: [Int: SIMD3<Double>]
         public var pooledEVBySession: [Int: Double]
         public var pooledC85BySession: [Int: Double]
         public var medianCCTBySession: [Int: Double]
@@ -106,12 +107,13 @@ public enum RollSessionGraph {
         let illumDist = simd_length(a.illuminant.logCast - b.illuminant.logCast)
         let cctRatio = max(a.illuminant.cctKelvin, b.illuminant.cctKelvin)
             / max(min(a.illuminant.cctKelvin, b.illuminant.cctKelvin), 100.0)
-        // Hard-split strongly distinct lighting (e.g. tungsten 3200K vs daylight 5600K)
-        var hard = illumDist > 0.095 || cctRatio > 1.55 || evDist > 2.6
-        var d = (illumDist / 0.055) + (evDist / 1.65)
+        // Hard-split genuinely distinct lighting (e.g. blue-sky/snow vs neutral fog, or tungsten vs daylight)
+        // while keeping continuous frames inside coherent sessions.
+        var hard = illumDist > 0.085 || cctRatio > 1.38 || evDist > 3.0
+        var d = (illumDist / 0.075) + (evDist / 2.8)
         if let v = visDist {
-            d += 0.45 * (v / 0.35)
-            if v > 0.78 && illumDist > 0.05 { hard = true }
+            d += 0.22 * (v / 0.50)
+            if v > 0.90 && illumDist > 0.07 { hard = true }
         }
         return (d, hard)
     }
@@ -163,6 +165,7 @@ public enum RollSessionGraph {
                 summary: AutoGrade.AutoGradeSessionSummary(sessions: []),
                 pooledCastBySession: [:],
                 pooledHighlightResBySession: [:],
+                pooledShadowResBySession: [:],
                 pooledEVBySession: [:],
                 pooledC85BySession: [:],
                 medianCCTBySession: [:]
@@ -176,7 +179,7 @@ public enum RollSessionGraph {
             rawClusters = [ordered]
         } else {
             // Deterministic centroid-medoid greedy assignment preventing single-linkage chaining.
-            let threshold = 1.45
+            let threshold = 1.25
             var repIndices: [Int] = []
             for node in ordered {
                 var bestCluster = -1
@@ -188,7 +191,7 @@ public enum RollSessionGraph {
                     // Also guard against drifting away from cluster average illuminant
                     if !isGrey {
                         let meanCast = cluster.reduce(SIMD3<Double>.zero) { $0 + $1.illuminant.logCast } / Double(cluster.count)
-                        if simd_length(node.illuminant.logCast - meanCast) > 0.105 {
+                        if simd_length(node.illuminant.logCast - meanCast) > 0.10 {
                             continue
                         }
                     }
@@ -222,17 +225,24 @@ public enum RollSessionGraph {
                     return best ?? cluster[0]
                 }
                 var refined = [[FrameNode]](repeating: [], count: centers.count)
+                // Track each node's initial cluster as fallback when all centers trigger hardSplit.
+                var initialClusterByIndex: [Int: Int] = [:]
+                for (ci, cluster) in rawClusters.enumerated() {
+                    for n in cluster { initialClusterByIndex[n.index] = ci }
+                }
                 for node in ordered {
-                    var bestCi = 0
+                    var bestCi = -1
                     var bestD = Double.infinity
                     for (ci, cNode) in centers.enumerated() {
-                        let (d, _) = nodeDistance(node, cNode, isGrey: isGrey)
+                        let (d, hard) = nodeDistance(node, cNode, isGrey: isGrey)
+                        if hard { continue }
                         if d < bestD {
                             bestD = d
                             bestCi = ci
                         }
                     }
-                    refined[bestCi].append(node)
+                    let assignedCi = bestCi >= 0 ? bestCi : (initialClusterByIndex[node.index] ?? 0)
+                    refined[assignedCi].append(node)
                 }
                 rawClusters = refined.filter { !$0.isEmpty }
             }
@@ -247,6 +257,7 @@ public enum RollSessionGraph {
         var summaries: [AutoGrade.SessionClusterSummary] = []
         var pooledCastBySession: [Int: SIMD3<Double>] = [:]
         var pooledHiBySession: [Int: SIMD3<Double>] = [:]
+        var pooledShBySession: [Int: SIMD3<Double>] = [:]
         var pooledEVBySession: [Int: Double] = [:]
         var pooledC85BySession: [Int: Double] = [:]
         var medianCCTBySession: [Int: Double] = [:]
@@ -269,19 +280,32 @@ public enum RollSessionGraph {
 
             let pCast: SIMD3<Double>
             let pHi: SIMD3<Double>
+            let pSh: SIMD3<Double>
             if isGrey {
                 pCast = .zero
                 pHi = .zero
+                pSh = .zero
             } else {
                 let pr = weightedMedian(cluster.map { ($0.illuminant.logCastR, $0.illuminant.confidence) })
                 let pg = weightedMedian(cluster.map { ($0.illuminant.logCastG, $0.illuminant.confidence) })
                 let pb = weightedMedian(cluster.map { ($0.illuminant.logCastB, $0.illuminant.confidence) })
                 let pm = (pr + pg + pb) / 3.0
-                pCast = SIMD3<Double>(pr - pm, pg - pm, pb - pm)
+                let medCast = SIMD3<Double>(pr - pm, pg - pm, pb - pm)
+                // Honor user-pinned anchor frame strongly (~60%) in the session's pooled cast.
+                if let ua = userAnchor,
+                   cluster.count > 1,
+                   let anchorNode = cluster.first(where: { $0.index == ua }) {
+                    let blended = anchorNode.illuminant.logCast * 0.60 + medCast * 0.40
+                    let bm = (blended.x + blended.y + blended.z) / 3.0
+                    pCast = SIMD3<Double>(blended.x - bm, blended.y - bm, blended.z - bm)
+                } else {
+                    pCast = medCast
+                }
 
+                // Subtract each frame's own global illuminant cast so WB variation never leaks into crossover residuals.
                 let hiPairs = cluster.compactMap { n -> (r: Double, g: Double, b: Double, w: Double)? in
                     guard n.illuminant.highlightConfidence > 0.05 else { return nil }
-                    let res = n.illuminant.highlightCast - pCast
+                    let res = n.illuminant.highlightCast - n.illuminant.logCast
                     return (res.x, res.y, res.z, n.illuminant.highlightConfidence)
                 }
                 if !hiPairs.isEmpty {
@@ -293,6 +317,21 @@ public enum RollSessionGraph {
                 } else {
                     pHi = .zero
                 }
+
+                let shPairs = cluster.compactMap { n -> (r: Double, g: Double, b: Double, w: Double)? in
+                    guard n.illuminant.shadowConfidence > 0.10 else { return nil }
+                    let res = n.illuminant.shadowCast - n.illuminant.logCast
+                    return (res.x, res.y, res.z, n.illuminant.shadowConfidence)
+                }
+                if !shPairs.isEmpty {
+                    let sr = weightedMedian(shPairs.map { ($0.r, $0.w) })
+                    let sg = weightedMedian(shPairs.map { ($0.g, $0.w) })
+                    let sb = weightedMedian(shPairs.map { ($0.b, $0.w) })
+                    let sm = (sr + sg + sb) / 3.0
+                    pSh = SIMD3<Double>(sr - sm, sg - sm, sb - sm)
+                } else {
+                    pSh = .zero
+                }
             }
 
             let medEV = median(cluster.map(\.evShift))
@@ -301,6 +340,7 @@ public enum RollSessionGraph {
 
             pooledCastBySession[sid] = pCast
             pooledHiBySession[sid] = pHi
+            pooledShBySession[sid] = pSh
             pooledEVBySession[sid] = medEV
             pooledC85BySession[sid] = medC85
             medianCCTBySession[sid] = medCCT
@@ -327,6 +367,7 @@ public enum RollSessionGraph {
             summary: AutoGrade.AutoGradeSessionSummary(sessions: summaries),
             pooledCastBySession: pooledCastBySession,
             pooledHighlightResBySession: pooledHiBySession,
+            pooledShadowResBySession: pooledShBySession,
             pooledEVBySession: pooledEVBySession,
             pooledC85BySession: pooledC85BySession,
             medianCCTBySession: medianCCTBySession

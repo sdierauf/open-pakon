@@ -593,4 +593,205 @@ import PakonImage
         ).results[0]!.result
         #expect(biasedRes.saturation == unbiasedRes.saturation - 2)
     }
+
+    // MARK: - 9. Pass 1 Audit Regression Tests
+
+    @Test func pass1AuditRegressions_clampedRangeShadowZeroSumSatFallbackFogAndFlavors() {
+        // 1. clampedRange must NOT collapse to a locked zero-width point when initial exceeds bounds.
+        let brightSamples = (0..<32).map { i in
+            let v = Float(0.15 + 0.70 * Double(i) / 31.0)
+            return ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(v, v, v))
+        }
+        let extremeInitial = AutoGrade.Result(
+            brightness: 20, contrast: 15, lights: -180, darks: 160, whites: -180, blacks: 120,
+            shadowRed: -20, shadowGreen: 30, shadowBlue: -10
+        )
+        let lockedTarget = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.58,
+            targetWhiteL: 0.94,
+            targetBlackL: 0.06,
+            contrastRange: 55...175,
+            lightsRange: -75...40,
+            darksRange: -45...75,
+            whitesRange: -90...55,
+            blacksRange: -75...35,
+            shadowCrossLimit: 25,
+            maxShadowGreen: 5,
+            maxToneDeltaFromInitial: 25
+        )
+        let sol = ClosedLoopSolver.solve(samples: brightSamples, initial: extremeInitial, target: lockedTarget)
+        #expect(sol.result.shadowGreen <= 5)
+        #expect(sol.result.shadowRed + sol.result.shadowGreen + sol.result.shadowBlue == 0,
+                "Shadow RGB triplet must remain zero-sum when shadowGreen is capped")
+        // With clampedRange clamping center INTO base first, solver can move away from the hard boundary (-75 / -90 / 35 / 55).
+        #expect(sol.result.lights > -75 || sol.result.whites > -90 || sol.result.contrast > 55,
+                "Out-of-bounds initial must not lock every tone slider to a zero-width boundary point")
+
+        // 2. selectOptimalSaturation must fall back to 0 (not clipping preferredSaturation=+2) when all s > 0 clip gamut.
+        let neonSamples = (0..<24).map { i in
+            let x = Float(i % 3)
+            let rgb: SIMD3<Float> = x == 0 ? SIMD3<Float>(0.99, 0.04, 0.04) : (x == 1 ? SIMD3<Float>(0.04, 0.99, 0.08) : SIMD3<Float>(0.05, 0.12, 0.99))
+            return ClosedLoopSolver.SamplePixel(srgb: rgb)
+        }
+        let satTarget = ClosedLoopSolver.TargetSpec(
+            targetChroma85: 0.30,
+            preferredSaturation: 2,
+            minSaturation: 0,
+            maxSaturation: 2
+        )
+        let satSol = ClosedLoopSolver.solve(samples: neonSamples, initial: AutoGrade.Result(), target: satTarget)
+        #expect(satSol.result.saturation == 0, "Gamut-clipping saturation fallback must return 0 instead of preferredSaturation")
+
+        // 3. Low-chroma overcast fog scene must cap saturation <= +1 (never +2/+3).
+        var fog = ImageU8(rows: 64, cols: 96, channels: 3)
+        for y in 0..<64 {
+            for x in 0..<96 {
+                let n = UInt8((x * 3 + y * 5) % 9)
+                let base: UInt8 = y < 40 ? 205 : 122
+                fog[y, x, 0] = base + n
+                fog[y, x, 1] = base + n
+                fog[y, x, 2] = min(255, base + n + 2)
+            }
+        }
+        let fogOut = AutoGrade.solveV2(
+            images: [(0, fog, AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0))],
+            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+        )
+        let fogRes = fogOut.results[0]!.result
+        #expect(fogRes.saturation <= 1, "Overcast fog frame must cap auto saturation at <= +1, got \(fogRes.saturation)")
+        #expect(fogOut.sessionSummary != nil, "SolveOutputV2 must populate sessionSummary")
+
+        // 4. Warm autumn foliage + cool blue sky must NOT trigger cooling bias (R >= -10, B <= +10).
+        var autumn = ImageU8(rows: 64, cols: 96, channels: 3)
+        for y in 0..<64 {
+            for x in 0..<96 {
+                if y < 18 {
+                    // Cool blue sky
+                    autumn[y, x, 0] = 92; autumn[y, x, 1] = 140; autumn[y, x, 2] = 198
+                } else if y < 30 {
+                    // Neutral grey granite cliff
+                    let v = UInt8(120 + (x * 3 + y) % 14)
+                    autumn[y, x, 0] = v; autumn[y, x, 1] = v; autumn[y, x, 2] = v
+                } else {
+                    // Golden autumn larches (warm yellow-orange)
+                    let w = UInt8((x * 7 + y * 3) % 18)
+                    autumn[y, x, 0] = 190 + w; autumn[y, x, 1] = 142 + w / 2; autumn[y, x, 2] = 52 + w / 3
+                }
+            }
+        }
+        let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
+        let autumnRes = AutoGrade.solveV2(
+            images: [(0, autumn, noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+        ).results[0]!.result
+        #expect(autumnRes.red >= -10 && autumnRes.blue <= 10,
+                "Autumn foliage with blue sky must not cool strongly (got R=\(autumnRes.red), B=\(autumnRes.blue))")
+
+        // 5. Distinct flavor separation across Frontier, Noritsu, Carmencita, and ECN-2.
+        var fullDR = autumn
+        for y in 46..<64 {
+            for x in 0..<24 {
+                fullDR[y, x, 0] = 8; fullDR[y, x, 1] = 8; fullDR[y, x, 2] = 10
+            }
+        }
+        let flavorRes: [AutoGrade.Flavor: AutoGrade.Result] = Dictionary(uniqueKeysWithValues: [AutoGrade.Flavor.frontier, .noritsu, .carmencita, .ecn2].map { fl in
+            let r = AutoGrade.solveV2(
+                images: [(0, fullDR, noFaces)],
+                options: AutoGrade.SolveOptions(flavor: fl, moodMode: .natural)
+            ).results[0]!.result
+            return (fl, r)
+        })
+        let fr = flavorRes[.frontier]!
+        let nr = flavorRes[.noritsu]!
+        let ca = flavorRes[.carmencita]!
+        let ec = flavorRes[.ecn2]!
+        #expect(fr.contrast > nr.contrast, "Frontier must have higher contrast than Noritsu (\(fr.contrast) vs \(nr.contrast))")
+        #expect(ca.red > ec.red || ca.brightness > ec.brightness, "Carmencita should render warmer/brighter than ECN-2")
+        #expect(fr.blacks < nr.blacks, "Frontier should anchor deeper blacks than Noritsu (\(fr.blacks) vs \(nr.blacks))")
+        #expect(ec.whites <= fr.whites, "ECN-2 should roll whites softer than Frontier (\(ec.whites) vs \(fr.whites))")
+
+        // 6. Vision reporting hasFaces=true with skinFraction=0.0 and skinMask=nil on a foggy brown landscape
+        // must NOT trigger skinProtected or salmon-pink WB shifts (R <= 15).
+        var foggyBrown = ImageU8(rows: 64, cols: 96, channels: 3)
+        for y in 0..<64 {
+            for x in 0..<96 {
+                if y < 28 {
+                    let v = UInt8(214 + (x + y) % 8)
+                    foggyBrown[y, x, 0] = v; foggyBrown[y, x, 1] = v; foggyBrown[y, x, 2] = v
+                } else if y < 44 {
+                    foggyBrown[y, x, 0] = 132; foggyBrown[y, x, 1] = 104; foggyBrown[y, x, 2] = 86
+                } else {
+                    foggyBrown[y, x, 0] = 48; foggyBrown[y, x, 1] = 46; foggyBrown[y, x, 2] = 52
+                }
+            }
+        }
+        let tinySilhouetteFace = AutoGrade.SemanticFrameContext(hasFaces: true, faceCount: 1, skinFraction: 0.0, skinMask: nil)
+        let foggyRes = AutoGrade.solveV2(
+            images: [(0, foggyBrown, tinySilhouetteFace)],
+            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+        ).results[0]!
+        #expect(!foggyRes.diagnosis.skinProtected, "Tiny silhouette face (skinFraction=0, skinMask=nil) must not falsely protect landscape skin")
+        #expect(foggyRes.result.red <= 15, "Foggy landscape must not shift pink (got R=\(foggyRes.result.red))")
+
+        // 7. Zero targetShadowShiftAB must produce shadowRGB == (0, 0, 0) even under large tone shifts.
+        let zeroShTarget = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.65,
+            targetWhiteL: 0.90,
+            targetBlackL: 0.06,
+            targetNeutralShiftAB: .zero,
+            targetHighlightShiftAB: .zero,
+            targetShadowShiftAB: .zero,
+            scope: .all
+        )
+        let zeroShSol = ClosedLoopSolver.solve(samples: ClosedLoopSolver.samplePixels(from: foggyBrown, semantic: tinySilhouetteFace, maxSamples: 144), initial: AutoGrade.Result(), target: zeroShTarget).result
+        #expect(zeroShSol.shadowRed == 0 && zeroShSol.shadowGreen == 0 && zeroShSol.shadowBlue == 0,
+                "Zero shadow target must not invent shadow crossover tints under tone adjustments (got \(zeroShSol.shadowRed)/\(zeroShSol.shadowGreen)/\(zeroShSol.shadowBlue))")
+
+        // 8. Golden sunlight highlights must not get blasted cold blue (HiB <= +10), Carmencita shadows stay green-free
+        // when measured shadow crossover is sub-deadzone, and all backlit sliders snap cleanly to multiples of 5.
+        var sunlitScene = ImageU8(rows: 64, cols: 96, channels: 3)
+        for y in 0..<64 {
+            for x in 0..<96 {
+                if y < 22 {
+                    // Warm sunlit bright clouds/snow
+                    sunlitScene[y, x, 0] = 244; sunlitScene[y, x, 1] = 228; sunlitScene[y, x, 2] = 198
+                } else if y < 38 {
+                    // Cool blue sky / alpine slope
+                    sunlitScene[y, x, 0] = 110; sunlitScene[y, x, 1] = 138; sunlitScene[y, x, 2] = 172
+                } else {
+                    // Dark silhouette foreground
+                    sunlitScene[y, x, 0] = 18; sunlitScene[y, x, 1] = 18; sunlitScene[y, x, 2] = 22
+                }
+            }
+        }
+        let sunlitPakon = AutoGrade.solveV2(
+            images: [(0, sunlitScene, noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+        ).results[0]!.result
+        let sunlitCarm = AutoGrade.solveV2(
+            images: [(0, sunlitScene, noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .carmencita, moodMode: .natural)
+        ).results[0]!.result
+        #expect(sunlitPakon.highlightBlue <= 10, "Warm sunlit highlights must not get blasted cold blue (got HiB=\(sunlitPakon.highlightBlue))")
+        #expect(sunlitCarm.shadowGreen == 0, "Carmencita must not inject green shadows on sub-deadzone crossover (got ShG=\(sunlitCarm.shadowGreen))")
+        #expect(sunlitCarm.lights % 5 == 0 && sunlitCarm.darks % 5 == 0 && sunlitCarm.whites % 5 == 0 && sunlitCarm.blacks % 5 == 0,
+                "Backlit tone sliders must snap to multiples of 5 (got L=\(sunlitCarm.lights), D=\(sunlitCarm.darks), W=\(sunlitCarm.whites), Bk=\(sunlitCarm.blacks))")
+
+        // 9. Fresh ECN-2 keeps warm highlights and green-free shadows on sunlit daylight; aged film keeps crossover priors.
+        let sunlitECN2 = AutoGrade.solveV2(
+            images: [(0, sunlitScene, noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .ecn2, moodMode: .natural, filmPhysics: .init(isECN2: true))
+        ).results[0]!.result
+        #expect(sunlitECN2.highlightRed >= 0 && sunlitECN2.highlightBlue <= 0,
+                "Fresh ECN-2 must preserve warm highlights (got Hi=\(sunlitECN2.highlightRed)/\(sunlitECN2.highlightGreen)/\(sunlitECN2.highlightBlue))")
+        #expect(sunlitECN2.shadowGreen == 0,
+                "Fresh ECN-2 must not leak green shadow noise (got ShG=\(sunlitECN2.shadowGreen))")
+        let agedPhysics = FilmPhysics.analyze(
+            input: .init(dmin: [20000, 16000, 8000]),
+            stats: AutoGrade.analyze(image: sunlitScene),
+            fallbackFlavor: .pakon
+        )
+        #expect(agedPhysics.agingScore > 0.5)
+        #expect(simd_length(agedPhysics.highlightCrossoverPrior) > 0 || simd_length(agedPhysics.shadowCrossoverPrior) > 0)
+    }
 }

@@ -471,85 +471,9 @@ public struct SettingsView: View {
         let activeBWGrade = app.settings.resolvedAutoGradeBWGrade
         let taste = app.roll.learnedTasteSummary
 
-        return BrutalCard("Auto Grade V2") {
-            VStack(alignment: .leading, spacing: 12) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("DEFAULT MOOD MODE")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
-                    BrutalSegmentedControl(
-                        options: AutoGrade.MoodMode.uiCases.map { ($0, $0.displayName) },
-                        selection: Binding(
-                            get: { AutoGrade.MoodMode.uiCases.contains(activeMood) ? activeMood : .natural },
-                            set: { mood in
-                                app.settings.autoGradeMoodMode = mood.rawValue
-                                app.roll.setAutoGradeSettings(moodMode: mood)
-                                app.saveSettings()
-                            }
-                        ),
-                        compact: true
-                    )
-                }
-
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("DEFAULT B&W GRADE")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
-                    BrutalSegmentedControl(
-                        options: BWGrade.allCases.map { ($0, $0.displayName) },
-                        selection: Binding(
-                            get: { activeBWGrade },
-                            set: { grade in
-                                app.settings.autoGradeBWGrade = grade.rawValue
-                                app.roll.setAutoGradeSettings(bwGrade: grade)
-                                app.saveSettings()
-                            }
-                        ),
-                        compact: true
-                    )
-                }
-
-                Rectangle()
-                    .fill(BrutalTheme.border.opacity(0.25))
-                    .frame(height: 1)
-
-                VStack(alignment: .leading, spacing: 8) {
-                    BrutalCheckbox(
-                        "Vision Semantics",
-                        subtitle: "faces, sky, foliage, horizon, auto-orient",
-                        isOn: Binding(
-                            get: { app.settings.autoGradeUseVision },
-                            set: { enabled in
-                                app.settings.autoGradeUseVision = enabled
-                                app.roll.setAutoGradeSettings(useVision: enabled)
-                                app.saveSettings()
-                            }
-                        )
-                    )
-                    BrutalCheckbox(
-                        "Lab Director (Apple Intelligence)",
-                        subtitle: "natural-language roll direction (⌘L)",
-                        isOn: Binding(
-                            get: { app.settings.autoGradeUseLabDirector },
-                            set: { enabled in
-                                app.settings.autoGradeUseLabDirector = enabled
-                                app.roll.setAutoGradeSettings(useLabDirector: enabled)
-                                app.saveSettings()
-                            }
-                        )
-                    )
-                    BrutalCheckbox(
-                        "3D Lab Look DNA",
-                        subtitle: "Frontier / Noritsu / Carmencita / ECN-2",
-                        isOn: Binding(
-                            get: { app.settings.autoGradeEnableLabLookDNA },
-                            set: { enabled in
-                                app.settings.autoGradeEnableLabLookDNA = enabled
-                                app.roll.setAutoGradeSettings(enableLabLookDNA: enabled)
-                                app.saveSettings()
-                            }
-                        )
-                    )
+        return BrutalCard("Auto Grade Options") {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(spacing: 10) {
                     BrutalCheckbox(
                         "Personal Lab Tech Taste",
                         subtitle: "learn per-stock offsets from tweaks",
@@ -557,68 +481,123 @@ public struct SettingsView: View {
                             get: { app.settings.autoGradePersonalTasteEnabled },
                             set: { enabled in
                                 app.settings.autoGradePersonalTasteEnabled = enabled
-                                app.roll.setAutoGradeSettings(personalTasteEnabled: enabled)
+                                app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                app.roll.setAutoGradeSettings(personalTasteEnabled: enabled, persist: false)
                                 app.saveSettings()
                             }
                         )
                     )
-                }
-
-                Rectangle()
-                    .fill(BrutalTheme.border.opacity(0.25))
-                    .frame(height: 1)
-
-                // Learned taste summary card
-                VStack(alignment: .leading, spacing: 8) {
-                    HStack(spacing: 8) {
-                        Text("LEARNED TASTE PROFILE")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
-
+                    Spacer()
+                    if taste.totalSamples > 0 || !taste.stocks.isEmpty {
                         tasteStatBadge("\(taste.totalSamples) sample\(taste.totalSamples == 1 ? "" : "s")")
-                        tasteStatBadge("\(taste.stockCount) stock\(taste.stockCount == 1 ? "" : "s")")
-
-                        Spacer()
-
-                        BrutalButton(
-                            "Reset Learned Taste",
-                            kind: .danger,
-                            disabled: taste.totalSamples == 0 && taste.stocks.isEmpty
-                        ) {
+                        BrutalButton("Reset Taste", kind: .danger) {
                             app.roll.resetLearnedTasteProfile()
                         }
                     }
-
-                    Text(taste.globalBiasSummary)
-                        .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
-
-                    if !taste.stocks.isEmpty {
-                        ScrollView(.horizontal, showsIndicators: true) {
-                            VStack(alignment: .leading, spacing: 0) {
-                                tasteTableHeader
-                                Rectangle()
-                                    .fill(BrutalTheme.border.opacity(0.55))
-                                    .frame(height: 1)
-                                ForEach(Array(taste.stocks.enumerated()), id: \.element.id) { idx, stock in
-                                    tasteTableRow(stock, zebra: idx.isMultiple(of: 2))
-                                }
-                            }
-                            .background(BrutalTheme.surface)
-                            .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
-                        }
-                    } else {
-                        Text("Fine-tune frames after Auto Grade to build per-stock colour, tone, Whites, and Blacks preferences.")
-                            .font(.system(size: 11))
-                            .foregroundColor(BrutalTheme.muted)
-                    }
                 }
-                .padding(10)
-                .background(BrutalTheme.surface2)
-                .overlay(
-                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                        .stroke(BrutalTheme.border, lineWidth: 1.5)
-                )
+
+                DisclosureGroup("Advanced Auto Grade") {
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("DEFAULT MOOD MODE")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.muted)
+                            BrutalSegmentedControl(
+                                options: AutoGrade.MoodMode.uiCases.map { ($0, $0.displayName) },
+                                selection: Binding(
+                                    get: { AutoGrade.MoodMode.uiCases.contains(activeMood) ? activeMood : .natural },
+                                    set: { mood in
+                                        app.settings.autoGradeMoodMode = mood.rawValue
+                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.roll.setAutoGradeSettings(moodMode: mood, persist: false)
+                                        app.saveSettings()
+                                    }
+                                ),
+                                compact: true
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("DEFAULT B&W GRADE")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.muted)
+                            BrutalSegmentedControl(
+                                options: BWGrade.allCases.map { ($0, $0.displayName) },
+                                selection: Binding(
+                                    get: { activeBWGrade },
+                                    set: { grade in
+                                        app.settings.autoGradeBWGrade = grade.rawValue
+                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.roll.setAutoGradeSettings(bwGrade: grade, persist: false)
+                                        app.saveSettings()
+                                    }
+                                ),
+                                compact: true
+                            )
+                        }
+
+                        VStack(alignment: .leading, spacing: 8) {
+                            BrutalCheckbox(
+                                "Vision Semantics",
+                                subtitle: "faces, sky, foliage, horizon, auto-orient",
+                                isOn: Binding(
+                                    get: { app.settings.autoGradeUseVision },
+                                    set: { enabled in
+                                        app.settings.autoGradeUseVision = enabled
+                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.roll.setAutoGradeSettings(useVision: enabled, persist: false)
+                                        app.saveSettings()
+                                    }
+                                )
+                            )
+                            BrutalCheckbox(
+                                "Lab Director (Apple Intelligence)",
+                                subtitle: "natural-language roll direction (⌘L)",
+                                isOn: Binding(
+                                    get: { app.settings.autoGradeUseLabDirector },
+                                    set: { enabled in
+                                        app.settings.autoGradeUseLabDirector = enabled
+                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.roll.setAutoGradeSettings(useLabDirector: enabled, persist: false)
+                                        app.saveSettings()
+                                    }
+                                )
+                            )
+                            BrutalCheckbox(
+                                "3D Lab Look DNA (experimental)",
+                                subtitle: "opt-in print-paper curve outside sliders",
+                                isOn: Binding(
+                                    get: { app.settings.autoGradeEnableLabLookDNA },
+                                    set: { enabled in
+                                        app.settings.autoGradeEnableLabLookDNA = enabled
+                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.roll.setAutoGradeSettings(enableLabLookDNA: enabled, persist: false)
+                                        app.saveSettings()
+                                    }
+                                )
+                            )
+                        }
+
+                        if !taste.stocks.isEmpty {
+                            ScrollView(.horizontal, showsIndicators: true) {
+                                VStack(alignment: .leading, spacing: 0) {
+                                    tasteTableHeader
+                                    Rectangle()
+                                        .fill(BrutalTheme.border.opacity(0.55))
+                                        .frame(height: 1)
+                                    ForEach(Array(taste.stocks.enumerated()), id: \.element.id) { idx, stock in
+                                        tasteTableRow(stock, zebra: idx.isMultiple(of: 2))
+                                    }
+                                }
+                                .background(BrutalTheme.surface)
+                                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
+                            }
+                        }
+                    }
+                    .padding(.top, 8)
+                }
+                .font(.system(size: 11, weight: .bold, design: .monospaced))
+                .foregroundColor(BrutalTheme.ink)
             }
         }
     }

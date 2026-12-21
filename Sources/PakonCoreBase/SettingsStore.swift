@@ -107,7 +107,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoGradeBWGrade: String = BWGrade.classic25.rawValue,
         autoGradeUseVision: Bool = true,
         autoGradeUseLabDirector: Bool = true,
-        autoGradeEnableLabLookDNA: Bool = true,
+        autoGradeEnableLabLookDNA: Bool = false,
         autoGradePersonalTasteEnabled: Bool = true
     ) {
         self.workDir = workDir
@@ -156,7 +156,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoGradeBWGrade = try c.decodeIfPresent(String.self, forKey: .autoGradeBWGrade) ?? BWGrade.classic25.rawValue
         self.autoGradeUseVision = try c.decodeIfPresent(Bool.self, forKey: .autoGradeUseVision) ?? true
         self.autoGradeUseLabDirector = try c.decodeIfPresent(Bool.self, forKey: .autoGradeUseLabDirector) ?? true
-        self.autoGradeEnableLabLookDNA = try c.decodeIfPresent(Bool.self, forKey: .autoGradeEnableLabLookDNA) ?? true
+        self.autoGradeEnableLabLookDNA = try c.decodeIfPresent(Bool.self, forKey: .autoGradeEnableLabLookDNA) ?? false
         self.autoGradePersonalTasteEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoGradePersonalTasteEnabled) ?? true
     }
 

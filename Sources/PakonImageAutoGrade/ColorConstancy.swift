@@ -239,13 +239,17 @@ public enum ColorConstancy {
         let maskW = semantic?.maskWidth ?? 0
         let maskH = semantic?.maskHeight ?? 0
 
-        // Minkowski p-norm accumulators (Shades of Grey, non-sky/non-skin preferred + unfiltered fallback)
+        // Minkowski p-norm accumulators (Shades of Grey: balanced non-warm when sky/bright-neutral present, non-sky, and unfiltered fallback)
         var sogR = 0.0, sogG = 0.0, sogB = 0.0, sogCount = 0
+        var sogBalR = 0.0, sogBalG = 0.0, sogBalB = 0.0, sogBalCount = 0
         var sogAllR = 0.0, sogAllG = 0.0, sogAllB = 0.0, sogAllCount = 0
 
         // Grey Edge (1st-order spatial gradient) accumulators
         var geR = 0.0, geG = 0.0, geB = 0.0, geCount = 0
+        var geBalR = 0.0, geBalG = 0.0, geBalB = 0.0, geBalCount = 0
         var geAllR = 0.0, geAllG = 0.0, geAllB = 0.0, geAllCount = 0
+
+        var skyCount = 0
 
         // Bright neutral specular anchor accumulators (linear RGB)
         var specR = 0.0, specG = 0.0, specB = 0.0, specW = 0.0
@@ -267,6 +271,14 @@ public enum ColorConstancy {
         var totalSamples = 0
         var neutralMidCount = 0
 
+        let hasNoVisionSkin: Bool
+        if let sem = semantic, (!sem.hasFaces || sem.skinFraction < 0.005) {
+            hasNoVisionSkin = true
+        } else {
+            hasNoVisionSkin = false
+        }
+        let hasVisionSkinMask = (skinMask != nil && maskW > 0 && maskH > 0)
+
         @inline(__always)
         func pixelIsSkyOrSkin(
             r ri: Int,
@@ -282,7 +294,14 @@ public enum ColorConstancy {
             let lab = Oklab.linearToOklab(SIMD3<Float>(Float(lr), Float(lg), Float(lb)))
             let extSkin = sampleMask(skinMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
             let extSky = sampleMask(skyMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
-            let isSkin = extSkin > 0.35 || Oklab.skinLocusWeight(lab) > 0.45
+            let isSkin: Bool
+            if hasNoVisionSkin {
+                isSkin = false
+            } else if hasVisionSkinMask {
+                isSkin = extSkin > 0.35
+            } else {
+                isSkin = Oklab.skinLocusWeight(lab) > 0.45
+            }
             let isSky = extSky > 0.35 || (bi > ri + 20 && gi > ri + 10 && luma >= 60)
             return (isSkin, isSky)
         }
@@ -322,8 +341,12 @@ public enum ColorConstancy {
                     let flags = pixelIsSkyOrSkin(r: ri, g: gi, b: bi, x: x, y: y)
                     let isSkin = flags.isSkin
                     let isSky = flags.isSky
+                    // Track warm chromatic subjects separately so we only exclude them when daylight cues
+                    // (cool blue sky or neutral bright clouds/snow) confirm this is not a heavy-tungsten scene.
+                    let isWarmSubject = (ri > bi + 28 && relChroma > 0.36 && luma >= 45)
 
                     if isSkin { skinExcluded += 1 }
+                    if isSky { skyCount += 1 }
                     if relChroma < 0.18 && luma >= 45 && luma <= 215 && !isSky && !isSkin {
                         neutralMidCount += 1
                     }
@@ -335,6 +358,9 @@ public enum ColorConstancy {
                     sogAllR += pr; sogAllG += pg; sogAllB += pb; sogAllCount += 1
                     if !isSkin && !isSky {
                         sogR += pr; sogG += pg; sogB += pb; sogCount += 1
+                        if !isWarmSubject {
+                            sogBalR += pr; sogBalG += pg; sogBalB += pb; sogBalCount += 1
+                        }
                     }
 
                     // 2. Grey Edge (finite-difference gradient magnitude in linear RGB, excluding sky/skin boundaries)
@@ -363,6 +389,9 @@ public enum ColorConstancy {
                                 let fy = pixelIsSkyOrSkin(r: Int(ptr[offY]), g: Int(ptr[offY + 1]), b: Int(ptr[offY + 2]), x: x, y: yNext)
                                 if !fx.isSkin && !fx.isSky && !fy.isSkin && !fy.isSky {
                                     geR += erp; geG += egp; geB += ebp; geCount += 1
+                                    if !isWarmSubject {
+                                        geBalR += erp; geBalG += egp; geBalB += ebp; geBalCount += 1
+                                    }
                                 }
                             }
                         }
@@ -379,7 +408,8 @@ public enum ColorConstancy {
                     }
 
                     // 4. Collect highlight/shadow candidates for illuminant-relative zone crossover estimation
-                    let inSh = (luma >= 18 && luma <= 95)
+                    // Exclude deep near-black water/sunset shadows (luma < 28) and sky reflections from shadow pool.
+                    let inSh = (luma >= 28 && luma <= 95) && !isSky
                     let inHi = (luma >= 160 && luma <= 248)
                     if (inSh || inHi) && !isSkin {
                         let inv255 = 1.0 / 255.0
@@ -402,15 +432,40 @@ public enum ColorConstancy {
 
         let invTotal = 1.0 / Double(max(totalSamples, 1))
         let skinFrac = Double(skinExcluded) * invTotal
+        let skyFrac = Double(skyCount) * invTotal
+        let hasCoolSky = skyFrac >= 0.03 || (stats?.skyCoolFrac ?? 0.0) >= 0.04
+
+        // First measure unfiltered non-sky SoG magnitude so shifted blue sky under heavy tungsten
+        // cannot masquerade as a neutral cloud/snow daylight cue.
+        let sogPreCount = (Double(sogCount) * invTotal >= 0.08) ? sogCount : sogAllCount
+        let sogPreR = (Double(sogCount) * invTotal >= 0.08) ? sogR : sogAllR
+        let sogPreG = (Double(sogCount) * invTotal >= 0.08) ? sogG : sogAllG
+        let sogPreB = (Double(sogCount) * invTotal >= 0.08) ? sogB : sogAllB
+        let invP = 1.0 / minkowskiP
+        let sogPreLogMag: Double
+        if sogPreCount >= 16 {
+            let preVec = normalizeIlluminant(SIMD3<Double>(
+                pow(max(sogPreR / Double(sogPreCount), 1e-18), invP),
+                pow(max(sogPreG / Double(sogPreCount), 1e-18), invP),
+                pow(max(sogPreB / Double(sogPreCount), 1e-18), invP)
+            )).logCast * (1.0 / 2.2)
+            sogPreLogMag = simd_length(preVec)
+        } else {
+            sogPreLogMag = 0.0
+        }
+        let hasBrightNeutral = (stats?.brightNeutralFrac ?? 0.0) >= 0.05
+            && simd_length(SIMD3<Double>(stats?.castR ?? 1, stats?.castG ?? 1, stats?.castB ?? 1)) < 0.035
+            && sogPreLogMag < 0.095
+        let useBalancedPool = hasCoolSky || hasBrightNeutral
 
         // Resolve Shades of Grey
+        let hasBalancedSoG = useBalancedPool && (Double(sogBalCount) * invTotal >= 0.08)
         let hasFilteredSoG = Double(sogCount) * invTotal >= 0.08
-        let effSoGR = hasFilteredSoG ? sogR : sogAllR
-        let effSoGG = hasFilteredSoG ? sogG : sogAllG
-        let effSoGB = hasFilteredSoG ? sogB : sogAllB
-        let effSoGC = hasFilteredSoG ? sogCount : sogAllCount
+        let effSoGR = hasBalancedSoG ? sogBalR : (hasFilteredSoG ? sogR : sogAllR)
+        let effSoGG = hasBalancedSoG ? sogBalG : (hasFilteredSoG ? sogG : sogAllG)
+        let effSoGB = hasBalancedSoG ? sogBalB : (hasFilteredSoG ? sogB : sogAllB)
+        let effSoGC = hasBalancedSoG ? sogBalCount : (hasFilteredSoG ? sogCount : sogAllCount)
         let sogValid = effSoGC >= 16
-        let invP = 1.0 / minkowskiP
         let sogVec = sogValid
             ? normalizeIlluminant(SIMD3<Double>(
                 pow(max(effSoGR / Double(effSoGC), 1e-18), invP),
@@ -420,11 +475,12 @@ public enum ColorConstancy {
             : .zero
 
         // Resolve Grey Edge
+        let hasBalancedGE = useBalancedPool && geBalCount >= 24
         let hasFilteredGE = geCount >= 24
-        let effGER = hasFilteredGE ? geR : geAllR
-        let effGEG = hasFilteredGE ? geG : geAllG
-        let effGEB = hasFilteredGE ? geB : geAllB
-        let effGEC = hasFilteredGE ? geCount : geAllCount
+        let effGER = hasBalancedGE ? geBalR : (hasFilteredGE ? geR : geAllR)
+        let effGEG = hasBalancedGE ? geBalG : (hasFilteredGE ? geG : geAllG)
+        let effGEB = hasBalancedGE ? geBalB : (hasFilteredGE ? geB : geAllB)
+        let effGEC = hasBalancedGE ? geBalCount : (hasFilteredGE ? geCount : geAllCount)
         let geValid = effGEC >= 16
         let invGEP = 1.0 / greyEdgeP
         let geVec = geValid
@@ -467,15 +523,21 @@ public enum ColorConstancy {
             return estimate(from: stats ?? AutoGrade.FrameStats())
         }
 
-        // When strong genuine low-chroma neutral pixels exist in `stats` AND agree with Shades of Grey
-        // (i.e. not starved/fooled by a chromatic object shifted into neutral under heavy cast),
-        // fuse them cleanly so isolated object borders cannot pull neutral scenes off balance.
-        if let st = stats, st.wbConfidence >= 0.40 {
+        // When genuine low-chroma neutral midtone/highlight pixels exist in `stats`, trust them directly
+        // on daylight / golden-hour / autumn outdoor scenes so Minkowski Shades of Grey (`p = 6`) cannot
+        // pull warm foliage or sunsets cold blue. Under heavy artificial illuminants (where `sogLog` is
+        // strongly chromatic and raw-grey boxes capture shifted blue/cyan objects), let Shades of Grey
+        // + Grey Edge lead unless `stats` agrees.
+        if let st = stats, st.wbConfidence >= 0.38 {
             let stCast = SIMD3<Double>(st.castR, st.castG, st.castB)
             let sogLog = sogValid ? (sogVec * (1.0 / 2.2)) : fusedLog
             let dist = simd_length(sogLog - stCast)
-            let agree = max(0.0, 1.0 - max(0.0, dist - 0.025) / 0.045)
-            let stWeight = min(0.75, max(0.0, (st.wbConfidence - 0.35) * 1.15)) * agree
+            let hasDaylightCues = hasCoolSky
+            let isStrongIlluminant = simd_length(sogLog) >= 0.095 && !hasDaylightCues
+            let agree = isStrongIlluminant
+                ? max(0.0, 1.0 - max(0.0, dist - 0.025) / 0.045)
+                : 1.0
+            let stWeight = min(0.88, max(0.0, (st.wbConfidence - 0.25) / 0.55)) * agree
             if stWeight > 1e-4 {
                 let blended = fusedLog * (1.0 - stWeight) + stCast * stWeight
                 let bm = (blended.x + blended.y + blended.z) / 3.0
@@ -501,7 +563,7 @@ public enum ColorConstancy {
             let dg = (c.lg - m) - fusedLog.y
             let db = (c.lb - m) - fusedLog.z
             let relDist = max(abs(dr), max(abs(dg), abs(db)))
-            let ts = relDist / 0.055
+            let ts = relDist / 0.050
             let ws = exp(-(ts * ts))
             shLogR += ws * c.lr; shLogG += ws * c.lg; shLogB += ws * c.lb; shW += ws
         }

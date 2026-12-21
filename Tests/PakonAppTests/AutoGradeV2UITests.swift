@@ -350,7 +350,7 @@ struct AutoGradeV2UITests {
             BrutalTheme.apply(theme)
 
             let controls = try renderOffscreen(
-                AutoGradeControlsView(roll: roll, activeFrameIndex: 0, isTapToBalanceArmed: .constant(false)),
+                AutoGradeControlsView(roll: roll, activeFrameIndex: 0),
                 size: CGSize(width: 300, height: 260),
                 appearance: appearance
             )

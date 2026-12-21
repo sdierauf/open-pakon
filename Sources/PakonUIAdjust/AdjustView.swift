@@ -389,10 +389,6 @@ public struct AdjustView: View {
                     LabDirectorBarView(roll: roll, onDismissFocus: { canvasFocused = true })
                     Divider().background(BrutalTheme.border)
                 }
-                if let idx = activeFrameIndex, let diagnosis = roll.autoGradeDiagnoses[idx] {
-                    diagnosisStrip(diagnosis: diagnosis, frameIndex: idx)
-                    Divider().background(BrutalTheme.border)
-                }
                 stageArea
                     .background(Self.stageNeutralBackdrop)
                 Divider().background(BrutalTheme.border)
@@ -1178,24 +1174,6 @@ public struct AdjustView: View {
         }
     }
 
-    private func diagnosisStrip(diagnosis: AutoGrade.AutoGradeDiagnosis, frameIndex idx: Int) -> some View {
-        HStack(spacing: 8) {
-            AutoGradeDiagnosisPillView(
-                diagnosis: diagnosis,
-                isAnchored: roll.autoGradeAnchorFrames.contains(idx)
-            )
-            Spacer(minLength: 4)
-            if let summary = roll.autoGradeSessionSummary, !summary.sessions.isEmpty {
-                Text("\(summary.sessions.count) session\(summary.sessions.count == 1 ? "" : "s")")
-                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.muted)
-            }
-        }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 5)
-        .background(BrutalTheme.surface2)
-    }
-
     private func toggleTapToBalance() {
         guard frameCount > 0, !roll.isBusy else { return }
         if local.isTapToBalanceArmed {
@@ -1298,13 +1276,11 @@ public struct AdjustView: View {
                         AutoGradeControlsView(
                             roll: roll,
                             activeFrameIndex: activeFrameIndex,
-                            isTapToBalanceArmed: $local.isTapToBalanceArmed,
                             onFocusCanvas: { canvasFocused = true },
                             onSaveFlavor: { flavor in
                                 app.settings.autoGradeFlavor = flavor.rawValue
                                 app.saveSettings()
-                            },
-                            onToggleTapToBalance: { toggleTapToBalance() }
+                            }
                         )
                     }
 

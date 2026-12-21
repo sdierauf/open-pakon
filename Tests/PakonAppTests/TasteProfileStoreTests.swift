@@ -276,6 +276,28 @@ struct TasteProfileStoreTests {
         roll.resetLearnedTasteProfile()
         #expect(roll.learnedTasteSummary == .empty)
 
+        // Automatic silent roll-export taste recording honors autoGradePersonalTasteEnabled.
+        roll.lastAutoGradeResults = [0: AutoGrade.Result(brightness: 5, contrast: 10)]
+        roll.frameEdits[0].adjust.brightness = 25
+        roll.frameEdits[0].adjust.contrast = 20
+        roll.autoGradePersonalTasteEnabled = false
+        roll.recordTasteFeedbackForAutoGradedRoll()
+        #expect(roll.learnedTasteSummary.totalSamples == 0)
+        roll.autoGradePersonalTasteEnabled = true
+        roll.recordTasteFeedbackForAutoGradedRoll()
+        #expect(roll.learnedTasteSummary.totalSamples == 1)
+        // Re-exporting unchanged adjustments must not double-count.
+        roll.recordTasteFeedbackForAutoGradedRoll()
+        #expect(roll.learnedTasteSummary.totalSamples == 1)
+        // Skipped frames must never be learned from.
+        roll.frameEdits[0].skip = true
+        roll.frameEdits[0].adjust.brightness = 40
+        roll.recordTasteFeedbackForAutoGradedRoll()
+        #expect(roll.learnedTasteSummary.totalSamples == 1)
+        roll.frameEdits[0].skip = false
+        roll.resetLearnedTasteProfile()
+        #expect(roll.learnedTasteSummary == .empty)
+
         // applyOrientations updates orientation cleanly in a single undo step.
         let rotated = roll.applyOrientations([0: Orient(rotate: 90), 1: Orient(rotate: 180)])
         #expect(rotated == 2)
