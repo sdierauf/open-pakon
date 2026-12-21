@@ -201,7 +201,6 @@ private struct FrameTileView: View, Equatable {
 
 public struct AdjustView: View {
     private static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
-    private static let frameWellBackdrop = Color(red: 0.13, green: 0.13, blue: 0.13)
     private static let viewShortcutCharacters = AdjustShortcut.handledCharacters
         .union(CharacterSet(charactersIn: "\\1240xXjJzZiI"))
     private static let defaultEdit = FrameEdit()
@@ -965,9 +964,6 @@ public struct AdjustView: View {
             let availH = max(80, geo.size.height - pad * 2)
 
             ZStack {
-                Rectangle()
-                    .fill(Self.frameWellBackdrop)
-
                 if let loupeCG = activeLoupeCG {
                     let imgW = CGFloat(loupeCG.width)
                     let imgH = CGFloat(loupeCG.height)
