@@ -175,7 +175,7 @@ public struct FramesView: View {
                 }
 
                 BrutalButton(roll.isBusy ? "Loading..." : "Next: Adjust →", kind: .primary, disabled: boxes.isEmpty || roll.isBusy) {
-                    proceedToAdjust()
+                    FramesKeyRouter.proceedToAdjust(app: app, roll: roll)
                 }
             }
 
@@ -325,45 +325,6 @@ public struct FramesView: View {
         roll.boxesDirty = true
     }
 
-    func selectAdjacent(delta: Int) {
-        guard !boxes.isEmpty else { return }
-        let cur = selectedIndex ?? 0
-        let next = min(max(0, cur + delta), boxes.count - 1)
-        roll.selectedBoxID = boxes[next].id
-    }
-
-    func nudgeSelectedBox(deltaRow: Int) {
-        guard !roll.isBusy,
-              let m = meta,
-              let idx = selectedIndex,
-              roll.boxes.indices.contains(idx) else { return }
-        let cur = roll.boxes[idx]
-        let len = cur.r1 - cur.r0
-        let maxR0 = max(0, m.rows - len)
-        let newR0 = min(max(0, cur.r0 + deltaRow), maxR0)
-        let newR1 = min(m.rows, newR0 + len)
-        guard newR0 != cur.r0 || newR1 != cur.r1 else { return }
-        roll.recordFrameUndoSnapshot()
-        var updated = cur
-        updated.r0 = newR0
-        updated.r1 = newR1
-        roll.boxes[idx] = updated
-        roll.boxesDirty = true
-        roll.persistBoxes()
-    }
-
-    func proceedToAdjust() {
-        guard !boxes.isEmpty, !roll.isBusy else { return }
-        if roll.boxesDirty {
-            roll.persistBoxes()
-        }
-        roll.preparePreviewer {
-            if app.space == .frames {
-                app.space = .adjust
-            }
-        }
-    }
-
     func pickAndOpenPlanar() {
         if let u = MacPlatformServices.pickDirectory(initialDirectory: app.settings.resolvedWorkDir) {
             app.openPlanarAndProcess(u)
@@ -386,6 +347,19 @@ public struct FramesView: View {
 }
 
 private enum FramesKeyRouter {
+    @MainActor
+    static func proceedToAdjust(app: AppState, roll: RollManager) {
+        guard !roll.boxes.isEmpty, !roll.isBusy else { return }
+        if roll.boxesDirty {
+            roll.persistBoxes()
+        }
+        roll.preparePreviewer {
+            if app.space == .frames {
+                app.space = .adjust
+            }
+        }
+    }
+
     @MainActor
     static func handle(_ event: NSEvent, app: AppState, roll: RollManager, local: FramesLocalState) -> NSEvent? {
         guard app.space == .frames else { return event }
@@ -441,18 +415,6 @@ private enum FramesKeyRouter {
             roll.persistBoxes()
         }
 
-        func proceedToAdjust() {
-            guard !boxes.isEmpty else { return }
-            if roll.boxesDirty {
-                roll.persistBoxes()
-            }
-            roll.preparePreviewer {
-                if app.space == .frames {
-                    app.space = .adjust
-                }
-            }
-        }
-
         switch event.keyCode {
         case 123: // Left Arrow
             if mods.isEmpty {
@@ -483,7 +445,7 @@ private enum FramesKeyRouter {
             }
         case 36, 76: // Return / Keypad Enter
             if mods.isEmpty {
-                proceedToAdjust()
+                proceedToAdjust(app: app, roll: roll)
                 return nil
             }
         default:

@@ -729,7 +729,6 @@ public final class RollManager: ObservableObject {
         dxFilmOverride = ""
         dxIsoOverride = ""
         let workDir = resolvedWorkDir
-        export.exportOrderName = Self.defaultOrderSlug(for: url, isPlanar: false, workDir: workDir)
         previewer = nil
         previewerSignature = nil
         previewRenderInFlight = false
@@ -742,10 +741,7 @@ public final class RollManager: ObservableObject {
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
-        export.exportedFrames = []
-        export.exportedOrderDir = nil
-        export.contactSheetURL = nil
-        export.contactSheetImage = nil
+        export.resetForNewRoll(defaultOrderName: Self.defaultOrderSlug(for: url, isPlanar: false, workDir: workDir))
         isRestoringEdits = false
         resetUndoHistory()
 
@@ -841,7 +837,6 @@ public final class RollManager: ObservableObject {
         dxFilmOverride = ""
         dxIsoOverride = ""
         let workDir = resolvedWorkDir
-        export.exportOrderName = Self.defaultOrderSlug(for: dir, isPlanar: true, workDir: workDir)
         previewer = nil
         previewerSignature = nil
         previewRenderInFlight = false
@@ -854,10 +849,7 @@ public final class RollManager: ObservableObject {
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
-        export.exportedFrames = []
-        export.exportedOrderDir = nil
-        export.contactSheetURL = nil
-        export.contactSheetImage = nil
+        export.resetForNewRoll(defaultOrderName: Self.defaultOrderSlug(for: dir, isPlanar: true, workDir: workDir))
         isRestoringEdits = false
         resetUndoHistory()
         AppLogger.shared.info("openPlanarFolder \(dir.lastPathComponent) (\(files.count) files)", category: "image")
@@ -870,14 +862,6 @@ public final class RollManager: ObservableObject {
 
     nonisolated static func loadPersistedEdits(from snapshot: SidecarSnapshot) -> PersistedRollEdits? {
         guard let dict = snapshot.dict(for: .edits),
-              let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
-            return nil
-        }
-        return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
-    }
-
-    nonisolated static func loadPersistedEdits(for rawURL: URL) -> PersistedRollEdits? {
-        guard let dict = Sidecar.getDict(rawURL, section: .edits),
               let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
             return nil
         }
@@ -904,13 +888,15 @@ public final class RollManager: ObservableObject {
         meta m: RollMeta,
         snapshot: SidecarSnapshot? = nil
     ) -> [FrameBox]? {
-        guard let saved = snapshot?.dict(for: .crops) ?? Sidecar.getDict(url, section: .crops),
+        let savedDict = (snapshot != nil) ? snapshot?.dict(for: .crops) : Sidecar.getDict(url, section: .crops)
+        guard let saved = savedDict,
               let savedRows = saved["rows"] as? Int else {
             return nil
         }
 
+        let stripsDict = (snapshot != nil) ? snapshot?.dict(for: .strips) : Sidecar.getDict(url, section: .strips)
         let rowSamples = Flat.flatRowLayout(url)?.0
-            ?? ((snapshot?.dict(for: .strips) ?? Sidecar.getDict(url, section: .strips))?["row_samples"] as? Int)
+            ?? (stripsDict?["row_samples"] as? Int)
             ?? (m.ir ? m.cols * 4 : m.cols * 3)
         let fileRows: Int = {
             if rowSamples > 0,

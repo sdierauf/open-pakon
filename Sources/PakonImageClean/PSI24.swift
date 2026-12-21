@@ -26,16 +26,18 @@ public enum PSI24 {
             let cmm8Lin = Table3D(n: 65, data: linData)
             return PSI24Tables(cmm: cmm, cmmLin: cmmLin, cmm8: cmm8, cmm8Lin: cmm8Lin, cliffBits: cliffBits)
         } catch {
-            // Defensive identity fallback if bundle resources are corrupt/missing.
-            let n = 2
+            // Defensive 65x65x65 identity fallback if bundle resources are corrupt/missing
+            // (matches makeTetra65 stride assumptions so evalTable4/cliffBits never over-read).
+            let n = 65
+            let inv: Float = 1.0 / Float(n - 1)
             var data = [Float](repeating: 0, count: n * n * n * 3)
             for r in 0..<n {
                 for g in 0..<n {
                     for b in 0..<n {
                         let off = ((r * n + g) * n + b) * 3
-                        data[off] = Float(r)
-                        data[off + 1] = Float(g)
-                        data[off + 2] = Float(b)
+                        data[off] = Float(r) * inv
+                        data[off + 1] = Float(g) * inv
+                        data[off + 2] = Float(b) * inv
                     }
                 }
             }

@@ -54,9 +54,11 @@ struct ScannerE2ETests {
         let traceDir = root.appendingPathComponent("trace")
         let recorder = try LinkTraceRecorder(directory: traceDir)
         let transport = VirtualScannerTransport(config: cfg, startCold: true, recorder: recorder)
-        let app = AppState(paths: paths, configureSharedLogger: false, transport: transport)
+        let audio = MockAudioCuePlayer()
+        let app = AppState(paths: paths, configureSharedLogger: false, transport: transport, audioCuePlayer: audio)
         app.setWorkDir(paths.defaultWorkDir)
         app.settings.batchScanStayInScan = true
+        app.settings.audioCuesEnabled = true
         app.saveSettings()
 
         // 1. Cold detection
@@ -101,6 +103,7 @@ struct ScannerE2ETests {
         let scannedURL = try #require(app.lastCompletedScanURL)
         #expect(FileManager.default.fileExists(atPath: scannedURL.path))
         #expect(FileManager.default.fileExists(atPath: Sidecar.path(for: scannedURL).path))
+        #expect(audio.played.contains("Glass"))
         recorder.flush()
 
         // 3b. Replay the exact recorded trace strictly through ReplayScannerTransport and verify identical raw byte count & content

@@ -64,7 +64,7 @@ public struct CommandMenuState: Equatable, Sendable {
     }
 
     public var canAutoGrade: Bool {
-        !isEditingText && space == .adjust && canAutoGradeRoll
+        !isEditingText && space == .adjust && canAutoGradeRoll && hasSelectedFrames
     }
 
     public var canOpenRingAround: Bool {

@@ -8,9 +8,6 @@ import PakonUI
 public struct TestRenderMetrics {
     public let width: Int
     public let height: Int
-    public let darkInkRatio: Double
-    public let accentRatio: Double
-    public let topControlsInkRatio: Double
     public let meanLuminance: Double
     public let luminanceStdDev: Double
 }
@@ -85,15 +82,9 @@ public enum TestWindowCapture {
 
         let w = rep.pixelsWide
         let h = rep.pixelsHigh
-        var darkInk = 0
-        var accent = 0
-        var topInk = 0
-        var topTotal = 0
         var sumLum = 0.0
         var sumLum2 = 0.0
         var sampled = 0
-        let yTopMin = Int(Double(h) * 0.05)
-        let yTopMax = Int(Double(h) * 0.30)
         let step = 2
 
         if let ptr = rep.bitmapData, rep.bitsPerPixel >= 24 {
@@ -102,7 +93,6 @@ public enum TestWindowCapture {
             var y = 0
             while y < h {
                 let row = ptr.advanced(by: y * bpr)
-                let inTop = (y >= yTopMin && y < yTopMax)
                 var x = 0
                 while x < w {
                     let px = row.advanced(by: x * bpp)
@@ -113,14 +103,6 @@ public enum TestWindowCapture {
                     sumLum += lum
                     sumLum2 += lum * lum
                     sampled += 1
-                    if lum < 0.30 {
-                        darkInk += 1
-                        if inTop { topInk += 1 }
-                    }
-                    if r > 0.80 && g > 0.55 && b < 0.40 && (r - b) > 0.45 {
-                        accent += 1
-                    }
-                    if inTop { topTotal += 1 }
                     x += step
                 }
                 y += step
@@ -136,9 +118,6 @@ public enum TestWindowCapture {
         return TestRenderMetrics(
             width: w,
             height: h,
-            darkInkRatio: Double(darkInk) / Double(total),
-            accentRatio: Double(accent) / Double(total),
-            topControlsInkRatio: Double(topInk) / Double(max(topTotal, 1)),
             meanLuminance: mean,
             luminanceStdDev: sqrt(variance)
         )

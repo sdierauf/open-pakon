@@ -30,6 +30,9 @@ public final class RollExportStore: ObservableObject {
     }
 
     public func resetForNewRoll(defaultOrderName: String) {
+        previewGen &+= 1
+        previewDebounceItem?.cancel()
+        previewDebounceItem = nil
         exportOrderName = defaultOrderName
         exportedFrames = []
         exportedOrderDir = nil

@@ -76,6 +76,22 @@ struct CoreModernizationTests {
         #expect(home.canRefreshWorkFolder)
         #expect(!home.canUndo)
         #expect(!home.canAutoGrade)
+
+        let noSelection = CommandMenuState(
+            space: .adjust,
+            isEditingText: false,
+            isBusy: false,
+            canUndoFrames: false,
+            canRedoFrames: false,
+            canUndoAdjust: false,
+            canRedoAdjust: false,
+            canAutoGradeRoll: true,
+            hasBoxes: true,
+            hasSelectedFrames: false,
+            hasFrameEdits: true,
+            hasCopiedGrade: false
+        )
+        #expect(!noSelection.canAutoGrade)
     }
 
     @Test("AdjustFieldOps clamps, defaults, nudges, resets, and reports diffs accurately")
@@ -224,14 +240,34 @@ struct CoreModernizationTests {
         ctrl.onSettingsSaved = { _ in savedCount += 1 }
         ctrl.update { s in
             s.lastFilm = "slide"
+            s.lastFormat = "full"
+            s.lastEngine = ColorEngineKind.psi3.rawValue
             s.lastIce = false
             s.audioCuesEnabled = false
         }
         #expect(savedCount == 1)
         #expect(ctrl.settings.filmKind == .slide)
+        #expect(ctrl.settings.frameFormat == .full)
+        #expect(ctrl.settings.colorEngine == .psi3)
+        #expect(ctrl.settings.lastIce == false)
+
+        // Attach a RollManager and mutate per-roll state; global defaults & disk must stay untouched.
+        let roll = RollManager(paths: paths, settingsStore: store, settingsController: ctrl)
+        roll.film = .bw
+        roll.format = .half
+        roll.engine = .psi24
+        roll.colourLock = true
+        roll.useICE = true
+
+        #expect(savedCount == 1)
+        #expect(ctrl.settings.filmKind == .slide)
+        #expect(ctrl.settings.frameFormat == .full)
+        #expect(ctrl.settings.colorEngine == .psi3)
         #expect(ctrl.settings.lastIce == false)
         let reloaded = store.loadSettings()
         #expect(reloaded.filmKind == .slide)
+        #expect(reloaded.frameFormat == .full)
+        #expect(reloaded.colorEngine == .psi3)
         #expect(reloaded.lastIce == false)
         #expect(reloaded.audioCuesEnabled == false)
     }
@@ -275,29 +311,84 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("Headless AutoGradeServices doubles (Vision, TapSegmenter, AutoOrienter, LabDirector, AudioCue) execute end-to-end")
+    @Test("Headless AutoGradeServices doubles drive RollManager auto-grade, tap-balance, auto-orient, and Lab Director end-to-end")
     func headlessServiceDoublesIntegration() async throws {
         let (root, paths) = try makeTempPaths(prefix: "pakon-doubles")
         defer { try? FileManager.default.removeItem(at: root) }
-        let audio = MockAudioCuePlayer()
-        audio.playCue(named: "Glass")
-        #expect(audio.played == ["Glass"])
+
+        @MainActor
+        func waitUntil(timeout: TimeInterval = 5.0, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return condition()
+        }
 
         let services = AutoGradeServices(
             vision: MockVisionSemanticsProvider(),
-            tapSegmenter: MockTapSegmenter(result: TapSegmentResult(mask: [Float](repeating: 1, count: 16), maskWidth: 4, maskHeight: 4, coverageFraction: 0.5, meanRGB: [0.5, 0.5, 0.5], redOffset: 12, greenOffset: 0, blueOffset: -12, meanLuma: 0.5, exposureNote: "Mock", backend: .bilateralOklabFallback)),
-            autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(quarterTurnsCW: 1, confidence: 0.95, reason: "Mock")),
-            labDirector: MockLabDirectorClient()
+            tapSegmenter: MockTapSegmenter(result: TapSegmentResult(
+                mask: [Float](repeating: 1, count: 16),
+                maskWidth: 4,
+                maskHeight: 4,
+                coverageFraction: 0.5,
+                meanRGB: [0.5, 0.5, 0.5],
+                redOffset: 12,
+                greenOffset: 0,
+                blueOffset: -12,
+                meanLuma: 0.5,
+                exposureNote: "Mock",
+                backend: .bilateralOklabFallback
+            )),
+            autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(
+                quarterTurnsCW: 1,
+                confidence: 0.95,
+                reason: "Mock"
+            )),
+            labDirector: MockLabDirectorClient(
+                directive: AutoGrade.DirectorRollDirective(
+                    summary: "Mock directive",
+                    redDelta: 15,
+                    contrastDelta: 10,
+                    usedAppleIntelligence: true,
+                    confidence: 0.9
+                )
+            )
         )
-        let img = FakeRollPreviewer.solidImage(width: 16, height: 16, r: 128, g: 128, b: 128)
-        let _ = await services.vision.analyze(image: img)
-        let seg = await services.tapSegmenter.segment(image: img, normalizedPoint: CGPoint(x: 0.5, y: 0.5), allowVision: false)
-        #expect(seg.redOffset == 12)
-        let orient = await services.autoOrienter.detect(image: img)
-        #expect(orient.quarterTurnsCW == 1)
         let store = SettingsStore(paths: paths)
         let roll = RollManager(paths: paths, settingsStore: store, autoGradeServices: services)
+        roll.film = .c41
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)]
+        roll.frameEdits = [FrameEdit()]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.previewer = FakeRollPreviewer()
+
+        // 1. Auto-grade selected frame end-to-end
+        roll.autoGradeSelectedFrames(flavor: .pakon)
+        #expect(await waitUntil { !roll.autoGrade.isAutoGrading && roll.autoGrade.diagnoses[0] != nil })
+        #expect(roll.autoGrade.lastResults[0] != nil)
+
+        // 2. Tap-to-balance drives MockTapSegmenter and shifts frame adjust
+        let beforeRed = roll.frameEdits[0].adjust.red
+        let beforeBlue = roll.frameEdits[0].adjust.blue
+        roll.tapToBalanceRegion(at: CGPoint(x: 0.5, y: 0.5), frameIndex: 0)
+        #expect(await waitUntil { !roll.autoGrade.isSegmentingTapTarget })
+        #expect(roll.frameEdits[0].adjust.red == beforeRed + 12)
+        #expect(roll.frameEdits[0].adjust.blue == beforeBlue - 12)
+
+        // 3. Auto-orient drives MockAutoOrienter and rotates frame +90°
+        roll.autoOrientSelectedFrames()
+        #expect(await waitUntil { roll.frameEdits[0].orient.rotate == 90 })
+
+        // 4. Lab Director drives MockLabDirectorClient off-main and applies directive deltas
+        let redBeforeLD = roll.frameEdits[0].adjust.red
+        let contrastBeforeLD = roll.frameEdits[0].adjust.contrast
         roll.submitLabDirectorPrompt("Warm shadows")
-        #expect(roll.autoGrade.lastLabDirectorNote?.prompt == "Warm shadows")
+        #expect(await waitUntil { !roll.autoGrade.isRunningLabDirector })
+        #expect(roll.autoGrade.lastLabDirectorNote?.summary == "Mock directive")
+        #expect(roll.frameEdits[0].adjust.red == redBeforeLD + 15)
+        #expect(roll.frameEdits[0].adjust.contrast == contrastBeforeLD + 10)
     }
 }

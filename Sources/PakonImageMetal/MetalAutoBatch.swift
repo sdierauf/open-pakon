@@ -95,7 +95,25 @@ public struct MetalBatchFrameMetrics: Equatable, Sendable {
 }
 
 public final class MetalAutoBatch: @unchecked Sendable {
-    public static let shared = MetalAutoBatch()
+    private static let sharedLock = NSLock()
+    private static weak var _sharedInstance: MetalAutoBatch?
+
+    public static let shared: MetalAutoBatch = {
+        let instance = MetalAutoBatch()
+        sharedLock.lock()
+        _sharedInstance = instance
+        sharedLock.unlock()
+        return instance
+    }()
+
+    /// Releases cached scratch buffers only if `shared` has already been initialized,
+    /// avoiding lazy GPU queue/pipeline allocation during memory-purge paths.
+    public static func purgeSharedBuffersIfInitialized() {
+        sharedLock.lock()
+        let instance = _sharedInstance
+        sharedLock.unlock()
+        instance?.purgeBuffers()
+    }
 
     private static let binCount = 64
     private static let histStrideUints = 6 * binCount // R, G, B, Y, Chroma, Sat

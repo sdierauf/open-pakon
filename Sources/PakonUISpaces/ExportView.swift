@@ -245,6 +245,9 @@ public struct ExportView: View {
         .onChange(of: export.exportedOrderDir) { _, _ in
             scheduleDestinationPreviewRefresh(debounceSeconds: 0)
         }
+        .onChange(of: roll.openedURL) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
     }
 
     private var orderOutputCard: some View {
