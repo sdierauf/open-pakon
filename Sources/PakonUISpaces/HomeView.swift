@@ -9,6 +9,7 @@ import PakonUITheme
 @MainActor
 private final class HomeLocalState: ObservableObject {
     @Published var showAllRecentRaws: Bool = false
+    @Published var showAllRecentOrders: Bool = false
     static let defaultRecentCap = 12
 }
 
@@ -61,25 +62,23 @@ public struct HomeView: View {
 
                 HStack(alignment: .top, spacing: 14) {
                     BrutalCard("Open Roll") {
-                        Text("Native macOS Film Scanner & Imaging Workstation")
-                            .font(.system(size: 17, weight: .bold))
-                            .foregroundColor(palette.ink)
-                        Text("Direct IOKit USB scanner control, Metal/Accelerate 16-bit pipeline, and Kodak Ansel / PSI 2.4 color rendering.")
+                        Text("Drop a .raw file, roll folder, or planar folder anywhere — or choose one below.")
                             .font(.system(size: 13))
                             .foregroundColor(palette.muted)
                         Spacer(minLength: 0)
                         HStack(spacing: 10) {
-                            BrutalButton("Open Roll…", kind: .primary) {
+                            BrutalButton("Open Roll or Folder…", kind: .primary) {
+                                guard confirmCancelExportIfNeeded(targetName: "another roll") else { return }
                                 OpenRollPanel.openRollOrFolder(app: app)
                             }
-                            BrutalButton("Open planar RAWs", kind: .normal) {
+                            BrutalButton("Planar Folder…", kind: .ghost) {
                                 pickPlanarFolder()
                             }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-                    BrutalCard("Scanner Ready") {
+                    BrutalCard(scannerCardTitle) {
                         HStack(spacing: 8) {
                             StatusDot(
                                 color: scannerDotColor,
@@ -92,10 +91,14 @@ public struct HomeView: View {
                         Text(scanner.statusText)
                             .font(.system(size: 12, design: .monospaced))
                             .foregroundColor(palette.muted)
+                            .lineLimit(2)
                         Spacer(minLength: 0)
                         HStack(spacing: 8) {
-                            BrutalButton("Go to Scan") { app.space = .scan }
-                            BrutalButton("Settings") { app.space = .settings }
+                            if needsFirmwareAction {
+                                BrutalButton("Load Firmware", kind: .primary) { app.space = .scan }
+                            }
+                            BrutalButton("Go to Scan", kind: needsFirmwareAction ? .normal : .normal) { app.space = .scan }
+                            BrutalButton("Settings", kind: .ghost) { app.space = .settings }
                         }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -105,23 +108,14 @@ public struct HomeView: View {
                 HStack(alignment: .top, spacing: 14) {
                     BrutalCard("Recent Scans & Planar Rolls") {
                         if app.recentRaws.isEmpty {
-                            VStack(alignment: .leading, spacing: 10) {
+                            VStack(alignment: .leading, spacing: 8) {
                                 Text(
                                     app.workDirExists
-                                        ? "No .raw rolls (top-level or in roll subfolders) or planar RAW folders found in \(app.settings.resolvedWorkDir.path)."
-                                        : "Work folder is missing or unavailable. Choose a valid folder or refresh."
+                                        ? "No .raw rolls or planar RAW folders found in this Work Folder."
+                                        : "Work Folder is currently unavailable. See notice above."
                                 )
                                 .font(.system(size: 12))
                                 .foregroundColor(palette.muted)
-
-                                HStack(spacing: 8) {
-                                    BrutalButton("Change Folder…", kind: .normal) {
-                                        pickWorkDir()
-                                    }
-                                    BrutalButton("Refresh", kind: .normal) {
-                                        app.refreshWorkDirListingsAsync()
-                                    }
-                                }
                             }
                         } else {
                             let cap = HomeLocalState.defaultRecentCap
@@ -133,6 +127,7 @@ public struct HomeView: View {
                                     RecentScanRow(
                                         item: item,
                                         onOpen: {
+                                            guard confirmCancelExportIfNeeded(targetName: item.name) else { return }
                                             if item.isPlanarFolder {
                                                 app.openPlanarAndProcess(item.url)
                                             } else {
@@ -165,16 +160,41 @@ public struct HomeView: View {
                     .frame(maxWidth: .infinity, alignment: .topLeading)
 
                     BrutalCard("Recent Export Orders") {
+                        if let customDir = customExportDirLabel {
+                            Text("FROM: \(customDir)")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(palette.muted)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
                         if app.recentOrders.isEmpty {
                             Text("No exported order folders yet.")
                                 .font(.system(size: 12))
                                 .foregroundColor(palette.muted)
                         } else {
+                            let cap = HomeLocalState.defaultRecentCap
+                            let visibleOrders = local.showAllRecentOrders
+                                ? app.recentOrders
+                                : Array(app.recentOrders.prefix(cap))
                             VStack(spacing: 6) {
-                                ForEach(app.recentOrders.prefix(12)) { item in
+                                ForEach(visibleOrders) { item in
                                     RecentOrderRow(item: item) {
                                         MacPlatformServices.revealInFinder(item.url)
                                     }
+                                }
+                                if app.recentOrders.count > cap {
+                                    HStack {
+                                        Spacer()
+                                        BrutalButton(
+                                            local.showAllRecentOrders
+                                                ? "Show less"
+                                                : "Show all (\(app.recentOrders.count))",
+                                            kind: .ghost
+                                        ) {
+                                            local.showAllRecentOrders.toggle()
+                                        }
+                                    }
+                                    .padding(.top, 4)
                                 }
                             }
                         }
@@ -206,14 +226,16 @@ public struct HomeView: View {
             Spacer(minLength: 8)
 
             HStack(spacing: 6) {
-                BrutalButton("Change Folder…", kind: .normal) {
-                    pickWorkDir()
-                }
-                BrutalButton("Reveal", kind: .ghost, disabled: !app.workDirExists) {
-                    MacPlatformServices.revealInFinder(app.settings.resolvedWorkDir)
-                }
-                BrutalButton("Refresh", kind: .ghost) {
-                    app.refreshWorkDirListingsAsync()
+                if app.workDirExists {
+                    BrutalButton("Change Folder…", kind: .normal) {
+                        pickWorkDir()
+                    }
+                    BrutalButton("Reveal", kind: .ghost) {
+                        MacPlatformServices.revealInFinder(app.settings.resolvedWorkDir)
+                    }
+                    BrutalButton("Refresh", kind: .ghost) {
+                        app.refreshWorkDirListingsAsync()
+                    }
                 }
             }
         }
@@ -276,59 +298,85 @@ public struct HomeView: View {
         )
     }
 
+    private var scannerCardTitle: String {
+        switch scanner.presence {
+        case .disconnected: return "Scanner · Disconnected"
+        case .cold: return "Scanner · Bootloader"
+        case .warm(_, _, _, _, let foreign): return foreign ? "Scanner · Foreign Firmware" : "Scanner · Ready"
+        }
+    }
+
+    private var needsFirmwareAction: Bool {
+        switch scanner.presence {
+        case .cold: return true
+        case .warm(_, _, _, _, let foreign): return foreign
+        case .disconnected: return false
+        }
+    }
+
+    private var customExportDirLabel: String? {
+        let work = app.settings.resolvedWorkDir.standardizedFileURL.path
+        let exp = app.settings.resolvedExportDir.standardizedFileURL.path
+        return exp == work ? nil : exp
+    }
+
     @ViewBuilder
     private var resumeActiveRollBanner: some View {
-        let errorText = roll.lastError?.trimmingCharacters(in: .whitespacesAndNewlines)
-        let hasError = !(errorText?.isEmpty ?? true)
-
-        if roll.meta != nil || roll.isBusy || hasError {
+        if roll.meta != nil || roll.isBusy {
             let displayName = roll.openedURL.map {
                 app.rollDisplayName(for: $0, isPlanar: roll.isPlanarRoll)
             } ?? "Active Roll"
-            let borderColor = hasError && !roll.isBusy ? palette.danger : palette.accent
 
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 14) {
-                    VStack(alignment: .leading, spacing: 6) {
-                        HStack(spacing: 6) {
-                            if roll.isBusy {
-                                StatusDot(color: palette.accent, pulsing: true)
-                                Text(roll.busyTitle.uppercased())
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .tracking(0.8)
-                                    .foregroundColor(palette.ink)
-                            } else {
-                                Text(roll.meta != nil ? "RESUME ACTIVE ROLL" : "ROLL STATUS")
-                                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                    .tracking(0.8)
-                                    .foregroundColor(palette.muted)
-                            }
-                        }
+            HStack(spacing: 0) {
+                Rectangle()
+                    .fill(palette.accent)
+                    .frame(width: 5)
 
-                        Text(displayName)
-                            .font(.system(size: 16, weight: .bold, design: .monospaced))
-                            .foregroundColor(palette.ink)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-
-                        if roll.meta != nil {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack(alignment: .center, spacing: 14) {
+                        VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 6) {
-                                BrutalPill(activeRollFilmBadge, fill: palette.accent, foreground: palette.accentInk)
-                                if let dxName = activeRollDXName {
-                                    BrutalPill(dxName, fill: palette.paper)
+                                if roll.isBusy {
+                                    StatusDot(color: palette.accent, pulsing: true)
+                                    Text(roll.busyTitle.uppercased())
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .tracking(0.8)
+                                        .foregroundColor(palette.ink)
+                                } else {
+                                    Text("RESUME ACTIVE ROLL")
+                                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                                        .tracking(0.8)
+                                        .foregroundColor(palette.muted)
                                 }
-                                if roll.isPlanarRoll {
-                                    BrutalPill("Planar", fill: palette.paper)
+                            }
+
+                            Text(displayName)
+                                .font(.system(size: 16, weight: .bold, design: .monospaced))
+                                .foregroundColor(palette.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+
+                            if roll.meta != nil {
+                                HStack(spacing: 6) {
+                                    BrutalPill(activeRollFilmBadge, fill: palette.accent, foreground: palette.accentInk)
+                                    if let dxName = activeRollDXName {
+                                        BrutalPill(dxName, fill: palette.paper)
+                                    }
+                                    if roll.isPlanarRoll {
+                                        BrutalPill("Planar", fill: palette.paper)
+                                    }
+                                    BrutalPill("\(roll.boxes.count) frames", fill: palette.surface2)
                                 }
-                                BrutalPill("\(roll.boxes.count) frames", fill: palette.surface2)
                             }
                         }
-                    }
 
-                    Spacer(minLength: 12)
+                        Spacer(minLength: 12)
 
-                    if roll.meta != nil || roll.isBusy {
                         HStack(spacing: 8) {
+                            BrutalButton("Close", kind: .ghost, disabled: roll.isBusy || roll.export.isExporting) {
+                                app.closeActiveRoll()
+                            }
+                            .help("Close the active roll")
                             BrutalButton("Frames", kind: app.isSpaceAvailable(.adjust) ? .normal : .primary) {
                                 app.space = .frames
                             }
@@ -340,54 +388,37 @@ public struct HomeView: View {
                             }
                         }
                     }
-                }
 
-                if roll.isBusy {
-                    VStack(alignment: .leading, spacing: 4) {
-                        if !roll.progressStep.isEmpty {
-                            Text(roll.progressStep)
-                                .font(.system(size: 11, design: .monospaced))
-                                .foregroundColor(palette.muted)
-                                .lineLimit(1)
-                                .truncationMode(.tail)
-                        }
-                        GeometryReader { geo in
-                            ZStack(alignment: .leading) {
-                                Rectangle().fill(palette.paper)
-                                Rectangle()
-                                    .fill(palette.accent)
-                                    .frame(width: geo.size.width * min(max(roll.progressFraction, 0), 1))
+                    if roll.isBusy {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if !roll.progressStep.isEmpty {
+                                Text(roll.progressStep)
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(palette.muted)
+                                    .lineLimit(1)
+                                    .truncationMode(.tail)
                             }
+                            GeometryReader { geo in
+                                ZStack(alignment: .leading) {
+                                    Rectangle().fill(palette.paper)
+                                    Rectangle()
+                                        .fill(palette.accent)
+                                        .frame(width: geo.size.width * min(max(roll.progressFraction, 0), 1))
+                                }
+                            }
+                            .frame(height: 6)
+                            .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                         }
-                        .frame(height: 6)
-                        .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                     }
                 }
-
-                if let errorText, !errorText.isEmpty {
-                    HStack(spacing: 8) {
-                        Image(systemName: "xmark.octagon.fill")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundColor(palette.danger)
-                        Text(errorText)
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundColor(palette.danger)
-                            .lineLimit(2)
-                            .truncationMode(.tail)
-                    }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.surface2)
-                    .overlay(Rectangle().stroke(palette.danger, lineWidth: 1))
-                }
+                .padding(14)
             }
-            .padding(14)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(palette.surface)
+            .clipShape(RoundedRectangle(cornerRadius: BrutalTheme.radius))
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(borderColor, lineWidth: 2.5)
+                    .stroke(palette.border, lineWidth: 2)
             )
             .background(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
@@ -395,6 +426,17 @@ public struct HomeView: View {
                     .offset(x: 3, y: 3)
             )
         }
+    }
+
+    private func confirmCancelExportIfNeeded(targetName: String) -> Bool {
+        guard app.roll.export.isExporting else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Cancel Active Export?"
+        alert.informativeText = "An export is currently running. Opening \(targetName) will cancel it."
+        alert.addButton(withTitle: "Cancel Export & Open")
+        alert.addButton(withTitle: "Keep Exporting")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func pickWorkDir() {
@@ -405,6 +447,7 @@ public struct HomeView: View {
     }
 
     private func pickPlanarFolder() {
+        guard confirmCancelExportIfNeeded(targetName: "a planar folder") else { return }
         let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
         if let u = MacPlatformServices.pickDirectory(initialDirectory: initial) {
             app.openPlanarAndProcess(u)
@@ -465,7 +508,10 @@ private enum HomeFormatting {
 
     static func relativeDate(_ date: Date, relativeTo now: Date = Date()) -> String? {
         guard date != .distantPast else { return nil }
-        return relativeDateFormatter.localizedString(for: date, relativeTo: now)
+        if abs(now.timeIntervalSince(date)) < 60 {
+            return "Just now"
+        }
+        return relativeDateFormatter.localizedString(for: min(date, now), relativeTo: now)
     }
 
     static func bytes(_ b: Int64) -> String {
@@ -538,9 +584,7 @@ private struct RecentScanRow: View {
         HStack(spacing: 6) {
             Button(action: onOpen) {
                 HStack(spacing: 10) {
-                    if let csURL = item.contactSheetURL {
-                        ContactSheetThumbView(url: csURL, modified: item.modified)
-                    }
+                    ContactSheetThumbView(url: item.contactSheetURL, modified: item.modified)
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {

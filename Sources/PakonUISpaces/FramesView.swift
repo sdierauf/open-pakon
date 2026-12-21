@@ -40,6 +40,9 @@ final class FramesLocalState: ObservableObject {
     var dragStartOrder: [UUID] = []
     var suppressNextSelectionScroll: Bool = false
     var lastAutoScrolledPreview: URL? = nil
+    var lastNudgeTime: Date? = nil
+    var lastNudgeBoxID: UUID? = nil
+    var persistDebounceItem: DispatchWorkItem? = nil
     let keyMonitor = LocalKeyMonitor()
 }
 
@@ -86,9 +89,38 @@ public struct FramesView: View {
     public var body: some View {
         VStack(spacing: 0) {
             toolbar
-            Divider().background(palette.border)
+            BrutalDivider(thickness: 1.5)
+            if let err = roll.lastError, !err.isEmpty, roll.previewStripImage != nil {
+                HStack(spacing: 10) {
+                    Image(systemName: "exclamationmark.octagon.fill")
+                        .font(.system(size: 12, weight: .bold))
+                        .foregroundColor(palette.dangerText)
+                    Text(err)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(palette.dangerText)
+                        .lineLimit(2)
+                    Spacer(minLength: 8)
+                    Button {
+                        roll.clearLastError()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 10, weight: .black))
+                            .foregroundColor(palette.ink)
+                            .frame(width: 20, height: 20)
+                            .background(palette.surface2)
+                            .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Dismiss error")
+                    .help("Dismiss error")
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 7)
+                .background(palette.surface)
+                .overlay(Rectangle().frame(height: 1.5).foregroundColor(palette.danger), alignment: .bottom)
+            }
             stripWorkspace
-            Divider().background(palette.border)
+            BrutalDivider(thickness: 1.5)
             footerBar
         }
         .background(palette.paper)
@@ -97,6 +129,11 @@ public struct FramesView: View {
         }
         .onDisappear {
             removeKeyMonitor()
+            local.persistDebounceItem?.cancel()
+            local.persistDebounceItem = nil
+            if roll.boxesDirty {
+                roll.persistBoxes()
+            }
             local.frozenStartRow = nil
             local.isRippleDragging = false
             local.activeDragBoxID = nil
@@ -123,13 +160,16 @@ public struct FramesView: View {
                                 .padding(.vertical, 1)
                                 .background(palette.surface)
                                 .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+                                .layoutPriority(-1)
                         }
                     }
                     if let m = meta {
-                        let filmText = roll.film.isGrey ? "B&W" : (roll.film == .c41 ? "C-41" : "SLIDE")
-                        Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(filmText) · \(roll.format.rawValue)")
+                        let filmText = roll.film == .bwc41 ? "B&W (C-41)" : (roll.film.isGrey ? "B&W" : (roll.film == .c41 ? "C-41" : "Slide"))
+                        let fmtText = roll.format == .pano ? "Panorama" : (roll.format == .half ? "Half" : "Full")
+                        Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(filmText) · \(fmtText)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(palette.muted)
+                            .lineLimit(1)
                     } else {
                         Text("No roll loaded")
                             .font(.system(size: 11, design: .monospaced))
@@ -143,40 +183,56 @@ public struct FramesView: View {
                     BrutalButton("−", kind: .ghost, disabled: local.zoomScale <= 0.5) {
                         local.zoomScale = max(0.5, local.zoomScale - 0.25)
                     }
+                    .accessibilityLabel("Zoom out")
                     .help("Zoom Out (−)")
-                    Text("\(String(Int((local.zoomScale * 100).rounded())))%")
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(palette.ink)
-                        .frame(width: 44)
+                    Button {
+                        local.zoomScale = 1.0
+                    } label: {
+                        Text("\(String(Int((local.zoomScale * 100).rounded())))%")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.ink)
+                            .frame(width: 44)
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset zoom to 100% (0)")
+                    .accessibilityLabel("Reset zoom to 100 percent")
                     BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= 2.5) {
                         local.zoomScale = min(2.5, local.zoomScale + 0.25)
                     }
+                    .accessibilityLabel("Zoom in")
                     .help("Zoom In (+)")
                 }
 
                 BrutalButton("Undo", kind: .ghost, disabled: !roll.canUndoFrames || roll.isBusy) {
                     roll.undoFrames()
                 }
+                .help("Undo frame crop change (⌘Z)")
 
                 BrutalButton("Redo", kind: .ghost, disabled: !roll.canRedoFrames || roll.isBusy) {
                     roll.redoFrames()
                 }
+                .help("Redo frame crop change (⇧⌘Z)")
 
-                BrutalButton("Auto-Frame", disabled: roll.isBusy || meta == nil) {
+                BrutalButton("Auto-Frame", disabled: roll.isBusy || meta == nil || roll.isPlanarRoll) {
+                    guard confirmDestructiveReframe(title: "Re-run Auto-Frame?", detail: "This replaces current frame crops and resets any existing Adjust grades for this roll. You can undo in Frames with ⌘Z.") else { return }
                     roll.autoframeBoxes()
                 }
+                .help(roll.isPlanarRoll ? "Auto-Frame is disabled for pre-cropped planar folders" : "Re-detect frame boundaries (resets grades; undoable with ⌘Z)")
 
                 BrutalButton("+ Add", disabled: roll.isBusy || meta == nil) {
                     roll.addDefaultBox()
                 }
+                .help("Add a new frame crop box")
 
                 BrutalButton("Delete", kind: .danger, disabled: roll.selectedBoxID == nil || roll.isBusy) {
                     roll.deleteSelectedBox()
                 }
+                .help("Delete selected frame crop box (⌫)")
 
-                BrutalButton(roll.isBusy ? "Loading..." : "Next: Adjust →", kind: .primary, disabled: boxes.isEmpty || roll.isBusy) {
+                BrutalButton(roll.isBusy ? "Loading…" : "Next: Adjust →", kind: .primary, disabled: boxes.isEmpty || roll.isBusy) {
                     FramesKeyRouter.proceedToAdjust(app: app, roll: roll)
                 }
+                .help("Prepare frame previews and open Adjust (↩)")
             }
 
             HStack(spacing: 14) {
@@ -197,8 +253,13 @@ public struct FramesView: View {
                             set: { newFilm in
                                 guard !roll.isBusy else { return }
                                 if newFilm == .bw && roll.film.isGrey { return }
-                                guard newFilm != roll.film else { return }
-                                roll.changeFilmKind(newFilm)
+                                let resolvedTarget: FilmKind = (newFilm == .bw && (roll.meta?.ir == true) && roll.film == .bwc41) ? .bwc41 : newFilm
+                                guard resolvedTarget != roll.film else { return }
+                                let polarityFlip = (roll.film == .slide) != (resolvedTarget == .slide)
+                                if polarityFlip && hasNonDefaultGradesOrDirtyCrops {
+                                    guard confirmDestructiveReframe(title: "Switch Film Type?", detail: "Switching between negative and slide re-renders the roll and may reset manual crops or grades.") else { return }
+                                }
+                                roll.changeFilmKind(resolvedTarget)
                             }
                         ),
                         compact: true
@@ -223,14 +284,17 @@ public struct FramesView: View {
                         selection: Binding(
                             get: { roll.format },
                             set: { newFormat in
-                                guard !roll.isBusy, newFormat != roll.format else { return }
+                                guard !roll.isBusy, !roll.isPlanarRoll, newFormat != roll.format else { return }
+                                if hasNonDefaultGradesOrDirtyCrops {
+                                    guard confirmDestructiveReframe(title: "Change Frame Format?", detail: "Reframing to \(newFormat == .pano ? "Panorama" : (newFormat == .half ? "Half" : "Full")) replaces current frame crops.") else { return }
+                                }
                                 roll.reframeForFormat(newFormat)
                             }
                         ),
                         compact: true
                     )
                     .frame(width: 228)
-                    .disabled(roll.isBusy || meta == nil)
+                    .disabled(roll.isBusy || meta == nil || roll.isPlanarRoll)
                 }
                 .fixedSize()
 
@@ -244,6 +308,8 @@ public struct FramesView: View {
                         let step = NSEvent.modifierFlags.contains(.option) ? 5 : 1
                         roll.applyRollEdgeInset(max(0, roll.rollEdgeInset - step))
                     }
+                    .accessibilityLabel("Decrease edge inset")
+                    .help("Click: −1 px · ⌥-Click: −5 px")
                     Text("\(String(roll.rollEdgeInset)) px")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .foregroundColor(palette.ink)
@@ -252,12 +318,19 @@ public struct FramesView: View {
                         let step = NSEvent.modifierFlags.contains(.option) ? 5 : 1
                         roll.applyRollEdgeInset(min(40, roll.rollEdgeInset + step))
                     }
+                    .accessibilityLabel("Increase edge inset")
+                    .help("Click: +1 px · ⌥-Click: +5 px")
                 }
                 .fixedSize()
 
                 BrutalCheckbox("Show Leader", isOn: $local.showLeader)
                     .fixedSize()
-                    .disabled(meta == nil)
+                    .disabled(meta == nil || roll.isPlanarRoll)
+                    .help("Include unexposed film leader rows at the start of the strip")
+
+                if roll.isPlanarRoll {
+                    BrutalPill("Planar — session only (export to save)", fill: palette.surface, foreground: palette.warn)
+                }
 
                 Spacer(minLength: 0)
 
@@ -299,16 +372,17 @@ public struct FramesView: View {
 
             Spacer(minLength: 8)
 
-            HStack(spacing: 6) {
-                KeyHintChip("← / →", "Prev/Next")
-                KeyHintChip("⇧← / ⇧→", "10px")
-                KeyHintChip(", / .", "Nudge")
-                KeyHintChip("⌥-Drag", "Ripple")
-                KeyHintChip("⌘Z", "Undo")
-                KeyHintChip("⌫", "Delete")
-                KeyHintChip("↩", "Adjust")
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 6) {
+                    KeyHintChip("←/→", "Prev/Next")
+                    KeyHintChip("⇧←/→", "10px")
+                    KeyHintChip("⌥⇧←/→", "1px")
+                    KeyHintChip("⌥-Drag", "Ripple")
+                    KeyHintChip("⌘Z", "Undo")
+                    KeyHintChip("⌫", "Delete")
+                    KeyHintChip("↩", "Adjust")
+                }
             }
-            .fixedSize()
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
@@ -323,6 +397,23 @@ public struct FramesView: View {
         updated.r1 = r1
         roll.boxes[idx] = updated
         roll.boxesDirty = true
+    }
+
+    var hasNonDefaultGradesOrDirtyCrops: Bool {
+        if roll.boxesDirty { return true }
+        let def = FrameEdit()
+        return roll.frameEdits.contains { $0 != def }
+    }
+
+    func confirmDestructiveReframe(title: String, detail: String) -> Bool {
+        guard hasNonDefaultGradesOrDirtyCrops else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = title
+        alert.informativeText = detail
+        alert.addButton(withTitle: "Continue")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     func pickAndOpenPlanar() {
@@ -363,7 +454,7 @@ private enum FramesKeyRouter {
     @MainActor
     static func handle(_ event: NSEvent, app: AppState, roll: RollManager, local: FramesLocalState) -> NSEvent? {
         guard app.space == .frames else { return event }
-        guard NSApp.modalWindow == nil else { return event }
+        guard NSApp.modalWindow == nil, NSApp.keyWindow?.isMainWindow == true else { return event }
         if NSApp.keyWindow?.firstResponder is NSTextView {
             return event
         }
@@ -406,13 +497,27 @@ private enum FramesKeyRouter {
             let newR0 = min(max(0, cur.r0 + deltaRow), maxR0)
             let newR1 = min(m.rows, newR0 + len)
             guard newR0 != cur.r0 || newR1 != cur.r1 else { return }
-            roll.recordFrameUndoSnapshot()
+            let now = Date()
+            let shouldCoalesce = local.lastNudgeBoxID == cur.id
+                && (local.lastNudgeTime.map { now.timeIntervalSince($0) < 0.6 } ?? false)
+            if !shouldCoalesce {
+                roll.recordFrameUndoSnapshot()
+            }
+            local.lastNudgeBoxID = cur.id
+            local.lastNudgeTime = now
             var updated = cur
             updated.r0 = newR0
             updated.r1 = newR1
             roll.boxes[idx] = updated
             roll.boxesDirty = true
-            roll.persistBoxes()
+            local.persistDebounceItem?.cancel()
+            let item = DispatchWorkItem { [weak roll] in
+                Task { @MainActor [weak roll] in
+                    roll?.persistBoxes()
+                }
+            }
+            local.persistDebounceItem = item
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.35, execute: item)
         }
 
         switch event.keyCode {

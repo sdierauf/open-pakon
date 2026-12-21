@@ -93,18 +93,25 @@ struct FrameOverlayView: View, Equatable {
             .offset(x: 6, y: 6)
             .allowsHitTesting(false)
 
-            // Left resize edge handle (r0)
-            ZStack(alignment: .leading) {
+            // Left resize edge handle (r0) — straddles frame border with resize cursor
+            ZStack {
                 Color.clear
                 if isSelected {
                     Rectangle()
-                        .fill(palette.accent)
+                        .fill(palette.stageHighlight)
                         .frame(width: 4, height: sideHandleH)
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(palette.surface)
+                        .frame(width: 4, height: min(26, sideHandleH * 0.28))
+                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(palette.border, lineWidth: 1))
                 }
             }
-            .frame(width: 10, height: sideHandleH)
-            .offset(x: 0, y: sideHandleY)
+            .frame(width: 12, height: sideHandleH)
+            .offset(x: -6, y: sideHandleY)
             .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
                     .onChanged { value in
@@ -115,18 +122,25 @@ struct FrameOverlayView: View, Equatable {
                     }
             )
 
-            // Right resize edge handle (r1)
-            ZStack(alignment: .trailing) {
+            // Right resize edge handle (r1) — straddles frame border with resize cursor
+            ZStack {
                 Color.clear
                 if isSelected {
                     Rectangle()
-                        .fill(palette.accent)
+                        .fill(palette.stageHighlight)
                         .frame(width: 4, height: sideHandleH)
+                    RoundedRectangle(cornerRadius: 1)
+                        .fill(palette.surface)
+                        .frame(width: 4, height: min(26, sideHandleH * 0.28))
+                        .overlay(RoundedRectangle(cornerRadius: 1).stroke(palette.border, lineWidth: 1))
                 }
             }
-            .frame(width: 10, height: sideHandleH)
-            .offset(x: max(0, boxW - 10), y: sideHandleY)
+            .frame(width: 12, height: sideHandleH)
+            .offset(x: max(0, boxW - 6), y: sideHandleY)
             .contentShape(Rectangle())
+            .onHover { hovering in
+                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
                     .onChanged { value in
@@ -140,6 +154,10 @@ struct FrameOverlayView: View, Equatable {
         .frame(width: boxW, height: boxH)
         .padding(.leading, x0)
         .padding(.top, y0)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Frame \(index + 1)")
+        .accessibilityValue("rows \(box.r0) to \(box.r1)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -330,7 +348,7 @@ extension FramesView {
                     if let err = roll.lastError, !err.isEmpty {
                         Text(err)
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(palette.danger)
+                            .foregroundColor(palette.dangerText)
                             .padding(8)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(palette.surface2)
@@ -422,6 +440,13 @@ extension FramesView {
             clampedRow >= box.r0 && clampedRow <= box.r1 && clickedCol >= box.c0 && clickedCol <= box.c1
         }
         guard !insideExisting else { return }
+
+        // Avoid spawning accidental overlapping boxes when missing a narrow gap resize handle.
+        let nominalLen = boxes.map { $0.r1 - $0.r0 }.sorted().dropFirst(boxes.count / 2).first ?? (m.cols * 3 / 2)
+        let prevEnd = boxes.filter { $0.r1 <= clampedRow }.map(\.r1).max() ?? 0
+        let nextStart = boxes.filter { $0.r0 >= clampedRow }.map(\.r0).min() ?? m.rows
+        let availableGap = nextStart - prevEnd
+        guard boxes.isEmpty || availableGap >= max(300, Int(Double(nominalLen) * 0.4)) else { return }
 
         roll.addBox(atRow: clampedRow)
     }
