@@ -56,7 +56,6 @@ public final class RingStream: @unchecked Sendable {
 
     private var buffers: [SlotBuffer] = []
     private var slotBusy: [Bool] = []
-    private var refillScratch: [Int] = []
     private var pendingCount = 0
     private var completions: [AsyncReadCompletion] = []
     private var completionHead = 0
@@ -74,7 +73,6 @@ public final class RingStream: @unchecked Sendable {
             SlotBuffer(byteCount: self.alignedChunk)
         }
         self.slotBusy = Array(repeating: false, count: self.depth)
-        self.refillScratch.reserveCapacity(self.depth)
         self.completions.reserveCapacity(self.depth * 2)
         self.started = true
 
@@ -125,7 +123,8 @@ public final class RingStream: @unchecked Sendable {
     }
 
     private func refill(timeoutMs: UInt32) throws {
-        refillScratch.removeAll(keepingCapacity: true)
+        var toSubmit: [Int] = []
+        toSubmit.reserveCapacity(depth)
         cond.lock()
         guard started else {
             cond.unlock()
@@ -134,15 +133,15 @@ public final class RingStream: @unchecked Sendable {
         for idx in 0..<depth where !slotBusy[idx] {
             slotBusy[idx] = true
             pendingCount += 1
-            refillScratch.append(idx)
+            toSubmit.append(idx)
         }
         cond.unlock()
 
-        if refillScratch.isEmpty { return }
-        for (offset, idx) in refillScratch.enumerated() {
+        if toSubmit.isEmpty { return }
+        for (offset, idx) in toSubmit.enumerated() {
             if let err = submitClaimedSlot(idx, buffer: buffers[idx], timeoutMs: timeoutMs) {
                 cond.lock()
-                for rem in refillScratch[offset...] {
+                for rem in toSubmit[offset...] {
                     slotBusy[rem] = false
                     pendingCount = max(0, pendingCount - 1)
                 }

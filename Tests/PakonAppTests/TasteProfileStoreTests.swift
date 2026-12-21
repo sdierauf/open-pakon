@@ -65,6 +65,7 @@ struct TasteProfileStoreTests {
                 finalAdjust: tweaked
             )
         }
+        store.flushPersistence()
 
         #expect(FileManager.default.fileExists(atPath: fileURL.path))
         let bias = store.tasteBias(for: "kodak_portra_400")

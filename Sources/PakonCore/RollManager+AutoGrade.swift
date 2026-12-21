@@ -3,104 +3,10 @@ import CoreGraphics
 @preconcurrency import PakonImage
 import PakonCoreBase
 
-private final class AutoGradeAuxCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: UInt64 = 0
-
-    func next() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        value &+= 1
-        return value
-    }
-
-    func current() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-}
-
-private enum TasteStoreRegistry {
-    private static let lock = NSLock()
-    private static var stores: [URL: TasteProfileStore] = [:]
-
-    static func store(for paths: AppPaths) -> TasteProfileStore {
-        let key = paths.appSupportDir.standardizedFileURL
-        lock.lock()
-        defer { lock.unlock() }
-        if let existing = stores[key] {
-            return existing
-        }
-        let created = TasteProfileStore(paths: paths)
-        stores[key] = created
-        return created
-    }
-}
-
-private enum RingAroundCoordinator {
-    static let counter = AutoGradeAuxCounter()
-    private static let lock = NSLock()
-    private static var targetIndices: [ObjectIdentifier: Int] = [:]
-
-    static func setTargetIndex(_ index: Int?, for owner: AnyObject) {
-        lock.lock()
-        defer { lock.unlock() }
-        let key = ObjectIdentifier(owner)
-        if let index {
-            targetIndices[key] = index
-        } else {
-            targetIndices.removeValue(forKey: key)
-        }
-    }
-
-    static func targetIndex(for owner: AnyObject) -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        return targetIndices[ObjectIdentifier(owner)]
-    }
-}
-
-private enum LabDirectorCoordinator {
-    struct CachedMetrics: Sendable {
-        var sessionGen: UInt64
-        var statsByFrame: [Int: AutoGrade.FrameStats]
-        var aestheticsByFrame: [Int: Double]
-        var faceFrameCount: Int
-    }
-
-    static let counter = AutoGradeAuxCounter()
-    private static let lock = NSLock()
-    private static var cache: [ObjectIdentifier: CachedMetrics] = [:]
-
-    static func store(_ metrics: CachedMetrics, for owner: AnyObject) {
-        lock.lock()
-        defer { lock.unlock() }
-        cache[ObjectIdentifier(owner)] = metrics
-    }
-
-    static func metrics(for owner: AnyObject, sessionGen: UInt64) -> CachedMetrics? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let found = cache[ObjectIdentifier(owner)], found.sessionGen == sessionGen else {
-            return nil
-        }
-        return found
-    }
-}
-
-private enum TapSegmentCoordinator {
-    static let counter = AutoGradeAuxCounter()
-}
-
-private enum AutoOrientCoordinator {
-    static let counter = AutoGradeAuxCounter()
-}
-
 @MainActor
 extension RollManager {
     private var tasteStore: TasteProfileStore {
-        TasteStoreRegistry.store(for: paths)
+        autoGradeRuntime.tasteStore
     }
 
     public func autoGradeSelectedFrames(
@@ -378,7 +284,7 @@ extension RollManager {
                 for entry in analyzedEntries {
                     statsByFrame[entry.index] = entry.stats
                 }
-                let cachedMetrics = LabDirectorCoordinator.CachedMetrics(
+                let cachedMetrics = AutoGradeRuntimeState.CachedMetrics(
                     sessionGen: sessionGen,
                     statsByFrame: statsByFrame,
                     aestheticsByFrame: aestheticsByFrame,
@@ -400,7 +306,7 @@ extension RollManager {
                         }
                     }
 
-                    LabDirectorCoordinator.store(cachedMetrics, for: self)
+                    self.autoGradeRuntime.storeLabDirectorMetrics(cachedMetrics)
 
                     var rawResults: [Int: AutoGrade.Result] = [:]
                     var newDiagnoses = self.autoGradeDiagnoses
@@ -603,8 +509,9 @@ extension RollManager {
         let fallbackIdx = primarySelectedFrameIndex ?? selectedFrameIndices.sorted().first ?? 0
         let targetIdx = index ?? fallbackIdx
         showRingAroundSheet = true
-        RingAroundCoordinator.setTargetIndex(targetIdx, for: self)
-        let gen = RingAroundCoordinator.counter.next()
+        let runtime = autoGradeRuntime
+        runtime.setRingAroundTargetIndex(targetIdx)
+        let gen = runtime.ringAroundGen.next()
 
         guard boxes.indices.contains(targetIdx), frameEdits.indices.contains(targetIdx) else {
             ringAroundCandidates = []
@@ -651,7 +558,7 @@ extension RollManager {
             )
             let stats = img.map(AutoGrade.analyze(image:))
 
-            guard RingAroundCoordinator.counter.current() == gen else { return }
+            guard runtime.ringAroundGen.current() == gen else { return }
 
             let specs = Self.buildRingAroundSpecs(
                 baseAdjust: baseEdit.adjust,
@@ -668,7 +575,7 @@ extension RollManager {
             var renderedCandidates: [AutoGrade.RingAroundCandidate] = []
             renderedCandidates.reserveCapacity(specs.count)
             for spec in specs {
-                guard RingAroundCoordinator.counter.current() == gen else { return }
+                guard runtime.ringAroundGen.current() == gen else { return }
                 let crop = FrameCrop(
                     r0: box.r0,
                     c0: box.c0,
@@ -693,7 +600,7 @@ extension RollManager {
                 MainActor.assumeIsolated {
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          RingAroundCoordinator.counter.current() == gen,
+                          runtime.ringAroundGen.current() == gen,
                           self.previewer === prev else { return }
                     self.ringAroundCandidates = renderedCandidates
                     self.isGeneratingRingAround = false
@@ -703,7 +610,7 @@ extension RollManager {
     }
 
     public func dismissRingAroundSheet() {
-        _ = RingAroundCoordinator.counter.next()
+        _ = autoGradeRuntime.ringAroundGen.next()
         showRingAroundSheet = false
         isGeneratingRingAround = false
     }
@@ -712,7 +619,7 @@ extension RollManager {
         let targets: [Int]
         if applyToSelection {
             targets = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
-        } else if let target = RingAroundCoordinator.targetIndex(for: self), frameEdits.indices.contains(target) {
+        } else if let target = autoGradeRuntime.ringAroundTargetIndex(), frameEdits.indices.contains(target) {
             targets = [target]
         } else {
             targets = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
@@ -790,7 +697,8 @@ extension RollManager {
         )
         let packet = buildRollContextPacket()
         let sessionGen = rollSessionGen
-        let gen = LabDirectorCoordinator.counter.next()
+        let runtime = autoGradeRuntime
+        let gen = runtime.labDirectorGen.next()
 
         if !useAppleIntelligence {
             isRunningLabDirector = true
@@ -823,7 +731,7 @@ extension RollManager {
             await MainActor.run { [weak self] in
                 guard let self,
                       self.rollSessionGen == sessionGen,
-                      LabDirectorCoordinator.counter.current() == gen else { return }
+                      runtime.labDirectorGen.current() == gen else { return }
                 self.applyLabDirectorDirective(directive, prompt: trimmed)
                 self.isRunningLabDirector = false
             }
@@ -862,7 +770,8 @@ extension RollManager {
         let sessionGen = rollSessionGen
         let useIce = effectivePreviewICE
         let useVision = autoGradeUseVision
-        let gen = TapSegmentCoordinator.counter.next()
+        let runtime = autoGradeRuntime
+        let gen = runtime.tapSegmentGen.next()
 
         isSegmentingTapTarget = true
         tapBalanceOverlayText = "Segmenting neutral region…"
@@ -887,7 +796,7 @@ extension RollManager {
                     MainActor.assumeIsolated {
                         guard let self,
                               self.rollSessionGen == sessionGen,
-                              TapSegmentCoordinator.counter.current() == gen else { return }
+                              runtime.tapSegmentGen.current() == gen else { return }
                         self.isSegmentingTapTarget = false
                         self.tapBalanceOverlayText = "Could not sample frame image"
                     }
@@ -896,7 +805,7 @@ extension RollManager {
             }
 
             Task.detached(priority: .userInitiated) { [weak self] in
-                guard TapSegmentCoordinator.counter.current() == gen else { return }
+                guard runtime.tapSegmentGen.current() == gen else { return }
 
                 let seg = await VisionTapSegmenter.segment(
                     image: img,
@@ -907,7 +816,7 @@ extension RollManager {
                 await MainActor.run { [weak self] in
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          TapSegmentCoordinator.counter.current() == gen,
+                          runtime.tapSegmentGen.current() == gen,
                           self.previewer === prev,
                           self.frameEdits.indices.contains(frameIndex) else { return }
                     self.isSegmentingTapTarget = false
@@ -958,7 +867,8 @@ extension RollManager {
         guard !indices.isEmpty else { return }
 
         let sessionGen = rollSessionGen
-        let gen = AutoOrientCoordinator.counter.next()
+        let runtime = autoGradeRuntime
+        let gen = runtime.autoOrientGen.next()
         let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox, baseOrient: Orient)] = indices.map { idx in
             let b = boxes[idx]
             let orient = frameEdits[idx].orient
@@ -975,7 +885,7 @@ extension RollManager {
         previewQueue.async { [weak self] in
             var imagesByPos = [ImageU8?](repeating: nil, count: items.count)
             for (pos, item) in items.enumerated() {
-                guard AutoOrientCoordinator.counter.current() == gen else { return }
+                guard runtime.autoOrientGen.current() == gen else { return }
                 imagesByPos[pos] = try? prev.frameImageU8(
                     index: item.index,
                     size: "small",
@@ -995,7 +905,7 @@ extension RollManager {
                     MainActor.assumeIsolated {
                         guard let self,
                               self.rollSessionGen == sessionGen,
-                              AutoOrientCoordinator.counter.current() == gen else { return }
+                              runtime.autoOrientGen.current() == gen else { return }
                         self.autoGradeStatusText = "Auto-orient could not read selected frames"
                     }
                 }
@@ -1026,7 +936,7 @@ extension RollManager {
                             nextOrient.rotate = Int32(posMod(Int(baseOrient.rotate) + turnsCW * 90, 360))
                             updates[frameIdx] = nextOrient
                         }
-                        if AutoOrientCoordinator.counter.current() == gen, nextPos < fetched.count {
+                        if runtime.autoOrientGen.current() == gen, nextPos < fetched.count {
                             let entry = fetched[nextPos]
                             nextPos += 1
                             group.addTask {
@@ -1042,7 +952,7 @@ extension RollManager {
                 await MainActor.run { [weak self] in
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          AutoOrientCoordinator.counter.current() == gen,
+                          runtime.autoOrientGen.current() == gen,
                           self.previewer === prev else { return }
                     for item in items {
                         guard self.boxes.indices.contains(item.index),
@@ -1079,21 +989,19 @@ extension RollManager {
             recordedTasteSessionGen = rollSessionGen
         }
         let stock = resolvedStockIdentity()
-        var recorded = 0
+        var batch: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)] = []
         for idx in selectedFrameIndices.sorted() where frameEdits.indices.contains(idx) {
             guard !frameEdits[idx].skip else { continue }
             guard let base = lastAutoGradeResults[idx] else { continue }
             let finalAdj = frameEdits[idx].adjust
             guard Self.adjustDiffersFromAutoGrade(finalAdj, base: base) else { continue }
             guard recordedTasteAdjusts[idx] != finalAdj else { continue }
-            tasteStore.recordFeedback(
-                stockKey: stock.key,
-                displayName: stock.displayName,
-                autoGrade: base,
-                finalAdjust: finalAdj
-            )
+            batch.append((stockKey: stock.key, displayName: stock.displayName, autoGrade: base, finalAdjust: finalAdj))
             recordedTasteAdjusts[idx] = finalAdj
-            recorded += 1
+        }
+        let recorded = batch.count
+        if !batch.isEmpty {
+            tasteStore.recordFeedbackBatch(batch)
         }
         learnedTasteSummary = tasteStore.summary()
         if recorded > 0 {
@@ -1112,22 +1020,17 @@ extension RollManager {
             recordedTasteSessionGen = rollSessionGen
         }
         let stock = resolvedStockIdentity()
-        var recorded = 0
+        var batch: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)] = []
         for (idx, base) in lastAutoGradeResults where frameEdits.indices.contains(idx) {
             guard !frameEdits[idx].skip else { continue }
             let finalAdj = frameEdits[idx].adjust
             guard Self.adjustDiffersFromAutoGrade(finalAdj, base: base) else { continue }
             guard recordedTasteAdjusts[idx] != finalAdj else { continue }
-            tasteStore.recordFeedback(
-                stockKey: stock.key,
-                displayName: stock.displayName,
-                autoGrade: base,
-                finalAdjust: finalAdj
-            )
+            batch.append((stockKey: stock.key, displayName: stock.displayName, autoGrade: base, finalAdjust: finalAdj))
             recordedTasteAdjusts[idx] = finalAdj
-            recorded += 1
         }
-        if recorded > 0 {
+        if !batch.isEmpty {
+            tasteStore.recordFeedbackBatch(batch)
             learnedTasteSummary = tasteStore.summary()
         }
     }
@@ -1149,18 +1052,14 @@ extension RollManager {
         if let personalTasteEnabled { autoGradePersonalTasteEnabled = personalTasteEnabled }
 
         if persist {
-            var s = settingsStore.loadSettings()
-            s.autoGradeFlavor = autoGradeFlavor.rawValue
-            s.autoGradeMoodMode = autoGradeMoodMode.rawValue
-            s.autoGradeBWGrade = autoGradeBWGrade.rawValue
-            s.autoGradeUseVision = autoGradeUseVision
-            s.autoGradeUseLabDirector = autoGradeUseLabDirector
-            s.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
-            s.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
-            do {
-                try settingsStore.saveSettings(s)
-            } catch {
-                AppLogger.shared.error("Failed to save Auto Grade settings: \(error.localizedDescription)", category: "image")
+            settingsController.update(persist: true) { s in
+                s.autoGradeFlavor = autoGradeFlavor.rawValue
+                s.autoGradeMoodMode = autoGradeMoodMode.rawValue
+                s.autoGradeBWGrade = autoGradeBWGrade.rawValue
+                s.autoGradeUseVision = autoGradeUseVision
+                s.autoGradeUseLabDirector = autoGradeUseLabDirector
+                s.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
+                s.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
             }
         }
 
@@ -1186,7 +1085,7 @@ extension RollManager {
     private func buildRollContextPacket() -> AutoGrade.RollContextPacket {
         let stock = resolvedStockIdentity()
         let nominalISO: UInt32? = UInt32(dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)) ?? meta?.dx?.iso
-        let cached = LabDirectorCoordinator.metrics(for: self, sessionGen: rollSessionGen)
+        let cached = autoGradeRuntime.labDirectorMetrics(forSessionGen: rollSessionGen)
 
         let statsList = cached.map { Array($0.statsByFrame.values) } ?? []
         let medY50 = statsList.isEmpty ? 128.0 : Self.median(statsList.map(\.y50))

@@ -164,7 +164,7 @@ struct UIScreenshotTests {
         try Data(repeating: 0, count: 398).write(to: eepromArchive.appendingPathComponent(EEPROMReader.filename(for: "sectionA_primary")))
         try Data(repeating: 0x11, count: 2048).write(to: eepromArchive.appendingPathComponent("calibration-c41-base16.bin"))
 
-        let app = AppState(paths: paths)
+        let app = AppState(paths: paths, configureSharedLogger: false)
         app.settings.exportDir = paths.defaultWorkDir.path
         app.settings.audioCuesEnabled = true
         app.saveSettings()
@@ -454,7 +454,7 @@ struct UIScreenshotTests {
         try Data(repeating: 0x42, count: 4096).write(to: rawURL)
         try Sidecar.set(rawURL, section: .flat, value: ["film": "c41", "cols": 2000])
 
-        let app = AppState(paths: paths)
+        let app = AppState(paths: paths, configureSharedLogger: false)
         app.settings.exportDir = paths.defaultWorkDir.path
         app.settings.audioCuesEnabled = true
         app.saveSettings()

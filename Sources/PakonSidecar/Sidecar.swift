@@ -55,6 +55,26 @@ public enum Sidecar {
         URL(fileURLWithPath: raw.path + section.legacySuffix)
     }
 
+    /// Reads the entire sidecar (and any missing legacy section files) in a single locked pass.
+    public static func readAll(_ raw: URL) -> [SidecarSection: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        let dict: [String: Any]?
+        do {
+            dict = try load(raw)
+        } catch {
+            fputs("sidecar not read: \(error.localizedDescription)\n", stderr)
+            dict = nil
+        }
+        var out: [SidecarSection: Any] = [:]
+        for section in SidecarSection.allCases {
+            if let val = dict?[section.key] ?? readLegacy(raw, section: section) {
+                out[section] = val
+            }
+        }
+        return out
+    }
+
     public static func get(_ raw: URL, section: SidecarSection) -> Any? {
         lock.lock()
         defer { lock.unlock() }

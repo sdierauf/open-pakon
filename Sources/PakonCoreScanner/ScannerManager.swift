@@ -335,12 +335,20 @@ public final class ScannerManager: ObservableObject {
     @Published public var scanFilm: FilmKind = .c41 {
         didSet {
             if oldValue != scanFilm {
-                refreshCalibrationStatus()
+                if (scanFilm == .bw || scanFilm == .bwc41) && scanIr {
+                    scanIr = false
+                } else {
+                    refreshCalibrationStatus()
+                }
             }
         }
     }
     @Published public var scanIr: Bool = true {
         didSet {
+            if (scanFilm == .bw || scanFilm == .bwc41) && scanIr {
+                scanIr = false
+                return
+            }
             if oldValue != scanIr {
                 refreshCalibrationStatus()
             }
@@ -399,6 +407,7 @@ public final class ScannerManager: ObservableObject {
     private final class PendingLogBuffer: @unchecked Sendable {
         private let lock = NSLock()
         private var lines: [String] = []
+        private var latestStatus: String?
         private var flushScheduled = false
         private var lastFlushNs: UInt64 = 0
         private var workItem: DispatchWorkItem?
@@ -410,6 +419,7 @@ public final class ScannerManager: ObservableObject {
             if lines.count > 400 {
                 lines.removeFirst(lines.count - 400)
             }
+            latestStatus = line
             guard !flushScheduled else {
                 lock.unlock()
                 return
@@ -433,22 +443,25 @@ public final class ScannerManager: ObservableObject {
             }
         }
 
-        func drain() -> [String] {
+        func drain() -> (lines: [String], latestStatus: String?) {
             lock.lock()
             let out = lines
+            let status = latestStatus
             lines.removeAll(keepingCapacity: true)
+            latestStatus = nil
             flushScheduled = false
             lastFlushNs = DispatchTime.now().uptimeNanoseconds
             let pending = workItem
             workItem = nil
             lock.unlock()
             pending?.cancel()
-            return out
+            return (out, status)
         }
 
         func clear() {
             lock.lock()
             lines.removeAll()
+            latestStatus = nil
             flushScheduled = false
             let pending = workItem
             workItem = nil
@@ -570,7 +583,11 @@ public final class ScannerManager: ObservableObject {
     }
 
     public func flushPendingLogs() {
-        let batch = logBuffer.drain()
+        let drained = logBuffer.drain()
+        let batch = drained.lines
+        if let status = drained.latestStatus, !status.isEmpty {
+            setStatusText(status)
+        }
         guard !batch.isEmpty else { return }
         var appended: [LogLine] = []
         appended.reserveCapacity(batch.count)
@@ -847,12 +864,21 @@ public final class ScannerManager: ObservableObject {
                 }
                 AppLogger.shared.info("readEEPROM archived \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.reloadArchives()
-                    self?.appendLog("Read & archived EEPROM \(tag) #\(decoded.serial) -> \(dir.lastPathComponent)")
-                    self?.flushPendingLogs()
-                    self?.setStatusText("EEPROM archived (\(tag) #\(decoded.serial))")
-                    if case .warm(let bus, let addr, _, _, let foreign) = curPresence {
-                        self?.presence = .warm(
+                    guard let self else { return }
+                    self.reloadArchives()
+                    self.appendLog("Read & archived EEPROM \(tag) #\(decoded.serial) -> \(dir.lastPathComponent)")
+                    self.flushPendingLogs()
+                    self.setStatusText("EEPROM archived (\(tag) #\(decoded.serial))")
+                    if case .warm(let bus, let addr, _, _, let foreign) = self.presence {
+                        self.presence = .warm(
+                            bus: bus,
+                            address: addr,
+                            model: decoded.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
+                            serial: decoded.serial,
+                            foreignFirmware: foreign
+                        )
+                    } else if case .warm(let bus, let addr, _, _, let foreign) = curPresence {
+                        self.presence = .warm(
                             bus: bus,
                             address: addr,
                             model: decoded.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
@@ -1071,9 +1097,6 @@ public final class ScannerManager: ObservableObject {
                     }
                 ) { line in
                     self?.appendLog(line)
-                    Task { @MainActor [weak self] in
-                        self?.setStatusText(line)
-                    }
                 }
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(
@@ -1084,6 +1107,11 @@ public final class ScannerManager: ObservableObject {
                 Task { @MainActor [weak self] in
                     guard let self else { return }
                     self.flushPendingLogs()
+                    if self.scanSessionID == sessionID {
+                        self.activeLivePump = nil
+                        self.telemetry.setScanPhase(.idle)
+                    }
+                    self.operation = .idle
                     self.lastScanURL = targetURL
                     if stats.written > self.telemetry.scanBytesWritten {
                         self.telemetry.setScanBytesWritten(stats.written)
@@ -1144,9 +1172,6 @@ public final class ScannerManager: ObservableObject {
                 let link = dev.link
                 let logOut: ScanOut = { msg in
                     self?.appendLog(msg)
-                    Task { @MainActor [weak self] in
-                        self?.setStatusText(msg)
-                    }
                 }
                 let session = try SessionOps.setupSession(link, eeprom: eep, base: effectiveBase, ir: ir, timeoutMs: 2000, out: logOut)
                 let td = TeardownGuard(link: link, st: session.st, timeoutMs: 2000)

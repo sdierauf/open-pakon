@@ -366,8 +366,6 @@ public final class TasteProfileStore: @unchecked Sendable {
         let now = Date()
 
         lock.lock()
-        defer { lock.unlock() }
-
         let nextGlobalCount = document.globalSampleCount + 1
         let globalRate = adaptiveAlpha(sampleCount: nextGlobalCount)
         document.global = document.global.updatingEMA(with: sample, alpha: globalRate)
@@ -388,8 +386,54 @@ public final class TasteProfileStore: @unchecked Sendable {
         stockRecord.updatedAt = now
         document.stocks[effectiveKey] = stockRecord
         document.updatedAt = now
+        let snapshot = document
+        lock.unlock()
 
-        persistUnlocked()
+        schedulePersist(snapshot)
+    }
+
+    /// Records a batch of user feedback entries with a single lock acquisition and single async disk write.
+    public func recordFeedbackBatch(_ entries: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)]) {
+        guard !entries.isEmpty else { return }
+        let now = Date()
+        lock.lock()
+        for entry in entries {
+            let normKey = Self.normalizeStockKey(entry.stockKey)
+            let effectiveKey = normKey.isEmpty ? "unknown" : normKey
+            let trimmedDisplay = entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+            let effectiveDisplay = trimmedDisplay.isEmpty ? effectiveKey : trimmedDisplay
+            let sample = TasteVector.clippedDelta(autoGrade: entry.autoGrade, finalAdjust: entry.finalAdjust)
+
+            let nextGlobalCount = document.globalSampleCount + 1
+            let globalRate = adaptiveAlpha(sampleCount: nextGlobalCount)
+            document.global = document.global.updatingEMA(with: sample, alpha: globalRate)
+            document.globalSampleCount = nextGlobalCount
+
+            var stockRecord = document.stocks[effectiveKey] ?? StockTasteRecord(
+                stockKey: effectiveKey,
+                displayName: effectiveDisplay,
+                sampleCount: 0,
+                vector: .zero,
+                updatedAt: now
+            )
+            let nextStockCount = stockRecord.sampleCount + 1
+            let stockRate = adaptiveAlpha(sampleCount: nextStockCount)
+            stockRecord.vector = stockRecord.vector.updatingEMA(with: sample, alpha: stockRate)
+            stockRecord.sampleCount = nextStockCount
+            stockRecord.displayName = effectiveDisplay
+            stockRecord.updatedAt = now
+            document.stocks[effectiveKey] = stockRecord
+        }
+        document.updatedAt = now
+        let snapshot = document
+        lock.unlock()
+
+        schedulePersist(snapshot)
+    }
+
+    /// Drains any pending asynchronous disk persistence (useful for tests and quit).
+    public func flushPersistence() {
+        ioQueue.sync {}
     }
 
     /// Returns a safely capped `TasteBias` blending global and stock-specific priors scaled by sample confidence.
@@ -463,9 +507,12 @@ public final class TasteProfileStore: @unchecked Sendable {
 
     public func reset() {
         lock.lock()
-        defer { lock.unlock() }
         document = ProfileDocument()
-        try? fm.removeItem(at: fileURL)
+        let url = fileURL
+        lock.unlock()
+        ioQueue.async { [fm] in
+            try? fm.removeItem(at: url)
+        }
     }
 
     private func adaptiveAlpha(sampleCount: Int) -> Double {
@@ -524,13 +571,23 @@ public final class TasteProfileStore: @unchecked Sendable {
         return (try? dec.decode(ProfileDocument.self, from: data)) ?? ProfileDocument()
     }
 
-    private func persistUnlocked() {
+    private let ioQueue = DispatchQueue(label: "pakon.taste.io", qos: .utility)
+
+    private func schedulePersist(_ snapshot: ProfileDocument) {
+        let url = fileURL
+        let fm = self.fm
+        ioQueue.async {
+            Self.writeSnapshot(snapshot, to: url, fm: fm)
+        }
+    }
+
+    private static func writeSnapshot(_ snapshot: ProfileDocument, to fileURL: URL, fm: FileManager) {
         do {
             try fm.createDirectory(at: fileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let enc = JSONEncoder()
             enc.dateEncodingStrategy = .iso8601
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-            let data = try enc.encode(document)
+            let data = try enc.encode(snapshot)
             try data.write(to: fileURL, options: .atomic)
         } catch {
             AppLogger.shared.error("Failed to save taste profile: \(error.localizedDescription)", category: "image")

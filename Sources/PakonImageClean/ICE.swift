@@ -410,7 +410,7 @@ extension ICE {
             throw PakonImageError.message("\(caller): IR bright table too short (\(bright.count) < \(end))")
         }
         let ratio: Float?
-        if let d = flat.duties, let s = flat.scan_duties, d.count > 3, s.count > 3, s[3] > 0.0 {
+        if let d = flat.duties, let s = flat.scan_duties, d.count > 3, s.count > 3, d[3] > 0.0, s[3] > 0.0 {
             ratio = Float(d[3] / s[3])
         } else {
             ratio = nil

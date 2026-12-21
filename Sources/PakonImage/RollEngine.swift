@@ -1080,7 +1080,7 @@ public final class RollPreviewer {
             dpi: dpi,
             crop: crop,
             useICE: true,
-            preferGPU: true
+            preferGPU: renderer.preferGPU
         )
         lock.lock()
         iceCropCache.put(key, cleaned)

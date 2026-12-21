@@ -496,6 +496,10 @@ public final class RollManager: ObservableObject {
 
     public let paths: AppPaths
     public let settingsStore: SettingsStore
+    public let settingsController: SettingsController
+    public let sidecarStore: SidecarStore
+    let autoGradeRuntime: AutoGradeRuntimeState
+    public var tasteProfileStore: TasteProfileStore { autoGradeRuntime.tasteStore }
     public var workDirProvider: (() -> URL)?
     public var onExportComplete: (() -> Void)?
     public var preferBigSinglePreview: Bool = true
@@ -525,9 +529,6 @@ public final class RollManager: ObservableObject {
     private var prescanCancelFlag: AtomicFlag?
     private var exportCancelFlag: AtomicFlag?
 
-    private var pendingSidecarSaveWorkItem: DispatchWorkItem?
-    private var hasPendingSidecarSave: Bool = false
-
     var previewer: RollPreviewer? {
         didSet {
             let available = previewer != nil
@@ -553,16 +554,24 @@ public final class RollManager: ObservableObject {
     private var dirtyPreviewIndices: Set<Int> = []
     private var inFlightDirtyIndices: Set<Int> = []
     private var focusedPreviewRequest: FocusedPreviewRequest?
-    private var persistBoxesInFlight: Bool = false
-    private var pendingBoxesPersist: (url: URL, rows: Int, cols: Int, boxes: [[Int]])?
     let previewQueue = DispatchQueue(label: "pakon.roll.preview", qos: .userInitiated, attributes: .concurrent)
     let rollJobQueue = DispatchQueue(label: "pakon.roll.jobs", qos: .userInitiated)
     let sidecarQueue = DispatchQueue(label: "pakon.roll.sidecar", qos: .utility)
 
-    public init(paths: AppPaths, settingsStore: SettingsStore) {
+    public init(
+        paths: AppPaths,
+        settingsStore: SettingsStore,
+        settingsController: SettingsController? = nil,
+        sidecarStore: SidecarStore? = nil,
+        tasteStore: TasteProfileStore? = nil
+    ) {
         self.paths = paths
         self.settingsStore = settingsStore
-        let s = settingsStore.loadSettings()
+        let sc = settingsController ?? SettingsController(store: settingsStore)
+        self.settingsController = sc
+        self.sidecarStore = sidecarStore ?? SidecarStore()
+        self.autoGradeRuntime = AutoGradeRuntimeState(tasteStore: tasteStore ?? TasteProfileStore(paths: paths))
+        let s = sc.settings
         self.film = s.filmKind
         self.format = s.frameFormat
         self.engine = s.colorEngine
@@ -577,6 +586,7 @@ public final class RollManager: ObservableObject {
         self.autoGradeUseLabDirector = s.autoGradeUseLabDirector
         self.autoGradeEnableLabLookDNA = s.autoGradeEnableLabLookDNA
         self.autoGradePersonalTasteEnabled = s.autoGradePersonalTasteEnabled
+        self.learnedTasteSummary = self.autoGradeRuntime.tasteStore.summary()
     }
 
     public func clearTempDirAsync(full: Bool = true) {
@@ -705,24 +715,7 @@ public final class RollManager: ObservableObject {
     }
 
     func scheduleSidecarEditsSave() {
-        guard !isRestoringEdits, !isPlanarRoll, meta != nil, openedURL != nil else { return }
-        pendingSidecarSaveWorkItem?.cancel()
-        hasPendingSidecarSave = true
-        let item = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                self?.flushPendingSidecarSave()
-            }
-        }
-        pendingSidecarSaveWorkItem = item
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3, execute: item)
-    }
-
-    public func flushPendingSidecarSave() {
-        pendingSidecarSaveWorkItem?.cancel()
-        pendingSidecarSaveWorkItem = nil
-        guard hasPendingSidecarSave else { return }
-        hasPendingSidecarSave = false
-        guard !isPlanarRoll, let url = openedURL, meta != nil else { return }
+        guard !isRestoringEdits, !isPlanarRoll, meta != nil, let url = openedURL else { return }
         let filmOvr = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let isoOvr = dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let payload = PersistedRollEdits(
@@ -733,13 +726,62 @@ public final class RollManager: ObservableObject {
             dxIsoOverride: isoOvr.isEmpty ? nil : isoOvr,
             frames: frameEdits
         )
-        sidecarQueue.async {
-            guard let jsonData = try? JSONEncoder().encode(payload),
-                  let dict = (try? JSONSerialization.jsonObject(with: jsonData, options: [])) as? [String: Any] else {
-                return
-            }
-            try? Sidecar.set(url, section: .edits, value: dict)
+        sidecarStore.scheduleEdits(url: url, payload: payload, debounceSeconds: 0.3)
+    }
+
+    public func flushPendingSidecarSave() {
+        sidecarStore.flushAsync()
+    }
+
+    /// Prepares the sidecar store to be flushed synchronously on a quit teardown queue.
+    public func prepareSidecarFlushOnQuit() {
+        // SidecarStore already tracks pending edits/crops continuously; flushAndWait drains safely.
+    }
+
+    @discardableResult
+    public func flushPendingSidecarWritesAndWait(timeout: TimeInterval = 2.0) -> Bool {
+        sidecarStore.flushAndWait(timeout: timeout)
+    }
+
+    func resetAutoGradeSessionState() {
+        autoGradeRuntime.resetForNewSession()
+        _ = autoGradeGen.next()
+        isAutoGrading = false
+        autoGradeDiagnoses = [:]
+        autoGradeAnchorFrames = []
+        autoGradeSessionSummary = nil
+        ringAroundCandidates = []
+        showRingAroundSheet = false
+        isGeneratingRingAround = false
+        isRunningLabDirector = false
+        lastLabDirectorNote = nil
+        isSegmentingTapTarget = false
+        tapBalanceOverlayText = nil
+        autoGradeStatusText = nil
+        lastAutoGradeResults = [:]
+        recordedTasteAdjusts.removeAll()
+        recordedTasteSessionGen = rollSessionGen
+    }
+
+    func remapAutoGradeState(_ oldToNew: [Int: Int]) {
+        autoGradeRuntime.remapIndices(oldToNew)
+        var newDiag: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
+        for (k, v) in autoGradeDiagnoses {
+            if let nk = oldToNew[k] { newDiag[nk] = v }
         }
+        autoGradeDiagnoses = newDiag
+        autoGradeAnchorFrames = Set(autoGradeAnchorFrames.compactMap { oldToNew[$0] })
+        var newLast: [Int: AutoGrade.Result] = [:]
+        for (k, v) in lastAutoGradeResults {
+            if let nk = oldToNew[k] { newLast[nk] = v }
+        }
+        lastAutoGradeResults = newLast
+        var newRec: [Int: Adjust] = [:]
+        for (k, v) in recordedTasteAdjusts {
+            if let nk = oldToNew[k] { newRec[nk] = v }
+        }
+        recordedTasteAdjusts = newRec
+        autoGradeSessionSummary = nil
     }
 
     public func openRaw(_ url: URL) {
@@ -788,8 +830,7 @@ public final class RollManager: ObservableObject {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
-        _ = autoGradeGen.next()
-        isAutoGrading = false
+        resetAutoGradeSessionState()
         exportedFrames = []
         exportedOrderDir = nil
         contactSheetURL = nil
@@ -798,16 +839,20 @@ public final class RollManager: ObservableObject {
         resetUndoHistory()
 
         let expectedURL = url
+        let scStore = self.sidecarStore
         rollJobQueue.async { [weak self] in
-            self?.sidecarQueue.sync {}
-            _ = try? Sidecar.consolidate(url)
-            let sideFilm = Sidecar.getString(url, section: .film).flatMap(FilmKind.init(name:))
-            let flatFilm = (Sidecar.getDict(url, section: .flat)?["film"] as? String).flatMap(FilmKind.init(name:))
+            _ = try? scStore.consolidate(url)
+            let snap = scStore.readSnapshot(for: url)
+            let sideFilm = snap.string(for: .film).flatMap(FilmKind.init(name:))
+            let flatFilm = (snap.dict(for: .flat)?["film"] as? String).flatMap(FilmKind.init(name:))
             let classifiedFilm: FilmKind? = (sideFilm == nil && flatFilm == nil) ? FilmClassifier.inferFilmKindFromRaw(url) : nil
             let resolvedFilm = sideFilm ?? flatFilm ?? classifiedFilm
             let detectedFilm = flatFilm ?? classifiedFilm ?? sideFilm
-            let sideFmt = Sidecar.getString(url, section: .format).flatMap(FrameFormat.init(rawValue:))
-            let savedEdits: PersistedRollEdits? = Self.loadPersistedEdits(for: url)
+            let sideFmt = snap.string(for: .format).flatMap(FrameFormat.init(rawValue:))
+            let savedEdits: PersistedRollEdits? = snap.dict(for: .edits).flatMap { dict in
+                guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else { return nil }
+                return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
+            }
             Task { @MainActor [weak self] in
                 guard let self, self.rollSessionGen == sessionGen, self.openedURL == expectedURL else { return }
                 self.isApplyingInferredSelection = true
@@ -897,8 +942,7 @@ public final class RollManager: ObservableObject {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
-        _ = autoGradeGen.next()
-        isAutoGrading = false
+        resetAutoGradeSessionState()
         exportedFrames = []
         exportedOrderDir = nil
         contactSheetURL = nil
@@ -1104,17 +1148,17 @@ public final class RollManager: ObservableObject {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
-        _ = autoGradeGen.next()
-        isAutoGrading = false
+        resetAutoGradeSessionState()
         resetUndoHistory()
         AppLogger.shared.info("prescan start url=\(url.lastPathComponent) planar=\(isPlanar) film=\(curFilm.name) format=\(curFmt.rawValue)", category: "image")
 
+        let scStore = self.sidecarStore
         rollJobQueue.async { [weak self] in
-            self?.sidecarQueue.sync {}
+            scStore.drain()
             AppPaths.clearTempDir(tempDir, full: true)
             if !isPlanar {
-                try? Sidecar.set(url, section: .film, value: curFilm.name)
-                try? Sidecar.set(url, section: .format, value: curFmt.rawValue)
+                scStore.writeSection(url, section: .film, value: curFilm.name)
+                scStore.writeSection(url, section: .format, value: curFmt.rawValue)
             }
             do {
                 let m: RollMeta
@@ -1416,6 +1460,7 @@ public final class RollManager: ObservableObject {
                     _ = self.visualsGen.next()
                     _ = self.loupeGen.next()
                     _ = self.eyedropperGen.next()
+                    self.resetAutoGradeSessionState()
                     self.persistBoxes()
                     self.resetEditsToBoxCount()
                     self.isBusy = false
@@ -1463,6 +1508,7 @@ public final class RollManager: ObservableObject {
             if let ni = oldToNew[oldIdx] { newOrig[ni] = img }
         }
         originalAdjustImages = newOrig
+        remapAutoGradeState(oldToNew)
 
         selectedFrameIndices = Set(selectedFrameIndices.compactMap { oldToNew[$0] })
         if let primary = primarySelectedFrameIndex {
@@ -1582,6 +1628,13 @@ public final class RollManager: ObservableObject {
         }
         originalAdjustImages = newOrig
 
+        var delMap: [Int: Int] = [:]
+        for k in 0..<(boxes.count + 1) {
+            if k < idx { delMap[k] = k }
+            else if k > idx { delMap[k] = k - 1 }
+        }
+        remapAutoGradeState(delMap)
+
         let remapped: Set<Int> = Set(selectedFrameIndices.compactMap { k in
             if k == idx { return nil }
             return k > idx ? k - 1 : k
@@ -1684,27 +1737,7 @@ public final class RollManager: ObservableObject {
         boxesDirty = false
         previewerSignature = nil
         guard !isPlanarRoll, let url = openedURL, let m = meta else { return }
-        pendingBoxesPersist = (url: url, rows: m.rows, cols: m.cols, boxes: boxes.map(\.asArray))
-        drainPendingBoxesPersist()
-    }
-
-    private func drainPendingBoxesPersist() {
-        guard !persistBoxesInFlight, let snap = pendingBoxesPersist else { return }
-        pendingBoxesPersist = nil
-        persistBoxesInFlight = true
-        sidecarQueue.async { [weak self] in
-            let payload: [String: Any] = [
-                "rows": snap.rows,
-                "cols": snap.cols,
-                "boxes": snap.boxes,
-            ]
-            try? Sidecar.set(snap.url, section: .crops, value: payload)
-            Task { @MainActor [weak self] in
-                guard let self else { return }
-                self.persistBoxesInFlight = false
-                self.drainPendingBoxesPersist()
-            }
-        }
+        sidecarStore.enqueueCrops(url: url, rows: m.rows, cols: m.cols, boxes: boxes.map(\.asArray))
     }
 
     public func resetEditsToBoxCount() {

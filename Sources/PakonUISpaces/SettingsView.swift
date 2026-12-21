@@ -146,10 +146,12 @@ private struct ThemeSwatchCard: View {
 
 public struct SettingsView: View {
     @ObservedObject var app: AppState
+    @ObservedObject var roll: RollManager
     @StateObject private var local = SettingsLocalState()
 
     public init(app: AppState) {
         self.app = app
+        self.roll = app.roll
     }
 
     public var body: some View {

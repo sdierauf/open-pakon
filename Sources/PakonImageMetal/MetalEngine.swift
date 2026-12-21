@@ -2062,7 +2062,8 @@ public final class MetalEngine {
         float v = float(raw) - flare;
         if (v <= 301.0f) return dLut[0];
         if (v < 400.0f) {
-            return log2(64000.0f / max(v - 300.0f, 1.0f)) * (4095.0f / log2(64000.0f));
+            float x = clamp((v - 300.0f) * 0.25f, 0.25f, 16383.0f);
+            return 3500.0f * log10(16383.0f / x);
         }
         int idx = min(int(v), 65534);
         float frac = v - float(idx);

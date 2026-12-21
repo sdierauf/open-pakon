@@ -321,20 +321,15 @@ public struct LookupFlavorSpecTool: Tool {
 
 public enum LabDirectorTools {
     public static func flavorSpecification(for flavor: AutoGrade.Flavor) -> String {
-        switch flavor {
-        case .pakon:
-            return "pakon: \(flavor.subtitle). targetMid=138, targetSpan=240, blacksBias=-6, whitesBias=0, contrastBoost=72, warmBias=(+10,+2,-12), shadowBias=(-2,+2,0), baseSat=+2."
-        case .frontier:
-            return "frontier: \(flavor.subtitle). targetMid=136, targetSpan=246, blacksBias=-14, whitesBias=+8, contrastBoost=88, warmBias=(+8,+5,-13), highlightBias=(+2,0,-2), shadowBias=(-5,+6,-1), baseSat=+2."
-        case .noritsu:
-            return "noritsu: \(flavor.subtitle). targetMid=141, targetSpan=232, darksBias=+14, blacksBias=+10, whitesBias=-6, contrastBoost=36, warmBias=(+9,+1,-10), shadowBias=(+2,+1,-3), baseSat=+2."
-        case .nlp:
-            return "nlp: \(flavor.subtitle). targetMid=137, targetSpan=242, blacksBias=-10, whitesBias=+6, contrastBoost=76, warmBias=(+9,+2,-11), shadowBias=(-2,+2,0), baseSat=+2."
-        case .carmencita:
-            return "carmencita: \(flavor.subtitle). targetMid=143, targetSpan=238, darksBias=+6, blacksBias=+4, whitesBias=+4, contrastBoost=56, warmBias=(+13,+2,-15), highlightBias=(+4,0,-4), shadowBias=(0,+2,-2), baseSat=+2."
-        case .ecn2:
-            return "ecn2: \(flavor.subtitle). targetMid=134, targetSpan=230, lightsBias=-16, darksBias=+8, whitesBias=-8, blacksBias=+6, contrastBoost=42, warmBias=(+8,+1,-9), highlightBias=(+4,0,-4), shadowBias=(-4,+2,+2), baseSat=+1."
+        let p = AutoGrade.profile(for: flavor)
+        func fmt(_ v: Double) -> String {
+            let i = Int(v.rounded())
+            return i >= 0 ? "+\(i)" : "\(i)"
         }
+        let warm = "(\(fmt(p.warmBias.r)),\(fmt(p.warmBias.g)),\(fmt(p.warmBias.b)))"
+        let hi = "(\(fmt(p.highlightBias.r)),\(fmt(p.highlightBias.g)),\(fmt(p.highlightBias.b)))"
+        let sh = "(\(fmt(p.shadowBias.r)),\(fmt(p.shadowBias.g)),\(fmt(p.shadowBias.b)))"
+        return "\(flavor.rawValue): \(flavor.subtitle). targetMid=\(Int(p.targetMid.rounded())), targetSpan=\(Int(p.targetSpan.rounded())), lightsBias=\(fmt(p.lightsBias)), darksBias=\(fmt(p.darksBias)), whitesBias=\(fmt(p.whitesBias)), blacksBias=\(fmt(p.blacksBias)), contrastBoost=\(Int(p.baseContrastBoost.rounded())), warmBias=\(warm), highlightBias=\(hi), shadowBias=\(sh)."
     }
 
     public static func parseFlavor(_ raw: String?) -> AutoGrade.Flavor? {

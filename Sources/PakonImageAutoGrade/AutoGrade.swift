@@ -105,28 +105,28 @@ public enum AutoGrade {
         }
     }
 
-    private struct FlavorProfile {
-        let targetMid: Double
-        let targetWhite: Double
-        let targetBlack: Double
-        let hiCeiling: Double
-        let brightGain: Double
-        let warmBias: (r: Double, g: Double, b: Double)
-        let highlightBias: (r: Double, g: Double, b: Double)
-        let shadowBias: (r: Double, g: Double, b: Double)
-        let lightsBias: Double
-        let darksBias: Double
-        let whitesBias: Double
-        let blacksBias: Double
-        let targetSpan: Double
-        let baseContrastBoost: Double
-        let maxContrast: Double
-        let baseSaturation: Int32
-        let vividSaturationThreshold: Double
-        let mutedSaturationThreshold: Double
+    public struct FlavorProfile: Sendable {
+        public let targetMid: Double
+        public let targetWhite: Double
+        public let targetBlack: Double
+        public let hiCeiling: Double
+        public let brightGain: Double
+        public let warmBias: (r: Double, g: Double, b: Double)
+        public let highlightBias: (r: Double, g: Double, b: Double)
+        public let shadowBias: (r: Double, g: Double, b: Double)
+        public let lightsBias: Double
+        public let darksBias: Double
+        public let whitesBias: Double
+        public let blacksBias: Double
+        public let targetSpan: Double
+        public let baseContrastBoost: Double
+        public let maxContrast: Double
+        public let baseSaturation: Int32
+        public let vividSaturationThreshold: Double
+        public let mutedSaturationThreshold: Double
     }
 
-    private static func profile(for flavor: Flavor) -> FlavorProfile {
+    public static func profile(for flavor: Flavor) -> FlavorProfile {
         switch flavor {
         case .pakon:
             return FlavorProfile(
@@ -1554,7 +1554,7 @@ public enum AutoGrade {
         }
 
         let bwGradeMod = bwGradeParameters(options.bwGrade, isGrey: effectiveGrey)
-        let selectedLabLook: LabLookKind = (options.useLabLookDNA && !effectiveGrey)
+        let selectedLabLook: LabLookKind = (options.useLabLookDNA && !effectiveGrey && !options.isSlide)
             ? options.flavor.labLookKind
             : .none
 

@@ -23,10 +23,15 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         }
         app.scanner.stopMonitoring()
         let tempDir = app.paths.tempDir
+        let sidecarStore = app.roll.sidecarStore
+        let tasteStore = app.roll.tasteProfileStore
         if let group = app.scanner.beginTeardownWait() {
             AppLogger.shared.warn("waiting up to 120s for hardware teardown on quit", category: "app")
+            app.roll.prepareSidecarFlushOnQuit()
             let queue = DispatchQueue(label: "pakon.quit.teardown")
             queue.async {
+                _ = sidecarStore.flushAndWait(timeout: 2.0)
+                tasteStore.flushPersistence()
                 _ = group.wait(timeout: .now() + 120.0)
                 AppPaths.clearTempDir(tempDir, full: true)
                 AppLogger.shared.info("hardware teardown finished; terminating", category: "app")
@@ -37,6 +42,8 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
             }
             return .terminateLater
         }
+        _ = app.roll.flushPendingSidecarWritesAndWait(timeout: 2.0)
+        tasteStore.flushPersistence()
         AppPaths.clearTempDir(tempDir, full: true)
         AppLogger.shared.info("terminating cleanly", category: "app")
         AppLogger.shared.flush()

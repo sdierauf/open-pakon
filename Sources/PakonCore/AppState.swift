@@ -167,6 +167,8 @@ public final class AppState: ObservableObject {
 
     public let paths: AppPaths
     public let settingsStore: SettingsStore
+    public let settingsController: SettingsController
+    private let configureSharedLogger: Bool
     public let scanner: ScannerManager
     public let roll: RollManager
     public let spaceBarState: SpaceBarState
@@ -189,8 +191,11 @@ public final class AppState: ObservableObject {
         let store = SettingsStore(paths: paths)
         let loaded = store.loadSettings()
         self.settingsStore = store
+        let controller = SettingsController(store: store)
+        self.settingsController = controller
         self.settings = loaded
         self.activeTheme = loaded.appTheme
+        self.configureSharedLogger = configureSharedLogger
 
         if configureSharedLogger {
             AppLogger.shared.configure(logFileURL: paths.logFileURL, level: loaded.parsedLogLevel)
@@ -198,8 +203,21 @@ public final class AppState: ObservableObject {
         }
 
         self.scanner = ScannerManager(paths: paths, settingsStore: store, transport: transport)
-        self.roll = RollManager(paths: paths, settingsStore: store)
+        self.roll = RollManager(paths: paths, settingsStore: store, settingsController: controller)
         self.spaceBarState = SpaceBarState()
+
+        controller.onSettingsSaved = { [weak self] saved in
+            guard let self else { return }
+            if self.settings != saved {
+                self.settings = saved
+            }
+            if self.activeTheme != saved.appTheme {
+                self.activeTheme = saved.appTheme
+            }
+            if self.configureSharedLogger {
+                Self.syncScanLogger(level: saved.parsedLogLevel)
+            }
+        }
 
         // Keep SpaceBarState narrowly synchronized with only the low-frequency status values it displays
         $space
@@ -362,12 +380,7 @@ public final class AppState: ObservableObject {
     }
 
     private func saveSettings(refreshWorkDir: Bool) {
-        do {
-            try settingsStore.saveSettings(settings)
-        } catch {
-            AppLogger.shared.error("failed to save settings: \(error.localizedDescription)", category: "app")
-        }
-        Self.syncScanLogger(level: settings.parsedLogLevel)
+        settingsController.replace(settings, persist: true)
         AppLogger.shared.info("settings saved (workDir=\(settings.resolvedWorkDir.path) exportDir=\(settings.resolvedExportDir.path) logLevel=\(settings.parsedLogLevel.name))", category: "app")
         guard refreshWorkDir else { return }
         let nextWorkDir = settings.resolvedWorkDir.standardizedFileURL
