@@ -2,6 +2,7 @@ import Foundation
 import PakonProto
 import PakonUSB
 import PakonScan
+import PakonCoreBase
 
 public protocol ScannerLinkHandle: AnyObject, Sendable {
     var link: PakonLink { get }

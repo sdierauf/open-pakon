@@ -162,7 +162,7 @@ let package = Package(
         ),
         .target(
             name: "PakonCoreBase",
-            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonImageCore", "PakonImageAutoGrade"],
+            dependencies: ["PakonFoundation"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
@@ -177,7 +177,6 @@ let package = Package(
             ],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
-                .linkedFramework("AppKit"),
                 .linkedFramework("CoreGraphics"),
             ]
         ),
@@ -192,7 +191,6 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
-                .linkedFramework("AppKit"),
             ]
         ),
         .target(

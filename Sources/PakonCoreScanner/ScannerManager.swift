@@ -1,5 +1,4 @@
 import Foundation
-import AppKit
 import CoreGraphics
 import Combine
 import PakonProto
@@ -362,8 +361,11 @@ public final class ScannerManager: ObservableObject {
     public var liveSeq: UInt64 { livePreview.seq }
 
     public let paths: AppPaths
-    public let settingsStore: SettingsStore
     public let transport: ScannerTransport
+    private let audioCuePlayer: AudioCuePlaying
+    private let audioCuesEnabledProvider: (@MainActor () -> Bool)?
+    private let workDirProvider: (@MainActor () -> URL)?
+    private let onFirmwareLoadRecorded: (@Sendable (FirmwareLoadRecord) -> Void)?
 
     private let usbQueue = DispatchQueue(label: "pakon.usb.ops", qos: .userInitiated)
     private let liveRenderQueue = DispatchQueue(label: "pakon.live.render", qos: .userInitiated)
@@ -483,13 +485,24 @@ public final class ScannerManager: ObservableObject {
         operation != .idle
     }
 
-    public init(paths: AppPaths, settingsStore: SettingsStore, transport: ScannerTransport = LiveUSBTransport.fromEnvironment()) {
+    public init(
+        paths: AppPaths,
+        transport: ScannerTransport = LiveUSBTransport.fromEnvironment(),
+        initialFilm: FilmKind = .c41,
+        initialIr: Bool = true,
+        audioCuePlayer: AudioCuePlaying = NoopAudioCuePlayer(),
+        audioCuesEnabledProvider: (@MainActor () -> Bool)? = nil,
+        workDirProvider: (@MainActor () -> URL)? = nil,
+        onFirmwareLoadRecorded: (@Sendable (FirmwareLoadRecord) -> Void)? = nil
+    ) {
         self.paths = paths
-        self.settingsStore = settingsStore
         self.transport = transport
-        let settings = settingsStore.loadSettings()
-        self.scanFilm = settings.filmKind
-        self.scanIr = settings.lastIce
+        self.audioCuePlayer = audioCuePlayer
+        self.audioCuesEnabledProvider = audioCuesEnabledProvider
+        self.workDirProvider = workDirProvider
+        self.onFirmwareLoadRecorded = onFirmwareLoadRecorded
+        self.scanFilm = initialFilm
+        self.scanIr = initialIr
         reloadArchives()
     }
 
@@ -572,7 +585,7 @@ public final class ScannerManager: ObservableObject {
     }
 
     nonisolated public func appendLog(_ line: String) {
-        settingsStore.appendLog(line)
+        AppLogger.shared.info(line, category: "hw")
         logBuffer.append(line) { [weak self] in
             Task { @MainActor [weak self] in
                 self?.flushPendingLogs()
@@ -904,7 +917,7 @@ public final class ScannerManager: ObservableObject {
         let tracker = opTracker
         tracker.enter()
 
-        let store = settingsStore
+        let recordFirmware = onFirmwareLoadRecorded
         let transport = self.transport
         let usePakfw = pakfwURL
         let useHex = hexPair ?? (
@@ -933,13 +946,13 @@ public final class ScannerManager: ObservableObject {
                         self?.appendLog(line)
                     }
                     let sha = (try? Data(contentsOf: fw)).map(EEPROMReader.sha256Hex) ?? ""
-                    try? store.appendFirmwareLoad(FirmwareLoadRecord(source: fw.lastPathComponent, kind: "pakfw", sha256: sha))
+                    recordFirmware?(FirmwareLoadRecord(source: fw.lastPathComponent, kind: "pakfw", sha256: sha))
                 } else {
                     try transport.loadFirmwareHexFiles(stage1URL: useHex.0, mainURL: useHex.1) { line in
                         self?.appendLog(line)
                     }
                     let sha = (try? Data(contentsOf: useHex.1)).map(EEPROMReader.sha256Hex) ?? ""
-                    try? store.appendFirmwareLoad(FirmwareLoadRecord(source: "\(useHex.0.lastPathComponent)+\(useHex.1.lastPathComponent)", kind: "hex", sha256: sha))
+                    recordFirmware?(FirmwareLoadRecord(source: "\(useHex.0.lastPathComponent)+\(useHex.1.lastPathComponent)", kind: "hex", sha256: sha))
                 }
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "firmware load succeeded in %.2fs", dt), category: "usb")
@@ -1323,11 +1336,10 @@ public final class ScannerManager: ObservableObject {
 
     private func playCueIfEnabled(_ soundName: String) {
         guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              NSApp != nil,
-              settingsStore.loadSettings().audioCuesEnabled else {
+              (audioCuesEnabledProvider?() ?? false) else {
             return
         }
-        NSSound(named: NSSound.Name(soundName))?.play()
+        audioCuePlayer.playCue(named: soundName)
     }
 
     nonisolated public static func sanitizeRollPrefix(_ raw: String) -> String {
@@ -1382,7 +1394,7 @@ public final class ScannerManager: ObservableObject {
 
     private func defaultRawDestination(film: FilmKind, base: UInt32, prefix: String = "") -> URL {
         Self.buildRawDestination(
-            workDir: settingsStore.loadSettings().resolvedWorkDir,
+            workDir: workDirProvider?() ?? paths.defaultWorkDir,
             film: film,
             base: base,
             prefix: prefix,

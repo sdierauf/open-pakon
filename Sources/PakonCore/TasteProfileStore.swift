@@ -1,6 +1,7 @@
 import Foundation
 import PakonImageCore
-import PakonImageAutoGrade
+import PakonImageContracts
+import PakonCoreBase
 
 /// Thread-safe JSON-backed Personal Lab Tech store persisted at `AppPaths.appSupportDir/taste_profile.json`.
 ///

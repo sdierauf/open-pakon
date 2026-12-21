@@ -184,7 +184,8 @@ public final class AppState: ObservableObject {
     public init(
         paths: AppPaths = .live(),
         configureSharedLogger: Bool = true,
-        transport: ScannerTransport = LiveUSBTransport.fromEnvironment()
+        transport: ScannerTransport = LiveUSBTransport.fromEnvironment(),
+        audioCuePlayer: AudioCuePlaying = NoopAudioCuePlayer()
     ) {
         self.paths = paths
         self.paths.ensureDirectories()
@@ -202,7 +203,7 @@ public final class AppState: ObservableObject {
             Self.syncScanLogger(level: loaded.parsedLogLevel)
         }
 
-        self.scanner = ScannerManager(paths: paths, settingsStore: store, transport: transport)
+        self.scanner = ScannerManager(paths: paths, settingsController: controller, transport: transport, audioCuePlayer: audioCuePlayer)
         self.roll = RollManager(paths: paths, settingsStore: store, settingsController: controller)
         self.spaceBarState = SpaceBarState()
 

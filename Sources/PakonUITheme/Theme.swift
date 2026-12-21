@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import PakonCoreBase
 
 public struct ThemePalette: Equatable, Sendable {

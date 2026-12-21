@@ -51,10 +51,19 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private struct AppKitAudioCuePlayer: AudioCuePlaying {
+    func playCue(named name: String) {
+        DispatchQueue.main.async {
+            guard NSApp != nil else { return }
+            NSSound(named: NSSound.Name(name))?.play()
+        }
+    }
+}
+
 @main
 struct PakonApp: App {
     @NSApplicationDelegateAdaptor(PakonAppDelegate.self) private var delegate
-    @StateObject private var app = AppState()
+    @StateObject private var app = AppState(audioCuePlayer: AppKitAudioCuePlayer())
 
     var body: some Scene {
         Window("Pakon", id: "main") {

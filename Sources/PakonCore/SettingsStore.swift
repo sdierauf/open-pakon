@@ -1,66 +1,8 @@
 import Foundation
 import PakonProto
 import PakonImageCore
-import PakonImageAutoGrade
-
-public enum AppTheme: String, Codable, CaseIterable, Identifiable, Sendable {
-    case kodak = "kodak"
-    case fuji = "fuji"
-    case noritsu = "noritsu"
-    case windowsXP = "windows_xp"
-    case ilford = "ilford"
-    case cinestill = "cinestill"
-
-    public static let defaultTheme: AppTheme = .kodak
-
-    public init(storedValue: String) {
-        if let exact = AppTheme(rawValue: storedValue) {
-            self = exact
-            return
-        }
-        switch storedValue {
-        case "kodak_paper": self = .kodak
-        case "neutral_lab": self = .fuji
-        case "darkroom_slate": self = .ilford
-        case "safelight_red": self = .cinestill
-        case "cyanotype": self = .noritsu
-        default: self = .kodak
-        }
-    }
-
-    public var id: String { rawValue }
-
-    public var displayName: String {
-        switch self {
-        case .kodak: return "Kodak"
-        case .fuji: return "Fuji"
-        case .noritsu: return "Noritsu"
-        case .windowsXP: return "Windows XP"
-        case .ilford: return "Ilford"
-        case .cinestill: return "CineStill"
-        }
-    }
-
-    public var subtitle: String {
-        switch self {
-        case .kodak: return "Warm proof paper"
-        case .fuji: return "Frontier lab green"
-        case .noritsu: return "QSS dark console"
-        case .windowsXP: return "Luna PSI classic"
-        case .ilford: return "HP5+ silver darkroom"
-        case .cinestill: return "800T halation night"
-        }
-    }
-
-    public var isDark: Bool {
-        switch self {
-        case .kodak, .fuji, .windowsXP:
-            return false
-        case .noritsu, .ilford, .cinestill:
-            return true
-        }
-    }
-}
+import PakonImageContracts
+import PakonCoreBase
 
 public struct AppSettings: Codable, Equatable, Sendable {
     public var workDir: String
@@ -228,24 +170,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
-public struct FirmwareLoadRecord: Codable, Equatable, Sendable {
-    public var timestamp: Date
-    public var scannerModel: String?
-    public var serial: UInt32?
-    public var source: String
-    public var kind: String // "hex" or "pakfw"
-    public var sha256: String
-
-    public init(timestamp: Date = Date(), scannerModel: String? = nil, serial: UInt32? = nil, source: String, kind: String, sha256: String) {
-        self.timestamp = timestamp
-        self.scannerModel = scannerModel
-        self.serial = serial
-        self.source = source
-        self.kind = kind
-        self.sha256 = sha256
-    }
-}
-
 public final class SettingsStore: @unchecked Sendable {
     public let paths: AppPaths
     private let fm: FileManager
@@ -311,9 +235,5 @@ public final class SettingsStore: @unchecked Sendable {
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try enc.encode(list)
         try data.write(to: paths.firmwareLoadsURL, options: .atomic)
-    }
-
-    public func appendLog(_ message: String) {
-        AppLogger.shared.info(message, category: "hw")
     }
 }
