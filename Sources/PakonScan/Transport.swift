@@ -43,7 +43,15 @@ private final class MotorStopGuard {
         }
         var seq = FrameSeq()
         Setup.motorStop(&seq, state: st)
-        try ScanCommand.runSeq(link, seq: seq, timeoutMs: timeoutMs)
+        do {
+            try ScanCommand.runSeq(link, seq: seq, timeoutMs: timeoutMs)
+        } catch ScanError.noDevice {
+            throw ScanError.noDevice
+        } catch {
+            ScanLogger.log(0, "motor stop failed: \(error.localizedDescription); retrying once after 20 ms")
+            Thread.sleep(forTimeInterval: 0.02)
+            try ScanCommand.runSeq(link, seq: seq, timeoutMs: timeoutMs)
+        }
     }
 
     deinit {

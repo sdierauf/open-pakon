@@ -70,6 +70,7 @@ final class SimLink: PakonLink {
     var lastSentReply: [UInt8] = []
     var streamStarted = 0
     var streamStopped = 0
+    var onSendCmd: ((Frame, Int) throws -> Void)? = nil
 
     private var tempIdx = 0
 
@@ -100,6 +101,9 @@ final class SimLink: PakonLink {
         sent.append(bytes)
         let f = try Frame.parse(bytes)
         let addr = f.addr
+        if let hook = onSendCmd {
+            try hook(f, sent.count)
+        }
 
         if f.rawType == PacketType.readStatus.rawValue {
             if addr == BusAddress.host.rawValue {
@@ -748,5 +752,221 @@ struct ScanTests {
             )
         }
         #expect(logs.contains { $0.contains("saved calibration rejected") })
+    }
+
+    @Test func teardownContinuesPastIntermediateErrorsAndRunsAcquireOffAndMotorStop() throws {
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let acquireOff = [UInt8](try Frame(type: .write, data: [0x24, 0x03, PakonConstants.bankCCD, 0x00, UInt8((st.reg0 & ~1) & 0xFF), UInt8((st.reg0 & ~1) >> 8)]).toData())
+        let ledsOff = [UInt8](try Frame(type: .write, data: [0x20, 0x01, 0x80, 0x00]).toData())
+        let resetHost = [UInt8](try Frame(type: .write, data: [BusAddress.host.rawValue, 0x01, 0x84, 0x02]).toData())
+        let dxStop = [UInt8](try Frame(type: .command, data: [0x20, 0x00, 0x92]).toData())
+        let motorStop = [UInt8](try Frame(type: .command, data: [0x24, 0x00, 0xA2]).toData())
+
+        let sim = SimLink()
+        sim.onSendCmd = { f, _ in
+            if f.addr == 0x20 && f.rawType == PacketType.write.rawValue && f.data.count >= 3 && f.data[2] == 0x80 {
+                throw ScanError.timeout
+            }
+            if f.addr == BusAddress.host.rawValue && f.rawType == PacketType.write.rawValue && f.data.count >= 3 && f.data[2] == 0x84 {
+                throw ScanError.status(0x20)
+            }
+            if f.addr == 0x20 && f.rawType == PacketType.command.rawValue && f.data == [0x20, 0x00, 0x8A] {
+                throw ScanError.status(0x20)
+            }
+            if f.addr == 0x20 && f.rawType == PacketType.command.rawValue && f.data == [0x20, 0x00, 0x92] {
+                throw ScanError.proto("dx stop failed")
+            }
+        }
+
+        #expect(throws: ScanError.timeout) {
+            try SessionOps.teardown(sim, st: st, timeoutMs: 100)
+        }
+        #expect(sim.sent.contains(acquireOff))
+        #expect(sim.sent.contains(ledsOff))
+        #expect(sim.sent.contains(resetHost))
+        #expect(sim.sent.contains(dxStop))
+        #expect(sim.sent.contains(motorStop))
+    }
+
+    @Test func teardownContinuesWhenAcquireOffFailsWithNonNoDeviceError() throws {
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let ledsOff = [UInt8](try Frame(type: .write, data: [0x20, 0x01, 0x80, 0x00]).toData())
+        let motorStop = [UInt8](try Frame(type: .command, data: [0x24, 0x00, 0xA2]).toData())
+
+        let sim = SimLink()
+        sim.onSendCmd = { f, _ in
+            if f.addr == 0x24 && f.rawType == PacketType.write.rawValue && f.data.count >= 4
+                && f.data[2] == PakonConstants.bankCCD && f.data[3] == 0x00 {
+                throw ScanError.timeout
+            }
+        }
+
+        #expect(throws: ScanError.timeout) {
+            try SessionOps.teardown(sim, st: st, timeoutMs: 100)
+        }
+        #expect(sim.sent.contains(ledsOff))
+        #expect(sim.sent.contains(motorStop))
+    }
+
+    @Test func teardownAbortsImmediatelyOnNoDevice() throws {
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let resetHost = [UInt8](try Frame(type: .write, data: [BusAddress.host.rawValue, 0x01, 0x84, 0x02]).toData())
+        let resetLow = [UInt8](try Frame(type: .command, data: [0x20, 0x00, 0x8A]).toData())
+        let dxStop = [UInt8](try Frame(type: .command, data: [0x20, 0x00, 0x92]).toData())
+        let motorStop = [UInt8](try Frame(type: .command, data: [0x24, 0x00, 0xA2]).toData())
+
+        let sim = SimLink()
+        sim.onSendCmd = { f, _ in
+            if f.addr == 0x20 && f.rawType == PacketType.write.rawValue && f.data.count >= 3 && f.data[2] == 0x80 {
+                throw ScanError.noDevice
+            }
+        }
+
+        #expect(throws: ScanError.noDevice) {
+            try SessionOps.teardown(sim, st: st, timeoutMs: 100)
+        }
+        #expect(!sim.sent.contains(resetHost))
+        #expect(!sim.sent.contains(resetLow))
+        #expect(!sim.sent.contains(dxStop))
+        #expect(!sim.sent.contains(motorStop))
+    }
+
+    @Test func scanCodeWithTapSkipsEjectTailWhenTeardownFails() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-td-eject-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        // Pre-populate a valid calibration record so scanCodeWithTap skips full calibration.
+        let mode = try Setup.scanMode(model: .f135, base: 16, ir: true, eepromOffset: eeprom.base(.b16).offset)
+        let lp = Int(mode.pixelEnd - mode.pixelStart)
+        let now = Int64(Date().timeIntervalSince1970)
+        let rec = CalRecord(
+            serial: eeprom.serial,
+            offset: UInt32(eeprom.base(.b16).offset),
+            film: .c41,
+            when: now,
+            whenFull: now,
+            gain: [13, 13, 13],
+            off: [0, 0, 0],
+            cur: [1, 1, 1, 1],
+            duty: [100, 100, 100, 100],
+            linePx: lp,
+            linesDark: 128,
+            linesBright: 128,
+            dark: [Double](repeating: 300.0, count: LightCal.nch * lp),
+            bright: [Double](repeating: 60000.0, count: LightCal.nch * lp)
+        )
+        let calPath = try #require(CalCache.path(dir: tmpDir, film: .c41, base: 16, ir: true))
+        try CalCache.save(rec, to: calPath)
+
+        func makeChunk(val: UInt16) -> Data {
+            var d = Data(count: Calib.chunkBytes)
+            d.withUnsafeMutableBytes { raw in
+                for i in 0..<(Calib.chunkBytes / 2) {
+                    raw.storeBytes(of: val.littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+                }
+            }
+            return d
+        }
+
+        let sim = SimLink()
+        let white = makeChunk(val: 62000)
+        let film = makeChunk(val: 20000)
+        sim.imageQueue =
+            Array(repeating: .success(white), count: 2)
+            + Array(repeating: .success(film), count: 4)
+            + Array(repeating: .success(white), count: Int(Scanner.trailWhite))
+
+        // Inject a non-noDevice fault on LOW 0x92 (DX stop) during teardown.
+        sim.onSendCmd = { f, _ in
+            if f.addr == 0x20 && f.rawType == PacketType.command.rawValue && f.data == [0x20, 0x00, 0x92] {
+                throw ScanError.timeout
+            }
+        }
+
+        let imageURL = tmpDir.appendingPathComponent("scan.raw")
+        var logs: [String] = []
+        let stats = try Scanner.scanCodeWithTap(
+            sim,
+            eeprom: eeprom,
+            eepromDir: tmpDir,
+            image: imageURL,
+            opt: ScanOptions(base: 16, ir: true, film: .c41, timeoutMs: 100),
+            stop: AtomicFlag(false),
+            tap: CaptureTap(),
+            out: { logs.append($0) }
+        )
+
+        #expect(stats.filmSeen)
+        #expect(logs.contains { $0.contains("teardown (code-built): FAILED") })
+
+        let dxStop = [UInt8](try Frame(type: .command, data: [0x20, 0x00, 0x92]).toData())
+        let motorRun = [UInt8](try Frame(type: .command, data: [0x24, 0x00, 0xA0]).toData())
+        let panelEjecting: [UInt8] = [0x02, 0x06, 0x24, 0x03, PakonConstants.bankCCD, 0x09, 0x17, 0x02]
+        let motorStop = [UInt8](try Frame(type: .command, data: [0x24, 0x00, 0xA2]).toData())
+
+        let tdIdx = try #require(sim.sent.firstIndex(of: dxStop))
+        let afterTeardown = sim.sent[(tdIdx + 1)...]
+        #expect(afterTeardown.contains(motorStop))
+        #expect(!afterTeardown.contains(motorRun))
+        #expect(!afterTeardown.contains(panelEjecting))
+    }
+
+    @Test func f135MotorStopRetriesOnceOnTransientFailure() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+
+        let sim = SimLink()
+        sim.sensorLevels = [200, 200, 200, 200]
+        var a2Attempts = 0
+        sim.onSendCmd = { f, _ in
+            if f.addr == 0x24 && f.rawType == PacketType.command.rawValue && f.data == [0x24, 0x00, 0xA2] {
+                a2Attempts += 1
+                if a2Attempts == 1 {
+                    throw ScanError.timeout
+                }
+            }
+        }
+
+        let end = try Transport.ejectTailWith(
+            sim, st: st, eeprom: eeprom, timeoutMs: 100,
+            minRun: 0.01, maxRun: 2.0, pollInterval: 0.005,
+            stop: AtomicFlag(false), out: { _ in }
+        )
+        #expect(end == .stripOut)
+        #expect(a2Attempts == 2)
+    }
+
+    @Test func f135MotorStopDoesNotRetryOnNoDevice() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+
+        let sim = SimLink()
+        sim.sensorLevels = [200, 200, 200, 200]
+        var a2Attempts = 0
+        sim.onSendCmd = { f, _ in
+            if f.addr == 0x24 && f.rawType == PacketType.command.rawValue && f.data == [0x24, 0x00, 0xA2] {
+                a2Attempts += 1
+                throw ScanError.noDevice
+            }
+        }
+
+        #expect(throws: ScanError.noDevice) {
+            _ = try Transport.ejectTailWith(
+                sim, st: st, eeprom: eeprom, timeoutMs: 100,
+                minRun: 0.01, maxRun: 2.0, pollInterval: 0.005,
+                stop: AtomicFlag(false), out: { _ in }
+            )
+        }
+        #expect(a2Attempts == 1)
     }
 }

@@ -751,7 +751,7 @@ public enum Scanner {
         let tdOk = (try? td.finish()) != nil
         out("teardown (code-built): \(tdOk ? "OK" : "FAILED")")
 
-        if case .success(let stats) = statsResult, stats.filmSeen, !stop.value {
+        if tdOk, case .success(let stats) = statsResult, stats.filmSeen, !stop.value {
             telemetry?(ScanTelemetry(phase: .ejecting, bytesWritten: stats.written, stripIndex: stats.strips.count))
             do {
                 _ = try Transport.ejectTail(link, st: s.st, eeprom: s.eeprom, timeoutMs: t, stop: stop, out: out)
