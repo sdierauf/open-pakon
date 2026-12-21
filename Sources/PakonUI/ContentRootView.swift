@@ -135,16 +135,8 @@ public struct ContentRootView: View {
         .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
         .onDrop(of: [.fileURL], isTargeted: $local.isDropTargeted) { providers in
             guard let first = providers.first else { return false }
-            first.loadItem(forTypeIdentifier: UTType.fileURL.identifier, options: nil) { item, _ in
-                let resolvedURL: URL?
-                if let data = item as? Data {
-                    resolvedURL = URL(dataRepresentation: data, relativeTo: nil)
-                } else if let directURL = item as? URL {
-                    resolvedURL = directURL
-                } else {
-                    resolvedURL = nil
-                }
-                guard let url = resolvedURL else { return }
+            _ = first.loadObject(ofClass: URL.self) { url, _ in
+                guard let url else { return }
                 Task { @MainActor in
                     handleDroppedURL(url)
                 }
