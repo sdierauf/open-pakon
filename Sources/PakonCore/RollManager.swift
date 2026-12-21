@@ -673,6 +673,30 @@ public final class RollManager: ObservableObject {
         self.useICE = s.lastIce
         self.colourLock = s.colourLock
         VisionFeaturePrintProvider.install()
+        self.sidecarStore.onWriteError = { [weak self] url, section, error in
+            let msg = Self.formatSidecarWriteError(url: url, section: section, error: error)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.openedURL?.standardizedFileURL == url.standardizedFileURL {
+                    self.lastError = msg
+                }
+            }
+        }
+    }
+
+    nonisolated static func formatSidecarWriteError(url: URL, section: SidecarSection, error: Error) -> String {
+        let name = url.lastPathComponent
+        if let sidecarError = error as? SidecarError {
+            switch sidecarError {
+            case .newerVersion(_, let fileVersion, let supported):
+                return "Edits for \(name) (\(section.key)) were not saved: refused to overwrite a newer-version sidecar (v\(fileVersion), this build supports v\(supported))."
+            case .invalidFormat(let detail):
+                return "Edits for \(name) (\(section.key)) were not saved: sidecar is corrupt or invalid (\(detail))."
+            case .io(let detail):
+                return "Failed to save \(section.key) for \(name): \(detail)"
+            }
+        }
+        return "Failed to save \(section.key) for \(name): \(error.localizedDescription)"
     }
 
     public func clearTempDirAsync(full: Bool = true) {

@@ -1514,4 +1514,255 @@ struct CoreModernizationTests {
         #expect(loaded.frames[0] == FrameEdit())
         #expect(loaded.frames[1].adjust.red == 9)
     }
+
+    @Test("SidecarStore keeps per-URL pending edits and crops across rapid roll switches")
+    func sidecarStoreRapidRollSwitchPerURL() throws {
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-sidecar-per-url")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rollA = dir.appendingPathComponent("rollA.raw")
+        let rollB = dir.appendingPathComponent("rollB.raw")
+        try Data([1, 2]).write(to: rollA)
+        try Data([3, 4]).write(to: rollB)
+
+        let store = SidecarStore()
+        let editsA = PersistedRollEdits(
+            colorEngine: ColorEngineKind.psi3.rawValue,
+            dxFilmOverride: "Portra 400",
+            frames: [FrameEdit(adjust: Adjust(red: 33))]
+        )
+        let editsB = PersistedRollEdits(
+            colorEngine: ColorEngineKind.psi24.rawValue,
+            dxFilmOverride: "Tri-X 400",
+            frames: [FrameEdit(adjust: Adjust(blue: -22))]
+        )
+
+        store.scheduleEdits(url: rollA, payload: editsA, debounceSeconds: 2.0)
+        store.enqueueCrops(url: rollA, rows: 1000, cols: 500, boxes: [[10, 0, 210, 500]])
+        store.flushAsync()
+
+        // Immediately schedule Roll B before Roll A necessarily completes on the utility queue
+        store.scheduleEdits(url: rollB, payload: editsB, debounceSeconds: 2.0)
+        store.enqueueCrops(url: rollB, rows: 2000, cols: 600, boxes: [[20, 0, 420, 600], [500, 0, 900, 600]])
+        #expect(store.flushAndWait(timeout: 2.0))
+
+        let snapA = store.readSnapshot(for: rollA)
+        let loadedEditsA = try #require(RollManager.loadPersistedEdits(from: snapA))
+        #expect(loadedEditsA.dxFilmOverride == "Portra 400")
+        #expect(loadedEditsA.frames.first?.adjust.red == 33)
+        let cropsA = try #require(snapA.dict(for: .crops))
+        #expect(cropsA["rows"] as? Int == 1000)
+        #expect(cropsA["boxes"] as? [[Int]] == [[10, 0, 210, 500]])
+
+        let snapB = store.readSnapshot(for: rollB)
+        let loadedEditsB = try #require(RollManager.loadPersistedEdits(from: snapB))
+        #expect(loadedEditsB.colorEngine == ColorEngineKind.psi24.rawValue)
+        #expect(loadedEditsB.dxFilmOverride == "Tri-X 400")
+        #expect(loadedEditsB.frames.first?.adjust.blue == -22)
+        let cropsB = try #require(snapB.dict(for: .crops))
+        #expect(cropsB["rows"] as? Int == 2000)
+        #expect((cropsB["boxes"] as? [[Int]])?.count == 2)
+    }
+
+    @Test("SidecarStore enforces bounded debounce ceiling during continuous edits")
+    func sidecarStoreBoundedDebounceCeiling() async throws {
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-sidecar-ceiling")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rawURL = dir.appendingPathComponent("burst.raw")
+        try Data([1, 2, 3]).write(to: rawURL)
+
+        let store = SidecarStore()
+        // Continuously schedule edits every 40ms with debounce=300ms and maxDebounce=150ms for ~280ms.
+        // Without the ceiling, the debounce timer would keep resetting and nothing would be on disk.
+        for step in 1...7 {
+            let payload = PersistedRollEdits(frames: [FrameEdit(adjust: Adjust(red: Int32(step * 10)))])
+            store.scheduleEdits(url: rawURL, payload: payload, debounceSeconds: 0.3, maxDebounceSeconds: 0.15)
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+
+        // Check disk directly without calling flushAndWait / readSnapshot (which force-flush).
+        let sidecarURL = Sidecar.path(for: rawURL)
+        #expect(FileManager.default.fileExists(atPath: sidecarURL.path))
+        let data = try Data(contentsOf: sidecarURL)
+        let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let edits = try #require(root["edits"] as? [String: Any])
+        let frames = try #require(edits["frames"] as? [[String: Any]])
+        #expect(!frames.isEmpty)
+        let adjust = try #require(frames[0]["adjust"] as? [String: Any])
+        let writtenRed = try #require(adjust["red"] as? Int)
+        #expect(writtenRed >= 10)
+    }
+
+    @MainActor
+    @Test("SidecarStore surfaces SidecarError.newerVersion to callback and RollManager.lastError without clobbering v2 sidecar")
+    func sidecarWriteErrorSurfacingNewerVersion() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-sidecar-v2-err")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("future.raw")
+        try Data(repeating: 0, count: 64).write(to: rawURL)
+
+        let sidecarURL = Sidecar.path(for: rawURL)
+        let v2Text = #"{"version":2,"futureField":"keep-me","edits":{"colorEngine":"psi3","frames":[]}}"#
+        try Data(v2Text.utf8).write(to: sidecarURL)
+
+        let store = SidecarStore()
+        final class ErrorCapture: @unchecked Sendable {
+            private let lock = NSLock()
+            var entries: [(URL, SidecarSection, Error)] = []
+            func append(_ url: URL, _ section: SidecarSection, _ error: Error) {
+                lock.lock()
+                entries.append((url, section, error))
+                lock.unlock()
+            }
+            func snapshot() -> [(URL, SidecarSection, Error)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return entries
+            }
+        }
+        let capture = ErrorCapture()
+
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths), sidecarStore: store)
+        let originalHandler = store.onWriteError
+        store.onWriteError = { url, section, error in
+            capture.append(url, section, error)
+            originalHandler?(url, section, error)
+        }
+
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("missing.npy"),
+                ir: false,
+                rows: 200,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 200,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[0, 0, 100, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 0, c0: 0, r1: 100, c1: 120)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:]
+        )
+
+        roll.frameEdits[0].adjust.red = 25
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        // Wait for @MainActor delivery of lastError
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline && roll.lastError == nil {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let captured = capture.snapshot()
+        #expect(captured.count == 1)
+        #expect(captured.first?.1 == .edits)
+        if case .newerVersion? = captured.first?.2 as? SidecarError {
+            // expected
+        } else {
+            Issue.record("Expected SidecarError.newerVersion, got \(String(describing: captured.first?.2))")
+        }
+
+        let errMsg = try #require(roll.lastError)
+        #expect(errMsg.lowercased().contains("newer-version") || errMsg.lowercased().contains("newer version"))
+
+        // Verify the v2 sidecar on disk is completely intact
+        let afterText = try String(contentsOf: sidecarURL, encoding: .utf8)
+        #expect(afterText == v2Text)
+    }
+
+    @MainActor
+    @Test("Box reordering via persistBoxes and rippleMoveBox plus autoframeBoxes persist synced .edits and .crops")
+    func reorderAndAutoframePersistence() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-reorder-persist")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("reorder.raw")
+        try Data(repeating: 0, count: 64).write(to: rawURL)
+
+        let ribbonURL = paths.tempDir.appendingPathComponent("reorder_ribbon.npy")
+        let img = ImageU16(rows: 300, cols: 120, channels: 3, data: [UInt16](repeating: 10_000, count: 300 * 120 * 3))
+        try Npy.writeImageU16(ribbonURL, img)
+
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: ribbonURL,
+                ir: false,
+                rows: 300,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 300,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[0, 0, 20, 120], [150, 0, 200, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [
+                FrameBox(r0: 0, c0: 0, r1: 20, c1: 120),
+                FrameBox(r0: 150, c0: 0, r1: 200, c1: 120),
+            ],
+            frameEdits: [
+                FrameEdit(adjust: Adjust(red: 40)),
+                FrameEdit(adjust: Adjust(red: -40)),
+            ],
+            adjustImages: [:]
+        )
+
+        // 1. Direct box reorder followed by persistBoxes() must persist reordered .edits + .crops
+        roll.boxes[0].r0 = 220
+        roll.boxes[0].r1 = 240
+        roll.persistBoxes()
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        var snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        var loadedEdits = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(loadedEdits.frames.map(\.adjust.red) == [-40, 40])
+        var savedBoxes = try #require(snap.dict(for: .crops)?["boxes"] as? [[Int]])
+        #expect(savedBoxes == [[150, 0, 200, 120], [220, 0, 240, 120]])
+
+        // 2. rippleMoveBox that reorders Frame 0 (len 20) past Frame 1 (len 50) via end-of-roll clamping
+        //    must also persist reordered .edits + .crops.
+        roll.isRestoringEdits = true
+        roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 20, c1: 120),
+            FrameBox(r0: 150, c0: 0, r1: 200, c1: 120),
+        ]
+        roll.frameEdits = [
+            FrameEdit(adjust: Adjust(red: 40)),
+            FrameEdit(adjust: Adjust(red: -40)),
+        ]
+        roll.isRestoringEdits = false
+        roll.rippleMoveBox(at: 0, deltaRow: 290)
+        // Box 0 (len 20) clamps to r0=280,r1=300; Box 1 (len 50) clamps to r0=250,r1=300 -> reordered!
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        loadedEdits = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(loadedEdits.frames.map(\.adjust.red) == [-40, 40])
+        savedBoxes = try #require(snap.dict(for: .crops)?["boxes"] as? [[Int]])
+        #expect(savedBoxes == [[250, 0, 300, 120], [280, 0, 300, 120]])
+
+        // 3. autoframeBoxes() persists reset .edits matching the new box count on disk
+        roll.autoframeBoxes()
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline && roll.isBusy {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(!roll.isBusy)
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        loadedEdits = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(loadedEdits.frames.count == roll.boxes.count)
+        #expect(loadedEdits.frames.allSatisfy { $0 == FrameEdit() })
+    }
 }
