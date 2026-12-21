@@ -477,8 +477,46 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
+    private final class ActiveLinkBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var link: PakonLink?
+
+        func set(_ next: PakonLink?) {
+            lock.lock()
+            link = next
+            lock.unlock()
+        }
+
+        func abortStream() {
+            lock.lock()
+            let current = link
+            lock.unlock()
+            current?.stopImageStream()
+        }
+    }
+
     let opTracker = OpTracker()
+    private let activeLinkBox = ActiveLinkBox()
     private let logBuffer = PendingLogBuffer()
+
+    nonisolated internal func setActiveLink(_ link: PakonLink?) {
+        activeLinkBox.set(link)
+    }
+
+    nonisolated internal func abortActiveImageStream() {
+        activeLinkBox.abortStream()
+    }
+
+    nonisolated static func beginHardwareActivity(reason: String) -> NSObjectProtocol {
+        ProcessInfo.processInfo.beginActivity(
+            options: [.idleSystemSleepDisabled, .automaticTerminationDisabled, .suddenTerminationDisabled],
+            reason: reason
+        )
+    }
+
+    nonisolated static func endHardwareActivity(_ token: NSObjectProtocol) {
+        ProcessInfo.processInfo.endActivity(token)
+    }
 
     nonisolated static func makeStampFormatter() -> DateFormatter {
         let fmt = DateFormatter()
@@ -811,6 +849,7 @@ public final class ScannerManager: ObservableObject {
         flushPendingLogs()
         guard opTracker.isActive || operation != .idle else { return nil }
         stopFlag.value = true
+        abortActiveImageStream()
         return opTracker.group
     }
 

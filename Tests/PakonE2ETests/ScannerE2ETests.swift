@@ -408,4 +408,317 @@ struct ScannerE2ETests {
         #expect(await waitUntil { manager.operation == .idle && manager.statusText.contains("Scanner serial unknown") })
         #expect(transport.openWarmCalls == 0)
     }
+
+    // MARK: - Wave 1 Fault-Injection E2E Suite
+
+    private func makeWarmF135PlusHarness(
+        prefix: String,
+        filmRawData: Data,
+        leadWhiteChunks: Int = 4,
+        trailWhiteChunks: Int = 8,
+        ejectClearAfterPolls: Int = 4,
+        paceChunkDelayMs: UInt32 = 0,
+        paceChunkLimit: Int = 0
+    ) async throws -> (
+        root: URL,
+        paths: AppPaths,
+        transport: VirtualScannerTransport,
+        audio: MockAudioCuePlayer,
+        app: AppState,
+        eeprom: Eeprom,
+        archiveDir: URL
+    ) {
+        let (root, paths) = try makeTempPaths(prefix: prefix)
+        let eepromFixture = try TestFixtures.eepromDir("F135plus-16402")
+        let eepromSections = VirtualScannerConfig.loadEepromSections(from: eepromFixture)
+        let eeprom = EepromLayout.decode(eepromSections.map { Optional($0.1) })
+        let cfg = VirtualScannerConfig(
+            model: .f135Plus,
+            eepromSections: eepromSections,
+            filmRawData: filmRawData,
+            leadWhiteChunks: leadWhiteChunks,
+            trailWhiteChunks: trailWhiteChunks,
+            dxBlocks: [],
+            ejectClearAfterPolls: ejectClearAfterPolls,
+            paceChunkDelayMs: paceChunkDelayMs,
+            paceChunkLimit: paceChunkLimit
+        )
+        let transport = VirtualScannerTransport(config: cfg, startCold: false)
+        let audio = MockAudioCuePlayer()
+        let app = AppState(paths: paths, configureSharedLogger: false, transport: transport, audioCuePlayer: audio)
+        app.setWorkDir(paths.defaultWorkDir)
+        app.settings.batchScanStayInScan = true
+        app.settings.audioCuesEnabled = true
+        app.saveSettings()
+
+        app.scanner.refreshDevices(verbose: false)
+        #expect(await waitUntil(timeout: 15.0) {
+            if case .warm = app.scanner.presence {
+                return app.scanner.operation == .idle && !app.scanner.eepromArchives.isEmpty
+            }
+            return false
+        })
+
+        let archiveDir = try #require(app.scanner.eepromArchives.first)
+        let calRec = try SyntheticRawFactory.makeBase16CalRecord(eeprom: eeprom, film: .c41, ir: true)
+        let calURL = try #require(CalCache.path(dir: archiveDir, film: .c41, base: 16, ir: true))
+        try CalCache.save(calRec, to: calURL)
+        app.scanner.refreshCalibrationStatus(film: .c41, base: 16, ir: true)
+
+        return (root, paths, transport, audio, app, eeprom, archiveDir)
+    }
+
+    @Test("Mid-scan unplug fails cleanly, suppresses completion cue, and marks scanner disconnected")
+    func midScanUnplugTransitionsToDisconnected() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 2)
+        let h = try await makeWarmF135PlusHarness(prefix: "pakon-e2e-unplug", filmRawData: rawData)
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        let transport = h.transport
+        transport.setLinkFactory { cfg in
+            let link = VirtualPakonLink(config: cfg)
+            let chunkCount = AtomicFlag(false)
+            link.setOnRecvImage { delivered, _ in
+                if delivered >= 6 && !chunkCount.value {
+                    chunkCount.value = true
+                    transport.setDisconnected()
+                    throw ScanError.noDevice
+                }
+                return nil
+            }
+            return link
+        }
+
+        let dest = h.paths.defaultWorkDir.appendingPathComponent("unplug.raw")
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false,
+            outputURL: dest
+        ) { url in
+            h.app.completeScan(url)
+        }
+
+        #expect(await waitUntil(timeout: 15.0) {
+            h.app.scanner.operation == .idle && h.app.scanner.presence == .disconnected
+        })
+        #expect(!h.app.scanner.statusText.contains("Scan complete"))
+        #expect(h.app.scanner.logs.contains { $0.contains("ERROR: no scanner") })
+        #expect(!h.audio.played.contains("Glass"))
+        #expect(h.app.lastCompletedScanURL == nil)
+    }
+
+    @Test("Strip-wait dead USB handle aborts fast instead of spinning")
+    func stripWaitDeadUsbAbortsFast() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 1)
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-strip-dead-usb",
+            filmRawData: rawData,
+            leadWhiteChunks: 2,
+            trailWhiteChunks: 30
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        let deadHandle = AtomicFlag(false)
+        h.transport.setLinkFactory { cfg in
+            let link = VirtualPakonLink(config: cfg)
+            link.setOnRecvImage { _, _ in
+                if deadHandle.value {
+                    throw ScanError.usb("simulated dead handle")
+                }
+                return nil
+            }
+            return link
+        }
+
+        let dest = h.paths.defaultWorkDir.appendingPathComponent("strip-dead-usb.raw")
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: true,
+            outputURL: dest
+        )
+
+        #expect(await waitUntil(timeout: 10.0) {
+            h.app.scanner.scanStripCount >= 1 && h.app.scanner.scanPhase == .waitingForFilm
+        })
+        let started = Date()
+        deadHandle.value = true
+
+        #expect(await waitUntil(timeout: 10.0) {
+            h.app.scanner.operation == .idle
+        })
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(elapsed < 5.0)
+        #expect(h.app.scanner.logs.contains { $0.contains("ERROR: USB: simulated dead handle") })
+        #expect(!h.app.scanner.statusText.contains("Scan complete"))
+        #expect(!h.audio.played.contains("Glass"))
+    }
+
+    @Test("Partial teardown failure still sends SCN 0xA2 motor stop and skips ejectTail")
+    func partialTeardownFailureStopsMotorAndSkipsEjectTail() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 1)
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-teardown-fail",
+            filmRawData: rawData,
+            leadWhiteChunks: 2,
+            trailWhiteChunks: 30
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        let lowAddr = BusAddress.picLPlus.rawValue
+        let scnAddr = BusAddress.picMPlus.rawValue
+        let faults = VirtualScannerFaults(commandFaults: [
+            VirtualCommandFault(error: ScanError.usb("LOW 0x92 teardown fault"), remaining: 1) { frame, _ in
+                frame.rawType == PacketType.command.rawValue
+                    && frame.addr == lowAddr
+                    && frame.data.count >= 3
+                    && frame.data[2] == 0x92
+            }
+        ])
+        h.transport.setFaults(faults)
+
+        let dest = h.paths.defaultWorkDir.appendingPathComponent("teardown-fail.raw")
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false,
+            outputURL: dest
+        )
+
+        #expect(await waitUntil(timeout: 15.0) {
+            h.app.scanner.operation == .idle
+        })
+
+        let link = try #require(h.transport.lastOpenedLink)
+        let sent = link.sentFrames
+        let motorStopSent = sent.contains { frame in
+            frame.rawType == PacketType.command.rawValue
+                && frame.addr == scnAddr
+                && frame.data.count >= 3
+                && frame.data[2] == 0xA2
+        }
+        #expect(motorStopSent)
+        #expect(h.app.scanner.logs.contains { $0.contains("teardown (code-built): FAILED") })
+
+        let ejectLo = UInt8(PakonConstants.panelEjecting & 0xFF)
+        let ejectHi = UInt8((PakonConstants.panelEjecting >> 8) & 0xFF)
+        let panelEjectSent = sent.contains { frame in
+            frame.rawType == PacketType.write.rawValue
+                && frame.addr == lowAddr
+                && frame.data.contains(ejectLo)
+                && frame.data.contains(ejectHi)
+        }
+        #expect(!panelEjectSent)
+    }
+
+    @Test("ejectFilm mid-eject unplug fails immediately and marks scanner disconnected")
+    func ejectFilmMidEjectUnplugFailsImmediately() async throws {
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-eject-unplug",
+            filmRawData: Data(),
+            ejectClearAfterPolls: 100
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        let transport = h.transport
+        let lowAddr = BusAddress.picLPlus.rawValue
+        transport.setLinkFactory { cfg in
+            let link = VirtualPakonLink(config: cfg)
+            let polls = AtomicFlag(false)
+            link.injectCommandFault(error: ScanError.noDevice, remaining: 1) { frame, _ in
+                if frame.rawType == PacketType.read.rawValue
+                    && frame.addr == lowAddr
+                    && frame.data.count >= 3
+                    && frame.data[2] == 0x93
+                    && !polls.value
+                {
+                    polls.value = true
+                    transport.setDisconnected()
+                    return true
+                }
+                return false
+            }
+            return link
+        }
+
+        let started = Date()
+        h.app.scanner.ejectFilm()
+        #expect(await waitUntil(timeout: 10.0) {
+            h.app.scanner.operation == .idle && h.app.scanner.presence == .disconnected
+        })
+        let elapsed = Date().timeIntervalSince(started)
+        #expect(elapsed < 8.0)
+        #expect(h.app.scanner.logs.contains { $0.contains("ERROR: no scanner") })
+    }
+
+    @Test("stopActiveOperation invokes stopImageStream immediately and terminates scan cleanly")
+    func stopActiveOperationInvokesStopImageStream() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 4)
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-stop-stream",
+            filmRawData: rawData,
+            leadWhiteChunks: 2,
+            trailWhiteChunks: 10,
+            paceChunkDelayMs: 15,
+            paceChunkLimit: 0
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        let dest = h.paths.defaultWorkDir.appendingPathComponent("stop-stream.raw")
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false,
+            outputURL: dest
+        )
+
+        #expect(await waitUntil(timeout: 10.0) {
+            (h.transport.lastOpenedLink?.deliveredImageChunks ?? 0) >= 2
+        })
+        let link = try #require(h.transport.lastOpenedLink)
+        h.app.scanner.stopActiveOperation()
+        #expect(link.stopImageStreamCallCount >= 1)
+
+        #expect(await waitUntil(timeout: 15.0) {
+            h.app.scanner.operation == .idle
+        })
+    }
+
+    @Test("Runaway scan stops at maxBytes safety cap")
+    func runawayScanStopsAtMaxBytesCap() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 4)
+        let cap: UInt64 = 128 * 1024
+        #expect(UInt64(rawData.count) > cap * 2)
+
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-maxbytes",
+            filmRawData: rawData,
+            leadWhiteChunks: 2,
+            trailWhiteChunks: 4
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        let dest = h.paths.defaultWorkDir.appendingPathComponent("capped.raw")
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false,
+            maxBytes: cap,
+            outputURL: dest
+        )
+
+        #expect(await waitUntil(timeout: 15.0) {
+            h.app.scanner.operation == .idle
+        })
+        let attrs = try FileManager.default.attributesOfItem(atPath: dest.path)
+        let written = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        #expect(written >= cap)
+        #expect(written < UInt64(rawData.count))
+    }
 }

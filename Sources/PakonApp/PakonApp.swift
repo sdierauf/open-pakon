@@ -9,6 +9,7 @@ import PakonUISpaces
 final class PakonAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
     private var focusObservers: [NSObjectProtocol] = []
+    private var sleepObserver: NSObjectProtocol?
     private var firstResponderObservation: NSKeyValueObservation?
     private weak var observedKeyWindow: NSWindow?
 
@@ -19,7 +20,35 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
         installTextEditingObservers()
+        installSleepObserver()
         AppLogger.shared.info("applicationDidFinishLaunching", category: "app")
+    }
+
+    private func installSleepObserver() {
+        guard sleepObserver == nil else { return }
+        sleepObserver = NSWorkspace.shared.notificationCenter.addObserver(
+            forName: NSWorkspace.willSleepNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, let scanner = self.appState?.scanner else { return }
+                if scanner.hasActiveHardwareOperation {
+                    AppLogger.shared.warn(
+                        "system will sleep while hardware operation \(scanner.operation.rawValue) active; stopping",
+                        category: "app"
+                    )
+                    scanner.stopActiveOperation()
+                }
+            }
+        }
+    }
+
+    private func removeSleepObserver() {
+        if let sleepObserver {
+            NSWorkspace.shared.notificationCenter.removeObserver(sleepObserver)
+            self.sleepObserver = nil
+        }
     }
 
     private func installTextEditingObservers() {
@@ -74,6 +103,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         }
         app.scanner.stopMonitoring()
+        removeSleepObserver()
         let tempDir = app.paths.tempDir
         let sidecarStore = app.roll.sidecarStore
         let tasteStore = app.roll.tasteProfileStore

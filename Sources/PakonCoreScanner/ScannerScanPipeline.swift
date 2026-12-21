@@ -18,6 +18,7 @@ extension ScannerManager {
         recalibrate: Bool = false,
         ignoreLamp: Bool = false,
         rollNamePrefix: String? = nil,
+        maxBytes: UInt64 = 4096 << 20,
         outputURL: URL? = nil,
         onComplete: ((URL) -> Void)? = nil
     ) {
@@ -76,6 +77,8 @@ extension ScannerManager {
         }
 
         usbQueue.async { [weak self, tracker] in
+            let activity = Self.beginHardwareActivity(reason: "Pakon film scan")
+            defer { Self.endHardwareActivity(activity) }
             var sawNoDevice = false
             defer {
                 let forceRefresh = sawNoDevice
@@ -118,12 +121,14 @@ extension ScannerManager {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
+                self?.setActiveLink(link)
+                defer { self?.setActiveLink(nil) }
                 let opt = ScanOptions(
                     base: effectiveBase,
                     ir: ir,
                     film: film,
                     recalibrate: recalibrate,
-                    maxBytes: 0,
+                    maxBytes: maxBytes,
                     strips: strips,
                     ignoreLamp: ignoreLamp,
                     timeoutMs: 2000
@@ -243,6 +248,8 @@ extension ScannerManager {
         AppLogger.shared.info("calibration start film=\(film.name) base=\(effectiveBase) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
 
         usbQueue.async { [weak self, tracker] in
+            let activity = Self.beginHardwareActivity(reason: "Pakon scanner calibration")
+            defer { Self.endHardwareActivity(activity) }
             var sawNoDevice = false
             defer {
                 let forceRefresh = sawNoDevice
@@ -274,6 +281,8 @@ extension ScannerManager {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
+                self?.setActiveLink(link)
+                defer { self?.setActiveLink(nil) }
                 let logOut: ScanOut = { msg in
                     self?.appendLog(msg)
                 }
@@ -325,6 +334,7 @@ extension ScannerManager {
 
     public func stopActiveOperation() {
         stopFlag.value = true
+        abortActiveImageStream()
         setStatusText("Stopping scanner...")
         AppLogger.shared.warn("stop requested for operation \(operation.rawValue)", category: "usb")
     }
@@ -348,6 +358,8 @@ extension ScannerManager {
         let t0 = Date()
         AppLogger.shared.info("ejectFilm start", category: "usb")
         usbQueue.async { [weak self, tracker] in
+            let activity = Self.beginHardwareActivity(reason: "Pakon film eject")
+            defer { Self.endHardwareActivity(activity) }
             var sawNoDevice = false
             defer {
                 let forceRefresh = sawNoDevice
@@ -378,6 +390,8 @@ extension ScannerManager {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
+                self?.setActiveLink(link)
+                defer { self?.setActiveLink(nil) }
                 let end = try Transport.transport(link, eeprom: eep, eject: true, limitSeconds: 60.0, timeoutMs: 2000, stop: flag) { msg in
                     self?.appendLog(msg)
                 }
