@@ -1,0 +1,378 @@
+import Foundation
+import CoreGraphics
+import Testing
+@testable import PakonImageAutoGrade
+@testable import PakonImageCore
+
+@Suite("Lab Director")
+struct LabDirectorTests {
+    private func sampleColorContext() -> AutoGrade.RollContextPacket {
+        AutoGrade.RollContextPacket(
+            frameCount: 36,
+            filmStockName: "Kodak Portra 400",
+            iso: 400,
+            isGrey: false,
+            isSlide: false,
+            currentFlavor: .pakon,
+            currentMoodMode: .natural,
+            medianY50: 132,
+            medianSpan: 214,
+            medianCastR: -0.02,
+            medianCastG: 0.03,
+            medianCastB: -0.01,
+            faceFrameCount: 9,
+            sessionCount: 3,
+            sceneSummaries: ["portrait", "outdoor", "daylight"],
+            aestheticsAverage: 0.72
+        )
+    }
+
+    private func sampleGreyContext() -> AutoGrade.RollContextPacket {
+        AutoGrade.RollContextPacket(
+            frameCount: 36,
+            filmStockName: "Ilford HP5 Plus",
+            iso: 400,
+            isGrey: true,
+            isSlide: false,
+            currentFlavor: .pakon,
+            currentMoodMode: .neutral,
+            medianY50: 124,
+            medianSpan: 205,
+            faceFrameCount: 4,
+            sessionCount: 2,
+            sceneSummaries: ["street", "architecture"]
+        )
+    }
+
+    @Test func availabilityNeverThrowsAndReportsExplicitState() {
+        let status = LabDirector.availability()
+        switch status {
+        case .available:
+            #expect(status.isAvailable)
+        case .unavailable(let reason):
+            #expect(!status.isAvailable)
+            #expect(!reason.isEmpty)
+        }
+    }
+
+    @Test func deterministicWarmAndCoolParsing() {
+        let ctx = sampleColorContext()
+        let warm = LabDirector.parseDeterministicDirective(prompt: "make this warmer", context: ctx)
+        #expect(warm.redDelta > 0)
+        #expect(warm.blueDelta < 0)
+        #expect(warm.redDelta + warm.greenDelta + warm.blueDelta == 0)
+        #expect(!warm.usedAppleIntelligence)
+        #expect(warm.confidence > 0.5)
+
+        let cool = LabDirector.parseDeterministicDirective(prompt: "a bit cooler please", context: ctx)
+        #expect(cool.redDelta < 0)
+        #expect(cool.blueDelta > 0)
+        #expect(cool.redDelta + cool.greenDelta + cool.blueDelta == 0)
+        #expect(abs(cool.blueDelta) < abs(warm.blueDelta))
+    }
+
+    @Test func deterministicTintAndCrossoverParsing() {
+        let ctx = sampleColorContext()
+        let lessGreen = LabDirector.parseDeterministicDirective(prompt: "less green and more magenta", context: ctx)
+        #expect(lessGreen.greenDelta < 0)
+        #expect(lessGreen.redDelta > 0)
+        #expect(lessGreen.blueDelta > 0)
+
+        let cyanSh = LabDirector.parseDeterministicDirective(prompt: "cyan shadows with warm highlights", context: ctx)
+        #expect(cyanSh.shadowRedDelta < 0)
+        #expect(cyanSh.shadowGreenDelta > 0)
+        #expect(cyanSh.shadowBlueDelta > 0)
+        #expect(cyanSh.highlightRedDelta > 0)
+        #expect(cyanSh.highlightBlueDelta < 0)
+    }
+
+    @Test func deterministicToneAndEndpointParsing() {
+        let ctx = sampleColorContext()
+        let punch = LabDirector.parseDeterministicDirective(
+            prompt: "punchier, brighter, open shadows, deeper blacks, crisper whites, protect highlights",
+            context: ctx
+        )
+        #expect(punch.contrastDelta > 0)
+        #expect(punch.brightnessDelta > 0)
+        #expect(punch.darksDelta > 0)
+        #expect(punch.blacksDelta < 0)
+        #expect(punch.whitesDelta > 0)
+        #expect(punch.lightsDelta < 0)
+
+        let soft = LabDirector.parseDeterministicDirective(
+            prompt: "softer flatter darker with lifted blacks and softer whites",
+            context: ctx
+        )
+        #expect(soft.contrastDelta < 0)
+        #expect(soft.brightnessDelta < 0)
+        #expect(soft.blacksDelta > 0)
+        #expect(soft.whitesDelta < 0)
+    }
+
+    @Test func deterministicFlavorMoodAndBWGradeParsing() {
+        let ctx = sampleColorContext()
+        #expect(LabDirector.parseDeterministicDirective(prompt: "frontier vibe", context: ctx).suggestedFlavor == .frontier)
+        #expect(LabDirector.parseDeterministicDirective(prompt: "noritsu look", context: ctx).suggestedFlavor == .noritsu)
+        #expect(LabDirector.parseDeterministicDirective(prompt: "pakon", context: ctx).suggestedFlavor == .pakon)
+        #expect(LabDirector.parseDeterministicDirective(prompt: "nlp stretch", context: ctx).suggestedFlavor == .nlp)
+        #expect(LabDirector.parseDeterministicDirective(prompt: "carmencita editorial", context: ctx).suggestedFlavor == .carmencita)
+        #expect(LabDirector.parseDeterministicDirective(prompt: "ecn-2 cinema", context: ctx).suggestedFlavor == .ecn2)
+
+        #expect(LabDirector.parseDeterministicDirective(prompt: "keep it moody", context: ctx).suggestedMoodMode == .preserveMood)
+        #expect(LabDirector.parseDeterministicDirective(prompt: "preserve mood", context: ctx).suggestedMoodMode == .preserveMood)
+        #expect(LabDirector.parseDeterministicDirective(prompt: "neutral wb", context: ctx).suggestedMoodMode == .neutral)
+
+        let bw = sampleGreyContext()
+        let g35 = LabDirector.parseDeterministicDirective(prompt: "grade 3.5", context: bw)
+        #expect(g35.suggestedBWGrade == .punch35)
+        #expect(g35.contrastDelta > 0)
+
+        let se = LabDirector.parseDeterministicDirective(prompt: "selenium split", context: bw)
+        #expect(se.suggestedBWGrade == .seleniumSplit)
+
+        let hk = LabDirector.parseDeterministicDirective(prompt: "high key", context: bw)
+        #expect(hk.suggestedBWGrade == .highKey)
+        #expect(hk.brightnessDelta > 0)
+        #expect(hk.whitesDelta > 0)
+    }
+
+    @Test func greyRollZeroesAllColorDeltas() {
+        let bw = sampleGreyContext()
+        let directive = LabDirector.parseDeterministicDirective(
+            prompt: "warmer, less green, cyan shadows, warm highlights, more saturated, punchier, deeper blacks, crisper whites",
+            context: bw
+        )
+        #expect(directive.redDelta == 0)
+        #expect(directive.greenDelta == 0)
+        #expect(directive.blueDelta == 0)
+        #expect(directive.saturationDelta == 0)
+        #expect(directive.highlightRedDelta == 0)
+        #expect(directive.highlightGreenDelta == 0)
+        #expect(directive.highlightBlueDelta == 0)
+        #expect(directive.shadowRedDelta == 0)
+        #expect(directive.shadowGreenDelta == 0)
+        #expect(directive.shadowBlueDelta == 0)
+        #expect(directive.contrastDelta > 0)
+        #expect(directive.blacksDelta < 0)
+        #expect(directive.whitesDelta > 0)
+        #expect(directive.rationale.contains { $0.localizedCaseInsensitiveContains("monochrome") })
+    }
+
+    @Test func resetInstructionReturnsZeroDeltas() {
+        let reset = LabDirector.parseDeterministicDirective(prompt: "reset", context: sampleColorContext())
+        #expect(reset.redDelta == 0)
+        #expect(reset.contrastDelta == 0)
+        #expect(reset.whitesDelta == 0)
+        #expect(reset.blacksDelta == 0)
+        #expect(reset.confidence >= 0.85)
+    }
+
+    @Test func validateDirectiveOutputClampsOutOfRangeAndInvalidEnums() {
+        let wild = DirectorDirectiveOutput(
+            summary: "   ",
+            suggestedFlavor: "not-a-flavor",
+            suggestedMoodMode: "bogus",
+            suggestedBWGrade: "grade 99",
+            redDelta: 999,
+            greenDelta: -999,
+            blueDelta: 500,
+            brightnessDelta: 1200,
+            contrastDelta: -1200,
+            saturationDelta: 12,
+            lightsDelta: 800,
+            darksDelta: -800,
+            whitesDelta: 900,
+            blacksDelta: -900,
+            highlightRedDelta: 400,
+            highlightGreenDelta: -400,
+            highlightBlueDelta: 400,
+            shadowRedDelta: -400,
+            shadowGreenDelta: 400,
+            shadowBlueDelta: -400,
+            rationale: ["", "  Valid reason  "],
+            confidence: .nan
+        )
+
+        let clampedColor = LabDirectorTools.validateDirectiveOutput(wild, isGrey: false, usedAppleIntelligence: true)
+        #expect(!clampedColor.summary.isEmpty)
+        #expect(clampedColor.suggestedFlavor == nil)
+        #expect(clampedColor.suggestedMoodMode == nil)
+        #expect(clampedColor.suggestedBWGrade == nil)
+        #expect(clampedColor.redDelta == DirectorDeltaLimits.globalRGB.upperBound)
+        #expect(clampedColor.greenDelta == DirectorDeltaLimits.globalRGB.lowerBound)
+        #expect(clampedColor.blueDelta == DirectorDeltaLimits.globalRGB.upperBound)
+        #expect(clampedColor.brightnessDelta == DirectorDeltaLimits.brightness.upperBound)
+        #expect(clampedColor.contrastDelta == DirectorDeltaLimits.contrast.lowerBound)
+        #expect(clampedColor.saturationDelta == DirectorDeltaLimits.saturation.upperBound)
+        #expect(clampedColor.lightsDelta == DirectorDeltaLimits.lights.upperBound)
+        #expect(clampedColor.darksDelta == DirectorDeltaLimits.darks.lowerBound)
+        #expect(clampedColor.whitesDelta == DirectorDeltaLimits.whites.upperBound)
+        #expect(clampedColor.blacksDelta == DirectorDeltaLimits.blacks.lowerBound)
+        #expect(clampedColor.highlightRedDelta == DirectorDeltaLimits.crossoverRGB.upperBound)
+        #expect(clampedColor.highlightGreenDelta == DirectorDeltaLimits.crossoverRGB.lowerBound)
+        #expect(clampedColor.shadowRedDelta == DirectorDeltaLimits.crossoverRGB.lowerBound)
+        #expect(clampedColor.shadowGreenDelta == DirectorDeltaLimits.crossoverRGB.upperBound)
+        #expect(clampedColor.rationale == ["Valid reason"])
+        #expect(clampedColor.confidence == 0.0)
+        #expect(clampedColor.usedAppleIntelligence)
+
+        let clampedGrey = LabDirectorTools.validateDirectiveOutput(wild, isGrey: true, usedAppleIntelligence: false)
+        #expect(clampedGrey.redDelta == 0)
+        #expect(clampedGrey.greenDelta == 0)
+        #expect(clampedGrey.blueDelta == 0)
+        #expect(clampedGrey.saturationDelta == 0)
+        #expect(clampedGrey.highlightRedDelta == 0)
+        #expect(clampedGrey.shadowBlueDelta == 0)
+        #expect(clampedGrey.whitesDelta == DirectorDeltaLimits.whites.upperBound)
+        #expect(clampedGrey.blacksDelta == DirectorDeltaLimits.blacks.lowerBound)
+    }
+
+    @Test func toolsExecuteWithNonEmptyArguments() async throws {
+        let statsTool = InspectRollStatsTool(context: sampleColorContext())
+        let allOutput = try await statsTool.call(arguments: InspectRollStatsTool.Arguments(aspect: "all"))
+        #expect(allOutput.contains("Kodak Portra 400"))
+        #expect(allOutput.contains("36 frames"))
+
+        let castOutput = try await statsTool.call(arguments: InspectRollStatsTool.Arguments(aspect: "color_cast"))
+        #expect(castOutput.contains("0.030"))
+
+        let bwStatsTool = InspectRollStatsTool(context: sampleGreyContext())
+        let bwCast = try await bwStatsTool.call(arguments: InspectRollStatsTool.Arguments(aspect: "color_cast"))
+        #expect(bwCast.localizedCaseInsensitiveContains("monochrome"))
+
+        let flavorTool = LookupFlavorSpecTool()
+        let frontier = try await flavorTool.call(arguments: LookupFlavorSpecTool.Arguments(flavor: "frontier"))
+        #expect(frontier.contains("SP-3000"))
+
+        let ecn2 = try await flavorTool.call(arguments: LookupFlavorSpecTool.Arguments(flavor: "ecn-2"))
+        #expect(ecn2.contains("ECN-2"))
+
+        let unknown = try await flavorTool.call(arguments: LookupFlavorSpecTool.Arguments(flavor: "mystery"))
+        #expect(unknown.contains("Unknown flavor"))
+
+        #expect(statsTool.parameters.debugDescription.contains("aspect"))
+        #expect(flavorTool.parameters.debugDescription.contains("flavor"))
+    }
+
+    @Test func directorDirectiveOutputGenerableRoundTripAndSchema() throws {
+        let original = DirectorDirectiveOutput(
+            summary: "Warmed midtones with crisper whites.",
+            suggestedFlavor: "frontier",
+            suggestedMoodMode: nil,
+            suggestedBWGrade: "punch35",
+            redDelta: 24,
+            greenDelta: 6,
+            blueDelta: -30,
+            brightnessDelta: 15,
+            contrastDelta: 35,
+            saturationDelta: 1,
+            lightsDelta: -20,
+            darksDelta: 25,
+            whitesDelta: 30,
+            blacksDelta: -20,
+            highlightRedDelta: 10,
+            highlightGreenDelta: 0,
+            highlightBlueDelta: -10,
+            shadowRedDelta: -12,
+            shadowGreenDelta: 6,
+            shadowBlueDelta: 6,
+            rationale: ["Balanced warmth", "Protected highlights"],
+            confidence: 0.82
+        )
+        let decoded = try DirectorDirectiveOutput(original.generatedContent)
+        #expect(decoded.summary == original.summary)
+        #expect(decoded.suggestedFlavor == "frontier")
+        #expect(decoded.suggestedMoodMode == nil)
+        #expect(decoded.suggestedBWGrade == "punch35")
+        #expect(decoded.redDelta == 24)
+        #expect(decoded.blueDelta == -30)
+        #expect(decoded.whitesDelta == 30)
+        #expect(decoded.blacksDelta == -20)
+        #expect(decoded.shadowBlueDelta == 6)
+        #expect(decoded.rationale == ["Balanced warmth", "Protected highlights"])
+        #expect(abs(decoded.confidence - 0.82) < 1e-6)
+        let schemaDesc = DirectorDirectiveOutput.generationSchema.debugDescription
+        #expect(schemaDesc.contains("whitesDelta"))
+        #expect(schemaDesc.contains("blacksDelta"))
+    }
+
+    @Test func applyDirectiveClampsEndpointsAndSaturationAndPreservesMetadata() {
+        let base = Adjust(
+            red: 10,
+            green: 0,
+            blue: -10,
+            brightness: 20,
+            contrast: 30,
+            sharpness: 42,
+            saturation: 4,
+            tone: .sepia,
+            labLook: .frontier,
+            lights: 0,
+            darks: 0,
+            whites: 400,
+            blacks: -420,
+            highlightRed: 5,
+            highlightGreen: 0,
+            highlightBlue: -5,
+            shadowRed: 0,
+            shadowGreen: 5,
+            shadowBlue: -5
+        )
+        let directive = AutoGrade.DirectorRollDirective(
+            summary: "Big push",
+            redDelta: 50,
+            brightnessDelta: 100,
+            contrastDelta: 80,
+            saturationDelta: 3,
+            whitesDelta: 200,
+            blacksDelta: -200,
+            shadowGreenDelta: 20
+        )
+
+        let updated = LabDirector.applyDirective(directive, to: base, isGrey: false)
+        #expect(updated.red == 60)
+        #expect(updated.brightness == 120)
+        #expect(updated.contrast == 110)
+        #expect(updated.saturation == 5)
+        #expect(updated.whites == 500)
+        #expect(updated.blacks == -500)
+        #expect(updated.shadowGreen == 25)
+        #expect(updated.sharpness == 42)
+        #expect(updated.tone == .sepia)
+        #expect(updated.labLook == .frontier)
+
+        let greyUpdated = LabDirector.applyDirective(directive, to: base, isGrey: true)
+        #expect(greyUpdated.red == base.red)
+        #expect(greyUpdated.saturation == base.saturation)
+        #expect(greyUpdated.shadowGreen == base.shadowGreen)
+        #expect(greyUpdated.whites == 500)
+        #expect(greyUpdated.blacks == -500)
+        #expect(greyUpdated.sharpness == 42)
+        #expect(greyUpdated.tone == .sepia)
+        #expect(greyUpdated.labLook == .frontier)
+    }
+
+    @Test func directCompletesRapidlyOfflineAndReportsSourceAccurately() async {
+        let start = Date()
+        let directive = await LabDirector.direct(
+            prompt: "warmer, punchier, crisper whites",
+            context: sampleColorContext(),
+            contactSheetImage: nil,
+            enableAppleIntelligence: false
+        )
+        let elapsed = Date().timeIntervalSince(start)
+        #expect(elapsed < 1.0)
+        #expect(!directive.usedAppleIntelligence)
+        #expect(directive.redDelta > 0)
+        #expect(directive.contrastDelta > 0)
+        #expect(directive.whitesDelta > 0)
+
+        let empty = await LabDirector.direct(
+            prompt: "   ",
+            context: sampleColorContext(),
+            enableAppleIntelligence: false
+        )
+        #expect(!empty.usedAppleIntelligence)
+        #expect(empty.contrastDelta == 0)
+    }
+}
