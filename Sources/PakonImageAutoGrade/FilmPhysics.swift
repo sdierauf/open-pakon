@@ -146,9 +146,10 @@ public enum FilmPhysics {
             preferredLook = .ecn2Cinema
             contrastScale = 0.86
             satOffset = -0.20
-            // Subtle ECN-2 teal-shadow / warm-highlight prior
-            hiPrior = SIMD3<Double>(0.004, 0.0, -0.004)
-            shPrior = SIMD3<Double>(-0.004, 0.002, 0.002)
+            // Creative ECN-2 split-toning lives in FlavorProfile(.ecn2) and LabLookKind.ecn2Cinema;
+            // keep fresh physics crossover priors zero (aging crossover is added below when agingScore >= 0.30).
+            hiPrior = .zero
+            shPrior = .zero
         } else {
             emulsionClass = .c41ColorNegative
             if matchesAny(lower, ["portra", "400h", "pro400h"]) {

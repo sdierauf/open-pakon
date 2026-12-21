@@ -62,25 +62,19 @@ public enum AutoGradeUIHelpers {
 public struct AutoGradeControlsView: View {
     @ObservedObject private var roll: RollManager
     private let activeFrameIndex: Int?
-    @Binding private var isTapToBalanceArmed: Bool
     private let onFocusCanvas: () -> Void
     private let onSaveFlavor: ((AutoGrade.Flavor) -> Void)?
-    private let onToggleTapToBalance: (() -> Void)?
 
     public init(
         roll: RollManager,
         activeFrameIndex: Int?,
-        isTapToBalanceArmed: Binding<Bool>,
         onFocusCanvas: @escaping () -> Void = {},
-        onSaveFlavor: ((AutoGrade.Flavor) -> Void)? = nil,
-        onToggleTapToBalance: (() -> Void)? = nil
+        onSaveFlavor: ((AutoGrade.Flavor) -> Void)? = nil
     ) {
         self._roll = ObservedObject(wrappedValue: roll)
         self.activeFrameIndex = activeFrameIndex
-        self._isTapToBalanceArmed = isTapToBalanceArmed
         self.onFocusCanvas = onFocusCanvas
         self.onSaveFlavor = onSaveFlavor
-        self.onToggleTapToBalance = onToggleTapToBalance
     }
 
     private var selCount: Int { roll.selectedFrameIndices.count }
@@ -106,9 +100,13 @@ public struct AutoGradeControlsView: View {
         return selCount > 1 ? "Auto (\(selCount))" : "Auto"
     }
 
+    private var hasNonDefaultMode: Bool {
+        roll.autoGradeScope != .all || (!roll.film.isGrey && roll.autoGradeMoodMode != .natural) || (roll.film.isGrey && roll.autoGradeBWGrade != .classic25)
+    }
+
     public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            // Row 1: Flavor menu + primary Auto Grade button
+        VStack(alignment: .leading, spacing: 5) {
+            // Single clean darkroom row: Flavor Menu + primary Auto button + compact `⋯` tools menu
             HStack(spacing: 5) {
                 Menu {
                     ForEach(AutoGrade.Flavor.allCases) { flavor in
@@ -191,228 +189,184 @@ public struct AutoGradeControlsView: View {
                 .help(selCount > 1
                     ? "Auto-grade \(selCount) selected frames with \(roll.autoGradeFlavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))"
                     : "Auto-grade selected frame with \(roll.autoGradeFlavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))")
-            }
 
-            // Row 2: Scope selector (All / Color / Tone / X-Over)
-            HStack(spacing: 4) {
-                Text("SCOPE")
-                    .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.muted)
-                    .frame(width: 38, alignment: .leading)
-
-                HStack(spacing: 2) {
-                    ForEach(AutoGrade.AutoGradeScope.uiCases) { scope in
-                        microChoicePill(
-                            label: scope.displayName,
-                            isSelected: roll.autoGradeScope == scope,
-                            tooltip: scope.subtitle
-                        ) {
-                            roll.autoGradeScope = scope
-                            onFocusCanvas()
-                        }
+                Menu {
+                    Button {
+                        roll.openRingAroundSheet(for: activeFrameIndex)
+                        onFocusCanvas()
+                    } label: {
+                        Text("Ring-Around… (\(AutoGradeUIHelpers.ringAroundShortcutLabel))")
                     }
-                }
-            }
+                    .disabled(!hasActiveFrame || roll.isBusy)
 
-            // Row 3: Mood mode (color) OR B&W Grade (grey)
-            if roll.film.isGrey {
-                HStack(spacing: 4) {
-                    Text("GRADE")
-                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
-                        .frame(width: 38, alignment: .leading)
+                    Button {
+                        roll.toggleLabDirectorBar()
+                        onFocusCanvas()
+                    } label: {
+                        Text("Lab Director… (\(AutoGradeUIHelpers.labDirectorShortcutLabel))")
+                    }
 
-                    HStack(spacing: 2) {
-                        ForEach(BWGrade.allCases) { grade in
-                            microChoicePill(
-                                label: grade.shortName,
-                                isSelected: roll.autoGradeBWGrade == grade,
-                                tooltip: grade.displayName
-                            ) {
-                                roll.autoGradeBWGrade = grade
+                    Button {
+                        roll.autoOrientSelectedFrames()
+                        onFocusCanvas()
+                    } label: {
+                        Text("Auto-Orient Selected")
+                    }
+                    .disabled(selCount == 0 || roll.isBusy)
+
+                    Divider()
+
+                    Menu("Scope") {
+                        ForEach(AutoGrade.AutoGradeScope.uiCases) { scope in
+                            Button {
+                                roll.autoGradeScope = scope
                                 onFocusCanvas()
+                            } label: {
+                                HStack {
+                                    Text(scope.displayName)
+                                    if roll.autoGradeScope == scope {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
                             }
                         }
                     }
-                }
-            } else {
-                HStack(spacing: 4) {
-                    Text("MOOD")
-                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
-                        .frame(width: 38, alignment: .leading)
 
-                    HStack(spacing: 2) {
-                        ForEach(AutoGrade.MoodMode.uiCases) { mood in
-                            microChoicePill(
-                                label: mood == .preserveMood ? "Preserve" : mood.displayName,
-                                isSelected: roll.autoGradeMoodMode == mood,
-                                tooltip: mood.displayName
-                            ) {
-                                roll.autoGradeMoodMode = mood
-                                onFocusCanvas()
+                    if roll.film.isGrey {
+                        Menu("B&W Paper Grade") {
+                            ForEach(BWGrade.allCases) { grade in
+                                Button {
+                                    roll.autoGradeBWGrade = grade
+                                    onFocusCanvas()
+                                } label: {
+                                    HStack {
+                                        Text(grade.displayName)
+                                        if roll.autoGradeBWGrade == grade {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
                             }
                         }
-                    }
-                }
-            }
-
-            // Row 4a: Ring-Around, Lab Director, Auto-Orient
-            HStack(spacing: 4) {
-                microActionButton(
-                    title: "Ring",
-                    shortcut: AutoGradeUIHelpers.ringAroundShortcutLabel,
-                    active: roll.showRingAroundSheet,
-                    disabled: !hasActiveFrame || roll.isBusy,
-                    tooltip: "Open Ring-Around contact-proof comparison sheet (\(AutoGradeUIHelpers.ringAroundShortcutLabel))"
-                ) {
-                    roll.openRingAroundSheet(for: activeFrameIndex)
-                    onFocusCanvas()
-                }
-
-                microActionButton(
-                    title: "Director",
-                    shortcut: AutoGradeUIHelpers.labDirectorShortcutLabel,
-                    active: roll.labDirectorBarVisible,
-                    disabled: false,
-                    tooltip: "Toggle Lab Director command bar (\(AutoGradeUIHelpers.labDirectorShortcutLabel))"
-                ) {
-                    roll.toggleLabDirectorBar()
-                    onFocusCanvas()
-                }
-
-                microActionButton(
-                    title: "Orient",
-                    shortcut: nil,
-                    active: false,
-                    disabled: selCount == 0 || roll.isBusy,
-                    tooltip: "Auto-orient selected frames using Vision horizon & face orientation hints"
-                ) {
-                    roll.autoOrientSelectedFrames()
-                    onFocusCanvas()
-                }
-            }
-
-            // Row 4b: Anchor, Propagate, Tap-to-Balance
-            HStack(spacing: 4) {
-                microActionButton(
-                    title: isActiveAnchored ? "Anchored" : "Anchor",
-                    shortcut: nil,
-                    active: isActiveAnchored,
-                    disabled: !hasActiveFrame || roll.isBusy,
-                    tooltip: "Mark or unmark the active frame as a session grading anchor"
-                ) {
-                    guard let idx = activeFrameIndex else { return }
-                    roll.toggleAnchorFrame(idx)
-                    onFocusCanvas()
-                }
-
-                microActionButton(
-                    title: "Propagate",
-                    shortcut: nil,
-                    active: false,
-                    disabled: !canPropagate,
-                    tooltip: "Propagate this anchor frame's grade across its lighting session"
-                ) {
-                    guard let idx = activeFrameIndex else { return }
-                    roll.propagateAnchorToSession(idx)
-                    onFocusCanvas()
-                }
-
-                microActionButton(
-                    title: isTapToBalanceArmed ? "Tap…" : "Tap Bal",
-                    shortcut: nil,
-                    active: isTapToBalanceArmed,
-                    disabled: !hasActiveFrame || roll.isBusy,
-                    tooltip: "Arm Tap-to-Balance in 1-Up view: click a subject or neutral region to segment and balance"
-                ) {
-                    if let onToggleTapToBalance {
-                        onToggleTapToBalance()
                     } else {
-                        isTapToBalanceArmed.toggle()
+                        Menu("Mood") {
+                            ForEach(AutoGrade.MoodMode.uiCases) { mood in
+                                Button {
+                                    roll.autoGradeMoodMode = mood
+                                    onFocusCanvas()
+                                } label: {
+                                    HStack {
+                                        Text(mood.displayName)
+                                        if roll.autoGradeMoodMode == mood {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        }
                     }
-                    onFocusCanvas()
+
+                    Divider()
+
+                    Button {
+                        guard let idx = activeFrameIndex else { return }
+                        roll.toggleAnchorFrame(idx)
+                        onFocusCanvas()
+                    } label: {
+                        Text(isActiveAnchored ? "Unpin Session Anchor" : "Pin as Session Anchor")
+                    }
+                    .disabled(!hasActiveFrame || roll.isBusy)
+
+                    Button {
+                        guard let idx = activeFrameIndex else { return }
+                        roll.propagateAnchorToSession(idx)
+                        onFocusCanvas()
+                    } label: {
+                        Text("Propagate Anchor to Session")
+                    }
+                    .disabled(!canPropagate)
+
+                    Button {
+                        roll.recordTasteFeedbackForSelectedFrames()
+                        onFocusCanvas()
+                    } label: {
+                        Text("Learn Taste from Frame")
+                    }
+                    .disabled(!hasActiveFrame || roll.isBusy)
+                } label: {
+                    ZStack(alignment: .topTrailing) {
+                        Image(systemName: "ellipsis")
+                            .font(.system(size: 11, weight: .bold))
+                            .foregroundColor(BrutalTheme.ink)
+                            .frame(width: 24, height: 22)
+                            .background(BrutalTheme.surface2)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                    .stroke(BrutalTheme.border, lineWidth: 1.5)
+                            )
+                        if hasNonDefaultMode {
+                            Circle()
+                                .fill(BrutalTheme.accent)
+                                .frame(width: 6, height: 6)
+                                .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1))
+                                .offset(x: 2, y: -2)
+                        }
+                    }
+                    .contentShape(Rectangle())
                 }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("More Auto Grade tools (Ring-Around, Lab Director, Auto-Orient, Scope, Mood, Anchor)")
             }
 
-            if let status = roll.autoGradeStatusText, !status.isEmpty {
-                Text(status)
-                    .font(.system(size: 9, design: .monospaced))
-                    .foregroundColor(BrutalTheme.muted)
-                    .lineLimit(2)
-            }
-            if let tapStatus = roll.tapBalanceOverlayText, !tapStatus.isEmpty {
-                Text(tapStatus)
-                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
-                    .lineLimit(2)
-            }
-        }
-    }
-
-    private func microChoicePill(
-        label: String,
-        isSelected: Bool,
-        tooltip: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            Text(label)
-                .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
-                .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
-                .lineLimit(1)
-                .minimumScaleFactor(0.75)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, 3)
-                .padding(.vertical, 3)
-                .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface2)
+            // Compact active-mode chip only when non-default Scope/Mood/B&W Grade is active
+            if hasNonDefaultMode {
+                HStack(spacing: 4) {
+                    Text(nonDefaultModeLabel)
+                        .font(.system(size: 8.5, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.accentInk)
+                        .lineLimit(1)
+                    Button {
+                        roll.autoGradeScope = .all
+                        roll.autoGradeMoodMode = .natural
+                        roll.autoGradeBWGrade = .classic25
+                        onFocusCanvas()
+                    } label: {
+                        Image(systemName: "xmark")
+                            .font(.system(size: 7.5, weight: .black))
+                            .foregroundColor(BrutalTheme.accentInk.opacity(0.85))
+                    }
+                    .buttonStyle(.plain)
+                    .help("Reset Scope and Mood back to defaults")
+                }
+                .padding(.horizontal, 6)
+                .padding(.vertical, 2)
+                .background(BrutalTheme.accent.opacity(0.9))
                 .overlay(
                     RoundedRectangle(cornerRadius: 2.5)
-                        .stroke(isSelected ? BrutalTheme.border : BrutalTheme.tab, lineWidth: isSelected ? 1.5 : 1)
+                        .stroke(BrutalTheme.border, lineWidth: 1)
                 )
-                .contentShape(Rectangle())
+            }
+
+            // Quiet single-line status caption only when relevant
+            if let status = roll.autoGradeStatusText, !status.isEmpty {
+                Text(status)
+                    .font(.system(size: 9, weight: .medium, design: .monospaced))
+                    .foregroundColor(BrutalTheme.muted)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+            }
         }
-        .buttonStyle(.plain)
         .transaction { $0.animation = nil }
-        .help(tooltip)
     }
 
-    private func microActionButton(
-        title: String,
-        shortcut: String?,
-        active: Bool,
-        disabled: Bool,
-        tooltip: String,
-        action: @escaping () -> Void
-    ) -> some View {
-        Button(action: action) {
-            HStack(spacing: 3) {
-                Text(title)
-                    .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundColor(disabled ? BrutalTheme.muted : (active ? BrutalTheme.accentInk : BrutalTheme.ink))
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.78)
-                if let shortcut {
-                    Text(shortcut)
-                        .font(.system(size: 8, weight: .semibold, design: .monospaced))
-                        .foregroundColor(disabled ? BrutalTheme.muted.opacity(0.65) : (active ? BrutalTheme.accentInk.opacity(0.78) : BrutalTheme.muted))
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, 4)
-            .padding(.vertical, 3.5)
-            .background(disabled ? BrutalTheme.surface2 : (active ? BrutalTheme.accent : BrutalTheme.surface))
-            .overlay(
-                RoundedRectangle(cornerRadius: 2.5)
-                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: active && !disabled ? 1.5 : 1)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .transaction { $0.animation = nil }
-        .help(tooltip)
+    private var nonDefaultModeLabel: String {
+        var parts: [String] = []
+        if roll.autoGradeScope != .all { parts.append(roll.autoGradeScope.displayName) }
+        if !roll.film.isGrey && roll.autoGradeMoodMode != .natural { parts.append(roll.autoGradeMoodMode.displayName) }
+        if roll.film.isGrey && roll.autoGradeBWGrade != .classic25 { parts.append(roll.autoGradeBWGrade.displayName) }
+        return parts.joined(separator: " · ")
     }
 }
 
@@ -474,7 +428,7 @@ public struct AutoGradeDiagnosisPillView: View {
                     )
                 }
 
-                if hasEVShift {
+                if hasEVShift && !diagnosis.summary.contains("EV") {
                     pillTag(
                         AutoGradeUIHelpers.formatEVShift(diagnosis.estimatedEVShift),
                         bg: BrutalTheme.surface2,
@@ -482,11 +436,11 @@ public struct AutoGradeDiagnosisPillView: View {
                     )
                 }
 
-                if let cctText {
+                if let cctText, diagnosis.summary.range(of: #"\d+K"#, options: .regularExpression) == nil {
                     pillTag(cctText, bg: BrutalTheme.surface2, fg: BrutalTheme.muted)
                 }
 
-                if diagnosis.skinProtected {
+                if diagnosis.skinProtected && !diagnosis.summary.localizedCaseInsensitiveContains("skin") {
                     pillTag("SKIN", bg: BrutalTheme.ok.opacity(0.22), fg: BrutalTheme.ink)
                 }
 
@@ -555,7 +509,7 @@ public struct AutoGradeDiagnosisPillView: View {
                     pillTag(String(format: "AGE %.2f", diagnosis.filmAgingScore), bg: BrutalTheme.warn.opacity(0.25), fg: BrutalTheme.ink)
                 }
                 if let deltaE = diagnosis.closedLoopResidualDeltaE, deltaE.isFinite {
-                    pillTag(String(format: "ΔE %.2f", deltaE), bg: BrutalTheme.surface2, fg: BrutalTheme.ink)
+                    pillTag(String(format: "ΔE %.1f", deltaE * 100.0), bg: BrutalTheme.surface2, fg: BrutalTheme.ink)
                 }
             }
 

@@ -386,7 +386,7 @@ public final class RollManager: ObservableObject {
     @Published public var autoGradeScope: AutoGrade.AutoGradeScope = .all
     @Published public var autoGradeUseVision: Bool = true
     @Published public var autoGradeUseLabDirector: Bool = true
-    @Published public var autoGradeEnableLabLookDNA: Bool = true
+    @Published public var autoGradeEnableLabLookDNA: Bool = false
     @Published public var autoGradePersonalTasteEnabled: Bool = true
     @Published public var autoGradeDiagnoses: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
     @Published public var autoGradeAnchorFrames: Set<Int> = []
@@ -404,6 +404,8 @@ public final class RollManager: ObservableObject {
     @Published public var learnedTasteSummary: AutoGrade.TasteProfileSummary = .empty
     @Published public var autoGradeStatusText: String? = nil
     @Published public var lastAutoGradeResults: [Int: AutoGrade.Result] = [:]
+    var recordedTasteAdjusts: [Int: Adjust] = [:]
+    var recordedTasteSessionGen: UInt64? = nil
 
     public var effectivePreviewICE: Bool {
         useICE && (meta?.ir == true)
@@ -3168,6 +3170,7 @@ public final class RollManager: ObservableObject {
                     self.isExporting = false
                     self.exportProgressStep = "Export complete"
                     self.exportProgressFraction = 1.0
+                    self.recordTasteFeedbackForAutoGradedRoll()
                     self.onExportComplete?()
                 }
             } catch PakonImageError.cancelled {

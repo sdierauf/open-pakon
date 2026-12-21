@@ -449,7 +449,7 @@ extension AutoGrade {
             scope: AutoGradeScope = .all,
             useClosedLoop: Bool = true,
             useSessionGraph: Bool = true,
-            useLabLookDNA: Bool = true,
+            useLabLookDNA: Bool = false,
             filmPhysics: FilmPhysicsInput? = nil,
             tasteBias: TasteBias? = nil,
             anchorFrameIndices: [Int] = []
@@ -561,17 +561,20 @@ extension AutoGrade {
         public var sessionAssignments: [Int: Int]
         public var rollSummary: AutoGradeDiagnosis?
         public var labDirectorNotes: String?
+        public var sessionSummary: AutoGradeSessionSummary?
 
         public init(
             results: [Int: AutoGradeResultV2] = [:],
             sessionAssignments: [Int: Int] = [:],
             rollSummary: AutoGradeDiagnosis? = nil,
-            labDirectorNotes: String? = nil
+            labDirectorNotes: String? = nil,
+            sessionSummary: AutoGradeSessionSummary? = nil
         ) {
             self.results = results
             self.sessionAssignments = sessionAssignments
             self.rollSummary = rollSummary
             self.labDirectorNotes = labDirectorNotes
+            self.sessionSummary = sessionSummary
         }
     }
 

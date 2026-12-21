@@ -253,7 +253,7 @@ public enum ICC {
         case .frontier:
             return LabLookDNA(
                 contrast: 0.22, toe: -0.06, shoulder: 0.10, midLift: -0.015,
-                shA: -2.8, shB: -1.8, midA: 0.8, midB: 2.8, hiA: 0.3, hiB: 1.0,
+                shA: -0.8, shB: -0.9, midA: 0.8, midB: 2.8, hiA: 0.3, hiB: 1.0,
                 chromaScale: 0.10, skinPeachA: 0.5, skinPeachB: 0.8, greenTwist: 0.06
             )
         case .noritsu:

@@ -323,20 +323,18 @@ extension RollManager {
                     )
                 }
 
-                // WS-1: Roll lighting-session clustering summary
-                let sessionSummary = AutoGrade.buildSessionSummary(frames: frameInputs, options: options)
-                var sessionByFrame: [Int: Int] = [:]
-                for cluster in sessionSummary.sessions {
-                    for frameIdx in cluster.frameIndices {
-                        sessionByFrame[frameIdx] = cluster.sessionID
-                    }
-                }
-
                 // Route B&W -> WS-4 BWZoneSystem, Slide -> WS-4 SlideAutoGrade, Color Neg -> WS-1 AutoGrade.solveV2
+                // Reuse solveV2's built-in sessionSummary on color-neg rolls to avoid running ColorConstancy + RollSessionGraph twice.
+                let sessionSummary: AutoGrade.AutoGradeSessionSummary
                 var solvedResults: [Int: AutoGrade.AutoGradeResultV2] = [:]
                 solvedResults.reserveCapacity(frameInputs.count)
 
                 if isGrey {
+                    sessionSummary = AutoGrade.buildSessionSummary(frames: frameInputs, options: options)
+                    var sessionByFrame: [Int: Int] = [:]
+                    for cluster in sessionSummary.sessions {
+                        for frameIdx in cluster.frameIndices { sessionByFrame[frameIdx] = cluster.sessionID }
+                    }
                     for input in frameInputs {
                         let zoneMetrics = input.image.map { BWZoneMetrics.compute(from: $0) }
                         var v2 = BWZoneSystem.solve(
@@ -352,6 +350,11 @@ extension RollManager {
                         solvedResults[input.index] = v2
                     }
                 } else if isSlide {
+                    sessionSummary = AutoGrade.buildSessionSummary(frames: frameInputs, options: options)
+                    var sessionByFrame: [Int: Int] = [:]
+                    for cluster in sessionSummary.sessions {
+                        for frameIdx in cluster.frameIndices { sessionByFrame[frameIdx] = cluster.sessionID }
+                    }
                     for input in frameInputs {
                         var v2 = SlideAutoGrade.solve(
                             stats: input.stats,
@@ -367,6 +370,7 @@ extension RollManager {
                 } else {
                     let v2Output = AutoGrade.solveV2(frames: frameInputs, options: options)
                     solvedResults = v2Output.results
+                    sessionSummary = v2Output.sessionSummary ?? AutoGrade.AutoGradeSessionSummary(sessions: [])
                 }
 
                 var statsByFrame: [Int: AutoGrade.FrameStats] = [:]
@@ -407,9 +411,14 @@ extension RollManager {
 
                     self.autoGradeDiagnoses = newDiagnoses
                     self.autoGradeSessionSummary = sessionSummary
+                    if self.recordedTasteSessionGen != self.rollSessionGen {
+                        self.recordedTasteAdjusts.removeAll()
+                        self.recordedTasteSessionGen = self.rollSessionGen
+                    }
                     var mergedLast = self.lastAutoGradeResults
                     for (idx, res) in rawResults {
                         mergedLast[idx] = res
+                        self.recordedTasteAdjusts.removeValue(forKey: idx)
                     }
                     self.lastAutoGradeResults = mergedLast
 
@@ -1059,23 +1068,31 @@ extension RollManager {
 
     public func resetLearnedTasteProfile() {
         tasteStore.reset()
+        recordedTasteAdjusts.removeAll()
         learnedTasteSummary = .empty
         autoGradeStatusText = "Cleared Personal Lab Tech taste profile"
     }
 
     public func recordTasteFeedbackForSelectedFrames() {
+        if recordedTasteSessionGen != rollSessionGen {
+            recordedTasteAdjusts.removeAll()
+            recordedTasteSessionGen = rollSessionGen
+        }
         let stock = resolvedStockIdentity()
         var recorded = 0
         for idx in selectedFrameIndices.sorted() where frameEdits.indices.contains(idx) {
+            guard !frameEdits[idx].skip else { continue }
             guard let base = lastAutoGradeResults[idx] else { continue }
             let finalAdj = frameEdits[idx].adjust
             guard Self.adjustDiffersFromAutoGrade(finalAdj, base: base) else { continue }
+            guard recordedTasteAdjusts[idx] != finalAdj else { continue }
             tasteStore.recordFeedback(
                 stockKey: stock.key,
                 displayName: stock.displayName,
                 autoGrade: base,
                 finalAdjust: finalAdj
             )
+            recordedTasteAdjusts[idx] = finalAdj
             recorded += 1
         }
         learnedTasteSummary = tasteStore.summary()
@@ -1086,13 +1103,43 @@ extension RollManager {
         }
     }
 
+    /// Silently records Personal Lab Tech taste feedback for any user-tweaked, non-skipped auto-graded frames
+    /// in the current roll, deduplicating repeated exports of unchanged adjustments.
+    public func recordTasteFeedbackForAutoGradedRoll() {
+        guard autoGradePersonalTasteEnabled else { return }
+        if recordedTasteSessionGen != rollSessionGen {
+            recordedTasteAdjusts.removeAll()
+            recordedTasteSessionGen = rollSessionGen
+        }
+        let stock = resolvedStockIdentity()
+        var recorded = 0
+        for (idx, base) in lastAutoGradeResults where frameEdits.indices.contains(idx) {
+            guard !frameEdits[idx].skip else { continue }
+            let finalAdj = frameEdits[idx].adjust
+            guard Self.adjustDiffersFromAutoGrade(finalAdj, base: base) else { continue }
+            guard recordedTasteAdjusts[idx] != finalAdj else { continue }
+            tasteStore.recordFeedback(
+                stockKey: stock.key,
+                displayName: stock.displayName,
+                autoGrade: base,
+                finalAdjust: finalAdj
+            )
+            recordedTasteAdjusts[idx] = finalAdj
+            recorded += 1
+        }
+        if recorded > 0 {
+            learnedTasteSummary = tasteStore.summary()
+        }
+    }
+
     public func setAutoGradeSettings(
         moodMode: AutoGrade.MoodMode? = nil,
         bwGrade: BWGrade? = nil,
         useVision: Bool? = nil,
         useLabDirector: Bool? = nil,
         enableLabLookDNA: Bool? = nil,
-        personalTasteEnabled: Bool? = nil
+        personalTasteEnabled: Bool? = nil,
+        persist: Bool = true
     ) {
         if let moodMode { autoGradeMoodMode = moodMode }
         if let bwGrade { autoGradeBWGrade = bwGrade }
@@ -1101,18 +1148,20 @@ extension RollManager {
         if let enableLabLookDNA { autoGradeEnableLabLookDNA = enableLabLookDNA }
         if let personalTasteEnabled { autoGradePersonalTasteEnabled = personalTasteEnabled }
 
-        var s = settingsStore.loadSettings()
-        s.autoGradeFlavor = autoGradeFlavor.rawValue
-        s.autoGradeMoodMode = autoGradeMoodMode.rawValue
-        s.autoGradeBWGrade = autoGradeBWGrade.rawValue
-        s.autoGradeUseVision = autoGradeUseVision
-        s.autoGradeUseLabDirector = autoGradeUseLabDirector
-        s.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
-        s.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
-        do {
-            try settingsStore.saveSettings(s)
-        } catch {
-            AppLogger.shared.error("Failed to save Auto Grade settings: \(error.localizedDescription)", category: "image")
+        if persist {
+            var s = settingsStore.loadSettings()
+            s.autoGradeFlavor = autoGradeFlavor.rawValue
+            s.autoGradeMoodMode = autoGradeMoodMode.rawValue
+            s.autoGradeBWGrade = autoGradeBWGrade.rawValue
+            s.autoGradeUseVision = autoGradeUseVision
+            s.autoGradeUseLabDirector = autoGradeUseLabDirector
+            s.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
+            s.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
+            do {
+                try settingsStore.saveSettings(s)
+            } catch {
+                AppLogger.shared.error("Failed to save Auto Grade settings: \(error.localizedDescription)", category: "image")
+            }
         }
 
         if personalTasteEnabled == true {

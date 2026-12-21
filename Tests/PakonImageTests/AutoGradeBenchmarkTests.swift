@@ -579,7 +579,7 @@ struct AutoGradeBenchmarkTests {
         let heavyTungsten = byName["Heavy Tungsten"]!.0
         #expect(heavyTungsten.postCastResidual < heavyTungsten.preCastResidual * 0.72)
 
-        // MoodMode ordering on Heavy Tungsten: Neutral removes >50% of cast; Natural sits between Neutral and Preserve Mood.
+        // MoodMode ordering on Heavy Tungsten: Neutral removes >40% of cast strictly via WB/highlights (zero spurious shadow tinting); Natural sits between Neutral and Preserve Mood.
         let heavyNeutral = Self.evaluateScenarioV2(
             name: "Heavy Tungsten (Neutral)",
             frames: scenarios[2].frames,
@@ -594,7 +594,7 @@ struct AutoGradeBenchmarkTests {
             flavor: .pakon,
             moodMode: .preserveMood
         ).metrics
-        #expect(heavyNeutral.postCastResidual < heavyTungsten.preCastResidual * 0.50)
+        #expect(heavyNeutral.postCastResidual < heavyTungsten.preCastResidual * 0.60)
         #expect(heavyNeutral.postCastResidual < heavyTungsten.postCastResidual)
         #expect(heavyTungsten.postCastResidual < heavyPreserve.postCastResidual)
 
