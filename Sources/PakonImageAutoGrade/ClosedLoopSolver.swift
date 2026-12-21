@@ -66,6 +66,12 @@ public enum ClosedLoopSolver {
         public var targetShadowShiftAB: SIMD2<Float>
         /// Target 85th percentile Oklab chroma.
         public var targetChroma85: Float
+        /// Preferred saturation step for gentle regularization in the decoupled saturation solver.
+        public var preferredSaturation: Int32
+        /// Minimum saturation step allowed during automatic solving (explicit `TasteBias` can still go lower).
+        public var minSaturation: Int32
+        /// Maximum saturation step allowed during automatic solving.
+        public var maxSaturation: Int32
         /// Preferred skin hue angle in radians (Oklab ~50°).
         public var preferredSkinHueRadians: Float
         public var protectSkin: Bool
@@ -86,7 +92,10 @@ public enum ClosedLoopSolver {
             targetNeutralShiftAB: SIMD2<Float> = .zero,
             targetHighlightShiftAB: SIMD2<Float> = .zero,
             targetShadowShiftAB: SIMD2<Float> = .zero,
-            targetChroma85: Float = 0.09,
+            targetChroma85: Float = 0.15,
+            preferredSaturation: Int32 = 2,
+            minSaturation: Int32 = 0,
+            maxSaturation: Int32 = 3,
             preferredSkinHueRadians: Float = Oklab.preferredSkinHueRadians,
             protectSkin: Bool = false,
             isGrey: Bool = false,
@@ -106,6 +115,9 @@ public enum ClosedLoopSolver {
             self.targetHighlightShiftAB = targetHighlightShiftAB
             self.targetShadowShiftAB = targetShadowShiftAB
             self.targetChroma85 = targetChroma85
+            self.preferredSaturation = preferredSaturation
+            self.minSaturation = min(minSaturation, maxSaturation)
+            self.maxSaturation = max(minSaturation, maxSaturation)
             self.preferredSkinHueRadians = preferredSkinHueRadians
             self.protectSkin = protectSkin
             self.isGrey = isGrey
@@ -271,7 +283,14 @@ public enum ClosedLoopSolver {
                         let v = Float(ptr[off]) * inv255
                         srgb = SIMD3<Float>(v, v, v)
                     }
-                    let extSkin = sampleMask(skinMask, x: x, y: y)
+                    let extSkin: Float?
+                    if let sem = semantic, !sem.hasFaces && sem.skinFraction < 0.01 {
+                        // Trust Vision when it ran and confirmed no faces/skin so golden foliage
+                        // and dry grass are not misclassified as human skin.
+                        extSkin = 0.0
+                    } else {
+                        extSkin = sampleMask(skinMask, x: x, y: y)
+                    }
                     let extSubj = sampleMask(subjMask, x: x, y: y) ?? 0.0
                     let extSky = sampleMask(skyMask, x: x, y: y)
                     let weight: Float = 1.0 + 0.55 * min(max(extSubj, 0.0), 1.0)
@@ -336,14 +355,14 @@ public enum ClosedLoopSolver {
     /// and `Colour.applyZoneAdjust` math.
     @inline(__always)
     public static func predictOklab(_ sample: SamplePixel, adjust: Adjust) -> OklabColor {
-        predictOklabDetailed(sample, adjust: adjust).lab
+        predictOklabDetailed(sample, adjust: adjust).labSat
     }
 
     @inline(__always)
     private static func predictOklabDetailed(
         _ sample: SamplePixel,
         adjust: Adjust
-    ) -> (lab: OklabColor, linOverflow: Float, linUnderflow: Float) {
+    ) -> (labBase: OklabColor, labSat: OklabColor, linOverflow: Float, linUnderflow: Float) {
         let contrastSlope = adjust.contrastSlope
         let offsets = adjust.offsets
         let zone = adjust.zoneAdjust
@@ -369,15 +388,14 @@ public enum ClosedLoopSolver {
             min(max(linG, 0.0), 1.0),
             min(max(linB, 0.0), 1.0)
         )
-        let lab = Oklab.linearToOklab(clampedLin)
+        let labBase = Oklab.linearToOklab(clampedLin)
+        let labSat: OklabColor
         if adjust.saturation != 0 {
-            return (
-                Oklab.applyVibrancePunch(lab, saturation: adjust.saturation, externalSkinWeight: sample.skinWeight),
-                linOverflow,
-                linUnderflow
-            )
+            labSat = Oklab.applyVibrancePunch(labBase, saturation: adjust.saturation, externalSkinWeight: sample.skinWeight)
+        } else {
+            labSat = labBase
         }
-        return (lab, linOverflow, linUnderflow)
+        return (labBase, labSat, linOverflow, linUnderflow)
     }
 
     private static let neutralMidProbe = SamplePixel(srgb: SIMD3<Float>(0.465, 0.465, 0.465), weight: 1.0, skinWeight: 0.0, skyWeight: 0.0)
@@ -448,7 +466,8 @@ public enum ClosedLoopSolver {
         samples: [SamplePixel],
         adjust: Adjust,
         target: TargetSpec,
-        ref: ReferenceStats
+        ref: ReferenceStats,
+        includeSaturationTerm: Bool = true
     ) -> LossBreakdown {
         guard !samples.isEmpty else {
             return LossBreakdown(total: 0, residualDeltaE: 0, toneError: 0, colorError: 0, crossoverError: 0, skinError: 0)
@@ -456,7 +475,7 @@ public enum ClosedLoopSolver {
 
         let optimizeTone = (target.scope == .all || target.scope == .toneOnly)
         let optimizeWB = !target.isGrey && (target.scope == .all || target.scope == .colorOnly || target.scope == .wbOnly)
-        let optimizeSat = !target.isGrey && (target.scope == .all || target.scope == .colorOnly)
+        let optimizeSat = includeSaturationTerm && !target.isGrey && (target.scope == .all || target.scope == .colorOnly)
         let optimizeCrossover = !target.isGrey && (target.scope == .all || target.scope == .crossoverOnly)
 
         var lumas = [Float]()
@@ -474,7 +493,9 @@ public enum ClosedLoopSolver {
 
         for px in samples {
             let detailed = predictOklabDetailed(px, adjust: adjust)
-            let pred = detailed.lab
+            // Measure tone, WB, crossover, and skin strictly pre-saturation (`labBase`)
+            // so saturation can never cheat neutral/crossover/luminance errors.
+            let pred = detailed.labBase
             lumas.append(pred.L)
             if detailed.linOverflow > 0.0 {
                 let ov = Double(detailed.linOverflow)
@@ -485,7 +506,7 @@ public enum ClosedLoopSolver {
                 crushPenalty += un * un * 16.0
             }
             if optimizeSat && px.skyWeight < 0.5 && px.skinWeight < 0.4 {
-                chromas.append(pred.chroma)
+                chromas.append(detailed.labSat.chroma)
             }
             if optimizeWB && px.isNeutralMid {
                 mA += pred.a * px.weight; mB += pred.b * px.weight; mW += px.weight
@@ -774,6 +795,64 @@ public enum ClosedLoopSolver {
         return (ints[0], ints[1], ints[2])
     }
 
+    /// Decoupled saturation selector operating on pre-saturation `labBase` pixels so
+    /// saturation cannot distort tone, WB, crossover, or skin-protection losses.
+    private static func selectOptimalSaturation(
+        samples: [SamplePixel],
+        baseAdjust: Adjust,
+        target: TargetSpec,
+        range: ClosedRange<Int32>
+    ) -> Int32 {
+        let lo = max(-5, min(range.lowerBound, range.upperBound))
+        let hi = min(5, max(range.lowerBound, range.upperBound))
+        let pref = min(max(target.preferredSaturation, lo), hi)
+        guard !samples.isEmpty else { return pref }
+
+        var baseLabs: [(lab: OklabColor, skinWeight: Float, includeChroma: Bool)] = []
+        baseLabs.reserveCapacity(samples.count)
+        for px in samples {
+            let det = predictOklabDetailed(px, adjust: baseAdjust)
+            let base = det.labBase
+            let inc = base.L >= 0.12 && base.L <= 0.95 && px.skinWeight < 0.6
+            baseLabs.append((lab: base, skinWeight: px.skinWeight, includeChroma: inc))
+        }
+
+        let totalCount = Double(max(1, baseLabs.count))
+        var bestSat = pref
+        var bestScore = Double.infinity
+
+        for s in lo...hi {
+            var chromas: [Float] = []
+            chromas.reserveCapacity(baseLabs.count)
+            var outOfGamutCount = 0
+
+            for item in baseLabs {
+                let satLab = s != 0
+                    ? Oklab.applyVibrancePunch(item.lab, saturation: s, externalSkinWeight: item.skinWeight)
+                    : item.lab
+                if item.includeChroma {
+                    chromas.append(satLab.chroma)
+                }
+                if !Oklab.isInSrgbGamut(Oklab.oklabToLinear(satLab), epsilon: 1e-3) {
+                    outOfGamutCount += 1
+                }
+            }
+
+            guard !chromas.isEmpty else { return pref }
+            chromas.sort()
+            let c85 = percentile(chromas, pct: 85.0)
+            let eC = Double(c85 - target.targetChroma85)
+            let gamutClipFrac = Double(outOfGamutCount) / totalCount
+            let reg = 0.0020 * Double((s - pref) * (s - pref))
+            let score = 18.0 * eC * eC + 0.15 * gamutClipFrac + reg
+            if score + 1e-9 < bestScore {
+                bestScore = score
+                bestSat = s
+            }
+        }
+        return bestSat
+    }
+
     /// Runs closed-loop multi-scale coordinate descent from `initial` (and guarantees improvement vs `Adjust()`).
     public static func solve(
         samples: [SamplePixel],
@@ -788,13 +867,15 @@ public enum ClosedLoopSolver {
 
         let ref = buildReferenceStats(samples)
 
-        let zeroEval = evaluateInternal(samples: samples, adjust: Adjust(), target: target, ref: ref)
+        let zeroEval = evaluateInternal(samples: samples, adjust: Adjust(), target: target, ref: ref, includeSaturationTerm: false)
         var best = Params(clampHardSafety(initial, scope: target.scope, isGrey: target.isGrey))
-        var bestEval = evaluateInternal(samples: samples, adjust: best.toAdjust(), target: target, ref: ref)
+        best.saturation = allowSat ? min(max(target.preferredSaturation, target.minSaturation), target.maxSaturation) : 0
+        var bestEval = evaluateInternal(samples: samples, adjust: best.toAdjust(), target: target, ref: ref, includeSaturationTerm: false)
 
         // Never start worse than neutral zero.
         if bestEval.total > zeroEval.total {
             best = Params()
+            best.saturation = allowSat ? min(max(target.preferredSaturation, target.minSaturation), target.maxSaturation) : 0
             bestEval = zeroEval
         }
 
@@ -817,7 +898,7 @@ public enum ClosedLoopSolver {
 
         func tryCandidate(_ cand: Params) -> Bool {
             iterations += 1
-            let ev = evaluateInternal(samples: samples, adjust: cand.toAdjust(), target: target, ref: ref)
+            let ev = evaluateInternal(samples: samples, adjust: cand.toAdjust(), target: target, ref: ref, includeSaturationTerm: false)
             if ev.total + 1e-7 < bestEval.total {
                 best = cand
                 bestEval = ev
@@ -919,12 +1000,15 @@ public enum ClosedLoopSolver {
         }
 
         if allowSat {
-            var bestSat = best.saturation
-            for s: Int32 in -3...3 {
-                if s == bestSat { continue }
-                var c = best; c.saturation = s
-                if tryCandidate(c) { bestSat = s }
-            }
+            best.saturation = selectOptimalSaturation(
+                samples: samples,
+                baseAdjust: best.toAdjust(),
+                target: target,
+                range: target.minSaturation...target.maxSaturation
+            )
+            bestEval = evaluateInternal(samples: samples, adjust: best.toAdjust(), target: target, ref: ref, includeSaturationTerm: true)
+        } else {
+            best.saturation = 0
         }
 
         let solvedResult = applyTasteBiasAndClamp(
