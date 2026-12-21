@@ -13,4 +13,4 @@ jobs:
       - name: Run Swift test suite
         run: make test
       - name: Build release Pakon.app bundle
-        run: make build
+        run: make release

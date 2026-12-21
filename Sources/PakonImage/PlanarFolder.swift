@@ -1,6 +1,5 @@
 import Foundation
 import PakonProto
-import PakonScan
 
 public enum PlanarFolder {
     private static let rawExts: Set<String> = [

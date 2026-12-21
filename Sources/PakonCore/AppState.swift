@@ -393,26 +393,12 @@ public final class AppState: ObservableObject {
         refreshWorkDirListings()
     }
 
-    nonisolated private static let exportFormatSubdirs = ["jpeg", "tiff", "raw", "nlp", "raw_tiff", "planar"]
-    nonisolated private static let exportFormatSubdirSet: Set<String> = Set(exportFormatSubdirs)
-
     nonisolated private static func isSkippableWorkSubdir(_ url: URL) -> Bool {
-        let name = url.lastPathComponent
-        let lower = name.lowercased()
-        return name.hasPrefix(".") ||
-            lower == "calcache" ||
-            url.pathExtension.lowercased() == "app" ||
-            exportFormatSubdirSet.contains(lower)
+        WorkDirPaths.isSkippableWorkSubdir(url)
     }
 
     nonisolated static func nestedRollFolder(for rawURL: URL, in workDir: URL) -> URL? {
-        let workPath = workDir.resolvingSymlinksInPath().standardizedFileURL.path
-        let resolvedParent = rawURL.resolvingSymlinksInPath().standardizedFileURL.deletingLastPathComponent()
-        let grandParentPath = resolvedParent.deletingLastPathComponent().path
-        guard resolvedParent.path != workPath, grandParentPath == workPath else { return nil }
-        let parent = rawURL.standardizedFileURL.deletingLastPathComponent()
-        guard !isSkippableWorkSubdir(parent) else { return nil }
-        return parent
+        WorkDirPaths.nestedRollFolder(for: rawURL, in: workDir)
     }
 
     public func rollDisplayName(for url: URL, isPlanar: Bool = false) -> String {
@@ -460,7 +446,7 @@ public final class AppState: ObservableObject {
         let hasContactSheet = fm.fileExists(atPath: csURL.path, isDirectory: &csIsDir) && !csIsDir.boolValue
 
         var presentSubdirs: [(name: String, url: URL)] = []
-        for sub in exportFormatSubdirs {
+        for sub in WorkDirPaths.exportFormatSubdirs {
             let subURL = url.appendingPathComponent(sub)
             var subIsDir: ObjCBool = false
             if fm.fileExists(atPath: subURL.path, isDirectory: &subIsDir), subIsDir.boolValue {

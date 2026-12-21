@@ -15,13 +15,14 @@ OpenPakon is a native macOS 14+ workstation for **Kodak Pakon F-135** and **F-13
 From the repository root:
 
 ```bash
-make            # Build release dist/macos/Pakon.app
+make            # Build optimized dist/macos/Pakon.app (fast incremental -O)
+make release    # Build full WMO release dist/macos/Pakon.app
 make run        # Build and open Pakon.app
 make install    # Build and copy to /Applications/Pakon.app
 make test       # Run the Swift test suite
 ```
 
-You can also override the version string with `make VERSION=0.2.0`.
+You can also override the version string with `make VERSION=0.2.0` or the build config with `make CONFIG=release` / `CONFIG=debug`.
 
 ### Work Folder & Roll Organization
 By default, OpenPakon stores scans and looks for rolls in `~/pakon` (changeable anytime from **Home** or **Settings**).

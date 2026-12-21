@@ -1,11 +1,20 @@
 VERSION ?= 0.1.0
+CONFIG  ?= fast
 APP     := dist/macos/Pakon.app
 
-.PHONY: build run install test test-release clean help
+.PHONY: build release debug run install test test-release clean help
 
-## Build release Pakon.app bundle (default)
+## Build optimized Pakon.app bundle (default: fast incremental -O)
 build:
-	@packaging/macos/build.sh "$(VERSION)"
+	@PAKON_BUILD_CONFIG="$(CONFIG)" packaging/macos/build.sh "$(VERSION)"
+
+## Build full WMO release Pakon.app bundle
+release:
+	@PAKON_BUILD_CONFIG=release packaging/macos/build.sh "$(VERSION)"
+
+## Build unoptimized debug Pakon.app bundle
+debug:
+	@PAKON_BUILD_CONFIG=debug packaging/macos/build.sh "$(VERSION)"
 
 ## Build and launch Pakon.app
 run: build
@@ -31,7 +40,9 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  make               Build release dist/macos/Pakon.app (VERSION=$(VERSION))"
+	@echo "  make               Build dist/macos/Pakon.app (VERSION=$(VERSION), CONFIG=$(CONFIG); fast incremental -O)"
+	@echo "  make release       Build full WMO release dist/macos/Pakon.app"
+	@echo "  make debug         Build unoptimized debug dist/macos/Pakon.app"
 	@echo "  make run           Build and launch Pakon.app"
 	@echo "  make install       Build and copy Pakon.app to /Applications"
 	@echo "  make test          Run Swift test suite (debug)"

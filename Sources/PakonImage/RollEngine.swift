@@ -2,43 +2,7 @@ import Foundation
 import CoreGraphics
 import PakonProto
 import PakonSidecar
-import PakonScan
 
-public enum ColorEngineKind: String, Codable, CaseIterable, Sendable, Hashable {
-    case psi3
-    case psi3premium
-    case psi24
-
-    public var displayName: String {
-        switch self {
-        case .psi3: return "PSI 3"
-        case .psi3premium: return "PSI 3 Premium"
-        case .psi24: return "PSI 2.4"
-        }
-    }
-
-    public var about: String {
-        switch self {
-        case .psi3: return "Scene balance per frame. Same as TLX with Color Correction and Scene Balance on."
-        case .psi3premium: return "Contrast and range fitted to each frame."
-        case .psi24: return "Better for non traditional rolls like Phoenix or expired film."
-        }
-    }
-
-    public var rpdProfileFilename: String {
-        switch self {
-        case .psi3, .psi3premium: return "rpd.pf"
-        case .psi24: return "rpd_24.pf"
-        }
-    }
-
-    public var rpdTableResource: String {
-        switch self {
-        case .psi3, .psi3premium: return "rpd.srgb52.u8"
-        case .psi24: return "rpd_24.srgb52.u8"
-        }
-    }
-}
 
 public struct EngineInfo: Codable, Equatable, Sendable {
     public var id: String
@@ -48,86 +12,6 @@ public struct EngineInfo: Codable, Equatable, Sendable {
     public var reason: String?
 }
 
-public struct RollEnv: Sendable {
-    public var repoRoot: URL
-    public var tempDir: URL
-    public var eepromDir: URL?
-    public var rowLayout: RowLayout?
-    public var noFlat: Bool
-    public var useSba: Bool
-    public var useFalloff: Bool
-    public var useNra: Bool
-    public var useCitras: Bool
-    public var usePfd: Bool
-    public var psi3Ebp: Bool
-    public var ebpNoise: Bool
-    public var preferGPU: Bool
-
-    public init(
-        repoRoot: URL,
-        tempDir: URL,
-        eepromDir: URL? = nil,
-        rowLayout: RowLayout? = nil,
-        noFlat: Bool = false,
-        useSba: Bool = true,
-        useFalloff: Bool = true,
-        useNra: Bool = true,
-        useCitras: Bool = true,
-        usePfd: Bool = true,
-        psi3Ebp: Bool = false,
-        ebpNoise: Bool = true,
-        preferGPU: Bool = true
-    ) {
-        self.repoRoot = repoRoot
-        self.tempDir = tempDir
-        self.eepromDir = eepromDir
-        self.rowLayout = rowLayout
-        self.noFlat = noFlat
-        self.useSba = useSba
-        self.useFalloff = useFalloff
-        self.useNra = useNra
-        self.useCitras = useCitras
-        self.usePfd = usePfd
-        self.psi3Ebp = psi3Ebp
-        self.ebpNoise = ebpNoise
-        self.preferGPU = preferGPU
-    }
-
-    public var profilesDir: URL { repoRoot.appendingPathComponent("profiles") }
-    public var anselDir: URL { repoRoot.appendingPathComponent("oem/ansel") }
-    public var resourcesDir: URL { repoRoot.appendingPathComponent("resources") }
-
-    public static func archives(in root: URL) -> [URL] {
-        guard let entries = try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey]) else {
-            return []
-        }
-        return entries.filter { u in
-            let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
-            guard isDir else { return false }
-            let fm = FileManager.default
-            return fm.fileExists(atPath: u.appendingPathComponent("eeprom_0x52_sectionA_primary.bin").path)
-                || fm.fileExists(atPath: u.appendingPathComponent("eeprom_0x52_sectionA_backup.bin").path)
-                || fm.fileExists(atPath: u.appendingPathComponent("0.bin").path)
-        }.sorted { $0.lastPathComponent > $1.lastPathComponent }
-    }
-
-    public static func archiveSerial(of dir: URL) -> UInt64? {
-        let data = EepromLayout.loadDir(dir)
-        let decoded = EepromLayout.decode(data)
-        guard decoded.decodable else { return nil }
-        return UInt64(decoded.serial)
-    }
-
-    public static func findEepromDir(eepromRoot: URL, connectedSerial: UInt64? = nil) -> URL? {
-        let dirs = archives(in: eepromRoot)
-        guard !dirs.isEmpty else { return nil }
-        if let serial = connectedSerial,
-           let matched = dirs.first(where: { archiveSerial(of: $0) == serial }) {
-            return matched
-        }
-        return dirs.first
-    }
-}
 
 public struct RollMeta: Codable, Equatable {
     public var ribbon: URL
@@ -270,16 +154,6 @@ public struct FrameCrop: Codable, Equatable, Sendable {
     }
 }
 
-public enum ExportFormat: String, Codable, CaseIterable, Sendable, Hashable {
-    case jpeg
-    case tiff
-    case raw
-    case nlp
-    case rawTiff = "raw_tiff"
-    case planar
-    case contact
-}
-
 public struct ExportRequest {
     public var ribbonURL: URL
     public var irRibbonURL: URL?
@@ -394,33 +268,6 @@ public struct OemData {
     public let table: Table3D
 }
 
-internal final class LruCache<Key: Hashable, Value> {
-    private let capacity: Int
-    private var dict: [Key: Value] = [:]
-    private var order: [Key] = []
-
-    init(capacity: Int) {
-        self.capacity = max(1, capacity)
-    }
-
-    func get(_ key: Key) -> Value? {
-        guard let v = dict[key] else { return nil }
-        order.removeAll { $0 == key }
-        order.append(key)
-        return v
-    }
-
-    func put(_ key: Key, _ value: Value) {
-        if dict[key] != nil {
-            order.removeAll { $0 == key }
-        } else if order.count >= capacity, let oldest = order.first {
-            order.removeFirst()
-            dict.removeValue(forKey: oldest)
-        }
-        dict[key] = value
-        order.append(key)
-    }
-}
 
 private final class ResourceTableCache {
     static let shared = ResourceTableCache()
@@ -1530,262 +1377,40 @@ public enum RollEngine {
         return out
     }
 
-    @inline(__always)
-    private static func transformD4Buffer<T>(
-        _ src: [T],
-        rows h: Int,
-        cols w: Int,
-        channels c: Int,
-        code: Int
-    ) -> (rows: Int, cols: Int, data: [T]) {
-        let swapDims = (code & 1) != 0
-        let outH = swapDims ? w : h
-        let outW = swapDims ? h : w
-        if code == 0 {
-            return (h, w, src)
-        }
-        let total = outH * outW * c
-        guard total > 0 else {
-            return (outH, outW, [])
-        }
-
-        let out = [T](unsafeUninitializedCapacity: total) { dstBuf, initializedCount in
-            src.withUnsafeBufferPointer { srcBuf in
-                guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress else { return }
-                switch code {
-                case 6: // flipVertical: (y, x) -> (h - 1 - y, x)
-                    let rowElems = w * c
-                    let rowBytes = rowElems * MemoryLayout<T>.stride
-                    parallelRowRanges(h) { yRange in
-                        for y in yRange {
-                            memcpy(
-                                dp.advanced(by: (h - 1 - y) * rowElems),
-                                sp.advanced(by: y * rowElems),
-                                rowBytes
-                            )
-                        }
-                    }
-
-                case 4: // flipHorizontal: (y, x) -> (y, w - 1 - x)
-                    let rowElems = w * c
-                    if c == 3 {
-                        parallelRowRanges(h) { yRange in
-                            for y in yRange {
-                                let rowOff = y * rowElems
-                                let sRow = sp.advanced(by: rowOff)
-                                let dRow = dp.advanced(by: rowOff)
-                                var dx = (w - 1) * 3
-                                var sx = 0
-                                while sx < rowElems {
-                                    dRow[dx]     = sRow[sx]
-                                    dRow[dx + 1] = sRow[sx + 1]
-                                    dRow[dx + 2] = sRow[sx + 2]
-                                    sx += 3
-                                    dx -= 3
-                                }
-                            }
-                        }
-                    } else if c == 1 {
-                        parallelRowRanges(h) { yRange in
-                            for y in yRange {
-                                let rowOff = y * w
-                                let sRow = sp.advanced(by: rowOff)
-                                let dRow = dp.advanced(by: rowOff)
-                                for x in 0..<w {
-                                    dRow[w - 1 - x] = sRow[x]
-                                }
-                            }
-                        }
-                    } else {
-                        parallelRowRanges(h) { yRange in
-                            for y in yRange {
-                                let rowOff = y * rowElems
-                                let sRow = sp.advanced(by: rowOff)
-                                let dRow = dp.advanced(by: rowOff)
-                                for x in 0..<w {
-                                    let sx = x * c
-                                    let dx = (w - 1 - x) * c
-                                    for ch in 0..<c { dRow[dx + ch] = sRow[sx + ch] }
-                                }
-                            }
-                        }
-                    }
-
-                case 2: // rot180: (y, x) -> (h - 1 - y, w - 1 - x)
-                    let rowElems = w * c
-                    if c == 3 {
-                        parallelRowRanges(h) { yRange in
-                            for y in yRange {
-                                let sRow = sp.advanced(by: y * rowElems)
-                                let dRow = dp.advanced(by: (h - 1 - y) * rowElems)
-                                var dx = (w - 1) * 3
-                                var sx = 0
-                                while sx < rowElems {
-                                    dRow[dx]     = sRow[sx]
-                                    dRow[dx + 1] = sRow[sx + 1]
-                                    dRow[dx + 2] = sRow[sx + 2]
-                                    sx += 3
-                                    dx -= 3
-                                }
-                            }
-                        }
-                    } else if c == 1 {
-                        parallelRowRanges(h) { yRange in
-                            for y in yRange {
-                                let sRow = sp.advanced(by: y * w)
-                                let dRow = dp.advanced(by: (h - 1 - y) * w)
-                                for x in 0..<w {
-                                    dRow[w - 1 - x] = sRow[x]
-                                }
-                            }
-                        }
-                    } else {
-                        parallelRowRanges(h) { yRange in
-                            for y in yRange {
-                                let sRow = sp.advanced(by: y * rowElems)
-                                let dRow = dp.advanced(by: (h - 1 - y) * rowElems)
-                                for x in 0..<w {
-                                    let sx = x * c
-                                    let dx = (w - 1 - x) * c
-                                    for ch in 0..<c { dRow[dx + ch] = sRow[sx + ch] }
-                                }
-                            }
-                        }
-                    }
-
-                default: // 1, 3, 5, 7: 32x32 cache-tiled transpose variants
-                    let tile = 32
-                    let tyCount = (h + tile - 1) / tile
-                    let flipDstRow = (code == 1 || code == 5) // dstRow = w - 1 - x vs x
-                    let flipDstCol = (code == 3 || code == 5) // dstCol = h - 1 - y vs y
-                    let srcRowStride = w * c
-                    let dstRowStride = h * c
-
-                    if c == 3 {
-                        parallelRowRanges(tyCount, minChunk: 2) { tyRange in
-                            for ty in tyRange {
-                                let y0 = ty * tile
-                                let y1 = min(y0 + tile, h)
-                                var x0 = 0
-                                while x0 < w {
-                                    let x1 = min(x0 + tile, w)
-                                    for y in y0..<y1 {
-                                        let sRow = sp.advanced(by: y * srcRowStride)
-                                        let dstCol3 = (flipDstCol ? (h - 1 - y) : y) * 3
-                                        if flipDstRow {
-                                            for x in x0..<x1 {
-                                                let s = x * 3
-                                                let d = (w - 1 - x) * dstRowStride + dstCol3
-                                                dp[d]     = sRow[s]
-                                                dp[d + 1] = sRow[s + 1]
-                                                dp[d + 2] = sRow[s + 2]
-                                            }
-                                        } else {
-                                            for x in x0..<x1 {
-                                                let s = x * 3
-                                                let d = x * dstRowStride + dstCol3
-                                                dp[d]     = sRow[s]
-                                                dp[d + 1] = sRow[s + 1]
-                                                dp[d + 2] = sRow[s + 2]
-                                            }
-                                        }
-                                    }
-                                    x0 += tile
-                                }
-                            }
-                        }
-                    } else if c == 1 {
-                        parallelRowRanges(tyCount, minChunk: 2) { tyRange in
-                            for ty in tyRange {
-                                let y0 = ty * tile
-                                let y1 = min(y0 + tile, h)
-                                var x0 = 0
-                                while x0 < w {
-                                    let x1 = min(x0 + tile, w)
-                                    for y in y0..<y1 {
-                                        let sRow = sp.advanced(by: y * w)
-                                        let dstCol = flipDstCol ? (h - 1 - y) : y
-                                        if flipDstRow {
-                                            for x in x0..<x1 {
-                                                dp[(w - 1 - x) * h + dstCol] = sRow[x]
-                                            }
-                                        } else {
-                                            for x in x0..<x1 {
-                                                dp[x * h + dstCol] = sRow[x]
-                                            }
-                                        }
-                                    }
-                                    x0 += tile
-                                }
-                            }
-                        }
-                    } else {
-                        parallelRowRanges(tyCount, minChunk: 2) { tyRange in
-                            for ty in tyRange {
-                                let y0 = ty * tile
-                                let y1 = min(y0 + tile, h)
-                                var x0 = 0
-                                while x0 < w {
-                                    let x1 = min(x0 + tile, w)
-                                    for y in y0..<y1 {
-                                        let sRow = sp.advanced(by: y * srcRowStride)
-                                        let dstCol = (flipDstCol ? (h - 1 - y) : y) * c
-                                        for x in x0..<x1 {
-                                            let dstRow = flipDstRow ? (w - 1 - x) : x
-                                            let s = x * c
-                                            let d = dstRow * dstRowStride + dstCol
-                                            for ch in 0..<c { dp[d + ch] = sRow[s + ch] }
-                                        }
-                                    }
-                                    x0 += tile
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            initializedCount = total
-        }
-        return (outH, outW, out)
-    }
-
     internal static func transformD4(_ a: ImageU16, code: Int) -> ImageU16 {
-        let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
-        return ImageU16(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
+        ImageTransform.transformD4(a, code: code)
     }
 
     internal static func transformD4U8(_ a: ImageU8, code: Int) -> ImageU8 {
-        let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
-        return ImageU8(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
+        ImageTransform.transformD4U8(a, code: code)
     }
 
     internal static func transformD4Plane(_ a: PlaneU16, code: Int) -> PlaneU16 {
-        let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: 1, code: code)
-        return PlaneU16(rows: r.rows, cols: r.cols, data: r.data)
+        ImageTransform.transformD4Plane(a, code: code)
     }
 
     public static func rot90(_ a: ImageU16, k: Int) -> ImageU16 {
-        transformD4(a, code: posMod(k, 4))
+        ImageTransform.rot90(a, k: k)
     }
 
     public static func rot90U8(_ a: ImageU8, k: Int) -> ImageU8 {
-        transformD4U8(a, code: posMod(k, 4))
+        ImageTransform.rot90U8(a, k: k)
     }
 
     public static func flipHorizontal(_ a: ImageU16) -> ImageU16 {
-        transformD4(a, code: 4)
+        ImageTransform.flipHorizontal(a)
     }
 
     public static func flipVertical(_ a: ImageU16) -> ImageU16 {
-        transformD4(a, code: 6)
+        ImageTransform.flipVertical(a)
     }
 
     public static func flipHorizontalU8(_ a: ImageU8) -> ImageU8 {
-        transformD4U8(a, code: 4)
+        ImageTransform.flipHorizontalU8(a)
     }
 
     public static func flipVerticalU8(_ a: ImageU8) -> ImageU8 {
-        transformD4U8(a, code: 6)
+        ImageTransform.flipVerticalU8(a)
     }
 
     private static func histogramPercentile(_ hist: UnsafePointer<UInt32>, limit: Int, count: Int, pct: Double) -> Float {

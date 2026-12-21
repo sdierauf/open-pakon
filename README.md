@@ -78,14 +78,15 @@ A few opinionated choices here:
 Requires **macOS 14 (Sonoma)** or later and Xcode or Apple Command Line Tools (`swift` 6.0+).
 
 ```bash
-make               # Build dist/macos/Pakon.app
+make               # Build optimized dist/macos/Pakon.app (fast incremental -O)
+make release       # Build full WMO release dist/macos/Pakon.app
 make run           # Build and open Pakon.app
 make install       # Build and copy to /Applications/Pakon.app
 make test          # Run the test suite
 make clean         # Remove build output
 ```
 
-You can override the bundle version with `make VERSION=0.2.0`.
+You can override the bundle version with `make VERSION=0.2.0` or the build config with `make CONFIG=release` / `CONFIG=debug`.
 
 ## Using the app
 

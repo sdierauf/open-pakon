@@ -43,9 +43,83 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
-            name: "PakonImage",
-            dependencies: ["PakonProto", "PakonSidecar", "PakonScan"],
+            name: "PakonImageCore",
+            dependencies: ["PakonProto", "PakonSidecar"],
             resources: [.copy("Resources")],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("Accelerate"),
+            ]
+        ),
+        .target(
+            name: "PakonImageMetal",
+            dependencies: ["PakonImageCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("Metal"),
+            ]
+        ),
+        .target(
+            name: "PakonImageAutoGrade",
+            dependencies: ["PakonImageCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "PakonImageDecode",
+            dependencies: ["PakonProto", "PakonSidecar", "PakonImageCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("Accelerate"),
+            ]
+        ),
+        .target(
+            name: "PakonImageOutput",
+            dependencies: ["PakonProto", "PakonSidecar", "PakonImageCore"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("Accelerate"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreText"),
+                .linkedFramework("ImageIO"),
+                .linkedFramework("UniformTypeIdentifiers"),
+            ]
+        ),
+        .target(
+            name: "PakonImageColour",
+            dependencies: ["PakonImageCore", "PakonImageMetal"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("Accelerate"),
+                .linkedFramework("ColorSync"),
+            ]
+        ),
+        .target(
+            name: "PakonImageClean",
+            dependencies: ["PakonProto", "PakonSidecar", "PakonImageCore", "PakonImageMetal", "PakonImageDecode"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "PakonImageLive",
+            dependencies: ["PakonScan", "PakonImageCore", "PakonImageDecode", "PakonImageColour"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("CoreGraphics"),
+            ]
+        ),
+        .target(
+            name: "PakonImage",
+            dependencies: [
+                "PakonProto",
+                "PakonSidecar",
+                "PakonImageCore",
+                "PakonImageMetal",
+                "PakonImageAutoGrade",
+                "PakonImageDecode",
+                "PakonImageOutput",
+                "PakonImageColour",
+                "PakonImageClean",
+                "PakonImageLive",
+            ],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
@@ -57,13 +131,64 @@ let package = Package(
             ]
         ),
         .target(
-            name: "PakonCore",
-            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonImage"],
+            name: "PakonCoreBase",
+            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonImageCore", "PakonImageAutoGrade"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
+            name: "PakonCoreScanner",
+            dependencies: [
+                "PakonProto",
+                "PakonUSB",
+                "PakonScan",
+                "PakonSidecar",
+                "PakonImageCore",
+                "PakonImageOutput",
+                "PakonImageLive",
+                "PakonCoreBase",
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("AppKit"),
+                .linkedFramework("CoreGraphics"),
+            ]
+        ),
+        .target(
+            name: "PakonCore",
+            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonImage", "PakonCoreBase", "PakonCoreScanner"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "PakonUITheme",
+            dependencies: ["PakonCoreBase"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("AppKit"),
+            ]
+        ),
+        .target(
+            name: "PakonUIAdjust",
+            dependencies: ["PakonCore", "PakonImage", "PakonProto", "PakonUITheme"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("AppKit"),
+            ]
+        ),
+        .target(
+            name: "PakonUISpaces",
+            dependencies: ["PakonCore", "PakonImage", "PakonProto", "PakonUITheme"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("SwiftUI"),
+                .linkedFramework("AppKit"),
+                .linkedFramework("UniformTypeIdentifiers"),
+            ]
+        ),
+        .target(
             name: "PakonUI",
-            dependencies: ["PakonCore", "PakonImage", "PakonScan", "PakonUSB", "PakonProto", "PakonSidecar"],
+            dependencies: ["PakonCore", "PakonImage", "PakonScan", "PakonUSB", "PakonProto", "PakonSidecar", "PakonUITheme", "PakonUIAdjust", "PakonUISpaces"],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),

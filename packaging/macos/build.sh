@@ -3,15 +3,16 @@
 # (PakonApp + PakonCore + PakonImage + PakonScan + PakonUSB + PakonProto + PakonSidecar)
 # linking only Apple system frameworks (no Rust, no Python, no libusb, no third-party deps).
 #
-#   packaging/macos/build.sh [VERSION]
+#   PAKON_BUILD_CONFIG=fast|debug|release packaging/macos/build.sh [VERSION]
 #
-# Output: dist/macos/Pakon.app
+# Output: dist/macos/Pakon.app (PAKON_BUILD_CONFIG defaults to release)
 
 set -euo pipefail
 
 HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 VERSION="${1:-0.1.0}"
+BUILD_CONFIG="${PAKON_BUILD_CONFIG:-release}"
 DEPLOY="14.0"
 export MACOSX_DEPLOYMENT_TARGET="$DEPLOY"
 
@@ -45,24 +46,40 @@ if [ ! -f "$CACHE/AppIcon.icns" ] || [ "$REPO/brand/logo.png" -nt "$CACHE/AppIco
     iconutil -c icns "$CACHE/AppIcon.iconset" -o "$CACHE/AppIcon.icns"
 fi
 
-# --- Build native Swift release binary ---------------------------------------
-step "swift build -c release"
-(cd "$REPO" && swift build -c release)
-BIN_DIR="$(cd "$REPO" && swift build -c release --show-bin-path)"
+case "$BUILD_CONFIG" in
+    fast)
+        SWIFT_BUILD_ARGS=(-c debug -Xswiftc -O --product Pakon --scratch-path "$REPO/.build/fast")
+        ;;
+    debug)
+        SWIFT_BUILD_ARGS=(-c debug --product Pakon)
+        ;;
+    release)
+        SWIFT_BUILD_ARGS=(-c release --product Pakon)
+        ;;
+    *)
+        echo "PAKON_BUILD_CONFIG must be 'fast', 'debug', or 'release', got '$BUILD_CONFIG'" >&2
+        exit 1
+        ;;
+esac
+
+# --- Build native Swift binary -----------------------------------------------
+step "swift build ($BUILD_CONFIG)"
+(cd "$REPO" && swift build "${SWIFT_BUILD_ARGS[@]}")
+BIN_DIR="$(cd "$REPO" && swift build "${SWIFT_BUILD_ARGS[@]}" --show-bin-path)"
 BIN_EXE="$BIN_DIR/Pakon"
-[ -x "$BIN_EXE" ] || { echo "missing release executable at $BIN_EXE" >&2; exit 1; }
+[ -x "$BIN_EXE" ] || { echo "missing executable at $BIN_EXE" >&2; exit 1; }
 
 # --- Assemble .app bundle -----------------------------------------------------
 step "bundle Pakon.app"
 mkdir -p "$APP/Contents/MacOS" "$RES/resources/f135plus" "$RES/firmware"
 cp "$BIN_EXE" "$APP/Contents/MacOS/Pakon"
 
-# Copy SwiftPM resource bundle for PakonImage
-if [ ! -d "$BIN_DIR/OpenPakon_PakonImage.bundle" ]; then
-    echo "ERROR: missing SwiftPM resource bundle at $BIN_DIR/OpenPakon_PakonImage.bundle" >&2
+# Copy SwiftPM resource bundle for PakonImageCore
+if [ ! -d "$BIN_DIR/OpenPakon_PakonImageCore.bundle" ]; then
+    echo "ERROR: missing SwiftPM resource bundle at $BIN_DIR/OpenPakon_PakonImageCore.bundle" >&2
     exit 1
 fi
-cp -R "$BIN_DIR/OpenPakon_PakonImage.bundle" "$RES/"
+cp -R "$BIN_DIR/OpenPakon_PakonImageCore.bundle" "$RES/"
 
 # Copy runtime data trees expected by AppPaths.discoverResourceRoot
 cp "$REPO"/resources/*.pakscan "$REPO"/resources/*.pakfw "$RES/resources/"
