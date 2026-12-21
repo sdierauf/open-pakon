@@ -528,7 +528,7 @@ final class RollRenderer {
     }
 
     func tableFor(base: Table3D, profileURL: URL, adj: Adjust) throws -> Table3D {
-        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)"
+        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
         lock.lock()
         if let cached = tablesCache.get(key) {
             lock.unlock()
@@ -536,7 +536,7 @@ final class RollRenderer {
         }
         lock.unlock()
 
-        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone)
+        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone, labLook: adj.labLook)
         lock.lock()
         tablesCache.put(key, built)
         lock.unlock()
@@ -544,7 +544,7 @@ final class RollRenderer {
     }
 
     func srgbTableFor(adj: Adjust) throws -> Table3D {
-        let key = "srgb_\(adj.saturation)_\(adj.tone.rawValue)"
+        let key = "srgb_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
         lock.lock()
         if let cached = srgbTablesCache.get(key) {
             lock.unlock()
@@ -552,7 +552,7 @@ final class RollRenderer {
         }
         lock.unlock()
 
-        let built = try ICC.srgbAdjustTable(folder: profilesDir, saturation: adj.saturation, tone: adj.tone, n: 33)
+        let built = try ICC.srgbAdjustTable(folder: profilesDir, saturation: adj.saturation, tone: adj.tone, n: 33, labLook: adj.labLook)
         lock.lock()
         srgbTablesCache.put(key, built)
         lock.unlock()
@@ -626,7 +626,7 @@ final class RollRenderer {
             if let sp = slide {
                 if let a = cleanedAdj {
                     let rommProfile = profilesDir.appendingPathComponent("romm.pf")
-                    let tbl = (a.saturation != 0 || a.tone != .none)
+                    let tbl = (a.saturation != 0 || a.tone != .none || a.labLook != .none)
                         ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
                         : sp.romm
                     out = Slide.renderSlideAdjusted(rgb: part, slidePath: sp, flare: flare, adj: a, table: tbl)
@@ -710,7 +710,7 @@ final class RollRenderer {
             if let c = cleanedAdj?.contrast, c != 0 {
                 PSI24.applyContrast(&img, contrast: c)
             }
-            if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
+            if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
                 let tbl = try srgbTableFor(adj: a)
                 ICC.applySrgbTable(&img, table: tbl)
             }
@@ -725,7 +725,7 @@ final class RollRenderer {
 
         // PSI 3 / PSI 3 Premium / B&W table render
         let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
             tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
         } else {
             tbl = o.table
@@ -762,7 +762,7 @@ final class RollRenderer {
             return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
         }
         let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
             tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
         } else {
             tbl = o.table
