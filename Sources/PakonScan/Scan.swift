@@ -357,6 +357,8 @@ public enum Scanner {
         var nonWhiteRun: UInt32 = 0
         var nonWhiteRow = 0
         var ioErr: Error? = nil
+        var fatalErr: ScanError? = nil
+        var consecutiveUsbErrors = 0
         let started = Date()
 
         var inStrip = false
@@ -417,6 +419,7 @@ public enum Scanner {
                 s.bytes += UInt64(got)
                 s.reads += 1
                 idle = 0
+                consecutiveUsbErrors = 0
 
                 if whiteChunk {
                     nonWhiteRun = 0
@@ -499,6 +502,7 @@ public enum Scanner {
                     if let updated = optRoll { roll = updated }
                     s.errors += 1
                     out("  [sm] scanner disconnected -> aborting")
+                    fatalErr = .noDevice
                     break
                 } catch {
                     if let updated = optRoll { roll = updated }
@@ -599,6 +603,7 @@ public enum Scanner {
                 continue
             }
 
+            var nonTimeoutErr: ScanError? = nil
             if let err = readErr {
                 switch err {
                 case ScanError.timeout:
@@ -606,12 +611,12 @@ public enum Scanner {
                 case ScanError.noDevice:
                     s.errors += 1
                     out("  [sm] scanner disconnected -> aborting")
-                    // Break outer loop
-                    readErr = ScanError.noDevice
+                    fatalErr = .noDevice
                 default:
                     s.errors += 1
+                    nonTimeoutErr = (err as? ScanError) ?? .usb(err.localizedDescription)
                 }
-                if case ScanError.noDevice = err { break }
+                if fatalErr != nil { break }
             }
 
             var hf: UInt8 = 0
@@ -624,14 +629,21 @@ public enum Scanner {
                 hf = ev.hostFlags
                 s.events += ev.serviced
                 eventPending = (hf & PakonConstants.hostFlagEvent) != 0
+                if nonTimeoutErr == nil {
+                    consecutiveUsbErrors = 0
+                }
             } catch ScanError.noDevice {
                 if let updated = optRoll { roll = updated }
                 s.errors += 1
                 out("  [sm] scanner disconnected -> aborting")
+                fatalErr = .noDevice
                 break
             } catch {
                 if let updated = optRoll { roll = updated }
                 s.errors += 1
+                if nonTimeoutErr == nil {
+                    nonTimeoutErr = (error as? ScanError) ?? .usb(error.localizedDescription)
+                }
             }
 
             if !s.filmSeen && Date().timeIntervalSince(started) >= feedWaitSeconds {
@@ -651,6 +663,15 @@ public enum Scanner {
                 continue
             }
             if waiting != nil {
+                if let err = nonTimeoutErr {
+                    consecutiveUsbErrors += 1
+                    if consecutiveUsbErrors >= 5 {
+                        out("  [sm] \(consecutiveUsbErrors) consecutive USB errors while waiting for strip -> aborting")
+                        fatalErr = err
+                        break
+                    }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
                 continue
             }
             out(String(format: "  [sm] empty read after film, HOST st=0x%02x (idle %u/%u)", hf, idle, maxEmpty))
@@ -683,6 +704,9 @@ public enum Scanner {
         out("  [sm] event service: \(s.events) events acknowledged, \(s.overflows) FIFO-overflow flags")
         out("  [sm] dx: \(roll)")
         stream.stop()
+        if let fatal = fatalErr {
+            throw fatal
+        }
         if let e = ioErr {
             throw ScanError.usb("image write: \(e.localizedDescription)")
         }
@@ -748,10 +772,17 @@ public enum Scanner {
             statsResult = .failure(error)
         }
 
+        let isDisconnected: Bool = {
+            if case .failure(let err) = statsResult, case ScanError.noDevice = err {
+                return true
+            }
+            return false
+        }()
+
         let tdOk = (try? td.finish()) != nil
         out("teardown (code-built): \(tdOk ? "OK" : "FAILED")")
 
-        if tdOk, case .success(let stats) = statsResult, stats.filmSeen, !stop.value {
+        if !isDisconnected, tdOk, case .success(let stats) = statsResult, stats.filmSeen, !stop.value {
             telemetry?(ScanTelemetry(phase: .ejecting, bytesWritten: stats.written, stripIndex: stats.strips.count))
             do {
                 _ = try Transport.ejectTail(link, st: s.st, eeprom: s.eeprom, timeoutMs: t, stop: stop, out: out)
@@ -759,7 +790,9 @@ public enum Scanner {
                 out("eject-tail: \(error.localizedDescription)")
             }
         }
-        SessionOps.panel(link, st: s.st, word: PakonConstants.panelIdle, timeoutMs: t, out: out)
+        if !isDisconnected {
+            SessionOps.panel(link, st: s.st, word: PakonConstants.panelIdle, timeoutMs: t, out: out)
+        }
 
         let stats = try statsResult.get()
         guard stats.filmSeen else {

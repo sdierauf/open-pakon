@@ -529,6 +529,8 @@ public enum Calib {
             do {
                 result = try lightCalRunWithStop(link, session: s, timeoutMs: timeoutMs, film: film, withTables: true, prior: prior, stop: stop, out: out)
                 when = now
+            } catch ScanError.noDevice {
+                throw ScanError.noDevice
             } catch {
                 if stop.value { throw error }
                 out("calibration: refresh failed, calibrating from scratch")

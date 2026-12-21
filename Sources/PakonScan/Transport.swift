@@ -36,6 +36,10 @@ private final class MotorStopGuard {
         try stopMotor()
     }
 
+    func disarm() {
+        armed = false
+    }
+
     private func stopMotor() throws {
         if st.model == .f135Plus {
             try SessionOps.teardown(link, st: st, timeoutMs: timeoutMs)
@@ -72,10 +76,16 @@ public enum Transport {
         }
     }
 
-    private static func readLevels(_ link: PakonLink, st: SetupState, timeoutMs: UInt32) -> [UInt8]? {
-        guard let r = try? ScanCommand.cmd(link, frame: Setup.senseReadFrame(low: st.low), reply: true, timeoutMs: timeoutMs) else {
+    private static func readLevels(_ link: PakonLink, st: SetupState, timeoutMs: UInt32) throws -> [UInt8]? {
+        let r: Frame?
+        do {
+            r = try ScanCommand.cmd(link, frame: Setup.senseReadFrame(low: st.low), reply: true, timeoutMs: timeoutMs)
+        } catch ScanError.noDevice {
+            throw ScanError.noDevice
+        } catch {
             return nil
         }
+        guard let r else { return nil }
         let d = r.data
         guard r.rawType == PacketType.read.rawValue, d.count >= 6, d[0] == st.low else { return nil }
         return [d[2], d[3], d[4], d[5]]
@@ -128,30 +138,47 @@ public enum Transport {
                 break
             }
             var none: DxRoll? = nil
-            _ = try? ScanCommand.serviceEvents(link, low: s.st.low, scn: s.st.scn, timeoutMs: t, roll: &none)
-            if eject, let v = readLevels(link, st: s.st, timeoutMs: t) {
-                let inClear = Setup.senseClear(v, sensor: .entry)
-                let outClear = Setup.senseClear(v, sensor: .exit)
-                if polls % 10 == 0 || lastState == nil || lastState! != (inClear, outClear) {
-                    let elapsed = Date().timeIntervalSince(t0)
-                    out(String(format: "  sensors %4.1f s: entry %3u %3u (%@), exit %3u %3u (%@)",
-                               elapsed, v[0], v[1], inClear ? "clear" : "film",
-                               v[2], v[3], outClear ? "clear" : "film"))
+            do {
+                _ = try ScanCommand.serviceEvents(link, low: s.st.low, scn: s.st.scn, timeoutMs: t, roll: &none)
+            } catch ScanError.noDevice {
+                guardStop.disarm()
+                out("transport: scanner disconnected")
+                throw ScanError.noDevice
+            } catch {
+            }
+            if eject {
+                let levels: [UInt8]?
+                do {
+                    levels = try readLevels(link, st: s.st, timeoutMs: t)
+                } catch ScanError.noDevice {
+                    guardStop.disarm()
+                    out("transport: scanner disconnected")
+                    throw ScanError.noDevice
                 }
-                lastState = (inClear, outClear)
-                polls += 1
-                inFilm = inClear ? 0 : inFilm + 1
-                outFilm = outClear ? 0 : outFilm + 1
-                filmSeen = filmSeen || inFilm >= filmPolls || outFilm >= filmPolls
-                exitSeen = exitSeen || outFilm >= filmPolls
-                exitClear = (exitSeen && inClear && outClear) ? exitClear + 1 : 0
-                nothing = (inClear && outClear && !filmSeen) ? nothing + 1 : 0
-                let still = abs(Int(v[2]) - Int(prev[2])) <= 4 && abs(Int(v[3]) - Int(prev[3])) <= 4
-                flat = (inClear && !outClear && still) ? flat + 1 : 0
-                prev = v
-                if exitClear >= 5 { end = .stripOut; break }
-                if flat >= 15 { end = .stalled; break }
-                if nothing >= 150 { end = .noFilm; break }
+                if let v = levels {
+                    let inClear = Setup.senseClear(v, sensor: .entry)
+                    let outClear = Setup.senseClear(v, sensor: .exit)
+                    if polls % 10 == 0 || lastState == nil || lastState! != (inClear, outClear) {
+                        let elapsed = Date().timeIntervalSince(t0)
+                        out(String(format: "  sensors %4.1f s: entry %3u %3u (%@), exit %3u %3u (%@)",
+                                   elapsed, v[0], v[1], inClear ? "clear" : "film",
+                                   v[2], v[3], outClear ? "clear" : "film"))
+                    }
+                    lastState = (inClear, outClear)
+                    polls += 1
+                    inFilm = inClear ? 0 : inFilm + 1
+                    outFilm = outClear ? 0 : outFilm + 1
+                    filmSeen = filmSeen || inFilm >= filmPolls || outFilm >= filmPolls
+                    exitSeen = exitSeen || outFilm >= filmPolls
+                    exitClear = (exitSeen && inClear && outClear) ? exitClear + 1 : 0
+                    nothing = (inClear && outClear && !filmSeen) ? nothing + 1 : 0
+                    let still = abs(Int(v[2]) - Int(prev[2])) <= 4 && abs(Int(v[3]) - Int(prev[3])) <= 4
+                    flat = (inClear && !outClear && still) ? flat + 1 : 0
+                    prev = v
+                    if exitClear >= 5 { end = .stripOut; break }
+                    if flat >= 15 { end = .stalled; break }
+                    if nothing >= 150 { end = .noFilm; break }
+                }
             }
             Thread.sleep(forTimeInterval: 0.1)
         }
@@ -227,9 +254,24 @@ public enum Transport {
                 break
             }
             var none: DxRoll? = nil
-            _ = try? ScanCommand.serviceEvents(link, low: st.low, scn: st.scn, timeoutMs: t, roll: &none)
+            do {
+                _ = try ScanCommand.serviceEvents(link, low: st.low, scn: st.scn, timeoutMs: t, roll: &none)
+            } catch ScanError.noDevice {
+                guardStop.disarm()
+                out("eject-tail: scanner disconnected")
+                throw ScanError.noDevice
+            } catch {
+            }
             let elapsed = Date().timeIntervalSince(t0)
-            if let v = readLevels(link, st: st, timeoutMs: t) {
+            let levels: [UInt8]?
+            do {
+                levels = try readLevels(link, st: st, timeoutMs: t)
+            } catch ScanError.noDevice {
+                guardStop.disarm()
+                out("eject-tail: scanner disconnected")
+                throw ScanError.noDevice
+            }
+            if let v = levels {
                 let inClear = Setup.senseClear(v, sensor: .entry)
                 let outClear = Setup.senseClear(v, sensor: .exit)
                 exitClear = (inClear && outClear) ? exitClear + 1 : 0

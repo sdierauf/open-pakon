@@ -102,7 +102,14 @@ static pakon_usb_status_t map_ioreturn(IOReturn kr) {
     if (kr == kIOUSBTransactionTimeout || kr == kIOReturnTimeout) return PAKON_USB_TIMEOUT;
     if (kr == kIOUSBPipeStalled) return PAKON_USB_STALL;
     if (kr == kIOReturnAborted) return PAKON_USB_CANCELLED;
-    if (kr == kIOReturnNoDevice || kr == kIOReturnNotResponding) return PAKON_USB_DISCONNECTED;
+    if (kr == kIOReturnNoDevice ||
+        kr == kIOReturnNotResponding ||
+        kr == kIOReturnNotAttached ||
+        kr == kIOReturnOffline ||
+        kr == kIOReturnNotReady ||
+        kr == kIOReturnNotOpen) {
+        return PAKON_USB_DISCONNECTED;
+    }
     return PAKON_USB_ERROR;
 }
 

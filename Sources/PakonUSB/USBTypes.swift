@@ -45,6 +45,7 @@ public struct DevInfo: Equatable, Hashable, Sendable {
 public enum USBError: Error, LocalizedError, Equatable, Sendable {
     case noDevice
     case timeout
+    case cancelled
     case stall
     case refused(String)
     case firmware(String)
@@ -54,6 +55,7 @@ public enum USBError: Error, LocalizedError, Equatable, Sendable {
         switch self {
         case .noDevice: return "no Pakon scanner found"
         case .timeout: return "USB timeout"
+        case .cancelled: return "USB transfer cancelled"
         case .stall: return "endpoint stalled"
         case .refused(let s): return "refused: \(s)"
         case .firmware(let s): return "firmware: \(s)"

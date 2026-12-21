@@ -72,7 +72,9 @@ extension ScannerManager {
         }
 
         usbQueue.async { [weak self, tracker] in
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tap.setOnUpdate(nil)
                 pump.cancel()
                 tracker.leave()
@@ -85,6 +87,9 @@ extension ScannerManager {
                         self.telemetry.setScanPhase(.idle)
                         self.operation = .idle
                         self.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
+                        self.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
+                    } else if forceRefresh {
+                        self.finishOperationAndRefreshIfNeeded(forceRefresh: true)
                     }
                 }
             }
@@ -177,6 +182,22 @@ extension ScannerManager {
                     self.playCueIfEnabled("Glass")
                     onComplete?(targetURL)
                 }
+            } catch ScanError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("scan failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Scan failed: \(ScanError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(ScanError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            } catch USBError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("scan failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Scan failed: \(USBError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(USBError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
             } catch {
                 AppLogger.shared.error("scan failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
@@ -206,13 +227,16 @@ extension ScannerManager {
         AppLogger.shared.info("calibration start film=\(film.name) base=\(effectiveBase) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
 
         usbQueue.async { [weak self, tracker] in
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.telemetry.setScanPhase(.idle)
                     self?.operation = .idle
                     self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -248,6 +272,22 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                     self?.setStatusText("Calibration saved")
                 }
+            } catch ScanError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("calibration failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Calibration failed: \(ScanError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(ScanError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            } catch USBError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("calibration failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Calibration failed: \(USBError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(USBError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
             } catch {
                 AppLogger.shared.error("calibration failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
@@ -280,12 +320,15 @@ extension ScannerManager {
         let t0 = Date()
         AppLogger.shared.info("ejectFilm start", category: "usb")
         usbQueue.async { [weak self, tracker] in
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.telemetry.setScanPhase(.idle)
                     self?.operation = .idle
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -307,6 +350,22 @@ extension ScannerManager {
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.setStatusText("Eject: \(end.text)")
+                }
+            } catch ScanError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("ejectFilm failed: no scanner", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Eject failed: \(ScanError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(ScanError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            } catch USBError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("ejectFilm failed: no scanner", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Eject failed: \(USBError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(USBError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
                 }
             } catch {
                 AppLogger.shared.error("ejectFilm failed: \(error.localizedDescription)", category: "usb")

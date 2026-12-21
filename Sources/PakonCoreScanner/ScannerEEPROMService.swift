@@ -22,17 +22,22 @@ extension ScannerManager {
         AppLogger.shared.info("warm probe + EEPROM check for \(key)", category: "usb")
 
         usbQueue.async { [weak self, tracker] in
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.operation = .idle
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             let dev: ScannerLinkHandle
             do {
                 dev = try transport.openWarm()
             } catch {
+                if case USBError.noDevice = error { sawNoDevice = true }
+                if case ScanError.noDevice = error { sawNoDevice = true }
                 AppLogger.shared.error("autoCheck openWarm failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
                     self?.appendLog("Warm probe failed: \(error.localizedDescription)")
@@ -115,11 +120,14 @@ extension ScannerManager {
         AppLogger.shared.info("manual readEEPROM started", category: "usb")
 
         usbQueue.async { [weak self, tracker] in
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.operation = .idle
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             do {
@@ -166,6 +174,8 @@ extension ScannerManager {
                     }
                 }
             } catch {
+                if case USBError.noDevice = error { sawNoDevice = true }
+                if case ScanError.noDevice = error { sawNoDevice = true }
                 AppLogger.shared.error("readEEPROM failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
                     self?.setStatusText("EEPROM read failed: \(error.localizedDescription)")
@@ -204,6 +214,7 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                     self?.operation = .idle
                     self?.checkedWarmKeys.removeAll()
+                    self?.pendingDeviceRefresh = false
                     self?.refreshDevices(verbose: true)
                 }
             }

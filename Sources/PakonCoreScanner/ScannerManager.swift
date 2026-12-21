@@ -625,9 +625,19 @@ public final class ScannerManager: ObservableObject {
     }
 
     private var refreshGen: UInt64 = 0
+    var pendingDeviceRefresh = false
+
+    func finishOperationAndRefreshIfNeeded(forceRefresh: Bool = false) {
+        let shouldRefresh = pendingDeviceRefresh || forceRefresh
+        if shouldRefresh {
+            pendingDeviceRefresh = false
+            refreshDevices(verbose: false)
+        }
+    }
 
     public func refreshDevices(verbose: Bool = false) {
         guard operation == .idle else {
+            pendingDeviceRefresh = true
             if verbose {
                 AppLogger.shared.debug("usb rescan deferred: operation \(operation.rawValue) active", category: "usb")
             }

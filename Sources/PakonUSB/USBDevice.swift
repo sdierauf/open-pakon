@@ -56,7 +56,7 @@ private final class IOKitAsyncPipe: AsyncBulkPipe {
             case PAKON_USB_TIMEOUT: err = .timeout
             case PAKON_USB_STALL: err = .stall
             case PAKON_USB_NO_DEVICE, PAKON_USB_DISCONNECTED: err = .noDevice
-            case PAKON_USB_CANCELLED: err = .timeout
+            case PAKON_USB_CANCELLED: err = .cancelled
             case PAKON_USB_REFUSED: err = .refused("refused")
             default: err = .usb("async read error \(statusRaw)")
             }
@@ -115,8 +115,10 @@ public final class USBDevice: @unchecked Sendable {
         switch st {
         case PAKON_USB_NO_DEVICE, PAKON_USB_DISCONNECTED:
             return .noDevice
-        case PAKON_USB_TIMEOUT, PAKON_USB_CANCELLED:
+        case PAKON_USB_TIMEOUT:
             return .timeout
+        case PAKON_USB_CANCELLED:
+            return .cancelled
         case PAKON_USB_STALL:
             return .stall
         case PAKON_USB_REFUSED:
@@ -246,7 +248,7 @@ public final class USBDevice: @unchecked Sendable {
             if actual > 0 {
                 return Data(buf.prefix(min(Int(actual), maxLength)))
             }
-            throw USBError.timeout
+            throw st == PAKON_USB_CANCELLED ? USBError.cancelled : USBError.timeout
         }
         if st != PAKON_USB_OK { throw Self.mapStatus(st, errBuf: errBuf) }
         if Int(actual) > maxLength {
@@ -302,7 +304,7 @@ public final class USBDevice: @unchecked Sendable {
                 }
                 return take
             }
-            throw USBError.timeout
+            throw st == PAKON_USB_CANCELLED ? USBError.cancelled : USBError.timeout
         }
         if st != PAKON_USB_OK { throw Self.mapStatus(st, errBuf: errBuf) }
         if Int(actual) > dst.count {

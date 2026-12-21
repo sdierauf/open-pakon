@@ -969,4 +969,198 @@ struct ScanTests {
         }
         #expect(a2Attempts == 1)
     }
+
+    @Test func scanCodeWithTapPropagatesMidScanNoDeviceAndSkipsEjectTail() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-mid-unplug-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let mode = try Setup.scanMode(model: .f135, base: 16, ir: true, eepromOffset: eeprom.base(.b16).offset)
+        let lp = Int(mode.pixelEnd - mode.pixelStart)
+        let now = Int64(Date().timeIntervalSince1970)
+        let rec = CalRecord(
+            serial: eeprom.serial,
+            offset: UInt32(eeprom.base(.b16).offset),
+            film: .c41,
+            when: now,
+            whenFull: now,
+            gain: [13, 13, 13],
+            off: [0, 0, 0],
+            cur: [1, 1, 1, 1],
+            duty: [100, 100, 100, 100],
+            linePx: lp,
+            linesDark: 128,
+            linesBright: 128,
+            dark: [Double](repeating: 300.0, count: LightCal.nch * lp),
+            bright: [Double](repeating: 60000.0, count: LightCal.nch * lp)
+        )
+        let calPath = try #require(CalCache.path(dir: tmpDir, film: .c41, base: 16, ir: true))
+        try CalCache.save(rec, to: calPath)
+
+        func makeChunk(val: UInt16) -> Data {
+            var d = Data(count: Calib.chunkBytes)
+            d.withUnsafeMutableBytes { raw in
+                for i in 0..<(Calib.chunkBytes / 2) {
+                    raw.storeBytes(of: val.littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+                }
+            }
+            return d
+        }
+
+        let sim = SimLink()
+        sim.imageQueue = [
+            .success(makeChunk(val: 20000)),
+            .failure(ScanError.noDevice),
+        ]
+        let imageURL = tmpDir.appendingPathComponent("scan.raw")
+        #expect(throws: ScanError.noDevice) {
+            _ = try Scanner.scanCodeWithTap(
+                sim,
+                eeprom: eeprom,
+                eepromDir: tmpDir,
+                image: imageURL,
+                opt: ScanOptions(base: 16, ir: true, film: .c41, timeoutMs: 100),
+                stop: AtomicFlag(false),
+                tap: CaptureTap(),
+                out: { _ in }
+            )
+        }
+        let panelEjecting: [UInt8] = [0x02, 0x06, 0x24, 0x03, PakonConstants.bankCCD, 0x09, 0x17, 0x02]
+        #expect(!sim.sent.contains(panelEjecting))
+    }
+
+    @Test func scanLoopStripWaitAbortsAfterFiveConsecutiveUsbErrors() throws {
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        func makeChunk(val: UInt16) -> Data {
+            var d = Data(count: Calib.chunkBytes)
+            d.withUnsafeMutableBytes { raw in
+                for i in 0..<(Calib.chunkBytes / 2) {
+                    raw.storeBytes(of: val.littleEndian, toByteOffset: 2 * i, as: UInt16.self)
+                }
+            }
+            return d
+        }
+
+        let sim = SimLink()
+        // One film chunk then trailWhite white chunks to finish strip 1 and enter waiting != nil
+        sim.imageQueue =
+            [.success(makeChunk(val: 20000))]
+            + Array(repeating: .success(makeChunk(val: 62000)), count: Int(Scanner.trailWhite))
+            + Array(repeating: .failure(ScanError.usb("broken pipe")), count: 10)
+
+        var roll = DxRoll()
+        let start = Date()
+        let expectedErr = ScanError.usb("broken pipe")
+        #expect(throws: expectedErr) {
+            _ = try Scanner.scanLoopWithTap(
+                sim,
+                st: st,
+                writeChunk: { _ in },
+                flush: {},
+                rowBytes: 1024,
+                timeoutMs: 100,
+                maxBytes: 0,
+                white: (Scanner.whiteThreshCode, Scanner.whiteFracCodePct),
+                stop: AtomicFlag(false),
+                roll: &roll,
+                strips: StripMode(pitch: 1600, trigger: 0x0010),
+                tap: CaptureTap(),
+                out: { _ in }
+            )
+        }
+        #expect(Date().timeIntervalSince(start) < 5.0)
+    }
+
+    @Test func transportAndEjectTailAbortImmediatelyOnNoDevice() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+
+        let simEject = SimLink()
+        simEject.onSendCmd = { f, _ in
+            if f.rawType == PacketType.read.rawValue && f.data.count >= 3 && f.data[2] == 0x93 {
+                throw ScanError.noDevice
+            }
+        }
+        let t0 = Date()
+        #expect(throws: ScanError.noDevice) {
+            _ = try Transport.ejectTailWith(
+                simEject, st: st, eeprom: eeprom, timeoutMs: 100,
+                minRun: 5.0, maxRun: 60.0, pollInterval: 0.01,
+                stop: AtomicFlag(false), out: { _ in }
+            )
+        }
+        #expect(Date().timeIntervalSince(t0) < 2.0)
+
+        let simTransport = SimLink()
+        var motorStarted = false
+        simTransport.onSendCmd = { f, _ in
+            if f.addr == 0x24 && f.rawType == PacketType.command.rawValue && f.data == [0x24, 0x00, 0xA0] {
+                motorStarted = true
+            }
+            if motorStarted && f.addr == BusAddress.host.rawValue && f.rawType == PacketType.readStatus.rawValue {
+                throw ScanError.noDevice
+            }
+        }
+        let t1 = Date()
+        #expect(throws: ScanError.noDevice) {
+            _ = try Transport.transport(
+                simTransport, eeprom: eeprom, eject: true, limitSeconds: 60.0,
+                timeoutMs: 100, stop: AtomicFlag(false), out: { _ in }
+            )
+        }
+        #expect(Date().timeIntervalSince(t1) < 2.0)
+    }
+
+    @Test func scanCalibrateWithStopRethrowsNoDeviceOnRefreshFailure() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-cal-refresh-nod-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let sim = SimLink()
+        let session = try SessionOps.setupSession(sim, eeprom: eeprom, base: 16, ir: true, timeoutMs: 100) { _ in }
+        let lp = Int(session.st.reg5 - session.st.reg4)
+        let now = Int64(Date().timeIntervalSince1970)
+        // Age the record past refresh threshold (e.g. 2 hours old) so CalCache.needed returns .refresh
+        let rec = CalRecord(
+            serial: eeprom.serial,
+            offset: UInt32(session.offset),
+            film: .c41,
+            when: now - 3600 * 2,
+            whenFull: now - 3600 * 2,
+            gain: [13, 13, 13],
+            off: [0, 0, 0],
+            cur: [1, 1, 1, 1],
+            duty: [100, 100, 100, 100],
+            linePx: lp,
+            linesDark: 128,
+            linesBright: 128,
+            dark: [Double](repeating: 300.0, count: LightCal.nch * lp),
+            bright: [Double](repeating: 60000.0, count: LightCal.nch * lp)
+        )
+        let calPath = try #require(CalCache.path(dir: tmpDir, film: .c41, base: 16, ir: true))
+        try CalCache.save(rec, to: calPath)
+
+        var logs: [String] = []
+        sim.imageQueue = [.failure(ScanError.noDevice)]
+        #expect(throws: ScanError.noDevice) {
+            _ = try Calib.scanCalibrateWithStop(
+                sim,
+                session: session,
+                timeoutMs: 100,
+                eepromDir: tmpDir,
+                film: .c41,
+                force: false,
+                stop: AtomicFlag(false),
+                out: { logs.append($0) }
+            )
+        }
+        #expect(!logs.contains { $0.contains("calibrating from scratch") })
+    }
 }

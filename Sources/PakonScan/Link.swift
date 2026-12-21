@@ -28,6 +28,7 @@ public enum ScanError: Error, LocalizedError, Equatable, Sendable {
     public static func from(_ e: USBError) -> ScanError {
         switch e {
         case .timeout: return .timeout
+        case .cancelled: return .usb("transfer cancelled")
         case .noDevice: return .noDevice
         case .refused(let s): return .param(s)
         default: return .usb(e.localizedDescription)
