@@ -163,6 +163,8 @@ public enum AdjustField: String, CaseIterable, Sendable {
     case density
     case lights
     case darks
+    case whites
+    case blacks
     case contrast
     case saturation
     case sharpness
@@ -1884,7 +1886,7 @@ public final class RollManager: ObservableObject {
         case .cyan, .magenta, .yellow,
              .highlightCyan, .highlightMagenta, .highlightYellow,
              .shadowCyan, .shadowMagenta, .shadowYellow,
-             .density, .lights, .darks, .contrast:
+             .density, .lights, .darks, .whites, .blacks, .contrast:
             return -500...500
         case .saturation:
             return -5...5
@@ -1911,6 +1913,8 @@ public final class RollManager: ObservableObject {
         case .density: return Int(edit.adjust.brightness)
         case .lights: return Int(edit.adjust.lights)
         case .darks: return Int(edit.adjust.darks)
+        case .whites: return Int(edit.adjust.whites)
+        case .blacks: return Int(edit.adjust.blacks)
         case .contrast: return Int(edit.adjust.contrast)
         case .saturation: return Int(edit.adjust.saturation)
         case .sharpness: return Int(edit.adjust.sharpness)
@@ -1933,6 +1937,8 @@ public final class RollManager: ObservableObject {
         case .density: edit.adjust.brightness = clamped
         case .lights: edit.adjust.lights = clamped
         case .darks: edit.adjust.darks = clamped
+        case .whites: edit.adjust.whites = clamped
+        case .blacks: edit.adjust.blacks = clamped
         case .contrast: edit.adjust.contrast = clamped
         case .saturation: edit.adjust.saturation = clamped
         case .sharpness: edit.adjust.sharpness = clamped
@@ -3019,6 +3025,8 @@ public final class RollManager: ObservableObject {
             next.adjust.saturation = min(max(grade.saturation, -5), 5)
             next.adjust.lights = min(max(grade.lights, -500), 500)
             next.adjust.darks = min(max(grade.darks, -500), 500)
+            next.adjust.whites = min(max(grade.whites, -500), 500)
+            next.adjust.blacks = min(max(grade.blacks, -500), 500)
             next.adjust.highlightRed = min(max(grade.highlightRed, -500), 500)
             next.adjust.highlightGreen = min(max(grade.highlightGreen, -500), 500)
             next.adjust.highlightBlue = min(max(grade.highlightBlue, -500), 500)

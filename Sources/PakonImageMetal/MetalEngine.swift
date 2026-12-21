@@ -383,6 +383,7 @@ public final class MetalEngine {
         var user0: Float; var user1: Float; var user2: Float
         var _pad: Float
         var zoneLights: Float; var zoneDarks: Float
+        var zoneWhites: Float; var zoneBlacks: Float
         var hi0: Float; var hi1: Float; var hi2: Float
         var sh0: Float; var sh1: Float; var sh2: Float
     }
@@ -468,6 +469,7 @@ public final class MetalEngine {
             user0: uOff.0, user1: uOff.1, user2: uOff.2,
             _pad: 0,
             zoneLights: zone.lights, zoneDarks: zone.darks,
+            zoneWhites: zone.whites, zoneBlacks: zone.blacks,
             hi0: zone.hi0, hi1: zone.hi1, hi2: zone.hi2,
             sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
         )
@@ -910,6 +912,7 @@ public final class MetalEngine {
             user0: offsets?.0 ?? 0, user1: offsets?.1 ?? 0, user2: offsets?.2 ?? 0,
             _pad: 0,
             zoneLights: zone.lights, zoneDarks: zone.darks,
+            zoneWhites: zone.whites, zoneBlacks: zone.blacks,
             hi0: zone.hi0, hi1: zone.hi1, hi2: zone.hi2,
             sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
         )
@@ -1012,6 +1015,7 @@ public final class MetalEngine {
             var hasZone: UInt32
             var _padZone: UInt32
             var zoneLights: Float; var zoneDarks: Float
+            var zoneWhites: Float; var zoneBlacks: Float
             var hi0: Float; var hi1: Float; var hi2: Float
             var sh0: Float; var sh1: Float; var sh2: Float
         }
@@ -1039,6 +1043,7 @@ public final class MetalEngine {
             hasZone: zone.isActive ? 1 : 0,
             _padZone: 0,
             zoneLights: zone.lights, zoneDarks: zone.darks,
+            zoneWhites: zone.whites, zoneBlacks: zone.blacks,
             hi0: zone.hi0, hi1: zone.hi1, hi2: zone.hi2,
             sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
         )
@@ -1593,6 +1598,7 @@ public final class MetalEngine {
         float user0; float user1; float user2;
         float _pad;
         float zoneLights; float zoneDarks;
+        float zoneWhites; float zoneBlacks;
         float hi0; float hi1; float hi2;
         float sh0; float sh1; float sh2;
     };
@@ -1605,6 +1611,7 @@ public final class MetalEngine {
     inline float3 applyZoneAdjustMSL(
         float3 v,
         float zoneLights, float zoneDarks,
+        float zoneWhites, float zoneBlacks,
         float hi0, float hi1, float hi2,
         float sh0, float sh1, float sh2)
     {
@@ -1619,6 +1626,17 @@ public final class MetalEngine {
             r0 = clamp(r0 + dn, 0.0f, 4095.0f);
             r1 = clamp(r1 + dn, 0.0f, 4095.0f);
             r2 = clamp(r2 + dn, 0.0f, 4095.0f);
+        }
+        if (zoneWhites != 0.0f || zoneBlacks != 0.0f) {
+            float nW = (r0 + r1 + r2) * (1.0f / 3.0f);
+            float wWht = zoneWhites >= 0.0f
+                ? smoothstep01MSL(1600.0f, 1.0f / 700.0f, nW)
+                : (0.35f * smoothstep01MSL(1600.0f, 1.0f / 750.0f, nW) + 0.65f * smoothstep01MSL(2000.0f, 1.0f / 1300.0f, nW));
+            float wBlk = 1.0f - smoothstep01MSL(750.0f, 1.0f / 650.0f, nW);
+            float dnW = zoneWhites * wWht + zoneBlacks * wBlk;
+            r0 = clamp(r0 + dnW, 0.0f, 4095.0f);
+            r1 = clamp(r1 + dnW, 0.0f, 4095.0f);
+            r2 = clamp(r2 + dnW, 0.0f, 4095.0f);
         }
         if (hi0 != 0.0f || hi1 != 0.0f || hi2 != 0.0f || sh0 != 0.0f || sh1 != 0.0f || sh2 != 0.0f) {
             float n2 = (r0 + r1 + r2) * (1.0f / 3.0f);
@@ -1724,7 +1742,7 @@ public final class MetalEngine {
             r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
         }
         if ((u.flags & 256u) != 0u) {
-            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.zoneWhites, u.zoneBlacks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
             r0 = z.x; r1 = z.y; r2 = z.z;
         }
 
@@ -1840,7 +1858,7 @@ public final class MetalEngine {
             r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
         }
         if ((u.flags & 256u) != 0u) {
-            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.zoneWhites, u.zoneBlacks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
             r0 = z.x; r1 = z.y; r2 = z.z;
         }
         return float3(r0, r1, r2);
@@ -1950,7 +1968,7 @@ public final class MetalEngine {
             r2 = clamp(r2 + u.user2, 0.0f, 4095.0f);
         }
         if ((u.flags & 256u) != 0u) {
-            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.zoneWhites, u.zoneBlacks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
             r0 = z.x; r1 = z.y; r2 = z.z;
         }
         dst[idx] = float4(r0, r1, r2, 0.0f);
@@ -2034,6 +2052,7 @@ public final class MetalEngine {
         uint hasZone;
         uint _padZone;
         float zoneLights; float zoneDarks;
+        float zoneWhites; float zoneBlacks;
         float hi0; float hi1; float hi2;
         float sh0; float sh1; float sh2;
     };
@@ -2095,7 +2114,7 @@ public final class MetalEngine {
             r2 = clamp(r2 + u.off2, 0.0f, 4095.0f);
         }
         if (u.hasZone != 0u) {
-            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.zoneWhites, u.zoneBlacks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
             r0 = z.x; r1 = z.y; r2 = z.z;
         }
         return float3(r0, r1, r2);

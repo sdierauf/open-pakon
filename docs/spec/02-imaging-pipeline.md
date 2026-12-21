@@ -293,7 +293,7 @@ In Swift (`MetalEngine.runICEPipeline`), calibration (`reduce4` + `ICE.calibrate
 4. **Scene Balance** (`rpd * gain + offset`, clamped `[0, 4095]`).
 5. **Lens Falloff** (`min(rpd + falloff[r], max)`).
 6. **AutoTone** *(PSI 3 Premium only)*: PFD (high aggressiveness, default) or Citras (if PFD off) or AST (low aggressiveness) or Point LUT (if Citras off).
-7. **User Adjustments:** Contrast (pivot 1550) → RGB + Brightness offsets → Zone Adjustments (`lights`/`darks` highlight/shadow density with a positive smoothstep anchored around RPD 1350–2250 clamped `+480`, a two-stage negative RA-4 highlight shoulder blended across RPD 1300–3350 clamped `-800` at `1.60×` gain, and shadow smoothstep anchored around RPD 850–1750 clamped `±480`, plus highlight/shadow split color balance with highlight rolloff and shadow toe protection) → Unsharp mask.
+7. **User Adjustments:** Contrast (pivot 1550) → RGB + Brightness offsets → Zone Adjustments (Stage 1: `lights`/`darks` broad highlight/shadow density with positive smoothstep RPD 1350–2250 clamped `+480`, two-stage negative RA-4 highlight shoulder RPD 1300–3350 clamped `-800`, and shadow smoothstep RPD 850–1750 clamped `±480`; Stage 2: `whites`/`blacks` non-overlapping endpoint white-point RPD 1600–2300 / 1600–3300 and black-point RPD 0–1400 curves leaving pivot 1550 untouched; Stage 3: highlight/shadow split color balance with highlight rolloff and shadow toe protection) → Unsharp mask.
 8. *(B&W only)* Average `(R+G+B)/3` across channels.
 9. `rpd.pf` 52³ trilinear LUT (with optional saturation/tone delta) → 16-bit sRGB `round(v * 65535)`.
 

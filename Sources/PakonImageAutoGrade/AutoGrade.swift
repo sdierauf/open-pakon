@@ -79,6 +79,7 @@ public enum AutoGrade {
     private struct FlavorProfile {
         let targetMid: Double
         let targetWhite: Double
+        let targetBlack: Double
         let hiCeiling: Double
         let brightGain: Double
         let warmBias: (r: Double, g: Double, b: Double)
@@ -86,6 +87,8 @@ public enum AutoGrade {
         let shadowBias: (r: Double, g: Double, b: Double)
         let lightsBias: Double
         let darksBias: Double
+        let whitesBias: Double
+        let blacksBias: Double
         let targetSpan: Double
         let baseContrastBoost: Double
         let maxContrast: Double
@@ -100,13 +103,16 @@ public enum AutoGrade {
             return FlavorProfile(
                 targetMid: 138.0,
                 targetWhite: 236.0,
+                targetBlack: 9.0,
                 hiCeiling: 248.0,
                 brightGain: 475.0,
                 warmBias: (r: 10.0, g: 2.0, b: -12.0),
                 highlightBias: (r: 0.0, g: 0.0, b: 0.0),
                 shadowBias: (r: -2.0, g: 2.0, b: 0.0),
-                lightsBias: -12.0,
-                darksBias: -10.0,
+                lightsBias: -10.0,
+                darksBias: -8.0,
+                whitesBias: 0.0,
+                blacksBias: -6.0,
                 targetSpan: 240.0,
                 baseContrastBoost: 72.0,
                 maxContrast: 205.0,
@@ -118,13 +124,16 @@ public enum AutoGrade {
             return FlavorProfile(
                 targetMid: 136.0,
                 targetWhite: 238.0,
+                targetBlack: 7.0,
                 hiCeiling: 250.0,
                 brightGain: 470.0,
                 warmBias: (r: 8.0, g: 5.0, b: -13.0),
                 highlightBias: (r: 2.0, g: 0.0, b: -2.0),
                 shadowBias: (r: -5.0, g: 6.0, b: -1.0),
-                lightsBias: -18.0,
-                darksBias: -18.0,
+                lightsBias: -14.0,
+                darksBias: -14.0,
+                whitesBias: 8.0,
+                blacksBias: -14.0,
                 targetSpan: 246.0,
                 baseContrastBoost: 88.0,
                 maxContrast: 210.0,
@@ -136,13 +145,16 @@ public enum AutoGrade {
             return FlavorProfile(
                 targetMid: 141.0,
                 targetWhite: 235.0,
+                targetBlack: 13.0,
                 hiCeiling: 247.0,
                 brightGain: 485.0,
                 warmBias: (r: 9.0, g: 1.0, b: -10.0),
                 highlightBias: (r: 0.0, g: 0.0, b: 0.0),
                 shadowBias: (r: 2.0, g: 1.0, b: -3.0),
-                lightsBias: -15.0,
+                lightsBias: -12.0,
                 darksBias: 14.0,
+                whitesBias: -6.0,
+                blacksBias: 10.0,
                 targetSpan: 232.0,
                 baseContrastBoost: 36.0,
                 maxContrast: 155.0,
@@ -154,13 +166,16 @@ public enum AutoGrade {
             return FlavorProfile(
                 targetMid: 137.0,
                 targetWhite: 236.0,
+                targetBlack: 8.0,
                 hiCeiling: 248.0,
                 brightGain: 475.0,
                 warmBias: (r: 9.0, g: 2.0, b: -11.0),
                 highlightBias: (r: 0.0, g: 0.0, b: 0.0),
                 shadowBias: (r: -2.0, g: 2.0, b: 0.0),
-                lightsBias: -14.0,
-                darksBias: -12.0,
+                lightsBias: -12.0,
+                darksBias: -10.0,
+                whitesBias: 6.0,
+                blacksBias: -10.0,
                 targetSpan: 242.0,
                 baseContrastBoost: 76.0,
                 maxContrast: 205.0,
@@ -172,13 +187,16 @@ public enum AutoGrade {
             return FlavorProfile(
                 targetMid: 143.0,
                 targetWhite: 237.0,
+                targetBlack: 11.0,
                 hiCeiling: 249.0,
                 brightGain: 495.0,
                 warmBias: (r: 13.0, g: 2.0, b: -15.0),
                 highlightBias: (r: 4.0, g: 0.0, b: -4.0),
                 shadowBias: (r: 0.0, g: 2.0, b: -2.0),
-                lightsBias: -10.0,
+                lightsBias: -8.0,
                 darksBias: 6.0,
+                whitesBias: 4.0,
+                blacksBias: 4.0,
                 targetSpan: 238.0,
                 baseContrastBoost: 56.0,
                 maxContrast: 190.0,
@@ -337,6 +355,8 @@ public enum AutoGrade {
         public var saturation: Int32
         public var lights: Int32
         public var darks: Int32
+        public var whites: Int32
+        public var blacks: Int32
         public var highlightRed: Int32
         public var highlightGreen: Int32
         public var highlightBlue: Int32
@@ -353,6 +373,8 @@ public enum AutoGrade {
             saturation: Int32 = 0,
             lights: Int32 = 0,
             darks: Int32 = 0,
+            whites: Int32 = 0,
+            blacks: Int32 = 0,
             highlightRed: Int32 = 0,
             highlightGreen: Int32 = 0,
             highlightBlue: Int32 = 0,
@@ -368,6 +390,8 @@ public enum AutoGrade {
             self.saturation = saturation
             self.lights = lights
             self.darks = darks
+            self.whites = whites
+            self.blacks = blacks
             self.highlightRed = highlightRed
             self.highlightGreen = highlightGreen
             self.highlightBlue = highlightBlue
@@ -1018,10 +1042,13 @@ public enum AutoGrade {
             solvedContrasts[i] = snapTo5(min(effC, cap), deadzone: 8.0, range: -60...Int32(cap))
         }
 
-        // Scene-guided Density (brightness), Lights, and Darks
+        // Scene-guided Density (brightness), Lights, Darks, Whites, and Blacks
         var rawBrights = [Double](repeating: 0, count: n)
         var rawLights = [Double](repeating: 0, count: n)
         var rawDarks = [Double](repeating: 0, count: n)
+        var estY02s = [Double](repeating: 0, count: n)
+        var estY95s = [Double](repeating: 0, count: n)
+        var estY98s = [Double](repeating: 0, count: n)
         for i in 0..<n {
             let s = frames[i].stats
             let sc = scenes[i]
@@ -1032,6 +1059,9 @@ public enum AutoGrade {
             let estY95 = min(max(124.0 + (s.y95 - 124.0) * slopeApprox, 2.0), 255.0)
             let estY98 = min(max(124.0 + (s.y98 - 124.0) * slopeApprox, 2.0), 255.0)
             let estMid = min(max(124.0 + (s.y50 - 124.0) * slopeApprox, 4.0), 250.0)
+            estY02s[i] = estY02
+            estY95s[i] = estY95
+            estY98s[i] = estY98
 
             var rawB: Double
             var lights: Double
@@ -1047,9 +1077,9 @@ public enum AutoGrade {
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY98, 24.0)) * p.brightGain + 15.0
                 rawB = min(max(min(rawB, maxSafeB), -60.0), 200.0)
                 if estY95 < p.targetWhite - 8.0 {
-                    lights = max(25.0, (p.targetWhite - estY95) * 1.6)
+                    lights = max(25.0, (p.targetWhite - estY95) * 1.4)
                 } else if estY95 > p.targetWhite + 4.0 || estY98 > 246.0 {
-                    lights = -(max(0.0, estY95 - p.targetWhite) * 2.8 + max(0.0, estY98 - 244.0) * 4.5)
+                    lights = -(max(0.0, estY95 - p.targetWhite) * 2.0 + max(0.0, estY98 - 245.0) * 2.5)
                 } else {
                     lights = 15.0
                 }
@@ -1076,20 +1106,20 @@ public enum AutoGrade {
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 22.0
                 rawB = min(max(min(rawB, maxSafeB), -140.0), 200.0)
                 let hiAdj: Double
-                if estY95 > p.targetWhite || estY98 > 244.0 {
-                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 2.8 + max(0.0, estY98 - 244.0) * 4.5)
+                if estY95 > p.targetWhite || estY98 > 246.0 {
+                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 1.8 + max(0.0, estY98 - 246.0) * 2.2)
                 } else if estY95 < 212.0 {
-                    hiAdj = min(55.0, (218.0 - estY95) * 1.1)
+                    hiAdj = min(50.0, (218.0 - estY95) * 1.0)
                 } else {
                     hiAdj = 0.0
                 }
                 let shAdj: Double
                 if estY02 > 14.0 {
-                    shAdj = -min(95.0, (estY02 - 11.0) * 2.6)
+                    shAdj = -min(65.0, (estY02 - 12.0) * 1.8)
                 } else if estY02 < 7.0 && s.y25 < 52.0 {
                     shAdj = min(45.0, (54.0 - s.y25) * 0.9)
                 } else {
-                    shAdj = -35.0
+                    shAdj = -25.0
                 }
                 lights = p.lightsBias + hiAdj
                 darks = p.darksBias + shAdj
@@ -1109,16 +1139,16 @@ public enum AutoGrade {
                 }
                 rawB = min(max(rawB, -180.0), 240.0)
                 let hiAdj: Double
-                if estY95 > p.targetWhite || estY98 > 244.0 {
-                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 2.8 + max(0.0, estY98 - 244.0) * 4.5)
+                if estY95 > p.targetWhite || estY98 > 246.0 {
+                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 1.8 + max(0.0, estY98 - 246.0) * 2.2)
                 } else if estY95 < 212.0 {
-                    hiAdj = min(55.0, (218.0 - estY95) * 1.1)
+                    hiAdj = min(50.0, (218.0 - estY95) * 1.0)
                 } else {
                     hiAdj = 0.0
                 }
                 let shAdj: Double
                 if estY02 > 14.0 {
-                    shAdj = -min(95.0, (estY02 - 11.0) * 2.6)
+                    shAdj = -min(65.0, (estY02 - 12.0) * 1.8)
                 } else if estY02 < 7.0 && s.y25 < 52.0 {
                     shAdj = min(45.0, (54.0 - s.y25) * 0.9)
                 } else {
@@ -1212,6 +1242,72 @@ public enum AutoGrade {
             let lights = snapTo5(rawLights[i], deadzone: 6.0, range: -220...180)
             let darks = snapTo5(rawDarks[i], deadzone: 6.0, range: -180...180)
 
+            // Endpoint white-point & black-point anchoring (NLP-style Whites / Blacks)
+            let postY98 = min(max(estY98s[i] + Double(brightness) * 0.12, 2.0), 255.0)
+            let postY95 = min(max(estY95s[i] + Double(brightness) * 0.16, 2.0), 255.0)
+            let postY02 = min(max(estY02s[i] + Double(brightness) * 0.08, 1.0), 254.0)
+
+            let rawWhite: Double
+            let rawBlack: Double
+            switch sc.kind {
+            case .brightCloudOrSnow:
+                if postY98 < p.targetWhite + 2.0 {
+                    rawWhite = p.whitesBias + min(110.0, (p.targetWhite + 5.0 - postY98) * 2.2)
+                } else if postY98 > 247.0 {
+                    rawWhite = p.whitesBias - min(110.0, (postY98 - 245.0) * 7.5)
+                } else {
+                    rawWhite = p.whitesBias + 10.0
+                }
+                if postY02 > p.targetBlack + 4.0 {
+                    rawBlack = p.blacksBias - min(110.0, (postY02 - p.targetBlack) * 3.2)
+                } else if s.darkFrac >= 0.10 || postY02 <= 12.0 {
+                    rawBlack = p.blacksBias - 15.0
+                } else {
+                    rawBlack = p.blacksBias
+                }
+            case .backlitSilhouette:
+                rawWhite = p.whitesBias - min(130.0, max(35.0, (postY98 - 236.0) * 5.5))
+                if postY02 < 5.0 {
+                    rawBlack = p.blacksBias + min(55.0, (7.0 - postY02) * 6.0)
+                } else if postY02 > p.targetBlack + 8.0 {
+                    rawBlack = p.blacksBias - min(75.0, (postY02 - p.targetBlack - 4.0) * 2.6)
+                } else {
+                    rawBlack = p.blacksBias
+                }
+            case .lowKeyShadow:
+                if postY98 > 246.0 {
+                    rawWhite = p.whitesBias - min(100.0, (postY98 - 244.0) * 6.0)
+                } else if postY98 < 220.0 {
+                    rawWhite = p.whitesBias + min(65.0, (224.0 - postY98) * 1.2)
+                } else {
+                    rawWhite = p.whitesBias
+                }
+                if postY02 < 5.0 {
+                    rawBlack = p.blacksBias + min(65.0, (8.0 - postY02) * 6.5)
+                } else if postY02 > p.targetBlack + 6.0 {
+                    rawBlack = p.blacksBias - min(80.0, (postY02 - p.targetBlack) * 2.8)
+                } else {
+                    rawBlack = p.blacksBias
+                }
+            case .flatHazy, .standard:
+                if postY98 > 246.0 || postY95 > p.targetWhite + 4.0 {
+                    rawWhite = p.whitesBias - min(150.0, max(0.0, postY98 - 244.0) * 7.5 + max(0.0, postY95 - p.targetWhite) * 1.8)
+                } else if postY98 < p.targetWhite - 2.0 {
+                    rawWhite = p.whitesBias + min(115.0, (p.targetWhite + 3.0 - postY98) * 2.2)
+                } else {
+                    rawWhite = p.whitesBias
+                }
+                if postY02 > p.targetBlack + 3.0 {
+                    rawBlack = p.blacksBias - min(135.0, (postY02 - p.targetBlack) * 3.6)
+                } else if postY02 < p.targetBlack - 4.0 {
+                    rawBlack = p.blacksBias + min(60.0, (p.targetBlack - postY02) * 5.0)
+                } else {
+                    rawBlack = p.blacksBias + (sc.kind == .flatHazy ? -25.0 : 0.0)
+                }
+            }
+            let whites = snapTo5(min(max(rawWhite, -180.0), 150.0), deadzone: 6.0, range: -180...150)
+            let blacks = snapTo5(min(max(rawBlack, -180.0), 140.0), deadzone: 6.0, range: -180...140)
+
             let saturation: Int32
             if isGrey {
                 saturation = 0
@@ -1237,6 +1333,8 @@ public enum AutoGrade {
                 saturation: saturation,
                 lights: lights,
                 darks: darks,
+                whites: whites,
+                blacks: blacks,
                 highlightRed: hiRGB.0,
                 highlightGreen: hiRGB.1,
                 highlightBlue: hiRGB.2,

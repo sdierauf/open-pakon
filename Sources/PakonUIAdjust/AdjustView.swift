@@ -6,11 +6,11 @@ import PakonImage
 import PakonUITheme
 
 public enum AdjustShortcut {
-    public static let handledCharacters = CharacterSet(charactersIn: "qQwWeErRtTyYoOpPaAsSdDfFgGhHlL;[]mMvV")
+    public static let handledCharacters = CharacterSet(charactersIn: "qQwWeErRtTyYoOpPaAsSdDfFgGhHlL;-=,.[]mMvV")
 
     public static func handles(_ key: String) -> Bool {
         switch key.lowercased() {
-        case "q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "o", "l", "p", ";", "[", "]", "m", "v":
+        case "q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "o", "l", "p", ";", "=", "-", ".", ",", "[", "]", "m", "v":
             return true
         default:
             return false
@@ -68,6 +68,10 @@ public enum AdjustShortcut {
         case "l": edit.adjust.lights = max(edit.adjust.lights - 25, -500); return true
         case "p": edit.adjust.darks = min(edit.adjust.darks + 25, 500); return true
         case ";": edit.adjust.darks = max(edit.adjust.darks - 25, -500); return true
+        case "=": edit.adjust.whites = min(edit.adjust.whites + 25, 500); return true
+        case "-": edit.adjust.whites = max(edit.adjust.whites - 25, -500); return true
+        case ".": edit.adjust.blacks = min(edit.adjust.blacks + 25, 500); return true
+        case ",": edit.adjust.blacks = max(edit.adjust.blacks - 25, -500); return true
         case "t": edit.adjust.contrast = min(edit.adjust.contrast + 25, 500); return true
         case "g": edit.adjust.contrast = max(edit.adjust.contrast - 25, -500); return true
         case "y": edit.adjust.saturation = min(edit.adjust.saturation + 1, 5); return true
@@ -267,7 +271,7 @@ public struct AdjustView: View {
             "\(roll.colourLock)",
             "\(roll.engine.rawValue)",
             "\(roll.blackPoint)",
-            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.contrast),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
+            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.whites),\(edit.adjust.blacks),\(edit.adjust.contrast),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
             "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)"
         ].joined(separator: "|")
     }
@@ -1390,6 +1394,36 @@ public struct AdjustView: View {
                                     : Color(red: 0.12, green: 0.14, blue: 0.18)
                             )
                             bipolarFieldSlider(
+                                title: "WHITES",
+                                shortcut: "-/=",
+                                field: .whites,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: BrutalTheme.isDark
+                                    ? Color(red: 0.96, green: 0.96, blue: 0.92)
+                                    : Color(red: 0.78, green: 0.64, blue: 0.24),
+                                negativeTint: BrutalTheme.muted
+                            )
+                            bipolarFieldSlider(
+                                title: "BLACKS",
+                                shortcut: ",/.",
+                                field: .blacks,
+                                range: -50...50,
+                                step: 0.5,
+                                scaleToInternal: 10,
+                                nudgeInternalDelta: 10,
+                                isBipolar: true,
+                                tint: BrutalTheme.isDark
+                                    ? Color(red: 0.68, green: 0.70, blue: 0.76)
+                                    : Color(red: 0.26, green: 0.28, blue: 0.34),
+                                negativeTint: BrutalTheme.isDark
+                                    ? Color(red: 0.20, green: 0.22, blue: 0.28)
+                                    : Color(red: 0.08, green: 0.10, blue: 0.14)
+                            )
+                            bipolarFieldSlider(
                                 title: "CONTRAST",
                                 shortcut: "g/t",
                                 field: .contrast,
@@ -1805,6 +1839,8 @@ public struct AdjustView: View {
             case .density: edit.adjust.brightness = min(max(value, -500), 500)
             case .lights: edit.adjust.lights = min(max(value, -500), 500)
             case .darks: edit.adjust.darks = min(max(value, -500), 500)
+            case .whites: edit.adjust.whites = min(max(value, -500), 500)
+            case .blacks: edit.adjust.blacks = min(max(value, -500), 500)
             case .contrast: edit.adjust.contrast = min(max(value, -500), 500)
             case .saturation: edit.adjust.saturation = min(max(value, -5), 5)
             case .sharpness: edit.adjust.sharpness = min(max(value, 0), 200)

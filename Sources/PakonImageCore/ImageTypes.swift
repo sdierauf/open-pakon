@@ -472,6 +472,8 @@ public enum Tone: String, Codable, Hashable, Sendable, CaseIterable {
 public struct ZoneAdjust: Equatable, Sendable {
     public var lights: Float
     public var darks: Float
+    public var whites: Float
+    public var blacks: Float
     public var hi0: Float
     public var hi1: Float
     public var hi2: Float
@@ -484,6 +486,8 @@ public struct ZoneAdjust: Equatable, Sendable {
     public init(
         lights: Float = 0,
         darks: Float = 0,
+        whites: Float = 0,
+        blacks: Float = 0,
         hi0: Float = 0,
         hi1: Float = 0,
         hi2: Float = 0,
@@ -493,6 +497,8 @@ public struct ZoneAdjust: Equatable, Sendable {
     ) {
         self.lights = lights
         self.darks = darks
+        self.whites = whites
+        self.blacks = blacks
         self.hi0 = hi0
         self.hi1 = hi1
         self.hi2 = hi2
@@ -506,7 +512,7 @@ public struct ZoneAdjust: Equatable, Sendable {
     }
 
     public var isActive: Bool {
-        lights != 0 || darks != 0 || hasColor
+        lights != 0 || darks != 0 || whites != 0 || blacks != 0 || hasColor
     }
 }
 
@@ -521,6 +527,8 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var tone: Tone
     public var lights: Int32
     public var darks: Int32
+    public var whites: Int32
+    public var blacks: Int32
     public var highlightRed: Int32
     public var highlightGreen: Int32
     public var highlightBlue: Int32
@@ -539,6 +547,8 @@ public struct Adjust: Codable, Hashable, Sendable {
         tone: Tone = .none,
         lights: Int32 = 0,
         darks: Int32 = 0,
+        whites: Int32 = 0,
+        blacks: Int32 = 0,
         highlightRed: Int32 = 0,
         highlightGreen: Int32 = 0,
         highlightBlue: Int32 = 0,
@@ -556,6 +566,8 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.tone = tone
         self.lights = lights
         self.darks = darks
+        self.whites = whites
+        self.blacks = blacks
         self.highlightRed = highlightRed
         self.highlightGreen = highlightGreen
         self.highlightBlue = highlightBlue
@@ -566,7 +578,7 @@ public struct Adjust: Codable, Hashable, Sendable {
 
     private enum CodingKeys: String, CodingKey {
         case red, green, blue, brightness, contrast, sharpness, saturation, tone
-        case lights, darks
+        case lights, darks, whites, blacks
         case highlightRed, highlightGreen, highlightBlue
         case shadowRed, shadowGreen, shadowBlue
     }
@@ -583,6 +595,8 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.tone = try c.decodeIfPresent(Tone.self, forKey: .tone) ?? .none
         self.lights = try c.decodeIfPresent(Int32.self, forKey: .lights) ?? 0
         self.darks = try c.decodeIfPresent(Int32.self, forKey: .darks) ?? 0
+        self.whites = try c.decodeIfPresent(Int32.self, forKey: .whites) ?? 0
+        self.blacks = try c.decodeIfPresent(Int32.self, forKey: .blacks) ?? 0
         self.highlightRed = try c.decodeIfPresent(Int32.self, forKey: .highlightRed) ?? 0
         self.highlightGreen = try c.decodeIfPresent(Int32.self, forKey: .highlightGreen) ?? 0
         self.highlightBlue = try c.decodeIfPresent(Int32.self, forKey: .highlightBlue) ?? 0
@@ -604,6 +618,8 @@ public struct Adjust: Codable, Hashable, Sendable {
             tone: tone,
             lights: c(lights),
             darks: c(darks),
+            whites: c(whites),
+            blacks: c(blacks),
             highlightRed: c(highlightRed),
             highlightGreen: c(highlightGreen),
             highlightBlue: c(highlightBlue),
@@ -633,6 +649,8 @@ public struct Adjust: Codable, Hashable, Sendable {
         return ZoneAdjust(
             lights: lights >= 0 ? min(Float(lights) * 0.72, 480.0) : max(Float(lights) * 1.60, -800.0),
             darks: min(max(Float(darks) * kTone, -480.0), 480.0),
+            whites: whites >= 0 ? min(Float(whites) * 0.95, 550.0) : max(Float(whites) * 1.40, -850.0),
+            blacks: blacks >= 0 ? min(Float(blacks) * 0.65, 360.0) : max(Float(blacks) * 0.90, -520.0),
             hi0: Float(highlightRed) * kCol,
             hi1: Float(highlightGreen) * kCol,
             hi2: Float(highlightBlue) * kCol,

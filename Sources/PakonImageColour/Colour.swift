@@ -84,6 +84,17 @@ extension Colour {
             o1 = min(max(o1 + dn, 0.0), 4095.0)
             o2 = min(max(o2 + dn, 0.0), 4095.0)
         }
+        if zone.whites != 0 || zone.blacks != 0 {
+            let nW = (o0 + o1 + o2) * (1.0 / 3.0)
+            let wWht = zone.whites >= 0
+                ? smoothstep01(1600.0, 1.0 / 700.0, nW)
+                : (0.35 * smoothstep01(1600.0, 1.0 / 750.0, nW) + 0.65 * smoothstep01(2000.0, 1.0 / 1300.0, nW))
+            let wBlk = 1.0 - smoothstep01(750.0, 1.0 / 650.0, nW)
+            let dnW = zone.whites * wWht + zone.blacks * wBlk
+            o0 = min(max(o0 + dnW, 0.0), 4095.0)
+            o1 = min(max(o1 + dnW, 0.0), 4095.0)
+            o2 = min(max(o2 + dnW, 0.0), 4095.0)
+        }
         if zone.hasColor {
             let n2 = (o0 + o1 + o2) * (1.0 / 3.0)
             let wHi = smoothstep01(1350.0, 1.0 / 900.0, n2)

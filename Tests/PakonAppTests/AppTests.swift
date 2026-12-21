@@ -509,6 +509,14 @@ struct AppTests {
         #expect(edit.adjust.darks == 25)
         #expect(AdjustShortcut.applyKey(";", to: &edit))
         #expect(edit.adjust.darks == 0)
+        #expect(AdjustShortcut.applyKey("=", to: &edit))
+        #expect(edit.adjust.whites == 25)
+        #expect(AdjustShortcut.applyKey("-", to: &edit))
+        #expect(edit.adjust.whites == 0)
+        #expect(AdjustShortcut.applyKey(".", to: &edit))
+        #expect(edit.adjust.blacks == 25)
+        #expect(AdjustShortcut.applyKey(",", to: &edit))
+        #expect(edit.adjust.blacks == 0)
 
         // Color zone routing for RGB shortcuts
         #expect(AdjustShortcut.applyKey("q", to: &edit, colorZone: .highlights))
@@ -565,6 +573,18 @@ struct AppTests {
         edit.adjust.darks = -500
         #expect(AdjustShortcut.applyKey(";", to: &edit))
         #expect(edit.adjust.darks == -500)
+        edit.adjust.whites = 500
+        #expect(AdjustShortcut.applyKey("=", to: &edit))
+        #expect(edit.adjust.whites == 500)
+        edit.adjust.whites = -500
+        #expect(AdjustShortcut.applyKey("-", to: &edit))
+        #expect(edit.adjust.whites == -500)
+        edit.adjust.blacks = 500
+        #expect(AdjustShortcut.applyKey(".", to: &edit))
+        #expect(edit.adjust.blacks == 500)
+        edit.adjust.blacks = -500
+        #expect(AdjustShortcut.applyKey(",", to: &edit))
+        #expect(edit.adjust.blacks == -500)
         edit.adjust.saturation = -5
         #expect(AdjustShortcut.applyKey("H", to: &edit))
         #expect(edit.adjust.saturation == -5)
@@ -1633,14 +1653,14 @@ struct AppTests {
             0: AutoGrade.Result(
                 red: 35, green: -10, blue: -25,
                 brightness: 20, contrast: 45, saturation: 1,
-                lights: 65, darks: -35,
+                lights: 65, darks: -35, whites: 30, blacks: -40,
                 highlightRed: 15, highlightGreen: 5, highlightBlue: -20,
                 shadowRed: -10, shadowGreen: 15, shadowBlue: -5
             ),
             1: AutoGrade.Result(
                 red: 30, green: -5, blue: -25,
                 brightness: -15, contrast: 30, saturation: 0,
-                lights: -25, darks: 40,
+                lights: -25, darks: 40, whites: -45, blacks: 20,
                 highlightRed: 10, highlightGreen: 0, highlightBlue: -10,
                 shadowRed: 0, shadowGreen: 10, shadowBlue: -10
             ),
@@ -1658,6 +1678,8 @@ struct AppTests {
         #expect(app.roll.frameEdits[0].adjust.saturation == 1)
         #expect(app.roll.frameEdits[0].adjust.lights == 65)
         #expect(app.roll.frameEdits[0].adjust.darks == -35)
+        #expect(app.roll.frameEdits[0].adjust.whites == 30)
+        #expect(app.roll.frameEdits[0].adjust.blacks == -40)
         #expect(app.roll.frameEdits[0].adjust.highlightRed == 15)
         #expect(app.roll.frameEdits[0].adjust.highlightGreen == 5)
         #expect(app.roll.frameEdits[0].adjust.highlightBlue == -20)
@@ -1674,6 +1696,8 @@ struct AppTests {
         #expect(app.roll.frameEdits[1].adjust.red == 30)
         #expect(app.roll.frameEdits[1].adjust.lights == -25)
         #expect(app.roll.frameEdits[1].adjust.darks == 40)
+        #expect(app.roll.frameEdits[1].adjust.whites == -45)
+        #expect(app.roll.frameEdits[1].adjust.blacks == 20)
         #expect(app.roll.frameEdits[1].adjust.highlightRed == 10)
         #expect(app.roll.frameEdits[1].adjust.shadowGreen == 10)
         #expect(app.roll.frameEdits[1].adjust.sharpness == 42)
@@ -1689,14 +1713,14 @@ struct AppTests {
             0: AutoGrade.Result(
                 red: 35, green: -10, blue: -25,
                 brightness: 20, contrast: 45, saturation: 1,
-                lights: 65, darks: -35,
+                lights: 65, darks: -35, whites: 30, blacks: -40,
                 highlightRed: 15, highlightGreen: 5, highlightBlue: -20,
                 shadowRed: -10, shadowGreen: 15, shadowBlue: -5
             ),
             1: AutoGrade.Result(
                 red: 30, green: -5, blue: -25,
                 brightness: -15, contrast: 30, saturation: 0,
-                lights: -25, darks: 40,
+                lights: -25, darks: 40, whites: -45, blacks: 20,
                 highlightRed: 10, highlightGreen: 0, highlightBlue: -10,
                 shadowRed: 0, shadowGreen: 10, shadowBlue: -10
             ),
@@ -1729,24 +1753,32 @@ struct AppTests {
         app.roll.nudgeSelectedFrames(field: .shadowMagenta, delta: -15)
         app.roll.nudgeSelectedFrames(field: .lights, delta: 50)
         app.roll.nudgeSelectedFrames(field: .darks, delta: -30)
+        app.roll.nudgeSelectedFrames(field: .whites, delta: 40)
+        app.roll.nudgeSelectedFrames(field: .blacks, delta: -25)
         #expect(app.roll.selectionHasActiveColor(in: .highlights))
         #expect(app.roll.selectionHasActiveColor(in: .shadows))
         #expect(app.roll.frameEdits[0].adjust.highlightRed == 20)
         #expect(app.roll.frameEdits[0].adjust.shadowGreen == -15)
         #expect(app.roll.frameEdits[0].adjust.lights == 50)
         #expect(app.roll.frameEdits[0].adjust.darks == -30)
+        #expect(app.roll.frameEdits[0].adjust.whites == 40)
+        #expect(app.roll.frameEdits[0].adjust.blacks == -25)
 
         // Multi-selection shows mixed state
         app.roll.selectedFrameIndices = [0, 1]
         app.roll.primarySelectedFrameIndex = 0
         #expect(app.roll.selectionFieldState(for: .lights) == .mixed(primary: 50))
+        #expect(app.roll.selectionFieldState(for: .whites) == .mixed(primary: 40))
+        #expect(app.roll.selectionFieldState(for: .blacks) == .mixed(primary: -25))
         #expect(app.roll.selectionFieldState(for: .highlightCyan) == .mixed(primary: 20))
 
-        // Resetting highlights clears only highlights, preserving shadows and lights/darks
+        // Resetting highlights clears only highlights, preserving shadows and tone controls
         app.roll.resetSelectedColorZone(.highlights)
         #expect(!app.roll.selectionHasActiveColor(in: .highlights))
         #expect(app.roll.selectionHasActiveColor(in: .shadows))
         #expect(app.roll.frameEdits[0].adjust.lights == 50)
+        #expect(app.roll.frameEdits[0].adjust.whites == 40)
+        #expect(app.roll.frameEdits[0].adjust.blacks == -25)
 
         // Sidecar JSON round-trip preserves all new fields
         let rawURL = root.appendingPathComponent("test.raw")
@@ -1765,6 +1797,8 @@ struct AppTests {
         let loaded = try JSONDecoder().decode(PersistedRollEdits.self, from: loadedData)
         #expect(loaded.frames[0].adjust.lights == 50)
         #expect(loaded.frames[0].adjust.darks == -30)
+        #expect(loaded.frames[0].adjust.whites == 40)
+        #expect(loaded.frames[0].adjust.blacks == -25)
         #expect(loaded.frames[0].adjust.shadowGreen == -15)
         #expect(loaded.frames[0].adjust.highlightRed == 0)
     }

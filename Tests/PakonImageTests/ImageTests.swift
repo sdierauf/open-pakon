@@ -2555,22 +2555,28 @@ struct ImageTests {
     }
 
     @Test func applyZoneAdjustMonotonicIsolationAndToeProtection() {
-        // Extreme lights/darks remain monotonic across 0...4095
-        let extremePos = Adjust(lights: 500, darks: 500).zoneAdjust
-        let extremeNeg = Adjust(lights: -500, darks: -500).zoneAdjust
+        // Extreme lights/darks/whites/blacks (including opposite extremes) remain monotonic across 0...4095
+        let extremePos = Adjust(lights: 500, darks: 500, whites: 500, blacks: 500).zoneAdjust
+        let extremeNeg = Adjust(lights: -500, darks: -500, whites: -500, blacks: -500).zoneAdjust
+        let extremeOpp = Adjust(lights: -500, darks: 500, whites: -500, blacks: 500).zoneAdjust
         var prevPos: Float = -1
         var prevNeg: Float = -1
+        var prevOpp: Float = -1
         for i in stride(from: 0, through: 4095, by: 16) {
             let v = Float(i)
             let p = Colour.applyZoneAdjust((v, v, v), zone: extremePos).0
             let n = Colour.applyZoneAdjust((v, v, v), zone: extremeNeg).0
+            let o = Colour.applyZoneAdjust((v, v, v), zone: extremeOpp).0
             #expect(p >= prevPos)
             #expect(n >= prevNeg)
+            #expect(o >= prevOpp)
             prevPos = p
             prevNeg = n
+            prevOpp = o
         }
 
-        // Zone isolation: lights leaves deep shadows unchanged; darks leaves bright highlights unchanged
+        // Zone isolation: lights leaves deep shadows unchanged; darks leaves bright highlights unchanged;
+        // whites and blacks leave midtone pivot (1550) completely untouched.
         let lightsOnly = Adjust(lights: 150).zoneAdjust
         let darkOut = Colour.applyZoneAdjust((600, 600, 600), zone: lightsOnly)
         let hiOut = Colour.applyZoneAdjust((2200, 2200, 2200), zone: lightsOnly)
@@ -2582,6 +2588,18 @@ struct ImageTests {
         let hiUntouched = Colour.applyZoneAdjust((2200, 2200, 2200), zone: darksOnly)
         #expect(shOut.0 > 680)
         #expect(abs(hiUntouched.0 - 2200) < 0.01)
+
+        let whitesOnly = Adjust(whites: 150).zoneAdjust
+        let midUntouchedW = Colour.applyZoneAdjust((1550, 1550, 1550), zone: whitesOnly)
+        let whiteOut = Colour.applyZoneAdjust((2200, 2200, 2200), zone: whitesOnly)
+        #expect(abs(midUntouchedW.0 - 1550) < 0.01)
+        #expect(whiteOut.0 > 2300)
+
+        let blacksOnly = Adjust(blacks: -150).zoneAdjust
+        let midUntouchedB = Colour.applyZoneAdjust((1550, 1550, 1550), zone: blacksOnly)
+        let blkOut = Colour.applyZoneAdjust((950, 950, 950), zone: blacksOnly)
+        #expect(abs(midUntouchedB.0 - 1550) < 0.01)
+        #expect(blkOut.0 < 860)
 
         // Shadow color toe protection: deep black (0..450) resists tinting
         let shCol = Adjust(shadowRed: 80, shadowGreen: -40, shadowBlue: -40).zoneAdjust
@@ -2622,14 +2640,14 @@ struct ImageTests {
         let zoneAdj = Adjust(
             red: 15, green: -5, blue: -10,
             brightness: 45, contrast: 60,
-            lights: 85, darks: -55,
+            lights: 85, darks: -55, whites: 70, blacks: -65,
             highlightRed: 25, highlightGreen: 5, highlightBlue: -30,
             shadowRed: -15, shadowGreen: 20, shadowBlue: -5
         )
         let zoneSharpAdj = Adjust(
             red: 15, green: -5, blue: -10,
             brightness: 45, contrast: 60, sharpness: 67,
-            lights: 85, darks: -55,
+            lights: 85, darks: -55, whites: 70, blacks: -65,
             highlightRed: 25, highlightGreen: 5, highlightBlue: -30,
             shadowRed: -15, shadowGreen: 20, shadowBlue: -5
         )
@@ -2652,11 +2670,11 @@ struct ImageTests {
         let gpuFull = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: zoneSharpAdj, preferGPU: true)
         #expect(maxDiff(cpuFull, gpuFull) <= 4)
 
-        // 2b. Negative lights (two-stage RA-4 highlight shoulder) CPU/GPU parity
+        // 2b. Negative lights & whites + positive blacks CPU/GPU parity
         let zoneNegAdj = Adjust(
             red: 15, green: -5, blue: -10,
             brightness: 45, contrast: 60,
-            lights: -140, darks: -55,
+            lights: -140, darks: -55, whites: -120, blacks: 80,
             highlightRed: 25, highlightGreen: 5, highlightBlue: -30,
             shadowRed: -15, shadowGreen: 20, shadowBlue: -5
         )
@@ -2708,6 +2726,7 @@ struct ImageTests {
         let cloudRes = AutoGrade.solve(frames: [(index: 11, stats: cloudStats)], isGrey: false, flavor: .nlp)[11]!
         #expect(cloudRes.brightness > 0)
         #expect(cloudRes.lights > 0)
+        #expect(cloudRes.whites > 0)
         #expect(cloudRes.contrast <= 85)
         #expect(cloudRes.green >= 0) // sky must not pull clouds magenta
         #expect(cloudRes.red + cloudRes.green + cloudRes.blue == 0)
@@ -2731,6 +2750,8 @@ struct ImageTests {
         #expect(AutoGrade.understandScene(lowKeyStats).kind == .lowKeyShadow)
         let lowKeyRes = AutoGrade.solve(frames: [(index: 0, stats: lowKeyStats)], isGrey: false, flavor: .noritsu)[0]!
         #expect(lowKeyRes.darks > 0)
+        #expect(lowKeyRes.blacks > 0)
+        #expect(lowKeyRes.whites > 0)
 
         // 4. Backlit silhouette scene
         let backlitStats = AutoGrade.FrameStats(
@@ -2741,6 +2762,7 @@ struct ImageTests {
         let backlitRes = AutoGrade.solve(frames: [(index: 0, stats: backlitStats)], isGrey: false, flavor: .nlp)[0]!
         #expect(backlitRes.darks > 0)
         #expect(backlitRes.lights < 0)
+        #expect(backlitRes.whites < 0)
 
         // 5. All 5 flavors remain anti-magenta (green >= 0) on a neutral image, and B&W zeros all 9 color fields
         let neutralImg = Self.makeAutoGradeImage { x, y in
@@ -2781,6 +2803,8 @@ struct ImageTests {
         let foliageRes = AutoGrade.solve(frames: [(index: 0, stats: foliageStats)], isGrey: false, flavor: .pakon)[0]!
         #expect(foliageRes.lights < 0)
         #expect(foliageRes.darks < 0)
+        #expect(foliageRes.whites < 0)
+        #expect(foliageRes.blacks < 0)
         #expect(foliageRes.contrast >= 60)
         #expect(foliageRes.saturation >= 2)
 

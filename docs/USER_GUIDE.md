@@ -147,7 +147,7 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
 - **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider. On a QWERTY keyboard, the **upper row (`Q W E R T Y O P`) always increases (`+`, slider right)** and the **lower row (`A S D F G H L ;`) always decreases (`−`, slider left)**; every row displays `(lower/upper)` to match left-to-right labels:
-  - **Auto (`⇧A` / `⌥⌘A`):** Click **Auto** in the **Adjustments** header to grade selected frames using the active lab profile configured in **Settings → Auto Grade** (or **Roll → Auto Grade Flavor**; defaults to **`Pakon`**, tuned as a clean, punchy modern lab standard alongside **`Frontier`**, **`Noritsu`**, **`NLP`**, and **`Carmencita`**). Auto Grade runs a **scene understanding** pass (distinguishing bright cloud/snow scenes, backlit silhouettes, low-key shadow frames, flat hazy frames, and standard scenes), protects bright neutral whites and sky hues from pulling midtones dark or magenta, solves **Lights**, **Darks**, and **Highlight/Shadow color balance** alongside global WB/density/contrast/saturation, remains idempotent on repeat clicks, preserves **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commits as a single `⌘Z` undo step.
+  - **Auto (`⇧A` / `⌥⌘A`):** Click **Auto** in the **Adjustments** header to grade selected frames using the active lab profile configured in **Settings → Auto Grade** (or **Roll → Auto Grade Flavor**; defaults to **`Pakon`**, tuned as a clean, punchy modern lab standard alongside **`Frontier`**, **`Noritsu`**, **`NLP`**, and **`Carmencita`**). Auto Grade runs a **scene understanding** pass (distinguishing bright cloud/snow scenes, backlit silhouettes, low-key shadow frames, flat hazy frames, and standard scenes), protects bright neutral whites and sky hues from pulling midtones dark or magenta, solves **Lights**, **Darks**, **Whites**, **Blacks**, and **Highlight/Shadow color balance** alongside global WB/density/contrast/saturation, remains idempotent on repeat clicks, preserves **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commits as a single `⌘Z` undo step.
   - **Color Balance (`Global` | `Highlights` | `Shadows`):** Framed visually above **Tone & Detail** so it is clear that the zone tabs scope only the 3 RGB sliders inside it. A small indicator dot marks zones with active offsets; double-click a zone tab to reset that zone. Keyboard shortcuts `a/q`, `s/w`, `d/e` adjust whichever color zone is currently active:
     - **CYAN – RED** (`a` / `q`)
     - **MAGENTA – GREEN** (`s` / `w`)
@@ -156,6 +156,8 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
     - **DENSITY** (`f` / `r`)
     - **LIGHTS** (`l` / `o` — independent highlight density)
     - **DARKS** (`;` / `p` — independent shadow density)
+    - **WHITES** (`-` / `=` — white point endpoint)
+    - **BLACKS** (`,` / `.` — black point floor)
     - **CONTRAST** (`g` / `t`)
     - **SATURATION** (`h` / `y`)
     - **SHARPNESS** (`0…100`)
@@ -277,6 +279,8 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | `F` / `R` | Density (`f` −2.5 / `r` +2.5 UI; ±25 internal) |
 | `L` / `O` | Lights (`l` −2.5 / `o` +2.5 UI; ±25 internal) |
 | `;` / `P` | Darks (`;` −2.5 / `p` +2.5 UI; ±25 internal) |
+| `-` / `=` | Whites (`-` −2.5 / `=` +2.5 UI; ±25 internal) |
+| `,` / `.` | Blacks (`,` −2.5 / `.` +2.5 UI; ±25 internal) |
 | `G` / `T` | Contrast (`g` −2.5 / `t` +2.5 UI; ±25 internal) |
 | `H` / `Y` | Saturation (`h` −1 / `y` +1) |
 | `[` / `]` | Rotate −90° / +90° |
