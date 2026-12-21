@@ -95,4 +95,30 @@ struct USBTests {
         stream.stop()
         stream.stop() // idempotent
     }
+
+    @Test("loadFirmwarePakfwFile rejects invalid .pakfw before touching USB")
+    func loadFirmwarePakfwFileRejectsInvalidBeforeUSB() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+        let cases: [(String, String)] = [
+            ("empty", ""),
+            ("missing-personality", "40 a0 7f92 0000 0001 01\n"),
+            ("bad-hex", "40 a0 7f92 0000 0001 zz\n40 a4 00a1 0000 0000\nc0 a9 0000 0000 0008\n"),
+            ("vendor-a2", "40 a2 0000 0000 0001 00\n40 a4 00a1 0000 0000\nc0 a9 0000 0000 0008\n"),
+        ]
+        for (name, content) in cases {
+            let url = tmpDir.appendingPathComponent("pakon-invalid-\(name)-\(UUID().uuidString).pakfw")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            do {
+                try USBDevice.loadFirmwarePakfwFile(url)
+                Issue.record("Expected loadFirmwarePakfwFile to throw for case '\(name)'")
+            } catch let e as USBError {
+                if case .firmware = e {
+                    // Expected: rejected during strict parsing before touching USB.
+                } else {
+                    Issue.record("Expected USBError.firmware for case '\(name)', got \(e)")
+                }
+            }
+        }
+    }
 }

@@ -26,11 +26,19 @@ public struct FirmwareSequence: Equatable, Sendable {
 public enum FirmwareError: Error, LocalizedError, Equatable, Sendable {
     case hex(String)
     case badRecord(UInt32)
+    case invalidPakfw(Int, String)
+    case unsafeTransfer(Int, String)
+    case emptyPakfw
+    case missingPersonality
 
     public var errorDescription: String? {
         switch self {
         case .hex(let e): return "firmware HEX: \(e)"
         case .badRecord(let a): return String(format: "firmware record at 0x%x does not fit the FX2 load", a)
+        case .invalidPakfw(let line, let msg): return "firmware .pakfw line \(line): \(msg)"
+        case .unsafeTransfer(let line, let msg): return "firmware .pakfw line \(line): unsafe control transfer (\(msg))"
+        case .emptyPakfw: return "firmware .pakfw contains no transfers"
+        case .missingPersonality: return "firmware .pakfw missing personality read (0x40 0xA4 0x00A1 followed by 0xC0 0xA9 0 0 8)"
         }
     }
 }
@@ -87,29 +95,96 @@ public enum FirmwareBuilder {
         rec.count >= 7 && Array(rec[0..<7]) == [0xC0, 0x05, 0x0F, 0x35, 0xF2, 0x07, 0xAA]
     }
 
-    public static func parsePakfw(_ text: String) -> [ControlXfer] {
-        text.replacingOccurrences(of: "\r\n", with: "\n")
+    public static func parsePakfwStrict(_ text: String) throws -> FirmwareSequence {
+        let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
-            .filter { !$0.hasPrefix("#") }
-            .compactMap { line -> ControlXfer? in
-                let w = line.split(whereSeparator: { $0.isWhitespace })
-                guard w.count >= 5,
-                      let bm = UInt8(w[0], radix: 16),
-                      let rq = UInt8(w[1], radix: 16),
-                      let wv = UInt16(w[2], radix: 16),
-                      let wi = UInt16(w[3], radix: 16),
-                      let wl = UInt16(w[4], radix: 16) else { return nil }
-                var data = [UInt8]()
-                if (bm & 0x80) == 0, w.count >= 6 {
-                    let s = Array(w[5].utf8)
+        var xfers = [ControlXfer]()
+        var personalityAt: Int?
+
+        func isAllHex(_ s: Substring) -> Bool {
+            !s.isEmpty && s.allSatisfy { $0.isHexDigit }
+        }
+
+        for (idx, rawLine) in lines.enumerated() {
+            let lineNo = idx + 1
+            let trimmed = rawLine.trimmingCharacters(in: .whitespaces)
+            if trimmed.isEmpty || trimmed.hasPrefix("#") {
+                continue
+            }
+            let w = trimmed.split(whereSeparator: { $0.isWhitespace })
+            guard w.count == 5 || w.count == 6 else {
+                throw FirmwareError.invalidPakfw(lineNo, "expected 5 or 6 tokens, got \(w.count)")
+            }
+            guard isAllHex(w[0]), let bm = UInt8(w[0], radix: 16),
+                  isAllHex(w[1]), let rq = UInt8(w[1], radix: 16),
+                  isAllHex(w[2]), let wv = UInt16(w[2], radix: 16),
+                  isAllHex(w[3]), let wi = UInt16(w[3], radix: 16),
+                  isAllHex(w[4]), let wl = UInt16(w[4], radix: 16) else {
+                throw FirmwareError.invalidPakfw(lineNo, "invalid header hex field")
+            }
+
+            let reqType = (bm >> 5) & 3
+            if reqType == 3 {
+                throw FirmwareError.unsafeTransfer(lineNo, String(format: "reserved request type 0x%02x", bm))
+            }
+            if reqType == 2 && rq == 0xA2 {
+                throw FirmwareError.unsafeTransfer(lineNo, "vendor request 0xA2")
+            }
+
+            var data = [UInt8]()
+            if (bm & 0x80) == 0 {
+                if wl > 0 {
+                    guard w.count == 6 else {
+                        throw FirmwareError.invalidPakfw(lineNo, "missing payload hex for wLength \(wl)")
+                    }
+                    let hexToken = w[5]
+                    guard isAllHex(hexToken) else {
+                        throw FirmwareError.invalidPakfw(lineNo, "invalid hex character in payload")
+                    }
+                    let s = Array(hexToken.utf8)
+                    guard s.count % 2 == 0 else {
+                        throw FirmwareError.invalidPakfw(lineNo, "odd-length hex payload")
+                    }
+                    data.reserveCapacity(s.count / 2)
                     var i = 0
-                    while i + 1 < s.count {
-                        guard let b = UInt8(String(decoding: s[i..<(i + 2)], as: UTF8.self), radix: 16) else { return nil }
+                    while i < s.count {
+                        guard let b = UInt8(String(decoding: s[i..<(i + 2)], as: UTF8.self), radix: 16) else {
+                            throw FirmwareError.invalidPakfw(lineNo, "invalid hex byte in payload")
+                        }
                         data.append(b)
                         i += 2
                     }
+                    guard data.count == Int(wl) else {
+                        throw FirmwareError.invalidPakfw(lineNo, "payload length \(data.count) does not match wLength \(wl)")
+                    }
+                } else if w.count == 6 {
+                    throw FirmwareError.invalidPakfw(lineNo, "unexpected payload data for wLength 0")
                 }
-                return ControlXfer(requestType: bm, request: rq, value: wv, index: wi, length: wl, data: data)
+            } else {
+                guard w.count == 5 else {
+                    throw FirmwareError.invalidPakfw(lineNo, "device-to-host transfer must not include payload data")
+                }
             }
+
+            if bm == 0xC0 && rq == 0xA9 && wv == 0 && wi == 0 && wl == 8,
+               let prev = xfers.last,
+               prev.requestType == 0x40 && prev.request == 0xA4 && prev.value == 0x00A1 && prev.index == 0 && prev.length == 0,
+               personalityAt == nil {
+                personalityAt = xfers.count
+            }
+            xfers.append(ControlXfer(requestType: bm, request: rq, value: wv, index: wi, length: wl, data: data))
+        }
+
+        guard !xfers.isEmpty else {
+            throw FirmwareError.emptyPakfw
+        }
+        guard let personalityAt else {
+            throw FirmwareError.missingPersonality
+        }
+        return FirmwareSequence(xfers: xfers, personalityAt: personalityAt)
+    }
+
+    public static func parsePakfw(_ text: String) -> [ControlXfer] {
+        (try? parsePakfwStrict(text))?.xfers ?? []
     }
 }

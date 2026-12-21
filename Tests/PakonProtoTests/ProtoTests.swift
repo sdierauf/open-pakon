@@ -334,11 +334,101 @@ struct ProtoTests {
 
         let seq = try FirmwareBuilder.build(stage1: s1, mainImage: main)
         #expect(seq.xfers[seq.personalityAt].request == 0xA9)
+        let strict = try FirmwareBuilder.parsePakfwStrict(cap)
+        #expect(strict.xfers.count == 1104)
+        #expect(strict.personalityAt == seq.personalityAt)
+        #expect(strict.xfers[strict.personalityAt].requestType == 0xC0)
+        #expect(strict.xfers[strict.personalityAt].request == 0xA9)
+        #expect(seq.xfers == strict.xfers)
         let want = FirmwareBuilder.parsePakfw(cap)
         #expect(want.count == 1104)
         #expect(seq.xfers == want)
         #expect(FirmwareBuilder.personalityIsF135([0xC0, 0x05, 0x0F, 0x35, 0xF2, 0x07, 0xAA, 0x04]))
         #expect(!FirmwareBuilder.personalityIsF135([0xC0, 0x05, 0x0F, 0x35, 0xF2, 0x08, 0xAA, 0x01]))
+    }
+
+    @Test func parsePakfwStrictValidation() throws {
+        let validHeader = """
+        # comment line
+          # indented comment
+
+        40 a4 00a1 0000 0000
+        c0 a9 0000 0000 0008
+        """
+        let ok = try FirmwareBuilder.parsePakfwStrict(validHeader)
+        #expect(ok.xfers.count == 2)
+        #expect(ok.personalityAt == 1)
+
+        // Empty / comment-only
+        #expect(throws: FirmwareError.emptyPakfw) {
+            try FirmwareBuilder.parsePakfwStrict("")
+        }
+        #expect(throws: FirmwareError.emptyPakfw) {
+            try FirmwareBuilder.parsePakfwStrict("   \n# just a comment\r\n\t\n")
+        }
+
+        // Malformed lines
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000\n" + validHeader)
+        }
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000 0001 01 extra\n" + validHeader)
+        }
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 zz 7f92 0000 0001 01\n" + validHeader)
+        }
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("+0 a0 7f92 0000 0001 01\n" + validHeader)
+        }
+
+        // Odd-length hex payload
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000 0001 0\n" + validHeader)
+        }
+
+        // Invalid hex character in payload
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000 0001 0g\n" + validHeader)
+        }
+
+        // Payload length mismatch
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000 0002 01\n" + validHeader)
+        }
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000 0001\n" + validHeader)
+        }
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000 0000 01\n" + validHeader)
+        }
+
+        // Device-to-host with payload
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("c0 a9 0000 0000 0008 0011223344556677\n" + validHeader)
+        }
+
+        // Reserved request type (0x60)
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("60 a0 7f92 0000 0001 01\n" + validHeader)
+        }
+
+        // Vendor 0xA2 (EEPROM write)
+        #expect(throws: FirmwareError.self) {
+            try FirmwareBuilder.parsePakfwStrict("40 a2 0000 0000 0001 00\n" + validHeader)
+        }
+
+        // Missing personality read sequence
+        #expect(throws: FirmwareError.missingPersonality) {
+            try FirmwareBuilder.parsePakfwStrict("40 a0 7f92 0000 0001 01\n")
+        }
+        #expect(throws: FirmwareError.missingPersonality) {
+            // 0xC0 0xA9 without preceding 0x40 0xA4 0x00A1
+            try FirmwareBuilder.parsePakfwStrict("c0 a9 0000 0000 0008\n")
+        }
+        #expect(throws: FirmwareError.missingPersonality) {
+            // 0x40 0xA4 0x00A1 separated from 0xC0 0xA9
+            try FirmwareBuilder.parsePakfwStrict("40 a4 00a1 0000 0000\n40 a0 7f92 0000 0001 01\nc0 a9 0000 0000 0008\n")
+        }
     }
 
     @Test func lightCalMath() {

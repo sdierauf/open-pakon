@@ -326,29 +326,41 @@ public final class USBDevice: @unchecked Sendable {
 
     public static func loadFirmwarePakfwFile(_ url: URL, log: (String) -> Void = { _ in }) throws {
         let text = try String(contentsOf: url, encoding: .utf8)
-        let xfers = FirmwareBuilder.parsePakfw(text)
-        guard !xfers.isEmpty else {
-            throw USBError.firmware("empty .pakfw file: \(url.path)")
+        let seq: FirmwareSequence
+        do {
+            seq = try FirmwareBuilder.parsePakfwStrict(text)
+        } catch {
+            throw USBError.firmware(error.localizedDescription)
         }
-        log("firmware: parsed \(xfers.count) transfers from \(url.lastPathComponent)")
-        try runFirmwareSequence(xfers, personalityAt: nil, log: log)
+        log("firmware: parsed \(seq.xfers.count) transfers from \(url.lastPathComponent)")
+        try runFirmwareSequence(seq.xfers, personalityAt: seq.personalityAt, log: log)
     }
 
     private static func runFirmwareSequence(_ xfers: [ControlXfer], personalityAt: Int?, log: (String) -> Void) throws {
+        guard let personalityAt, xfers.indices.contains(personalityAt) else {
+            throw USBError.firmware("firmware sequence missing valid personality read index")
+        }
         for x in xfers {
             try USBPolicy.checkRequest(bmRequestType: x.requestType, request: x.request)
         }
         let dev = try open(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, claimInterface: false)
-        defer { dev.close() }
+        var closed = false
+        defer {
+            if !closed {
+                dev.close()
+            }
+        }
 
+        var personalityVerified = false
         for (i, x) in xfers.enumerated() {
             do {
                 let reply = try dev.control(x, timeoutMs: PakonUSBIDs.fx2TimeoutMs)
-                if personalityAt == i {
+                if i == personalityAt {
                     guard FirmwareBuilder.personalityIsF135([UInt8](reply)) else {
                         let hex = reply.map { String(format: "%02x", $0) }.joined(separator: " ")
                         throw USBError.firmware("unexpected scanner personality [\(hex)] (expected F235_AA07)")
                     }
+                    personalityVerified = true
                     log("firmware: personality verified (F235_AA07)")
                 }
             } catch let e as USBError {
@@ -360,6 +372,11 @@ public final class USBDevice: @unchecked Sendable {
                 throw e
             }
         }
+        guard personalityVerified else {
+            throw USBError.firmware("firmware sequence completed without verifying scanner personality")
+        }
+        closed = true
+        dev.close()
         try waitForWarm(timeoutSeconds: 5.0)
         log("firmware: scanner re-enumerated warm (0F05:F135)")
     }

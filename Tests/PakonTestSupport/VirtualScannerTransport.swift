@@ -219,9 +219,9 @@ public final class VirtualScannerTransport: ScannerTransport, @unchecked Sendabl
 
     public func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws {
         let text = try String(contentsOf: url, encoding: .utf8)
-        let xfers = FirmwareBuilder.parsePakfw(text)
+        let seq = try FirmwareBuilder.parsePakfwStrict(text)
         let modelName = config.model.name
-        log("firmware: built \(xfers.count) transfers from \(url.lastPathComponent)")
+        log("firmware: built \(seq.xfers.count) transfers from \(url.lastPathComponent)")
         log("firmware: scanner re-enumerated warm (virtual \(modelName))")
         lock.lock()
         customDevices = nil
