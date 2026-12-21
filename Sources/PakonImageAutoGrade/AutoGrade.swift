@@ -64,6 +64,16 @@ public enum AutoGrade {
         case backlitSilhouette
         case lowKeyShadow
         case flatHazy
+
+        public var displayName: String {
+            switch self {
+            case .standard: return "Balanced"
+            case .brightCloudOrSnow: return "Bright Cloud / Snow"
+            case .backlitSilhouette: return "Backlit"
+            case .lowKeyShadow: return "Low Key"
+            case .flatHazy: return "Flat / Hazy"
+            }
+        }
     }
 
     public struct SceneProfile: Equatable, Sendable {
@@ -1568,12 +1578,14 @@ public enum AutoGrade {
             )
             if framePhysics.agingScore > maxAging { maxAging = framePhysics.agingScore }
 
-            let hasSkin = !effectiveGrey && (
-                (f.semantic?.hasFaces ?? false)
-                    || ((f.semantic?.skinFraction ?? 0.0) >= 0.02)
-                    || illum.skinExcludedFraction >= 0.04
-                    || s.warmSubjectFrac >= 0.14
-            )
+            let hasSkin: Bool
+            if effectiveGrey {
+                hasSkin = false
+            } else if let sem = f.semantic {
+                hasSkin = sem.hasFaces || sem.skinFraction >= 0.02
+            } else {
+                hasSkin = illum.skinExcludedFraction >= 0.06 || s.warmSubjectFrac >= 0.22
+            }
             if hasSkin { skinFrameCount += 1 }
 
             // Compute mood-adapted illuminant cast (session-pooled when multi-frame session)
@@ -1591,8 +1603,8 @@ public enum AutoGrade {
                 ? SIMD3<Double>.zero
                 : ColorConstancy.applyMoodAdaptation(logCast: blendedRawCast, moodMode: mood)
 
-            // Flavor warm bias scaled down on preserveMood/exactMatch so mood intent is respected
-            let warmScale: Double = effectiveGrey ? 0.0 : (mood == .exactMatch ? 0.0 : mood.cctAdaptationFactor)
+            // Flavor warm bias disabled in neutral/exactMatch modes and scaled down on preserveMood
+            let warmScale: Double = effectiveGrey ? 0.0 : ((mood == .exactMatch || mood == .neutral) ? 0.0 : mood.cctAdaptationFactor)
             let warmRGB = (
                 p.warmBias.r * warmScale,
                 p.warmBias.g * warmScale,
@@ -1714,13 +1726,38 @@ public enum AutoGrade {
                 let targetHiAB = logCastToOklabShift(-hiGoal)
                 let targetShAB = logCastToOklabShift(-shGoal)
 
-                // Target 85th-percentile chroma scaled subtly by flavor & film stock
+                // Target 85th-percentile Oklab chroma & bounded saturation step per flavor and film stock
                 let baseC85: Float
+                let prefSat: Int32
+                let minSat: Int32
+                let maxSat: Int32
                 if mood == .exactMatch {
-                    baseC85 = Float(max(0.03, s.c85 * 0.25))
+                    baseC85 = Float(max(0.08, s.c85 * 0.35))
+                    prefSat = 0
+                    minSat = 0
+                    maxSat = 1
                 } else {
-                    let desired = 0.088 + Float(Double(p.baseSaturation - 1) * 0.012 + framePhysics.saturationPriorOffset * 0.010)
-                    baseC85 = min(max(desired, 0.055), 0.135)
+                    let flavorBaseC85: Float
+                    let flavorPrefSat: Int32
+                    let flavorMaxSat: Int32
+                    switch options.flavor {
+                    case .frontier:
+                        flavorBaseC85 = 0.165; flavorPrefSat = 2; flavorMaxSat = 3
+                    case .pakon, .carmencita:
+                        flavorBaseC85 = 0.150; flavorPrefSat = 2; flavorMaxSat = 3
+                    case .nlp:
+                        flavorBaseC85 = 0.155; flavorPrefSat = 2; flavorMaxSat = 3
+                    case .noritsu:
+                        flavorBaseC85 = 0.140; flavorPrefSat = 2; flavorMaxSat = 3
+                    case .ecn2:
+                        flavorBaseC85 = 0.128; flavorPrefSat = 1; flavorMaxSat = 2
+                    }
+                    let stockChromaAdj = Float(framePhysics.saturationPriorOffset * 0.015)
+                    baseC85 = min(max(flavorBaseC85 + stockChromaAdj, 0.10), 0.20)
+                    let stockSatShift = Int32(framePhysics.saturationPriorOffset.rounded())
+                    prefSat = min(max(flavorPrefSat + stockSatShift, 0), 3)
+                    minSat = 0
+                    maxSat = flavorMaxSat
                 }
 
                 let target = ClosedLoopSolver.TargetSpec(
@@ -1733,6 +1770,9 @@ public enum AutoGrade {
                     targetHighlightShiftAB: effectiveGrey ? .zero : targetHiAB,
                     targetShadowShiftAB: effectiveGrey ? .zero : targetShAB,
                     targetChroma85: effectiveGrey ? 0.0 : baseC85,
+                    preferredSaturation: effectiveGrey ? 0 : prefSat,
+                    minSaturation: effectiveGrey ? 0 : minSat,
+                    maxSaturation: effectiveGrey ? 0 : maxSat,
                     preferredSkinHueRadians: Oklab.preferredSkinHueRadians,
                     protectSkin: hasSkin,
                     isGrey: effectiveGrey,
@@ -1943,7 +1983,7 @@ public enum AutoGrade {
         if residualDeltaE != nil { tags.append("Closed-Loop") }
 
         var details: [String] = [
-            "Scene: \(scene.kind.rawValue) · Session S\(sessionID + 1)",
+            "Scene: \(scene.kind.displayName) · Session S\(sessionID + 1)",
             "Endpoints: W \(result.whites >= 0 ? "+" : "")\(result.whites) / B \(result.blacks >= 0 ? "+" : "")\(result.blacks)",
         ]
         if let de = residualDeltaE {
@@ -1959,7 +1999,7 @@ public enum AutoGrade {
         } else if scope == .wbOnly {
             summary = "WB ~\(cctRounded)K · RGB \(result.red)/\(result.green)/\(result.blue)"
         } else {
-            summary = "\(scene.kind == .standard ? "Balanced" : scene.kind.rawValue) · \(String(format: "%+.1f EV", evShift)), ~\(cctRounded)K\(skinProtected ? ", skin safe" : "")"
+            summary = "\(scene.kind.displayName) · \(String(format: "%+.1f EV", evShift)), ~\(cctRounded)K\(skinProtected ? ", skin safe" : "")"
         }
 
         let confidence: Double

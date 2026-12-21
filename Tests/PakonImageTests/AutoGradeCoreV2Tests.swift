@@ -514,4 +514,83 @@ import PakonImage
         let deltaB = Int(aged.scpLuts![2][2000]) - Int(base.scpLuts![2][2000])
         #expect(deltaR >= deltaB)
     }
+
+    // MARK: - 8. Decoupled Saturation, Landscape Skin False-Positive & Scene Display Name Regressions
+
+    @Test func autoGradeV2PreservesSaturationOnAlpineLandscapeAndRespectsNoFaceSemantics() {
+        // Synthetic golden-autumn-larches + blue-alpine-sky + bright cloud scene
+        let rows = 64, cols = 96
+        var alpine = ImageU8(rows: rows, cols: cols, channels: 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                if y < 34 {
+                    // Bright cloud bank (triggers brightCloudOrSnow)
+                    alpine[y, x, 0] = 228
+                    alpine[y, x, 1] = 230
+                    alpine[y, x, 2] = 234
+                } else if y < 44 {
+                    // Alpine blue sky
+                    alpine[y, x, 0] = 96
+                    alpine[y, x, 1] = 138
+                    alpine[y, x, 2] = 178
+                } else {
+                    // Golden autumn larches and dry grass (warm orange-brown hues inside skin color locus!)
+                    let wave = (x * 7 + y * 5) % 19
+                    alpine[y, x, 0] = UInt8(146 + wave)
+                    alpine[y, x, 1] = UInt8(116 + wave / 2)
+                    alpine[y, x, 2] = UInt8(76 + wave / 3)
+                }
+            }
+        }
+        let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
+
+        for flavor in AutoGrade.Flavor.allCases {
+            let out = AutoGrade.solveV2(
+                images: [(0, alpine, noFaces)],
+                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural)
+            )
+            let res = out.results[0]!
+            #expect(res.result.saturation >= 0, "Flavor \(flavor.rawValue) must never emit negative saturation")
+            if flavor == .frontier || flavor == .pakon {
+                #expect(res.result.saturation >= 1, "Flavor \(flavor.rawValue) should keep lively saturation on alpine scene")
+            }
+            #expect(!res.diagnosis.skinProtected, "Vision reported zero faces; golden foliage must not trigger skin protection")
+            #expect(!res.diagnosis.summary.contains("brightCloudOrSnow"))
+            #expect(res.diagnosis.summary.contains("Bright Cloud / Snow"))
+        }
+
+        // Ultra-vivid neon frame backs off cleanly without destructive negative desaturation
+        var neon = ImageU8(rows: 48, cols: 64, channels: 3)
+        for y in 0..<48 {
+            for x in 0..<64 {
+                if (x / 16) % 3 == 0 {
+                    neon[y, x, 0] = 250; neon[y, x, 1] = 20; neon[y, x, 2] = 180
+                } else if (x / 16) % 3 == 1 {
+                    neon[y, x, 0] = 20; neon[y, x, 1] = 245; neon[y, x, 2] = 60
+                } else {
+                    neon[y, x, 0] = 25; neon[y, x, 1] = 90; neon[y, x, 2] = 252
+                }
+            }
+        }
+        let neonRes = AutoGrade.solveV2(
+            images: [(0, neon, noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .frontier, moodMode: .natural)
+        ).results[0]!.result
+        #expect(neonRes.saturation >= 0 && neonRes.saturation <= 1)
+
+        // Explicit negative user TasteBias must still reduce saturation
+        let biasedRes = AutoGrade.solveV2(
+            images: [(0, alpine, noFaces)],
+            options: AutoGrade.SolveOptions(
+                flavor: .pakon,
+                moodMode: .natural,
+                tasteBias: AutoGrade.TasteBias(saturationOffset: -2)
+            )
+        ).results[0]!.result
+        let unbiasedRes = AutoGrade.solveV2(
+            images: [(0, alpine, noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+        ).results[0]!.result
+        #expect(biasedRes.saturation == unbiasedRes.saturation - 2)
+    }
 }
