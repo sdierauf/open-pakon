@@ -1,4 +1,5 @@
 import Foundation
+import PakonFoundation
 
 public enum SidecarSection: String, CaseIterable, Sendable {
     case film
@@ -190,23 +191,14 @@ public enum Sidecar {
 
     private static func store(_ raw: URL, map: [String: Any]) throws {
         let p = path(for: raw)
-        let tmp = URL(fileURLWithPath: "\(raw.path).json.tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)")
         let rendered = try render(map)
         guard let data = rendered.data(using: .utf8) else {
-            throw SidecarError.io("\(tmp.path): utf8 encoding failed")
+            throw SidecarError.io("\(p.path): utf8 encoding failed")
         }
         do {
-            try data.write(to: tmp, options: [])
-            if rename(tmp.path, p.path) != 0 {
-                let err = String(cString: strerror(errno))
-                try? FileManager.default.removeItem(at: tmp)
-                throw SidecarError.io("\(p.path): \(err)")
-            }
-        } catch let e as SidecarError {
-            throw e
+            try AtomicFileWriter.write(data, to: p, createParentDirectory: false)
         } catch {
-            try? FileManager.default.removeItem(at: tmp)
-            throw SidecarError.io("\(tmp.path): \(error.localizedDescription)")
+            throw SidecarError.io(error.localizedDescription)
         }
     }
 

@@ -498,7 +498,6 @@ extension AutoGrade {
         var gHist = [Int](repeating: 0, count: 256)
         var bHist = [Int](repeating: 0, count: 256)
         var cHist = [Int](repeating: 0, count: 256)
-        var neutralYHist = [Int](repeating: 0, count: 16)
 
         // Non-sky neutral accumulators (preferred when non-sky neutrals are present so blue sky doesn't tint WB magenta)
         var sumShR = 0.0, sumShG = 0.0, sumShB = 0.0, sumShW = 0.0
@@ -549,9 +548,6 @@ extension AutoGrade {
 
                         let relChroma = Double(chroma) / Double(max(mx, 24))
                         let isSkyHue = (b > r + 20 && g > r + 10)
-                        if relChroma < 0.18 {
-                            neutralYHist[min(15, luma >> 4)] += 1
-                        }
                         if luma >= 148 && relChroma < 0.11 && abs(r - b) <= 18 && abs(g - r) <= 14 {
                             brightNeutralCount += 1
                         }
@@ -618,7 +614,6 @@ extension AutoGrade {
                         b = v
                         luma = v
                         chroma = 0
-                        neutralYHist[min(15, luma >> 4)] += 1
                         if luma >= 145 { brightNeutralCount += 1 }
                         if luma < 45 { darkCount += 1 }
                     }
@@ -641,7 +636,6 @@ extension AutoGrade {
         }
 
         guard samples > 0 else { return FrameStats() }
-        _ = neutralYHist
 
         let y01 = histogramPercentile(yHist, total: samples, pct: 1.0)
         let y02 = histogramPercentile(yHist, total: samples, pct: 2.0)

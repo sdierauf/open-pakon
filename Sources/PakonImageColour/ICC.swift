@@ -161,13 +161,6 @@ public enum ICC {
         )
     }
 
-    public static func saturationProfile(_ saturation: Int32) -> String? {
-        let s = min(max(saturation, -5), 5)
-        guard s != 0 else { return nil }
-        let dir = s > 0 ? "plus" : "minus"
-        return String(format: "sat%@%02d.pf", dir, 3 * abs(s))
-    }
-
     @inline(__always)
     private static func smoothstepRange(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
         let t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)

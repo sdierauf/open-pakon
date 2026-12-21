@@ -548,53 +548,6 @@ public enum Calib {
         return res
     }
 
-    public static func flatJSON(
-        serial: UInt32,
-        offset: UInt16,
-        base: UInt32,
-        film: FilmKind,
-        res: CalResult,
-        scanDuty: [UInt16]?
-    ) -> String {
-        let lp = res.linePx
-        let px0 = res.px0
-        let fmt = ISO8601DateFormatter()
-        fmt.formatOptions = [.withInternetDateTime]
-        let iso = fmt.string(from: Date())
-
-        var f = "{\n  \"version\": 1,\n  \"source\": \"pakon_replay light-cal\",\n"
-        f += "  \"date\": \"\(iso)\",\n  \"serial\": \(serial),\n  \"mode\": \"base\(base)\(res.ir ? "-ir" : "")\",\n"
-        f += "  \"film\": \"\(film.name)\",\n"
-        f += "  \"base\": \(base),\n  \"row_samples\": \(LightCal.blocks(ir: res.ir) * (lp - px0)),\n  \"ir_lane\": \(res.ir),\n"
-        f += "  \"eeprom_offset\": \(offset),\n  \"line_px\": \(lp),\n  \"px0\": \(px0),\n  \"black_px\": \(res.blackPx),\n"
-        f += "  \"lines_dark\": \(res.linesDark),\n  \"lines_bright\": \(res.linesBright),\n"
-        let c = res.cur, d = res.duty
-        f += "  \"currents\": [\(c[0]), \(c[1]), \(c[2]), \(c[3])],\n  \"duties\": [\(d[0]), \(d[1]), \(d[2]), \(d[3])],\n"
-        if let sd = scanDuty {
-            f += "  \"scan_duties\": [\(sd[0]), \(sd[1]), \(sd[2]), \(sd[3])],\n"
-        }
-        f += "  \"afe_gains\": [\(res.gain[0]), \(res.gain[1]), \(res.gain[2])],\n"
-        f += "  \"afe_offsets\": [\(res.off[0]), \(res.off[1]), \(res.off[2])],\n"
-        let smear = (0..<3).map { ch -> String in
-            let bd = CalResult.tableMean(res.dark, linePx: lp, c: ch, p0: 0, p1: res.blackPx)
-            let bb = CalResult.tableMean(res.bright, linePx: lp, c: ch, p0: 0, p1: res.blackPx)
-            let ad = CalResult.tableMean(res.dark, linePx: lp, c: ch, p0: px0, p1: lp)
-            let ab = CalResult.tableMean(res.bright, linePx: lp, c: ch, p0: px0, p1: lp)
-            return String(LightCal.smear(blackBright: bb, blackDark: bd, activeBright: ab, activeDark: ad))
-        }
-        f += "  \"smear\": [\(smear.joined(separator: ", "))],\n"
-        for (k, (key, tab)) in [("dark", res.dark), ("bright", res.bright)].enumerated() {
-            f += "  \"\(key)\": [\n"
-            for ch in 0..<LightCal.nch {
-                let row = (0..<lp).map { p in String(format: "%.1f", tab[ch * lp + p]) }
-                f += "    [\(row.joined(separator: ","))]\(ch + 1 < LightCal.nch ? "," : "")\n"
-            }
-            f += "  ]\(k == 1 ? "" : ",")\n"
-        }
-        f += "}\n"
-        return f
-    }
-
     public static func flatDict(
         serial: UInt32,
         offset: UInt16,

@@ -1,4 +1,5 @@
 import Foundation
+import PakonFoundation
 
 public enum CalAction: String, Equatable, Sendable {
     case reuse
@@ -128,19 +129,7 @@ public enum CalCache {
 
     public static func save(_ rec: CalRecord, to url: URL) throws {
         let bytes = try encode(rec)
-        let tmp = URL(fileURLWithPath: url.path + ".tmp")
-        do {
-            try bytes.write(to: tmp, options: [])
-            let fh = try FileHandle(forWritingTo: tmp)
-            try fh.synchronize()
-            try fh.close()
-            if rename(tmp.path, url.path) != 0 {
-                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-            }
-        } catch {
-            try? FileManager.default.removeItem(at: tmp)
-            throw error
-        }
+        try AtomicFileWriter.write(bytes, to: url, createParentDirectory: true)
     }
 
     public static func load(from url: URL, serial: UInt32, offset: UInt32, film: FilmKind, linePx: Int) -> CalRecord? {

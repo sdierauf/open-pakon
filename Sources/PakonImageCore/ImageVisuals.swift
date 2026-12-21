@@ -75,7 +75,11 @@ public enum ImageVisuals {
 
     /// Produces a 4-channel RGBA clipping overlay (`ImageU8` with `channels == 4`) highlighting
     /// clipped highlights in red and crushed shadows in blue. Returns `nil` when no pixels clip.
-    public static func makeClippingOverlayRGBA(from img: ImageU8) -> ImageU8? {
+    public static func makeClippingOverlayRGBA(
+        from img: ImageU8,
+        lowThreshold: UInt8 = 1,
+        highThreshold: UInt8 = 254
+    ) -> ImageU8? {
         let w = img.cols, h = img.rows, ch = img.channels
         guard w > 0, h > 0, ch >= 1, img.data.count >= w * h * ch else { return nil }
         let total = w * h
@@ -89,20 +93,20 @@ public enum ImageVisuals {
                     let d = i * 4
                     let lo: Bool
                     let hi: Bool
-                    if ch == 1 {
-                        let y = buf[off]
-                        lo = y <= 2
-                        hi = y >= 253
-                    } else {
+                    if ch >= 3 {
                         let r = buf[off], g = buf[off + 1], b = buf[off + 2]
-                        lo = r <= 2 && g <= 2 && b <= 2
-                        hi = r >= 253 || g >= 253 || b >= 253
+                        lo = r <= lowThreshold && g <= lowThreshold && b <= lowThreshold
+                        hi = r >= highThreshold && g >= highThreshold && b >= highThreshold
+                    } else {
+                        let y = buf[off]
+                        lo = y <= lowThreshold
+                        hi = y >= highThreshold
                     }
                     if hi {
-                        dst[d] = 255; dst[d + 1] = 48; dst[d + 2] = 48; dst[d + 3] = 220
+                        dst[d] = 210; dst[d + 1] = 28; dst[d + 2] = 36; dst[d + 3] = 210
                         anyClipped = true
                     } else if lo {
-                        dst[d] = 48; dst[d + 1] = 128; dst[d + 2] = 255; dst[d + 3] = 220
+                        dst[d] = 24; dst[d + 1] = 92; dst[d + 2] = 210; dst[d + 3] = 210
                         anyClipped = true
                     }
                 }

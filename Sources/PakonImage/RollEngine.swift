@@ -787,9 +787,11 @@ final class RollRenderer {
     }
 }
 
-public final class RollPreviewer {
+public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
     public static let smallPreviewMaxPx = 640
     public static let previewMaxPx = 16384
+
+    public var hasIR: Bool { irRibbonURL != nil }
 
     private let meta: RollMeta
     private let film: FilmKind
@@ -798,7 +800,6 @@ public final class RollPreviewer {
     private let irRibbonURL: URL?
     private let irNoise: [Float]
     private let baseK: Int
-    private let useICE: Bool
     private let dpi: UInt32
     private let renderer: RollRenderer
     private struct BigCacheKey: Hashable {
@@ -843,14 +844,13 @@ public final class RollPreviewer {
     }
 
     private let lock = NSLock()
-    private let bigCache = LruCache<BigCacheKey, (ImageU16, ImageU8?, [Float]?)>(capacity: 4)
+    private let bigCache = LruCache<BigCacheKey, (ImageU16, [Float]?)>(capacity: 4)
     private let postNraCache = LruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(capacity: 8)
     private let unorientedCache = LruCache<UnorientedCacheKey, ImageU8>(capacity: 6)
     private let iceCropCache = LruCache<IceCacheKey, ImageU16>(capacity: 6)
     private var mappedIrRibbon: NpyArray?
     private var smallParts: [ImageU16] = []
     private let smallBoxes: [(Int, Int, Int, Int)]
-    private var fullDecisions: [HqParams?] = []
 
     internal var cachedRenderer: RollRenderer { renderer }
 
@@ -862,12 +862,10 @@ public final class RollPreviewer {
         irRibbonURL: URL?,
         irNoise: [Float],
         baseK: Int,
-        useICE: Bool,
         dpi: UInt32,
         renderer: RollRenderer,
         smallParts: [ImageU16],
-        smallBoxes: [(Int, Int, Int, Int)],
-        fullDecisions: [HqParams?]
+        smallBoxes: [(Int, Int, Int, Int)]
     ) {
         self.meta = meta
         self.film = film
@@ -876,12 +874,10 @@ public final class RollPreviewer {
         self.irRibbonURL = irRibbonURL
         self.irNoise = irNoise
         self.baseK = baseK
-        self.useICE = useICE
         self.dpi = dpi
         self.renderer = renderer
         self.smallParts = smallParts
         self.smallBoxes = smallBoxes
-        self.fullDecisions = fullDecisions
     }
 
     public func setColourLock(_ on: Bool) {
@@ -982,7 +978,7 @@ public final class RollPreviewer {
                let bf = renderer.field(frameIndex: i, part: part, adj: nil) {
                 decisions = renderer.decisionsFrom(baseField: bf, width: part.cols, height: part.rows, adj: cleanedAdj)
             } else {
-                decisions = fullDecisions[safe: i] ?? nil
+                decisions = nil
             }
             let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: decisions, film: film)
             unoriented = rendered
@@ -992,14 +988,13 @@ public final class RollPreviewer {
             if let bf = origBase, renderer.engine == .psi24 && !renderer.grey {
                 decisions = renderer.decisionsFrom(baseField: bf, width: fullPart.cols, height: fullPart.rows, adj: cleanedAdj)
             } else {
-                decisions = fullDecisions[safe: i] ?? nil
+                decisions = nil
             }
             let (_, rendered) = try renderer.render(frameIndex: i, part: fullPart, adj: cleanedAdj, decisions: decisions, film: film)
             unoriented = rendered
         } else {
             let part = try loadSmallPart(index: i, crop: crop)
-            let dec = fullDecisions[safe: i] ?? nil
-            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: dec, film: film)
+            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: nil, film: film)
             unoriented = rendered
         }
 
@@ -1131,7 +1126,7 @@ public final class RollPreviewer {
         lock.lock()
         if let cached = bigCache.get(key) {
             lock.unlock()
-            return (cached.0, cached.2)
+            return (cached.0, cached.1)
         }
         lock.unlock()
 
@@ -1140,7 +1135,7 @@ public final class RollPreviewer {
         let resized = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
         let baseF = (renderer.engine == .psi24 && !renderer.grey) ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
         lock.lock()
-        bigCache.put(key, (resized, nil, baseF))
+        bigCache.put(key, (resized, baseF))
         lock.unlock()
         return (resized, baseF)
     }
@@ -2169,8 +2164,6 @@ public enum RollEngine {
             slideFlare: slideFlare,
             redDensityScale: redScale
         )
-        let fullDecisions = [HqParams?](repeating: nil, count: req.frames.count)
-
         let smallBoxes = req.frames.map { ($0.r0, $0.c0, $0.r1, $0.c1) }
         progress?("Ready", 1.0)
         return RollPreviewer(
@@ -2181,12 +2174,10 @@ public enum RollEngine {
             irRibbonURL: req.irRibbonURL,
             irNoise: irNoise,
             baseK: req.baseK,
-            useICE: req.useICE,
             dpi: dpi,
             renderer: renderer,
             smallParts: smallParts,
-            smallBoxes: smallBoxes,
-            fullDecisions: fullDecisions
+            smallBoxes: smallBoxes
         )
     }
 

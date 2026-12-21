@@ -531,7 +531,7 @@ public final class RollManager: ObservableObject {
     private var prescanCancelFlag: AtomicFlag?
     private var exportCancelFlag: AtomicFlag?
 
-    var previewer: RollPreviewer? {
+    public var previewer: (any RollPreviewing)? {
         didSet {
             let available = previewer != nil
             if hasPreviewer != available {
@@ -2128,72 +2128,15 @@ public final class RollManager: ObservableObject {
     }
 
     nonisolated public static func makeClippingOverlay(from img: ImageU8) -> CGImage? {
-        let w = img.cols
-        let h = img.rows
-        let ch = img.channels
-        guard w > 0, h > 0, ch > 0, img.data.count >= w * h * ch else { return nil }
-
-        let totalPixels = w * h
-        var rgba = [UInt8](repeating: 0, count: totalPixels * 4)
-        var hasClipped = false
-
-        img.data.withUnsafeBufferPointer { srcBuf in
-            rgba.withUnsafeMutableBufferPointer { dstBuf in
-                guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress else { return }
-                if ch >= 3 {
-                    for i in 0..<totalPixels {
-                        let s = i * ch
-                        let r = sp[s]
-                        let g = sp[s + 1]
-                        let b = sp[s + 2]
-                        if r >= 254 && g >= 254 && b >= 254 {
-                            let d = i * 4
-                            dp[d] = 210
-                            dp[d + 1] = 28
-                            dp[d + 2] = 36
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        } else if r <= 1 && g <= 1 && b <= 1 {
-                            let d = i * 4
-                            dp[d] = 24
-                            dp[d + 1] = 92
-                            dp[d + 2] = 210
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        }
-                    }
-                } else {
-                    for i in 0..<totalPixels {
-                        let v = sp[i * ch]
-                        if v >= 254 {
-                            let d = i * 4
-                            dp[d] = 210
-                            dp[d + 1] = 28
-                            dp[d + 2] = 36
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        } else if v <= 1 {
-                            let d = i * 4
-                            dp[d] = 24
-                            dp[d + 1] = 92
-                            dp[d + 2] = 210
-                            dp[d + 3] = 210
-                            hasClipped = true
-                        }
-                    }
-                }
-            }
-        }
-
-        guard hasClipped else { return nil }
-        let data = Data(rgba) as CFData
+        guard let overlay = ImageVisuals.makeClippingOverlayRGBA(from: img) else { return nil }
+        let data = Data(overlay.data) as CFData
         guard let provider = CGDataProvider(data: data) else { return nil }
         return CGImage(
-            width: w,
-            height: h,
+            width: overlay.cols,
+            height: overlay.rows,
             bitsPerComponent: 8,
             bitsPerPixel: 32,
-            bytesPerRow: w * 4,
+            bytesPerRow: overlay.cols * 4,
             space: CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider,
@@ -2325,7 +2268,7 @@ public final class RollManager: ObservableObject {
         return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(rawBorders)|\(blackPoint)|\(boxStr)"
     }
 
-    private var activePreviewerIfMatching: RollPreviewer? {
+    private var activePreviewerIfMatching: (any RollPreviewing)? {
         guard let prev = previewer, previewerSignature == currentPreviewSignature() else {
             return nil
         }
@@ -2507,7 +2450,7 @@ public final class RollManager: ObservableObject {
         }
         let crop = makeFrameCrop(at: index)
         let useIce = icePreview ?? effectivePreviewICE
-        guard let u8 = try? prev.renderFullResForLoupe(index: index, crop: crop, icePreview: useIce) else {
+        guard let u8 = try? prev.frameImageU8(index: index, size: "big", crop: crop, original: false, icePreview: useIce) else {
             return nil
         }
         return Output.cgImage(fromRGB8: u8)
@@ -2533,7 +2476,7 @@ public final class RollManager: ObservableObject {
         let useIce = icePreview ?? effectivePreviewICE
         previewQueue.async { [weak self] in
             guard counter.current() == gen else { return }
-            guard let u8 = try? prev.renderFullResForLoupe(index: index, crop: crop, icePreview: useIce) else {
+            guard let u8 = try? prev.frameImageU8(index: index, size: "big", crop: crop, original: false, icePreview: useIce) else {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
@@ -2647,7 +2590,7 @@ public final class RollManager: ObservableObject {
 
     nonisolated private static func renderBatch(
         items: [(index: Int, crop: FrameCrop, size: String)],
-        prev: RollPreviewer,
+        prev: any RollPreviewing,
         original: Bool,
         icePreview: Bool,
         counter: PreviewGenCounter,
@@ -3183,7 +3126,7 @@ public final class RollManager: ObservableObject {
                 let files = try RollEngine.exportFrames(
                     env: env,
                     req: req,
-                    previewer: matchedPreviewer,
+                    previewer: matchedPreviewer as? RollPreviewer,
                     cancel: cancelFlag
                 ) { step, frac in
                     Task { @MainActor [weak self] in
