@@ -207,7 +207,7 @@ extension AdjustView {
             HStack(spacing: 7) {
                 if roll.adjustViewMode == .one {
                     KeyHintChip("←→", "Nav")
-                    KeyHintChip("Esc", local.toolMode != .none ? "Cancel Tool" : "Roll")
+                    KeyHintChip("Esc", local.toolMode != .none ? "Cancel Tool" : (autoGrade.labDirectorBarVisible ? "Close Lab" : "Roll"))
                     KeyHintChip("Space", "Orig")
                     KeyHintChip("⌥⌘A", "Auto")
                     KeyHintChip("⌥A", "Ring")

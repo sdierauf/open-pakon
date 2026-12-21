@@ -573,6 +573,14 @@ extension RollManager {
     }
 
     public func applyEditToSelection(_ mutate: (inout FrameEdit) -> Void) {
+        applyEditToSelectionImpl(clearNudgeCoalesce: true, mutate)
+    }
+
+    func applyEditToSelectionImpl(clearNudgeCoalesce: Bool, _ mutate: (inout FrameEdit) -> Void) {
+        if clearNudgeCoalesce {
+            lastNudgeUndoField = nil
+            lastNudgeUndoTime = nil
+        }
         var edits = frameEdits
         var origImages = originalAdjustImages
         var editsChanged = false
@@ -599,7 +607,7 @@ extension RollManager {
                 setShowOriginal(false)
             }
             if let preSnapshot {
-                pushAdjustUndo(preSnapshot)
+                pushAdjustUndo(preSnapshot, clearNudgeCoalesce: clearNudgeCoalesce)
             }
             frameEdits = edits
         }

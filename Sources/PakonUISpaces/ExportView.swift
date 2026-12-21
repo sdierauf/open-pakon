@@ -149,7 +149,13 @@ public struct ExportView: View {
             let iso = ovrIso ?? dx.iso
             return iso > 0 ? "\(name) (\(iso))" : name
         }
-        let fallbackFilm = roll.film.isGrey ? "B&W" : roll.film.name.uppercased()
+        let fallbackFilm: String = {
+            switch roll.film {
+            case .c41: return "C-41"
+            case .bw, .bwc41: return "B&W"
+            case .slide: return "Slide"
+            }
+        }()
         if let iso = ovrIso, iso > 0 {
             return "\(fallbackFilm) (\(iso))"
         }
@@ -410,6 +416,13 @@ public struct ExportView: View {
 
                         Spacer(minLength: 6)
 
+                        if let exportedDir = export.exportedOrderDir {
+                            compactActionButton("Reveal Export") {
+                                revealDestination(exportedDir)
+                            }
+                            .help("Reveal last exported order (\(exportedDir.lastPathComponent)) in Finder")
+                        }
+
                         BrutalButton(
                             exportCTATitle,
                             kind: destinationPreview.willOverwriteExisting ? .danger : .primary,
@@ -450,7 +463,6 @@ public struct ExportView: View {
                         )
                         .frame(width: 172)
                         .disabled(!jpegSelected || export.isExporting)
-                        .opacity(jpegSelected && !export.isExporting ? 1.0 : 0.45)
                     }
                     .fixedSize()
                 }

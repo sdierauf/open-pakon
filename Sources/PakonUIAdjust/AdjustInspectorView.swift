@@ -531,6 +531,7 @@ extension AdjustView {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                             .transaction { $0.animation = nil }
                             .help(engineAvailabilityHelp(for: kind))
                         }

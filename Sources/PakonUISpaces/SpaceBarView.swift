@@ -63,6 +63,7 @@ public struct SpaceBarView: View {
             }
             .buttonStyle(.plain)
             .help("Scanner status & USB connection")
+            .accessibilityLabel("Scanner status: \(state.scannerPresence.label)")
             .popover(isPresented: $local.showScannerPopover, arrowEdge: .top) {
                 ScannerPopoverContent(app: app)
                     .environment(\.brutalPalette, palette)
@@ -299,7 +300,7 @@ private struct ActiveRollPill: View {
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
             .background(palette.surface)
-            .overlay(RoundedRectangle(cornerRadius: 3).stroke(isOnAdjust ? palette.accent : palette.border, lineWidth: 1.5))
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
             .contentShape(Rectangle())
 
             if isOnAdjust {

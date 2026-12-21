@@ -659,6 +659,8 @@ public final class RollManager: ObservableObject {
         adjustRedoStack.removeAll()
         continuousEditDepth = 0
         pendingContinuousAdjustSnapshot = nil
+        lastNudgeUndoField = nil
+        lastNudgeUndoTime = nil
         syncUndoAvailability()
     }
 
@@ -811,14 +813,16 @@ public final class RollManager: ObservableObject {
     }
 
     public func openPlanarFolder(_ dir: URL) {
-        flushPendingSidecarSave()
-        lastError = nil
         let files = PlanarFolder.planarFiles(in: dir)
         guard !files.isEmpty else {
-            lastError = "No planar RAWs found in \(dir.path)"
+            if openedURL == nil {
+                lastError = "No planar RAWs found in \(dir.path)"
+            }
             AppLogger.shared.warn("openPlanarFolder empty: \(dir.path)", category: "image")
             return
         }
+        flushPendingSidecarSave()
+        lastError = nil
         prescanCancelFlag?.value = true
         prescanCancelFlag = nil
         exportCancelFlag?.value = true
@@ -1173,7 +1177,8 @@ public final class RollManager: ObservableObject {
         exportedFrames: [FrameFiles] = [],
         exportedOrderDir: URL? = nil,
         contactSheetURL: URL? = nil,
-        contactSheetImage: CGImage? = nil
+        contactSheetImage: CGImage? = nil,
+        lastError: String? = nil
     ) {
         isRestoringEdits = true
         self.openedURL = openedURL
@@ -1188,6 +1193,7 @@ public final class RollManager: ObservableObject {
         self.adjustImages = adjustImages
         self.originalAdjustImages = originalAdjustImages
         self.showOriginal = false
+        self.lastError = lastError
         self.export.exportedFrames = exportedFrames
         self.export.exportedOrderDir = exportedOrderDir
         self.export.contactSheetURL = contactSheetURL

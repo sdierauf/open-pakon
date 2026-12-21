@@ -52,7 +52,7 @@ struct FrameOverlayView: View, Equatable {
                 .fill(isSelected ? palette.accent.opacity(0.20) : palette.ink.opacity(0.04))
                 .overlay(
                     Rectangle()
-                        .stroke(isSelected ? palette.accent : Color.white.opacity(0.85), lineWidth: isSelected ? 2.5 : 1.5)
+                        .stroke(isSelected ? palette.stageHighlight : Color.white.opacity(0.85), lineWidth: isSelected ? 2.5 : 1.5)
                 )
                 .contentShape(Rectangle())
                 .onTapGesture(perform: onSelect)
@@ -109,8 +109,11 @@ struct FrameOverlayView: View, Equatable {
             .frame(width: 12, height: sideHandleH)
             .offset(x: -6, y: sideHandleY)
             .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active: NSCursor.resizeLeftRight.set()
+                case .ended: NSCursor.arrow.set()
+                }
             }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
@@ -138,8 +141,11 @@ struct FrameOverlayView: View, Equatable {
             .frame(width: 12, height: sideHandleH)
             .offset(x: max(0, boxW - 6), y: sideHandleY)
             .contentShape(Rectangle())
-            .onHover { hovering in
-                if hovering { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+            .onContinuousHover { phase in
+                switch phase {
+                case .active: NSCursor.resizeLeftRight.set()
+                case .ended: NSCursor.arrow.set()
+                }
             }
             .gesture(
                 DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
@@ -527,6 +533,7 @@ extension FramesView {
         let wasRipple = local.isRippleDragging
         let startBoxes = local.dragStartBoxes
         let startOrder = local.dragStartOrder
+        local.clearPendingNudge()
 
         local.isRippleDragging = false
         local.frozenStartRow = nil

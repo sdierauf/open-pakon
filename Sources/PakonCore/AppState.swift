@@ -320,6 +320,7 @@ public final class AppState: ObservableObject {
         $space.removeDuplicates().sink { [weak self] v in self?.commandMenu.space = v }.store(in: &cancellables)
         $activeTheme.removeDuplicates().sink { [weak self] v in self?.commandMenu.activeTheme = v }.store(in: &cancellables)
         roll.$isBusy.removeDuplicates().sink { [weak self] v in self?.commandMenu.isBusy = v }.store(in: &cancellables)
+        roll.export.$isExporting.removeDuplicates().sink { [weak self] v in self?.commandMenu.isExporting = v }.store(in: &cancellables)
         roll.$canUndoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canUndoFrames = v }.store(in: &cancellables)
         roll.$canRedoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canRedoFrames = v }.store(in: &cancellables)
         roll.$canUndoAdjust.removeDuplicates().sink { [weak self] v in self?.commandMenu.canUndoAdjust = v }.store(in: &cancellables)
@@ -610,6 +611,7 @@ public final class AppState: ObservableObject {
     public func openRawAndProcess(_ url: URL, startPrescan: Bool = true) {
         AppLogger.shared.info("opening raw file \(url.path)", category: "ui")
         lastCompletedScanURL = nil
+        completedScanNotice = nil
         roll.openRaw(url)
         space = .frames
         if startPrescan {
@@ -648,6 +650,7 @@ public final class AppState: ObservableObject {
     public func openPlanarAndProcess(_ dir: URL, startPrescan: Bool = true) {
         AppLogger.shared.info("opening planar folder \(dir.path)", category: "ui")
         lastCompletedScanURL = nil
+        completedScanNotice = nil
         roll.openPlanarFolder(dir)
         guard roll.openedURL == dir else { return }
         space = .frames

@@ -17,8 +17,7 @@ public enum AdjustShortcut {
         }
     }
 
-    @discardableResult
-    public static func applyKey(_ key: String, to edit: inout FrameEdit, colorZone: ColorBalanceZone = .global) -> Bool {
+    public static func fieldDelta(for key: String, colorZone: ColorBalanceZone = .global) -> (field: AdjustField, delta: Int)? {
         func zoneField(global: AdjustField, hi: AdjustField, sh: AdjustField) -> AdjustField {
             switch colorZone {
             case .global: return global
@@ -27,26 +26,37 @@ public enum AdjustShortcut {
             }
         }
         switch key.lowercased() {
-        case "q": AdjustFieldOps.nudge(zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), by: 25, in: &edit); return true
-        case "a": AdjustFieldOps.nudge(zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), by: -25, in: &edit); return true
-        case "w": AdjustFieldOps.nudge(zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), by: 25, in: &edit); return true
-        case "s": AdjustFieldOps.nudge(zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), by: -25, in: &edit); return true
-        case "e": AdjustFieldOps.nudge(zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), by: 25, in: &edit); return true
-        case "d": AdjustFieldOps.nudge(zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), by: -25, in: &edit); return true
-        case "r": AdjustFieldOps.nudge(.density, by: 25, in: &edit); return true
-        case "f": AdjustFieldOps.nudge(.density, by: -25, in: &edit); return true
-        case "o": AdjustFieldOps.nudge(.lights, by: 25, in: &edit); return true
-        case "l": AdjustFieldOps.nudge(.lights, by: -25, in: &edit); return true
-        case "p": AdjustFieldOps.nudge(.darks, by: 25, in: &edit); return true
-        case ";": AdjustFieldOps.nudge(.darks, by: -25, in: &edit); return true
-        case "=": AdjustFieldOps.nudge(.whites, by: 25, in: &edit); return true
-        case "-": AdjustFieldOps.nudge(.whites, by: -25, in: &edit); return true
-        case ".": AdjustFieldOps.nudge(.blacks, by: 25, in: &edit); return true
-        case ",": AdjustFieldOps.nudge(.blacks, by: -25, in: &edit); return true
-        case "t": AdjustFieldOps.nudge(.contrast, by: 25, in: &edit); return true
-        case "g": AdjustFieldOps.nudge(.contrast, by: -25, in: &edit); return true
-        case "y": AdjustFieldOps.nudge(.saturation, by: 1, in: &edit); return true
-        case "h": AdjustFieldOps.nudge(.saturation, by: -1, in: &edit); return true
+        case "q": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), 25)
+        case "a": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), -25)
+        case "w": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), 25)
+        case "s": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), -25)
+        case "e": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), 25)
+        case "d": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), -25)
+        case "r": return (.density, 25)
+        case "f": return (.density, -25)
+        case "o": return (.lights, 25)
+        case "l": return (.lights, -25)
+        case "p": return (.darks, 25)
+        case ";": return (.darks, -25)
+        case "=": return (.whites, 25)
+        case "-": return (.whites, -25)
+        case ".": return (.blacks, 25)
+        case ",": return (.blacks, -25)
+        case "t": return (.contrast, 25)
+        case "g": return (.contrast, -25)
+        case "y": return (.saturation, 1)
+        case "h": return (.saturation, -1)
+        default: return nil
+        }
+    }
+
+    @discardableResult
+    public static func applyKey(_ key: String, to edit: inout FrameEdit, colorZone: ColorBalanceZone = .global) -> Bool {
+        if let fd = fieldDelta(for: key, colorZone: colorZone) {
+            AdjustFieldOps.nudge(fd.field, by: fd.delta, in: &edit)
+            return true
+        }
+        switch key.lowercased() {
         case "[": edit.orient.rotate = (edit.orient.rotate + 270) % 360; return true
         case "]": edit.orient.rotate = (edit.orient.rotate + 90) % 360; return true
         case "m": edit.orient.flipH.toggle(); return true
@@ -338,6 +348,9 @@ public struct AdjustView: View {
         local.isEyedropperMode = false
         local.isTapToBalanceArmed = false
         local.shiftSelectionAnchor = nil
+        if autoGrade.labDirectorBarVisible {
+            autoGrade.labDirectorBarVisible = false
+        }
         exitLoupeMode()
         NSCursor.arrow.set()
         if roll.showOriginal {
@@ -535,8 +548,12 @@ public struct AdjustView: View {
                 return .ignored
             }
             let activeZone = local.colorZone
-            roll.applyEditToSelection { edit in
-                _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
+            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: activeZone) {
+                roll.nudgeSelectedFrames(field: fd.field, delta: fd.delta)
+            } else {
+                roll.applyEditToSelection { edit in
+                    _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
+                }
             }
             return .handled
         }

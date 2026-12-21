@@ -9,6 +9,8 @@ import PakonUISpaces
 final class PakonAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
     private var focusObservers: [NSObjectProtocol] = []
+    private var firstResponderObservation: NSKeyValueObservation?
+    private weak var observedKeyWindow: NSWindow?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if let isDark = appState?.activeTheme.isDark {
@@ -32,10 +34,28 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         for name in names {
             let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
                 Task { @MainActor [weak self] in
+                    self?.attachFirstResponderObserver()
                     self?.syncTextEditingState()
                 }
             }
             focusObservers.append(token)
+        }
+        attachFirstResponderObserver()
+    }
+
+    private func attachFirstResponderObserver() {
+        let keyWindow = NSApp.keyWindow
+        if observedKeyWindow === keyWindow && firstResponderObservation != nil {
+            return
+        }
+        firstResponderObservation?.invalidate()
+        firstResponderObservation = nil
+        observedKeyWindow = keyWindow
+        guard let keyWindow else { return }
+        firstResponderObservation = keyWindow.observe(\.firstResponder, options: [.initial, .new]) { [weak self] _, _ in
+            Task { @MainActor [weak self] in
+                self?.syncTextEditingState()
+            }
         }
     }
 
@@ -100,7 +120,7 @@ struct PakonApp: App {
     @StateObject private var app = AppState(audioCuePlayer: AppKitAudioCuePlayer())
 
     var body: some Scene {
-        Window("Pakon", id: "main") {
+        Window("OpenPakon", id: "main") {
             ContentRootView(app: app)
                 .frame(minWidth: 1080, minHeight: 720)
                 .onAppear {
@@ -171,17 +191,14 @@ private struct PakonCommands: Commands {
 
             Button("Open Planar Folder…") {
                 guard confirmCancelExportIfNeeded(app: app, targetName: "a planar folder") else { return }
-                let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
-                if let u = MacPlatformServices.pickDirectory(initialDirectory: initial) {
-                    app.openPlanarAndProcess(u)
-                }
+                OpenRollPanel.openPlanarFolder(app: app)
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
 
             Button("Close Roll") {
                 app.closeActiveRoll()
             }
-            .disabled(!menu.hasOpenedRoll || menu.isBusy || app.roll.export.isExporting)
+            .disabled(!menu.hasOpenedRoll || menu.isBusy || menu.isExporting)
 
             Divider()
 

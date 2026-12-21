@@ -97,7 +97,7 @@ public struct ContentRootView: View {
                     }
                 }
 
-                if let scanURL = app.completedScanNotice, local.dropNotice == nil {
+                if let scanURL = app.completedScanNotice, local.dropNotice == nil, app.space != .scan {
                     VStack {
                         Spacer()
                         HStack(spacing: 10) {

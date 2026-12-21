@@ -447,4 +447,88 @@ struct CoreModernizationTests {
         let snap = FrameUndoSnapshot(boxes: roll.boxes, frameEdits: roll.frameEdits, selectedBoxIndex: 0, format: .pano, rollEdgeInset: 12)
         #expect(snap.format == .pano && snap.rollEdgeInset == 12)
     }
+
+    @MainActor
+    @Test("Round 2 UX regressions: nudge->undo->nudge stays undoable, reframeForFormat undo reverts format, and failed planar open keeps active roll clean")
+    func round2UndoAndPlanarIsolation() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-r2-ux")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+
+        // 1. Nudge -> immediate Undo -> immediate Nudge must record a fresh undo snapshot
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 1000, c1: 2000)]
+        roll.frameEdits = [FrameEdit()]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+
+        roll.nudgeSelectedFrames(field: .density, delta: 25)
+        #expect(roll.frameEdits[0].adjust.brightness == 25)
+        #expect(roll.canUndoAdjust)
+
+        roll.undoAdjust()
+        #expect(roll.frameEdits[0].adjust.brightness == 0)
+        #expect(!roll.canUndoAdjust)
+
+        roll.nudgeSelectedFrames(field: .density, delta: 25)
+        #expect(roll.frameEdits[0].adjust.brightness == 25)
+        #expect(roll.canUndoAdjust)
+
+        roll.undoAdjust()
+        #expect(roll.frameEdits[0].adjust.brightness == 0)
+
+        // 2. reframeForFormat captures OLD format so Undo reverts both format & sidecar
+        let ribbonURL = paths.tempDir.appendingPathComponent("tiny_ribbon.npy")
+        let img = ImageU16(rows: 200, cols: 120, channels: 3, data: [UInt16](repeating: 10_000, count: 200 * 120 * 3))
+        try Npy.writeImageU16(ribbonURL, img)
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("fmt-undo-test.raw")
+        try Data(repeating: 0, count: 64).write(to: rawURL)
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: ribbonURL,
+                ir: false,
+                rows: 200,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 200,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[10, 0, 190, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 10, c0: 0, r1: 190, c1: 120)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:],
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil
+        )
+        roll.format = .full
+        roll.reframeForFormat(.pano)
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline && roll.isBusy {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(!roll.isBusy)
+        #expect(roll.format == .pano)
+        #expect(roll.canUndoFrames)
+
+        roll.undoFrames()
+        #expect(roll.format == .full)
+        _ = roll.flushPendingSidecarWritesAndWait(timeout: 2.0)
+        let savedFormat = Sidecar.readAll(rawURL)[.format] as? String
+        #expect(savedFormat == FrameFormat.full.rawValue)
+
+        // 3. Failing openPlanarFolder while a roll is already active must NOT pollute roll.lastError
+        let emptyDir = root.appendingPathComponent("empty-planar")
+        try FileManager.default.createDirectory(at: emptyDir, withIntermediateDirectories: true)
+        roll.clearLastError()
+        roll.openPlanarFolder(emptyDir)
+        #expect(roll.openedURL == rawURL)
+        #expect(roll.lastError == nil)
+    }
 }

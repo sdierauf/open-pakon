@@ -43,6 +43,13 @@ final class FramesLocalState: ObservableObject {
     var lastNudgeTime: Date? = nil
     var lastNudgeBoxID: UUID? = nil
     var persistDebounceItem: DispatchWorkItem? = nil
+
+    func clearPendingNudge() {
+        lastNudgeBoxID = nil
+        lastNudgeTime = nil
+        persistDebounceItem?.cancel()
+        persistDebounceItem = nil
+    }
     let keyMonitor = LocalKeyMonitor()
 }
 
@@ -129,8 +136,8 @@ public struct FramesView: View {
         }
         .onDisappear {
             removeKeyMonitor()
-            local.persistDebounceItem?.cancel()
-            local.persistDebounceItem = nil
+            local.clearPendingNudge()
+            NSCursor.arrow.set()
             if roll.boxesDirty {
                 roll.persistBoxes()
             }
@@ -253,7 +260,7 @@ public struct FramesView: View {
                             set: { newFilm in
                                 guard !roll.isBusy else { return }
                                 if newFilm == .bw && roll.film.isGrey { return }
-                                let resolvedTarget: FilmKind = (newFilm == .bw && (roll.meta?.ir == true) && roll.film == .bwc41) ? .bwc41 : newFilm
+                                let resolvedTarget: FilmKind = (newFilm == .bw && (roll.meta?.ir == true) && roll.inferredFilm == .bwc41) ? .bwc41 : newFilm
                                 guard resolvedTarget != roll.film else { return }
                                 let polarityFlip = (roll.film == .slide) != (resolvedTarget == .slide)
                                 if polarityFlip && hasNonDefaultGradesOrDirtyCrops {
@@ -372,7 +379,7 @@ public struct FramesView: View {
 
             Spacer(minLength: 8)
 
-            ScrollView(.horizontal, showsIndicators: false) {
+            ViewThatFits(in: .horizontal) {
                 HStack(spacing: 6) {
                     KeyHintChip("←/→", "Prev/Next")
                     KeyHintChip("⇧←/→", "10px")
@@ -381,6 +388,18 @@ public struct FramesView: View {
                     KeyHintChip("⌘Z", "Undo")
                     KeyHintChip("⌫", "Delete")
                     KeyHintChip("↩", "Adjust")
+                }
+                .fixedSize()
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 6) {
+                        KeyHintChip("←/→", "Prev/Next")
+                        KeyHintChip("⇧←/→", "10px")
+                        KeyHintChip("⌥⇧←/→", "1px")
+                        KeyHintChip("⌥-Drag", "Ripple")
+                        KeyHintChip("⌘Z", "Undo")
+                        KeyHintChip("⌫", "Delete")
+                        KeyHintChip("↩", "Adjust")
+                    }
                 }
             }
         }
@@ -400,7 +419,7 @@ public struct FramesView: View {
     }
 
     var hasNonDefaultGradesOrDirtyCrops: Bool {
-        if roll.boxesDirty { return true }
+        if roll.boxesDirty || roll.canUndoFrames || roll.rollEdgeInset != 0 { return true }
         let def = FrameEdit()
         return roll.frameEdits.contains { $0 != def }
     }
@@ -417,9 +436,7 @@ public struct FramesView: View {
     }
 
     func pickAndOpenPlanar() {
-        if let u = MacPlatformServices.pickDirectory(initialDirectory: app.settings.resolvedWorkDir) {
-            app.openPlanarAndProcess(u)
-        }
+        OpenRollPanel.openPlanarFolder(app: app)
     }
 
     func installKeyMonitor() {
@@ -464,12 +481,14 @@ private enum FramesKeyRouter {
 
         if chars == "z" && mods == [.command] {
             if !roll.isBusy && roll.canUndoFrames {
+                local.clearPendingNudge()
                 roll.undoFrames()
             }
             return nil
         }
         if chars == "z" && mods == [.command, .shift] {
             if !roll.isBusy && roll.canRedoFrames {
+                local.clearPendingNudge()
                 roll.redoFrames()
             }
             return nil
@@ -545,6 +564,7 @@ private enum FramesKeyRouter {
             }
         case 51, 117: // Backspace / Forward Delete
             if mods.isEmpty {
+                local.clearPendingNudge()
                 roll.deleteSelectedBox()
                 return nil
             }

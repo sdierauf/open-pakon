@@ -32,17 +32,21 @@ extension RollManager {
         pushFrameUndoSnapshot()
     }
 
-    func pushFrameUndoSnapshot() {
-        let snap = currentFrameSnapshot()
+    func pushFrameUndoSnapshot(_ snap: FrameUndoSnapshot? = nil) {
+        let resolved = snap ?? currentFrameSnapshot()
         if frameUndoStack.count >= Self.maxUndoDepth {
             frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
         }
-        frameUndoStack.append(snap)
+        frameUndoStack.append(resolved)
         frameRedoStack.removeAll()
         syncUndoAvailability()
     }
 
-    func pushAdjustUndo(_ snap: AdjustUndoSnapshot) {
+    func pushAdjustUndo(_ snap: AdjustUndoSnapshot, clearNudgeCoalesce: Bool = true) {
+        if clearNudgeCoalesce {
+            lastNudgeUndoField = nil
+            lastNudgeUndoTime = nil
+        }
         if adjustUndoStack.count >= Self.maxUndoDepth {
             adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
         }
@@ -95,7 +99,12 @@ extension RollManager {
         isRestoringEdits = true
         boxes = snap.boxes
         frameEdits = Self.resizedEdits(snap.frameEdits, toCount: snap.boxes.count)
-        if let f = snap.format { format = f }
+        if let f = snap.format {
+            format = f
+            if !isPlanarRoll, let rawURL = openedURL {
+                sidecarStore.enqueueSection(rawURL, section: .format, value: f.rawValue)
+            }
+        }
         if let inset = snap.rollEdgeInset { rollEdgeInset = inset }
         isRestoringEdits = false
 
@@ -142,6 +151,8 @@ extension RollManager {
 
     public func undoAdjust() {
         guard let snap = adjustUndoStack.popLast() else { return }
+        lastNudgeUndoField = nil
+        lastNudgeUndoTime = nil
         let redoSnap = currentAdjustSnapshot()
         if adjustRedoStack.count >= Self.maxUndoDepth {
             adjustRedoStack.removeFirst(adjustRedoStack.count - Self.maxUndoDepth + 1)
@@ -153,6 +164,8 @@ extension RollManager {
 
     public func redoAdjust() {
         guard let snap = adjustRedoStack.popLast() else { return }
+        lastNudgeUndoField = nil
+        lastNudgeUndoTime = nil
         let undoSnap = currentAdjustSnapshot()
         if adjustUndoStack.count >= Self.maxUndoDepth {
             adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
@@ -243,11 +256,11 @@ extension RollManager {
         if shouldCoalesce {
             continuousEditDepth += 1
             defer { continuousEditDepth -= 1 }
-            applyEditToSelection { edit in
+            applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
                 AdjustFieldOps.nudge(field, by: delta, in: &edit)
             }
         } else {
-            applyEditToSelection { edit in
+            applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
                 AdjustFieldOps.nudge(field, by: delta, in: &edit)
             }
         }

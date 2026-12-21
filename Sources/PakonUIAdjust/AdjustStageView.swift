@@ -344,7 +344,7 @@ extension AdjustView {
                     ZStack {
                         Image(decorative: loupeCG, scale: 1.0)
                             .interpolation(.none)
-                        if roll.showClippingOverlay, !roll.showOriginal, let clipCG = local.clippingOverlayCG {
+                        if roll.showClippingOverlay, let clipCG = local.clippingOverlayCG {
                             Image(decorative: clipCG, scale: 1.0)
                                 .resizable()
                                 .interpolation(.none)
@@ -358,6 +358,9 @@ extension AdjustView {
                     .opacity(edit.skip ? 0.35 : 1.0)
                     .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                     .contentShape(Rectangle())
+                    .onTapGesture {
+                        canvasFocused = true
+                    }
                     .onContinuousHover { phase in
                         switch phase {
                         case .active: NSCursor.openHand.set()
@@ -404,7 +407,7 @@ extension AdjustView {
                     .overlay(
                         Rectangle()
                             .stroke(
-                                (local.isEyedropperMode || local.isTapToBalanceArmed) ? palette.accent : palette.border,
+                                (local.isEyedropperMode || local.isTapToBalanceArmed) ? palette.stageHighlight : palette.border,
                                 lineWidth: (local.isEyedropperMode || local.isTapToBalanceArmed) ? 2.5 : 1.5
                             )
                     )
@@ -450,6 +453,10 @@ extension AdjustView {
                 }
             }
             .frame(width: availW, height: availH)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                canvasFocused = true
+            }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 6) {
                     stageBadge("#\(idx + 1)", bg: palette.accent, fg: palette.accentInk)
@@ -591,7 +598,13 @@ extension AdjustView {
             local.loupePanOffset = .zero
             local.loupeDragStartOffset = .zero
         }
-        if !roll.showOriginal, let existing = roll.displayImage(for: idx) {
+        if roll.showOriginal {
+            roll.cancelLoupeRequests()
+            local.loupeFrameIndex = idx
+            local.isLoupeLoading = false
+            return
+        }
+        if let existing = roll.displayImage(for: idx) {
             roll.cancelLoupeRequests()
             local.loupeImage = existing
             local.loupeFrameIndex = idx

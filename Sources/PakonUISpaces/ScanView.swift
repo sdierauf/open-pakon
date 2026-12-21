@@ -182,7 +182,6 @@ public struct ScanView: View {
                         }
                         BrutalSegmentedControl(options: filmOptions, selection: filmTabBinding)
                             .disabled(configLocked)
-                            .opacity(configLocked ? 0.65 : 1.0)
                     }
                     .frame(maxWidth: .infinity)
 
@@ -226,7 +225,7 @@ public struct ScanView: View {
                     }
 
                     let isWriting = scanner.operation == .scanning
-                    let displayedPath = isWriting ? (scanner.lastScanURL?.path ?? nextRawDestinationPreview.path) : nextRawDestinationPreview.path
+                    let displayedPath = isWriting ? (scanner.activeScanURL?.path ?? nextRawDestinationPreview.path) : nextRawDestinationPreview.path
                     HStack(spacing: 8) {
                         Text(isWriting ? "WRITING" : "NEXT FILE")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -337,7 +336,8 @@ public struct ScanView: View {
                 ScanTelemetryBar(
                     telemetry: scanner.telemetry,
                     scanStrips: scanner.scanStrips,
-                    calibrationStatus: scanner.calibrationStatus
+                    calibrationStatus: scanner.calibrationStatus,
+                    isWarm: scanner.presence.isWarm
                 )
 
                 if let completedURL = app.lastCompletedScanURL {
@@ -401,7 +401,9 @@ public struct ScanView: View {
         }
         .background(palette.paper)
         .onAppear {
-            scanner.refreshCalibrationStatus()
+            if scanner.operation == .idle {
+                scanner.refreshCalibrationStatus()
+            }
             refreshNextRawDestinationPreview()
         }
         .onChange(of: scanner.scanFilm) { _, _ in
@@ -458,6 +460,15 @@ public struct ScanView: View {
                 MacPlatformServices.revealInFinder(url)
             }
             BrutalButton("Open in Frames →", kind: .primary) {
+                if app.roll.export.isExporting {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Cancel Active Export?"
+                    alert.informativeText = "An export is currently running. Opening \(url.lastPathComponent) will cancel it."
+                    alert.addButton(withTitle: "Cancel Export & Open")
+                    alert.addButton(withTitle: "Keep Exporting")
+                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+                }
                 app.openRawAndProcess(url)
             }
         }
@@ -529,6 +540,7 @@ private struct ScanTelemetryBar: View {
     @ObservedObject var telemetry: ScanTelemetryState
     let scanStrips: Bool
     let calibrationStatus: CalibrationCacheStatus
+    let isWarm: Bool
 
     var body: some View {
         BrutalCard(padding: 10) {
@@ -635,10 +647,17 @@ private struct ScanTelemetryBar: View {
                 border = palette.ok
             }
         case .unavailable:
-            dotColor = palette.warn
-            bg = palette.surface2
-            fg = palette.warn
-            border = palette.warn
+            if isWarm {
+                dotColor = palette.warn
+                bg = palette.surface2
+                fg = palette.warn
+                border = palette.warn
+            } else {
+                dotColor = palette.tab
+                bg = palette.surface2
+                fg = palette.muted
+                border = palette.tab
+            }
         case .missing:
             dotColor = palette.tab
             bg = palette.surface2

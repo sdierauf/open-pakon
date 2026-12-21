@@ -571,6 +571,9 @@ extension RollManager {
                           runtime.ringAroundGen.current() == gen,
                           self.previewer === prev else { return }
                     self.autoGrade.ringAroundCandidates = specs
+                    if specs.isEmpty {
+                        self.autoGrade.isGeneratingRingAround = false
+                    }
                 }
             }
 

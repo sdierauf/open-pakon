@@ -155,6 +155,7 @@ private struct ThemeSwatchCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .onHover { hover.isHovered = $0 }
         .transaction { $0.animation = nil }
     }
@@ -192,7 +193,7 @@ public struct SettingsView: View {
 
                 autoGradeUnifiedCard
 
-                BrutalCard("Workspace & Output Directory") {
+                BrutalCard("Work & Export Folders") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {

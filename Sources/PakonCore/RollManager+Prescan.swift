@@ -139,6 +139,7 @@ extension RollManager {
     }
 
     public func reframeForFormat(_ newFormat: FrameFormat) {
+        let oldFormat = format
         isApplyingInferredSelection = true
         format = newFormat
         isApplyingInferredSelection = false
@@ -177,7 +178,9 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     if !self.boxes.isEmpty {
-                        self.pushFrameUndoSnapshot()
+                        var snap = self.currentFrameSnapshot()
+                        snap.format = oldFormat
+                        self.pushFrameUndoSnapshot(snap)
                     }
                     self.boxes = newBoxes
                     self.isRestoringEdits = true

@@ -591,17 +591,28 @@ struct UIScreenshotTests {
         let minSize = CGSize(width: 1080, height: 720)
         let rawURL = paths.defaultWorkDir.appendingPathComponent("portra400-tokyo-long-roll-name-20261221.raw")
         let previewStrip = Self.makeGradientCGImage(width: 1200, height: 220, seed: 0)
-        let frameImgs = [0: Self.makeGradientCGImage(width: 480, height: 320, seed: 0)]
+        let frameImgs: [Int: CGImage] = [
+            0: Self.makeGradientCGImage(width: 480, height: 320, seed: 0),
+            1: Self.makeGradientCGImage(width: 480, height: 320, seed: 1),
+            2: Self.makeGradientCGImage(width: 480, height: 320, seed: 2),
+            3: Self.makeGradientCGImage(width: 480, height: 320, seed: 3),
+        ]
+        let mockBoxes: [FrameBox] = [
+            FrameBox(r0: 400, c0: 0, r1: 2600, c1: 2000),
+            FrameBox(r0: 2800, c0: 0, r1: 5000, c1: 2000),
+            FrameBox(r0: 5200, c0: 0, r1: 7400, c1: 2000),
+            FrameBox(r0: 7600, c0: 0, r1: 9800, c1: 2000),
+        ]
         let mockMeta = RollMeta(
             ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
             ir: true,
-            rows: 3000,
+            rows: 10200,
             cols: 2000,
             previewScale: 4,
             previewRows: 220,
             previewCols: 1200,
             dmin: [1.0, 1.0, 1.0],
-            boxes: [[400, 0, 2600, 2000]],
+            boxes: mockBoxes.map { [$0.r0, $0.c0, $0.r1, $0.c1] },
             oem: true,
             preview: paths.tempDir.appendingPathComponent("preview.jpg")
         )
@@ -610,8 +621,8 @@ struct UIScreenshotTests {
             inferredFilm: .c41,
             meta: mockMeta,
             previewStripImage: previewStrip,
-            boxes: [FrameBox(r0: 400, c0: 0, r1: 2600, c1: 2000)],
-            frameEdits: [FrameEdit()],
+            boxes: mockBoxes,
+            frameEdits: Array(repeating: FrameEdit(), count: mockBoxes.count),
             adjustImages: frameImgs,
             exportedFrames: [],
             exportedOrderDir: nil,
@@ -640,6 +651,19 @@ struct UIScreenshotTests {
         #expect(mExp.width > 0 && mExp.height > 0 && mExp.luminanceStdDev > 0.05)
 
         app.setTheme(.noritsu)
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: mockMeta,
+            previewStripImage: previewStrip,
+            boxes: mockBoxes,
+            frameEdits: Array(repeating: FrameEdit(), count: mockBoxes.count),
+            adjustImages: frameImgs,
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil,
+            lastError: "Sample prescan error: unable to decode frame crop metadata"
+        )
         app.space = .frames
         let mFrm = try await Self.renderWindowScreenshot(
             app: app,
@@ -647,6 +671,7 @@ struct UIScreenshotTests {
             hostAppearance: .darkAqua,
             outURL: writeSnapshots ? snapshotDir.appendingPathComponent("11_minwin_frames_dark.png") : nil
         )
+        app.roll.clearLastError()
         #expect(mFrm.width > 0 && mFrm.height > 0 && mFrm.luminanceStdDev > 0.05)
     }
 

@@ -369,6 +369,7 @@ public struct BrutalButton: View {
 
 public struct BrutalSegmentedControl<Option: Hashable>: View {
     @Environment(\.brutalPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
     public let options: [(Option, String)]
     @Binding public var selection: Option
     public let compact: Bool
@@ -383,17 +384,30 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(Array(options.enumerated()), id: \.offset) { idx, item in
                 let isSelected = selection == item.0
+                let bg: Color = isEnabled
+                    ? (isSelected ? palette.accent : palette.surface)
+                    : (isSelected ? palette.surface : palette.paper)
+                let fg: Color = isEnabled
+                    ? (isSelected ? palette.accentInk : palette.ink)
+                    : (isSelected ? palette.ink.opacity(0.70) : palette.muted)
                 Button {
                     selection = item.0
                 } label: {
                     Text(item.1)
                         .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                        .foregroundColor(isSelected ? palette.accentInk : palette.ink)
+                        .foregroundColor(fg)
                         .lineLimit(1)
                         .padding(.horizontal, compact ? 8 : 11)
                         .padding(.vertical, compact ? 5 : 6)
                         .frame(maxWidth: .infinity)
-                        .background(isSelected ? palette.accent : palette.surface)
+                        .background(bg)
+                        .overlay(alignment: .bottom) {
+                            if !isEnabled && isSelected {
+                                Rectangle()
+                                    .fill(palette.tab)
+                                    .frame(height: 2)
+                            }
+                        }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -402,7 +416,7 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
 
                 if idx + 1 < options.count {
                     Rectangle()
-                        .fill(palette.border)
+                        .fill(isEnabled ? palette.border : palette.tab)
                         .frame(width: 1.5)
                 }
             }
@@ -411,11 +425,11 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
         .clipShape(RoundedRectangle(cornerRadius: BrutalTheme.radius))
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
+                .stroke(isEnabled ? palette.border : palette.tab, lineWidth: BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
+                .fill(isEnabled ? palette.shadow : Color.clear)
                 .offset(x: 2, y: 2)
         )
     }

@@ -101,6 +101,7 @@ public final class CommandMenuStore: ObservableObject {
     @Published public var space: AppSpace = .home
     @Published public var activeTheme: AppTheme = .kodak
     @Published public var isBusy: Bool = false
+    @Published public var isExporting: Bool = false
     @Published public var canUndoFrames: Bool = false
     @Published public var canRedoFrames: Bool = false
     @Published public var canUndoAdjust: Bool = false

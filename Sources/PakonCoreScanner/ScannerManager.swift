@@ -316,6 +316,7 @@ public final class ScannerManager: ObservableObject {
     @Published public internal(set) var operation: ScannerOperationKind = .idle
     @Published public internal(set) var logLines: [LogLine] = []
     @Published public internal(set) var statusText: String = "Scanner not connected"
+    @Published public internal(set) var activeScanURL: URL?
     @Published public internal(set) var lastScanURL: URL?
     @Published public internal(set) var eepromArchives: [URL] = []
     @Published public internal(set) var calibrationStatus: CalibrationCacheStatus = .unavailable

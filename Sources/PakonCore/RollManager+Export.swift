@@ -126,7 +126,11 @@ extension RollManager {
             if let dx = m.dx, let name = dx.name, !name.isEmpty {
                 return dx.iso > 0 ? "\(name) (\(dx.iso))" : name
             }
-            return film.name.uppercased()
+            switch film {
+            case .c41: return "C-41"
+            case .bw, .bwc41: return "B&W"
+            case .slide: return "Slide"
+            }
         }()
         let df = DateFormatter()
         df.locale = Locale(identifier: "en_US_POSIX")

@@ -448,10 +448,7 @@ public struct HomeView: View {
 
     private func pickPlanarFolder() {
         guard confirmCancelExportIfNeeded(targetName: "a planar folder") else { return }
-        let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
-        if let u = MacPlatformServices.pickDirectory(initialDirectory: initial) {
-            app.openPlanarAndProcess(u)
-        }
+        OpenRollPanel.openPlanarFolder(app: app)
     }
 }
 
@@ -463,6 +460,23 @@ public enum OpenRollPanel {
         if let url = MacPlatformServices.pickOpenURL(initialDirectory: initial, allowedContentTypes: [rawType, .folder]) {
             handleOpenURL(url, app: app)
         }
+    }
+
+    @MainActor
+    public static func openPlanarFolder(app: AppState) {
+        let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
+        guard let url = MacPlatformServices.pickDirectory(initialDirectory: initial) else { return }
+        guard !PlanarFolder.planarFiles(in: url).isEmpty else {
+            AppLogger.shared.warn("openPlanarFolder empty selection: \(url.path)", category: "ui")
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "No Planar RAWs Found"
+            alert.informativeText = "The selected folder \"\(url.lastPathComponent)\" does not contain any valid Pakon planar RAW frame files."
+            alert.addButton(withTitle: "OK")
+            alert.runModal()
+            return
+        }
+        app.openPlanarAndProcess(url)
     }
 
     @MainActor
@@ -584,7 +598,7 @@ private struct RecentScanRow: View {
         HStack(spacing: 6) {
             Button(action: onOpen) {
                 HStack(spacing: 10) {
-                    ContactSheetThumbView(url: item.contactSheetURL, modified: item.modified)
+                    ContactSheetThumbView(url: item.contactSheetURL, modified: item.modified, isFolder: item.isPlanarFolder)
 
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 6) {
@@ -775,6 +789,7 @@ private struct ContactSheetThumbView: View {
     @Environment(\.brutalPalette) private var palette
     let url: URL?
     let modified: Date
+    var isFolder: Bool = true
     @StateObject private var loader = ContactSheetThumbLoader()
 
     var body: some View {
@@ -788,7 +803,7 @@ private struct ContactSheetThumbView: View {
             } else {
                 ZStack {
                     Rectangle().fill(palette.paper)
-                    Image(systemName: "folder.fill")
+                    Image(systemName: isFolder ? "folder.fill" : "film")
                         .font(.system(size: 13, weight: .semibold))
                         .foregroundColor(palette.ink)
                 }

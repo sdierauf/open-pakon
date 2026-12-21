@@ -98,7 +98,7 @@ public struct RingAroundSheetView: View {
             if cand.isCurrentBaseline {
                 roll.dismissRingAroundSheet()
             } else {
-                roll.applyRingAroundCandidate(cand, applyToSelection: press.modifiers.contains(.shift) && canApplyToSelection)
+                roll.applyRingAroundCandidate(cand, applyToSelection: false)
             }
             return .handled
         }
@@ -224,11 +224,23 @@ public struct RingAroundSheetView: View {
                     badge("CURRENT", bg: palette.accent, fg: palette.accentInk)
                         .padding(6)
                 }
+
+                if position < 9 {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            badge("\(position + 1)", bg: isFocusedCard ? palette.accent : palette.surface, fg: isFocusedCard ? palette.accentInk : palette.ink)
+                                .padding(6)
+                        }
+                        Spacer()
+                    }
+                    .allowsHitTesting(false)
+                }
             }
             .aspectRatio(tileAspect, contentMode: .fit)
             .overlay(
                 Rectangle()
-                    .stroke((isBaseline || isFocusedCard) ? palette.accent : palette.border, lineWidth: (isBaseline || isFocusedCard) ? 2 : 1.5)
+                    .stroke((isBaseline || isFocusedCard) ? palette.stageHighlight : palette.border, lineWidth: (isBaseline || isFocusedCard) ? 2 : 1.5)
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -315,12 +327,17 @@ public struct RingAroundSheetView: View {
         .background(palette.surface)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(isBaseline ? palette.accent : palette.border, lineWidth: isBaseline ? 2.5 : BrutalTheme.borderWidth)
+                .inset(by: 1.5)
+                .stroke((isBaseline || isFocusedCard) ? palette.accent : Color.clear, lineWidth: 2.5)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                .stroke(palette.border, lineWidth: (isBaseline || isFocusedCard) ? 2 : BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
                 .fill(palette.shadow)
-                .offset(x: isBaseline ? 3 : 2, y: isBaseline ? 3 : 2)
+                .offset(x: (isBaseline || isFocusedCard) ? 3 : 2, y: (isBaseline || isFocusedCard) ? 3 : 2)
         )
     }
 
