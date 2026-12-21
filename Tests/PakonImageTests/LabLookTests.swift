@@ -1,0 +1,396 @@
+import Foundation
+import Testing
+@testable import PakonImage
+@testable import PakonImageAutoGrade
+@testable import PakonImageMetal
+
+@Suite("LabLook, B&W Zone System, Slide CP & Metal Auto Batch")
+struct LabLookTests {
+    private static let activeLooks: [LabLookKind] = [
+        .pakon, .frontier, .noritsu, .nlp, .carmencita, .ecn2Cinema,
+    ]
+
+    private static let dummyProfilesURL = URL(fileURLWithPath: "/nonexistent-profiles-dir")
+
+    private static func repoRoot() -> URL {
+        URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+            .deletingLastPathComponent()
+    }
+
+    private static func makeGradientRGB(rows: Int, cols: Int, tint: (Int, Int, Int) = (0, 0, 0)) -> ImageU8 {
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let t = Double(x) / Double(max(cols - 1, 1))
+                let v = Double(y) / Double(max(rows - 1, 1))
+                let base = Int((t * 215.0 + v * 35.0).rounded())
+                let r = min(255, max(0, base + tint.0))
+                let g = min(255, max(0, base + tint.1))
+                let b = min(255, max(0, base + tint.2))
+                let off = (y * cols + x) * 3
+                data[off] = UInt8(r)
+                data[off + 1] = UInt8(g)
+                data[off + 2] = UInt8(b)
+            }
+        }
+        return ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+    }
+
+    private static func makeFlatRGB(rows: Int, cols: Int, r: UInt8, g: UInt8, b: UInt8) -> ImageU8 {
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        for i in 0..<(rows * cols) {
+            data[3 * i] = r
+            data[3 * i + 1] = g
+            data[3 * i + 2] = b
+        }
+        return ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+    }
+
+    private static func makeNoisyRGB(rows: Int, cols: Int, seed: UInt64) -> ImageU8 {
+        var state = seed
+        func nextByte() -> UInt8 {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return UInt8((state >> 56) & 0xFF)
+        }
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        for i in 0..<data.count {
+            data[i] = nextByte()
+        }
+        return ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+    }
+
+    // MARK: - 3D Print-Paper Lab DNA
+
+    @Test func labLookNoneIsExactIdentity() throws {
+        let samples: [(Float, Float, Float)] = [
+            (0.0, 0.5, 0.5),
+            (0.18, 0.52, 0.49),
+            (0.5, 0.5, 0.5),
+            (0.72, 0.58, 0.62),
+            (1.0, 0.5, 0.5),
+        ]
+        for lab in samples {
+            let out = ICC.applyLabLookDNA(lab, kind: .none)
+            #expect(out.0 == lab.0)
+            #expect(out.1 == lab.1)
+            #expect(out.2 == lab.2)
+        }
+
+        let n = 9
+        let tbl = try ICC.srgbAdjustTable(folder: Self.dummyProfilesURL, saturation: 0, tone: .none, n: n, labLook: .none)
+        #expect(tbl.n == n)
+        let denom = Float(n - 1)
+        for r in 0..<n {
+            for g in 0..<n {
+                for b in 0..<n {
+                    let idx = 3 * ((r * n + g) * n + b)
+                    #expect(tbl.data[idx] == Float(r) / denom)
+                    #expect(tbl.data[idx + 1] == Float(g) / denom)
+                    #expect(tbl.data[idx + 2] == Float(b) / denom)
+                }
+            }
+        }
+
+        let base = tbl
+        let rpdURL = Self.repoRoot().appendingPathComponent("profiles/rpd.pf")
+        let returned = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none, labLook: .none)
+        #expect(returned == base)
+    }
+
+    @Test func allActiveLabLooksProduceDistinctFiniteBoundedMonotonicLUTs() throws {
+        let n = 13
+        let identity = try ICC.srgbAdjustTable(folder: Self.dummyProfilesURL, saturation: 0, tone: .none, n: n, labLook: .none)
+        var tables: [LabLookKind: Table3D] = [:]
+
+        for look in Self.activeLooks {
+            let tbl = try ICC.srgbAdjustTable(folder: Self.dummyProfilesURL, saturation: 0, tone: .none, n: n, labLook: look)
+            tables[look] = tbl
+            #expect(tbl.n == n)
+
+            // Finite and strictly bounded in [0, 1]
+            for v in tbl.data {
+                #expect(v.isFinite)
+                #expect(v >= 0.0 && v <= 1.0)
+            }
+
+            // Pure black and pure white remain safe
+            let blackOut = tbl.lookup(0.0, 0.0, 0.0)
+            let whiteOut = tbl.lookup(1.0, 1.0, 1.0)
+            #expect(blackOut.0 <= 1e-4 && blackOut.1 <= 1e-4 && blackOut.2 <= 1e-4)
+            #expect(whiteOut.0 >= 1.0 - 1e-3 && whiteOut.1 >= 1.0 - 1e-3 && whiteOut.2 >= 1.0 - 1e-3)
+
+            // Strictly monotonic Lab L' curve
+            var prevL: Float = -1.0
+            for step in 0...100 {
+                let lNorm = (Float(step) / 100.0) * (65280.0 / 65535.0)
+                let out = ICC.applyLabLookDNA((lNorm, 128.0 * 256.0 / 65535.0, 128.0 * 256.0 / 65535.0), kind: look)
+                #expect(out.0.isFinite && out.1.isFinite && out.2.isFinite)
+                #expect(out.0 > prevL)
+                prevL = out.0
+            }
+
+            // Monotonic luma along neutral diagonal of the 3D LUT
+            var prevY: Float = -1.0
+            for i in 0..<n {
+                let idx = 3 * ((i * n + i) * n + i)
+                let y = 0.2126 * tbl.data[idx] + 0.7152 * tbl.data[idx + 1] + 0.0722 * tbl.data[idx + 2]
+                #expect(y > prevY)
+                prevY = y
+            }
+
+            // Distinct from identity
+            var maxDiff: Float = 0
+            for i in 0..<tbl.data.count {
+                maxDiff = max(maxDiff, abs(tbl.data[i] - identity.data[i]))
+            }
+            #expect(maxDiff > 0.008, "Expected \(look.rawValue) to differ meaningfully from identity, got \(maxDiff)")
+        }
+
+        // Pairwise distinctness across all 6 looks
+        for i in 0..<Self.activeLooks.count {
+            for j in (i + 1)..<Self.activeLooks.count {
+                let aKind = Self.activeLooks[i]
+                let bKind = Self.activeLooks[j]
+                let a = tables[aKind]!
+                let b = tables[bKind]!
+                var diff: Float = 0
+                for k in 0..<a.data.count {
+                    diff = max(diff, abs(a.data[k] - b.data[k]))
+                }
+                #expect(diff > 0.005, "Expected \(aKind.rawValue) and \(bKind.rawValue) to be distinct, got \(diff)")
+            }
+        }
+
+        // Spot-check signature Lab DNA traits
+        let midNeutral = ICC.srgbToLab((0.5, 0.5, 0.5))
+        let shNeutral = ICC.srgbToLab((0.20, 0.20, 0.20))
+        let hiNeutral = ICC.srgbToLab((0.80, 0.80, 0.80))
+
+        let frontierSh = ICC.applyLabLookDNA(shNeutral, kind: .frontier)
+        let noritsuSh = ICC.applyLabLookDNA(shNeutral, kind: .noritsu)
+        // Frontier shadows are cooler/cyan-green (-a, -b) than Noritsu open shadows
+        #expect(frontierSh.1 < noritsuSh.1)
+        #expect(frontierSh.2 < noritsuSh.2)
+        #expect(noritsuSh.0 > frontierSh.0)
+
+        let ecn2Sh = ICC.applyLabLookDNA(shNeutral, kind: .ecn2Cinema)
+        let ecn2Hi = ICC.applyLabLookDNA(hiNeutral, kind: .ecn2Cinema)
+        // ECN-2 teal shadows (-b) paired with warm tungsten highlights (+b)
+        #expect(ecn2Sh.2 < shNeutral.2)
+        #expect(ecn2Hi.2 > hiNeutral.2)
+
+        let carmencitaMid = ICC.applyLabLookDNA(midNeutral, kind: .carmencita)
+        let nlpMid = ICC.applyLabLookDNA(midNeutral, kind: .nlp)
+        // Carmencita carries warmer editorial midtones than NLP
+        #expect(carmencitaMid.2 > nlpMid.2)
+    }
+
+    @Test func adjustedTableAppliesLabLookDNAWithRealProfile() throws {
+        let rpdURL = Self.repoRoot().appendingPathComponent("profiles/rpd.pf")
+        guard FileManager.default.fileExists(atPath: rpdURL.path) else { return }
+
+        let n = 5
+        var baseData = [Float](repeating: 0, count: n * n * n * 3)
+        let denom = Float(n - 1)
+        for r in 0..<n {
+            for g in 0..<n {
+                for b in 0..<n {
+                    let idx = 3 * ((r * n + g) * n + b)
+                    baseData[idx] = Float(r) / denom
+                    baseData[idx + 1] = Float(g) / denom
+                    baseData[idx + 2] = Float(b) / denom
+                }
+            }
+        }
+        let base = Table3D(n: n, data: baseData)
+
+        let noneTbl = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none, labLook: .none)
+        let frontierTbl = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none, labLook: .frontier)
+        #expect(noneTbl == base)
+        #expect(frontierTbl != base)
+        for v in frontierTbl.data {
+            #expect(v.isFinite && v >= 0.0 && v <= 1.0)
+        }
+    }
+
+    // MARK: - B&W Zone System
+
+    @Test func bwZoneSystemCoversAllGradesWithZeroColorSliders() {
+        let frame = Self.makeGradientRGB(rows: 48, cols: 64)
+        let metrics = BWZoneMetrics.compute(from: frame)
+        let covSum = metrics.zone0ToII + metrics.zoneIIIToIV + metrics.zoneV + metrics.zoneVIToVII + metrics.zoneVIIIToX
+        #expect(abs(covSum - 1.0) < 1e-6)
+        #expect(metrics.dynamicRangeZones > 6.0)
+
+        let stats = AutoGrade.analyze(image: frame)
+        let statsMetrics = BWZoneMetrics.compute(from: stats)
+        let statsSum = statsMetrics.zone0ToII + statsMetrics.zoneIIIToIV + statsMetrics.zoneV + statsMetrics.zoneVIToVII + statsMetrics.zoneVIIIToX
+        #expect(abs(statsSum - 1.0) < 1e-6)
+
+        var byGrade: [BWGrade: AutoGrade.AutoGradeResultV2] = [:]
+        for grade in BWGrade.allCases {
+            let solved = BWZoneSystem.solve(image: frame, grade: grade)
+            byGrade[grade] = solved
+            let r = solved.result
+
+            // Strictly zero ALL color sliders for monochrome prints
+            #expect(r.red == 0)
+            #expect(r.green == 0)
+            #expect(r.blue == 0)
+            #expect(r.highlightRed == 0)
+            #expect(r.highlightGreen == 0)
+            #expect(r.highlightBlue == 0)
+            #expect(r.shadowRed == 0)
+            #expect(r.shadowGreen == 0)
+            #expect(r.shadowBlue == 0)
+            #expect(r.saturation == 0)
+            #expect(solved.labLook == .none)
+            #expect(solved.diagnosis.summary.contains("Zone"))
+            #expect(solved.diagnosis.summary.contains(grade.displayName))
+            #expect(solved.diagnosis.tags.contains("bw"))
+            #expect(solved.diagnosis.tags.contains("zone-system"))
+        }
+
+        // Distinct grade signatures
+        let soft = byGrade[.soft15]!.result
+        let classic = byGrade[.classic25]!.result
+        let punch = byGrade[.punch35]!.result
+        let highKey = byGrade[.highKey]!.result
+        let selenium = byGrade[.seleniumSplit]!.result
+
+        #expect(soft.contrast < classic.contrast)
+        #expect(classic.contrast < selenium.contrast)
+        #expect(selenium.contrast < punch.contrast)
+        #expect(highKey.brightness > classic.brightness)
+        #expect(punch.blacks < soft.blacks)
+
+        // Selenium Split recommends Tone.cold without mutating RGB sliders
+        #expect(BWZoneSystem.recommendedTone(for: .seleniumSplit) == .cold)
+        #expect(BWZoneSystem.recommendedTone(for: .classic25) == .none)
+        #expect(byGrade[.seleniumSplit]!.diagnosis.tags.contains("tone:cold"))
+        #expect(byGrade[.seleniumSplit]!.diagnosis.stockNote?.lowercased().contains("cold") == true)
+
+        // Color-only scope leaves monochrome tone untouched
+        let colorOnly = BWZoneSystem.solve(image: frame, grade: .punch35, scope: .colorOnly)
+        #expect(colorOnly.result == AutoGrade.Result())
+    }
+
+    // MARK: - Slide Auto Grade
+
+    @Test func slideAutoGradePreservesDmaxAndDiagnosesCPFiltration() {
+        // Deep Dmax slide with subtle blue/magenta aging cast and bright highlights
+        let deepSlideStats = AutoGrade.FrameStats(
+            y01: 2, y02: 6, y05: 14, y10: 26, y25: 56,
+            y50: 126, y75: 186, y90: 226, y95: 242, y98: 250, y99: 254,
+            c50: 0.24, c85: 0.44,
+            castR: -0.025, castG: -0.015, castB: 0.040,
+            wbConfidence: 0.85,
+            shadowCastR: -0.030, shadowCastG: 0.005, shadowCastB: 0.025, shadowWbConfidence: 0.65,
+            highlightCastR: -0.010, highlightCastG: -0.020, highlightCastB: 0.030, highlightWbConfidence: 0.72
+        )
+
+        let neutralSolved = SlideAutoGrade.solve(stats: deepSlideStats, moodMode: .neutral)
+        let preserveSolved = SlideAutoGrade.solve(stats: deepSlideStats, moodMode: .preserveMood)
+        let exactSolved = SlideAutoGrade.solve(stats: deepSlideStats, moodMode: .exactMatch)
+
+        // Dmax preserved, minimal contrast boost, reversal saturation untouched
+        #expect(neutralSolved.result.blacks >= -10)
+        #expect(neutralSolved.result.contrast <= 20 && neutralSolved.result.contrast >= -35)
+        #expect(neutralSolved.result.saturation == 0)
+        #expect(neutralSolved.result.whites < 0)
+        #expect(neutralSolved.result.lights < 0)
+        #expect(neutralSolved.labLook == .none)
+
+        // Rich CP diagnosis
+        #expect(neutralSolved.diagnosis.summary.hasPrefix("Slide CP"))
+        #expect(neutralSolved.diagnosis.summary.contains("Dmax preserved"))
+        #expect(neutralSolved.diagnosis.summary.contains("Y"))
+        #expect(neutralSolved.diagnosis.filmAgingScore > 0.1)
+
+        // Counteracts excess blue cast (+R, -B), scaled down by mood preservation
+        #expect(neutralSolved.result.blue < 0)
+        #expect(abs(neutralSolved.result.blue) >= abs(preserveSolved.result.blue))
+        #expect(exactSolved.result.red == 0 && exactSolved.result.green == 0 && exactSolved.result.blue == 0)
+        #expect(exactSolved.result.brightness == 0 && exactSolved.result.contrast == 0)
+    }
+
+    // MARK: - Metal Auto Batch Parity
+
+    @Test func metalAutoBatchMatchesCPUAcrossSyntheticFrames() async {
+        let batchEngine = MetalAutoBatch.shared
+        #expect(!batchEngine.activeBackendName.isEmpty)
+
+        var rgbaData = [UInt8](repeating: 0, count: 16 * 16 * 4)
+        for i in 0..<(16 * 16) {
+            rgbaData[4 * i] = UInt8((i * 3) & 0xFF)
+            rgbaData[4 * i + 1] = UInt8((i * 7) & 0xFF)
+            rgbaData[4 * i + 2] = UInt8((i * 11) & 0xFF)
+            rgbaData[4 * i + 3] = 200
+        }
+        let greyData: [UInt8] = (0..<(20 * 24)).map { UInt8(($0 * 5) & 0xFF) }
+
+        let frames: [ImageU8] = [
+            Self.makeGradientRGB(rows: 32, cols: 48, tint: (12, -4, -10)),
+            Self.makeFlatRGB(rows: 16, cols: 16, r: 0, g: 0, b: 0),
+            Self.makeFlatRGB(rows: 16, cols: 16, r: 255, g: 255, b: 255),
+            Self.makeNoisyRGB(rows: 96, cols: 128, seed: 0xDEADBEEF_CAFEBABE),
+            ImageU8(rows: 20, cols: 24, channels: 1, data: greyData),
+            ImageU8(rows: 16, cols: 16, channels: 4, data: rgbaData),
+            ImageU8(rows: 3, cols: 3, channels: 3, data: [10, 20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 130, 140, 150, 160, 170, 180, 190, 200, 210, 220, 230, 240, 250, 252, 254]),
+            ImageU8(rows: 0, cols: 0, channels: 3, data: []),
+        ]
+
+        let results = batchEngine.analyzeBatch(frames)
+        #expect(results.count == frames.count)
+
+        for (i, frame) in frames.enumerated() {
+            let actual = results[i]
+            let ref = batchEngine.analyzeCPU(frame)
+
+            #expect(actual.pixelCount == ref.pixelCount)
+            #expect(actual.histR == ref.histR, "histR mismatch on frame \(i)")
+            #expect(actual.histG == ref.histG, "histG mismatch on frame \(i)")
+            #expect(actual.histB == ref.histB, "histB mismatch on frame \(i)")
+            #expect(actual.histLuma == ref.histLuma, "histLuma mismatch on frame \(i)")
+
+            #expect(abs(actual.meanRGB.x - ref.meanRGB.x) < 1e-5)
+            #expect(abs(actual.meanRGB.y - ref.meanRGB.y) < 1e-5)
+            #expect(abs(actual.meanRGB.z - ref.meanRGB.z) < 1e-5)
+            #expect(abs(actual.meanLab.x - ref.meanLab.x) < 1e-3)
+            #expect(abs(actual.meanLab.y - ref.meanLab.y) < 1e-3)
+            #expect(abs(actual.meanLab.z - ref.meanLab.z) < 1e-3)
+            #expect(abs(actual.chromaQ50 - ref.chromaQ50) < 1e-6)
+            #expect(abs(actual.chromaQ85 - ref.chromaQ85) < 1e-6)
+            #expect(abs(actual.satQ50 - ref.satQ50) < 1e-6)
+            #expect(abs(actual.satQ85 - ref.satQ85) < 1e-6)
+            #expect(abs(actual.clippedBlackRatio - ref.clippedBlackRatio) < 1e-6)
+            #expect(abs(actual.clippedWhiteRatio - ref.clippedWhiteRatio) < 1e-6)
+            #expect(actual.normalizedMeanLuma.isFinite)
+            #expect(!actual.backendName.isEmpty)
+        }
+
+        // Clipped black & white verification
+        #expect(results[1].clippedBlackRatio == 1.0)
+        #expect(results[2].clippedWhiteRatio == 1.0)
+
+        // Batch-normalized mean luma over valid frames should be centered at 0, empty frame stays 0
+        let nonEmptyNorms = results.prefix(7).map(\.normalizedMeanLuma)
+        #expect(abs(nonEmptyNorms.reduce(0, +)) < 1e-3)
+        #expect(results[7].normalizedMeanLuma == 0.0)
+        print("MetalAutoBatch active backend: \(batchEngine.activeBackendName)")
+
+        // Verify optional MLTensor async path produces finite results matching Accelerate closely
+        let subsetFrames = Array(frames.prefix(4))
+        let accelResults = batchEngine.analyzeBatch(subsetFrames)
+        let mlResults = await batchEngine.analyzeBatchWithMLTensor(subsetFrames)
+        #expect(mlResults.count == 4)
+        let mlMean = mlResults.map(\.normalizedMeanLuma).reduce(0, +) / 4.0
+        #expect(abs(mlMean) < 1e-3)
+        for i in 0..<4 {
+            #expect(mlResults[i].normalizedMeanLuma.isFinite)
+            #expect(abs(mlResults[i].normalizedMeanLuma - accelResults[i].normalizedMeanLuma) < 1e-2)
+        }
+    }
+}
