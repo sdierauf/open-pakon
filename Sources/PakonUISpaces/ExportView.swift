@@ -639,12 +639,18 @@ public struct ExportView: View {
 
     private func triggerExport() {
         guard exportDisabledReason == nil else { return }
+        let livePreview = roll.previewExportDestination(
+            baseDir: app.settings.resolvedExportDir,
+            customName: export.exportOrderName,
+            selectedFormats: local.selectedFormats
+        )
+        export.destinationPreview = livePreview
         var overwrite = true
-        if destinationPreview.willOverwriteExisting {
+        if livePreview.willOverwriteExisting {
             let alert = NSAlert()
             alert.alertStyle = .warning
             alert.messageText = "Overwrite Existing Export?"
-            alert.informativeText = destinationPreview.label
+            alert.informativeText = livePreview.label
             alert.addButton(withTitle: "Overwrite")
             alert.addButton(withTitle: "Save as New")
             alert.addButton(withTitle: "Cancel")

@@ -150,6 +150,37 @@ extension RollManager {
         }
     }
 
+    nonisolated private static func remapURL(_ url: URL?, from stagingDir: URL, to outDir: URL) -> URL? {
+        guard let url else { return nil }
+        let stagedPrefix = stagingDir.standardizedFileURL.path
+        let candidate = url.standardizedFileURL.path
+        if candidate == stagedPrefix {
+            return outDir
+        }
+        if candidate.hasPrefix(stagedPrefix + "/") {
+            let rel = String(candidate.dropFirst(stagedPrefix.count + 1))
+            return outDir.appendingPathComponent(rel)
+        }
+        return url
+    }
+
+    nonisolated private static func remapFrameFiles(_ files: [FrameFiles], from stagingDir: URL, to outDir: URL) -> [FrameFiles] {
+        files.map { ff in
+            FrameFiles(
+                index: ff.index,
+                jpegURL: remapURL(ff.jpegURL, from: stagingDir, to: outDir),
+                previewURL: remapURL(ff.previewURL, from: stagingDir, to: outDir),
+                thumbURL: remapURL(ff.thumbURL, from: stagingDir, to: outDir),
+                tiffURL: remapURL(ff.tiffURL, from: stagingDir, to: outDir),
+                rawURL: remapURL(ff.rawURL, from: stagingDir, to: outDir),
+                nlpURL: remapURL(ff.nlpURL, from: stagingDir, to: outDir),
+                rawTiffURL: remapURL(ff.rawTiffURL, from: stagingDir, to: outDir),
+                planarURL: remapURL(ff.planarURL, from: stagingDir, to: outDir),
+                turnDeg: ff.turnDeg
+            )
+        }
+    }
+
     public func runExport(
         requestedOrderName: String?,
         formats: Set<ExportFormat>,
@@ -163,15 +194,13 @@ extension RollManager {
         let outDir: URL
         do {
             let destRoot = destinationRoot ?? settingsController.settings.resolvedExportDir
+            try OrderManager.assertNoSymlink(at: destRoot)
             outDir = try OrderManager.resolveOrderDirectory(
                 in: destRoot,
                 requestedName: requestedOrderName,
                 overwriteExisting: overwriteExisting
             )
-            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-            if overwriteExisting {
-                OrderManager.cleanupStaleFrames(in: outDir, formats: formats)
-            }
+            try OrderManager.validateExportTarget(outDir: outDir, formats: formats)
         } catch {
             export.lastExportError = error.localizedDescription
             return
@@ -192,35 +221,61 @@ extension RollManager {
         let header = buildContactSheetHeader(outDir: outDir, meta: m, dxOverride: dxOverride, frameCount: crops.count)
         let quality = min(max(export.jpegQuality, 1), 100)
         let matchedPreviewer = activePreviewerIfMatching
+        let rawBorders = export.rawBorders
+        let filmKind = film
+        let engineKind = engine
+        let shouldUseICE = useICE && m.ir
+        let shouldBlackPoint = blackPoint
+        let shouldLockColour = colourLock
+        let rawURL = openedURL
         let fmtNames = formats.map(\.rawValue).sorted().joined(separator: ",")
         AppLogger.shared.info("export start outDir=\(outDir.path) frames=\(crops.count) formats=[\(fmtNames)] quality=\(quality)", category: "image")
-        let req = ExportRequest(
-            ribbonURL: m.ribbon,
-            irRibbonURL: m.irRibbon,
-            irNoiseURL: m.irNoise,
-            outDir: outDir,
-            film: film,
-            engine: engine,
-            frames: crops,
-            dmin: m.dmin,
-            formats: formats,
-            useICE: useICE && m.ir,
-            blackPoint: blackPoint,
-            rawBorders: export.rawBorders,
-            lockRollColour: colourLock,
-            rawURL: openedURL,
-            baseK: m.baseK,
-            jpegQuality: quality,
-            dxFilmOverride: dxOverride,
-            contactHeader: header
-        )
 
         let scStore = sidecarStore
         rollJobQueue.async { [weak self] in
             scStore.drain()
             AppPaths.clearTempDir(tempDir, full: false)
+            let stagingDir: URL
             do {
-                let files = try RollEngine.exportFrames(
+                stagingDir = try OrderManager.createStagingDirectory(beside: outDir)
+            } catch {
+                AppLogger.shared.error("export failed: \(error.localizedDescription)", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.exportCancelFlag = nil
+                    self.export.isExporting = false
+                    self.export.lastExportError = error.localizedDescription
+                }
+                return
+            }
+            var commitAttempted = false
+            defer {
+                if !commitAttempted {
+                    try? FileManager.default.removeItem(at: stagingDir)
+                }
+            }
+            let req = ExportRequest(
+                ribbonURL: m.ribbon,
+                irRibbonURL: m.irRibbon,
+                irNoiseURL: m.irNoise,
+                outDir: stagingDir,
+                film: filmKind,
+                engine: engineKind,
+                frames: crops,
+                dmin: m.dmin,
+                formats: formats,
+                useICE: shouldUseICE,
+                blackPoint: shouldBlackPoint,
+                rawBorders: rawBorders,
+                lockRollColour: shouldLockColour,
+                rawURL: rawURL,
+                baseK: m.baseK,
+                jpegQuality: quality,
+                dxFilmOverride: dxOverride,
+                contactHeader: header
+            )
+            do {
+                let stagedFiles = try RollEngine.exportFrames(
                     env: env,
                     req: req,
                     previewer: matchedPreviewer as? RollPreviewer,
@@ -232,6 +287,9 @@ extension RollManager {
                         self.export.exportProgressFraction = frac
                     }
                 }
+                commitAttempted = true
+                try OrderManager.commitStagedExport(from: stagingDir, to: outDir, formats: formats)
+                let files = Self.remapFrameFiles(stagedFiles, from: stagingDir, to: outDir)
                 let cs = formats.contains(.contact) ? outDir.appendingPathComponent("contact_sheet.jpg") : nil
                 let csCG = cs.flatMap { Self.loadCGImageUncached(from: $0) }
                 let dt = Date().timeIntervalSince(t0)

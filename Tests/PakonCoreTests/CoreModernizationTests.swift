@@ -1765,4 +1765,261 @@ struct CoreModernizationTests {
         #expect(loadedEdits.frames.count == roll.boxes.count)
         #expect(loadedEdits.frames.allSatisfy { $0 == FrameEdit() })
     }
+
+    @Test("OrderManager blocks symlinks at workDir, outDir, format subdir, and contact_sheet.jpg")
+    func orderManagerSymlinkProtection() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-symlink-guard")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let victimDir = root.appendingPathComponent("victim")
+        try fm.createDirectory(at: victimDir, withIntermediateDirectories: true)
+        let victimFile = victimDir.appendingPathComponent("frame_001.jpg")
+        let victimBytes = Data("do-not-touch".utf8)
+        try victimBytes.write(to: victimFile)
+
+        // 1. Symlink at workDir
+        let workLink = root.appendingPathComponent("work-link")
+        try fm.createSymbolicLink(at: workLink, withDestinationURL: victimDir)
+        do {
+            _ = try OrderManager.resolveOrderDirectory(in: workLink, requestedName: "roll1")
+            Issue.record("Expected symlinkBlocked for workDir")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+
+        // 2. Symlink at order dir (outDir)
+        let workDir = paths.defaultWorkDir
+        let outLink = workDir.appendingPathComponent("order-link")
+        try fm.createSymbolicLink(at: outLink, withDestinationURL: victimDir)
+        do {
+            _ = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "order-link")
+            Issue.record("Expected symlinkBlocked for outDir")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        do {
+            _ = try OrderManager.createStagingDirectory(beside: outLink)
+            Issue.record("Expected symlinkBlocked for createStagingDirectory")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+
+        // 3. Symlink at <orderDir>/jpeg
+        let realOrder = workDir.appendingPathComponent("real-order")
+        try fm.createDirectory(at: realOrder, withIntermediateDirectories: true)
+        let jpegLink = realOrder.appendingPathComponent("jpeg")
+        try fm.createSymbolicLink(at: jpegLink, withDestinationURL: victimDir)
+        do {
+            try OrderManager.cleanupStaleFrames(in: realOrder, formats: [.jpeg])
+            Issue.record("Expected symlinkBlocked for jpeg subdir")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: victimFile) == victimBytes)
+
+        // 4. Symlink at <orderDir>/contact_sheet.jpg
+        let csLink = realOrder.appendingPathComponent("contact_sheet.jpg")
+        try fm.createSymbolicLink(at: csLink, withDestinationURL: victimFile)
+        do {
+            try OrderManager.validateExportTarget(outDir: realOrder, formats: [.contact])
+            Issue.record("Expected symlinkBlocked for contact_sheet.jpg")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: victimFile) == victimBytes)
+    }
+
+    @Test("commitStagedExport atomically swaps selected formats, removes stale extras, preserves untouched formats, and rolls back on failure")
+    func commitStagedExportSwapAndRollback() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-staged-commit")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let outDir = paths.defaultWorkDir.appendingPathComponent("000001")
+        let oldJpegDir = outDir.appendingPathComponent("jpeg")
+        let oldTiffDir = outDir.appendingPathComponent("tiff")
+        try fm.createDirectory(at: oldJpegDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: oldTiffDir, withIntermediateDirectories: true)
+        let oldFrame1 = Data("old-jpeg-1".utf8)
+        let oldFrame9 = Data("stale-jpeg-9".utf8)
+        let oldTiff1 = Data("keep-tiff-1".utf8)
+        let noteBytes = Data("user-note".utf8)
+        let frameNoteBytes = Data("frame-note".utf8)
+        let finalBytes = Data("final-keep".utf8)
+        try oldFrame1.write(to: oldJpegDir.appendingPathComponent("frame_001.jpg"))
+        try oldFrame9.write(to: oldJpegDir.appendingPathComponent("frame_009.jpg"))
+        try noteBytes.write(to: oldJpegDir.appendingPathComponent("notes.txt"))
+        try frameNoteBytes.write(to: oldJpegDir.appendingPathComponent("frame_notes.txt"))
+        let frameFinals = oldJpegDir.appendingPathComponent("frame_finals")
+        try fm.createDirectory(at: frameFinals, withIntermediateDirectories: true)
+        try finalBytes.write(to: frameFinals.appendingPathComponent("keep.jpg"))
+        try oldTiff1.write(to: oldTiffDir.appendingPathComponent("frame_001.tif"))
+
+        // 1. Success: swap .jpeg only, preserving .tiff and non-exported user files, and removing staging dir
+        let staging1 = try OrderManager.createStagingDirectory(beside: outDir)
+        let stagedJpeg = staging1.appendingPathComponent("jpeg")
+        try fm.createDirectory(at: stagedJpeg, withIntermediateDirectories: true)
+        let newFrame1 = Data("new-jpeg-1".utf8)
+        try newFrame1.write(to: stagedJpeg.appendingPathComponent("frame_001.jpg"))
+
+        try OrderManager.commitStagedExport(from: staging1, to: outDir, formats: [.jpeg])
+        #expect(!fm.fileExists(atPath: staging1.path))
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_001.jpg")) == newFrame1)
+        #expect(!fm.fileExists(atPath: outDir.appendingPathComponent("jpeg/frame_009.jpg").path))
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/notes.txt")) == noteBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_notes.txt")) == frameNoteBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_finals/keep.jpg")) == finalBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("tiff/frame_001.tif")) == oldTiff1)
+        #expect(!OrderManager.isExportedFrameFilename("frame_001.bak.jpg"))
+
+        // 2. True mid-commit rollback: jpeg/ actually swaps, then tiff/ move throws -> jpeg/ restored & stagingDir removed
+        let stagingMid = try OrderManager.createStagingDirectory(beside: outDir)
+        let stagedJpegMid = stagingMid.appendingPathComponent("jpeg")
+        let stagedTiffMid = stagingMid.appendingPathComponent("tiff")
+        try fm.createDirectory(at: stagedJpegMid, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedTiffMid, withIntermediateDirectories: true)
+        try Data("mid-jpeg-new".utf8).write(to: stagedJpegMid.appendingPathComponent("frame_001.jpg"))
+        try Data("mid-tiff-new".utf8).write(to: stagedTiffMid.appendingPathComponent("frame_001.tif"))
+
+        enum InjectFault: Error { case boom }
+        var jpegStagedSwapped = false
+        do {
+            try OrderManager.commitStagedExport(
+                from: stagingMid,
+                to: outDir,
+                formats: [.jpeg, .tiff],
+                fileManager: fm,
+                moveItem: { src, dst in
+                    if src.standardizedFileURL.path == stagedJpegMid.standardizedFileURL.path
+                        && dst.standardizedFileURL.path == outDir.appendingPathComponent("jpeg").standardizedFileURL.path {
+                        try fm.moveItem(at: src, to: dst)
+                        jpegStagedSwapped = true
+                        return
+                    }
+                    if src.standardizedFileURL.path == stagedTiffMid.standardizedFileURL.path
+                        && dst.standardizedFileURL.path == outDir.appendingPathComponent("tiff").standardizedFileURL.path {
+                        throw InjectFault.boom
+                    }
+                    try fm.moveItem(at: src, to: dst)
+                }
+            )
+            Issue.record("Expected InjectFault.boom on second format swap")
+        } catch is InjectFault {
+            // Expected
+        }
+        #expect(jpegStagedSwapped)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_001.jpg")) == newFrame1)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/notes.txt")) == noteBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_finals/keep.jpg")) == finalBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("tiff/frame_001.tif")) == oldTiff1)
+        #expect(!fm.fileExists(atPath: stagingMid.path))
+
+        // 3. Symlink guard: symlink injected on second target format (tiff) leaves jpeg untouched & cleans stagingDir
+        let victimDir = root.appendingPathComponent("victim-tiff")
+        try fm.createDirectory(at: victimDir, withIntermediateDirectories: true)
+        let victimTiff = victimDir.appendingPathComponent("frame_001.tif")
+        try Data("victim".utf8).write(to: victimTiff)
+        try fm.removeItem(at: oldTiffDir)
+        try fm.createSymbolicLink(at: oldTiffDir, withDestinationURL: victimDir)
+
+        let staging2 = try OrderManager.createStagingDirectory(beside: outDir)
+        let stagedJpeg2 = staging2.appendingPathComponent("jpeg")
+        let stagedTiff2 = staging2.appendingPathComponent("tiff")
+        try fm.createDirectory(at: stagedJpeg2, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedTiff2, withIntermediateDirectories: true)
+        try Data("should-not-replace".utf8).write(to: stagedJpeg2.appendingPathComponent("frame_001.jpg"))
+        try Data("bad-tiff".utf8).write(to: stagedTiff2.appendingPathComponent("frame_001.tif"))
+
+        do {
+            try OrderManager.commitStagedExport(from: staging2, to: outDir, formats: [.jpeg, .tiff])
+            Issue.record("Expected symlinkBlocked when tiff/ is a symlink")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_001.jpg")) == newFrame1)
+        #expect(try Data(contentsOf: victimTiff) == Data("victim".utf8))
+        #expect(!fm.fileExists(atPath: staging2.path))
+    }
+
+    @MainActor
+    @Test("RollManager.runExport preserves prior export byte-for-byte and removes staging dir on export failure")
+    func runExportFailurePreservesPriorExport() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-export-atomic-fail")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let exportRoot = root.appendingPathComponent("exports")
+        let orderDir = exportRoot.appendingPathComponent("MyRoll")
+        let jpegDir = orderDir.appendingPathComponent("jpeg")
+        try fm.createDirectory(at: jpegDir, withIntermediateDirectories: true)
+        let priorFrameURL = jpegDir.appendingPathComponent("frame_001.jpg")
+        let priorBytes = Data("precious-prior-export".utf8)
+        try priorBytes.write(to: priorFrameURL)
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("missing-ribbon.raw")
+        try Data(repeating: 0, count: 16).write(to: rawURL)
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("does_not_exist.npy"),
+                ir: false,
+                rows: 200,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 200,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[10, 0, 190, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 10, c0: 0, r1: 190, c1: 120)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:],
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil
+        )
+
+        roll.runExport(
+            requestedOrderName: "MyRoll",
+            formats: [.jpeg],
+            destinationRoot: exportRoot,
+            overwriteExisting: true
+        )
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline && roll.export.isExporting {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.lastExportError != nil)
+        #expect(try Data(contentsOf: priorFrameURL) == priorBytes)
+
+        let entries = try fm.contentsOfDirectory(atPath: exportRoot.path)
+        #expect(!entries.contains(where: { $0.contains(".staging.") }))
+    }
 }
