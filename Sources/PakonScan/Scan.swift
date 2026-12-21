@@ -2,35 +2,6 @@ import Foundation
 import PakonProto
 import PakonSidecar
 
-public struct LiveInfo {
-    public var rowSamples: Int
-    public var width: Int
-    public var ir: Bool
-    public var film: FilmKind
-    public var cal: CalResult
-    public var scanDuty: [UInt16]
-
-    public init(rowSamples: Int, width: Int, ir: Bool, film: FilmKind, cal: CalResult, scanDuty: [UInt16]) {
-        self.rowSamples = rowSamples
-        self.width = width
-        self.ir = ir
-        self.film = film
-        self.cal = cal
-        self.scanDuty = scanDuty
-    }
-}
-
-public protocol LiveTap: AnyObject {
-    func configure(_ info: LiveInfo)
-    func push(_ bytes: Data)
-}
-
-public final class NoopLiveTap: LiveTap {
-    public init() {}
-    public func configure(_ info: LiveInfo) {}
-    public func push(_ bytes: Data) {}
-}
-
 public struct StripMode: Equatable, Sendable {
     public static let maxStrips = 15
     public static let stripWaitSeconds: TimeInterval = 300.0

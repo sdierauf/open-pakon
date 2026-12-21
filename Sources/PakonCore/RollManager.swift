@@ -4,6 +4,8 @@ import ImageIO
 import Combine
 import PakonProto
 @preconcurrency import PakonImage
+import PakonImageVision
+import PakonImageLabDirector
 import PakonScan
 import PakonSidecar
 
@@ -587,6 +589,7 @@ public final class RollManager: ObservableObject {
         self.autoGradeEnableLabLookDNA = s.autoGradeEnableLabLookDNA
         self.autoGradePersonalTasteEnabled = s.autoGradePersonalTasteEnabled
         self.learnedTasteSummary = self.autoGradeRuntime.tasteStore.summary()
+        VisionFeaturePrintProvider.install()
     }
 
     public func clearTempDirAsync(full: Bool = true) {

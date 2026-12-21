@@ -269,33 +269,6 @@ public struct OemData {
 }
 
 
-private final class ResourceTableCache {
-    static let shared = ResourceTableCache()
-    private let lock = NSLock()
-    private var tables: [String: Table3D] = [:]
-
-    func table(named name: String, n: Int = 52) throws -> Table3D {
-        let key = "\(name)#\(n)"
-        lock.lock()
-        if let cached = tables[key] {
-            lock.unlock()
-            return cached
-        }
-        lock.unlock()
-
-        let bytes = try PakonImageResources.loadData(name)
-        let built = try Table3D.fromU8(n: n, bytes: bytes)
-        lock.lock()
-        if let existing = tables[key] {
-            lock.unlock()
-            return existing
-        }
-        tables[key] = built
-        lock.unlock()
-        return built
-    }
-}
-
 final class RollRenderer {
     let engine: ColorEngineKind
     let grey: Bool

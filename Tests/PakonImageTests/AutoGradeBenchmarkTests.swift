@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PakonImage
+import PakonImageVision
 @testable import PakonImageAutoGrade
 @testable import PakonImageCore
 @testable import PakonProto

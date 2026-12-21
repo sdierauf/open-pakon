@@ -3,6 +3,7 @@ import CoreGraphics
 import Testing
 @testable import PakonImageAutoGrade
 @testable import PakonImageCore
+@testable import PakonImageLabDirector
 
 @Suite("Lab Director")
 struct LabDirectorTests {

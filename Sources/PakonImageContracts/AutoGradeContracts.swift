@@ -1,7 +1,4 @@
 import Foundation
-import CoreGraphics
-import PakonImageCore
-import PakonProto
 
 extension AutoGrade {
     // MARK: - Scopes & Mood
@@ -97,10 +94,6 @@ extension AutoGrade {
             self.y = y
             self.width = width
             self.height = height
-        }
-
-        public var cgRect: CGRect {
-            CGRect(x: x, y: y, width: width, height: height)
         }
 
         public var isEmpty: Bool { width <= 0 || height <= 0 }
@@ -575,53 +568,6 @@ extension AutoGrade {
             self.rollSummary = rollSummary
             self.labDirectorNotes = labDirectorNotes
             self.sessionSummary = sessionSummary
-        }
-    }
-
-    // MARK: - Ring-Around Candidates
-
-    public struct RingAroundCandidate: Identifiable, Equatable, Sendable {
-        public let id: UUID
-        public var title: String
-        public var subtitle: String
-        public var flavor: Flavor?
-        public var labLook: LabLookKind?
-        public var bwGrade: BWGrade?
-        public var adjust: Adjust
-        public var image: CGImage?
-        public var isCurrentBaseline: Bool
-
-        public init(
-            id: UUID = UUID(),
-            title: String,
-            subtitle: String = "",
-            flavor: Flavor? = nil,
-            labLook: LabLookKind? = nil,
-            bwGrade: BWGrade? = nil,
-            adjust: Adjust,
-            image: CGImage? = nil,
-            isCurrentBaseline: Bool = false
-        ) {
-            self.id = id
-            self.title = title
-            self.subtitle = subtitle
-            self.flavor = flavor
-            self.labLook = labLook
-            self.bwGrade = bwGrade
-            self.adjust = adjust
-            self.image = image
-            self.isCurrentBaseline = isCurrentBaseline
-        }
-
-        public static func == (lhs: RingAroundCandidate, rhs: RingAroundCandidate) -> Bool {
-            lhs.id == rhs.id
-                && lhs.title == rhs.title
-                && lhs.subtitle == rhs.subtitle
-                && lhs.flavor == rhs.flavor
-                && lhs.labLook == rhs.labLook
-                && lhs.bwGrade == rhs.bwGrade
-                && lhs.adjust == rhs.adjust
-                && lhs.isCurrentBaseline == rhs.isCurrentBaseline
         }
     }
 

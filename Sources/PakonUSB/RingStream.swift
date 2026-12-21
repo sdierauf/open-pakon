@@ -1,5 +1,4 @@
 import Foundation
-import CPakonIOKit
 
 public struct AsyncReadCompletion: Sendable {
     public let bufferIndex: Int

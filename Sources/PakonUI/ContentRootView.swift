@@ -2,7 +2,6 @@ import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
 import PakonCore
-import PakonImage
 
 @MainActor
 private final class ContentRootLocalState: ObservableObject {

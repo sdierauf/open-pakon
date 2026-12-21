@@ -1,6 +1,8 @@
 import Foundation
 import FoundationModels
 import PakonImageCore
+import PakonImageContracts
+import PakonImageAutoGrade
 
 // MARK: - Delta Safety Bounds
 

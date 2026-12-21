@@ -3,6 +3,8 @@ import CoreGraphics
 import CoreVideo
 import Vision
 import PakonImageCore
+import PakonImageContracts
+import PakonImageAutoGrade
 
 // MARK: - Shared Internal Vision & Color Utilities
 

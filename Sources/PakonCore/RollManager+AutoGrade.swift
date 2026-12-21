@@ -1,6 +1,8 @@
 import Foundation
 import CoreGraphics
 @preconcurrency import PakonImage
+import PakonImageVision
+import PakonImageLabDirector
 import PakonCoreBase
 
 @MainActor

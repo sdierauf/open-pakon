@@ -3,6 +3,7 @@ import CoreGraphics
 import ImageIO
 import Testing
 @testable import PakonImage
+import PakonImageLive
 @testable import PakonProto
 @testable import PakonSidecar
 

@@ -1,5 +1,4 @@
 import Foundation
-import PakonProto
 
 public enum PakonUSBIDs {
     public static let vid: UInt16 = 0x0F05

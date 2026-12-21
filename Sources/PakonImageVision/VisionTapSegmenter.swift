@@ -3,6 +3,8 @@ import CoreGraphics
 import CoreVideo
 import Vision
 import PakonImageCore
+import PakonImageContracts
+import PakonImageAutoGrade
 
 /// Which segmentation backend satisfied an interactive Tap-to-Segment request.
 public enum TapSegmentBackend: String, Codable, Equatable, Hashable, Sendable {

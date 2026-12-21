@@ -2,6 +2,8 @@ import Foundation
 import CoreGraphics
 import FoundationModels
 import PakonImageCore
+import PakonImageContracts
+import PakonImageAutoGrade
 
 // INTEGRATION_HOOK: WS-5 replaces RollManager+AutoGradeStubs.swift and calls LabDirector.availability(), LabDirector.direct(prompt:context:contactSheetImage:enableAppleIntelligence:), and LabDirector.applyDirective(_:to:isGrey:).
 public enum LabDirector {

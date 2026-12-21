@@ -1,6 +1,6 @@
 import Foundation
 import CoreGraphics
-import PakonScan
+import PakonProto
 import PakonImageCore
 import PakonImageDecode
 import PakonImageColour
@@ -40,10 +40,9 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
     private static let maxDetectSamples = 4_000_000
     private static let maxDetectBytes = maxDetectSamples * 2
 
-    private static let cachedRpdTable: Table3D = {
-        let data = try! PakonImageResources.loadData("rpd.srgb52.u8")
-        return try! Table3D.fromU8(n: 52, bytes: data)
-    }()
+    private static var cachedRpdTable: Table3D? {
+        try? ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+    }
 
     private static func balanceCacheInterval(forCols cols: Int) -> UInt64 {
         if cols < 64 { return 8 }
@@ -489,11 +488,12 @@ public final class LiveStrip: LiveTap, @unchecked Sendable {
         slicePixels: Int
     ) -> ImageU16 {
         let run: () -> ImageU16 = {
-            Colour.renderOemScp(
+            guard let table = Self.cachedRpdTable else { return rgb }
+            return Colour.renderOemScp(
                 rgb: rgb,
                 matrix: matrix,
                 lut: lut,
-                table: Self.cachedRpdTable,
+                table: table,
                 scpU: ansel.scpU,
                 bal: ansel.bal,
                 grey: grey,
