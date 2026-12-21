@@ -377,16 +377,29 @@ public final class USBDevice: @unchecked Sendable {
         guard personalityVerified else {
             throw USBError.firmware("firmware sequence completed without verifying scanner personality")
         }
+        let preExistingWarmKeys = (try? Self.warmDeviceKeys(in: Self.list())) ?? []
         closed = true
         dev.close()
-        try waitForWarm(timeoutSeconds: 5.0)
+        try waitForWarm(timeoutSeconds: 5.0, excludingKeys: preExistingWarmKeys)
         log("firmware: scanner re-enumerated warm (0F05:F135)")
     }
 
-    public static func waitForWarm(timeoutSeconds: TimeInterval = 5.0) throws {
+    public static func warmDeviceKey(for info: DevInfo) -> String {
+        "\(info.bus):\(info.address)"
+    }
+
+    public static func warmDeviceKeys(in devices: [DevInfo]) -> Set<String> {
+        Set(devices.filter { $0.isWarm }.map(warmDeviceKey))
+    }
+
+    public static func hasNewWarmDevice(in devices: [DevInfo], excludingKeys: Set<String>) -> Bool {
+        devices.contains { $0.isWarm && !excludingKeys.contains(warmDeviceKey(for: $0)) }
+    }
+
+    public static func waitForWarm(timeoutSeconds: TimeInterval = 5.0, excludingKeys: Set<String> = []) throws {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
-            if (try? list().contains(where: { $0.isWarm })) == true {
+            if let devs = try? list(), hasNewWarmDevice(in: devs, excludingKeys: excludingKeys) {
                 return
             }
             Thread.sleep(forTimeInterval: 0.05)

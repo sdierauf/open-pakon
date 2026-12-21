@@ -3,11 +3,13 @@ import CoreGraphics
 import Testing
 import PakonTestFixtures
 @testable import PakonCore
+@testable import PakonCoreScanner
 import PakonImage
 import PakonImageLive
 import PakonProto
 import PakonScan
 import PakonSidecar
+import PakonUSB
 
 @Suite("PakonApp & Core Tests")
 struct AppTests {
@@ -1770,5 +1772,95 @@ struct AppTests {
             #expect(reloaded.autoGradeFlavor == flavor.rawValue)
             #expect(reloaded.resolvedAutoGradeFlavor == flavor)
         }
+    }
+
+    @Test("refreshDevices prefers warm over cold when multiple Pakon devices are connected")
+    @MainActor
+    func refreshDevicesPrefersWarmOverCold() async throws {
+        final class MultiDeviceTransport: ScannerTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var devices: [DevInfo]
+            init(devices: [DevInfo]) { self.devices = devices }
+            func setDevices(_ next: [DevInfo]) {
+                lock.lock()
+                devices = next
+                lock.unlock()
+            }
+            func listDevices() throws -> [DevInfo] {
+                lock.lock()
+                defer { lock.unlock() }
+                return devices
+            }
+            func openWarm() throws -> ScannerLinkHandle { throw USBError.noDevice }
+            func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
+        }
+
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cold = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, bus: "0x00100000", address: 2, devClass: 0, version: 0)
+        let warm = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.warmPid, bus: "0x00200000", address: 5, devClass: 0, version: 0)
+        let transport = MultiDeviceTransport(devices: [cold, warm])
+        let store = SettingsStore(paths: paths)
+        let scanner = ScannerManager(paths: paths, settingsStore: store, transport: transport)
+
+        scanner.refreshDevices(verbose: true)
+        let becameWarm = await Self.waitUntil(timeout: 3.0) {
+            if case .warm(let bus, let addr, _, _, _) = scanner.presence {
+                return bus == warm.bus && addr == warm.address
+            }
+            return false
+        }
+        #expect(becameWarm)
+    }
+
+    @Test("refreshDevices transitions stale warm state to disconnected for unsupported Pakon PIDs")
+    @MainActor
+    func refreshDevicesRejectsUnsupportedPakonPIDs() async throws {
+        final class MutableDeviceTransport: ScannerTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var devices: [DevInfo]
+            init(devices: [DevInfo]) { self.devices = devices }
+            func setDevices(_ next: [DevInfo]) {
+                lock.lock()
+                devices = next
+                lock.unlock()
+            }
+            func listDevices() throws -> [DevInfo] {
+                lock.lock()
+                defer { lock.unlock() }
+                return devices
+            }
+            func openWarm() throws -> ScannerLinkHandle { throw USBError.noDevice }
+            func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
+        }
+
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let f235 = DevInfo(vid: PakonUSBIDs.vid, pid: 0x35F2, bus: "0x00100000", address: 3, devClass: 0, version: 0)
+        let f335 = DevInfo(vid: PakonUSBIDs.vid, pid: 0xF335, bus: "0x00100000", address: 4, devClass: 0, version: 0)
+        let transport = MutableDeviceTransport(devices: [f235])
+        let store = SettingsStore(paths: paths)
+        let scanner = ScannerManager(paths: paths, settingsStore: store, transport: transport)
+
+        scanner.applyMockState(presence: .warm(bus: "0x00100000", address: 1, model: .f135Plus, serial: 16402, foreignFirmware: false))
+        scanner.refreshDevices(verbose: true)
+        let clearedF235 = await Self.waitUntil(timeout: 3.0) {
+            scanner.presence == .disconnected && scanner.statusText.contains("0x35F2")
+        }
+        #expect(clearedF235)
+
+        scanner.applyMockState(presence: .warm(bus: "0x00100000", address: 1, model: .f135Plus, serial: 16402, foreignFirmware: false))
+        transport.setDevices([f335])
+        scanner.refreshDevices(verbose: true)
+        let clearedF335 = await Self.waitUntil(timeout: 3.0) {
+            scanner.presence == .disconnected && scanner.statusText.contains("0xF335")
+        }
+        #expect(clearedF335)
     }
 }

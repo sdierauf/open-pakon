@@ -311,4 +311,19 @@ struct USBTests {
             _ = try buf2.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
         }
     }
+
+    @Test("waitForWarm predicate excludes pre-existing warm devices and ignores cold devices")
+    func warmDeviceKeyExclusionPredicate() {
+        let cold = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, bus: "0x00100000", address: 2, devClass: 0, version: 0)
+        let warm1 = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.warmPid, bus: "0x00100000", address: 3, devClass: 0, version: 0)
+        let warm2 = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.warmPid, bus: "0x00200000", address: 4, devClass: 0, version: 0)
+        let f235 = DevInfo(vid: PakonUSBIDs.vid, pid: 0x35F2, bus: "0x00300000", address: 5, devClass: 0, version: 0)
+
+        let preExisting = USBDevice.warmDeviceKeys(in: [cold, warm1, f235])
+        #expect(preExisting == Set(["0x00100000:3"]))
+        #expect(!USBDevice.hasNewWarmDevice(in: [cold, warm1, f235], excludingKeys: preExisting))
+        #expect(USBDevice.hasNewWarmDevice(in: [warm1, warm2], excludingKeys: preExisting))
+        #expect(USBDevice.hasNewWarmDevice(in: [warm1], excludingKeys: []))
+        #expect(!USBDevice.hasNewWarmDevice(in: [cold, f235], excludingKeys: []))
+    }
 }

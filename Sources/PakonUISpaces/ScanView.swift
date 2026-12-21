@@ -507,27 +507,38 @@ public struct ScanView: View {
             Text(title)
                 .font(.system(size: 15, weight: .bold))
                 .foregroundColor(palette.warn)
-            Text("Loads bundled PknLdr.hex + Pakon7.hex or a custom .pakfw bundle over USB.")
-                .font(.system(size: 12))
-                .foregroundColor(palette.muted)
-            if scanner.operation == .firmware {
-                HStack(spacing: 8) {
-                    ProgressView()
-                        .controlSize(.small)
-                    Text(scanner.statusText)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(palette.ink)
+            if isForeign {
+                Text("Unplug or power-cycle the scanner so it re-enters bootloader mode (0F05:F235), then load firmware.")
+                    .font(.system(size: 12))
+                    .foregroundColor(palette.muted)
+                HStack(spacing: 10) {
+                    BrutalButton("Rescan USB", kind: .primary, disabled: scanner.hasActiveHardwareOperation) {
+                        scanner.refreshDevices(verbose: true)
+                    }
                 }
-                .padding(.vertical, 2)
-            }
-            HStack(spacing: 10) {
-                BrutalButton("Load Bundled Firmware", kind: .primary, disabled: scanner.hasActiveHardwareOperation) {
-                    scanner.loadDefaultFirmware()
+            } else {
+                Text("Loads bundled PknLdr.hex + Pakon7.hex or a custom .pakfw bundle over USB.")
+                    .font(.system(size: 12))
+                    .foregroundColor(palette.muted)
+                if scanner.operation == .firmware {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                            .controlSize(.small)
+                        Text(scanner.statusText)
+                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                            .foregroundColor(palette.ink)
+                    }
+                    .padding(.vertical, 2)
                 }
-                BrutalButton("Load Custom .pakfw…", disabled: scanner.hasActiveHardwareOperation) {
-                    let pakfwType = UTType(filenameExtension: "pakfw") ?? .data
-                    if let u = MacPlatformServices.pickFile(allowedContentTypes: [pakfwType]) {
-                        scanner.loadDefaultFirmware(pakfwURL: u)
+                HStack(spacing: 10) {
+                    BrutalButton("Load Bundled Firmware", kind: .primary, disabled: scanner.hasActiveHardwareOperation) {
+                        scanner.loadDefaultFirmware()
+                    }
+                    BrutalButton("Load Custom .pakfw…", disabled: scanner.hasActiveHardwareOperation) {
+                        let pakfwType = UTType(filenameExtension: "pakfw") ?? .data
+                        if let u = MacPlatformServices.pickFile(allowedContentTypes: [pakfwType]) {
+                            scanner.loadDefaultFirmware(pakfwURL: u)
+                        }
                     }
                 }
             }
