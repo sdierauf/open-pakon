@@ -7,6 +7,7 @@ import UniformTypeIdentifiers
 import Testing
 @testable import PakonCore
 import PakonUI
+import PakonUITheme
 import PakonImage
 import PakonProto
 import PakonScan
@@ -65,7 +66,7 @@ struct UIScreenshotTests {
         app: AppState,
         size: CGSize = CGSize(width: 1280, height: 820),
         hostAppearance: NSAppearance.Name = .darkAqua,
-        outURL: URL
+        outURL: URL? = nil
     ) async throws -> TestRenderMetrics {
         try await TestWindowCapture.renderWindowScreenshot(
             app: app,
@@ -83,10 +84,11 @@ struct UIScreenshotTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let envOut = ProcessInfo.processInfo.environment["PAKON_UI_SNAPSHOT_DIR"]
-        let snapshotDir = (envOut != nil && !envOut!.isEmpty)
-            ? URL(fileURLWithPath: envOut!)
-            : root.appendingPathComponent("snapshots")
-        try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        let writeUISnapshots = envOut != nil && !envOut!.isEmpty
+        let snapshotDir = writeUISnapshots ? URL(fileURLWithPath: envOut!) : root.appendingPathComponent("snapshots")
+        if writeUISnapshots {
+            try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        }
 
         let paths = AppPaths(
             appSupportDir: root.appendingPathComponent("support"),
@@ -251,7 +253,7 @@ struct UIScreenshotTests {
             calibrationStatus: .cached(ageMinutes: 12, refreshDue: false)
         )
         app.space = .home
-        let mHome = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("01_home.png"))
+        let mHome = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("01_home.png") : nil)
         #expect(mHome.width >= 1280 && mHome.height >= 820)
         #expect(mHome.darkInkRatio > 0.02)
         #expect(mHome.accentRatio > 0.002)
@@ -266,7 +268,7 @@ struct UIScreenshotTests {
             calibrationStatus: .unavailable
         )
         app.space = .scan
-        let mScanCold = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("02_scan_cold.png"))
+        let mScanCold = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("02_scan_cold.png") : nil)
         #expect(mScanCold.darkInkRatio > 0.02)
         #expect(mScanCold.topControlsInkRatio > 0.015)
 
@@ -286,7 +288,7 @@ struct UIScreenshotTests {
             scanStripCount: 2
         )
         app.space = .scan
-        let mScanLive = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("03_scan_live.png"))
+        let mScanLive = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("03_scan_live.png") : nil)
         #expect(mScanLive.darkInkRatio > 0.025)
         #expect(mScanLive.topControlsInkRatio > 0.02)
         #expect(mScanLive.accentRatio > 0.008)
@@ -323,7 +325,7 @@ struct UIScreenshotTests {
             contactSheetURL: csURL
         )
         app.space = .frames
-        let mFrames = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("04_frames.png"))
+        let mFrames = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("04_frames.png") : nil)
         #expect(mFrames.darkInkRatio > 0.01)
         #expect(mFrames.accentRatio > 0.002)
 
@@ -347,7 +349,7 @@ struct UIScreenshotTests {
 
         // 5. Adjust (bipolar sliders, histogram, separated Roll Settings)
         app.space = .adjust
-        let mAdjust = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("05_adjust.png"))
+        let mAdjust = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("05_adjust.png") : nil)
         #expect(mAdjust.darkInkRatio > 0.02)
         #expect(mAdjust.accentRatio > 0.005)
 
@@ -386,7 +388,7 @@ struct UIScreenshotTests {
         )
         app.roll.format = .pano
         app.roll.adjustViewMode = .roll
-        let mAdjustPano = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("06_adjust_pano.png"))
+        let mAdjustPano = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("06_adjust_pano.png") : nil)
         #expect(mAdjustPano.darkInkRatio > 0.02)
         #expect(mAdjustPano.accentRatio > 0.005)
 
@@ -410,7 +412,7 @@ struct UIScreenshotTests {
 
         // 7. Export (2-column top layout with Contact Sheet visible above the fold)
         app.space = .export
-        let mExport = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("07_export.png"))
+        let mExport = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("07_export.png") : nil)
         #expect(mExport.darkInkRatio > 0.02)
         #expect(mExport.accentRatio > 0.002)
 
@@ -421,7 +423,7 @@ struct UIScreenshotTests {
         app.settings.audioCuesEnabled = true
         app.saveSettings()
         app.space = .settings
-        let mSettings = try await Self.renderWindowScreenshot(app: app, outURL: snapshotDir.appendingPathComponent("08_settings.png"))
+        let mSettings = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("08_settings.png") : nil)
         #expect(mSettings.darkInkRatio > 0.02)
         #expect(mSettings.accentRatio > 0.002)
     }
@@ -435,10 +437,11 @@ struct UIScreenshotTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let envOut = ProcessInfo.processInfo.environment["PAKON_THEME_SNAPSHOT_DIR"]
-        let snapshotDir = (envOut != nil && !envOut!.isEmpty)
-            ? URL(fileURLWithPath: envOut!)
-            : root.appendingPathComponent("theme-snapshots")
-        try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        let writeThemeSnapshots = envOut != nil && !envOut!.isEmpty
+        let snapshotDir = writeThemeSnapshots ? URL(fileURLWithPath: envOut!) : root.appendingPathComponent("theme-snapshots")
+        if writeThemeSnapshots {
+            try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        }
 
         let paths = AppPaths(
             appSupportDir: root.appendingPathComponent("support"),
@@ -522,27 +525,36 @@ struct UIScreenshotTests {
             let mSettings = try await Self.renderWindowScreenshot(
                 app: app,
                 hostAppearance: hostAppearance,
-                outURL: snapshotDir.appendingPathComponent("theme_\(theme.rawValue)_settings.png")
+                outURL: writeThemeSnapshots ? snapshotDir.appendingPathComponent("theme_\(theme.rawValue)_settings.png") : nil
             )
             #expect(mSettings.width > 0 && mSettings.height > 0)
             if theme.isDark {
-                #expect(mSettings.darkInkRatio > 0.45)
+                #expect(mSettings.meanLuminance < 0.35)
             } else {
-                #expect(mSettings.darkInkRatio < 0.35)
+                #expect(mSettings.meanLuminance > 0.60)
             }
+            #expect(mSettings.luminanceStdDev > 0.05)
 
             app.space = .adjust
             let mAdjust = try await Self.renderWindowScreenshot(
                 app: app,
                 hostAppearance: hostAppearance,
-                outURL: snapshotDir.appendingPathComponent("theme_\(theme.rawValue)_adjust.png")
+                outURL: writeThemeSnapshots ? snapshotDir.appendingPathComponent("theme_\(theme.rawValue)_adjust.png") : nil
             )
             #expect(mAdjust.width > 0 && mAdjust.height > 0)
             if theme.isDark {
-                #expect(mAdjust.darkInkRatio > 0.45)
+                #expect(mAdjust.meanLuminance < 0.35)
             } else {
-                #expect(mAdjust.darkInkRatio > 0.15 && mAdjust.darkInkRatio < 0.65)
+                #expect(mAdjust.meanLuminance > 0.25)
             }
+            #expect(mAdjust.luminanceStdDev > 0.05)
+        }
+    }
+
+    @Test("All 6 AppThemes expose palettes matching isDark")
+    func paletteMatchesIsDark() {
+        for theme in AppTheme.allCases {
+            #expect(BrutalTheme.palette(for: theme).isDark == theme.isDark)
         }
     }
 }

@@ -233,29 +233,128 @@ let package = Package(
                 .linkedFramework("UniformTypeIdentifiers"),
             ]
         ),
+        .target(
+            name: "PakonTestFixtures",
+            path: "Tests/PakonTestFixtures",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
+            name: "PakonTestSupport",
+            dependencies: [
+                "PakonTestFixtures",
+                "PakonProto",
+                "PakonUSB",
+                "PakonScan",
+                "PakonImage",
+                "PakonImageCore",
+                "PakonImageContracts",
+                "PakonImageVision",
+                "PakonImageLabDirector",
+                "PakonCoreBase",
+                "PakonCoreScanner",
+                "PakonCore",
+            ],
+            path: "Tests/PakonTestSupport",
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
         .testTarget(
             name: "PakonSidecarTests",
-            dependencies: ["PakonSidecar"],
+            dependencies: ["PakonSidecar", "PakonFoundation", "PakonTestFixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonProtoTests",
-            dependencies: ["PakonProto"],
+            dependencies: ["PakonProto", "PakonTestFixtures"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "PakonUSBTests",
+            dependencies: ["PakonUSB", "PakonProto", "PakonTestFixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonScanTests",
-            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar"],
+            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonTestFixtures", "PakonTestSupport"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonImageTests",
-            dependencies: ["PakonImage", "PakonImageAutoGrade", "PakonImageVision", "PakonImageLabDirector", "PakonImageLive", "PakonImageMetal", "PakonProto", "PakonSidecar", "PakonScan"],
+            dependencies: [
+                "PakonImage",
+                "PakonImageCore",
+                "PakonImageContracts",
+                "PakonImageAutoGrade",
+                "PakonImageVision",
+                "PakonImageLabDirector",
+                "PakonImageLive",
+                "PakonImageMetal",
+                "PakonImageOutput",
+                "PakonImageColour",
+                "PakonImageClean",
+                "PakonImageDecode",
+                "PakonProto",
+                "PakonSidecar",
+                "PakonScan",
+                "PakonTestFixtures",
+                "PakonTestSupport",
+            ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
-            name: "PakonAppTests",
-            dependencies: ["PakonUI", "PakonCore", "PakonImage", "PakonImageLive", "PakonImageVision", "PakonImageLabDirector", "PakonSidecar", "PakonProto", "PakonScan", "PakonUSB"],
+            name: "PakonCoreTests",
+            dependencies: [
+                "PakonCore",
+                "PakonCoreBase",
+                "PakonCoreScanner",
+                "PakonImage",
+                "PakonImageCore",
+                "PakonImageContracts",
+                "PakonImageVision",
+                "PakonImageLabDirector",
+                "PakonImageLive",
+                "PakonSidecar",
+                "PakonProto",
+                "PakonScan",
+                "PakonUSB",
+                "PakonTestFixtures",
+                "PakonTestSupport",
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "PakonUITests",
+            dependencies: [
+                "PakonUI",
+                "PakonUITheme",
+                "PakonUIAdjust",
+                "PakonUISpaces",
+                "PakonCore",
+                "PakonCoreBase",
+                "PakonImage",
+                "PakonImageLive",
+                "PakonSidecar",
+                "PakonProto",
+                "PakonScan",
+                "PakonTestFixtures",
+                "PakonTestSupport",
+            ],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "PakonE2ETests",
+            dependencies: [
+                "PakonCore",
+                "PakonCoreBase",
+                "PakonCoreScanner",
+                "PakonImage",
+                "PakonImageLive",
+                "PakonSidecar",
+                "PakonProto",
+                "PakonScan",
+                "PakonUSB",
+                "PakonTestFixtures",
+                "PakonTestSupport",
+            ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]

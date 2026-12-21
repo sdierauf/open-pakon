@@ -1,5 +1,6 @@
 import Foundation
 import PakonProto
+import PakonScan
 
 public struct VirtualScannerConfig: Sendable {
     public var model: ScannerModel
@@ -48,13 +49,34 @@ public struct VirtualScannerConfig: Sendable {
         }
     }
 
+    private static func hexToData(_ hex: String) -> Data? {
+        let chars = Array(hex.utf8)
+        guard chars.count % 2 == 0 else { return nil }
+        var out = Data(capacity: chars.count / 2)
+        func nibble(_ c: UInt8) -> UInt8? {
+            switch c {
+            case 48...57: return c - 48
+            case 65...70: return c - 55
+            case 97...102: return c - 87
+            default: return nil
+            }
+        }
+        var i = 0
+        while i < chars.count {
+            guard let hi = nibble(chars[i]), let lo = nibble(chars[i + 1]) else { return nil }
+            out.append((hi << 4) | lo)
+            i += 2
+        }
+        return out
+    }
+
     public static func loadDxBlocks(fromHexFile url: URL) -> [[UInt8]] {
         guard let text = try? String(contentsOf: url, encoding: .utf8) else { return [] }
         var blocks: [[UInt8]] = []
         for line in text.split(whereSeparator: \.isNewline) {
             let clean = line.trimmingCharacters(in: .whitespaces)
             if clean.isEmpty || clean.hasPrefix("#") { continue }
-            guard let data = LinkTraceEncoding.hexToData(clean) else { continue }
+            guard let data = hexToData(clean) else { continue }
             let bytes = [UInt8](data)
             if bytes.count == DX.replyLen {
                 blocks.append(bytes)

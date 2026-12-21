@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import PakonTestFixtures
 @testable import PakonImage
 @testable import PakonImageAutoGrade
 @testable import PakonImageMetal
@@ -188,8 +189,7 @@ struct LabLookTests {
     }
 
     @Test func adjustedTableAppliesLabLookDNAWithRealProfile() throws {
-        let rpdURL = Self.repoRoot().appendingPathComponent("profiles/rpd.pf")
-        guard FileManager.default.fileExists(atPath: rpdURL.path) else { return }
+        let rpdURL = try TestFixtures.profile("rpd.pf")
 
         let n = 5
         var baseData = [Float](repeating: 0, count: n * n * n * 3)

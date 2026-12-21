@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import Testing
+import PakonTestFixtures
 @testable import PakonImage
 import PakonImageLive
 @testable import PakonProto
@@ -565,7 +566,7 @@ struct ImageTests {
         #expect(sharp.data.allSatisfy { $0 >= 301 })
     }
 
-    @Test func optionalRealRollPreviewBenchmark() throws {
+    @Test(.enabled(if: ProcessInfo.processInfo.environment["PAKON_BENCH_RIBBON"] != nil)) func optionalRealRollPreviewBenchmark() throws {
         let envMap = ProcessInfo.processInfo.environment
         guard let ribPath = envMap["PAKON_BENCH_RIBBON"],
               let eepromPath = envMap["PAKON_BENCH_EEPROM"],
@@ -998,28 +999,9 @@ struct ImageTests {
         guard let metal = MetalEngine.shared else { return }
         let (w, h) = (128, 128)
         let raw = makeTestImageU16(width: w, height: h)
-        let profilesDir = repoRoot().appendingPathComponent("profiles")
-        let sp: SlidePath
-        if FileManager.default.fileExists(atPath: profilesDir.appendingPathComponent("ColRevLut1.pf").path) {
-            sp = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
-        } else {
-            let n = 9
-            var clutData = [Float](repeating: 0, count: n * n * n * 3)
-            for r in 0..<n {
-                for g in 0..<n {
-                    for b in 0..<n {
-                        let idx = ((r * n + g) * n + b) * 3
-                        clutData[idx] = Float(r) / Float(n - 1)
-                        clutData[idx + 1] = Float(g) / Float(n - 1)
-                        clutData[idx + 2] = Float(b) / Float(n - 1)
-                    }
-                }
-            }
-            let ramp = (0..<256).map { Double($0) / 255.0 }
-            let link = ICCLink(inp: [ramp, ramp, ramp], clut: Table3D(n: n, data: clutData), outp: [ramp, ramp, ramp])
-            let romm = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("romm.srgb52.u8"))
-            sp = SlidePath(posMatrix: Colour.posMatrixDefault(), lut: Colour.cachedC41Lut, link: link, romm: romm)
-        }
+        _ = try TestFixtures.profile("ColRevLut1.pf")
+        let profilesDir = TestFixtures.repoRoot.appendingPathComponent("profiles")
+        let sp = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
 
         let densityLut: [Float] = (0..<65536).map { Colour.densityExact(Float($0)) }
         let flare: [Float] = [15.0, 10.0, 8.0]
@@ -1070,8 +1052,7 @@ struct ImageTests {
         defer { try? FileManager.default.removeItem(at: dir) }
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
 
-        let eepromDir = repoRoot().appendingPathComponent("test/fixtures/eeprom/F135plus-16402")
-        guard FileManager.default.fileExists(atPath: eepromDir.path) else { return }
+        let eepromDir = try TestFixtures.eepromDir("F135plus-16402")
 
         let rows = 140, cols = 80
         var rib = ImageU16(rows: rows, cols: cols, channels: 3)
@@ -2113,10 +2094,8 @@ struct ImageTests {
         let ribURL = dir.appendingPathComponent("ribbon.npy")
         try Npy.writeImageU16(ribURL, rib)
 
-        let eepromCandidate = repoRoot().appendingPathComponent("test/fixtures/eeprom/F135plus-16402")
-        let hasEeprom = FileManager.default.fileExists(atPath: eepromCandidate.path)
-        let eepromDir: URL? = hasEeprom ? eepromCandidate : nil
-        let engine: ColorEngineKind = hasEeprom ? .psi3premium : .psi24
+        let eepromDir: URL? = try TestFixtures.eepromDir("F135plus-16402")
+        let engine: ColorEngineKind = .psi3premium
 
         let crop = FrameCrop(
             r0: 0,
@@ -2701,13 +2680,12 @@ struct ImageTests {
         #expect(maxDiff(cpuPostPfd, gpuPostPfd) <= 4)
 
         // 5. Slide.renderSlideAdjusted (sharp == 0)
-        let profilesDir = repoRoot().appendingPathComponent("profiles")
-        if FileManager.default.fileExists(atPath: profilesDir.appendingPathComponent("ColRevLut1.pf").path) {
-            let sp = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
-            let cpuSlide = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, adj: zoneAdj, table: sp.romm, preferGPU: false)
-            let gpuSlide = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, adj: zoneAdj, table: sp.romm, preferGPU: true)
-            #expect(maxDiff(cpuSlide, gpuSlide) <= 5)
-        }
+        _ = try TestFixtures.profile("ColRevLut1.pf")
+        let profilesDir = TestFixtures.repoRoot.appendingPathComponent("profiles")
+        let sp = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
+        let cpuSlide = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, adj: zoneAdj, table: sp.romm, preferGPU: false)
+        let gpuSlide = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, adj: zoneAdj, table: sp.romm, preferGPU: true)
+        #expect(maxDiff(cpuSlide, gpuSlide) <= 5)
     }
 
     @Test func autoGradeSceneUnderstandingAndAntiMagenta() {

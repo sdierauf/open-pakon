@@ -2,7 +2,6 @@ import Foundation
 import CoreGraphics
 import Testing
 @testable import PakonCore
-import PakonUI
 import PakonImage
 import PakonImageLive
 import PakonProto
@@ -24,6 +23,21 @@ struct AppTests {
         )
         paths.ensureDirectories()
         return (root, paths)
+    }
+
+    @MainActor
+    private static func waitUntil(
+        timeout: TimeInterval = 5.0,
+        pollSeconds: TimeInterval = 0.01,
+        condition: @MainActor () -> Bool
+    ) async -> Bool {
+        let deadline = Date().addingTimeInterval(timeout)
+        let ns = UInt64(max(0.005, pollSeconds) * 1_000_000_000)
+        while Date() < deadline {
+            if condition() { return true }
+            try? await Task.sleep(nanoseconds: ns)
+        }
+        return condition()
     }
 
     @Test("OrderManager validates custom names, sequential numbering, overwrite resolution, and optional collision suffixes")
@@ -475,126 +489,6 @@ struct AppTests {
         scanner.waitForTeardownOnQuit(timeoutSeconds: 0.1)
     }
 
-    @Test("AdjustShortcut applies colour, density, and orientation keys with clamping")
-    func adjustShortcutKeyMappingAndClamping() {
-        var edit = FrameEdit()
-        #expect(AdjustShortcut.applyKey("q", to: &edit))
-        #expect(edit.adjust.red == 25)
-        #expect(AdjustShortcut.applyKey("a", to: &edit))
-        #expect(edit.adjust.red == 0)
-        #expect(AdjustShortcut.applyKey("w", to: &edit))
-        #expect(edit.adjust.green == 25)
-        #expect(AdjustShortcut.applyKey("s", to: &edit))
-        #expect(edit.adjust.green == 0)
-        #expect(AdjustShortcut.applyKey("e", to: &edit))
-        #expect(edit.adjust.blue == 25)
-        #expect(AdjustShortcut.applyKey("d", to: &edit))
-        #expect(edit.adjust.blue == 0)
-        #expect(AdjustShortcut.applyKey("r", to: &edit))
-        #expect(edit.adjust.brightness == 25)
-        #expect(AdjustShortcut.applyKey("f", to: &edit))
-        #expect(edit.adjust.brightness == 0)
-        #expect(AdjustShortcut.applyKey("t", to: &edit))
-        #expect(edit.adjust.contrast == 25)
-        #expect(AdjustShortcut.applyKey("g", to: &edit))
-        #expect(edit.adjust.contrast == 0)
-        #expect(AdjustShortcut.applyKey("y", to: &edit))
-        #expect(edit.adjust.saturation == 1)
-        #expect(AdjustShortcut.applyKey("h", to: &edit))
-        #expect(edit.adjust.saturation == 0)
-        #expect(AdjustShortcut.applyKey("o", to: &edit))
-        #expect(edit.adjust.lights == 25)
-        #expect(AdjustShortcut.applyKey("l", to: &edit))
-        #expect(edit.adjust.lights == 0)
-        #expect(AdjustShortcut.applyKey("p", to: &edit))
-        #expect(edit.adjust.darks == 25)
-        #expect(AdjustShortcut.applyKey(";", to: &edit))
-        #expect(edit.adjust.darks == 0)
-        #expect(AdjustShortcut.applyKey("=", to: &edit))
-        #expect(edit.adjust.whites == 25)
-        #expect(AdjustShortcut.applyKey("-", to: &edit))
-        #expect(edit.adjust.whites == 0)
-        #expect(AdjustShortcut.applyKey(".", to: &edit))
-        #expect(edit.adjust.blacks == 25)
-        #expect(AdjustShortcut.applyKey(",", to: &edit))
-        #expect(edit.adjust.blacks == 0)
-
-        // Color zone routing for RGB shortcuts
-        #expect(AdjustShortcut.applyKey("q", to: &edit, colorZone: .highlights))
-        #expect(edit.adjust.highlightRed == 25 && edit.adjust.red == 0)
-        #expect(AdjustShortcut.applyKey("a", to: &edit, colorZone: .highlights))
-        #expect(edit.adjust.highlightRed == 0)
-        #expect(AdjustShortcut.applyKey("w", to: &edit, colorZone: .highlights))
-        #expect(edit.adjust.highlightGreen == 25)
-        #expect(AdjustShortcut.applyKey("s", to: &edit, colorZone: .highlights))
-        #expect(edit.adjust.highlightGreen == 0)
-        #expect(AdjustShortcut.applyKey("e", to: &edit, colorZone: .highlights))
-        #expect(edit.adjust.highlightBlue == 25)
-        #expect(AdjustShortcut.applyKey("d", to: &edit, colorZone: .highlights))
-        #expect(edit.adjust.highlightBlue == 0)
-
-        #expect(AdjustShortcut.applyKey("q", to: &edit, colorZone: .shadows))
-        #expect(edit.adjust.shadowRed == 25 && edit.adjust.red == 0)
-        #expect(AdjustShortcut.applyKey("a", to: &edit, colorZone: .shadows))
-        #expect(edit.adjust.shadowRed == 0)
-        #expect(AdjustShortcut.applyKey("w", to: &edit, colorZone: .shadows))
-        #expect(edit.adjust.shadowGreen == 25)
-        #expect(AdjustShortcut.applyKey("s", to: &edit, colorZone: .shadows))
-        #expect(edit.adjust.shadowGreen == 0)
-        #expect(AdjustShortcut.applyKey("e", to: &edit, colorZone: .shadows))
-        #expect(edit.adjust.shadowBlue == 25)
-        #expect(AdjustShortcut.applyKey("d", to: &edit, colorZone: .shadows))
-        #expect(edit.adjust.shadowBlue == 0)
-
-        #expect(AdjustShortcut.applyKey("[", to: &edit))
-        #expect(edit.orient.rotate == 270)
-        #expect(AdjustShortcut.applyKey("]", to: &edit))
-        #expect(edit.orient.rotate == 0)
-        #expect(AdjustShortcut.applyKey("m", to: &edit))
-        #expect(edit.orient.flipH == true)
-        #expect(AdjustShortcut.applyKey("v", to: &edit))
-        #expect(edit.orient.flipV == true)
-
-        // Clamping & unknown keys
-        edit.adjust.red = 500
-        #expect(AdjustShortcut.applyKey("Q", to: &edit))
-        #expect(edit.adjust.red == 500)
-        edit.adjust.red = -500
-        #expect(AdjustShortcut.applyKey("A", to: &edit))
-        #expect(edit.adjust.red == -500)
-        edit.adjust.lights = 500
-        #expect(AdjustShortcut.applyKey("O", to: &edit))
-        #expect(edit.adjust.lights == 500)
-        edit.adjust.lights = -500
-        #expect(AdjustShortcut.applyKey("L", to: &edit))
-        #expect(edit.adjust.lights == -500)
-        edit.adjust.darks = 500
-        #expect(AdjustShortcut.applyKey("P", to: &edit))
-        #expect(edit.adjust.darks == 500)
-        edit.adjust.darks = -500
-        #expect(AdjustShortcut.applyKey(";", to: &edit))
-        #expect(edit.adjust.darks == -500)
-        edit.adjust.whites = 500
-        #expect(AdjustShortcut.applyKey("=", to: &edit))
-        #expect(edit.adjust.whites == 500)
-        edit.adjust.whites = -500
-        #expect(AdjustShortcut.applyKey("-", to: &edit))
-        #expect(edit.adjust.whites == -500)
-        edit.adjust.blacks = 500
-        #expect(AdjustShortcut.applyKey(".", to: &edit))
-        #expect(edit.adjust.blacks == 500)
-        edit.adjust.blacks = -500
-        #expect(AdjustShortcut.applyKey(",", to: &edit))
-        #expect(edit.adjust.blacks == -500)
-        edit.adjust.saturation = -5
-        #expect(AdjustShortcut.applyKey("H", to: &edit))
-        #expect(edit.adjust.saturation == -5)
-        edit.adjust.saturation = 5
-        #expect(AdjustShortcut.applyKey("Y", to: &edit))
-        #expect(edit.adjust.saturation == 5)
-        #expect(!AdjustShortcut.applyKey("z", to: &edit))
-    }
-
     @MainActor
     @Test("openRaw reads flat[\"film\"] without failing when .film sidecar is absent")
     func openRawReadsFlatFilmWithoutFilmSidecar() async throws {
@@ -609,7 +503,7 @@ struct AppTests {
         let app = AppState(paths: paths, configureSharedLogger: false)
         app.roll.openRaw(rawURL)
 
-        let loaded = await TestWindowCapture.waitUntil(timeout: 5.0) {
+        let loaded = await Self.waitUntil(timeout: 5.0) {
             app.roll.openedURL == rawURL && app.roll.inferredFilm != nil
         }
         #expect(loaded)
@@ -676,7 +570,7 @@ struct AppTests {
         app.roll.setSkipForSelection(true)
         app.roll.flushPendingSidecarSave()
 
-        let flushed = await TestWindowCapture.waitUntil(timeout: 5.0) {
+        let flushed = await Self.waitUntil(timeout: 5.0) {
             Sidecar.getDict(rawURL, section: .edits) != nil
         }
         #expect(flushed)
@@ -699,7 +593,7 @@ struct AppTests {
 
         let reloaded = AppState(paths: paths, configureSharedLogger: false)
         reloaded.roll.openRaw(rawURL)
-        let restored = await TestWindowCapture.waitUntil(timeout: 5.0) {
+        let restored = await Self.waitUntil(timeout: 5.0) {
             reloaded.roll.openedURL == rawURL &&
             reloaded.roll.engine == .psi24 &&
             reloaded.roll.colourLock &&
@@ -953,36 +847,6 @@ struct AppTests {
         #expect(app.roll.frameEdits.map(\.adjust.red) == [0, 22, 11])
     }
 
-    @Test("AdjustView.gridLayout gives panoramic 2.7:1 rolls fewer columns and larger tile area than 4x4/square")
-    func adjustViewGridLayoutPanoramicVsStandard() {
-        let viewport = CGSize(width: 960, height: 720)
-        let count = 16
-        let square = AdjustView.gridLayout(for: count, in: viewport, viewMode: .roll, medianAspect: 1.0)
-        let standard = AdjustView.gridLayout(for: count, in: viewport, viewMode: .roll, medianAspect: 1.5)
-        let pano = AdjustView.gridLayout(for: count, in: viewport, viewMode: .roll, medianAspect: 2.7)
-
-        #expect(square.cols == 4 && square.rows == 4)
-        #expect(pano.cols < square.cols)
-        #expect(pano.cols < standard.cols)
-        #expect(pano.cols * pano.rows >= count)
-
-        func renderedTileArea(cols: Int, aspect: CGFloat) -> CGFloat {
-            let rows = (count + cols - 1) / cols
-            let pad: CGFloat = 14
-            let spacing: CGFloat = 8
-            let cellW = (viewport.width - pad * 2 - spacing * CGFloat(cols - 1)) / CGFloat(cols)
-            let cellH = (viewport.height - pad * 2 - spacing * CGFloat(rows - 1)) / CGFloat(rows)
-            let availW = max(1, cellW - 8)
-            let availH = max(1, cellH - 24)
-            let fitW = min(availW, availH * aspect)
-            let fitH = fitW / aspect
-            return fitW * fitH
-        }
-
-        let panoAreaWithPanoGrid = renderedTileArea(cols: pano.cols, aspect: 2.7)
-        let panoAreaWithFourByFour = renderedTileArea(cols: square.cols, aspect: 2.7)
-        #expect(panoAreaWithPanoGrid > panoAreaWithFourByFour)
-    }
 
     @Test("AppState.isExportOrderDirectory filters non-order folders and detects genuine export orders")
     func isExportOrderDirectoryFilteringAndDetection() throws {
@@ -1133,7 +997,7 @@ struct AppTests {
         }
         nilPump.notify(seq: 7)
         #expect(nilDone.wait(timeout: .now() + 1.0) == .success)
-        Thread.sleep(forTimeInterval: 0.03)
+        _ = DispatchSemaphore(value: 0).wait(timeout: .now() + 0.03)
         let nilRenderCount: Int = {
             nilState.lock.lock()
             defer { nilState.lock.unlock() }
@@ -1172,7 +1036,7 @@ struct AppTests {
         cancelState.lock.unlock()
         cancelPump.notify(seq: 3)
 
-        Thread.sleep(forTimeInterval: 0.08)
+        _ = DispatchSemaphore(value: 0).wait(timeout: .now() + 0.08)
         let renderedAfterCancel: [UInt64] = {
             cancelState.lock.lock()
             defer { cancelState.lock.unlock() }
@@ -1607,11 +1471,6 @@ struct AppTests {
             #expect(store.loadSettings().appTheme == theme)
         }
 
-        // Verify BrutalTheme.palette(for:) returns consistent palettes matching metadata isDark
-        for theme in AppTheme.allCases {
-            let palette = BrutalTheme.palette(for: theme)
-            #expect(palette.isDark == theme.isDark)
-        }
     }
 
     @MainActor

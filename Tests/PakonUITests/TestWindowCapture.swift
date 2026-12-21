@@ -11,6 +11,8 @@ public struct TestRenderMetrics {
     public let darkInkRatio: Double
     public let accentRatio: Double
     public let topControlsInkRatio: Double
+    public let meanLuminance: Double
+    public let luminanceStdDev: Double
 }
 
 @MainActor
@@ -42,7 +44,7 @@ public enum TestWindowCapture {
         size: CGSize = CGSize(width: 1280, height: 820),
         hostAppearance: NSAppearance.Name = .darkAqua,
         settleSeconds: TimeInterval = 0.08,
-        outURL: URL
+        outURL: URL? = nil
     ) async throws -> TestRenderMetrics {
         let nsApp = NSApplication.shared
         nsApp.setActivationPolicy(.prohibited)
@@ -73,11 +75,13 @@ public enum TestWindowCapture {
         }
         hosting.cacheDisplay(in: hosting.bounds, to: rep)
 
-        guard let pngData = rep.representation(using: .png, properties: [:]) else {
-            throw NSError(domain: "TestWindowCapture", code: 4, userInfo: [NSLocalizedDescriptionKey: "Could not encode PNG"])
+        if let outURL {
+            guard let pngData = rep.representation(using: .png, properties: [:]) else {
+                throw NSError(domain: "TestWindowCapture", code: 4, userInfo: [NSLocalizedDescriptionKey: "Could not encode PNG"])
+            }
+            try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try pngData.write(to: outURL)
         }
-        try FileManager.default.createDirectory(at: outURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try pngData.write(to: outURL)
 
         let w = rep.pixelsWide
         let h = rep.pixelsHigh
@@ -85,22 +89,30 @@ public enum TestWindowCapture {
         var accent = 0
         var topInk = 0
         var topTotal = 0
-        let total = max(w * h, 1)
+        var sumLum = 0.0
+        var sumLum2 = 0.0
+        var sampled = 0
         let yTopMin = Int(Double(h) * 0.05)
         let yTopMax = Int(Double(h) * 0.30)
+        let step = 2
 
         if let ptr = rep.bitmapData, rep.bitsPerPixel >= 24 {
             let bpp = rep.bitsPerPixel / 8
             let bpr = rep.bytesPerRow
-            for y in 0..<h {
+            var y = 0
+            while y < h {
                 let row = ptr.advanced(by: y * bpr)
                 let inTop = (y >= yTopMin && y < yTopMax)
-                for x in 0..<w {
+                var x = 0
+                while x < w {
                     let px = row.advanced(by: x * bpp)
                     let r = Double(px[0]) / 255.0
                     let g = Double(px[1]) / 255.0
                     let b = Double(px[2]) / 255.0
                     let lum = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    sumLum += lum
+                    sumLum2 += lum * lum
+                    sampled += 1
                     if lum < 0.30 {
                         darkInk += 1
                         if inTop { topInk += 1 }
@@ -109,9 +121,16 @@ public enum TestWindowCapture {
                         accent += 1
                     }
                     if inTop { topTotal += 1 }
+                    x += step
                 }
+                y += step
             }
         }
+
+        let total = max(sampled, 1)
+
+        let mean = sumLum / Double(total)
+        let variance = max(0.0, (sumLum2 / Double(total)) - (mean * mean))
 
         window.orderOut(nil)
         return TestRenderMetrics(
@@ -119,7 +138,9 @@ public enum TestWindowCapture {
             height: h,
             darkInkRatio: Double(darkInk) / Double(total),
             accentRatio: Double(accent) / Double(total),
-            topControlsInkRatio: Double(topInk) / Double(max(topTotal, 1))
+            topControlsInkRatio: Double(topInk) / Double(max(topTotal, 1)),
+            meanLuminance: mean,
+            luminanceStdDev: sqrt(variance)
         )
     }
 }

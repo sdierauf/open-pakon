@@ -1,0 +1,200 @@
+import Foundation
+import CoreGraphics
+import PakonTestFixtures
+import PakonProto
+import PakonUSB
+import PakonScan
+import PakonImage
+import PakonImageContracts
+import PakonImageVision
+import PakonImageLabDirector
+import PakonCoreBase
+import PakonCoreScanner
+import PakonCore
+
+public func makeTempPaths(prefix: String = "pakon-test") throws -> (URL, AppPaths) {
+    let root = try TestFixtures.makeTempDir(prefix: prefix)
+    let paths = AppPaths(
+        appSupportDir: root.appendingPathComponent("support"),
+        logFileURL: root.appendingPathComponent("logs/pakon.log"),
+        defaultWorkDir: root.appendingPathComponent("work"),
+        tempDir: root.appendingPathComponent("tmp"),
+        resourceRoot: TestFixtures.repoRoot
+    )
+    paths.ensureDirectories()
+    return (root, paths)
+}
+
+/// Deterministic headless `RollPreviewing` double with optional async suspension gate.
+public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
+    public let imagesByIndex: [Int: ImageU8]
+    public var gate: (@Sendable (Int) -> Void)?
+    public var hasIR: Bool
+
+    public init(imagesByIndex: [Int: ImageU8] = [:], hasIR: Bool = false, gate: (@Sendable (Int) -> Void)? = nil) {
+        self.imagesByIndex = imagesByIndex
+        self.hasIR = hasIR
+        self.gate = gate
+    }
+
+    public func setColourLock(_ on: Bool) {}
+
+    public func frameImageU8(
+        index: Int,
+        size: String,
+        crop: FrameCrop,
+        original: Bool,
+        icePreview: Bool
+    ) throws -> ImageU8 {
+        gate?(index)
+        if let img = imagesByIndex[index] {
+            return img
+        }
+        return Self.solidImage(width: 64, height: 48, r: 120, g: 130, b: 145)
+    }
+
+    public func frameCGImage(
+        index: Int,
+        size: String,
+        crop: FrameCrop,
+        original: Bool,
+        icePreview: Bool
+    ) throws -> CGImage? {
+        let u8 = try frameImageU8(index: index, size: size, crop: crop, original: original, icePreview: icePreview)
+        return Output.cgImage(fromRGB8: u8)
+    }
+
+    public static func solidImage(width: Int, height: Int, r: UInt8, g: UInt8, b: UInt8) -> ImageU8 {
+        var img = ImageU8(rows: height, cols: width, channels: 3)
+        let n = width * height
+        for i in 0..<n {
+            img.data[3 * i] = r
+            img.data[3 * i + 1] = g
+            img.data[3 * i + 2] = b
+        }
+        return img
+    }
+}
+
+public final class MockAudioCuePlayer: AudioCuePlaying, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _played: [String] = []
+    public var played: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return _played
+    }
+
+    public init() {}
+
+    public func playCue(named name: String) {
+        lock.lock()
+        _played.append(name)
+        lock.unlock()
+    }
+}
+
+public struct MockVisionSemanticsProvider: VisionSemanticsProviding {
+    public let result: AutoGrade.VisionHints
+    public let delayNs: UInt64
+
+    public init(result: AutoGrade.VisionHints = AutoGrade.VisionHints(), delayNs: UInt64 = 0) {
+        self.result = result
+        self.delayNs = delayNs
+    }
+
+    public func analyze(image: ImageU8) async -> AutoGrade.VisionHints {
+        if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
+        return result
+    }
+}
+
+public struct MockTapSegmenter: TapSegmenting {
+    public let result: TapSegmentResult
+
+    public init(result: TapSegmentResult) {
+        self.result = result
+    }
+
+    public func segment(
+        image: ImageU8,
+        normalizedPoint: CGPoint,
+        allowVision: Bool
+    ) async -> TapSegmentResult {
+        result
+    }
+}
+
+public struct MockAutoOrienter: AutoOrienting {
+    public let suggestion: AutoOrientSuggestion
+
+    public init(suggestion: AutoOrientSuggestion) {
+        self.suggestion = suggestion
+    }
+
+    public func detect(image: ImageU8) async -> AutoOrientSuggestion {
+        suggestion
+    }
+}
+
+public struct MockLabDirectorClient: LabDirectorSessionClient {
+    public let avail: AutoGrade.LabDirectorAvailability
+    public let directive: AutoGrade.DirectorRollDirective
+    public let delayNs: UInt64
+
+    public init(
+        avail: AutoGrade.LabDirectorAvailability = .available,
+        directive: AutoGrade.DirectorRollDirective = AutoGrade.DirectorRollDirective(summary: "Mock directive", usedAppleIntelligence: true, confidence: 0.9),
+        delayNs: UInt64 = 0
+    ) {
+        self.avail = avail
+        self.directive = directive
+        self.delayNs = delayNs
+    }
+
+    public func availability() -> AutoGrade.LabDirectorAvailability { avail }
+
+    public func parseDeterministicDirective(
+        prompt: String,
+        context: AutoGrade.RollContextPacket
+    ) -> AutoGrade.DirectorRollDirective {
+        directive
+    }
+
+    public func direct(
+        prompt: String,
+        context: AutoGrade.RollContextPacket,
+        contactSheetImage: CGImage?,
+        enableAppleIntelligence: Bool
+    ) async -> AutoGrade.DirectorRollDirective {
+        if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
+        return directive
+    }
+}
+
+/// Async suspension gate for deterministic cross-roll cancellation tests.
+public final class AsyncGate: @unchecked Sendable {
+    private let sem = DispatchSemaphore(value: 0)
+    private let enteredSem = DispatchSemaphore(value: 0)
+    private let lock = NSLock()
+    private var entered = false
+
+    public init() {}
+
+    public func wait() {
+        lock.lock()
+        let first = !entered
+        entered = true
+        lock.unlock()
+        if first { enteredSem.signal() }
+        sem.wait()
+    }
+
+    public func waitUntilEntered(timeout: TimeInterval = 5.0) -> Bool {
+        enteredSem.wait(timeout: .now() + timeout) == .success
+    }
+
+    public func release() {
+        sem.signal()
+    }
+}
