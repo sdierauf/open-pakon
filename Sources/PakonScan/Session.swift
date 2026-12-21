@@ -24,6 +24,7 @@ public final class TeardownGuard {
     public let link: PakonLink
     private let st: SetupState
     private let timeoutMs: UInt32
+    private let lock = NSLock()
     private var armed = true
 
     public init(link: PakonLink, st: SetupState, timeoutMs: UInt32) {
@@ -32,14 +33,21 @@ public final class TeardownGuard {
         self.timeoutMs = timeoutMs
     }
 
-    public func finish() throws {
+    private func disarm() -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard armed else { return false }
         armed = false
+        return true
+    }
+
+    public func finish() throws {
+        guard disarm() else { return }
         try SessionOps.teardown(link, st: st, timeoutMs: timeoutMs)
     }
 
     deinit {
-        if armed {
-            armed = false
+        if disarm() {
             try? SessionOps.teardown(link, st: st, timeoutMs: timeoutMs)
         }
     }
@@ -208,9 +216,45 @@ public enum SessionOps {
     }
 
     public static func teardown(_ link: PakonLink, st: SetupState, timeoutMs: UInt32) throws {
-        var seq = FrameSeq()
-        Setup.teardown(&seq, state: st)
-        try ScanCommand.runSeq(link, seq: seq, timeoutMs: timeoutMs)
+        var s1 = FrameSeq()
+        Setup.acquire(&s1, state: st, on: false)
+        var s2 = FrameSeq()
+        s2.writeU8(st.low, 0x80, 0x00)
+        var s3 = FrameSeq()
+        s3.resetFifos(st.low)
+        var s4 = FrameSeq()
+        s4.command(st.low, 0x92)
+        var s5 = FrameSeq()
+        Setup.motorStop(&s5, state: st)
+
+        let steps: [(label: String, delayBefore: TimeInterval, seq: FrameSeq)] = [
+            ("acquire off", 0, s1),
+            ("LEDs off", 0, s2),
+            ("reset FIFOs", 0, s3),
+            ("DX stop", 0, s4),
+            ("motor stop", 0.02, s5),
+        ]
+
+        var firstError: Error?
+        for step in steps {
+            if step.delayBefore > 0 {
+                Thread.sleep(forTimeInterval: step.delayBefore)
+            }
+            do {
+                try ScanCommand.runSeq(link, seq: step.seq, timeoutMs: timeoutMs)
+            } catch ScanError.noDevice {
+                ScanLogger.log(0, "teardown step '\(step.label)' failed: scanner disconnected; aborting remaining teardown steps")
+                throw ScanError.noDevice
+            } catch {
+                ScanLogger.log(0, "teardown step '\(step.label)' failed: \(error.localizedDescription); continuing")
+                if firstError == nil {
+                    firstError = error
+                }
+            }
+        }
+        if let err = firstError {
+            throw err
+        }
     }
 
     public static func panel(_ link: PakonLink, st: SetupState, word: UInt16, timeoutMs: UInt32, out: ScanOut) {

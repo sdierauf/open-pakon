@@ -10,6 +10,54 @@ import PakonCoreBase
 
 
 extension ScannerManager {
+    nonisolated static func stageAndCommitArchive(
+        sections: EepromSections,
+        decoded: Eeprom,
+        eepromRoot: URL
+    ) throws -> URL {
+        guard sections.isComplete, decoded.decodable else {
+            let reason = sections.error ?? decoded.warnings.joined(separator: "; ")
+            throw NSError(
+                domain: "PakonEEPROM",
+                code: 1,
+                userInfo: [NSLocalizedDescriptionKey: "Incomplete or undecodable EEPROM data: \(reason)"]
+            )
+        }
+        let fm = FileManager.default
+        try fm.createDirectory(at: eepromRoot, withIntermediateDirectories: true)
+
+        let tag = decoded.scannerType == EepromLayout.typeF135 ? "F135" : "F135plus"
+        let staging = eepromRoot.appendingPathComponent(".staging-\(tag)-\(decoded.serial)-\(UUID().uuidString)")
+        try fm.createDirectory(at: staging, withIntermediateDirectories: false)
+        var moved = false
+        defer {
+            if !moved {
+                try? fm.removeItem(at: staging)
+            }
+        }
+
+        for (name, bytes) in sections.data {
+            try AtomicFileWriter.write(
+                Data(bytes),
+                to: staging.appendingPathComponent(EEPROMReader.filename(for: name)),
+                createParentDirectory: false,
+                sync: true
+            )
+        }
+
+        let stamp = Self.makeStampFormatter().string(from: Date())
+        let baseName = "\(tag)-\(decoded.serial)-\(stamp)"
+        var finalDir = eepromRoot.appendingPathComponent(baseName)
+        var counter = 1
+        while fm.fileExists(atPath: finalDir.path) {
+            finalDir = eepromRoot.appendingPathComponent("\(baseName)-\(counter)")
+            counter += 1
+        }
+        try fm.moveItem(at: staging, to: finalDir)
+        moved = true
+        return finalDir
+    }
+
     func autoCheckAndArchiveWarmDevice(bus: String, address: UInt8) {
         guard operation == .idle else { return }
         operation = .readingEeprom
@@ -17,22 +65,26 @@ extension ScannerManager {
         tracker.enter()
         let key = "\(bus):\(address)"
         let eepromRoot = paths.eepromDir
-        let existingDir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
         let transport = self.transport
         AppLogger.shared.info("warm probe + EEPROM check for \(key)", category: "usb")
 
         usbQueue.async { [weak self, tracker] in
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.operation = .idle
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             let dev: ScannerLinkHandle
             do {
                 dev = try transport.openWarm()
             } catch {
+                if case USBError.noDevice = error { sawNoDevice = true }
+                if case ScanError.noDevice = error { sawNoDevice = true }
                 AppLogger.shared.error("autoCheck openWarm failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
                     self?.appendLog("Warm probe failed: \(error.localizedDescription)")
@@ -51,7 +103,27 @@ extension ScannerManager {
             }
             AppLogger.shared.info("openCheck model=\(report.model?.name ?? "nil") failures=\(report.failures)", category: "usb")
             let foreign = report.failures > 0 && report.model == nil
-            if let existingDir = existingDir, let eep = SessionOps.loadEepromArchive(existingDir), eep.decodable {
+
+            let probed: (serial: UInt32, scannerType: UInt16)?
+            do {
+                probed = try EEPROMReader.readSerialAndType(link, timeoutMs: 2000)
+            } catch ScanError.noDevice, USBError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("autoCheck readSerialAndType failed: no scanner", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.appendLog("ERROR: \(ScanError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                    self?.setStatusText("No scanner connected")
+                }
+                return
+            } catch {
+                probed = nil
+            }
+
+            if let probed,
+               let matched = RollEnv.findEepromDir(eepromRoot: eepromRoot, connectedSerial: UInt64(probed.serial)),
+               let eep = SessionOps.loadEepromArchive(matched),
+               eep.decodable {
                 Task { @MainActor [weak self] in
                     self?.presence = .warm(
                         bus: bus,
@@ -60,29 +132,34 @@ extension ScannerManager {
                         serial: eep.serial,
                         foreignFirmware: foreign
                     )
+                    self?.refreshCalibrationStatus()
                 }
                 return
             }
 
             // Archive EEPROM on first sight using standard eeprom_0x52_<section>.bin filenames
             let sections = EEPROMReader.readSections(link, timeoutMs: 2000)
+            if sections.sawNoDevice {
+                sawNoDevice = true
+            }
             if let err = sections.error {
                 AppLogger.shared.warn("EEPROM read partial/error: \(err)", category: "usb")
                 Task { @MainActor [weak self] in self?.appendLog("EEPROM read warning: \(err)") }
             }
+            guard sections.isComplete else {
+                AppLogger.shared.warn("EEPROM read incomplete; skipping archive", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.appendLog("ERROR: EEPROM read incomplete; archive not written")
+                }
+                return
+            }
             let decoded = EepromLayout.decode(sections.data.map { Optional($0.1) })
             if decoded.decodable {
                 let tag = decoded.scannerType == EepromLayout.typeF135 ? "F135" : "F135plus"
-                let stamp = Self.makeStampFormatter().string(from: Date())
-                let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(stamp)")
                 do {
-                    try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    for (name, bytes) in sections.data {
-                        try AtomicFileWriter.write(Data(bytes), to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), createParentDirectory: false, sync: true)
-                    }
+                    let dir = try Self.stageAndCommitArchive(sections: sections, decoded: decoded, eepromRoot: eepromRoot)
                     AppLogger.shared.info("archived EEPROM \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
                     Task { @MainActor [weak self] in
-                        self?.reloadArchives()
                         self?.appendLog("Archived EEPROM to \(dir.lastPathComponent)")
                         self?.presence = .warm(
                             bus: bus,
@@ -91,9 +168,10 @@ extension ScannerManager {
                             serial: decoded.serial,
                             foreignFirmware: foreign
                         )
+                        self?.reloadArchives()
                     }
                 } catch {
-                    AppLogger.shared.error("failed to archive EEPROM to \(dir.lastPathComponent): \(error.localizedDescription)", category: "usb")
+                    AppLogger.shared.error("failed to archive EEPROM: \(error.localizedDescription)", category: "usb")
                     Task { @MainActor [weak self] in
                         self?.appendLog("ERROR: failed to archive EEPROM: \(error.localizedDescription)")
                     }
@@ -115,11 +193,14 @@ extension ScannerManager {
         AppLogger.shared.info("manual readEEPROM started", category: "usb")
 
         usbQueue.async { [weak self, tracker] in
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.operation = .idle
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             do {
@@ -127,9 +208,22 @@ extension ScannerManager {
                 defer { dev.close() }
                 let link = dev.link
                 let sections = EEPROMReader.readSections(link, timeoutMs: 2000)
+                if sections.sawNoDevice {
+                    sawNoDevice = true
+                }
                 if let err = sections.error {
                     AppLogger.shared.warn("readEEPROM section warning: \(err)", category: "usb")
                     self?.appendLog("EEPROM read warning: \(err)")
+                }
+                guard sections.isComplete else {
+                    let msg = sections.error ?? "incomplete EEPROM sections (\(sections.data.count)/\(EEPROMReader.sections.count))"
+                    AppLogger.shared.error("readEEPROM incomplete: \(msg)", category: "usb")
+                    Task { @MainActor [weak self] in
+                        self?.setStatusText("EEPROM read incomplete")
+                        self?.appendLog("ERROR: EEPROM read incomplete (\(msg)); archive not written")
+                        self?.flushPendingLogs()
+                    }
+                    return
                 }
                 let decoded = EepromLayout.decode(sections.data.map { Optional($0.1) })
                 guard decoded.decodable else {
@@ -143,18 +237,10 @@ extension ScannerManager {
                     return
                 }
                 let tag = decoded.scannerType == EepromLayout.typeF135 ? "F135" : "F135plus"
-                let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(Self.makeStampFormatter().string(from: Date()))")
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                for (name, bytes) in sections.data {
-                    try AtomicFileWriter.write(Data(bytes), to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), createParentDirectory: false, sync: true)
-                }
+                let dir = try Self.stageAndCommitArchive(sections: sections, decoded: decoded, eepromRoot: eepromRoot)
                 AppLogger.shared.info("readEEPROM archived \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
                 Task { @MainActor [weak self] in
                     guard let self else { return }
-                    self.reloadArchives()
-                    self.appendLog("Read & archived EEPROM \(tag) #\(decoded.serial) -> \(dir.lastPathComponent)")
-                    self.flushPendingLogs()
-                    self.setStatusText("EEPROM archived (\(tag) #\(decoded.serial))")
                     if case .warm(let bus, let addr, _, _, let foreign) = self.presence {
                         self.presence = .warm(
                             bus: bus,
@@ -164,8 +250,14 @@ extension ScannerManager {
                             foreignFirmware: foreign
                         )
                     }
+                    self.reloadArchives()
+                    self.appendLog("Read & archived EEPROM \(tag) #\(decoded.serial) -> \(dir.lastPathComponent)")
+                    self.flushPendingLogs()
+                    self.setStatusText("EEPROM archived (\(tag) #\(decoded.serial))")
                 }
             } catch {
+                if case USBError.noDevice = error { sawNoDevice = true }
+                if case ScanError.noDevice = error { sawNoDevice = true }
                 AppLogger.shared.error("readEEPROM failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
                     self?.setStatusText("EEPROM read failed: \(error.localizedDescription)")
@@ -204,6 +296,7 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                     self?.operation = .idle
                     self?.checkedWarmKeys.removeAll()
+                    self?.pendingDeviceRefresh = false
                     self?.refreshDevices(verbose: true)
                 }
             }

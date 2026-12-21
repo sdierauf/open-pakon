@@ -11,6 +11,15 @@ public enum PacketType: UInt8, CaseIterable, Sendable {
     case readStatus = 3
     case command = 4
     case response = 7
+
+    public var isHostOutbound: Bool {
+        switch self {
+        case .read, .write, .readStatus, .command:
+            return true
+        case .response:
+            return false
+        }
+    }
 }
 
 /// Bus address byte (`data[0]`).
@@ -24,6 +33,15 @@ public enum BusAddress: UInt8, CaseIterable, Sendable {
     case bootPicLPlus = 0x42
     case picMPlus = 0x44
     case bootPicMPlus = 0x46
+
+    public var isOperational: Bool {
+        switch self {
+        case .host, .picL, .picM, .picLPlus, .picMPlus:
+            return true
+        case .bootPicL, .bootPicM, .bootPicLPlus, .bootPicMPlus:
+            return false
+        }
+    }
 
     public var isBootloader: Bool {
         switch self {
@@ -160,6 +178,18 @@ public struct Frame: Equatable, Hashable, Sendable, CustomDebugStringConvertible
 
     public func toData() -> Data {
         Data(toBytes())
+    }
+
+    public func isSafeOutbound(allowBootloaderProbe: Bool) -> Bool {
+        guard count > 0, packetType?.isHostOutbound == true else { return false }
+        guard let busAddr = BusAddress(rawValue: addr) else { return false }
+        if busAddr.isOperational {
+            return true
+        }
+        return allowBootloaderProbe
+            && busAddr.isBootloader
+            && rawType == PacketType.command.rawValue
+            && data == [addr, 0x00, 0x00]
     }
 
     public var debugDescription: String {

@@ -82,11 +82,18 @@ public enum ScriptParser {
     }
 
     public static func isFrameSafe(_ bytes: [UInt8]) -> Bool {
-        guard let f = try? Frame.parse(bytes), f.rawType != 0, f.count > 0 else { return false }
+        guard let f = try? Frame.parse(bytes), f.isSafeOutbound(allowBootloaderProbe: true) else { return false }
         let isBoot = BusAddress(rawValue: f.addr)?.isBootloader ?? false
         if isBoot {
             // Only the 5-byte presence probe 04 03 <addr> 00 00 is permitted to a bootloader address.
-            return bytes.count == 5 && f.rawType == PacketType.command.rawValue && f.data == [f.addr, 0x00, 0x00]
+            return bytes.count == 5
+        }
+        // Reject service-only DX pot writes (LOW 0x94 / 0x96).
+        if f.rawType == PacketType.write.rawValue,
+           (f.addr == BusAddress.picL.rawValue || f.addr == BusAddress.picLPlus.rawValue),
+           f.data.count >= 3,
+           (f.data[2] == 0x94 || f.data[2] == 0x96) {
+            return false
         }
         return true
     }

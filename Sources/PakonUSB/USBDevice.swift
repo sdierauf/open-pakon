@@ -56,7 +56,7 @@ private final class IOKitAsyncPipe: AsyncBulkPipe {
             case PAKON_USB_TIMEOUT: err = .timeout
             case PAKON_USB_STALL: err = .stall
             case PAKON_USB_NO_DEVICE, PAKON_USB_DISCONNECTED: err = .noDevice
-            case PAKON_USB_CANCELLED: err = .timeout
+            case PAKON_USB_CANCELLED: err = .cancelled
             case PAKON_USB_REFUSED: err = .refused("refused")
             default: err = .usb("async read error \(statusRaw)")
             }
@@ -115,8 +115,10 @@ public final class USBDevice: @unchecked Sendable {
         switch st {
         case PAKON_USB_NO_DEVICE, PAKON_USB_DISCONNECTED:
             return .noDevice
-        case PAKON_USB_TIMEOUT, PAKON_USB_CANCELLED:
+        case PAKON_USB_TIMEOUT:
             return .timeout
+        case PAKON_USB_CANCELLED:
+            return .cancelled
         case PAKON_USB_STALL:
             return .stall
         case PAKON_USB_REFUSED:
@@ -246,7 +248,7 @@ public final class USBDevice: @unchecked Sendable {
             if actual > 0 {
                 return Data(buf.prefix(min(Int(actual), maxLength)))
             }
-            throw USBError.timeout
+            throw st == PAKON_USB_CANCELLED ? USBError.cancelled : USBError.timeout
         }
         if st != PAKON_USB_OK { throw Self.mapStatus(st, errBuf: errBuf) }
         if Int(actual) > maxLength {
@@ -302,7 +304,7 @@ public final class USBDevice: @unchecked Sendable {
                 }
                 return take
             }
-            throw USBError.timeout
+            throw st == PAKON_USB_CANCELLED ? USBError.cancelled : USBError.timeout
         }
         if st != PAKON_USB_OK { throw Self.mapStatus(st, errBuf: errBuf) }
         if Int(actual) > dst.count {
@@ -326,29 +328,41 @@ public final class USBDevice: @unchecked Sendable {
 
     public static func loadFirmwarePakfwFile(_ url: URL, log: (String) -> Void = { _ in }) throws {
         let text = try String(contentsOf: url, encoding: .utf8)
-        let xfers = FirmwareBuilder.parsePakfw(text)
-        guard !xfers.isEmpty else {
-            throw USBError.firmware("empty .pakfw file: \(url.path)")
+        let seq: FirmwareSequence
+        do {
+            seq = try FirmwareBuilder.parsePakfwStrict(text)
+        } catch {
+            throw USBError.firmware(error.localizedDescription)
         }
-        log("firmware: parsed \(xfers.count) transfers from \(url.lastPathComponent)")
-        try runFirmwareSequence(xfers, personalityAt: nil, log: log)
+        log("firmware: parsed \(seq.xfers.count) transfers from \(url.lastPathComponent)")
+        try runFirmwareSequence(seq.xfers, personalityAt: seq.personalityAt, log: log)
     }
 
     private static func runFirmwareSequence(_ xfers: [ControlXfer], personalityAt: Int?, log: (String) -> Void) throws {
+        guard let personalityAt, xfers.indices.contains(personalityAt) else {
+            throw USBError.firmware("firmware sequence missing valid personality read index")
+        }
         for x in xfers {
             try USBPolicy.checkRequest(bmRequestType: x.requestType, request: x.request)
         }
         let dev = try open(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, claimInterface: false)
-        defer { dev.close() }
+        var closed = false
+        defer {
+            if !closed {
+                dev.close()
+            }
+        }
 
+        var personalityVerified = false
         for (i, x) in xfers.enumerated() {
             do {
                 let reply = try dev.control(x, timeoutMs: PakonUSBIDs.fx2TimeoutMs)
-                if personalityAt == i {
+                if i == personalityAt {
                     guard FirmwareBuilder.personalityIsF135([UInt8](reply)) else {
                         let hex = reply.map { String(format: "%02x", $0) }.joined(separator: " ")
                         throw USBError.firmware("unexpected scanner personality [\(hex)] (expected F235_AA07)")
                     }
+                    personalityVerified = true
                     log("firmware: personality verified (F235_AA07)")
                 }
             } catch let e as USBError {
@@ -360,14 +374,32 @@ public final class USBDevice: @unchecked Sendable {
                 throw e
             }
         }
-        try waitForWarm(timeoutSeconds: 5.0)
+        guard personalityVerified else {
+            throw USBError.firmware("firmware sequence completed without verifying scanner personality")
+        }
+        let preExistingWarmKeys = (try? Self.warmDeviceKeys(in: Self.list())) ?? []
+        closed = true
+        dev.close()
+        try waitForWarm(timeoutSeconds: 5.0, excludingKeys: preExistingWarmKeys)
         log("firmware: scanner re-enumerated warm (0F05:F135)")
     }
 
-    public static func waitForWarm(timeoutSeconds: TimeInterval = 5.0) throws {
+    public static func warmDeviceKey(for info: DevInfo) -> String {
+        "\(info.bus):\(info.address)"
+    }
+
+    public static func warmDeviceKeys(in devices: [DevInfo]) -> Set<String> {
+        Set(devices.filter { $0.isWarm }.map(warmDeviceKey))
+    }
+
+    public static func hasNewWarmDevice(in devices: [DevInfo], excludingKeys: Set<String>) -> Bool {
+        devices.contains { $0.isWarm && !excludingKeys.contains(warmDeviceKey(for: $0)) }
+    }
+
+    public static func waitForWarm(timeoutSeconds: TimeInterval = 5.0, excludingKeys: Set<String> = []) throws {
         let deadline = Date().addingTimeInterval(timeoutSeconds)
         while Date() < deadline {
-            if (try? list().contains(where: { $0.isWarm })) == true {
+            if let devs = try? list(), hasNewWarmDevice(in: devs, excludingKeys: excludingKeys) {
                 return
             }
             Thread.sleep(forTimeInterval: 0.05)

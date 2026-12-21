@@ -477,8 +477,46 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
+    private final class ActiveLinkBox: @unchecked Sendable {
+        private let lock = NSLock()
+        private var link: PakonLink?
+
+        func set(_ next: PakonLink?) {
+            lock.lock()
+            link = next
+            lock.unlock()
+        }
+
+        func abortStream() {
+            lock.lock()
+            let current = link
+            lock.unlock()
+            current?.stopImageStream()
+        }
+    }
+
     let opTracker = OpTracker()
+    private let activeLinkBox = ActiveLinkBox()
     private let logBuffer = PendingLogBuffer()
+
+    nonisolated internal func setActiveLink(_ link: PakonLink?) {
+        activeLinkBox.set(link)
+    }
+
+    nonisolated internal func abortActiveImageStream() {
+        activeLinkBox.abortStream()
+    }
+
+    nonisolated static func beginHardwareActivity(reason: String) -> NSObjectProtocol {
+        ProcessInfo.processInfo.beginActivity(
+            options: [.idleSystemSleepDisabled, .automaticTerminationDisabled, .suddenTerminationDisabled],
+            reason: reason
+        )
+    }
+
+    nonisolated static func endHardwareActivity(_ token: NSObjectProtocol) {
+        ProcessInfo.processInfo.endActivity(token)
+    }
 
     nonisolated static func makeStampFormatter() -> DateFormatter {
         let fmt = DateFormatter()
@@ -557,12 +595,23 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
+    public var connectedWarmSerial: UInt64? {
+        if case .warm(_, _, _, let serial?, _) = presence {
+            return UInt64(serial)
+        }
+        return nil
+    }
+
     public func refreshCalibrationStatus(film: FilmKind? = nil, base: UInt32 = 16, ir: Bool? = nil) {
         let effectiveBase: UInt32 = 16
         _ = base
         let f = film ?? scanFilm
         let useIr = ir ?? scanIr
-        guard let dir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir),
+        if presence.isWarm && connectedWarmSerial == nil {
+            setCalibrationStatus(.unavailable)
+            return
+        }
+        guard let dir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: connectedWarmSerial),
               let eep = SessionOps.loadEepromArchive(dir) else {
             setCalibrationStatus(.unavailable)
             return
@@ -625,9 +674,40 @@ public final class ScannerManager: ObservableObject {
     }
 
     private var refreshGen: UInt64 = 0
+    var pendingDeviceRefresh = false
+
+    func finishOperationAndRefreshIfNeeded(forceRefresh: Bool = false) {
+        let shouldRefresh = pendingDeviceRefresh || forceRefresh
+        if shouldRefresh {
+            pendingDeviceRefresh = false
+            refreshDevices(verbose: false)
+        }
+    }
+
+    nonisolated static func selectPrimaryDevice(from devs: [DevInfo]) -> DevInfo? {
+        if let warm = devs.first(where: { $0.isWarm }) {
+            return warm
+        }
+        if let cold = devs.first(where: { $0.isCold }) {
+            return cold
+        }
+        return devs.first
+    }
+
+    nonisolated static func unsupportedScannerStatus(for dev: DevInfo) -> String {
+        switch dev.pid {
+        case 0x35F2:
+            return "Unsupported Pakon scanner detected (F-235, PID 0x35F2)"
+        case 0xF335:
+            return "Unsupported Pakon scanner detected (F-335, PID 0xF335)"
+        default:
+            return String(format: "Unsupported Pakon scanner detected (PID 0x%04X)", dev.pid)
+        }
+    }
 
     public func refreshDevices(verbose: Bool = false) {
         guard operation == .idle else {
+            pendingDeviceRefresh = true
             if verbose {
                 AppLogger.shared.debug("usb rescan deferred: operation \(operation.rawValue) active", category: "usb")
             }
@@ -636,6 +716,7 @@ public final class ScannerManager: ObservableObject {
         refreshGen &+= 1
         let gen = refreshGen
         let eepromRoot = paths.eepromDir
+        let prevPresence = self.presence
         let transport = self.transport
         usbQueue.async { [weak self] in
             let devs: [DevInfo]
@@ -650,11 +731,16 @@ public final class ScannerManager: ObservableObject {
                 return
             }
 
+            let selected = Self.selectPrimaryDevice(from: devs)
             let sig = devs.map { String(format: "%04x:%04x@%@:%u", $0.vid, $0.pid, $0.bus, $0.address) }.joined(separator: ",")
             let eepInfo: (dir: URL?, eep: Eeprom?) = {
-                guard let first = devs.first, first.isWarm else { return (nil, nil) }
-                let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
-                return (dir, dir.flatMap { SessionOps.loadEepromArchive($0) })
+                guard let first = selected, first.isWarm else { return (nil, nil) }
+                if case .warm(let prevBus, let prevAddr, _, let prevSerial?, _) = prevPresence,
+                   prevBus == first.bus && prevAddr == first.address {
+                    let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot, connectedSerial: UInt64(prevSerial))
+                    return (dir, dir.flatMap { SessionOps.loadEepromArchive($0) })
+                }
+                return (nil, nil)
             }()
 
             Task { @MainActor [weak self] in
@@ -664,10 +750,13 @@ public final class ScannerManager: ObservableObject {
                     if devs.isEmpty && self.presence == .disconnected {
                         return
                     }
-                    if let first = devs.first, first.isWarm,
+                    if let first = selected, first.isWarm,
                        case .warm(let prevBus, let prevAddr, _, _, _) = self.presence,
                        prevBus == first.bus && prevAddr == first.address,
                        self.checkedWarmKeys.contains("\(first.bus):\(first.address)") {
+                        return
+                    }
+                    if let first = selected, !first.isWarm && !first.isCold, self.presence == .disconnected {
                         return
                     }
                 }
@@ -679,10 +768,14 @@ public final class ScannerManager: ObservableObject {
                         AppLogger.shared.info("usb enumerate: 0 Pakon devices", category: "usb")
                     } else {
                         AppLogger.shared.info("usb enumerate: \(devs.count) device(s) [\(sig)]", category: "usb")
+                        if devs.count > 1, let first = selected {
+                            let picked = String(format: "%04x:%04x@%@:%u", first.vid, first.pid, first.bus, first.address)
+                            AppLogger.shared.warn("multiple Pakon USB devices connected (\(devs.count)); selecting \(picked)", category: "usb")
+                        }
                     }
                 }
 
-                guard let first = devs.first else {
+                guard let first = selected else {
                     if self.presence != .disconnected {
                         self.presence = .disconnected
                         self.setStatusText("No Pakon scanner connected")
@@ -734,6 +827,18 @@ public final class ScannerManager: ObservableObject {
                     if !self.checkedWarmKeys.contains(key) {
                         self.autoCheckAndArchiveWarmDevice(bus: first.bus, address: first.address)
                     }
+                    return
+                }
+
+                // Unsupported Pakon PID (e.g. F-235 0x35F2, F-335 0xF335, or other unknown variant).
+                self.checkedWarmKeys.removeAll()
+                let msg = Self.unsupportedScannerStatus(for: first)
+                if self.presence != .disconnected {
+                    self.presence = .disconnected
+                }
+                self.setStatusText(msg)
+                if changed || verbose {
+                    AppLogger.shared.warn(msg, category: "usb")
                 }
             }
         }
@@ -744,6 +849,7 @@ public final class ScannerManager: ObservableObject {
         flushPendingLogs()
         guard opTracker.isActive || operation != .idle else { return nil }
         stopFlag.value = true
+        abortActiveImageStream()
         return opTracker.group
     }
 

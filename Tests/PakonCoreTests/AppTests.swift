@@ -3,11 +3,13 @@ import CoreGraphics
 import Testing
 import PakonTestFixtures
 @testable import PakonCore
+@testable import PakonCoreScanner
 import PakonImage
 import PakonImageLive
 import PakonProto
 import PakonScan
 import PakonSidecar
+import PakonUSB
 
 @Suite("PakonApp & Core Tests")
 struct AppTests {
@@ -290,16 +292,16 @@ struct AppTests {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
 
-        let archiveDir = paths.eepromDir.appendingPathComponent("F135plus-999-20261217")
-        try FileManager.default.createDirectory(at: archiveDir, withIntermediateDirectories: true)
+        let archiveDir = paths.eepromDir.appendingPathComponent("F135plus-16402-20261217")
+        let fixtureDir = try TestFixtures.eepromDir("F135plus-16402")
+        try FileManager.default.copyItem(at: fixtureDir, to: archiveDir)
         let primaryFile = archiveDir.appendingPathComponent(EEPROMReader.filename(for: "sectionA_primary"))
-        try Data([1, 2, 3, 4]).write(to: primaryFile)
 
         let calFile = archiveDir.appendingPathComponent("calibration-c41-base8.bin")
         try Data(repeating: 0xAB, count: 512).write(to: calFile)
 
         let found = RollEnv.archives(in: paths.eepromDir)
-        #expect(found.map(\.lastPathComponent) == ["F135plus-999-20261217"])
+        #expect(found.map(\.lastPathComponent) == ["F135plus-16402-20261217"])
 
         let app = AppState(paths: paths, configureSharedLogger: false)
         app.refreshWorkDirListings()
@@ -309,6 +311,41 @@ struct AppTests {
         #expect(!FileManager.default.fileExists(atPath: calFile.path))
         #expect(FileManager.default.fileExists(atPath: primaryFile.path))
         #expect(app.calCacheBytes == 0)
+    }
+
+    @Test("RollEnv.archives ignores staging and partial directories and findEepromDir selects per serial")
+    func eepromArchiveFilteringAndPerSerialSelection() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        // 1. Valid archive for serial 16402
+        let valid16402 = paths.eepromDir.appendingPathComponent("F135plus-16402-20261217")
+        try fm.copyItem(at: try TestFixtures.eepromDir("F135plus-16402"), to: valid16402)
+
+        // 2. Hidden staging dir with valid contents (must be ignored!)
+        let stagingDir = paths.eepromDir.appendingPathComponent(".staging-F135-2233-abc")
+        try fm.copyItem(at: try TestFixtures.eepromDir("F135-2233"), to: stagingDir)
+
+        // 3. Partial dir containing only sectionA_primary.bin (must be ignored!)
+        let partialDir = paths.eepromDir.appendingPathComponent("F135plus-99999-20990101")
+        try fm.createDirectory(at: partialDir, withIntermediateDirectories: true)
+        try Data([1, 2, 3, 4]).write(to: partialDir.appendingPathComponent(EEPROMReader.filename(for: "sectionA_primary")))
+
+        let found = RollEnv.archives(in: paths.eepromDir)
+        #expect(found.map(\.lastPathComponent) == ["F135plus-16402-20261217"])
+
+        // Per-serial selection: exact match returns archive
+        let matched = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: 16402)
+        #expect(matched?.lastPathComponent == "F135plus-16402-20261217")
+
+        // Unknown serial MUST return nil (never fall back to another scanner's archive!)
+        let missing = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: 2233)
+        #expect(missing == nil)
+
+        // Offline rendering (connectedSerial == nil) falls back to newest valid archive
+        let offline = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: nil)
+        #expect(offline?.lastPathComponent == "F135plus-16402-20261217")
     }
 
     @MainActor
@@ -1735,5 +1772,95 @@ struct AppTests {
             #expect(reloaded.autoGradeFlavor == flavor.rawValue)
             #expect(reloaded.resolvedAutoGradeFlavor == flavor)
         }
+    }
+
+    @Test("refreshDevices prefers warm over cold when multiple Pakon devices are connected")
+    @MainActor
+    func refreshDevicesPrefersWarmOverCold() async throws {
+        final class MultiDeviceTransport: ScannerTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var devices: [DevInfo]
+            init(devices: [DevInfo]) { self.devices = devices }
+            func setDevices(_ next: [DevInfo]) {
+                lock.lock()
+                devices = next
+                lock.unlock()
+            }
+            func listDevices() throws -> [DevInfo] {
+                lock.lock()
+                defer { lock.unlock() }
+                return devices
+            }
+            func openWarm() throws -> ScannerLinkHandle { throw USBError.noDevice }
+            func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
+        }
+
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let cold = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, bus: "0x00100000", address: 2, devClass: 0, version: 0)
+        let warm = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.warmPid, bus: "0x00200000", address: 5, devClass: 0, version: 0)
+        let transport = MultiDeviceTransport(devices: [cold, warm])
+        let store = SettingsStore(paths: paths)
+        let scanner = ScannerManager(paths: paths, settingsStore: store, transport: transport)
+
+        scanner.refreshDevices(verbose: true)
+        let becameWarm = await Self.waitUntil(timeout: 3.0) {
+            if case .warm(let bus, let addr, _, _, _) = scanner.presence {
+                return bus == warm.bus && addr == warm.address
+            }
+            return false
+        }
+        #expect(becameWarm)
+    }
+
+    @Test("refreshDevices transitions stale warm state to disconnected for unsupported Pakon PIDs")
+    @MainActor
+    func refreshDevicesRejectsUnsupportedPakonPIDs() async throws {
+        final class MutableDeviceTransport: ScannerTransport, @unchecked Sendable {
+            private let lock = NSLock()
+            private var devices: [DevInfo]
+            init(devices: [DevInfo]) { self.devices = devices }
+            func setDevices(_ next: [DevInfo]) {
+                lock.lock()
+                devices = next
+                lock.unlock()
+            }
+            func listDevices() throws -> [DevInfo] {
+                lock.lock()
+                defer { lock.unlock() }
+                return devices
+            }
+            func openWarm() throws -> ScannerLinkHandle { throw USBError.noDevice }
+            func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws { throw USBError.noDevice }
+            func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
+        }
+
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let f235 = DevInfo(vid: PakonUSBIDs.vid, pid: 0x35F2, bus: "0x00100000", address: 3, devClass: 0, version: 0)
+        let f335 = DevInfo(vid: PakonUSBIDs.vid, pid: 0xF335, bus: "0x00100000", address: 4, devClass: 0, version: 0)
+        let transport = MutableDeviceTransport(devices: [f235])
+        let store = SettingsStore(paths: paths)
+        let scanner = ScannerManager(paths: paths, settingsStore: store, transport: transport)
+
+        scanner.applyMockState(presence: .warm(bus: "0x00100000", address: 1, model: .f135Plus, serial: 16402, foreignFirmware: false))
+        scanner.refreshDevices(verbose: true)
+        let clearedF235 = await Self.waitUntil(timeout: 3.0) {
+            scanner.presence == .disconnected && scanner.statusText.contains("0x35F2")
+        }
+        #expect(clearedF235)
+
+        scanner.applyMockState(presence: .warm(bus: "0x00100000", address: 1, model: .f135Plus, serial: 16402, foreignFirmware: false))
+        transport.setDevices([f335])
+        scanner.refreshDevices(verbose: true)
+        let clearedF335 = await Self.waitUntil(timeout: 3.0) {
+            scanner.presence == .disconnected && scanner.statusText.contains("0xF335")
+        }
+        #expect(clearedF335)
     }
 }

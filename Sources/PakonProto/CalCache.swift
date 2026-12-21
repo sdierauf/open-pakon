@@ -172,19 +172,21 @@ public enum CalCache {
         var gain = [Int32](repeating: 0, count: 3)
         var off = [Int32](repeating: 0, count: 3)
         for c in 0..<3 {
-            guard let g = readI32(), let o = readI32() else { return nil }
+            guard let g = readI32(), let o = readI32(),
+                  g >= 0, g <= 0x3E, o >= -255, o <= 255 else { return nil }
             gain[c] = g
             off[c] = o
         }
         var cur = [UInt32](repeating: 0, count: 4)
         var duty = [UInt16](repeating: 0, count: 4)
         for c in 0..<4 {
-            guard let cv = readU32(), let dv = readI32() else { return nil }
+            guard let cv = readU32(), let dv = readI32(),
+                  cv <= 255, dv >= 0, dv <= Int32(UInt16.max) else { return nil }
             cur[c] = cv
-            duty[c] = UInt16(truncatingIfNeeded: dv)
+            duty[c] = UInt16(dv)
         }
         guard let lp64 = readI64(), let ld64 = readI64(), let lb64 = readI64(),
-              lp64 > 0, lp64 <= Int64(maxLinePx), ld64 >= 0, lb64 >= 0,
+              lp64 > 0, lp64 <= Int64(maxLinePx), ld64 > 0, lb64 > 0,
               rf >= 0, let rfilm = FilmKind(rawValue: UInt32(rf)) else { return nil }
 
         let lp = Int(lp64)
@@ -192,7 +194,8 @@ public enum CalCache {
             return nil
         }
         let nt = LightCal.nch * lp
-        guard let dark = readDoubles(nt), let bright = readDoubles(nt) else { return nil }
+        guard let dark = readDoubles(nt), let bright = readDoubles(nt), pos == data.count else { return nil }
+        guard dark.allSatisfy(\.isFinite), bright.allSatisfy(\.isFinite) else { return nil }
         return CalRecord(
             serial: rs,
             offset: ro,

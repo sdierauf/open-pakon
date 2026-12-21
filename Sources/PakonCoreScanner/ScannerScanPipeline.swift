@@ -18,6 +18,7 @@ extension ScannerManager {
         recalibrate: Bool = false,
         ignoreLamp: Bool = false,
         rollNamePrefix: String? = nil,
+        maxBytes: UInt64 = 4096 << 20,
         outputURL: URL? = nil,
         onComplete: ((URL) -> Void)? = nil
     ) {
@@ -40,7 +41,11 @@ extension ScannerManager {
         let effectivePrefix = rollNamePrefix ?? scanRollPrefix
         let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase, prefix: effectivePrefix)
         self.activeScanURL = targetURL
-        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let isWarmWithUnknownSerial = presence.isWarm && connectedWarmSerial == nil
+        let warmSerial = connectedWarmSerial
+        let eepromDir: URL? = isWarmWithUnknownSerial
+            ? nil
+            : RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: warmSerial)
         let resourceRoot = paths.resourceRoot
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
         let flag = self.stopFlag
@@ -72,7 +77,11 @@ extension ScannerManager {
         }
 
         usbQueue.async { [weak self, tracker] in
+            let activity = Self.beginHardwareActivity(reason: "Pakon film scan")
+            defer { Self.endHardwareActivity(activity) }
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tap.setOnUpdate(nil)
                 pump.cancel()
                 tracker.leave()
@@ -85,13 +94,24 @@ extension ScannerManager {
                         self.telemetry.setScanPhase(.idle)
                         self.operation = .idle
                         self.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
+                        self.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
+                    } else if forceRefresh {
+                        self.finishOperationAndRefreshIfNeeded(forceRefresh: true)
                     }
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
-                AppLogger.shared.error("scan aborted: no EEPROM archive found in \(self?.paths.eepromDir.path ?? "")", category: "scan")
+                let message: String
+                if isWarmWithUnknownSerial {
+                    message = "Scanner serial unknown; click Read EEPROM or reconnect scanner"
+                } else if let serial = warmSerial {
+                    message = "No EEPROM archive found for scanner #\(serial); click Read EEPROM or reconnect scanner"
+                } else {
+                    message = "No EEPROM archive found; click Read EEPROM or reconnect scanner"
+                }
+                AppLogger.shared.error("scan aborted: \(message) (dir=\(self?.paths.eepromDir.path ?? ""))", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.setStatusText("No EEPROM archive found; click Read EEPROM or reconnect scanner")
+                    self?.setStatusText(message)
                 }
                 return
             }
@@ -101,12 +121,14 @@ extension ScannerManager {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
+                self?.setActiveLink(link)
+                defer { self?.setActiveLink(nil) }
                 let opt = ScanOptions(
                     base: effectiveBase,
                     ir: ir,
                     film: film,
                     recalibrate: recalibrate,
-                    maxBytes: 0,
+                    maxBytes: maxBytes,
                     strips: strips,
                     ignoreLamp: ignoreLamp,
                     timeoutMs: 2000
@@ -177,6 +199,22 @@ extension ScannerManager {
                     self.playCueIfEnabled("Glass")
                     onComplete?(targetURL)
                 }
+            } catch ScanError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("scan failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Scan failed: \(ScanError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(ScanError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            } catch USBError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("scan failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Scan failed: \(USBError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(USBError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
             } catch {
                 AppLogger.shared.error("scan failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
@@ -199,26 +237,43 @@ extension ScannerManager {
         let tracker = opTracker
         tracker.enter()
 
-        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let isWarmWithUnknownSerial = presence.isWarm && connectedWarmSerial == nil
+        let warmSerial = connectedWarmSerial
+        let eepromDir: URL? = isWarmWithUnknownSerial
+            ? nil
+            : RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: warmSerial)
         let flag = self.stopFlag
         let transport = self.transport
         let t0 = Date()
         AppLogger.shared.info("calibration start film=\(film.name) base=\(effectiveBase) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
 
         usbQueue.async { [weak self, tracker] in
+            let activity = Self.beginHardwareActivity(reason: "Pakon scanner calibration")
+            defer { Self.endHardwareActivity(activity) }
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.telemetry.setScanPhase(.idle)
                     self?.operation = .idle
                     self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
-                AppLogger.shared.error("calibration aborted: no EEPROM archive found", category: "scan")
+                let message: String
+                if isWarmWithUnknownSerial {
+                    message = "Scanner serial unknown; click Read EEPROM or reconnect scanner"
+                } else if let serial = warmSerial {
+                    message = "No EEPROM archive found for scanner #\(serial); click Read EEPROM or reconnect scanner"
+                } else {
+                    message = "No EEPROM archive found; click Read EEPROM first"
+                }
+                AppLogger.shared.error("calibration aborted: \(message)", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.setStatusText("No EEPROM archive found; click Read EEPROM first")
+                    self?.setStatusText(message)
                 }
                 return
             }
@@ -226,6 +281,8 @@ extension ScannerManager {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
+                self?.setActiveLink(link)
+                defer { self?.setActiveLink(nil) }
                 let logOut: ScanOut = { msg in
                     self?.appendLog(msg)
                 }
@@ -248,6 +305,22 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                     self?.setStatusText("Calibration saved")
                 }
+            } catch ScanError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("calibration failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Calibration failed: \(ScanError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(ScanError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            } catch USBError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("calibration failed: no scanner", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Calibration failed: \(USBError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(USBError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
             } catch {
                 AppLogger.shared.error("calibration failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
@@ -261,6 +334,7 @@ extension ScannerManager {
 
     public func stopActiveOperation() {
         stopFlag.value = true
+        abortActiveImageStream()
         setStatusText("Stopping scanner...")
         AppLogger.shared.warn("stop requested for operation \(operation.rawValue)", category: "usb")
     }
@@ -274,24 +348,41 @@ extension ScannerManager {
         let tracker = opTracker
         tracker.enter()
 
-        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let isWarmWithUnknownSerial = presence.isWarm && connectedWarmSerial == nil
+        let warmSerial = connectedWarmSerial
+        let eepromDir: URL? = isWarmWithUnknownSerial
+            ? nil
+            : RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: warmSerial)
         let flag = self.stopFlag
         let transport = self.transport
         let t0 = Date()
         AppLogger.shared.info("ejectFilm start", category: "usb")
         usbQueue.async { [weak self, tracker] in
+            let activity = Self.beginHardwareActivity(reason: "Pakon film eject")
+            defer { Self.endHardwareActivity(activity) }
+            var sawNoDevice = false
             defer {
+                let forceRefresh = sawNoDevice
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.telemetry.setScanPhase(.idle)
                     self?.operation = .idle
+                    self?.finishOperationAndRefreshIfNeeded(forceRefresh: forceRefresh)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
-                AppLogger.shared.error("ejectFilm aborted: no EEPROM archive", category: "usb")
+                let message: String
+                if isWarmWithUnknownSerial {
+                    message = "Scanner serial unknown; click Read EEPROM or reconnect scanner"
+                } else if let serial = warmSerial {
+                    message = "No EEPROM archive found for scanner #\(serial); click Read EEPROM or reconnect scanner"
+                } else {
+                    message = "No EEPROM archive available for eject"
+                }
+                AppLogger.shared.error("ejectFilm aborted: \(message)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.setStatusText("No EEPROM archive available for eject")
+                    self?.setStatusText(message)
                 }
                 return
             }
@@ -299,6 +390,8 @@ extension ScannerManager {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
+                self?.setActiveLink(link)
+                defer { self?.setActiveLink(nil) }
                 let end = try Transport.transport(link, eeprom: eep, eject: true, limitSeconds: 60.0, timeoutMs: 2000, stop: flag) { msg in
                     self?.appendLog(msg)
                 }
@@ -307,6 +400,22 @@ extension ScannerManager {
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.setStatusText("Eject: \(end.text)")
+                }
+            } catch ScanError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("ejectFilm failed: no scanner", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Eject failed: \(ScanError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(ScanError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            } catch USBError.noDevice {
+                sawNoDevice = true
+                AppLogger.shared.error("ejectFilm failed: no scanner", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Eject failed: \(USBError.noDevice.localizedDescription)")
+                    self?.appendLog("ERROR: \(USBError.noDevice.localizedDescription)")
+                    self?.flushPendingLogs()
                 }
             } catch {
                 AppLogger.shared.error("ejectFilm failed: \(error.localizedDescription)", category: "usb")

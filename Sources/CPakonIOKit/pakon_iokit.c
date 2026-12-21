@@ -10,6 +10,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include <unistd.h>
 
 #define PAKON_VID 0x0F05
 
@@ -28,6 +29,7 @@ struct pakon_usb_handle {
 
     // Async event loop state
     pthread_t async_thread;
+    bool async_starting;
     bool async_running;
     bool async_stopping;
     pthread_mutex_t async_mu;
@@ -102,7 +104,14 @@ static pakon_usb_status_t map_ioreturn(IOReturn kr) {
     if (kr == kIOUSBTransactionTimeout || kr == kIOReturnTimeout) return PAKON_USB_TIMEOUT;
     if (kr == kIOUSBPipeStalled) return PAKON_USB_STALL;
     if (kr == kIOReturnAborted) return PAKON_USB_CANCELLED;
-    if (kr == kIOReturnNoDevice || kr == kIOReturnNotResponding) return PAKON_USB_DISCONNECTED;
+    if (kr == kIOReturnNoDevice ||
+        kr == kIOReturnNotResponding ||
+        kr == kIOReturnNotAttached ||
+        kr == kIOReturnOffline ||
+        kr == kIOReturnNotReady ||
+        kr == kIOReturnNotOpen) {
+        return PAKON_USB_DISCONNECTED;
+    }
     return PAKON_USB_ERROR;
 }
 
@@ -304,16 +313,24 @@ pakon_usb_status_t pakon_usb_open(
         req.bInterfaceProtocol = kIOUSBFindInterfaceDontCare;
         req.bAlternateSetting = kIOUSBFindInterfaceDontCare;
 
-        io_iterator_t intf_iter = IO_OBJECT_NULL;
-        ret = (*h->dev)->CreateInterfaceIterator(h->dev, &req, &intf_iter);
-        if (ret != kIOReturnSuccess) {
-            set_err(err_buf, err_len, "CreateInterfaceIterator failed: 0x%08x", ret);
-            pakon_usb_close(h);
-            return map_ioreturn(ret);
+        io_service_t intf_service = IO_OBJECT_NULL;
+        for (int attempt = 0; attempt < 10; attempt++) {
+            io_iterator_t intf_iter = IO_OBJECT_NULL;
+            ret = (*h->dev)->CreateInterfaceIterator(h->dev, &req, &intf_iter);
+            if (ret != kIOReturnSuccess) {
+                set_err(err_buf, err_len, "CreateInterfaceIterator failed: 0x%08x", ret);
+                pakon_usb_close(h);
+                return map_ioreturn(ret);
+            }
+            intf_service = IOIteratorNext(intf_iter);
+            IOObjectRelease(intf_iter);
+            if (intf_service != IO_OBJECT_NULL) {
+                break;
+            }
+            if (attempt < 9) {
+                usleep(50000);
+            }
         }
-
-        io_service_t intf_service = IOIteratorNext(intf_iter);
-        IOObjectRelease(intf_iter);
         if (intf_service == IO_OBJECT_NULL) {
             set_err(err_buf, err_len, "interface 0 not found");
             pakon_usb_close(h);
@@ -584,20 +601,35 @@ pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, s
     while (h->async_stopping) {
         pthread_cond_wait(&h->async_cv, &h->async_mu);
     }
-    if (h->async_running) {
+    if (h->async_starting || h->async_running) {
+        bool running = h->async_running;
         pthread_mutex_unlock(&h->async_mu);
-        return PAKON_USB_OK;
+        if (running) return PAKON_USB_OK;
+        set_err(err_buf, err_len, "async event loop is already starting");
+        return PAKON_USB_ERROR;
+    }
+    // Preserve async_inflight if orphaned URBs remain from a prior timed-out stop.
+    // Restarting with non-zero inflight URBs would corrupt completion accounting and risk premature teardown.
+    if (h->async_inflight > 0) {
+        size_t orphaned = h->async_inflight;
+        pthread_mutex_unlock(&h->async_mu);
+        set_err(err_buf, err_len, "cannot restart async loop with %zu orphaned in-flight read(s)", orphaned);
+        return PAKON_USB_ERROR;
     }
 
+    h->async_starting = true;
     h->async_ready = false;
     h->async_stop_requested = false;
     h->async_init_ret = kIOReturnSuccess;
     h->async_src = NULL;
-    h->async_inflight = 0;
     h->refcount++; // owned by async_thread_main
     pthread_mutex_unlock(&h->async_mu);
 
     if (pthread_create(&h->async_thread, NULL, async_thread_main, h) != 0) {
+        pthread_mutex_lock(&h->async_mu);
+        h->async_starting = false;
+        pthread_cond_broadcast(&h->async_cv);
+        pthread_mutex_unlock(&h->async_mu);
         handle_release(h);
         set_err(err_buf, err_len, "pthread_create failed");
         return PAKON_USB_ERROR;
@@ -613,6 +645,10 @@ pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, s
 
     if (init_ret != kIOReturnSuccess || !has_src) {
         pthread_join(h->async_thread, NULL);
+        pthread_mutex_lock(&h->async_mu);
+        h->async_starting = false;
+        pthread_cond_broadcast(&h->async_cv);
+        pthread_mutex_unlock(&h->async_mu);
         if (init_ret != kIOReturnSuccess) {
             set_err(err_buf, err_len, "CreateInterfaceAsyncEventSource failed: 0x%08x", init_ret);
             return map_ioreturn(init_ret);
@@ -622,6 +658,8 @@ pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, s
     }
     pthread_mutex_lock(&h->async_mu);
     h->async_running = true;
+    h->async_starting = false;
+    pthread_cond_broadcast(&h->async_cv);
     pthread_mutex_unlock(&h->async_mu);
     return PAKON_USB_OK;
 }
@@ -629,7 +667,7 @@ pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, s
 void pakon_usb_async_stop(pakon_usb_handle_t *h) {
     if (!h) return;
     pthread_mutex_lock(&h->async_mu);
-    while (h->async_stopping) {
+    while (h->async_stopping || h->async_starting) {
         pthread_cond_wait(&h->async_cv, &h->async_mu);
     }
     if (!h->async_running) {
@@ -731,11 +769,14 @@ pakon_usb_status_t pakon_usb_async_read(
     req->buf_ctx = buf_ctx;
 
     pthread_mutex_lock(&h->async_mu);
-    if (!h->intf || !h->async_running || h->async_stop_requested) {
+    if (!h->intf || !h->async_running || h->async_stop_requested || h->async_rl == NULL) {
         bool has_intf = (h->intf != NULL);
+        bool rl_gone = (h->async_running && h->async_rl == NULL);
         pthread_mutex_unlock(&h->async_mu);
         free(req);
-        return has_intf ? PAKON_USB_CANCELLED : PAKON_USB_NO_DEVICE;
+        if (!has_intf) return PAKON_USB_NO_DEVICE;
+        if (rl_gone) return PAKON_USB_DISCONNECTED;
+        return PAKON_USB_CANCELLED;
     }
     IOUSBInterfaceInterface650 **intf = h->intf;
     h->async_inflight++;
@@ -769,6 +810,8 @@ struct pakon_usb_monitor {
     pthread_mutex_t mu;
     pthread_cond_t cv;
     bool ready;
+    bool init_done;
+    bool init_ok;
     bool stop_requested;
     CFRunLoopRef rl;
     IONotificationPortRef port;
@@ -812,6 +855,8 @@ static void *monitor_thread_main(void *arg) {
     m->port = IONotificationPortCreate(kIOMainPortDefault);
     if (!m->port) {
         pthread_mutex_lock(&m->mu);
+        m->init_done = true;
+        m->init_ok = false;
         m->ready = true;
         pthread_cond_broadcast(&m->cv);
         pthread_mutex_unlock(&m->mu);
@@ -825,11 +870,12 @@ static void *monitor_thread_main(void *arg) {
     int vid = PAKON_VID;
     CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid);
 
+    kern_return_t kr_match = kIOReturnError;
     CFMutableDictionaryRef match1 = IOServiceMatching(kIOUSBDeviceClassName);
     if (match1) {
         if (vid_num) {
             CFDictionarySetValue(match1, CFSTR(kUSBVendorID), vid_num);
-            IOServiceAddMatchingNotification(
+            kr_match = IOServiceAddMatchingNotification(
                 m->port, kIOMatchedNotification, match1, drain_iter_and_notify, m, &m->match_iter);
             if (m->match_iter) {
                 io_service_t obj;
@@ -840,11 +886,12 @@ static void *monitor_thread_main(void *arg) {
         }
     }
 
+    kern_return_t kr_term = kIOReturnError;
     CFMutableDictionaryRef match2 = IOServiceMatching(kIOUSBDeviceClassName);
     if (match2) {
         if (vid_num) {
             CFDictionarySetValue(match2, CFSTR(kUSBVendorID), vid_num);
-            IOServiceAddMatchingNotification(
+            kr_term = IOServiceAddMatchingNotification(
                 m->port, kIOTerminatedNotification, match2, drain_iter_and_notify, m, &m->term_iter);
             if (m->term_iter) {
                 io_service_t obj;
@@ -856,6 +903,22 @@ static void *monitor_thread_main(void *arg) {
     }
     if (vid_num) CFRelease(vid_num);
 
+    bool ok = (kr_match == KERN_SUCCESS && kr_term == KERN_SUCCESS &&
+               m->match_iter != IO_OBJECT_NULL && m->term_iter != IO_OBJECT_NULL);
+    if (!ok) {
+        CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
+        if (m->match_iter) { IOObjectRelease(m->match_iter); m->match_iter = IO_OBJECT_NULL; }
+        if (m->term_iter) { IOObjectRelease(m->term_iter); m->term_iter = IO_OBJECT_NULL; }
+        if (m->port) { IONotificationPortDestroy(m->port); m->port = NULL; }
+        pthread_mutex_lock(&m->mu);
+        m->init_done = true;
+        m->init_ok = false;
+        m->ready = true;
+        pthread_cond_broadcast(&m->cv);
+        pthread_mutex_unlock(&m->mu);
+        return NULL;
+    }
+
     CFRunLoopObserverContext obs_ctx = {0, m, NULL, NULL, NULL};
     CFRunLoopObserverRef obs = CFRunLoopObserverCreate(
         kCFAllocatorDefault, kCFRunLoopEntry, false, 0, monitor_rl_entry_observer, &obs_ctx);
@@ -866,6 +929,8 @@ static void *monitor_thread_main(void *arg) {
     pthread_mutex_lock(&m->mu);
     m->rl = rl;
     CFRetain(m->rl);
+    m->init_done = true;
+    m->init_ok = true;
     bool early_stop = m->stop_requested;
     if (!obs || early_stop) {
         m->ready = true;
@@ -913,8 +978,16 @@ pakon_usb_monitor_t *pakon_usb_monitor_start(pakon_hotplug_cb cb, void *ctx) {
         return NULL;
     }
     pthread_mutex_lock(&m->mu);
-    while (!m->ready) pthread_cond_wait(&m->cv, &m->mu);
+    while (!m->ready || !m->init_done) pthread_cond_wait(&m->cv, &m->mu);
+    bool ok = m->init_ok;
     pthread_mutex_unlock(&m->mu);
+    if (!ok) {
+        pthread_join(m->thread, NULL);
+        pthread_mutex_destroy(&m->mu);
+        pthread_cond_destroy(&m->cv);
+        free(m);
+        return NULL;
+    }
     return m;
 }
 

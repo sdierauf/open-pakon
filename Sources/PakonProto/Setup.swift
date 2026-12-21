@@ -46,6 +46,7 @@ public enum SetupError: Error, LocalizedError, Equatable, Sendable {
     case enable(UInt8)
     case afe
     case motorSpeed(UInt16)
+    case pixelWindow(start: UInt16, end: UInt16, dualTap: Bool)
     case unsafe(Int)
 
     public var errorDescription: String? {
@@ -57,6 +58,8 @@ public enum SetupError: Error, LocalizedError, Equatable, Sendable {
         case .enable(let e): return String(format: "LED enable 0x%x has unknown bits", e)
         case .afe: return "A/D gain or offset out of range"
         case .motorSpeed(let s): return "motor speed \(s) outside the board range"
+        case .pixelWindow(let start, let end, let dualTap):
+            return "CCD pixel window \(start)..\(end) out of range (dualTap: \(dualTap))"
         case .unsafe(let i): return "frame \(i) is unsafe to send"
         }
     }
@@ -78,8 +81,7 @@ public struct FrameSeq: Equatable, Sendable {
 
     public func checkSafe() throws {
         for (i, f) in frames.enumerated() {
-            let isBoot = BusAddress(rawValue: f.addr)?.isBootloader ?? false
-            if f.count == 0 || isBoot {
+            if !f.isSafeOutbound(allowBootloaderProbe: false) {
                 throw SetupError.unsafe(i)
             }
         }
@@ -201,7 +203,9 @@ public enum Setup {
 
     public static func pixelWindow(eepromOffset: UInt16, dualTap: Bool) -> (UInt16, UInt16) {
         let start: UInt16 = dualTap ? 3 : 6
-        let end = eepromOffset &+ (dualTap ? 1000 : 2000)
+        let height: UInt32 = dualTap ? 1000 : 2000
+        let sum = UInt32(eepromOffset) + height
+        let end = UInt16(min(sum, UInt32(UInt16.max)))
         return (start, end)
     }
 
@@ -218,6 +222,14 @@ public enum Setup {
         default: throw SetupError.unknownMode(base: base)
         }
         let dualTap = (base == 4)
+        let minStart: UInt16 = dualTap ? 3 : 6
+        let height: UInt32 = dualTap ? 1000 : 2000
+        let maxEnd: UInt32 = dualTap ? 0x0424 : 0x0848
+        let end32 = UInt32(eepromOffset) + height
+        if eepromOffset < minStart || end32 > maxEnd || end32 <= UInt32(minStart) {
+            let clampedEnd = UInt16(min(end32, UInt32(UInt16.max)))
+            throw SetupError.pixelWindow(start: eepromOffset, end: clampedEnd, dualTap: dualTap)
+        }
         let (ps, pe) = pixelWindow(eepromOffset: eepromOffset, dualTap: dualTap)
         return ScanMode(trigger: trigger, ir: ir, dualTap: dualTap, integration: integration, pixelStart: ps, pixelEnd: pe, low89: base == 8 ? 1 : 0)
     }
@@ -284,6 +296,11 @@ public enum Setup {
     public static func configure(_ seq: inout FrameSeq, state st: inout SetupState, mode: ScanMode) throws {
         if mode.integration > 0x0FFD {
             throw SetupError.integration(mode.integration)
+        }
+        let minStart: UInt16 = mode.dualTap ? 3 : 6
+        let maxEnd: UInt16 = mode.dualTap ? 0x0424 : 0x0848
+        if mode.pixelStart < minStart || mode.pixelEnd <= mode.pixelStart || mode.pixelEnd > maxEnd {
+            throw SetupError.pixelWindow(start: mode.pixelStart, end: mode.pixelEnd, dualTap: mode.dualTap)
         }
         let low = st.low
         let scn = st.scn
@@ -458,7 +475,7 @@ public enum Setup {
 
     public static func eventParse(_ reply: Frame, addr: UInt8) -> UInt8? {
         let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count >= 3, d[0] == addr, (d[1] & 0x80) != 0 else {
+        guard reply.rawType == PacketType.read.rawValue, d.count == 3, d[0] == addr, (d[1] & 0x80) != 0 else {
             return nil
         }
         return d[2]
@@ -485,13 +502,13 @@ public enum Setup {
 
     public static func lampFlagsParse(_ reply: Frame, low: UInt8) -> UInt8? {
         let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count >= 3, d[0] == low else { return nil }
+        guard reply.rawType == PacketType.read.rawValue, d.count == 3, d[0] == low else { return nil }
         return d[2]
     }
 
     public static func lampTempsParse(_ reply: Frame, low: UInt8) -> (Double, Double)? {
         let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count >= 6, d[0] == low else { return nil }
+        guard reply.rawType == PacketType.read.rawValue, d.count == 6, d[0] == low else { return nil }
         func temp(_ i: Int) -> Double {
             let raw = Int16(bitPattern: UInt16(d[i]) | (UInt16(d[i + 1]) << 8))
             return Double(raw) / 16.0

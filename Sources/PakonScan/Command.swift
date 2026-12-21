@@ -29,24 +29,16 @@ public enum ScanCommand {
     public static let lampSteadyReads = 10
     public static let lampSteadySpan: Double = 0.25
 
-    private static func isBootloader(_ a: UInt8) -> Bool {
-        BusAddress(rawValue: a)?.isBootloader ?? false
-    }
-
-    private static func isPresenceProbe(_ f: Frame) -> Bool {
-        f.rawType == PacketType.command.rawValue && f.data == [f.addr, 0x00, 0x00]
-    }
-
     @discardableResult
     public static func cmd(_ link: PakonLink, frame f: Frame, reply: Bool, timeoutMs: UInt32) throws -> Frame? {
-        if f.rawType == 0 {
-            throw ScanError.param("frame type 0")
-        }
-        if f.count == 0 {
-            throw ScanError.param("empty frame")
-        }
-        if isBootloader(f.addr) && !isPresenceProbe(f) {
-            throw ScanError.param(String(format: "refused bootloader address 0x%02x", f.addr))
+        guard f.isSafeOutbound(allowBootloaderProbe: true) else {
+            if f.rawType == 0 {
+                throw ScanError.param("frame type 0")
+            }
+            if f.count == 0 {
+                throw ScanError.param("empty frame")
+            }
+            throw ScanError.param(String(format: "refused frame type 0x%02x to address 0x%02x", f.rawType, f.addr))
         }
         let wire = f.toData()
         let sent = try link.sendCmd(wire, timeoutMs: timeoutMs)
@@ -66,10 +58,36 @@ public enum ScanCommand {
         try cmd(link, frame: f, reply: true, timeoutMs: timeoutMs)!
     }
 
+    public static func drainPendingReplies(_ link: PakonLink, timeoutMs: UInt32 = 25, maxPackets: Int = 8) {
+        var discarded = 0
+        for _ in 0..<maxPackets {
+            do {
+                let raw = try link.recvCmd(maxLength: pakonPacketSize, timeoutMs: timeoutMs)
+                discarded += 1
+                let hex = raw.map { String(format: "%02x", $0) }.joined(separator: " ")
+                ScanLogger.log(1, "drain: discarded stale reply (\(raw.count) B): \(hex)")
+            } catch {
+                break
+            }
+        }
+        if discarded > 0 {
+            ScanLogger.log(1, "drain: discarded \(discarded) stale reply packet(s)")
+        }
+    }
+
     public static func bridgeOpen(_ link: PakonLink, timeoutMs: UInt32) {
         let t = min(timeoutMs, 200)
-        _ = try? cmd(link, frame: Frame(type: .command, data: [hostAddr, 0x00, 0x85]), reply: true, timeoutMs: t)
-        _ = try? cmd(link, frame: Frame(type: .write, data: [hostAddr, 0x01, 0x8F, 0x00]), reply: true, timeoutMs: t)
+        for frame in [
+            try! Frame(type: .command, data: [hostAddr, 0x00, 0x85]),
+            try! Frame(type: .write, data: [hostAddr, 0x01, 0x8F, 0x00]),
+        ] {
+            do {
+                _ = try cmd(link, frame: frame, reply: true, timeoutMs: t)
+            } catch ScanError.timeout {
+                drainPendingReplies(link, timeoutMs: 25, maxPackets: 4)
+            } catch {
+            }
+        }
     }
 
     public static func probePic(_ link: PakonLink, addr: UInt8, timeoutMs: UInt32) -> PicState {
@@ -114,24 +132,53 @@ public enum ScanCommand {
 
         var last: UInt8 = 0
         for t in 1...replyTries {
-            let r = try cmdReply(link, frame: f, timeoutMs: timeoutMs)
+            let r: Frame
+            do {
+                r = try cmdReply(link, frame: f, timeoutMs: timeoutMs)
+            } catch ScanError.timeout {
+                drainPendingReplies(link)
+                if t == replyTries {
+                    throw ScanError.timeout
+                }
+                ScanLogger.log(1, String(format: "frame to 0x%02x: timeout, retry %d", addr, t))
+                Thread.sleep(forTimeInterval: 0.01)
+                continue
+            } catch ScanError.stall {
+                drainPendingReplies(link)
+                if t == replyTries {
+                    throw ScanError.stall
+                }
+                ScanLogger.log(1, String(format: "frame to 0x%02x: stall, retry %d", addr, t))
+                Thread.sleep(forTimeInterval: 0.01)
+                continue
+            }
             guard r.count >= 2, r.addr == addr else {
+                drainPendingReplies(link)
                 throw ScanError.proto(String(format: "frame to 0x%02x: reply %@", addr, String(describing: r)))
             }
             let st = r.data[1]
             last = st
             if f.rawType == PacketType.read.rawValue {
                 guard r.rawType == PacketType.read.rawValue else {
+                    drainPendingReplies(link)
                     throw ScanError.proto(String(format: "read 0x%02x: reply %@", addr, String(describing: r)))
                 }
                 if flagsError(addr: addr, flags: st) {
                     throw ScanError.status(st)
                 }
                 if (st & 0x11) == 0 {
+                    if f.data.count >= 2 {
+                        let expectedLen = 2 + Int(f.data[1])
+                        guard r.data.count == expectedLen else {
+                            drainPendingReplies(link)
+                            throw ScanError.proto(String(format: "read 0x%02x: expected %d bytes, got %d", addr, expectedLen, r.data.count))
+                        }
+                    }
                     return r
                 }
             } else {
                 guard r.rawType == PacketType.response.rawValue else {
+                    drainPendingReplies(link)
                     throw ScanError.proto(String(format: "frame to 0x%02x: reply %@", addr, String(describing: r)))
                 }
                 if st == psSuccess || st == psSuccess8 {
@@ -142,6 +189,9 @@ public enum ScanCommand {
                 }
             }
             ScanLogger.log(1, String(format: "frame to 0x%02x: status 0x%02x, retry %d", addr, st, t))
+            if t < replyTries {
+                Thread.sleep(forTimeInterval: 0.005)
+            }
         }
         throw ScanError.status(last)
     }
@@ -167,7 +217,7 @@ public enum ScanCommand {
         } catch {
             throw ScanError.param(error.localizedDescription)
         }
-        if seq.frames.contains(where: { $0.rawType == 0 || $0.count == 0 || isBootloader($0.addr) }) {
+        if seq.frames.contains(where: { !$0.isSafeOutbound(allowBootloaderProbe: false) }) {
             throw ScanError.param("unsafe frame in sequence")
         }
         for i in 0..<seq.count {

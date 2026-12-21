@@ -95,4 +95,235 @@ struct USBTests {
         stream.stop()
         stream.stop() // idempotent
     }
+
+    @Test("loadFirmwarePakfwFile rejects invalid .pakfw before touching USB")
+    func loadFirmwarePakfwFileRejectsInvalidBeforeUSB() throws {
+        let tmpDir = FileManager.default.temporaryDirectory
+        let cases: [(String, String)] = [
+            ("empty", ""),
+            ("missing-personality", "40 a0 7f92 0000 0001 01\n"),
+            ("bad-hex", "40 a0 7f92 0000 0001 zz\n40 a4 00a1 0000 0000\nc0 a9 0000 0000 0008\n"),
+            ("vendor-a2", "40 a2 0000 0000 0001 00\n40 a4 00a1 0000 0000\nc0 a9 0000 0000 0008\n"),
+        ]
+        for (name, content) in cases {
+            let url = tmpDir.appendingPathComponent("pakon-invalid-\(name)-\(UUID().uuidString).pakfw")
+            defer { try? FileManager.default.removeItem(at: url) }
+            try content.write(to: url, atomically: true, encoding: .utf8)
+            do {
+                try USBDevice.loadFirmwarePakfwFile(url)
+                Issue.record("Expected loadFirmwarePakfwFile to throw for case '\(name)'")
+            } catch let e as USBError {
+                if case .firmware = e {
+                    // Expected: rejected during strict parsing before touching USB.
+                } else {
+                    Issue.record("Expected USBError.firmware for case '\(name)', got \(e)")
+                }
+            }
+        }
+    }
+
+    @Test("USBError.cancelled is distinct from USBError.timeout")
+    func usbErrorCancelledDistinctFromTimeout() {
+        #expect(USBError.cancelled != USBError.timeout)
+        #expect(USBError.cancelled.localizedDescription != USBError.timeout.localizedDescription)
+    }
+
+    @Test("RingStream enforces deadline on continuous zero-length packets")
+    func ringStreamZLPDeadline() throws {
+        final class ZLPPipe: AsyncBulkPipe, @unchecked Sendable {
+            let maxPacketSize: Int = 512
+            private let lock = NSLock()
+            private var stopped = false
+            private let queue = DispatchQueue(label: "pakon.test.zlp-pipe")
+            func startAsync() throws {}
+            func stopAsync() {
+                lock.lock()
+                stopped = true
+                lock.unlock()
+            }
+            func abortPipe() { stopAsync() }
+            func clearHalt() {}
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+                lock.lock()
+                let isStopped = stopped
+                lock.unlock()
+                if isStopped { return .cancelled }
+                queue.asyncAfter(deadline: .now() + .milliseconds(5)) {
+                    onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: nil, actualLength: 0))
+                }
+                return nil
+            }
+        }
+        let pipe = ZLPPipe()
+        let stream = try RingStream(pipe: pipe, chunkSize: 512, depth: 1)
+        defer { stream.stop() }
+        var buf = [UInt8](repeating: 0, count: 512)
+        let start = Date()
+        #expect(throws: USBError.timeout) {
+            _ = try buf.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 80) }
+        }
+        #expect(Date().timeIntervalSince(start) < 2.0)
+    }
+
+    @Test("RingStream propagates submitRead .noDevice error immediately")
+    func ringStreamResubmitErrorPropagates() throws {
+        final class FailResubmitPipe: AsyncBulkPipe, @unchecked Sendable {
+            let maxPacketSize: Int = 512
+            private let lock = NSLock()
+            private var submissions = 0
+            private let queue = DispatchQueue(label: "pakon.test.fail-resubmit")
+            func startAsync() throws {}
+            func stopAsync() {}
+            func abortPipe() {}
+            func clearHalt() {}
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+                lock.lock()
+                submissions += 1
+                let count = submissions
+                lock.unlock()
+                if count == 1 {
+                    // Deliver empty timeout so RingStream tries to resubmit immediately with actual == 0
+                    queue.async {
+                        onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: .timeout, actualLength: 0))
+                    }
+                    return nil
+                }
+                return .noDevice
+            }
+        }
+        let pipe = FailResubmitPipe()
+        let stream = try RingStream(pipe: pipe, chunkSize: 512, depth: 1)
+        defer { stream.stop() }
+        var buf = [UInt8](repeating: 0, count: 512)
+        #expect(throws: USBError.noDevice) {
+            _ = try buf.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+        }
+    }
+
+    @Test("RingStream discards stale completion from pre-drain epoch")
+    func ringStreamEpochDiscardsStaleCompletion() throws {
+        final class EpochPipe: AsyncBulkPipe, @unchecked Sendable {
+            let maxPacketSize: Int = 512
+            private let lock = NSLock()
+            private var submissions = 0
+            private var staleCallback: ((AsyncReadCompletion) -> Void)?
+            private let queue = DispatchQueue(label: "pakon.test.epoch-pipe")
+            func startAsync() throws {}
+            func stopAsync() {}
+            func abortPipe() {}
+            func clearHalt() {}
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+                lock.lock()
+                submissions += 1
+                let count = submissions
+                lock.unlock()
+                if count == 1 {
+                    // First URB stalls with 0 bytes so drainPending() runs and increments generation
+                    queue.async {
+                        onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: .stall, actualLength: 0))
+                    }
+                    return nil
+                }
+                if count == 2 {
+                    // Capture callback and fire it later as a stale pre-drain/old-gen completion
+                    staleCallback = onComplete
+                    queue.asyncAfter(deadline: .now() + .milliseconds(10)) {
+                        pointer.update(repeating: 0xAA, count: 8)
+                        onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: .stall, actualLength: 0))
+                    }
+                    return nil
+                }
+                queue.asyncAfter(deadline: .now() + .milliseconds(25)) {
+                    pointer.update(repeating: 0x42, count: 16)
+                    onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: nil, actualLength: 16))
+                }
+                return nil
+            }
+            func fireStale() {
+                staleCallback?(AsyncReadCompletion(bufferIndex: 0, status: .noDevice, actualLength: 0))
+            }
+        }
+        let pipe = EpochPipe()
+        let stream = try RingStream(pipe: pipe, chunkSize: 512, depth: 1)
+        defer { stream.stop() }
+        var buf = [UInt8](repeating: 0, count: 64)
+        #expect(throws: USBError.stall) {
+            _ = try buf.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+        }
+        // Second read triggers another stall -> drainPending() bumps epoch again
+        #expect(throws: USBError.stall) {
+            _ = try buf.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+        }
+        // Late callback from generation 1 must be ignored
+        pipe.fireStale()
+        let n = try buf.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+        #expect(n == 16)
+        #expect(Array(buf[0..<16]) == [UInt8](repeating: 0x42, count: 16))
+    }
+
+    @Test("RingStream copies stall leftover into owned buffer safe across slot recycle")
+    func ringStreamStallLeftoverSurvivesBufferOverwrite() throws {
+        final class StallOverwritePipe: AsyncBulkPipe, @unchecked Sendable {
+            let maxPacketSize: Int = 512
+            private let lock = NSLock()
+            private var savedPtr: UnsafeMutablePointer<UInt8>?
+            private var submissions = 0
+            private let queue = DispatchQueue(label: "pakon.test.stall-overwrite")
+            func startAsync() throws {}
+            func stopAsync() {}
+            func abortPipe() {
+                lock.lock()
+                let ptr = savedPtr
+                lock.unlock()
+                // Simulate DMA recycling / overwriting the slot buffer during drainPending()
+                ptr?.update(repeating: 0xEE, count: 32)
+            }
+            func clearHalt() {}
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+                lock.lock()
+                submissions += 1
+                let count = submissions
+                savedPtr = pointer
+                lock.unlock()
+                if count == 1 {
+                    let payload: [UInt8] = Array(10..<30) // 20 bytes
+                    payload.withUnsafeBytes { memcpy(pointer, $0.baseAddress!, payload.count) }
+                    queue.async {
+                        onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: .stall, actualLength: payload.count))
+                    }
+                    return nil
+                }
+                return nil
+            }
+        }
+        let pipe = StallOverwritePipe()
+        let stream = try RingStream(pipe: pipe, chunkSize: 512, depth: 1)
+        defer { stream.stop() }
+        var buf1 = [UInt8](repeating: 0, count: 8)
+        let n1 = try buf1.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+        #expect(n1 == 8)
+        #expect(buf1 == Array(10..<18))
+        var buf2 = [UInt8](repeating: 0, count: 32)
+        let n2 = try buf2.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+        #expect(n2 == 12)
+        #expect(Array(buf2[0..<12]) == Array(18..<30))
+        #expect(throws: USBError.stall) {
+            _ = try buf2.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+        }
+    }
+
+    @Test("waitForWarm predicate excludes pre-existing warm devices and ignores cold devices")
+    func warmDeviceKeyExclusionPredicate() {
+        let cold = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, bus: "0x00100000", address: 2, devClass: 0, version: 0)
+        let warm1 = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.warmPid, bus: "0x00100000", address: 3, devClass: 0, version: 0)
+        let warm2 = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.warmPid, bus: "0x00200000", address: 4, devClass: 0, version: 0)
+        let f235 = DevInfo(vid: PakonUSBIDs.vid, pid: 0x35F2, bus: "0x00300000", address: 5, devClass: 0, version: 0)
+
+        let preExisting = USBDevice.warmDeviceKeys(in: [cold, warm1, f235])
+        #expect(preExisting == Set(["0x00100000:3"]))
+        #expect(!USBDevice.hasNewWarmDevice(in: [cold, warm1, f235], excludingKeys: preExisting))
+        #expect(USBDevice.hasNewWarmDevice(in: [warm1, warm2], excludingKeys: preExisting))
+        #expect(USBDevice.hasNewWarmDevice(in: [warm1], excludingKeys: []))
+        #expect(!USBDevice.hasNewWarmDevice(in: [cold, f235], excludingKeys: []))
+    }
 }

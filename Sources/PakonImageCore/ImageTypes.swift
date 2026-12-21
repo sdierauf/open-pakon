@@ -99,12 +99,10 @@ public struct RollEnv: Sendable {
             return []
         }
         return entries.filter { u in
+            guard !u.lastPathComponent.hasPrefix(".") else { return false }
             let isDir = (try? u.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) ?? false
             guard isDir else { return false }
-            let fm = FileManager.default
-            return fm.fileExists(atPath: u.appendingPathComponent("eeprom_0x52_sectionA_primary.bin").path)
-                || fm.fileExists(atPath: u.appendingPathComponent("eeprom_0x52_sectionA_backup.bin").path)
-                || fm.fileExists(atPath: u.appendingPathComponent("0.bin").path)
+            return EepromLayout.decode(EepromLayout.loadDir(u)).decodable
         }.sorted { $0.lastPathComponent > $1.lastPathComponent }
     }
 
@@ -118,9 +116,8 @@ public struct RollEnv: Sendable {
     public static func findEepromDir(eepromRoot: URL, connectedSerial: UInt64? = nil) -> URL? {
         let dirs = archives(in: eepromRoot)
         guard !dirs.isEmpty else { return nil }
-        if let serial = connectedSerial,
-           let matched = dirs.first(where: { archiveSerial(of: $0) == serial }) {
-            return matched
+        if let serial = connectedSerial {
+            return dirs.first(where: { archiveSerial(of: $0) == serial })
         }
         return dirs.first
     }
