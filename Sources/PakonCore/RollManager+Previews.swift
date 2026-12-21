@@ -573,12 +573,14 @@ extension RollManager {
     }
 
     public func applyEditToSelection(_ mutate: (inout FrameEdit) -> Void) {
-        applyEditToSelectionImpl(clearNudgeCoalesce: true, mutate)
+        _ = applyEditToSelectionImpl(clearNudgeCoalesce: true, mutate)
     }
 
-    func applyEditToSelectionImpl(clearNudgeCoalesce: Bool, _ mutate: (inout FrameEdit) -> Void) {
+    @discardableResult
+    func applyEditToSelectionImpl(clearNudgeCoalesce: Bool, _ mutate: (inout FrameEdit) -> Void) -> Bool {
         if clearNudgeCoalesce {
             lastNudgeUndoField = nil
+            lastNudgeUndoSelection = []
             lastNudgeUndoTime = nil
         }
         var edits = frameEdits
@@ -621,6 +623,7 @@ extension RollManager {
         if invalidatedOriginal && showOriginal {
             ensureOriginalPreviewsLoaded()
         }
+        return editsChanged
     }
 
     public func resetSelectedEdits() {

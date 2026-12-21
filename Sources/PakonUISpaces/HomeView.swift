@@ -18,12 +18,14 @@ public struct HomeView: View {
     @ObservedObject var app: AppState
     @ObservedObject private var scanner: ScannerManager
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var export: RollExportStore
     @StateObject private var local = HomeLocalState()
 
     public init(app: AppState) {
         self.app = app
         self._scanner = ObservedObject(wrappedValue: app.scanner)
         self._roll = ObservedObject(wrappedValue: app.roll)
+        self._export = ObservedObject(wrappedValue: app.roll.export)
     }
 
     private var scannerDotColor: Color {
@@ -373,7 +375,7 @@ public struct HomeView: View {
                         Spacer(minLength: 12)
 
                         HStack(spacing: 8) {
-                            BrutalButton("Close", kind: .ghost, disabled: roll.isBusy || roll.export.isExporting) {
+                            BrutalButton("Close", kind: .ghost, disabled: roll.isBusy || export.isExporting) {
                                 app.closeActiveRoll()
                             }
                             .help("Close the active roll")

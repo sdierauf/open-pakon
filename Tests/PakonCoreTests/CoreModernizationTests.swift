@@ -530,5 +530,77 @@ struct CoreModernizationTests {
         roll.openPlanarFolder(emptyDir)
         #expect(roll.openedURL == rawURL)
         #expect(roll.lastError == nil)
+
+        // 4. Cross-frame nudge must NOT coalesce across different frames
+        roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 100, c1: 120),
+            FrameBox(r0: 100, c0: 0, r1: 200, c1: 120)
+        ]
+        roll.frameEdits = [FrameEdit(), FrameEdit()]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.nudgeSelectedFrames(field: .density, delta: 25)
+        roll.selectedFrameIndices = [1]
+        roll.primarySelectedFrameIndex = 1
+        roll.nudgeSelectedFrames(field: .density, delta: 25)
+        roll.undoAdjust()
+        #expect(roll.frameEdits[0].adjust.brightness == 25)
+        #expect(roll.frameEdits[1].adjust.brightness == 0)
+        roll.undoAdjust()
+        #expect(roll.frameEdits[0].adjust.brightness == 0)
+
+        // 5. Clamped no-op nudge must NOT suppress undo for an immediate reverse nudge
+        let app2 = AppState(paths: paths, configureSharedLogger: false)
+        let r2 = app2.roll
+        r2.boxes = [FrameBox(r0: 0, c0: 0, r1: 100, c1: 120)]
+        var maxEdit = FrameEdit()
+        maxEdit.adjust.brightness = 500
+        r2.frameEdits = [maxEdit]
+        r2.selectedFrameIndices = [0]
+        r2.primarySelectedFrameIndex = 0
+        r2.nudgeSelectedFrames(field: .density, delta: 25) // clamped no-op
+        #expect(!r2.canUndoAdjust)
+        r2.nudgeSelectedFrames(field: .density, delta: -25) // reverse nudge
+        #expect(r2.frameEdits[0].adjust.brightness == 475)
+        #expect(r2.canUndoAdjust)
+        r2.undoAdjust()
+        #expect(r2.frameEdits[0].adjust.brightness == 500)
+
+        // 6. reframeForFormat reverts format on autoframe failure (missing ribbon)
+        let badRaw = paths.defaultWorkDir.appendingPathComponent("missing-ribbon.raw")
+        try Data(repeating: 0, count: 16).write(to: badRaw)
+        r2.applyMockState(
+            openedURL: badRaw,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("does_not_exist.npy"),
+                ir: false,
+                rows: 200,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 200,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[10, 0, 190, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("missing_preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 10, c0: 0, r1: 190, c1: 120)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:],
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil
+        )
+        r2.format = .full
+        r2.reframeForFormat(.pano)
+        let revDeadline = Date().addingTimeInterval(5.0)
+        while Date() < revDeadline && r2.isBusy {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(!r2.isBusy)
+        #expect(r2.format == .full)
+        #expect(r2.lastError != nil)
     }
 }

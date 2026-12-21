@@ -543,6 +543,7 @@ public final class RollManager: ObservableObject {
     var continuousEditDepth: Int = 0
     var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
     var lastNudgeUndoField: AdjustField?
+    var lastNudgeUndoSelection: Set<Int> = []
     var lastNudgeUndoTime: Date?
 
     var prescanCancelFlag: AtomicFlag?
@@ -660,6 +661,7 @@ public final class RollManager: ObservableObject {
         continuousEditDepth = 0
         pendingContinuousAdjustSnapshot = nil
         lastNudgeUndoField = nil
+        lastNudgeUndoSelection = []
         lastNudgeUndoTime = nil
         syncUndoAvailability()
     }

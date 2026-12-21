@@ -68,11 +68,13 @@ public struct FramesView: View {
     @Environment(\.brutalPalette) var palette
     let app: AppState
     @ObservedObject var roll: RollManager
+    @ObservedObject var export: RollExportStore
     @StateObject var local = FramesLocalState()
 
     public init(app: AppState) {
         self.app = app
         self._roll = ObservedObject(wrappedValue: app.roll)
+        self._export = ObservedObject(wrappedValue: app.roll.export)
     }
 
     var boxes: [FrameBox] { roll.boxes }
@@ -211,27 +213,32 @@ public struct FramesView: View {
                 }
 
                 BrutalButton("Undo", kind: .ghost, disabled: !roll.canUndoFrames || roll.isBusy) {
+                    local.clearPendingNudge()
                     roll.undoFrames()
                 }
                 .help("Undo frame crop change (⌘Z)")
 
                 BrutalButton("Redo", kind: .ghost, disabled: !roll.canRedoFrames || roll.isBusy) {
+                    local.clearPendingNudge()
                     roll.redoFrames()
                 }
                 .help("Redo frame crop change (⇧⌘Z)")
 
-                BrutalButton("Auto-Frame", disabled: roll.isBusy || meta == nil || roll.isPlanarRoll) {
+                BrutalButton("Auto-Frame", disabled: roll.isBusy || export.isExporting || meta == nil || roll.isPlanarRoll) {
                     guard confirmDestructiveReframe(title: "Re-run Auto-Frame?", detail: "This replaces current frame crops and resets any existing Adjust grades for this roll. You can undo in Frames with ⌘Z.") else { return }
+                    local.clearPendingNudge()
                     roll.autoframeBoxes()
                 }
                 .help(roll.isPlanarRoll ? "Auto-Frame is disabled for pre-cropped planar folders" : "Re-detect frame boundaries (resets grades; undoable with ⌘Z)")
 
                 BrutalButton("+ Add", disabled: roll.isBusy || meta == nil) {
+                    local.clearPendingNudge()
                     roll.addDefaultBox()
                 }
                 .help("Add a new frame crop box")
 
                 BrutalButton("Delete", kind: .danger, disabled: roll.selectedBoxID == nil || roll.isBusy) {
+                    local.clearPendingNudge()
                     roll.deleteSelectedBox()
                 }
                 .help("Delete selected frame crop box (⌫)")
@@ -272,7 +279,7 @@ public struct FramesView: View {
                         compact: true
                     )
                     .frame(width: 216)
-                    .disabled(roll.isBusy || meta == nil)
+                    .disabled(roll.isBusy || export.isExporting || meta == nil)
                 }
                 .fixedSize()
 
@@ -301,7 +308,7 @@ public struct FramesView: View {
                         compact: true
                     )
                     .frame(width: 228)
-                    .disabled(roll.isBusy || meta == nil || roll.isPlanarRoll)
+                    .disabled(roll.isBusy || export.isExporting || meta == nil || roll.isPlanarRoll)
                 }
                 .fixedSize()
 
@@ -312,6 +319,7 @@ public struct FramesView: View {
                         .lineLimit(1)
                         .fixedSize()
                     BrutalButton("−", kind: .ghost, disabled: roll.isBusy || meta == nil || roll.rollEdgeInset <= 0) {
+                        local.clearPendingNudge()
                         let step = NSEvent.modifierFlags.contains(.option) ? 5 : 1
                         roll.applyRollEdgeInset(max(0, roll.rollEdgeInset - step))
                     }
@@ -322,6 +330,7 @@ public struct FramesView: View {
                         .foregroundColor(palette.ink)
                         .frame(width: 44)
                     BrutalButton("+", kind: .ghost, disabled: roll.isBusy || meta == nil || roll.rollEdgeInset >= 40) {
+                        local.clearPendingNudge()
                         let step = NSEvent.modifierFlags.contains(.option) ? 5 : 1
                         roll.applyRollEdgeInset(min(40, roll.rollEdgeInset + step))
                     }

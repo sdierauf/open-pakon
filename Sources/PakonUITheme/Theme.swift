@@ -367,6 +367,12 @@ public struct BrutalButton: View {
     }
 }
 
+private struct BrutalNoDimButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
 public struct BrutalSegmentedControl<Option: Hashable>: View {
     @Environment(\.brutalPalette) private var palette
     @Environment(\.isEnabled) private var isEnabled
@@ -386,31 +392,24 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
                 let isSelected = selection == item.0
                 let bg: Color = isEnabled
                     ? (isSelected ? palette.accent : palette.surface)
-                    : (isSelected ? palette.surface : palette.paper)
+                    : (isSelected ? palette.accent.opacity(0.32) : palette.paper)
                 let fg: Color = isEnabled
                     ? (isSelected ? palette.accentInk : palette.ink)
-                    : (isSelected ? palette.ink.opacity(0.70) : palette.muted)
+                    : (isSelected ? palette.ink : palette.muted.opacity(0.65))
                 Button {
                     selection = item.0
                 } label: {
                     Text(item.1)
-                        .font(.system(size: compact ? 11 : 12, weight: .semibold))
+                        .font(.system(size: compact ? 11 : 12, weight: isSelected ? .bold : .semibold))
                         .foregroundColor(fg)
                         .lineLimit(1)
                         .padding(.horizontal, compact ? 8 : 11)
                         .padding(.vertical, compact ? 5 : 6)
                         .frame(maxWidth: .infinity)
                         .background(bg)
-                        .overlay(alignment: .bottom) {
-                            if !isEnabled && isSelected {
-                                Rectangle()
-                                    .fill(palette.tab)
-                                    .frame(height: 2)
-                            }
-                        }
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BrutalNoDimButtonStyle())
                 .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .transaction { $0.animation = nil }
 

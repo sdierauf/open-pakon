@@ -45,6 +45,7 @@ extension RollManager {
     func pushAdjustUndo(_ snap: AdjustUndoSnapshot, clearNudgeCoalesce: Bool = true) {
         if clearNudgeCoalesce {
             lastNudgeUndoField = nil
+            lastNudgeUndoSelection = []
             lastNudgeUndoTime = nil
         }
         if adjustUndoStack.count >= Self.maxUndoDepth {
@@ -152,6 +153,7 @@ extension RollManager {
     public func undoAdjust() {
         guard let snap = adjustUndoStack.popLast() else { return }
         lastNudgeUndoField = nil
+        lastNudgeUndoSelection = []
         lastNudgeUndoTime = nil
         let redoSnap = currentAdjustSnapshot()
         if adjustRedoStack.count >= Self.maxUndoDepth {
@@ -165,6 +167,7 @@ extension RollManager {
     public func redoAdjust() {
         guard let snap = adjustRedoStack.popLast() else { return }
         lastNudgeUndoField = nil
+        lastNudgeUndoSelection = []
         lastNudgeUndoTime = nil
         let undoSnap = currentAdjustSnapshot()
         if adjustUndoStack.count >= Self.maxUndoDepth {
@@ -249,20 +252,27 @@ extension RollManager {
     public func nudgeSelectedFrames(field: AdjustField, delta: Int) {
         guard delta != 0 else { return }
         let now = Date()
-        let shouldCoalesce = (lastNudgeUndoField == field)
+        let selection = selectedFrameIndices
+        let shouldCoalesce = !adjustUndoStack.isEmpty
+            && (lastNudgeUndoField == field)
+            && (lastNudgeUndoSelection == selection)
             && (lastNudgeUndoTime.map { now.timeIntervalSince($0) < 0.6 } ?? false)
-        lastNudgeUndoField = field
-        lastNudgeUndoTime = now
+        let changed: Bool
         if shouldCoalesce {
             continuousEditDepth += 1
             defer { continuousEditDepth -= 1 }
-            applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
+            changed = applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
                 AdjustFieldOps.nudge(field, by: delta, in: &edit)
             }
         } else {
-            applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
+            changed = applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
                 AdjustFieldOps.nudge(field, by: delta, in: &edit)
             }
+        }
+        if changed {
+            lastNudgeUndoField = field
+            lastNudgeUndoSelection = selection
+            lastNudgeUndoTime = now
         }
     }
 
