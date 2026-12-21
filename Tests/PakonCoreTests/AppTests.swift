@@ -393,9 +393,10 @@ struct AppTests {
         #expect(app.roll.selectedFrameIndices == Set([0]))
         #expect(app.roll.primarySelectedFrameIndex == 0)
 
+        // Command-clicking the sole remaining selected frame keeps it selected (prevents empty-selection dead-end).
         app.roll.selectFrame(index: 0, shift: false, command: true)
-        #expect(app.roll.selectedFrameIndices.isEmpty)
-        #expect(app.roll.primarySelectedFrameIndex == nil)
+        #expect(app.roll.selectedFrameIndices == Set([0]))
+        #expect(app.roll.primarySelectedFrameIndex == 0)
     }
 
     @Test("addDefaultBox and deleteSelectedBox preserve other frames' edits")

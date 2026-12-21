@@ -564,10 +564,23 @@ extension RollManager {
                 tasteBias: tasteBias
             )
 
-            var renderedCandidates: [AutoGrade.RingAroundCandidate] = []
-            renderedCandidates.reserveCapacity(specs.count)
-            for spec in specs {
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self,
+                          self.rollSessionGen == sessionGen,
+                          runtime.ringAroundGen.current() == gen,
+                          self.previewer === prev else { return }
+                    self.autoGrade.ringAroundCandidates = specs
+                    if specs.isEmpty {
+                        self.autoGrade.isGeneratingRingAround = false
+                    }
+                }
+            }
+
+            var renderedCandidates = specs
+            for i in specs.indices {
                 guard runtime.ringAroundGen.current() == gen else { return }
+                let spec = specs[i]
                 let crop = FrameCrop(
                     r0: box.r0,
                     c0: box.c0,
@@ -585,17 +598,20 @@ extension RollManager {
                 )
                 var candidate = spec
                 candidate.image = cg
-                renderedCandidates.append(candidate)
-            }
-
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self,
-                          self.rollSessionGen == sessionGen,
-                          runtime.ringAroundGen.current() == gen,
-                          self.previewer === prev else { return }
-                    self.autoGrade.ringAroundCandidates = renderedCandidates
-                    self.autoGrade.isGeneratingRingAround = false
+                renderedCandidates[i] = candidate
+                let snapshot = renderedCandidates
+                let isLast = (i == specs.count - 1)
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self,
+                              self.rollSessionGen == sessionGen,
+                              runtime.ringAroundGen.current() == gen,
+                              self.previewer === prev else { return }
+                        self.autoGrade.ringAroundCandidates = snapshot
+                        if isLast {
+                            self.autoGrade.isGeneratingRingAround = false
+                        }
+                    }
                 }
             }
         }

@@ -57,7 +57,7 @@ extension AdjustView {
                                 luma: local.histogram.luma,
                                 clippedLowPct: local.histogram.clippedLowPct,
                                 clippedHighPct: local.histogram.clippedHighPct,
-                                height: 58
+                                height: 46
                             )
 
                             HStack {
@@ -113,6 +113,20 @@ extension AdjustView {
                                                     .stroke(palette.border, lineWidth: 1)
                                             )
                                     }
+                                    if roll.selectionHasActiveColor(in: local.colorZone) {
+                                        Button("Reset") {
+                                            roll.resetSelectedColorZone(local.colorZone)
+                                            canvasFocused = true
+                                        }
+                                        .buttonStyle(.plain)
+                                        .font(.system(size: 8, weight: .bold, design: .monospaced))
+                                        .foregroundColor(palette.ink)
+                                        .padding(.horizontal, 4)
+                                        .padding(.vertical, 1)
+                                        .background(palette.surface)
+                                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
+                                        .help("Reset \(local.colorZone.displayName) color balance to zero")
+                                    }
                                 }
 
                                 HStack(spacing: 3) {
@@ -145,12 +159,9 @@ extension AdjustView {
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
-                                        .highPriorityGesture(TapGesture(count: 2).onEnded {
-                                            roll.resetSelectedColorZone(zone)
-                                            canvasFocused = true
-                                        })
+                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
                                         .transaction { $0.animation = nil }
-                                        .help("\(zone.displayName) color balance (double-click to reset)")
+                                        .help("Edit \(zone.displayName) color balance")
                                     }
                                 }
                                 .padding(.bottom, 1)
@@ -316,7 +327,7 @@ extension AdjustView {
                                 shortcut: nil,
                                 field: .sharpness,
                                 range: 0...100,
-                                step: 1,
+                                step: 0.5,
                                 scaleToInternal: 2,
                                 nudgeInternalDelta: 10,
                                 isBipolar: false,
@@ -357,18 +368,14 @@ extension AdjustView {
                             }
                             HStack(spacing: 6) {
                                 orientButton("Flip H", shortcut: "m", active: primaryEdit.orient.flipH, disabled: noSelection) {
-                                    let next = !primaryEdit.orient.flipH
-                                    roll.applyEditToSelection { $0.orient.flipH = next }
+                                    roll.applyEditToSelection { $0.orient.flipH.toggle() }
                                 }
                                 orientButton("Flip V", shortcut: "v", active: primaryEdit.orient.flipV, disabled: noSelection) {
-                                    let next = !primaryEdit.orient.flipV
-                                    roll.applyEditToSelection { $0.orient.flipV = next }
+                                    roll.applyEditToSelection { $0.orient.flipV.toggle() }
                                 }
                             }
 
-                            Rectangle()
-                                .fill(palette.ink.opacity(0.15))
-                                .frame(height: 1)
+                            BrutalDivider(thickness: 1, subtle: true)
 
                             BrutalCheckbox("Skip frame on export (X)", isOn: Binding(
                                 get: { primaryEdit.skip },
@@ -380,39 +387,42 @@ extension AdjustView {
                             .disabled(noSelection)
                             .opacity(noSelection ? 0.55 : 1.0)
 
+                            let resetDisabled = noSelection || !selectionHasEdits
                             Button {
+                                guard confirmResetIfNeeded() else { return }
                                 roll.resetSelectedEdits()
                                 canvasFocused = true
                             } label: {
-                                Text("Reset Selected Frame(s)")
+                                Text(resetButtonTitle)
                                     .font(.system(size: 11, weight: .semibold))
-                                    .foregroundColor(noSelection ? palette.muted : palette.dangerInk)
+                                    .foregroundColor(resetDisabled ? palette.muted : palette.dangerInk)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(noSelection ? palette.surface2 : palette.danger)
+                                    .background(resetDisabled ? palette.surface2 : palette.danger)
                                     .overlay(
                                         RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                            .stroke(noSelection ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
+                                            .stroke(resetDisabled ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
                                     )
                                     .background(
                                         RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                            .fill(noSelection ? Color.clear : palette.shadow)
-                                            .offset(x: noSelection ? 0 : 1.5, y: noSelection ? 0 : 1.5)
+                                            .fill(resetDisabled ? Color.clear : palette.shadow)
+                                            .offset(x: resetDisabled ? 0 : 1.5, y: resetDisabled ? 0 : 1.5)
                                     )
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .disabled(noSelection)
+                            .disabled(resetDisabled)
                         }
                     }
 
                     rollSettingsCard
                 }
                 .padding(.horizontal, 10)
-                .padding(.vertical, 8)
+                .padding(.vertical, 6)
             }
+            .scrollIndicators(.visible)
 
-            Divider().background(palette.border)
+            BrutalDivider(thickness: 1.5)
             HStack {
                 BrutalButton("← Frames") { app.space = .frames }
                 Spacer()
@@ -421,6 +431,47 @@ extension AdjustView {
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
         }
+    }
+
+    private var selectionHasEdits: Bool {
+        let def = FrameEdit()
+        return roll.selectedFrameIndices.contains { idx in
+            idx < roll.frameEdits.count && roll.frameEdits[idx] != def
+        }
+    }
+
+    private var resetButtonTitle: String {
+        let count = roll.selectedFrameIndices.count
+        if count == 1, let idx = roll.selectedFrameIndices.first {
+            return "Reset Frame #\(idx + 1)"
+        }
+        return count > 1 ? "Reset \(count) Frames" : "Reset Frame"
+    }
+
+    private func engineAvailabilityHelp(for kind: ColorEngineKind) -> String {
+        if let info = roll.meta?.engines.first(where: { $0.id == kind.rawValue }) {
+            if !info.available, let reason = info.reason, !reason.isEmpty {
+                return "\(kind.displayName): \(reason)"
+            }
+            if !info.about.isEmpty {
+                return "\(kind.displayName) — \(info.about)"
+            }
+        }
+        return "Use \(kind.displayName) color engine for this roll"
+    }
+
+    private func confirmResetIfNeeded() -> Bool {
+        let editedCount = roll.selectedFrameIndices.filter { idx in
+            idx < roll.frameEdits.count && roll.frameEdits[idx] != FrameEdit()
+        }.count
+        guard editedCount > 1 else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Reset \(editedCount) Edited Frames?"
+        alert.informativeText = "Resets color, tone, orientation, and skip flags to defaults. You can undo with ⌘Z."
+        alert.addButton(withTitle: "Reset Frames")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     var rollSettingsCard: some View {
@@ -449,7 +500,7 @@ extension AdjustView {
 
             VStack(alignment: .leading, spacing: 5) {
                 VStack(alignment: .leading, spacing: 3) {
-                    Text("COLOUR ENGINE")
+                    Text("COLOR ENGINE")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(palette.muted)
 
@@ -480,12 +531,14 @@ extension AdjustView {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
+                            .accessibilityAddTraits(selected ? .isSelected : [])
                             .transaction { $0.animation = nil }
+                            .help(engineAvailabilityHelp(for: kind))
                         }
                     }
                 }
 
-                BrutalCheckbox("Roll Colour Lock", isOn: Binding(
+                BrutalCheckbox("Roll Color Lock", isOn: Binding(
                     get: { roll.colourLock },
                     set: { v in
                         app.settings.colourLock = v
@@ -494,6 +547,7 @@ extension AdjustView {
                         canvasFocused = true
                     }
                 ))
+                .help("Lock color balance across the entire roll instead of balancing each frame independently")
 
                 BrutalCheckbox("Anchor black point", isOn: Binding(
                     get: { roll.blackPoint },
@@ -503,8 +557,11 @@ extension AdjustView {
                         canvasFocused = true
                     }
                 ))
+                .help("Anchor the roll's black point to film base density across frames")
             }
             .padding(8)
+            .disabled(roll.isBusy)
+            .opacity(roll.isBusy ? 0.65 : 1.0)
         }
         .foregroundColor(palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -538,7 +595,7 @@ extension AdjustView {
                     .foregroundColor(disabled ? palette.muted : (active ? palette.accentInk : palette.ink))
                 Text("(\(shortcut))")
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
-                    .foregroundColor(active && !disabled ? palette.accentInk.opacity(0.75) : palette.muted)
+                    .foregroundColor(active && !disabled ? palette.accentInk : palette.muted)
             }
             .lineLimit(1)
             .frame(maxWidth: .infinity)
@@ -611,10 +668,11 @@ extension AdjustView {
                     if let shortcut {
                         Text("(\(shortcut))")
                             .font(.system(size: 9, weight: .medium, design: .monospaced))
-                            .foregroundColor(palette.muted.opacity(0.75))
+                            .foregroundColor(palette.muted)
                     }
                 }
                 .contentShape(Rectangle())
+                .help("Double-click to reset \(title.lowercased())")
                 .onTapGesture(count: 2) {
                     roll.resetSelectedField(field)
                     canvasFocused = true
@@ -622,30 +680,50 @@ extension AdjustView {
 
                 Spacer()
 
-                Button("−") {
-                    roll.nudgeSelectedFrames(field: field, delta: -nudgeInternalDelta)
+                Button {
+                    let fine = NSEvent.modifierFlags.contains(.option)
+                    let delta = fine ? max(1, nudgeInternalDelta / 2) : nudgeInternalDelta
+                    roll.nudgeSelectedFrames(field: field, delta: -delta)
                     canvasFocused = true
+                } label: {
+                    Text("−")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(palette.ink)
+                        .frame(width: 20, height: 17)
+                        .background(palette.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.tab, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(palette.ink)
-                .frame(width: 16, height: 14)
-                .contentShape(Rectangle())
+                .accessibilityLabel("Decrease \(title)")
+                .help("Decrease \(title) (⌥-click for fine step)")
 
                 Text(readout)
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundColor(isMixed ? palette.warn : palette.ink)
                     .frame(width: 46, alignment: .center)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        roll.resetSelectedField(field)
+                        canvasFocused = true
+                    }
+                    .help("Double-click to reset \(title.lowercased())")
 
-                Button("+") {
-                    roll.nudgeSelectedFrames(field: field, delta: nudgeInternalDelta)
+                Button {
+                    let fine = NSEvent.modifierFlags.contains(.option)
+                    let delta = fine ? max(1, nudgeInternalDelta / 2) : nudgeInternalDelta
+                    roll.nudgeSelectedFrames(field: field, delta: delta)
                     canvasFocused = true
+                } label: {
+                    Text("+")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(palette.ink)
+                        .frame(width: 20, height: 17)
+                        .background(palette.surface)
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.tab, lineWidth: 1))
                 }
                 .buttonStyle(.plain)
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(palette.ink)
-                .frame(width: 16, height: 14)
-                .contentShape(Rectangle())
+                .accessibilityLabel("Increase \(title)")
+                .help("Increase \(title) (⌥-click for fine step)")
             }
 
             BrutalBipolarSlider(
@@ -662,6 +740,7 @@ extension AdjustView {
                 isMixed: isMixed,
                 accentColor: tint,
                 negativeColor: negativeTint,
+                accessibilityLabel: title,
                 onEditingChanged: { editing in
                     local.isScrubbing = editing
                     if editing {

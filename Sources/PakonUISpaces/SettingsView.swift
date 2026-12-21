@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import PakonCore
 import PakonImage
 import PakonProto
@@ -8,6 +9,10 @@ import PakonUITheme
 private final class SettingsLocalState: ObservableObject {
     @Published var firmwareHistory: [FirmwareLoadRecord] = []
     @Published var recentLogLines: [String] = []
+    @Published var advancedAutoGradeExpanded: Bool = false
+    @Published var firmwareHistoryExpanded: Bool = false
+    @Published var diagnosticsExpanded: Bool = false
+    @Published var copiedLogPath: Bool = false
 }
 
 @MainActor
@@ -39,28 +44,39 @@ private struct ThemeSwatchCard: View {
                         HStack(spacing: 4) {
                             RoundedRectangle(cornerRadius: 1.5)
                                 .fill(p.accent)
-                                .frame(width: 26, height: 8)
+                                .frame(width: 34, height: 9)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 0.75)
                                         .fill(p.accentInk)
-                                        .frame(width: 14, height: 2.5)
+                                        .frame(width: 18, height: 2.5)
                                 )
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(p.surface2)
+                                .frame(width: 24, height: 9)
+                                .overlay(RoundedRectangle(cornerRadius: 1.5).stroke(p.border, lineWidth: 0.75))
                             Spacer(minLength: 0)
                             Circle()
                                 .fill(p.ok)
-                                .frame(width: 5, height: 5)
+                                .frame(width: 6, height: 6)
                                 .overlay(Circle().stroke(p.border, lineWidth: 0.75))
                         }
 
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(p.ink)
-                            .frame(maxWidth: 54, maxHeight: 3)
-                            .frame(height: 3)
-
-                        RoundedRectangle(cornerRadius: 1)
-                            .fill(p.muted)
-                            .frame(maxWidth: 38, maxHeight: 2.5)
-                            .frame(height: 2.5)
+                        HStack(spacing: 6) {
+                            VStack(alignment: .leading, spacing: 4) {
+                                RoundedRectangle(cornerRadius: 1)
+                                    .fill(p.ink)
+                                    .frame(height: 3.5)
+                                RoundedRectangle(cornerRadius: 1)
+                                    .fill(p.muted)
+                                    .frame(maxWidth: .infinity)
+                                    .frame(height: 2.5)
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                            RoundedRectangle(cornerRadius: 1.5)
+                                .fill(p.surface2)
+                                .frame(width: 38, height: 14)
+                                .overlay(RoundedRectangle(cornerRadius: 1.5).stroke(p.border, lineWidth: 0.75))
+                        }
                     }
                     .padding(6)
                     .background(p.surface)
@@ -139,6 +155,7 @@ private struct ThemeSwatchCard: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .onHover { hover.isHovered = $0 }
         .transaction { $0.animation = nil }
     }
@@ -174,52 +191,28 @@ public struct SettingsView: View {
                     }
                 }
 
-                BrutalCard("Auto Grade") {
-                    let activeFlavor = AutoGrade.Flavor.fromStored(app.settings.autoGradeFlavor)
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("AUTO GRADE PROFILE")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(palette.muted)
-                        BrutalSegmentedControl(
-                            options: AutoGrade.Flavor.allCases.map { ($0, $0.menuDisplayName) },
-                            selection: Binding(
-                                get: { activeFlavor },
-                                set: { flavor in
-                                    app.settings.autoGradeFlavor = flavor.rawValue
-                                    autoGrade.flavor = flavor
-                                    app.saveSettings()
-                                }
-                            ),
-                            compact: true
-                        )
-                        Text(activeFlavor == .pakon
-                            ? "\(activeFlavor.subtitle) (Default)"
-                            : activeFlavor.subtitle)
-                            .font(.system(size: 11))
-                            .foregroundColor(palette.muted)
-                    }
-                }
+                autoGradeUnifiedCard
 
-                autoGradeV2Card
-
-                BrutalCard("Workspace & Output Directory") {
+                BrutalCard("Work & Export Folders") {
                     VStack(alignment: .leading, spacing: 12) {
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("WORK DIRECTORY")
+                                Text("WORK FOLDER")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(palette.muted)
+                                    .foregroundColor(app.workDirExists ? palette.muted : palette.warn)
                                 Text(app.settings.resolvedWorkDir.path)
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(palette.ink)
+                                    .foregroundColor(app.workDirExists ? palette.ink : palette.warn)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Text("Scanned RAW rolls live here (and exported rolls by default).")
+                                Text(app.workDirExists
+                                    ? "Scanned RAW rolls live here (and exported rolls by default)."
+                                    : "Work Folder is missing or unavailable. Choose an accessible folder.")
                                     .font(.system(size: 11))
-                                    .foregroundColor(palette.muted)
+                                    .foregroundColor(app.workDirExists ? palette.muted : palette.warn)
                             }
                             Spacer()
-                            BrutalButton("Change Folder...") {
+                            BrutalButton("Change Folder…") {
                                 if let u = MacPlatformServices.pickDirectory(
                                     initialDirectory: app.settings.resolvedWorkDir,
                                     canCreateDirectories: true
@@ -229,16 +222,14 @@ public struct SettingsView: View {
                             }
                         }
 
-                        Rectangle()
-                            .fill(palette.border.opacity(0.25))
-                            .frame(height: 1)
+                        BrutalDivider(thickness: 1, subtle: true)
 
                         let hasExportOverride = app.settings.hasCustomExportDir
                         let exportDisplayPath = app.settings.resolvedExportDir.path
 
                         HStack(alignment: .center, spacing: 12) {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("EXPORT DIRECTORY")
+                                Text("EXPORT FOLDER")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                                     .foregroundColor(palette.muted)
                                 Text(exportDisplayPath)
@@ -246,7 +237,7 @@ public struct SettingsView: View {
                                     .foregroundColor(hasExportOverride ? palette.ink : palette.muted)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
-                                Text(hasExportOverride ? "Custom base folder for exported rolls." : "Defaulting to Work Directory for exported rolls.")
+                                Text(hasExportOverride ? "Custom base folder for exported rolls." : "Defaulting to Work Folder for exported rolls.")
                                     .font(.system(size: 11))
                                     .foregroundColor(palette.muted)
                             }
@@ -325,130 +316,162 @@ public struct SettingsView: View {
                 BrutalCard("Calibration Cache") {
                     HStack {
                         let sizeStr = ByteCountFormatter.string(fromByteCount: app.calCacheBytes, countStyle: .file)
-                        Text("\(sizeStr) stored across EEPROM archives & \(app.paths.calCacheDir.lastPathComponent)")
-                            .font(.system(size: 12, design: .monospaced))
-                            .foregroundColor(palette.ink)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("\(sizeStr) of cached lamp/channel calibration files")
+                                .font(.system(size: 12, design: .monospaced))
+                                .foregroundColor(palette.ink)
+                            Text("Scanner EEPROM backups are preserved.")
+                                .font(.system(size: 11))
+                                .foregroundColor(palette.muted)
+                        }
                         Spacer()
                         BrutalButton("Clear Cache", kind: .danger, disabled: app.calCacheBytes == 0) {
-                            app.clearCalCacheAsync()
+                            let alert = NSAlert()
+                            alert.alertStyle = .warning
+                            alert.messageText = "Clear Calibration Cache?"
+                            alert.informativeText = "Deletes \(sizeStr) of cached lamp/channel calibration files. Your scanner EEPROM backups will be preserved; the next scan will recalibrate."
+                            alert.addButton(withTitle: "Clear Cache")
+                            alert.addButton(withTitle: "Cancel")
+                            if alert.runModal() == .alertFirstButtonReturn {
+                                app.clearCalCacheAsync()
+                            }
                         }
                     }
                 }
 
-                BrutalCard("Firmware Load History") {
+                BrutalDisclosureCard(
+                    "Firmware Load History",
+                    badge: "\(local.firmwareHistory.count)",
+                    padding: 12,
+                    isExpanded: $local.firmwareHistoryExpanded
+                ) {
                     if local.firmwareHistory.isEmpty {
                         Text("No firmware loads recorded yet.")
                             .font(.system(size: 12))
                             .foregroundColor(palette.muted)
                     } else {
-                        ForEach(Array(local.firmwareHistory.enumerated()), id: \.offset) { _, rec in
-                            HStack {
-                                Text(rec.timestamp.formatted(date: .abbreviated, time: .shortened))
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(palette.muted)
-                                Text(rec.kind.uppercased())
-                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(palette.ink)
-                                    .padding(.horizontal, 5)
-                                    .padding(.vertical, 1)
-                                    .background(palette.surface2)
-                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
-                                Text(rec.source)
-                                    .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(palette.ink)
-                                    .lineLimit(1)
-                                Spacer()
-                                Text(String(rec.sha256.prefix(12)))
-                                    .font(.system(size: 10, design: .monospaced))
-                                    .foregroundColor(palette.muted)
+                        VStack(alignment: .leading, spacing: 6) {
+                            ForEach(Array(local.firmwareHistory.enumerated()), id: \.offset) { _, rec in
+                                HStack {
+                                    Text(rec.timestamp.formatted(date: .abbreviated, time: .shortened))
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(palette.muted)
+                                    Text(rec.kind.uppercased())
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(palette.ink)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1)
+                                        .background(palette.surface2)
+                                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
+                                    Text(rec.source)
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(palette.ink)
+                                        .lineLimit(1)
+                                    Spacer()
+                                    Text(String(rec.sha256.prefix(12)))
+                                        .font(.system(size: 10, design: .monospaced))
+                                        .foregroundColor(palette.muted)
+                                }
                             }
                         }
                     }
                 }
 
-                BrutalCard("Diagnostics & Live Debug Logs") {
+                BrutalDisclosureCard(
+                    "Diagnostics & Live Debug Logs",
+                    badge: app.metalDeviceName,
+                    padding: 12,
+                    isExpanded: $local.diagnosticsExpanded
+                ) {
                     let logURL = app.paths.logFileURL
                     let effectiveLogLevel = LogLevel(name: app.settings.logLevel) ?? .info
 
-                    VStack(alignment: .leading, spacing: 8) {
-                        Text("Metal GPU: \(app.metalDeviceName)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(palette.ink)
-                        Text("Resource Root: \(app.paths.resourceRoot.path)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(palette.ink)
-                        Text("Log File: \(logURL.path)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(palette.ink)
-                        Text("Temp Scratch: \(app.paths.tempDir.path)")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(palette.ink)
-
-                        HStack(spacing: 12) {
-                            Text("LOG LEVEL")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    VStack(alignment: .leading, spacing: 10) {
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Metal GPU: \(app.metalDeviceName)")
+                                .font(.system(size: 11, design: .monospaced))
                                 .foregroundColor(palette.ink)
-                            BrutalSegmentedControl(
-                                options: LogLevel.allCases.map { ($0, $0.label) },
-                                selection: Binding(
-                                    get: { effectiveLogLevel },
-                                    set: { lvl in
-                                        app.settings.logLevel = lvl.name
-                                        app.saveSettings()
-                                        reloadLogTail()
-                                    }
-                                ),
-                                compact: true
-                            )
-                            .frame(width: 280)
-                            Text("Default: \"info\" · Active: \(effectiveLogLevel.name)")
-                                .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundColor(palette.muted)
-                        }
-                    }
+                            Text("Resource Root: \(app.paths.resourceRoot.path)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(palette.ink)
+                            Text("Log File: \(logURL.path)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(palette.ink)
+                            Text("Temp Scratch: \(app.paths.tempDir.path)")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(palette.ink)
 
-                    HStack(spacing: 8) {
-                        BrutalButton("Refresh") {
-                            app.refreshWorkDirListingsAsync()
-                            reloadFirmwareHistory()
-                            reloadLogTail()
-                        }
-                        BrutalButton("Open Log") {
-                            MacPlatformServices.openURL(logURL)
-                        }
-                        BrutalButton("Reveal in Finder") {
-                            MacPlatformServices.revealInFinder(logURL)
-                        }
-                        BrutalButton("Copy Log Path", kind: .ghost) {
-                            MacPlatformServices.copyToPasteboard(logURL.path)
-                        }
-                        BrutalButton("Clear Log", kind: .danger) {
-                            AppLogger.shared.clearLogFileAsync()
-                            local.recentLogLines = []
-                        }
-                    }
-
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: 2) {
-                            if local.recentLogLines.isEmpty {
-                                Text("No log lines captured in this session yet.")
-                                    .font(.system(size: 11, design: .monospaced))
+                            HStack(spacing: 12) {
+                                Text("LOG LEVEL")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundColor(palette.ink)
+                                BrutalSegmentedControl(
+                                    options: LogLevel.allCases.map { ($0, $0.label) },
+                                    selection: Binding(
+                                        get: { effectiveLogLevel },
+                                        set: { lvl in
+                                            app.settings.logLevel = lvl.name
+                                            app.saveSettings()
+                                            reloadLogTail()
+                                        }
+                                    ),
+                                    compact: true
+                                )
+                                .frame(width: 280)
+                                Text("Default: \"info\" · Active: \(effectiveLogLevel.name)")
+                                    .font(.system(size: 10.5, design: .monospaced))
                                     .foregroundColor(palette.muted)
-                            } else {
-                                ForEach(Array(local.recentLogLines.enumerated()), id: \.offset) { _, line in
-                                    Text(line)
-                                        .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundColor(palette.ink)
-                                        .textSelection(.enabled)
-                                }
                             }
                         }
-                        .frame(maxWidth: .infinity, alignment: .leading)
+
+                        HStack(spacing: 8) {
+                            BrutalButton("Refresh") {
+                                app.refreshWorkDirListingsAsync()
+                                reloadFirmwareHistory()
+                                reloadLogTail()
+                            }
+                            BrutalButton("Open Log") {
+                                MacPlatformServices.openURL(logURL)
+                            }
+                            BrutalButton("Reveal in Finder") {
+                                MacPlatformServices.revealInFinder(logURL)
+                            }
+                            BrutalButton(local.copiedLogPath ? "Copied" : "Copy Log Path", kind: .ghost) {
+                                MacPlatformServices.copyToPasteboard(logURL.path)
+                                local.copiedLogPath = true
+                                Task { @MainActor in
+                                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                                    local.copiedLogPath = false
+                                }
+                            }
+                            BrutalButton("Clear Log", kind: .danger) {
+                                AppLogger.shared.clearLogFileAsync()
+                                local.recentLogLines = []
+                            }
+                        }
+
+                        ScrollView {
+                            LazyVStack(alignment: .leading, spacing: 2) {
+                                if local.recentLogLines.isEmpty {
+                                    Text("No log lines captured in this session yet.")
+                                        .font(.system(size: 11, design: .monospaced))
+                                        .foregroundColor(palette.muted)
+                                } else {
+                                    ForEach(Array(local.recentLogLines.enumerated()), id: \.offset) { _, line in
+                                        Text(line)
+                                            .font(.system(size: 10.5, design: .monospaced))
+                                            .foregroundColor(palette.ink)
+                                            .textSelection(.enabled)
+                                    }
+                                }
+                            }
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(height: 180)
+                        .padding(6)
+                        .background(palette.surface2)
+                        .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                     }
-                    .frame(height: 180)
-                    .padding(6)
-                    .background(palette.surface2)
-                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                 }
             }
             .padding(20)
@@ -462,13 +485,39 @@ public struct SettingsView: View {
         }
     }
 
-    private var autoGradeV2Card: some View {
+    private var autoGradeUnifiedCard: some View {
+        let activeFlavor = AutoGrade.Flavor.fromStored(app.settings.autoGradeFlavor)
         let activeMood = app.settings.resolvedAutoGradeMoodMode
         let activeBWGrade = app.settings.resolvedAutoGradeBWGrade
         let taste = autoGrade.learnedTasteSummary
 
-        return BrutalCard("Auto Grade Options") {
+        return BrutalCard("Auto Grade") {
             VStack(alignment: .leading, spacing: 10) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("AUTO GRADE PROFILE")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(palette.muted)
+                    BrutalSegmentedControl(
+                        options: AutoGrade.Flavor.allCases.map { ($0, $0.menuDisplayName) },
+                        selection: Binding(
+                            get: { activeFlavor },
+                            set: { flavor in
+                                app.settings.autoGradeFlavor = flavor.rawValue
+                                autoGrade.flavor = flavor
+                                app.saveSettings()
+                            }
+                        ),
+                        compact: true
+                    )
+                    Text(activeFlavor == .pakon
+                        ? "\(activeFlavor.subtitle) (Default)"
+                        : activeFlavor.subtitle)
+                        .font(.system(size: 11))
+                        .foregroundColor(palette.muted)
+                }
+
+                BrutalDivider(thickness: 1, subtle: true)
+
                 HStack(spacing: 10) {
                     BrutalCheckbox(
                         "Personal Lab Tech Taste",
@@ -485,14 +534,40 @@ public struct SettingsView: View {
                     )
                     Spacer()
                     if taste.totalSamples > 0 || !taste.stocks.isEmpty {
-                        tasteStatBadge("\(taste.totalSamples) sample\(taste.totalSamples == 1 ? "" : "s")")
+                        tasteStatBadge("\(taste.totalSamples) sample\(taste.totalSamples == 1 ? "" : "s") · \(taste.stocks.count) stock\(taste.stocks.count == 1 ? "" : "s")")
                         BrutalButton("Reset Taste", kind: .danger) {
-                            app.roll.resetLearnedTasteProfile()
+                            let alert = NSAlert()
+                            alert.alertStyle = .warning
+                            alert.messageText = "Reset Learned Lab Taste?"
+                            alert.informativeText = "Permanently deletes \(taste.totalSamples) learned sample\(taste.totalSamples == 1 ? "" : "s") across \(taste.stocks.count) film stock\(taste.stocks.count == 1 ? "" : "s"). This cannot be undone."
+                            alert.addButton(withTitle: "Reset Taste")
+                            alert.addButton(withTitle: "Cancel")
+                            if alert.runModal() == .alertFirstButtonReturn {
+                                app.roll.resetLearnedTasteProfile()
+                            }
                         }
                     }
                 }
 
-                DisclosureGroup("Advanced Auto Grade") {
+                if !taste.stocks.isEmpty {
+                    ScrollView(.horizontal, showsIndicators: true) {
+                        VStack(alignment: .leading, spacing: 0) {
+                            tasteTableHeader
+                            BrutalDivider(thickness: 1, subtle: true)
+                            ForEach(Array(taste.stocks.enumerated()), id: \.element.id) { idx, stock in
+                                tasteTableRow(stock, zebra: idx.isMultiple(of: 2))
+                            }
+                        }
+                        .background(palette.surface)
+                        .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+                    }
+                }
+
+                BrutalDisclosureCard(
+                    "Advanced Auto Grade",
+                    padding: 10,
+                    isExpanded: $local.advancedAutoGradeExpanded
+                ) {
                     VStack(alignment: .leading, spacing: 10) {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("DEFAULT MOOD MODE")
@@ -573,27 +648,9 @@ public struct SettingsView: View {
                                 )
                             )
                         }
-
-                        if !taste.stocks.isEmpty {
-                            ScrollView(.horizontal, showsIndicators: true) {
-                                VStack(alignment: .leading, spacing: 0) {
-                                    tasteTableHeader
-                                    Rectangle()
-                                        .fill(palette.border.opacity(0.55))
-                                        .frame(height: 1)
-                                    ForEach(Array(taste.stocks.enumerated()), id: \.element.id) { idx, stock in
-                                        tasteTableRow(stock, zebra: idx.isMultiple(of: 2))
-                                    }
-                                }
-                                .background(palette.surface)
-                                .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
-                            }
-                        }
                     }
-                    .padding(.top, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(palette.ink)
             }
         }
     }
@@ -613,18 +670,18 @@ public struct SettingsView: View {
 
     private var tasteTableHeader: some View {
         HStack(spacing: 4) {
-            Text("STOCK").frame(width: 140, alignment: .leading)
-            Text("N").frame(width: 34, alignment: .trailing)
-            Text("R").frame(width: 44, alignment: .trailing)
-            Text("G").frame(width: 44, alignment: .trailing)
-            Text("B").frame(width: 44, alignment: .trailing)
-            Text("DENS").frame(width: 46, alignment: .trailing)
-            Text("CON").frame(width: 44, alignment: .trailing)
-            Text("SAT").frame(width: 40, alignment: .trailing)
-            Text("LT").frame(width: 44, alignment: .trailing)
-            Text("DK").frame(width: 44, alignment: .trailing)
-            Text("WH").frame(width: 44, alignment: .trailing)
-            Text("BK").frame(width: 44, alignment: .trailing)
+            Text("STOCK").frame(width: 140, alignment: .leading).help("Film stock name")
+            Text("N").frame(width: 34, alignment: .trailing).help("Sample count")
+            Text("R").frame(width: 44, alignment: .trailing).help("Learned Cyan–Red offset")
+            Text("G").frame(width: 44, alignment: .trailing).help("Learned Magenta–Green offset")
+            Text("B").frame(width: 44, alignment: .trailing).help("Learned Yellow–Blue offset")
+            Text("DENS").frame(width: 46, alignment: .trailing).help("Learned Density offset")
+            Text("CON").frame(width: 44, alignment: .trailing).help("Learned Contrast offset")
+            Text("SAT").frame(width: 40, alignment: .trailing).help("Learned Saturation offset")
+            Text("LT").frame(width: 44, alignment: .trailing).help("Learned Lights offset")
+            Text("DK").frame(width: 44, alignment: .trailing).help("Learned Darks offset")
+            Text("WH").frame(width: 44, alignment: .trailing).help("Learned Whites offset")
+            Text("BK").frame(width: 44, alignment: .trailing).help("Learned Blacks offset")
         }
         .font(.system(size: 9.5, weight: .black, design: .monospaced))
         .foregroundColor(palette.muted)

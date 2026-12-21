@@ -32,12 +32,12 @@ public struct SpaceBarView: View {
         switch sp {
         case .adjust:
             return state.rollHasMeta
-                ? "Prescan a roll to adjust frames"
+                ? "Add at least one frame crop in Frames to adjust"
                 : "Open a roll to adjust frames"
         case .export:
             return state.rollHasMeta
-                ? "Prescan a roll to export"
-                : "Open and prescan a roll to export"
+                ? "Add at least one frame crop in Frames to export"
+                : "Open a roll and crop frames to export"
         default:
             return nil
         }
@@ -62,16 +62,24 @@ public struct SpaceBarView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .help("Scanner status & USB connection")
+            .accessibilityLabel("Scanner status: \(state.scannerPresence.label)")
             .popover(isPresented: $local.showScannerPopover, arrowEdge: .top) {
                 ScannerPopoverContent(app: app)
                     .environment(\.brutalPalette, palette)
                     .preferredColorScheme(palette.isDark ? .dark : .light)
             }
+            .layoutPriority(1)
 
             Spacer(minLength: 8)
 
             HStack(spacing: 6) {
                 ForEach(AppSpace.allCases) { sp in
+                    if sp == .scan || sp == .settings {
+                        BrutalDivider(axis: .vertical, thickness: 1.5, subtle: true)
+                            .frame(height: 18)
+                            .padding(.horizontal, 2)
+                    }
                     let active = state.space == sp
                     let enabled = state.isSpaceAvailable(sp)
                     let busy = state.isSpaceBusy(sp)
@@ -104,6 +112,7 @@ public struct SpaceBarView: View {
                     .buttonStyle(.plain)
                     .transaction { $0.animation = nil }
                     .accessibilityIdentifier("space-tab-\(sp.rawValue)")
+                    .accessibilityAddTraits(active ? .isSelected : [])
 
                     if let tip = disabledTooltip(for: sp) {
                         tabButton
@@ -115,6 +124,7 @@ public struct SpaceBarView: View {
                     }
                 }
             }
+            .layoutPriority(2)
 
             Spacer(minLength: 8)
 
@@ -213,9 +223,14 @@ private struct ScannerPopoverContent: View {
                 .foregroundColor(palette.muted)
                 .lineLimit(2)
 
-            HStack {
-                BrutalButton("Rescan USB", kind: .normal) {
+            HStack(spacing: 6) {
+                BrutalButton("Rescan USB", kind: .normal, disabled: scanner.hasActiveHardwareOperation) {
                     scanner.refreshDevices(verbose: true)
+                }
+                if needsScanAction {
+                    BrutalButton("Go to Scan", kind: .primary) {
+                        app.space = .scan
+                    }
                 }
                 Spacer()
             }
@@ -225,6 +240,14 @@ private struct ScannerPopoverContent: View {
         .background(palette.paper)
         .foregroundColor(palette.ink)
         .preferredColorScheme(palette.isDark ? .dark : .light)
+    }
+
+    private var needsScanAction: Bool {
+        switch scanner.presence {
+        case .cold: return true
+        case .warm(_, _, _, _, let foreign): return foreign
+        case .disconnected: return false
+        }
     }
 
     private func popoverRow(_ key: String, value: String, valueColor: Color) -> some View {
@@ -255,42 +278,49 @@ private struct ActiveRollPill: View {
 
     var body: some View {
         if let displayName = state.activeRollName {
-            Button {
-                if state.space == .adjust {
-                    return
-                }
-                if state.isSpaceAvailable(.adjust) {
-                    app.space = .adjust
-                } else {
-                    app.space = .frames
-                }
-            } label: {
-                HStack(spacing: 6) {
-                    Text(displayName)
-                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(palette.ink)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                        .frame(maxWidth: 150, alignment: .leading)
-                    Text(state.activeRollBadge)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(palette.accentInk)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                        .frame(maxWidth: 120)
-                        .padding(.horizontal, 5)
-                        .padding(.vertical, 2)
-                        .background(palette.accent)
-                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
-                }
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(palette.surface)
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
-                .contentShape(Rectangle())
+            let isOnAdjust = state.space == .adjust
+            let pillContent = HStack(spacing: 6) {
+                Text(displayName)
+                    .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                    .foregroundColor(palette.ink)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .layoutPriority(0)
+                Text(state.activeRollBadge)
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(palette.accentInk)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 2)
+                    .background(palette.accent)
+                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
+                    .layoutPriority(1)
             }
-            .buttonStyle(.plain)
-            .help(state.space == .adjust ? "\(displayName) (current)" : "Jump to \(displayName)")
+            .padding(.horizontal, 8)
+            .padding(.vertical, 4)
+            .background(palette.surface)
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
+            .contentShape(Rectangle())
+
+            if isOnAdjust {
+                pillContent
+                    .help("Active roll: \(displayName)")
+                    .accessibilityLabel("Active roll: \(displayName), \(state.activeRollBadge)")
+            } else {
+                Button {
+                    if state.isSpaceAvailable(.adjust) {
+                        app.space = .adjust
+                    } else {
+                        app.space = .frames
+                    }
+                } label: {
+                    pillContent
+                }
+                .buttonStyle(.plain)
+                .help("Jump to \(displayName)")
+                .accessibilityLabel("Jump to active roll \(displayName), \(state.activeRollBadge)")
+            }
         }
     }
 }

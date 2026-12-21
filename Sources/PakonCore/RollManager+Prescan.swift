@@ -139,6 +139,8 @@ extension RollManager {
     }
 
     public func reframeForFormat(_ newFormat: FrameFormat) {
+        guard !isBusy, !export.isExporting else { return }
+        let oldFormat = format
         isApplyingInferredSelection = true
         format = newFormat
         isApplyingInferredSelection = false
@@ -147,7 +149,7 @@ extension RollManager {
         if let rawURL {
             sidecarStore.enqueueSection(rawURL, section: .format, value: newFormat.rawValue)
         }
-        guard let m = meta, !isBusy, !export.isExporting else { return }
+        guard let m = meta else { return }
 
         let sessionGen = rollSessionGen
         let hadPreviewer = (previewer != nil)
@@ -177,7 +179,9 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     if !self.boxes.isEmpty {
-                        self.pushFrameUndoSnapshot()
+                        var snap = self.currentFrameSnapshot()
+                        snap.format = oldFormat
+                        self.pushFrameUndoSnapshot(snap)
                     }
                     self.boxes = newBoxes
                     self.isRestoringEdits = true
@@ -212,6 +216,12 @@ extension RollManager {
                 AppLogger.shared.error("reframeForFormat failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.isApplyingInferredSelection = true
+                    self.format = oldFormat
+                    self.isApplyingInferredSelection = false
+                    if let rawURL {
+                        self.sidecarStore.enqueueSection(rawURL, section: .format, value: oldFormat.rawValue)
+                    }
                     self.isBusy = false
                     self.lastError = error.localizedDescription
                 }
@@ -220,7 +230,10 @@ extension RollManager {
     }
 
     public func changeFilmKind(_ newFilm: FilmKind) {
+        guard !isBusy, !export.isExporting else { return }
         let oldFilm = film
+        let oldUseICE = useICE
+        guard oldFilm != newFilm else { return }
         let polarityFlipped = oldFilm.isNegative != newFilm.isNegative
         isApplyingInferredSelection = true
         film = newFilm
@@ -253,7 +266,7 @@ extension RollManager {
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
 
-        guard oldFilm != newFilm, let m = meta, !isBusy, !export.isExporting else { return }
+        guard let m = meta else { return }
 
         let sessionGen = rollSessionGen
         let env = buildEnv()
@@ -317,6 +330,13 @@ extension RollManager {
                 AppLogger.shared.error("changeFilmKind failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.isApplyingInferredSelection = true
+                    self.film = oldFilm
+                    self.isApplyingInferredSelection = false
+                    self.useICE = oldUseICE
+                    if let rawURL {
+                        self.sidecarStore.enqueueSection(rawURL, section: .film, value: oldFilm.name)
+                    }
                     self.isBusy = false
                     self.lastError = error.localizedDescription
                 }
@@ -325,7 +345,7 @@ extension RollManager {
     }
 
     public func autoframeBoxes() {
-        guard let m = meta, !isBusy else { return }
+        guard let m = meta, !isBusy, !export.isExporting else { return }
         let sessionGen = rollSessionGen
         isBusy = true
         busyTitle = "PRESCAN / PROCESSING"

@@ -17,8 +17,7 @@ public enum AdjustShortcut {
         }
     }
 
-    @discardableResult
-    public static func applyKey(_ key: String, to edit: inout FrameEdit, colorZone: ColorBalanceZone = .global) -> Bool {
+    public static func fieldDelta(for key: String, colorZone: ColorBalanceZone = .global) -> (field: AdjustField, delta: Int)? {
         func zoneField(global: AdjustField, hi: AdjustField, sh: AdjustField) -> AdjustField {
             switch colorZone {
             case .global: return global
@@ -27,26 +26,37 @@ public enum AdjustShortcut {
             }
         }
         switch key.lowercased() {
-        case "q": AdjustFieldOps.nudge(zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), by: 25, in: &edit); return true
-        case "a": AdjustFieldOps.nudge(zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), by: -25, in: &edit); return true
-        case "w": AdjustFieldOps.nudge(zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), by: 25, in: &edit); return true
-        case "s": AdjustFieldOps.nudge(zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), by: -25, in: &edit); return true
-        case "e": AdjustFieldOps.nudge(zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), by: 25, in: &edit); return true
-        case "d": AdjustFieldOps.nudge(zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), by: -25, in: &edit); return true
-        case "r": AdjustFieldOps.nudge(.density, by: 25, in: &edit); return true
-        case "f": AdjustFieldOps.nudge(.density, by: -25, in: &edit); return true
-        case "o": AdjustFieldOps.nudge(.lights, by: 25, in: &edit); return true
-        case "l": AdjustFieldOps.nudge(.lights, by: -25, in: &edit); return true
-        case "p": AdjustFieldOps.nudge(.darks, by: 25, in: &edit); return true
-        case ";": AdjustFieldOps.nudge(.darks, by: -25, in: &edit); return true
-        case "=": AdjustFieldOps.nudge(.whites, by: 25, in: &edit); return true
-        case "-": AdjustFieldOps.nudge(.whites, by: -25, in: &edit); return true
-        case ".": AdjustFieldOps.nudge(.blacks, by: 25, in: &edit); return true
-        case ",": AdjustFieldOps.nudge(.blacks, by: -25, in: &edit); return true
-        case "t": AdjustFieldOps.nudge(.contrast, by: 25, in: &edit); return true
-        case "g": AdjustFieldOps.nudge(.contrast, by: -25, in: &edit); return true
-        case "y": AdjustFieldOps.nudge(.saturation, by: 1, in: &edit); return true
-        case "h": AdjustFieldOps.nudge(.saturation, by: -1, in: &edit); return true
+        case "q": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), 25)
+        case "a": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), -25)
+        case "w": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), 25)
+        case "s": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), -25)
+        case "e": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), 25)
+        case "d": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), -25)
+        case "r": return (.density, 25)
+        case "f": return (.density, -25)
+        case "o": return (.lights, 25)
+        case "l": return (.lights, -25)
+        case "p": return (.darks, 25)
+        case ";": return (.darks, -25)
+        case "=": return (.whites, 25)
+        case "-": return (.whites, -25)
+        case ".": return (.blacks, 25)
+        case ",": return (.blacks, -25)
+        case "t": return (.contrast, 25)
+        case "g": return (.contrast, -25)
+        case "y": return (.saturation, 1)
+        case "h": return (.saturation, -1)
+        default: return nil
+        }
+    }
+
+    @discardableResult
+    public static func applyKey(_ key: String, to edit: inout FrameEdit, colorZone: ColorBalanceZone = .global) -> Bool {
+        if let fd = fieldDelta(for: key, colorZone: colorZone) {
+            AdjustFieldOps.nudge(fd.field, by: fd.delta, in: &edit)
+            return true
+        }
+        switch key.lowercased() {
         case "[": edit.orient.rotate = (edit.orient.rotate + 270) % 360; return true
         case "]": edit.orient.rotate = (edit.orient.rotate + 90) % 360; return true
         case "m": edit.orient.flipH.toggle(); return true
@@ -118,7 +128,7 @@ public struct AdjustView: View {
     @Environment(\.brutalPalette) var palette
     static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
     static let viewShortcutCharacters = AdjustShortcut.handledCharacters
-        .union(CharacterSet(charactersIn: "\\1240xXjJzZiIåÅ"))
+        .union(CharacterSet(charactersIn: "\\1240xXjJzZiIbBåÅ"))
     static let defaultEdit = FrameEdit()
 
     let app: AppState
@@ -285,10 +295,16 @@ public struct AdjustView: View {
             }
             .sheet(isPresented: $autoGrade.showRingAroundSheet, onDismiss: {
                 roll.dismissRingAroundSheet()
+                canvasFocused = true
             }) {
                 RingAroundSheetView(roll: roll, frameIndex: activeFrameIndex)
                     .environment(\.brutalPalette, palette)
                     .preferredColorScheme(palette.isDark ? .dark : .light)
+            }
+            .onChange(of: autoGrade.labDirectorBarVisible) { _, visible in
+                if !visible {
+                    canvasFocused = true
+                }
             }
     }
 
@@ -296,19 +312,19 @@ public struct AdjustView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 topBar
-                Divider().background(palette.border)
+                BrutalDivider(thickness: 1.5)
                 if autoGrade.labDirectorBarVisible {
                     LabDirectorBarView(roll: roll, onDismissFocus: { canvasFocused = true })
-                    Divider().background(palette.border)
+                    BrutalDivider(thickness: 1.5)
                 }
                 stageArea
                     .background(Self.stageNeutralBackdrop)
-                Divider().background(palette.border)
+                BrutalDivider(thickness: 1.5)
                 bottomHintBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider().background(palette.border)
+            BrutalDivider(axis: .vertical, thickness: 1.5)
 
             inspectorSidebar
                 .frame(width: 320)
@@ -332,6 +348,9 @@ public struct AdjustView: View {
         local.isEyedropperMode = false
         local.isTapToBalanceArmed = false
         local.shiftSelectionAnchor = nil
+        if autoGrade.labDirectorBarVisible {
+            autoGrade.labDirectorBarVisible = false
+        }
         exitLoupeMode()
         NSCursor.arrow.set()
         if roll.showOriginal {
@@ -357,6 +376,7 @@ public struct AdjustView: View {
     }
 
     func handlePrimaryChange(_ newIdx: Int?) {
+        autoGrade.tapBalanceOverlayText = nil
         snapPageStart(to: newIdx)
         if roll.adjustViewMode == .one {
             roll.refreshSelectedPreviews(focused: true)
@@ -403,6 +423,9 @@ public struct AdjustView: View {
 
     func handleEscapeKey() -> KeyPress.Result {
         guard !isEditingText else { return .ignored }
+        if autoGrade.tapBalanceOverlayText != nil {
+            autoGrade.tapBalanceOverlayText = nil
+        }
         if local.isEyedropperMode {
             local.isEyedropperMode = false
             return .handled
@@ -413,6 +436,11 @@ public struct AdjustView: View {
         }
         if local.isLoupeMode {
             exitLoupeMode()
+            return .handled
+        }
+        if autoGrade.labDirectorBarVisible {
+            roll.toggleLabDirectorBar()
+            canvasFocused = true
             return .handled
         }
         if roll.adjustViewMode != .roll {
@@ -502,16 +530,30 @@ public struct AdjustView: View {
             toggleLoupeMode()
             return .handled
         case "i":
-            guard roll.adjustViewMode == .one, frameCount > 0 else { return .ignored }
+            guard roll.adjustViewMode == .one, frameCount > 0, !roll.film.isGrey else { return .ignored }
+            if !local.isEyedropperMode && roll.showOriginal {
+                roll.setShowOriginal(false)
+            }
             local.isEyedropperMode.toggle()
+            return .handled
+        case "b":
+            guard roll.adjustViewMode == .one, frameCount > 0, !roll.isBusy, !roll.film.isGrey else { return .ignored }
+            if !local.isTapToBalanceArmed && roll.showOriginal {
+                roll.setShowOriginal(false)
+            }
+            toggleTapToBalance()
             return .handled
         default:
             guard !roll.selectedFrameIndices.isEmpty, AdjustShortcut.handles(ch) else {
                 return .ignored
             }
             let activeZone = local.colorZone
-            roll.applyEditToSelection { edit in
-                _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
+            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: activeZone) {
+                roll.nudgeSelectedFrames(field: fd.field, delta: fd.delta)
+            } else {
+                roll.applyEditToSelection { edit in
+                    _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
+                }
             }
             return .handled
         }
@@ -578,12 +620,19 @@ public struct AdjustView: View {
             return
         }
 
-        if roll.adjustViewMode == .one, local.isLoupeMode, !roll.showOriginal,
-           let existing = roll.displayImage(for: idx),
-           (local.loupeImage !== existing || local.loupeFrameIndex != idx || local.isLoupeLoading) {
-            local.loupeImage = existing
-            local.loupeFrameIndex = idx
-            local.isLoupeLoading = false
+        if roll.adjustViewMode == .one, local.isLoupeMode {
+            if local.loupeFrameIndex != idx {
+                local.loupePanOffset = .zero
+                local.loupeDragStartOffset = .zero
+                local.loupeImage = nil
+                local.loupeFrameIndex = idx
+            }
+            if !roll.showOriginal,
+               let existing = roll.displayImage(for: idx),
+               (local.loupeImage !== existing || local.isLoupeLoading) {
+                local.loupeImage = existing
+                local.isLoupeLoading = false
+            }
         }
 
         if local.lastVisualFrameIndex != idx {

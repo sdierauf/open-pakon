@@ -15,7 +15,13 @@ extension RollManager {
     // MARK: - Undo / Redo
 
     func currentFrameSnapshot() -> FrameUndoSnapshot {
-        FrameUndoSnapshot(boxes: boxes, frameEdits: frameEdits, selectedBoxIndex: selectedBoxIndex)
+        FrameUndoSnapshot(
+            boxes: boxes,
+            frameEdits: frameEdits,
+            selectedBoxIndex: selectedBoxIndex,
+            format: format,
+            rollEdgeInset: rollEdgeInset
+        )
     }
 
     func currentAdjustSnapshot() -> AdjustUndoSnapshot {
@@ -26,17 +32,22 @@ extension RollManager {
         pushFrameUndoSnapshot()
     }
 
-    func pushFrameUndoSnapshot() {
-        let snap = currentFrameSnapshot()
+    func pushFrameUndoSnapshot(_ snap: FrameUndoSnapshot? = nil) {
+        let resolved = snap ?? currentFrameSnapshot()
         if frameUndoStack.count >= Self.maxUndoDepth {
             frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
         }
-        frameUndoStack.append(snap)
+        frameUndoStack.append(resolved)
         frameRedoStack.removeAll()
         syncUndoAvailability()
     }
 
-    func pushAdjustUndo(_ snap: AdjustUndoSnapshot) {
+    func pushAdjustUndo(_ snap: AdjustUndoSnapshot, clearNudgeCoalesce: Bool = true) {
+        if clearNudgeCoalesce {
+            lastNudgeUndoField = nil
+            lastNudgeUndoSelection = []
+            lastNudgeUndoTime = nil
+        }
         if adjustUndoStack.count >= Self.maxUndoDepth {
             adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
         }
@@ -89,6 +100,13 @@ extension RollManager {
         isRestoringEdits = true
         boxes = snap.boxes
         frameEdits = Self.resizedEdits(snap.frameEdits, toCount: snap.boxes.count)
+        if let f = snap.format {
+            format = f
+            if !isPlanarRoll, let rawURL = openedURL {
+                sidecarStore.enqueueSection(rawURL, section: .format, value: f.rawValue)
+            }
+        }
+        if let inset = snap.rollEdgeInset { rollEdgeInset = inset }
         isRestoringEdits = false
 
         isSyncingBoxSelection = true
@@ -134,6 +152,9 @@ extension RollManager {
 
     public func undoAdjust() {
         guard let snap = adjustUndoStack.popLast() else { return }
+        lastNudgeUndoField = nil
+        lastNudgeUndoSelection = []
+        lastNudgeUndoTime = nil
         let redoSnap = currentAdjustSnapshot()
         if adjustRedoStack.count >= Self.maxUndoDepth {
             adjustRedoStack.removeFirst(adjustRedoStack.count - Self.maxUndoDepth + 1)
@@ -145,6 +166,9 @@ extension RollManager {
 
     public func redoAdjust() {
         guard let snap = adjustRedoStack.popLast() else { return }
+        lastNudgeUndoField = nil
+        lastNudgeUndoSelection = []
+        lastNudgeUndoTime = nil
         let undoSnap = currentAdjustSnapshot()
         if adjustUndoStack.count >= Self.maxUndoDepth {
             adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
@@ -227,8 +251,28 @@ extension RollManager {
 
     public func nudgeSelectedFrames(field: AdjustField, delta: Int) {
         guard delta != 0 else { return }
-        applyEditToSelection { edit in
-            AdjustFieldOps.nudge(field, by: delta, in: &edit)
+        let now = Date()
+        let selection = selectedFrameIndices
+        let shouldCoalesce = !adjustUndoStack.isEmpty
+            && (lastNudgeUndoField == field)
+            && (lastNudgeUndoSelection == selection)
+            && (lastNudgeUndoTime.map { now.timeIntervalSince($0) < 0.6 } ?? false)
+        let changed: Bool
+        if shouldCoalesce {
+            continuousEditDepth += 1
+            defer { continuousEditDepth -= 1 }
+            changed = applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
+                AdjustFieldOps.nudge(field, by: delta, in: &edit)
+            }
+        } else {
+            changed = applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
+                AdjustFieldOps.nudge(field, by: delta, in: &edit)
+            }
+        }
+        if changed {
+            lastNudgeUndoField = field
+            lastNudgeUndoSelection = selection
+            lastNudgeUndoTime = now
         }
     }
 
@@ -405,6 +449,9 @@ extension RollManager {
                     if !self.selectedFrameIndices.contains(index) {
                         self.selectedFrameIndices = [index]
                         self.primarySelectedFrameIndex = index
+                    }
+                    if self.showOriginal {
+                        self.setShowOriginal(false)
                     }
                     self.applyEditToSelection { edit in
                         edit.adjust.red = min(max(edit.adjust.red + dR, -500), 500)

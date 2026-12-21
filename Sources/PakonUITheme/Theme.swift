@@ -13,9 +13,11 @@ public struct ThemePalette: Equatable, Sendable {
     public let warn: Color
     public let danger: Color
     public let dangerInk: Color
+    public let dangerText: Color
     public let tab: Color
     public let border: Color
     public let shadow: Color
+    public let stageHighlight: Color
     public let isDark: Bool
 
     public init(
@@ -30,9 +32,11 @@ public struct ThemePalette: Equatable, Sendable {
         warn: Color,
         danger: Color,
         dangerInk: Color,
+        dangerText: Color? = nil,
         tab: Color,
         border: Color,
         shadow: Color,
+        stageHighlight: Color? = nil,
         isDark: Bool
     ) {
         self.paper = paper
@@ -46,9 +50,11 @@ public struct ThemePalette: Equatable, Sendable {
         self.warn = warn
         self.danger = danger
         self.dangerInk = dangerInk
+        self.dangerText = dangerText ?? danger
         self.tab = tab
         self.border = border
         self.shadow = shadow
+        self.stageHighlight = stageHighlight ?? accent
         self.isDark = isDark
     }
 }
@@ -76,13 +82,15 @@ public enum BrutalTheme {
                 muted: Color(hex: 0x57554F),
                 accent: Color(hex: 0xFFB500),
                 accentInk: Color(hex: 0x1A1918),
-                ok: Color(hex: 0x059669),
-                warn: Color(hex: 0xEA580C),
-                danger: Color(hex: 0xE32636),
+                ok: Color(hex: 0x047857),
+                warn: Color(hex: 0xB44306),
+                danger: Color(hex: 0xC81E2E),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x9A968E),
+                dangerText: Color(hex: 0xC81E2E),
+                tab: Color(hex: 0x78746D),
                 border: Color(hex: 0x1A1918),
                 shadow: Color(hex: 0x1A1918),
+                stageHighlight: Color(hex: 0xFFB500),
                 isDark: false
             )
         case .fuji:
@@ -94,13 +102,15 @@ public enum BrutalTheme {
                 muted: Color(hex: 0x485A50),
                 accent: Color(hex: 0x00854D),
                 accentInk: Color(hex: 0xFFFFFF),
-                ok: Color(hex: 0x059669),
-                warn: Color(hex: 0xD97706),
-                danger: Color(hex: 0xD62828),
+                ok: Color(hex: 0x04724E),
+                warn: Color(hex: 0xA65200),
+                danger: Color(hex: 0xC22020),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x8A9C92),
+                dangerText: Color(hex: 0xC22020),
+                tab: Color(hex: 0x6B7D73),
                 border: Color(hex: 0x16261E),
                 shadow: Color(hex: 0x16261E),
+                stageHighlight: Color(hex: 0x00A862),
                 isDark: false
             )
         case .noritsu:
@@ -116,9 +126,11 @@ public enum BrutalTheme {
                 warn: Color(hex: 0xF59E0B),
                 danger: Color(hex: 0xDC2626),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x556275),
-                border: Color(hex: 0x3E4A59),
+                dangerText: Color(hex: 0xF87171),
+                tab: Color(hex: 0x6F7E94),
+                border: Color(hex: 0x6A7A90),
                 shadow: Color(hex: 0x080A0D),
+                stageHighlight: Color(hex: 0x22B8CF),
                 isDark: true
             )
         case .windowsXP:
@@ -130,13 +142,15 @@ public enum BrutalTheme {
                 muted: Color(hex: 0x4B5563),
                 accent: Color(hex: 0x0054E3),
                 accentInk: Color(hex: 0xFFFFFF),
-                ok: Color(hex: 0x2E9E36),
-                warn: Color(hex: 0xE07A00),
-                danger: Color(hex: 0xD12C2C),
+                ok: Color(hex: 0x1B7423),
+                warn: Color(hex: 0x9E5100),
+                danger: Color(hex: 0xC22222),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x8A94A6),
+                dangerText: Color(hex: 0xC22222),
+                tab: Color(hex: 0x6E788A),
                 border: Color(hex: 0x003C74),
                 shadow: Color(hex: 0x003C74),
+                stageHighlight: Color(hex: 0x3B82F6),
                 isDark: false
             )
         case .ilford:
@@ -152,9 +166,11 @@ public enum BrutalTheme {
                 warn: Color(hex: 0xF59E0B),
                 danger: Color(hex: 0xD92B2B),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x5A5A62),
-                border: Color(hex: 0x45454C),
+                dangerText: Color(hex: 0xF87171),
+                tab: Color(hex: 0x74747E),
+                border: Color(hex: 0x70707A),
                 shadow: Color(hex: 0x060607),
+                stageHighlight: Color(hex: 0xE4E4E7),
                 isDark: true
             )
         case .cinestill:
@@ -164,15 +180,17 @@ public enum BrutalTheme {
                 surface2: Color(hex: 0x212836),
                 ink: Color(hex: 0xEDF1F7),
                 muted: Color(hex: 0x94A0B8),
-                accent: Color(hex: 0xD43139),
-                accentInk: Color(hex: 0xFFFFFF),
+                accent: Color(hex: 0xFF5A5F),
+                accentInk: Color(hex: 0x10131A),
                 ok: Color(hex: 0x34D399),
                 warn: Color(hex: 0xF59E0B),
-                danger: Color(hex: 0xD62828),
+                danger: Color(hex: 0xB91C1C),
                 dangerInk: Color(hex: 0xFFFFFF),
-                tab: Color(hex: 0x535E75),
-                border: Color(hex: 0x3B455C),
+                dangerText: Color(hex: 0xF87171),
+                tab: Color(hex: 0x6A7894),
+                border: Color(hex: 0x64728E),
                 shadow: Color(hex: 0x06080C),
+                stageHighlight: Color(hex: 0xFF5A5F),
                 isDark: true
             )
         }
@@ -188,6 +206,33 @@ public extension Color {
         let g = Double((hex >> 8) & 0xFF) / 255.0
         let b = Double(hex & 0xFF) / 255.0
         self.init(.sRGB, red: r, green: g, blue: b, opacity: opacity)
+    }
+}
+
+public struct BrutalDivider: View {
+    @Environment(\.brutalPalette) private var palette
+    public let axis: Axis
+    public let thickness: CGFloat
+    public let subtle: Bool
+
+    public init(axis: Axis = .horizontal, thickness: CGFloat = 1.5, subtle: Bool = false) {
+        self.axis = axis
+        self.thickness = thickness
+        self.subtle = subtle
+    }
+
+    public var body: some View {
+        let color = subtle ? palette.tab : palette.border
+        if axis == .horizontal {
+            Rectangle()
+                .fill(color)
+                .frame(height: thickness)
+                .frame(maxWidth: .infinity)
+        } else {
+            Rectangle()
+                .fill(color)
+                .frame(width: thickness)
+        }
     }
 }
 
@@ -322,8 +367,15 @@ public struct BrutalButton: View {
     }
 }
 
+private struct BrutalNoDimButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+    }
+}
+
 public struct BrutalSegmentedControl<Option: Hashable>: View {
     @Environment(\.brutalPalette) private var palette
+    @Environment(\.isEnabled) private var isEnabled
     public let options: [(Option, String)]
     @Binding public var selection: Option
     public let compact: Bool
@@ -338,25 +390,32 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
         HStack(spacing: 0) {
             ForEach(Array(options.enumerated()), id: \.offset) { idx, item in
                 let isSelected = selection == item.0
+                let bg: Color = isEnabled
+                    ? (isSelected ? palette.accent : palette.surface)
+                    : (isSelected ? palette.accent.opacity(0.32) : palette.paper)
+                let fg: Color = isEnabled
+                    ? (isSelected ? palette.accentInk : palette.ink)
+                    : (isSelected ? palette.ink : palette.muted.opacity(0.65))
                 Button {
                     selection = item.0
                 } label: {
                     Text(item.1)
-                        .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                        .foregroundColor(isSelected ? palette.accentInk : palette.ink)
+                        .font(.system(size: compact ? 11 : 12, weight: isSelected ? .bold : .semibold))
+                        .foregroundColor(fg)
                         .lineLimit(1)
                         .padding(.horizontal, compact ? 8 : 11)
                         .padding(.vertical, compact ? 5 : 6)
                         .frame(maxWidth: .infinity)
-                        .background(isSelected ? palette.accent : palette.surface)
+                        .background(bg)
                         .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
+                .buttonStyle(BrutalNoDimButtonStyle())
+                .accessibilityAddTraits(isSelected ? .isSelected : [])
                 .transaction { $0.animation = nil }
 
                 if idx + 1 < options.count {
                     Rectangle()
-                        .fill(palette.border)
+                        .fill(isEnabled ? palette.border : palette.tab)
                         .frame(width: 1.5)
                 }
             }
@@ -365,11 +424,11 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
         .clipShape(RoundedRectangle(cornerRadius: BrutalTheme.radius))
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
+                .stroke(isEnabled ? palette.border : palette.tab, lineWidth: BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
+                .fill(isEnabled ? palette.shadow : Color.clear)
                 .offset(x: 2, y: 2)
         )
     }
@@ -418,6 +477,8 @@ public struct BrutalCheckbox: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityLabel(title)
+        .accessibilityValue(isOn ? "Checked" : "Unchecked")
         .transaction { $0.animation = nil }
     }
 }
@@ -450,6 +511,7 @@ public struct BrutalTextField: View {
 
 public struct StatusDot: View {
     @Environment(\.brutalPalette) private var palette
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     public let color: Color
     public let pulsing: Bool
 
@@ -459,15 +521,19 @@ public struct StatusDot: View {
     }
 
     public var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 9, height: 9)
-            .overlay(Circle().stroke(palette.border, lineWidth: 1.5))
-            .overlay(
+        ZStack {
+            if pulsing {
                 Circle()
-                    .stroke(pulsing ? color.opacity(0.55) : Color.clear, lineWidth: 3)
+                    .stroke(color.opacity(reduceMotion ? 0.70 : 0.45), lineWidth: 2)
                     .frame(width: 13, height: 13)
-            )
+            }
+            Circle()
+                .fill(color)
+                .frame(width: 8.5, height: 8.5)
+                .overlay(Circle().stroke(palette.border, lineWidth: 1.5))
+        }
+        .frame(width: 13, height: 13)
+        .accessibilityHidden(true)
     }
 }
 
@@ -482,13 +548,14 @@ public struct BrutalProgressBar: View {
     }
 
     public var body: some View {
+        let pct = Int((fraction * 100).rounded())
         VStack(alignment: .leading, spacing: 4) {
             HStack {
                 Text(label)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
                     .foregroundColor(palette.ink)
                 Spacer()
-                Text("\(Int((fraction * 100).rounded()))%")
+                Text("\(pct)%")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .foregroundColor(palette.ink)
             }
@@ -503,6 +570,9 @@ public struct BrutalProgressBar: View {
             .frame(height: 12)
             .overlay(Rectangle().stroke(palette.border, lineWidth: 2))
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(label)
+        .accessibilityValue("\(pct) percent")
     }
 }
 
@@ -550,14 +620,15 @@ public struct BrutalBipolarSlider: View {
     public let isMixed: Bool
     public let accentColor: Color?
     public let negativeColor: Color?
+    public let accessibilityLabel: String?
     public let onEditingChanged: ((Bool) -> Void)?
     public let onReset: (() -> Void)?
 
     @StateObject private var dragState = BipolarSliderDragState()
 
-    private let trackHeight: CGFloat = 8
+    private let trackHeight: CGFloat = 7
     private let thumbWidth: CGFloat = 10
-    private let thumbHeight: CGFloat = 16
+    private let thumbHeight: CGFloat = 15
 
     public init(
         value: Binding<Double>,
@@ -567,6 +638,7 @@ public struct BrutalBipolarSlider: View {
         isMixed: Bool = false,
         accentColor: Color? = nil,
         negativeColor: Color? = nil,
+        accessibilityLabel: String? = nil,
         onEditingChanged: ((Bool) -> Void)? = nil,
         onReset: (() -> Void)? = nil
     ) {
@@ -577,6 +649,7 @@ public struct BrutalBipolarSlider: View {
         self.isMixed = isMixed
         self.accentColor = accentColor
         self.negativeColor = negativeColor
+        self.accessibilityLabel = accessibilityLabel
         self.onEditingChanged = onEditingChanged
         self.onReset = onReset
     }
@@ -589,6 +662,7 @@ public struct BrutalBipolarSlider: View {
         isMixed: Bool = false,
         accentColor: Color? = nil,
         negativeColor: Color? = nil,
+        accessibilityLabel: String? = nil,
         onEditingChanged: ((Bool) -> Void)? = nil,
         onReset: (() -> Void)? = nil
     ) {
@@ -611,6 +685,7 @@ public struct BrutalBipolarSlider: View {
         self.isMixed = isMixed
         self.accentColor = accentColor
         self.negativeColor = negativeColor
+        self.accessibilityLabel = accessibilityLabel
         self.onEditingChanged = onEditingChanged
         self.onReset = onReset
     }
@@ -670,20 +745,25 @@ public struct BrutalBipolarSlider: View {
                         .position(x: originX, y: height / 2)
                 }
 
-                // Thumb
+                // High-contrast thumb (surface fill + thick ink frame so it never melts into dark/ink bars)
                 RoundedRectangle(cornerRadius: 2)
                     .fill(thumbFillColor(activeColor: activeFillColor))
                     .frame(width: thumbWidth, height: thumbHeight)
                     .overlay(
                         RoundedRectangle(cornerRadius: 2)
-                            .stroke(palette.border, lineWidth: 1.5)
+                            .stroke(palette.ink, lineWidth: 2)
+                    )
+                    .overlay(
+                        Rectangle()
+                            .fill(dragState.isDragging ? palette.surface : palette.ink)
+                            .frame(width: 2, height: 7)
                     )
                     .position(x: thumbCenterX, y: height / 2)
             }
             .frame(width: width, height: height)
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 0)
+                DragGesture(minimumDistance: 3)
                     .onChanged { gesture in
                         if !dragState.isDragging {
                             dragState.isDragging = true
@@ -692,8 +772,10 @@ public struct BrutalBipolarSlider: View {
                         updateValue(at: gesture.location.x, width: width)
                     }
                     .onEnded { _ in
-                        dragState.isDragging = false
-                        onEditingChanged?(false)
+                        if dragState.isDragging {
+                            dragState.isDragging = false
+                            onEditingChanged?(false)
+                        }
                     }
             )
             .simultaneousGesture(
@@ -702,17 +784,40 @@ public struct BrutalBipolarSlider: View {
                         dragState.isDragging = false
                         onReset?()
                     }
+                    .exclusively(before:
+                        SpatialTapGesture(count: 1)
+                            .onEnded { event in
+                                onEditingChanged?(true)
+                                updateValue(at: event.location.x, width: width)
+                                onEditingChanged?(false)
+                            }
+                    )
             )
             .transaction { $0.animation = nil }
         }
-        .frame(height: 22)
+        .frame(height: 18)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(accessibilityLabel ?? "Slider")
+        .accessibilityValue(isMixed ? "Mixed" : String(format: "%.1f", value))
+        .accessibilityAdjustableAction { direction in
+            let delta = max(step ?? 1.0, 0.5)
+            onEditingChanged?(true)
+            let next: Double
+            switch direction {
+            case .increment: next = min(range.upperBound, value + delta)
+            case .decrement: next = max(range.lowerBound, value - delta)
+            @unknown default: next = value
+            }
+            if next != value { value = next }
+            onEditingChanged?(false)
+        }
     }
 
     private func thumbFillColor(activeColor: Color) -> Color {
         if dragState.isDragging {
             return activeColor
         }
-        return isMixed ? palette.surface : palette.ink
+        return palette.surface
     }
 
     private func updateValue(at x: CGFloat, width: CGFloat) {
@@ -743,9 +848,10 @@ public struct BrutalHistogramView: View {
     public let clippedHighPct: Double
     public let height: CGFloat
 
-    private static let redColor = Color(red: 0.82, green: 0.18, blue: 0.15)
-    private static let greenColor = Color(red: 0.16, green: 0.62, blue: 0.28)
-    private static let blueColor = Color(red: 0.18, green: 0.38, blue: 0.82)
+    private static let redColor = Color(red: 0.86, green: 0.22, blue: 0.18)
+    private static let greenColor = Color(red: 0.18, green: 0.68, blue: 0.34)
+    private static let blueLightColor = Color(red: 0.18, green: 0.38, blue: 0.82)
+    private static let blueDarkColor = Color(red: 0.36, green: 0.58, blue: 1.0)
 
     public init(
         r: [Float],
@@ -754,7 +860,7 @@ public struct BrutalHistogramView: View {
         luma: [Float],
         clippedLowPct: Double = 0,
         clippedHighPct: Double = 0,
-        height: CGFloat = 78
+        height: CGFloat = 52
     ) {
         self.r = r
         self.g = g
@@ -775,17 +881,18 @@ public struct BrutalHistogramView: View {
                 var grid = Path()
                 grid.move(to: CGPoint(x: x, y: 0))
                 grid.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(grid, with: .color(palette.ink.opacity(palette.isDark ? 0.14 : 0.08)), lineWidth: 1)
+                context.stroke(grid, with: .color(palette.ink.opacity(palette.isDark ? 0.20 : 0.12)), lineWidth: 1)
             }
 
             let scale = normalizationScale()
+            let blueColor = palette.isDark ? Self.blueDarkColor : Self.blueLightColor
             let channels: [([Float], Color)] = [
                 (r, Self.redColor),
                 (g, Self.greenColor),
-                (b, Self.blueColor)
+                (b, blueColor)
             ]
 
-            let channelOpacity = palette.isDark ? 0.40 : 0.28
+            let channelOpacity = palette.isDark ? 0.44 : 0.30
             for (bins, color) in channels {
                 if let path = fillPath(for: bins, in: size, scale: scale) {
                     context.fill(path, with: .color(color.opacity(channelOpacity)))
@@ -803,36 +910,34 @@ public struct BrutalHistogramView: View {
         .frame(height: height)
         .background(palette.paper)
         .overlay(alignment: .top) {
-            clippingOverlay
+            clippingDotsOverlay
         }
         .overlay(
             Rectangle()
                 .stroke(palette.border, lineWidth: 1)
         )
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Histogram")
+        .accessibilityValue(String(format: "Shadows clipped %.1f percent, highlights clipped %.1f percent", clippedLowPct, clippedHighPct))
     }
 
-    private var clippingOverlay: some View {
+    private var clippingDotsOverlay: some View {
         let lowClipped = clippedLowPct > 0.5
         let highClipped = clippedHighPct > 0.5
+        let blueColor = palette.isDark ? Self.blueDarkColor : Self.blueLightColor
 
         return HStack {
-            HStack(spacing: 3) {
+            if lowClipped {
                 Circle()
-                    .fill(lowClipped ? Self.blueColor : palette.surface2)
-                    .frame(width: 6, height: 6)
+                    .fill(blueColor)
+                    .frame(width: 7, height: 7)
                     .overlay(Circle().stroke(palette.border, lineWidth: 1))
-                Text("LO")
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundColor(lowClipped ? palette.ink : palette.muted)
             }
             Spacer()
-            HStack(spacing: 3) {
-                Text("HI")
-                    .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundColor(highClipped ? palette.ink : palette.muted)
+            if highClipped {
                 Circle()
-                    .fill(highClipped ? palette.accent : palette.surface2)
-                    .frame(width: 6, height: 6)
+                    .fill(palette.dangerText)
+                    .frame(width: 7, height: 7)
                     .overlay(Circle().stroke(palette.border, lineWidth: 1))
             }
         }
@@ -953,6 +1058,8 @@ public struct BrutalDisclosureCard<Content: View>: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel(title)
+            .accessibilityValue(isExpanded ? "Expanded" : "Collapsed")
             .transaction { $0.animation = nil }
 
             if isExpanded {

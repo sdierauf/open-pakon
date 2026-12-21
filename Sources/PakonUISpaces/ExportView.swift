@@ -9,6 +9,7 @@ import PakonUITheme
 private final class ExportLocalState: ObservableObject {
     @Published var selectedFormats: Set<ExportFormat> = [.jpeg, .contact]
     @Published var hoveredFileURL: URL? = nil
+    @Published var exportedFilesExpanded: Bool = false
     var didInitFormats: Bool = false
 }
 
@@ -39,8 +40,36 @@ public struct ExportView: View {
     }
 
     private var exportCTATitle: String {
-        if export.isExporting { return "Exporting..." }
-        return activeFrameCount == 1 ? "Export 1 Frame" : "Export \(activeFrameCount) Frames"
+        if export.isExporting { return "Exporting…" }
+        let noun = activeFrameCount == 1 ? "Frame" : "Frames"
+        if destinationPreview.willOverwriteExisting {
+            return "Overwrite \(activeFrameCount) \(noun)"
+        }
+        return "Export \(activeFrameCount) \(noun)"
+    }
+
+    private var dxIsoValidationError: String? {
+        let trimmed = roll.dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        guard let v = UInt32(trimmed), v > 0 else {
+            return "ISO must be a positive number (e.g. 400)."
+        }
+        return nil
+    }
+
+    private var exportDisabledReason: String? {
+        if roll.meta == nil { return "Open a roll to export." }
+        if roll.isBusy { return "Waiting for roll processing…" }
+        if orderNameValidationError != nil { return "Fix Order Name above." }
+        if dxIsoValidationError != nil { return "Fix ISO override above." }
+        if local.selectedFormats.isEmpty { return "Select at least one output format." }
+        if activeFrameCount == 0 { return "All frames are skipped." }
+        return nil
+    }
+
+    private var isContactSheetStale: Bool {
+        guard let sig = export.exportedRollSignature, export.contactSheetImage != nil else { return false }
+        return sig != roll.currentExportSignature()
     }
 
     private var dxFilmPlaceholder: String {
@@ -120,7 +149,13 @@ public struct ExportView: View {
             let iso = ovrIso ?? dx.iso
             return iso > 0 ? "\(name) (\(iso))" : name
         }
-        let fallbackFilm = roll.film.isGrey ? "B&W" : roll.film.name.uppercased()
+        let fallbackFilm: String = {
+            switch roll.film {
+            case .c41: return "C-41"
+            case .bw, .bwc41: return "B&W"
+            case .slide: return "Slide"
+            }
+        }()
         if let iso = ovrIso, iso > 0 {
             return "\(fallbackFilm) (\(iso))"
         }
@@ -196,7 +231,7 @@ public struct ExportView: View {
             let outerPadding: CGFloat = 16
             let columnSpacing: CGFloat = 14
             let innerWidth = max(680, geo.size.width - outerPadding * 2)
-            let leftWidth = floor((innerWidth - columnSpacing) * 0.44)
+            let leftWidth = max(470, floor((innerWidth - columnSpacing) * 0.44))
             let contactPreviewHeight = max(230, min(400, geo.size.height - 390))
 
             ScrollView {
@@ -262,7 +297,7 @@ public struct ExportView: View {
                     if let err = orderNameValidationError {
                         Text(err)
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(palette.danger)
+                            .foregroundColor(palette.dangerText)
                             .lineLimit(2)
                     }
                 }
@@ -275,7 +310,7 @@ public struct ExportView: View {
                             revealDestination(preview.directory)
                         }
                         .help(preview.directoryExists ? "Reveal destination folder in Finder" : "Reveal parent folder in Finder")
-                        compactActionButton("Folder...", disabled: export.isExporting) {
+                        compactActionButton("Folder…", disabled: export.isExporting) {
                             chooseExportDirectory()
                         }
                         .help("Choose base export folder (shared with Settings)")
@@ -283,7 +318,7 @@ public struct ExportView: View {
                             compactActionButton("Reset", disabled: export.isExporting) {
                                 app.setExportDir(nil)
                             }
-                            .help("Reset export folder to Work Directory")
+                            .help("Reset export folder to Work Folder")
                         }
                     }
                     Text(preview.directory.path)
@@ -307,21 +342,28 @@ public struct ExportView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         fieldLabel("DX FILM STOCK")
                         BrutalTextField(dxFilmPlaceholder, text: $roll.dxFilmOverride)
+                            .disabled(export.isExporting)
+                            .opacity(export.isExporting ? 0.55 : 1.0)
                     }
                     .frame(maxWidth: .infinity)
 
                     VStack(alignment: .leading, spacing: 4) {
                         fieldLabel("ISO")
                         BrutalTextField(dxIsoPlaceholder, text: $roll.dxIsoOverride)
+                            .disabled(export.isExporting)
+                            .opacity(export.isExporting ? 0.55 : 1.0)
                     }
                     .frame(width: 92)
+                }
+                if let isoErr = dxIsoValidationError {
+                    Text(isoErr)
+                        .font(.system(size: 10, design: .monospaced))
+                        .foregroundColor(palette.dangerText)
                 }
 
                 Spacer(minLength: 0)
 
-                Rectangle()
-                    .fill(palette.ink.opacity(0.15))
-                    .frame(height: 1)
+                BrutalDivider(thickness: 1, subtle: true)
 
                 if export.isExporting {
                     VStack(alignment: .leading, spacing: 8) {
@@ -338,11 +380,32 @@ public struct ExportView: View {
                         }
                     }
                 } else {
-                    if let err = roll.lastError {
-                        Text(err)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(palette.danger)
-                            .lineLimit(2)
+                    if let err = export.lastExportError {
+                        HStack(spacing: 8) {
+                            Text(err)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(palette.dangerText)
+                                .lineLimit(2)
+                            Spacer(minLength: 4)
+                            Button {
+                                export.clearExportError()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 9, weight: .black))
+                                    .foregroundColor(palette.ink)
+                                    .frame(width: 18, height: 18)
+                                    .background(palette.surface2)
+                                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss export error")
+                        }
+                    }
+
+                    if let reason = exportDisabledReason {
+                        Text(reason)
+                            .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                            .foregroundColor(palette.warn)
                     }
 
                     HStack(spacing: 8) {
@@ -353,25 +416,19 @@ public struct ExportView: View {
 
                         Spacer(minLength: 6)
 
-                        if let outDir = export.exportedOrderDir {
-                            BrutalButton("Open Folder") {
-                                MacPlatformServices.revealInFinder(outDir)
+                        if let exportedDir = export.exportedOrderDir {
+                            compactActionButton("Reveal Export") {
+                                revealDestination(exportedDir)
                             }
+                            .help("Reveal last exported order (\(exportedDir.lastPathComponent)) in Finder")
                         }
 
                         BrutalButton(
                             exportCTATitle,
-                            kind: .primary,
-                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || export.isExporting || roll.isBusy || orderNameValidationError != nil
+                            kind: destinationPreview.willOverwriteExisting ? .danger : .primary,
+                            disabled: exportDisabledReason != nil || export.isExporting
                         ) {
-                            app.settings.rawBorders = export.rawBorders
-                            app.settings.jpegQuality = export.jpegQuality
-                            app.saveSettings()
-                            roll.runExport(
-                                requestedOrderName: export.exportOrderName,
-                                formats: local.selectedFormats,
-                                destinationRoot: app.settings.resolvedExportDir
-                            )
+                            triggerExport()
                         }
                         .keyboardShortcut(.return, modifiers: .command)
                         .help("Export selected formats (⌘↩)")
@@ -396,7 +453,7 @@ public struct ExportView: View {
                     HStack(spacing: 6) {
                         Text("Quality")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(jpegSelected ? palette.muted : palette.tab)
+                            .foregroundColor(palette.muted)
                             .lineLimit(1)
                             .fixedSize()
                         BrutalSegmentedControl(
@@ -405,8 +462,7 @@ public struct ExportView: View {
                             compact: true
                         )
                         .frame(width: 172)
-                        .disabled(!jpegSelected)
-                        .opacity(jpegSelected ? 1.0 : 0.45)
+                        .disabled(!jpegSelected || export.isExporting)
                     }
                     .fixedSize()
                 }
@@ -421,26 +477,31 @@ public struct ExportView: View {
                     }
                 }
 
-                HStack(spacing: 8) {
-                    BrutalCheckbox(
-                        roll.film.isGrey ? "Scratch Removal (only for C-41 B&W)" : "Scratch Removal",
-                        isOn: Binding(
-                            get: { iceEnabled && roll.useICE },
-                            set: { if iceEnabled { roll.useICE = $0 } }
-                        )
-                    )
-                    .disabled(!iceEnabled)
-                    .opacity(iceEnabled ? 1.0 : 0.45)
+                BrutalCheckbox("Contact Sheet", isOn: formatBinding(.contact))
 
-                    if let reason = iceUnavailable {
-                        Text(reason)
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(palette.muted)
-                            .lineLimit(1)
+                BrutalDivider(thickness: 1, subtle: true)
+
+                VStack(alignment: .leading, spacing: 6) {
+                    fieldLabel("PROCESSING")
+                    HStack(spacing: 8) {
+                        BrutalCheckbox(
+                            roll.film.isGrey ? "Scratch Removal (C-41 B&W only)" : "Scratch Removal",
+                            isOn: Binding(
+                                get: { iceEnabled && roll.useICE },
+                                set: { if iceEnabled { roll.useICE = $0 } }
+                            )
+                        )
+                        .disabled(!iceEnabled || export.isExporting)
+                        .opacity(iceEnabled ? 1.0 : 0.45)
+
+                        if let reason = iceUnavailable {
+                            Text(reason)
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(palette.muted)
+                                .lineLimit(1)
+                        }
                     }
                 }
-
-                BrutalCheckbox("Contact Sheet", isOn: formatBinding(.contact))
 
                 Spacer(minLength: 0)
 
@@ -452,12 +513,17 @@ public struct ExportView: View {
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
                         BrutalCheckbox("NLP ProPhoto 16-bit TIFF", isOn: formatBinding(.nlp))
+                            .help("Uninverted linear 16-bit ProPhoto TIFF for Negative Lab Pro workflows")
                         BrutalCheckbox("Raw Linear 16-bit TIFF", isOn: formatBinding(.rawTiff))
+                            .help("Unprocessed linear 16-bit scanner RGB TIFF")
                         BrutalCheckbox("Pakon Planar RAW", isOn: formatBinding(.planar))
+                            .help("Raw planar per-frame binary files for archival backup")
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
             }
+            .disabled(export.isExporting)
+            .opacity(export.isExporting ? 0.65 : 1.0)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
     }
@@ -471,6 +537,9 @@ public struct ExportView: View {
                         .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .truncationMode(.middle)
+                    if isContactSheetStale {
+                        BrutalPill("STALE — RE-EXPORT", fill: palette.surface2, foreground: palette.warn)
+                    }
                     Spacer(minLength: 8)
                     if let csURL = export.contactSheetURL, export.contactSheetImage != nil {
                         compactActionButton("Reveal JPEG") {
@@ -539,23 +608,59 @@ public struct ExportView: View {
     }
 
     private func exportedFramesCard(outDir: URL) -> some View {
-        BrutalCard("Exported Files: \(outDir.lastPathComponent)", padding: 12) {
+        BrutalDisclosureCard(
+            "Exported Files: \(outDir.lastPathComponent)",
+            badge: "\(export.exportedFrames.count)",
+            padding: 12,
+            isExpanded: $local.exportedFilesExpanded
+        ) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(export.exportedFrames, id: \.index) { ff in
                     HStack(spacing: 8) {
                         Text(String(format: "Frame %02d", ff.index))
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
                             .foregroundColor(palette.ink)
-                        if let j = ff.jpegURL { fileChip(j) }
-                        if let t = ff.tiffURL { fileChip(t) }
-                        if let r = ff.rawURL { fileChip(r) }
-                        if let n = ff.nlpURL { fileChip(n) }
-                        if let rt = ff.rawTiffURL { fileChip(rt) }
-                        if let p = ff.planarURL { fileChip(p) }
+                            .frame(width: 64, alignment: .leading)
+                        ScrollView(.horizontal, showsIndicators: false) {
+                            HStack(spacing: 6) {
+                                if let j = ff.jpegURL { fileChip(j) }
+                                if let t = ff.tiffURL { fileChip(t) }
+                                if let r = ff.rawURL { fileChip(r) }
+                                if let n = ff.nlpURL { fileChip(n) }
+                                if let rt = ff.rawTiffURL { fileChip(rt) }
+                                if let p = ff.planarURL { fileChip(p) }
+                            }
+                        }
                     }
                 }
             }
         }
+    }
+
+    private func triggerExport() {
+        guard exportDisabledReason == nil else { return }
+        var overwrite = true
+        if destinationPreview.willOverwriteExisting {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = "Overwrite Existing Export?"
+            alert.informativeText = destinationPreview.label
+            alert.addButton(withTitle: "Overwrite")
+            alert.addButton(withTitle: "Save as New")
+            alert.addButton(withTitle: "Cancel")
+            let response = alert.runModal()
+            if response == .alertThirdButtonReturn { return }
+            if response == .alertSecondButtonReturn { overwrite = false }
+        }
+        app.settings.rawBorders = export.rawBorders
+        app.settings.jpegQuality = export.jpegQuality
+        app.saveSettings()
+        roll.runExport(
+            requestedOrderName: export.exportOrderName,
+            formats: local.selectedFormats,
+            destinationRoot: app.settings.resolvedExportDir,
+            overwriteExisting: overwrite
+        )
     }
 
     private func fieldLabel(_ title: String) -> some View {

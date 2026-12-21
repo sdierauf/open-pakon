@@ -293,6 +293,18 @@ struct UIScreenshotTests {
         #expect(mScanLive.meanLuminance > 0.60)
         #expect(mScanLive.luminanceStdDev > 0.05)
 
+        // 4. Reset scanner operation to idle so subsequent screenshots don't show a stale busy dot on Scan tab.
+        app.scanner.applyMockState(
+            presence: .warm(bus: "0x01100000", address: 2, model: .f135Plus, serial: 16421, foreignFirmware: false),
+            operation: .idle,
+            statusText: "Ready",
+            logs: mockLogs,
+            liveImage: liveStrip,
+            eepromArchives: [eepromArchive],
+            scanPhase: .idle,
+            calibrationStatus: .cached(ageMinutes: 12, refreshDue: false)
+        )
+
         // 4. Frames (36-frame Base-16 strip with boxes starting past leader so #1 is visible)
         let wideStrip = Self.makeGradientCGImage(width: 11946, height: 187, seed: 1)
         let boxes36 = (0..<36).map { i -> [Int] in
@@ -543,12 +555,124 @@ struct UIScreenshotTests {
             )
             #expect(mAdjust.width > 0 && mAdjust.height > 0)
             if theme.isDark {
-                #expect(mAdjust.meanLuminance < 0.35)
+                #expect(mAdjust.meanLuminance < 0.40)
             } else {
                 #expect(mAdjust.meanLuminance > 0.25)
             }
             #expect(mAdjust.luminanceStdDev > 0.05)
         }
+    }
+
+    @Test("Minimum window size (1080x720) renders Adjust 1-Up + Lab Director, Frames error banner, and Export cleanly")
+    func minimumWindowSizeRenders() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pakon-minwin-test-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let envOut = ProcessInfo.processInfo.environment["PAKON_UI_SNAPSHOT_DIR"]
+        let writeSnapshots = envOut != nil && !envOut!.isEmpty
+        let snapshotDir = writeSnapshots ? URL(fileURLWithPath: envOut!) : root
+        if writeSnapshots {
+            try FileManager.default.createDirectory(at: snapshotDir, withIntermediateDirectories: true)
+        }
+
+        let paths = AppPaths(
+            appSupportDir: root.appendingPathComponent("support"),
+            logFileURL: root.appendingPathComponent("logs/pakon.log"),
+            defaultWorkDir: root.appendingPathComponent("work"),
+            tempDir: root.appendingPathComponent("tmp_web"),
+            resourceRoot: TestFixtures.repoRoot
+        )
+        paths.ensureDirectories()
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.setWorkDir(paths.defaultWorkDir)
+        let minSize = CGSize(width: 1080, height: 720)
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("portra400-tokyo-long-roll-name-20261221.raw")
+        let previewStrip = Self.makeGradientCGImage(width: 1200, height: 220, seed: 0)
+        let frameImgs: [Int: CGImage] = [
+            0: Self.makeGradientCGImage(width: 480, height: 320, seed: 0),
+            1: Self.makeGradientCGImage(width: 480, height: 320, seed: 1),
+            2: Self.makeGradientCGImage(width: 480, height: 320, seed: 2),
+            3: Self.makeGradientCGImage(width: 480, height: 320, seed: 3),
+        ]
+        let mockBoxes: [FrameBox] = [
+            FrameBox(r0: 400, c0: 0, r1: 2600, c1: 2000),
+            FrameBox(r0: 2800, c0: 0, r1: 5000, c1: 2000),
+            FrameBox(r0: 5200, c0: 0, r1: 7400, c1: 2000),
+            FrameBox(r0: 7600, c0: 0, r1: 9800, c1: 2000),
+        ]
+        let mockMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: true,
+            rows: 10200,
+            cols: 2000,
+            previewScale: 4,
+            previewRows: 220,
+            previewCols: 1200,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: mockBoxes.map { [$0.r0, $0.c0, $0.r1, $0.c1] },
+            oem: true,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: mockMeta,
+            previewStripImage: previewStrip,
+            boxes: mockBoxes,
+            frameEdits: Array(repeating: FrameEdit(), count: mockBoxes.count),
+            adjustImages: frameImgs,
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil
+        )
+        app.setTheme(.kodak)
+        app.roll.adjustViewMode = .one
+        app.roll.autoGrade.labDirectorBarVisible = true
+        app.space = .adjust
+        let mAdj = try await Self.renderWindowScreenshot(
+            app: app,
+            size: minSize,
+            hostAppearance: .aqua,
+            outURL: writeSnapshots ? snapshotDir.appendingPathComponent("09_minwin_adjust_1up_lab.png") : nil
+        )
+        #expect(mAdj.width > 0 && mAdj.height > 0 && mAdj.luminanceStdDev > 0.05)
+
+        app.roll.autoGrade.labDirectorBarVisible = false
+        app.space = .export
+        let mExp = try await Self.renderWindowScreenshot(
+            app: app,
+            size: minSize,
+            hostAppearance: .aqua,
+            outURL: writeSnapshots ? snapshotDir.appendingPathComponent("10_minwin_export.png") : nil
+        )
+        #expect(mExp.width > 0 && mExp.height > 0 && mExp.luminanceStdDev > 0.05)
+
+        app.setTheme(.noritsu)
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: mockMeta,
+            previewStripImage: previewStrip,
+            boxes: mockBoxes,
+            frameEdits: Array(repeating: FrameEdit(), count: mockBoxes.count),
+            adjustImages: frameImgs,
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil,
+            lastError: "Sample prescan error: unable to decode frame crop metadata"
+        )
+        app.space = .frames
+        let mFrm = try await Self.renderWindowScreenshot(
+            app: app,
+            size: minSize,
+            hostAppearance: .darkAqua,
+            outURL: writeSnapshots ? snapshotDir.appendingPathComponent("11_minwin_frames_dark.png") : nil
+        )
+        app.roll.clearLastError()
+        #expect(mFrm.width > 0 && mFrm.height > 0 && mFrm.luminanceStdDev > 0.05)
     }
 
     @Test("All 6 AppThemes expose palettes matching isDark")

@@ -39,6 +39,7 @@ extension ScannerManager {
 
         let effectivePrefix = rollNamePrefix ?? scanRollPrefix
         let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase, prefix: effectivePrefix)
+        self.activeScanURL = targetURL
         let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
         let resourceRoot = paths.resourceRoot
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
@@ -80,6 +81,7 @@ extension ScannerManager {
                     self.flushPendingLogs()
                     if self.scanSessionID == sessionID {
                         self.activeLivePump = nil
+                        self.activeScanURL = nil
                         self.telemetry.setScanPhase(.idle)
                         self.operation = .idle
                         self.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
@@ -192,7 +194,8 @@ extension ScannerManager {
         _ = base
         operation = .calibrating
         stopFlag = AtomicFlag(false)
-        setStatusText("Calibrating (\(film.name), base \(effectiveBase)\(ir ? "+IR" : ""))...")
+        telemetry.setScanPhase(.calibrating)
+        setStatusText("Calibrating (\(film.name), base \(effectiveBase)\(ir ? "+IR" : ""))…")
         let tracker = opTracker
         tracker.enter()
 
@@ -207,6 +210,7 @@ extension ScannerManager {
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
+                    self?.telemetry.setScanPhase(.idle)
                     self?.operation = .idle
                     self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
                 }
@@ -265,7 +269,8 @@ extension ScannerManager {
         guard operation == .idle else { return }
         operation = .ejecting
         stopFlag = AtomicFlag(false)
-        setStatusText("Ejecting film...")
+        telemetry.setScanPhase(.ejecting)
+        setStatusText("Ejecting film…")
         let tracker = opTracker
         tracker.enter()
 
@@ -279,6 +284,7 @@ extension ScannerManager {
                 tracker.leave()
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
+                    self?.telemetry.setScanPhase(.idle)
                     self?.operation = .idle
                 }
             }

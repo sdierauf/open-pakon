@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 import PakonCore
 import PakonProto
 import PakonUITheme
@@ -114,16 +115,56 @@ public struct ScanView: View {
         return raw
     }
 
+    private var stopButtonLabel: String {
+        switch scanner.operation {
+        case .calibrating: return "Stop Calibration"
+        case .ejecting: return "Stop Eject"
+        default: return "Stop Scan"
+        }
+    }
+
+    private var canStopActiveOperation: Bool {
+        switch scanner.operation {
+        case .scanning, .calibrating, .ejecting: return true
+        default: return false
+        }
+    }
+
+    private var statusLooksLikeError: Bool {
+        let lower = scanner.statusText.lowercased()
+        return lower.contains("failed") || lower.contains("error") || lower.contains("aborted") || lower.contains("no eeprom")
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
-                if case .cold = scanner.presence {
+                if case .disconnected = scanner.presence {
+                    disconnectedBanner
+                } else if case .cold = scanner.presence {
                     firmwareCard(title: "Scanner Bootloader Detected — Firmware Required", isForeign: false)
                 } else if case .warm(_, _, _, _, true) = scanner.presence {
                     firmwareCard(title: "Foreign Firmware Detected — Reload Recommended", isForeign: true)
                 }
 
+                if statusLooksLikeError {
+                    HStack(spacing: 10) {
+                        Image(systemName: "exclamationmark.octagon.fill")
+                            .font(.system(size: 13, weight: .bold))
+                            .foregroundColor(palette.dangerText)
+                        Text(scanner.statusText)
+                            .font(.system(size: 12, weight: .medium, design: .monospaced))
+                            .foregroundColor(palette.dangerText)
+                            .lineLimit(3)
+                        Spacer(minLength: 8)
+                    }
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 9)
+                    .background(palette.surface)
+                    .overlay(RoundedRectangle(cornerRadius: BrutalTheme.radius).stroke(palette.danger, lineWidth: BrutalTheme.borderWidth))
+                }
+
                 BrutalCard("Scan Settings & Controls") {
+                    let configLocked = scanner.hasActiveHardwareOperation
                     VStack(alignment: .leading, spacing: 6) {
                         HStack {
                             Text("FILM TYPE")
@@ -137,28 +178,36 @@ public struct ScanView: View {
                                 .padding(.vertical, 3)
                                 .background(palette.surface2)
                                 .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+                                .help("Native maximum optical resolution on Pakon F-135+ (Base 16, 2000×3000px)")
                         }
                         BrutalSegmentedControl(options: filmOptions, selection: filmTabBinding)
+                            .disabled(configLocked)
                     }
                     .frame(maxWidth: .infinity)
 
                     let isBW = scanner.scanFilm.isGrey
                     HStack(alignment: .center, spacing: 20) {
                         BrutalCheckbox(
-                            isBW ? "Scratch Removal (only for C-41 B&W)" : "Scratch Removal",
+                            isBW ? "Scratch Removal (C-41 B&W only)" : "Scratch Removal",
                             isOn: scratchRemovalBinding
                         )
                         .help(isBW
                             ? "Enable IR dust & scratch removal for chromogenic C-41 B&W films (e.g. Ilford XP2). Leave off for traditional silver B&W."
                             : "Capture infrared channel for Digital ICE dust & scratch removal")
                         BrutalCheckbox("Strip Mode (cut film)", isOn: $scanner.scanStrips)
+                            .help("Pause between cut film strips instead of expecting a single uncut roll")
                         BrutalCheckbox("Force Calibration", isOn: $scanner.scanRecalibrate)
+                            .help("Discard cached lamp/channel calibration and run a fresh calibration before scanning")
                         BrutalCheckbox("Skip Lamp Warmup", isOn: $scanner.scanIgnoreLamp)
+                            .help("Warning: bypasses lamp stabilization and lamp-fault safety checks. Use only when the lamp is already warmed.")
                     }
+                    .disabled(configLocked)
+                    .opacity(configLocked ? 0.65 : 1.0)
                     .padding(.vertical, 4)
 
                     HStack(spacing: 14) {
                         BrutalCheckbox("Stay in Scan (Batch Mode)", isOn: stayInScanBinding)
+                            .help("Stay on the Scan screen after each roll finishes so you can immediately scan another roll")
 
                         HStack(spacing: 6) {
                             Text("ROLL PREFIX")
@@ -166,32 +215,45 @@ public struct ScanView: View {
                                 .foregroundColor(palette.muted)
                             BrutalTextField("e.g. portra-tokyo", text: $scanner.scanRollPrefix)
                                 .frame(width: 190)
+                                .disabled(configLocked)
                         }
+                        .opacity(configLocked ? 0.65 : 1.0)
 
                         Spacer()
 
                         audioCuesToggleButton
                     }
 
+                    let isWriting = scanner.operation == .scanning
+                    let displayedPath = isWriting ? (scanner.activeScanURL?.path ?? nextRawDestinationPreview.path) : nextRawDestinationPreview.path
                     HStack(spacing: 8) {
-                        Text("NEXT FILE")
+                        Text(isWriting ? "WRITING" : "NEXT FILE")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundColor(palette.muted)
-                        Text(nextRawDestinationPreview.path)
+                        Text(displayedPath)
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(app.workDirExists ? palette.ink : palette.warn)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
-                            .help(nextRawDestinationPreview.path)
+                            .help(displayedPath)
                         if !app.workDirExists {
-                            Text("FOLDER MISSING")
-                                .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                .foregroundColor(palette.warn)
-                                .padding(.horizontal, 5)
-                                .padding(.vertical, 2)
-                                .background(palette.surface)
-                                .overlay(Rectangle().stroke(palette.warn, lineWidth: 1))
+                            Button {
+                                let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
+                                if let u = MacPlatformServices.pickDirectory(initialDirectory: initial, canCreateDirectories: true) {
+                                    app.setWorkDir(u)
+                                }
+                            } label: {
+                                Text("FOLDER MISSING · Change…")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .foregroundColor(palette.warn)
+                                    .padding(.horizontal, 5)
+                                    .padding(.vertical, 2)
+                                    .background(palette.surface)
+                                    .overlay(Rectangle().stroke(palette.warn, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .help("Choose an available Work Folder")
                         }
                         Spacer(minLength: 0)
                     }
@@ -204,8 +266,12 @@ public struct ScanView: View {
                         let scanning = scanner.operation == .scanning
                         let busy = scanner.hasActiveHardwareOperation
                         let warm = scanner.presence.isWarm
+                        let needsEeprom: Bool = {
+                            if case .unavailable = scanner.calibrationStatus { return true }
+                            return false
+                        }()
 
-                        BrutalButton(scanning ? "Scanning..." : "Start Scan", kind: .primary, disabled: !warm || busy) {
+                        BrutalButton(scanning ? "Scanning…" : "Start Scan", kind: .primary, disabled: !warm || busy || needsEeprom) {
                             let effectiveIr = (scanner.scanFilm == .bw) ? false : scanner.scanIr
                             if scanner.scanFilm == .bw && scanner.scanIr {
                                 scanner.scanIr = false
@@ -228,16 +294,19 @@ public struct ScanView: View {
                                 app.completeScan(savedURL)
                             }
                         }
+                        .help(needsEeprom ? "Click Read EEPROM first to archive scanner calibration data" : "Begin scanning film into Work Folder")
 
-                        BrutalButton("Stop Scan", kind: .danger, disabled: !busy) {
+                        BrutalButton(stopButtonLabel, kind: .danger, disabled: !canStopActiveOperation) {
                             scanner.stopActiveOperation()
                         }
+                        .help(busy && !canStopActiveOperation ? "Firmware and EEPROM transfers cannot be safely interrupted" : "Safely stop the active scanner operation")
 
-                        BrutalButton("Eject Film", kind: .normal, disabled: !warm || busy) {
+                        BrutalButton("Eject Film", kind: .normal, disabled: !warm || busy || needsEeprom) {
                             scanner.ejectFilm()
                         }
+                        .help("Feed film out of the scanner transport")
 
-                        BrutalButton("Calibrate", kind: .normal, disabled: !warm || busy) {
+                        BrutalButton("Calibrate", kind: .normal, disabled: !warm || busy || needsEeprom) {
                             let effectiveIr = (scanner.scanFilm == .bw) ? false : scanner.scanIr
                             scanner.calibrate(
                                 film: scanner.scanFilm,
@@ -246,24 +315,29 @@ public struct ScanView: View {
                                 ignoreLamp: scanner.scanIgnoreLamp
                             )
                         }
+                        .help("Run a fresh lamp and channel gain calibration for the selected film type")
 
                         BrutalButton("Read EEPROM", kind: .normal, disabled: !warm || busy) {
                             scanner.readEEPROM()
                         }
+                        .help("Read and archive scanner optical EEPROM calibration data")
 
                         Spacer()
 
-                        Text(scanner.statusText)
-                            .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundColor(palette.muted)
-                            .lineLimit(1)
+                        if !statusLooksLikeError {
+                            Text(scanner.statusText)
+                                .font(.system(size: 12, weight: .medium, design: .monospaced))
+                                .foregroundColor(palette.muted)
+                                .lineLimit(1)
+                        }
                     }
                 }
 
                 ScanTelemetryBar(
                     telemetry: scanner.telemetry,
                     scanStrips: scanner.scanStrips,
-                    calibrationStatus: scanner.calibrationStatus
+                    calibrationStatus: scanner.calibrationStatus,
+                    isWarm: scanner.presence.isWarm
                 )
 
                 if let completedURL = app.lastCompletedScanURL {
@@ -327,7 +401,9 @@ public struct ScanView: View {
         }
         .background(palette.paper)
         .onAppear {
-            scanner.refreshCalibrationStatus()
+            if scanner.operation == .idle {
+                scanner.refreshCalibrationStatus()
+            }
             refreshNextRawDestinationPreview()
         }
         .onChange(of: scanner.scanFilm) { _, _ in
@@ -384,6 +460,15 @@ public struct ScanView: View {
                 MacPlatformServices.revealInFinder(url)
             }
             BrutalButton("Open in Frames →", kind: .primary) {
+                if app.roll.export.isExporting {
+                    let alert = NSAlert()
+                    alert.alertStyle = .warning
+                    alert.messageText = "Cancel Active Export?"
+                    alert.informativeText = "An export is currently running. Opening \(url.lastPathComponent) will cancel it."
+                    alert.addButton(withTitle: "Cancel Export & Open")
+                    alert.addButton(withTitle: "Keep Exporting")
+                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+                }
                 app.openRawAndProcess(url)
             }
         }
@@ -396,6 +481,26 @@ public struct ScanView: View {
         )
     }
 
+    private var disconnectedBanner: some View {
+        BrutalCard("No Scanner Connected") {
+            HStack(spacing: 12) {
+                StatusDot(color: palette.tab)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Connect a Pakon F-135 / F-135+ scanner over USB to begin scanning.")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundColor(palette.ink)
+                    Text("You can still open and grade existing .raw rolls from Home.")
+                        .font(.system(size: 12))
+                        .foregroundColor(palette.muted)
+                }
+                Spacer(minLength: 8)
+                BrutalButton("Rescan USB", kind: .primary, disabled: scanner.hasActiveHardwareOperation) {
+                    scanner.refreshDevices(verbose: true)
+                }
+            }
+        }
+    }
+
     @ViewBuilder
     private func firmwareCard(title: String, isForeign: Bool) -> some View {
         BrutalCard(isForeign ? "Warning" : "Bootloader Ready") {
@@ -405,12 +510,23 @@ public struct ScanView: View {
             Text("Loads bundled PknLdr.hex + Pakon7.hex or a custom .pakfw bundle over USB.")
                 .font(.system(size: 12))
                 .foregroundColor(palette.muted)
+            if scanner.operation == .firmware {
+                HStack(spacing: 8) {
+                    ProgressView()
+                        .controlSize(.small)
+                    Text(scanner.statusText)
+                        .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                        .foregroundColor(palette.ink)
+                }
+                .padding(.vertical, 2)
+            }
             HStack(spacing: 10) {
                 BrutalButton("Load Bundled Firmware", kind: .primary, disabled: scanner.hasActiveHardwareOperation) {
                     scanner.loadDefaultFirmware()
                 }
-                BrutalButton("Load Custom .pakfw...", disabled: scanner.hasActiveHardwareOperation) {
-                    if let u = MacPlatformServices.pickFile() {
+                BrutalButton("Load Custom .pakfw…", disabled: scanner.hasActiveHardwareOperation) {
+                    let pakfwType = UTType(filenameExtension: "pakfw") ?? .data
+                    if let u = MacPlatformServices.pickFile(allowedContentTypes: [pakfwType]) {
                         scanner.loadDefaultFirmware(pakfwURL: u)
                     }
                 }
@@ -424,6 +540,7 @@ private struct ScanTelemetryBar: View {
     @ObservedObject var telemetry: ScanTelemetryState
     let scanStrips: Bool
     let calibrationStatus: CalibrationCacheStatus
+    let isWarm: Bool
 
     var body: some View {
         BrutalCard(padding: 10) {
@@ -529,7 +646,19 @@ private struct ScanTelemetryBar: View {
                 fg = palette.ink
                 border = palette.ok
             }
-        case .missing, .unavailable:
+        case .unavailable:
+            if isWarm {
+                dotColor = palette.warn
+                bg = palette.surface2
+                fg = palette.warn
+                border = palette.warn
+            } else {
+                dotColor = palette.tab
+                bg = palette.surface2
+                fg = palette.muted
+                border = palette.tab
+            }
+        case .missing:
             dotColor = palette.tab
             bg = palette.surface2
             fg = palette.muted

@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import CoreGraphics
 import PakonCore
 import PakonProto
@@ -8,7 +9,7 @@ import PakonUITheme
 public enum AutoGradeUIHelpers {
     public static let ringAroundShortcutLabel = "⌥A"
     public static let labDirectorShortcutLabel = "⌘L"
-    public static let autoGradeShortcutLabel = "⇧A"
+    public static let autoGradeShortcutLabel = "⌥⌘A"
     public static let debugLogShortcutLabel = "⌥⌘L"
 
     public static let labDirectorPresets: [String] = [
@@ -80,45 +81,38 @@ public struct AutoGradeControlsView: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
             // Single clean darkroom row: Flavor Menu + primary Auto button + compact `⋯` tools menu
+            // Styling is applied OUTSIDE Menu so macOS borderlessButton NSPopUpButton never strips borders/fills.
             HStack(spacing: 5) {
-                Menu {
-                    ForEach(AutoGrade.Flavor.allCases) { flavor in
-                        Button {
-                            autoGrade.flavor = flavor
-                            onSaveFlavor?(flavor)
-                            onFocusCanvas()
-                        } label: {
-                            HStack {
-                                Text(flavor.menuDisplayName)
-                                if autoGrade.flavor == flavor {
-                                    Image(systemName: "checkmark")
-                                }
-                            }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(autoGrade.flavor.menuDisplayName)
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(palette.ink)
-                            .lineLimit(1)
-                        Spacer(minLength: 2)
-                        Image(systemName: "chevron.up.chevron.down")
-                            .font(.system(size: 8.5, weight: .bold))
-                            .foregroundColor(palette.muted)
-                    }
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 4)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(palette.surface2)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 3)
-                            .stroke(palette.border, lineWidth: 1.5)
-                    )
-                    .contentShape(Rectangle())
+                HStack(spacing: 4) {
+                    Text(autoGrade.flavor.menuDisplayName)
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(palette.ink)
+                        .lineLimit(1)
+                    Spacer(minLength: 2)
+                    Image(systemName: "chevron.up.chevron.down")
+                        .font(.system(size: 8.5, weight: .bold))
+                        .foregroundColor(palette.muted)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
+                .padding(.horizontal, 7)
+                .padding(.vertical, 3.5)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(palette.surface2)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 3)
+                        .stroke(palette.border, lineWidth: 1.5)
+                )
+                .accessibilityHidden(true)
+                .overlay {
+                    FlavorPopUpOverlay(
+                        selectedFlavor: autoGrade.flavor,
+                        accessibilityText: "Auto Grade flavor: \(autoGrade.flavor.menuDisplayName)"
+                    ) { flavor in
+                        autoGrade.flavor = flavor
+                        onSaveFlavor?(flavor)
+                        onFocusCanvas()
+                    }
+                }
+                .contentShape(Rectangle())
                 .help(autoGrade.flavor.subtitle)
 
                 Button {
@@ -138,10 +132,10 @@ public struct AutoGradeControlsView: View {
                         if !autoGrade.isAutoGrading {
                             Text(AutoGradeUIHelpers.autoGradeShortcutLabel)
                                 .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                                .foregroundColor(autoDisabled ? palette.muted.opacity(0.7) : palette.accentInk.opacity(0.78))
+                                .foregroundColor(autoDisabled ? palette.muted : palette.accentInk)
                         }
                     }
-                    .padding(.horizontal, 9)
+                    .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .fixedSize()
                     .background(autoDisabled ? palette.surface2 : palette.accent)
@@ -160,135 +154,138 @@ public struct AutoGradeControlsView: View {
                 .disabled(autoDisabled)
                 .transaction { $0.animation = nil }
                 .help(selCount > 1
-                    ? "Auto-grade \(selCount) selected frames with \(autoGrade.flavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))"
-                    : "Auto-grade selected frame with \(autoGrade.flavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))")
+                    ? "Auto-grade \(selCount) selected frames with \(autoGrade.flavor.menuDisplayName) (⌥⌘A or ⇧A)"
+                    : "Auto-grade selected frame with \(autoGrade.flavor.menuDisplayName) (⌥⌘A or ⇧A)")
 
-                Menu {
-                    Button {
-                        roll.openRingAroundSheet(for: activeFrameIndex)
-                        onFocusCanvas()
-                    } label: {
-                        Text("Ring-Around… (\(AutoGradeUIHelpers.ringAroundShortcutLabel))")
-                    }
-                    .disabled(!hasActiveFrame || roll.isBusy)
-
-                    Button {
-                        roll.toggleLabDirectorBar()
-                        onFocusCanvas()
-                    } label: {
-                        Text("Lab Director… (\(AutoGradeUIHelpers.labDirectorShortcutLabel))")
-                    }
-
-                    Button {
-                        roll.autoOrientSelectedFrames()
-                        onFocusCanvas()
-                    } label: {
-                        Text("Auto-Orient Selected")
-                    }
-                    .disabled(selCount == 0 || roll.isBusy)
-
-                    Divider()
-
-                    Menu("Scope") {
-                        ForEach(AutoGrade.AutoGradeScope.uiCases) { scope in
-                            Button {
-                                autoGrade.scope = scope
-                                onFocusCanvas()
-                            } label: {
-                                HStack {
-                                    Text(scope.displayName)
-                                    if autoGrade.scope == scope {
-                                        Image(systemName: "checkmark")
-                                    }
-                                }
-                            }
+                ZStack(alignment: .topTrailing) {
+                    Menu {
+                        Button {
+                            roll.openRingAroundSheet(for: activeFrameIndex)
+                            onFocusCanvas()
+                        } label: {
+                            Text("Ring-Around… (\(AutoGradeUIHelpers.ringAroundShortcutLabel))")
                         }
-                    }
+                        .disabled(!hasActiveFrame || roll.isBusy)
 
-                    if roll.film.isGrey {
-                        Menu("B&W Paper Grade") {
-                            ForEach(BWGrade.allCases) { grade in
+                        Button {
+                            roll.toggleLabDirectorBar()
+                            onFocusCanvas()
+                        } label: {
+                            Text("Lab Director… (\(AutoGradeUIHelpers.labDirectorShortcutLabel))")
+                        }
+
+                        Button {
+                            roll.autoOrientSelectedFrames()
+                            onFocusCanvas()
+                        } label: {
+                            Text("Auto-Orient Selected")
+                        }
+                        .disabled(selCount == 0 || roll.isBusy)
+
+                        Divider()
+
+                        Menu("Scope") {
+                            ForEach(AutoGrade.AutoGradeScope.uiCases) { scope in
                                 Button {
-                                    autoGrade.bwGrade = grade
+                                    autoGrade.scope = scope
                                     onFocusCanvas()
                                 } label: {
                                     HStack {
-                                        Text(grade.displayName)
-                                        if autoGrade.bwGrade == grade {
+                                        Text(scope.displayName)
+                                        if autoGrade.scope == scope {
                                             Image(systemName: "checkmark")
                                         }
                                     }
                                 }
                             }
                         }
-                    } else {
-                        Menu("Mood") {
-                            ForEach(AutoGrade.MoodMode.uiCases) { mood in
-                                Button {
-                                    autoGrade.moodMode = mood
-                                    onFocusCanvas()
-                                } label: {
-                                    HStack {
-                                        Text(mood.displayName)
-                                        if autoGrade.moodMode == mood {
-                                            Image(systemName: "checkmark")
+
+                        if roll.film.isGrey {
+                            Menu("B&W Paper Grade") {
+                                ForEach(BWGrade.allCases) { grade in
+                                    Button {
+                                        autoGrade.bwGrade = grade
+                                        onFocusCanvas()
+                                    } label: {
+                                        HStack {
+                                            Text(grade.displayName)
+                                            if autoGrade.bwGrade == grade {
+                                                Image(systemName: "checkmark")
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        } else {
+                            Menu("Mood") {
+                                ForEach(AutoGrade.MoodMode.uiCases) { mood in
+                                    Button {
+                                        autoGrade.moodMode = mood
+                                        onFocusCanvas()
+                                    } label: {
+                                        HStack {
+                                            Text(mood.displayName)
+                                            if autoGrade.moodMode == mood {
+                                                Image(systemName: "checkmark")
+                                            }
                                         }
                                     }
                                 }
                             }
                         }
-                    }
 
-                    Divider()
+                        Divider()
 
-                    Button {
-                        guard let idx = activeFrameIndex else { return }
-                        roll.toggleAnchorFrame(idx)
-                        onFocusCanvas()
+                        Button {
+                            guard let idx = activeFrameIndex else { return }
+                            roll.toggleAnchorFrame(idx)
+                            onFocusCanvas()
+                        } label: {
+                            Text(isActiveAnchored ? "Unpin Session Anchor" : "Pin as Session Anchor")
+                        }
+                        .disabled(!hasActiveFrame || roll.isBusy)
+
+                        Button {
+                            guard let idx = activeFrameIndex else { return }
+                            roll.propagateAnchorToSession(idx)
+                            onFocusCanvas()
+                        } label: {
+                            Text("Propagate Anchor to Session")
+                        }
+                        .disabled(!canPropagate)
+
+                        Button {
+                            roll.recordTasteFeedbackForSelectedFrames()
+                            onFocusCanvas()
+                        } label: {
+                            Text("Learn Taste from Frame")
+                        }
+                        .disabled(!hasActiveFrame || roll.isBusy)
                     } label: {
-                        Text(isActiveAnchored ? "Unpin Session Anchor" : "Pin as Session Anchor")
-                    }
-                    .disabled(!hasActiveFrame || roll.isBusy)
-
-                    Button {
-                        guard let idx = activeFrameIndex else { return }
-                        roll.propagateAnchorToSession(idx)
-                        onFocusCanvas()
-                    } label: {
-                        Text("Propagate Anchor to Session")
-                    }
-                    .disabled(!canPropagate)
-
-                    Button {
-                        roll.recordTasteFeedbackForSelectedFrames()
-                        onFocusCanvas()
-                    } label: {
-                        Text("Learn Taste from Frame")
-                    }
-                    .disabled(!hasActiveFrame || roll.isBusy)
-                } label: {
-                    ZStack(alignment: .topTrailing) {
                         Image(systemName: "ellipsis")
                             .font(.system(size: 11, weight: .bold))
                             .foregroundColor(palette.ink)
-                            .frame(width: 24, height: 22)
-                            .background(palette.surface2)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                    .stroke(palette.border, lineWidth: 1.5)
-                            )
-                        if hasNonDefaultMode {
-                            Circle()
-                                .fill(palette.accent)
-                                .frame(width: 6, height: 6)
-                                .overlay(Circle().stroke(palette.border, lineWidth: 1))
-                                .offset(x: 2, y: -2)
-                        }
                     }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("More Auto Grade tools")
+                    .frame(width: 24, height: 22)
+                    .background(palette.surface2)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                            .stroke(palette.border, lineWidth: 1.5)
+                    )
                     .contentShape(Rectangle())
+
+                    if hasNonDefaultMode {
+                        Circle()
+                            .fill(palette.accent)
+                            .frame(width: 7, height: 7)
+                            .overlay(Circle().stroke(palette.border, lineWidth: 1))
+                            .offset(x: 2.5, y: -2.5)
+                            .allowsHitTesting(false)
+                    }
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
                 .fixedSize()
                 .help("More Auto Grade tools (Ring-Around, Lab Director, Auto-Orient, Scope, Mood, Anchor)")
             }
@@ -308,14 +305,17 @@ public struct AutoGradeControlsView: View {
                     } label: {
                         Image(systemName: "xmark")
                             .font(.system(size: 7.5, weight: .black))
-                            .foregroundColor(palette.accentInk.opacity(0.85))
+                            .foregroundColor(palette.accentInk)
+                            .frame(width: 18, height: 18)
+                            .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("Reset Auto Grade scope and mood to defaults")
                     .help("Reset Scope and Mood back to defaults")
                 }
-                .padding(.horizontal, 6)
-                .padding(.vertical, 2)
-                .background(palette.accent.opacity(0.9))
+                .padding(.leading, 6)
+                .padding(.trailing, 2)
+                .background(palette.accent.opacity(0.95))
                 .overlay(
                     RoundedRectangle(cornerRadius: 2.5)
                         .stroke(palette.border, lineWidth: 1)
@@ -340,5 +340,55 @@ public struct AutoGradeControlsView: View {
         if !roll.film.isGrey && autoGrade.moodMode != .natural { parts.append(autoGrade.moodMode.displayName) }
         if roll.film.isGrey && autoGrade.bwGrade != .classic25 { parts.append(autoGrade.bwGrade.displayName) }
         return parts.joined(separator: " · ")
+    }
+}
+
+private struct FlavorPopUpOverlay: NSViewRepresentable {
+    let selectedFlavor: AutoGrade.Flavor
+    let accessibilityText: String
+    let onSelect: (AutoGrade.Flavor) -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onSelect: onSelect)
+    }
+
+    func makeNSView(context: Context) -> NSPopUpButton {
+        let button = NSPopUpButton(frame: .zero, pullsDown: false)
+        button.isBordered = false
+        button.alphaValue = 0.001
+        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        button.addItems(withTitles: AutoGrade.Flavor.allCases.map(\.menuDisplayName))
+        button.target = context.coordinator
+        button.action = #selector(Coordinator.selectionChanged(_:))
+        if let idx = AutoGrade.Flavor.allCases.firstIndex(of: selectedFlavor) {
+            button.selectItem(at: idx)
+        }
+        button.setAccessibilityLabel(accessibilityText)
+        return button
+    }
+
+    func updateNSView(_ button: NSPopUpButton, context: Context) {
+        context.coordinator.onSelect = onSelect
+        if let idx = AutoGrade.Flavor.allCases.firstIndex(of: selectedFlavor),
+           button.indexOfSelectedItem != idx {
+            button.selectItem(at: idx)
+        }
+        button.setAccessibilityLabel(accessibilityText)
+    }
+
+    @MainActor
+    final class Coordinator: NSObject {
+        var onSelect: (AutoGrade.Flavor) -> Void
+
+        init(onSelect: @escaping (AutoGrade.Flavor) -> Void) {
+            self.onSelect = onSelect
+        }
+
+        @objc func selectionChanged(_ sender: NSPopUpButton) {
+            let idx = sender.indexOfSelectedItem
+            guard AutoGrade.Flavor.allCases.indices.contains(idx) else { return }
+            onSelect(AutoGrade.Flavor.allCases[idx])
+        }
     }
 }

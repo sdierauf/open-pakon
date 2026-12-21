@@ -18,6 +18,8 @@ public final class RollExportStore: ObservableObject {
     @Published public internal(set) var exportedOrderDir: URL?
     @Published public internal(set) var contactSheetURL: URL?
     @Published public internal(set) var contactSheetImage: CGImage?
+    @Published public internal(set) var lastExportError: String?
+    @Published public internal(set) var exportedRollSignature: Int?
     @Published public var destinationPreview: ExportDestinationPreview?
 
     private let previewQueue = DispatchQueue(label: "pakon.export.dest-preview", qos: .utility)
@@ -29,6 +31,10 @@ public final class RollExportStore: ObservableObject {
         self.jpegQuality = settings.jpegQuality
     }
 
+    public func clearExportError() {
+        lastExportError = nil
+    }
+
     public func resetForNewRoll(defaultOrderName: String) {
         previewGen &+= 1
         previewDebounceItem?.cancel()
@@ -38,6 +44,8 @@ public final class RollExportStore: ObservableObject {
         exportedOrderDir = nil
         contactSheetURL = nil
         contactSheetImage = nil
+        lastExportError = nil
+        exportedRollSignature = nil
         destinationPreview = nil
     }
 

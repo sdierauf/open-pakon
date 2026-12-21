@@ -89,11 +89,21 @@ public struct FrameUndoSnapshot: Equatable, Sendable {
     public var boxes: [FrameBox]
     public var frameEdits: [FrameEdit]
     public var selectedBoxIndex: Int?
+    public var format: FrameFormat?
+    public var rollEdgeInset: Int?
 
-    public init(boxes: [FrameBox], frameEdits: [FrameEdit], selectedBoxIndex: Int?) {
+    public init(
+        boxes: [FrameBox],
+        frameEdits: [FrameEdit],
+        selectedBoxIndex: Int?,
+        format: FrameFormat? = nil,
+        rollEdgeInset: Int? = nil
+    ) {
         self.boxes = boxes
         self.frameEdits = frameEdits
         self.selectedBoxIndex = selectedBoxIndex
+        self.format = format
+        self.rollEdgeInset = rollEdgeInset
     }
 }
 
@@ -532,6 +542,9 @@ public final class RollManager: ObservableObject {
     var adjustRedoStack: [AdjustUndoSnapshot] = []
     var continuousEditDepth: Int = 0
     var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
+    var lastNudgeUndoField: AdjustField?
+    var lastNudgeUndoSelection: Set<Int> = []
+    var lastNudgeUndoTime: Date?
 
     var prescanCancelFlag: AtomicFlag?
     var exportCancelFlag: AtomicFlag?
@@ -647,6 +660,9 @@ public final class RollManager: ObservableObject {
         adjustRedoStack.removeAll()
         continuousEditDepth = 0
         pendingContinuousAdjustSnapshot = nil
+        lastNudgeUndoField = nil
+        lastNudgeUndoSelection = []
+        lastNudgeUndoTime = nil
         syncUndoAvailability()
     }
 
@@ -799,14 +815,16 @@ public final class RollManager: ObservableObject {
     }
 
     public func openPlanarFolder(_ dir: URL) {
-        flushPendingSidecarSave()
-        lastError = nil
         let files = PlanarFolder.planarFiles(in: dir)
         guard !files.isEmpty else {
-            lastError = "No planar RAWs found in \(dir.path)"
+            if openedURL == nil {
+                lastError = "No planar RAWs found in \(dir.path)"
+            }
             AppLogger.shared.warn("openPlanarFolder empty: \(dir.path)", category: "image")
             return
         }
+        flushPendingSidecarSave()
+        lastError = nil
         prescanCancelFlag?.value = true
         prescanCancelFlag = nil
         exportCancelFlag?.value = true
@@ -874,6 +892,83 @@ public final class RollManager: ObservableObject {
             return nil
         }
         return CGImageSourceCreateImageAtIndex(src, 0, nil)
+    }
+
+    public func clearLastError() {
+        lastError = nil
+    }
+
+    public func currentExportSignature() -> Int {
+        var hasher = Hasher()
+        hasher.combine(film.name)
+        hasher.combine(engine.rawValue)
+        hasher.combine(useICE)
+        hasher.combine(colourLock)
+        hasher.combine(blackPoint)
+        hasher.combine(dxFilmOverride)
+        hasher.combine(dxIsoOverride)
+        hasher.combine(export.rawBorders)
+        hasher.combine(export.jpegQuality)
+        hasher.combine(boxes.count)
+        for b in boxes {
+            hasher.combine(b.r0); hasher.combine(b.c0); hasher.combine(b.r1); hasher.combine(b.c1)
+        }
+        hasher.combine(frameEdits.count)
+        for e in frameEdits {
+            hasher.combine(e.skip)
+            hasher.combine(e.orient.rotate); hasher.combine(e.orient.flipH); hasher.combine(e.orient.flipV)
+            hasher.combine(e.adjust.red); hasher.combine(e.adjust.green); hasher.combine(e.adjust.blue)
+            hasher.combine(e.adjust.brightness); hasher.combine(e.adjust.contrast); hasher.combine(e.adjust.saturation)
+            hasher.combine(e.adjust.lights); hasher.combine(e.adjust.darks)
+            hasher.combine(e.adjust.whites); hasher.combine(e.adjust.blacks)
+            hasher.combine(e.adjust.sharpness)
+            hasher.combine(e.adjust.highlightRed); hasher.combine(e.adjust.highlightGreen); hasher.combine(e.adjust.highlightBlue)
+            hasher.combine(e.adjust.shadowRed); hasher.combine(e.adjust.shadowGreen); hasher.combine(e.adjust.shadowBlue)
+        }
+        return hasher.finalize()
+    }
+
+    public func closeRoll() {
+        guard !export.isExporting, !isBusy else { return }
+        flushPendingSidecarSave()
+        prescanCancelFlag?.value = true
+        prescanCancelFlag = nil
+        rollSessionGen &+= 1
+        isRestoringEdits = true
+        openedURL = nil
+        isPlanarRoll = false
+        inferredFilm = nil
+        meta = nil
+        previewStripImage = nil
+        boxes = []
+        boxesDirty = false
+        selectedBoxID = nil
+        frameEdits = []
+        selectedFrameIndices = []
+        primarySelectedFrameIndex = nil
+        adjustImages = [:]
+        originalAdjustImages = [:]
+        showOriginal = false
+        adjustPageStart = 0
+        rollEdgeInset = 0
+        dxFilmOverride = ""
+        dxIsoOverride = ""
+        lastError = nil
+        previewer = nil
+        previewerSignature = nil
+        previewRenderInFlight = false
+        dirtyPreviewIndices.removeAll()
+        inFlightDirtyIndices.removeAll()
+        focusedPreviewRequest = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
+        _ = visualsGen.next()
+        _ = loupeGen.next()
+        _ = eyedropperGen.next()
+        resetAutoGradeSessionState()
+        export.resetForNewRoll(defaultOrderName: "")
+        isRestoringEdits = false
+        resetUndoHistory()
     }
 
     public func cancelPrescan() {
@@ -1084,7 +1179,8 @@ public final class RollManager: ObservableObject {
         exportedFrames: [FrameFiles] = [],
         exportedOrderDir: URL? = nil,
         contactSheetURL: URL? = nil,
-        contactSheetImage: CGImage? = nil
+        contactSheetImage: CGImage? = nil,
+        lastError: String? = nil
     ) {
         isRestoringEdits = true
         self.openedURL = openedURL
@@ -1099,6 +1195,7 @@ public final class RollManager: ObservableObject {
         self.adjustImages = adjustImages
         self.originalAdjustImages = originalAdjustImages
         self.showOriginal = false
+        self.lastError = lastError
         self.export.exportedFrames = exportedFrames
         self.export.exportedOrderDir = exportedOrderDir
         self.export.contactSheetURL = contactSheetURL

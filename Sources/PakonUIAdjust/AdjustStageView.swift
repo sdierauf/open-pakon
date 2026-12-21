@@ -48,7 +48,7 @@ struct FrameTileView: View, Equatable {
             } else if hasError {
                 Text("PREVIEW ERR")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundColor(palette.danger)
+                    .foregroundColor(Color(hex: 0xF87171))
                     .frame(width: width, height: height)
             } else {
                 ProgressView()
@@ -97,11 +97,14 @@ struct FrameTileView: View, Equatable {
         .frame(width: width, height: height)
         .overlay(
             Rectangle()
-                .stroke(isSelected ? palette.accent : Color(white: 0.30), lineWidth: isSelected ? 3 : 1.5)
+                .stroke(isSelected ? palette.stageHighlight : Color(white: 0.30), lineWidth: isSelected ? 3 : 1.5)
         )
         .contentShape(Rectangle())
         .onTapGesture(count: 2, perform: onDoubleTap)
         .onTapGesture(count: 1, perform: onTap)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Frame \(index + 1)\(isEdited ? ", edited" : "")\(isSkipped ? ", skipped" : "")")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 
@@ -126,11 +129,30 @@ extension AdjustView {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if roll.isBusy {
-            VStack(spacing: 12) {
-                BrutalProgressBar(fraction: roll.progressFraction, label: roll.progressStep)
-                    .frame(width: 320)
+            ZStack {
+                Color.clear
+                    .contentShape(Rectangle())
+                    .onTapGesture { canvasFocused = true }
+                BrutalCard(roll.busyTitle, padding: 18) {
+                    VStack(alignment: .leading, spacing: 12) {
+                        BrutalProgressBar(
+                            fraction: roll.progressFraction,
+                            label: roll.progressStep.isEmpty ? "Preparing previews…" : roll.progressStep
+                        )
+                        HStack {
+                            Text("Preparing frame previews for grading.")
+                                .font(.system(size: 11, design: .monospaced))
+                                .foregroundColor(palette.muted)
+                            Spacer()
+                            BrutalButton("Cancel", kind: .danger) {
+                                roll.cancelPrescan()
+                            }
+                        }
+                    }
+                }
+                .frame(maxWidth: 420)
+                .padding(24)
             }
-            .colorScheme(.dark)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         } else if let err = errorMessage, !hasAnyVisibleImage {
             VStack(spacing: 12) {
@@ -186,6 +208,8 @@ extension AdjustView {
                                                     canvasFocused = true
                                                 },
                                                 onDoubleTap: {
+                                                    let flags = NSEvent.modifierFlags
+                                                    guard !flags.contains(.command) && !flags.contains(.shift) else { return }
                                                     local.shiftSelectionAnchor = nil
                                                     roll.selectFrame(index: idx, shift: false, command: false)
                                                     roll.adjustViewMode = .one
@@ -203,6 +227,15 @@ extension AdjustView {
                         }
                         .padding(pad)
                         .frame(width: geo.size.width, height: geo.size.height)
+                        .overlay(alignment: .topTrailing) {
+                            if roll.showOriginal {
+                                stageBadge("ORIGINAL", bg: palette.accent, fg: palette.accentInk)
+                                    .padding(12)
+                                    .allowsHitTesting(false)
+                            }
+                        }
+                        .contentShape(Rectangle())
+                        .onTapGesture { canvasFocused = true }
                         .onAppear { local.lastGridCols = layout.cols }
                         .onChange(of: layout.cols) { _, cols in local.lastGridCols = cols }
                     }
@@ -216,7 +249,7 @@ extension AdjustView {
             VStack(alignment: .leading, spacing: 12) {
                 Text(message)
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundColor(palette.danger)
+                    .foregroundColor(palette.dangerText)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(8)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -249,13 +282,26 @@ extension AdjustView {
                 .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
             Text(message)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(palette.danger)
+                .foregroundColor(palette.dangerText)
                 .lineLimit(2)
                 .truncationMode(.middle)
             Spacer(minLength: 8)
             compactToolButton("Retry", disabled: roll.isBusy || roll.meta == nil) {
                 retryPreviews()
             }
+            Button {
+                roll.clearLastError()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(.system(size: 9, weight: .black))
+                    .foregroundColor(palette.ink)
+                    .frame(width: 18, height: 18)
+                    .background(palette.surface)
+                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("Dismiss preview error")
+            .help("Dismiss")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 7)
@@ -277,7 +323,9 @@ extension AdjustView {
     func singleFrameStage(index idx: Int) -> some View {
         let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
         let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
-        let activeLoupeCG: CGImage? = (!roll.showOriginal && local.isLoupeMode) ? (local.loupeImage ?? roll.displayImage(for: idx)) : nil
+        let activeLoupeCG: CGImage? = local.isLoupeMode
+            ? (roll.showOriginal ? (roll.originalAdjustImages[idx] ?? roll.displayImage(for: idx)) : (local.loupeImage ?? roll.displayImage(for: idx)))
+            : nil
 
         GeometryReader { geo in
             let pad: CGFloat = 16
@@ -293,28 +341,49 @@ extension AdjustView {
                     let clampedX = min(max(local.loupePanOffset.width, -maxX), maxX)
                     let clampedY = min(max(local.loupePanOffset.height, -maxY), maxY)
 
-                    Image(decorative: loupeCG, scale: 1.0)
-                        .interpolation(.none)
-                        .offset(x: clampedX, y: clampedY)
-                        .frame(width: availW, height: availH)
-                        .clipped()
-                        .opacity(edit.skip ? 0.35 : 1.0)
-                        .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
-                        .contentShape(Rectangle())
-                        .gesture(
-                            DragGesture()
-                                .onChanged { g in
-                                    let rawX = local.loupeDragStartOffset.width + g.translation.width
-                                    let rawY = local.loupeDragStartOffset.height + g.translation.height
-                                    local.loupePanOffset = CGSize(
-                                        width: min(max(rawX, -maxX), maxX),
-                                        height: min(max(rawY, -maxY), maxY)
-                                    )
-                                }
-                                .onEnded { _ in
-                                    local.loupeDragStartOffset = local.loupePanOffset
-                                }
-                        )
+                    ZStack {
+                        Image(decorative: loupeCG, scale: 1.0)
+                            .interpolation(.none)
+                        if roll.showClippingOverlay, let clipCG = local.clippingOverlayCG {
+                            Image(decorative: clipCG, scale: 1.0)
+                                .resizable()
+                                .interpolation(.none)
+                                .frame(width: imgW, height: imgH)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .offset(x: clampedX, y: clampedY)
+                    .frame(width: availW, height: availH)
+                    .clipped()
+                    .opacity(edit.skip ? 0.35 : 1.0)
+                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
+                    .contentShape(Rectangle())
+                    .onTapGesture {
+                        canvasFocused = true
+                    }
+                    .onContinuousHover { phase in
+                        switch phase {
+                        case .active: NSCursor.openHand.set()
+                        case .ended: NSCursor.arrow.set()
+                        }
+                    }
+                    .gesture(
+                        DragGesture()
+                            .onChanged { g in
+                                canvasFocused = true
+                                NSCursor.closedHand.set()
+                                let rawX = local.loupeDragStartOffset.width + g.translation.width
+                                let rawY = local.loupeDragStartOffset.height + g.translation.height
+                                local.loupePanOffset = CGSize(
+                                    width: min(max(rawX, -maxX), maxX),
+                                    height: min(max(rawY, -maxY), maxY)
+                                )
+                            }
+                            .onEnded { _ in
+                                NSCursor.openHand.set()
+                                local.loupeDragStartOffset = local.loupePanOffset
+                            }
+                    )
                 } else if let cg = roll.displayImage(for: idx) {
                     let scale = min(availW / CGFloat(max(cg.width, 1)), availH / CGFloat(max(cg.height, 1)))
                     let fitW = max(1, CGFloat(cg.width) * scale)
@@ -338,7 +407,7 @@ extension AdjustView {
                     .overlay(
                         Rectangle()
                             .stroke(
-                                (local.isEyedropperMode || local.isTapToBalanceArmed) ? palette.accent : palette.border,
+                                (local.isEyedropperMode || local.isTapToBalanceArmed) ? palette.stageHighlight : palette.border,
                                 lineWidth: (local.isEyedropperMode || local.isTapToBalanceArmed) ? 2.5 : 1.5
                             )
                     )
@@ -363,6 +432,12 @@ extension AdjustView {
                                 if local.isTapToBalanceArmed {
                                     roll.tapToBalanceRegion(at: pt, frameIndex: idx)
                                     local.isTapToBalanceArmed = false
+                                    Task { @MainActor in
+                                        try? await Task.sleep(nanoseconds: 4_000_000_000)
+                                        if !autoGrade.isSegmentingTapTarget {
+                                            autoGrade.tapBalanceOverlayText = nil
+                                        }
+                                    }
                                     return
                                 }
                                 guard local.isEyedropperMode else { return }
@@ -378,6 +453,10 @@ extension AdjustView {
                 }
             }
             .frame(width: availW, height: availH)
+            .contentShape(Rectangle())
+            .onTapGesture {
+                canvasFocused = true
+            }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 6) {
                     stageBadge("#\(idx + 1)", bg: palette.accent, fg: palette.accentInk)
@@ -399,6 +478,12 @@ extension AdjustView {
                     if edit.skip {
                         stageBadge("SKIP", bg: palette.danger, fg: palette.dangerInk)
                     }
+                    if roll.selectedFrameIndices.count > 1 {
+                        stageBadge("EDITING \(roll.selectedFrameIndices.count) FRAMES", bg: palette.surface, fg: palette.warn)
+                    }
+                    if local.colorZone != .global {
+                        stageBadge(local.colorZone == .highlights ? "HI" : "SH", bg: palette.surface, fg: palette.ink)
+                    }
                 }
                 .padding(8)
             }
@@ -407,7 +492,7 @@ extension AdjustView {
                     if roll.showOriginal {
                         stageBadge("ORIGINAL", bg: palette.accent, fg: palette.accentInk)
                     }
-                    if local.isLoupeMode && !roll.showOriginal {
+                    if local.isLoupeMode {
                         if local.isLoupeLoading {
                             HStack(spacing: 4) {
                                 ProgressView()
@@ -513,7 +598,13 @@ extension AdjustView {
             local.loupePanOffset = .zero
             local.loupeDragStartOffset = .zero
         }
-        if !roll.showOriginal, let existing = roll.displayImage(for: idx) {
+        if roll.showOriginal {
+            roll.cancelLoupeRequests()
+            local.loupeFrameIndex = idx
+            local.isLoupeLoading = false
+            return
+        }
+        if let existing = roll.displayImage(for: idx) {
             roll.cancelLoupeRequests()
             local.loupeImage = existing
             local.loupeFrameIndex = idx

@@ -72,11 +72,13 @@ public struct ContentRootView: View {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 10, weight: .black))
                                     .foregroundColor(palette.ink)
-                                    .padding(4)
+                                    .frame(width: 20, height: 20)
                                     .background(palette.surface2)
                                     .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss notice")
+                            .help("Dismiss")
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
@@ -92,6 +94,74 @@ public struct ContentRootView: View {
                                 .offset(x: 2, y: 2)
                         )
                         .padding(14)
+                    }
+                }
+
+                if let scanURL = app.completedScanNotice, local.dropNotice == nil, app.space != .scan {
+                    VStack {
+                        Spacer()
+                        HStack(spacing: 10) {
+                            StatusDot(color: palette.ok, pulsing: false)
+                            Text("Scan complete: \(scanURL.lastPathComponent)")
+                                .font(.system(size: 12, weight: .semibold, design: .monospaced))
+                                .foregroundColor(palette.ink)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                            Spacer(minLength: 6)
+                            BrutalButton("Open in Frames", kind: .primary) {
+                                guard confirmCancelExportIfNeeded(targetName: scanURL.lastPathComponent) else { return }
+                                app.dismissCompletedScanNotice()
+                                app.openRawAndProcess(scanURL)
+                            }
+                            Button {
+                                app.dismissCompletedScanNotice()
+                            } label: {
+                                Image(systemName: "xmark")
+                                    .font(.system(size: 10, weight: .black))
+                                    .foregroundColor(palette.ink)
+                                    .frame(width: 20, height: 20)
+                                    .background(palette.surface2)
+                                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+                            }
+                            .buttonStyle(.plain)
+                            .accessibilityLabel("Dismiss scan notice")
+                            .help("Dismiss")
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: 640)
+                        .background(palette.surface)
+                        .overlay(
+                            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                .stroke(palette.ok, lineWidth: BrutalTheme.borderWidth)
+                        )
+                        .background(
+                            RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                .fill(palette.shadow)
+                                .offset(x: 2, y: 2)
+                        )
+                        .padding(14)
+                    }
+                }
+
+                if app.isQuittingHardwareTeardown {
+                    ZStack {
+                        palette.paper.opacity(0.92)
+                        BrutalCard("Safely Shutting Down Scanner", padding: 20) {
+                            VStack(alignment: .leading, spacing: 10) {
+                                HStack(spacing: 10) {
+                                    ProgressView()
+                                        .controlSize(.small)
+                                    Text("Parking scanner and cooling lamp before quit…")
+                                        .font(.system(size: 13, weight: .bold, design: .monospaced))
+                                        .foregroundColor(palette.ink)
+                                }
+                                Text("Please do not unplug the scanner or force quit while hardware teardown finishes.")
+                                    .font(.system(size: 11, design: .monospaced))
+                                    .foregroundColor(palette.muted)
+                            }
+                        }
+                        .frame(maxWidth: 500)
                     }
                 }
 
@@ -146,7 +216,20 @@ public struct ContentRootView: View {
     }
 
     @MainActor
+    private func confirmCancelExportIfNeeded(targetName: String) -> Bool {
+        guard app.roll.export.isExporting else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Cancel Active Export?"
+        alert.informativeText = "An export is currently running. Opening \(targetName) will cancel it."
+        alert.addButton(withTitle: "Cancel Export & Open")
+        alert.addButton(withTitle: "Keep Exporting")
+        return alert.runModal() == .alertFirstButtonReturn
+    }
+
+    @MainActor
     private func handleDroppedURL(_ url: URL) {
+        guard confirmCancelExportIfNeeded(targetName: url.lastPathComponent) else { return }
         switch app.openRollOrFolder(url) {
         case .openedRaw, .openedPlanar:
             local.dismissNotice()
