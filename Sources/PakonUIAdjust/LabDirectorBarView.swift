@@ -4,6 +4,7 @@ import PakonImage
 import PakonUITheme
 
 public struct LabDirectorBarView: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject private var roll: RollManager
     @ObservedObject private var autoGrade: AutoGradeStore
     private let onDismissFocus: (() -> Void)?
@@ -27,9 +28,9 @@ public struct LabDirectorBarView: View {
     private var availabilityDotColor: Color {
         let lower = availabilityLabel.lowercased()
         if lower.contains("unavailable") || lower.contains("disabled") || lower.contains("offline") {
-            return BrutalTheme.warn
+            return palette.warn
         }
-        return BrutalTheme.ok
+        return palette.ok
     }
 
     public var body: some View {
@@ -40,16 +41,16 @@ public struct LabDirectorBarView: View {
                     Text("LAB DIRECTOR")
                         .font(.system(size: 10, weight: .black, design: .monospaced))
                         .tracking(0.8)
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                     Text(AutoGradeUIHelpers.labDirectorShortcutLabel)
                         .font(.system(size: 8.5, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1)
-                        .background(BrutalTheme.surface)
+                        .background(palette.surface)
                         .overlay(
                             RoundedRectangle(cornerRadius: 2)
-                                .stroke(BrutalTheme.border.opacity(0.65), lineWidth: 1)
+                                .stroke(palette.border.opacity(0.65), lineWidth: 1)
                         )
                 }
 
@@ -57,10 +58,10 @@ public struct LabDirectorBarView: View {
                     Circle()
                         .fill(availabilityDotColor)
                         .frame(width: 6, height: 6)
-                        .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 0.75))
+                        .overlay(Circle().stroke(palette.border, lineWidth: 0.75))
                     Text(availabilityLabel)
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(1)
                 }
 
@@ -72,7 +73,7 @@ public struct LabDirectorBarView: View {
                             .controlSize(.mini)
                         Text("Directing…")
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                     }
                 }
 
@@ -83,12 +84,12 @@ public struct LabDirectorBarView: View {
                 } label: {
                     Image(systemName: "xmark")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .frame(width: 20, height: 20)
-                        .background(BrutalTheme.surface)
+                        .background(palette.surface)
                         .overlay(
                             RoundedRectangle(cornerRadius: 2.5)
-                                .stroke(BrutalTheme.border, lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
                         .contentShape(Rectangle())
                 }
@@ -101,16 +102,16 @@ public struct LabDirectorBarView: View {
                 TextField("Direct the grade (e.g. \"Warmer editorial portraits, open shadows\")", text: $autoGrade.labDirectorPrompt)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                     .focused($promptFocused)
                     .padding(.horizontal, 9)
                     .padding(.vertical, 5)
-                    .background(BrutalTheme.surface)
+                    .background(palette.surface)
                     .overlay(
                         RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                            .stroke(BrutalTheme.border, lineWidth: 1.5)
+                            .stroke(palette.border, lineWidth: 1.5)
                     )
-                    .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
+                    .preferredColorScheme(palette.isDark ? .dark : .light)
                     .onSubmit {
                         submitCurrentPrompt()
                     }
@@ -134,14 +135,14 @@ public struct LabDirectorBarView: View {
                         } label: {
                             Text(preset)
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
+                                .foregroundColor(palette.ink)
                                 .lineLimit(1)
                                 .padding(.horizontal, 7)
                                 .padding(.vertical, 3)
-                                .background(BrutalTheme.surface)
+                                .background(palette.surface)
                                 .overlay(
                                     RoundedRectangle(cornerRadius: 3)
-                                        .stroke(BrutalTheme.tab, lineWidth: 1)
+                                        .stroke(palette.tab, lineWidth: 1)
                                 )
                                 .contentShape(Rectangle())
                         }
@@ -158,25 +159,25 @@ public struct LabDirectorBarView: View {
                     HStack(spacing: 6) {
                         Text(note.usedAppleIntelligence ? "APPLE INTELLIGENCE" : "HEURISTIC")
                             .font(.system(size: 8.5, weight: .black, design: .monospaced))
-                            .foregroundColor(note.usedAppleIntelligence ? BrutalTheme.accentInk : BrutalTheme.ink)
+                            .foregroundColor(note.usedAppleIntelligence ? palette.accentInk : palette.ink)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1.5)
-                            .background(note.usedAppleIntelligence ? BrutalTheme.accent : BrutalTheme.surface2)
+                            .background(note.usedAppleIntelligence ? palette.accent : palette.surface2)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 2)
-                                    .stroke(BrutalTheme.border, lineWidth: 1)
+                                    .stroke(palette.border, lineWidth: 1)
                             )
 
                         Text(note.summary)
                             .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                             .lineLimit(2)
 
                         Spacer(minLength: 4)
 
                         Text("\"\(note.prompt)\"")
                             .font(.system(size: 9.5, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                             .lineLimit(1)
                             .truncationMode(.tail)
                     }
@@ -187,13 +188,13 @@ public struct LabDirectorBarView: View {
                                 ForEach(note.rationale, id: \.self) { item in
                                     Text(item)
                                         .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                        .foregroundColor(BrutalTheme.muted)
+                                        .foregroundColor(palette.muted)
                                         .padding(.horizontal, 5)
                                         .padding(.vertical, 1.5)
-                                        .background(BrutalTheme.surface)
+                                        .background(palette.surface)
                                         .overlay(
                                             RoundedRectangle(cornerRadius: 2)
-                                                .stroke(BrutalTheme.tab.opacity(0.8), lineWidth: 1)
+                                                .stroke(palette.tab.opacity(0.8), lineWidth: 1)
                                         )
                                 }
                             }
@@ -202,16 +203,16 @@ public struct LabDirectorBarView: View {
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 5)
-                .background(BrutalTheme.surface)
+                .background(palette.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 3)
-                        .stroke(BrutalTheme.border.opacity(0.8), lineWidth: 1)
+                        .stroke(palette.border.opacity(0.8), lineWidth: 1)
                 )
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 8)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
         .onAppear {
             promptFocused = true
         }

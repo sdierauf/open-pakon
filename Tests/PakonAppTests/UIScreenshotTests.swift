@@ -428,7 +428,6 @@ struct UIScreenshotTests {
 
     @Test("Renders Settings and Adjust across all 6 AppThemes cleanly")
     func renderAllSixThemes() async throws {
-        defer { BrutalTheme.apply(.kodak) }
 
         let root = FileManager.default.temporaryDirectory
             .appendingPathComponent("pakon-theme-test-\(UUID().uuidString)")
@@ -517,7 +516,6 @@ struct UIScreenshotTests {
 
         for theme in AppTheme.allCases {
             app.setTheme(theme)
-            BrutalTheme.apply(theme)
             let hostAppearance: NSAppearance.Name = theme.isDark ? .darkAqua : .aqua
 
             app.space = .settings

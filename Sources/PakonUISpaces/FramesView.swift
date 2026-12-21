@@ -6,8 +6,30 @@ import PakonProto
 import PakonImage
 import PakonUITheme
 
+final class LocalKeyMonitor {
+    var monitor: Any?
+
+    var isActive: Bool { monitor != nil }
+
+    func start(matching mask: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> NSEvent?) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: mask, handler: handler)
+    }
+
+    func stop() {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+    }
+
+    deinit {
+        stop()
+    }
+}
+
 @MainActor
-private final class FramesLocalState: ObservableObject {
+final class FramesLocalState: ObservableObject {
     @Published var zoomScale: CGFloat = 1.0
     @Published var showLeader: Bool = false
     @Published var frozenStartRow: Int? = nil
@@ -18,191 +40,58 @@ private final class FramesLocalState: ObservableObject {
     var dragStartOrder: [UUID] = []
     var suppressNextSelectionScroll: Bool = false
     var lastAutoScrolledPreview: URL? = nil
-    var keyMonitor: Any? = nil
+    let keyMonitor = LocalKeyMonitor()
 }
 
-private enum FrameDragKind {
+enum FrameDragKind {
     case move
     case resizeLeft
     case resizeRight
 }
 
-private struct StripAnchorItem: Identifiable {
+struct StripAnchorItem: Identifiable {
     let id: String
     let gap: CGFloat
 }
 
-private struct FrameOverlayView: View, Equatable {
-    let index: Int
-    let box: FrameBox
-    let totalRows: Int
-    let totalCols: Int
-    let fullWidth: CGFloat
-    let hiddenLeftPx: CGFloat
-    let height: CGFloat
-    let isSelected: Bool
-    let isRippleActive: Bool
-    let onSelect: () -> Void
-    let onDragChanged: (CGSize, FrameDragKind) -> Void
-    let onDragEnded: (FrameDragKind) -> Void
-
-    static func == (lhs: FrameOverlayView, rhs: FrameOverlayView) -> Bool {
-        lhs.index == rhs.index
-            && lhs.box == rhs.box
-            && lhs.totalRows == rhs.totalRows
-            && lhs.totalCols == rhs.totalCols
-            && lhs.fullWidth == rhs.fullWidth
-            && lhs.hiddenLeftPx == rhs.hiddenLeftPx
-            && lhs.height == rhs.height
-            && lhs.isSelected == rhs.isSelected
-            && lhs.isRippleActive == rhs.isRippleActive
-    }
-
-    var body: some View {
-        let rows = max(CGFloat(totalRows), 1)
-        let cols = max(CGFloat(totalCols), 1)
-        let x0 = max(0, CGFloat(box.r0) / rows * fullWidth - hiddenLeftPx)
-        let x1 = max(x0 + 8, CGFloat(box.r1) / rows * fullWidth - hiddenLeftPx)
-        let y0 = CGFloat(totalCols - box.c1) / cols * height
-        let y1 = CGFloat(totalCols - box.c0) / cols * height
-        let boxW = max(8, x1 - x0)
-        let boxH = max(8, y1 - y0)
-        let sideHandleH = boxH
-        let sideHandleY: CGFloat = 0
-
-        return ZStack(alignment: .topLeading) {
-            Rectangle()
-                .fill(isSelected ? BrutalTheme.accent.opacity(0.20) : BrutalTheme.ink.opacity(0.04))
-                .overlay(
-                    Rectangle()
-                        .stroke(isSelected ? BrutalTheme.accent : Color.white.opacity(0.85), lineWidth: isSelected ? 2.5 : 1.5)
-                )
-                .contentShape(Rectangle())
-                .onTapGesture(perform: onSelect)
-                .gesture(
-                    DragGesture(minimumDistance: 2, coordinateSpace: .named("framesStrip"))
-                        .onChanged { value in
-                            onDragChanged(value.translation, .move)
-                        }
-                        .onEnded { _ in
-                            onDragEnded(.move)
-                        }
-                )
-
-            // Frame index & ripple badges
-            HStack(spacing: 4) {
-                Text("#\(String(index + 1))")
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .lineLimit(1)
-                    .fixedSize()
-                    .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface)
-                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
-
-                if isRippleActive {
-                    Text("⌥ RIPPLE")
-                        .font(.system(size: 10, weight: .black, design: .monospaced))
-                        .lineLimit(1)
-                        .fixedSize()
-                        .foregroundColor(BrutalTheme.accentInk)
-                        .padding(.horizontal, 6)
-                        .padding(.vertical, 2)
-                        .background(BrutalTheme.accent)
-                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
-                }
-            }
-            .offset(x: 6, y: 6)
-            .allowsHitTesting(false)
-
-            // Left resize edge handle (r0)
-            ZStack(alignment: .leading) {
-                Color.clear
-                if isSelected {
-                    Rectangle()
-                        .fill(BrutalTheme.accent)
-                        .frame(width: 4, height: sideHandleH)
-                }
-            }
-            .frame(width: 10, height: sideHandleH)
-            .offset(x: 0, y: sideHandleY)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
-                    .onChanged { value in
-                        onDragChanged(value.translation, .resizeLeft)
-                    }
-                    .onEnded { _ in
-                        onDragEnded(.resizeLeft)
-                    }
-            )
-
-            // Right resize edge handle (r1)
-            ZStack(alignment: .trailing) {
-                Color.clear
-                if isSelected {
-                    Rectangle()
-                        .fill(BrutalTheme.accent)
-                        .frame(width: 4, height: sideHandleH)
-                }
-            }
-            .frame(width: 10, height: sideHandleH)
-            .offset(x: max(0, boxW - 10), y: sideHandleY)
-            .contentShape(Rectangle())
-            .gesture(
-                DragGesture(minimumDistance: 1, coordinateSpace: .named("framesStrip"))
-                    .onChanged { value in
-                        onDragChanged(value.translation, .resizeRight)
-                    }
-                    .onEnded { _ in
-                        onDragEnded(.resizeRight)
-                    }
-            )
-        }
-        .frame(width: boxW, height: boxH)
-        .padding(.leading, x0)
-        .padding(.top, y0)
-    }
-}
-
 public struct FramesView: View {
-    private let app: AppState
-    @ObservedObject private var roll: RollManager
-    @StateObject private var local = FramesLocalState()
+    @Environment(\.brutalPalette) var palette
+    let app: AppState
+    @ObservedObject var roll: RollManager
+    @StateObject var local = FramesLocalState()
 
     public init(app: AppState) {
         self.app = app
         self._roll = ObservedObject(wrappedValue: app.roll)
     }
 
-    private var boxes: [FrameBox] { roll.boxes }
-    private var meta: RollMeta? { roll.meta }
+    var boxes: [FrameBox] { roll.boxes }
+    var meta: RollMeta? { roll.meta }
 
-    private var selectedIndex: Int? {
+    var selectedIndex: Int? {
         guard let sid = roll.selectedBoxID else { return nil }
         return boxes.firstIndex(where: { $0.id == sid })
     }
 
-    private var computedStartRow: Int {
+    var computedStartRow: Int {
         guard !local.showLeader else { return 0 }
         let minBoxR0 = boxes.map(\.r0).min() ?? 0
         return minBoxR0 > 0 ? max(0, minBoxR0 - 450) : 0
     }
 
-    private var activeStartRow: Int {
+    var activeStartRow: Int {
         local.frozenStartRow ?? computedStartRow
     }
 
     public var body: some View {
         VStack(spacing: 0) {
             toolbar
-            Divider().background(BrutalTheme.border)
+            Divider().background(palette.border)
             stripWorkspace
-            Divider().background(BrutalTheme.border)
+            Divider().background(palette.border)
             footerBar
         }
-        .background(BrutalTheme.paper)
+        .background(palette.paper)
         .onAppear {
             installKeyMonitor()
         }
@@ -216,35 +105,35 @@ public struct FramesView: View {
         }
     }
 
-    private var toolbar: some View {
+    var toolbar: some View {
         VStack(spacing: 8) {
             HStack(spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     HStack(spacing: 8) {
                         Text("FRAME CROPS (\(String(boxes.count)))")
                             .font(.system(size: 12, weight: .bold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                         if let url = roll.openedURL {
                             Text(app.rollDisplayName(for: url, isPlanar: roll.isPlanarRoll))
                                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
+                                .foregroundColor(palette.ink)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .padding(.horizontal, 6)
                                 .padding(.vertical, 1)
-                                .background(BrutalTheme.surface)
-                                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
+                                .background(palette.surface)
+                                .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                         }
                     }
                     if let m = meta {
                         let filmText = roll.film.isGrey ? "B&W" : (roll.film == .c41 ? "C-41" : "SLIDE")
                         Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(filmText) · \(roll.format.rawValue)")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                     } else {
                         Text("No roll loaded")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                     }
                 }
 
@@ -257,7 +146,7 @@ public struct FramesView: View {
                     .help("Zoom Out (−)")
                     Text("\(String(Int((local.zoomScale * 100).rounded())))%")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .frame(width: 44)
                     BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= 2.5) {
                         local.zoomScale = min(2.5, local.zoomScale + 0.25)
@@ -294,7 +183,7 @@ public struct FramesView: View {
                 HStack(spacing: 6) {
                     Text("FILM")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .fixedSize()
                     BrutalSegmentedControl(
@@ -322,7 +211,7 @@ public struct FramesView: View {
                 HStack(spacing: 6) {
                     Text("FORMAT")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .fixedSize()
                     BrutalSegmentedControl(
@@ -348,7 +237,7 @@ public struct FramesView: View {
                 HStack(spacing: 5) {
                     Text("EDGE INSET")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .fixedSize()
                     BrutalButton("−", kind: .ghost, disabled: roll.isBusy || meta == nil || roll.rollEdgeInset <= 0) {
@@ -357,7 +246,7 @@ public struct FramesView: View {
                     }
                     Text("\(String(roll.rollEdgeInset)) px")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .frame(width: 44)
                     BrutalButton("+", kind: .ghost, disabled: roll.isBusy || meta == nil || roll.rollEdgeInset >= 40) {
                         let step = NSEvent.modifierFlags.contains(.option) ? 5 : 1
@@ -377,445 +266,33 @@ public struct FramesView: View {
                         .font(.system(size: 11, weight: .black, design: .monospaced))
                         .lineLimit(1)
                         .fixedSize()
-                        .foregroundColor(BrutalTheme.accentInk)
+                        .foregroundColor(palette.accentInk)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(BrutalTheme.accent)
-                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
+                        .background(palette.accent)
+                        .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                 }
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 10)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
     }
 
     @ViewBuilder
-    private var stripWorkspace: some View {
-        if roll.isBusy {
-            busyProgressView
-        } else if let cg = roll.previewStripImage, let m = meta {
-            GeometryReader { geo in
-                let naturalW = max(CGFloat(cg.width), 1)
-                let naturalH = max(CGFloat(cg.height), 1)
-                let aspect = naturalW / naturalH
-                let baseH = min(max(geo.size.height - 96, 220), 340)
-                let displayH = baseH * local.zoomScale
-                let fullDisplayW = max(200, displayH * aspect)
-                let rows = max(CGFloat(m.rows), 1)
-                let viewStartRow = activeStartRow
-                let hiddenLeftPx = CGFloat(viewStartRow) / rows * fullDisplayW
-                let visibleW = max(200, fullDisplayW - hiddenLeftPx)
-                let anchors = buildScrollAnchors(
-                    boxes: boxes,
-                    rows: rows,
-                    fullWidth: fullDisplayW,
-                    hiddenLeftPx: hiddenLeftPx,
-                    visibleWidth: visibleW
-                )
-
-                ScrollViewReader { proxy in
-                    ScrollView([.horizontal, .vertical]) {
-                        VStack(alignment: .leading, spacing: 12) {
-                            ZStack(alignment: .topLeading) {
-                                // Linear zero-width anchor strip for reliable ScrollViewReader positioning
-                                HStack(alignment: .top, spacing: 0) {
-                                    ForEach(anchors) { item in
-                                        if item.gap > 0 {
-                                            Color.clear.frame(width: item.gap, height: 1)
-                                        }
-                                        Color.clear
-                                            .frame(width: 0, height: 1)
-                                            .id(item.id)
-                                    }
-                                }
-                                .frame(width: visibleW, height: 1, alignment: .topLeading)
-                                .allowsHitTesting(false)
-
-                                Image(decorative: cg, scale: 1.0)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .frame(width: fullDisplayW, height: displayH)
-                                    .offset(x: -hiddenLeftPx)
-                                    .frame(width: visibleW, height: displayH, alignment: .leading)
-                                    .clipped()
-                                    .border(BrutalTheme.border, width: 2)
-                                    .contentShape(Rectangle())
-                                    .gesture(
-                                        SpatialTapGesture(coordinateSpace: .named("framesStrip"))
-                                            .onEnded { value in
-                                                handleStripTap(
-                                                    location: value.location,
-                                                    meta: m,
-                                                    fullWidth: fullDisplayW,
-                                                    hiddenLeftPx: hiddenLeftPx,
-                                                    height: displayH
-                                                )
-                                            }
-                                    )
-
-                                ForEach(Array(boxes.enumerated()), id: \.element.id) { idx, box in
-                                    FrameOverlayView(
-                                        index: idx,
-                                        box: box,
-                                        totalRows: m.rows,
-                                        totalCols: m.cols,
-                                        fullWidth: fullDisplayW,
-                                        hiddenLeftPx: hiddenLeftPx,
-                                        height: displayH,
-                                        isSelected: roll.selectedBoxID == box.id,
-                                        isRippleActive: local.isRippleDragging && local.activeDragBoxID == box.id,
-                                        onSelect: {
-                                            local.suppressNextSelectionScroll = true
-                                            roll.selectedBoxID = box.id
-                                        },
-                                        onDragChanged: { translation, kind in
-                                            handleDragChanged(
-                                                boxID: box.id,
-                                                meta: m,
-                                                fullWidth: fullDisplayW,
-                                                height: displayH,
-                                                rows: rows,
-                                                translation: translation,
-                                                kind: kind
-                                            )
-                                        },
-                                        onDragEnded: { kind in
-                                            handleDragEnded(boxID: box.id, meta: m, kind: kind)
-                                        }
-                                    )
-                                    .equatable()
-                                }
-                            }
-                            .frame(width: visibleW, height: displayH, alignment: .topLeading)
-                            .coordinateSpace(name: "framesStrip")
-                            .padding(20)
-                        }
-                        .frame(minHeight: geo.size.height, alignment: .center)
-                    }
-                    .background(Color(red: 0.18, green: 0.18, blue: 0.18))
-                    .onAppear {
-                        scrollInitialFrameIfNeeded(proxy: proxy, previewURL: m.preview)
-                    }
-                    .onChange(of: m.preview) { _, newPreview in
-                        local.frozenStartRow = nil
-                        scrollInitialFrameIfNeeded(proxy: proxy, previewURL: newPreview, force: true)
-                    }
-                    .onChange(of: local.showLeader) { _, _ in
-                        local.frozenStartRow = nil
-                        if let sid = roll.selectedBoxID {
-                            DispatchQueue.main.async {
-                                proxy.scrollTo(centerAnchorID(for: sid), anchor: .center)
-                            }
-                        }
-                    }
-                    .onChange(of: roll.selectedBoxID) { _, newID in
-                        if local.suppressNextSelectionScroll {
-                            local.suppressNextSelectionScroll = false
-                            return
-                        }
-                        if let newID, local.dragStartBoxes.isEmpty {
-                            let isFirst = (newID == boxes.first?.id)
-                            DispatchQueue.main.async {
-                                if isFirst {
-                                    proxy.scrollTo(leadAnchorID(for: newID), anchor: .leading)
-                                } else {
-                                    proxy.scrollTo(centerAnchorID(for: newID), anchor: .center)
-                                }
-                            }
-                        }
-                    }
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
-        } else {
-            emptyStateView
-        }
-    }
-
-    private var busyProgressView: some View {
-        ZStack {
-            BrutalTheme.paper.ignoresSafeArea()
-            BrutalCard(roll.busyTitle) {
-                VStack(alignment: .leading, spacing: 12) {
-                    BrutalProgressBar(
-                        fraction: roll.progressFraction,
-                        label: roll.progressStep.isEmpty ? "Working..." : roll.progressStep
-                    )
-                    HStack {
-                        Text(roll.busyTitle == "PREPARING PREVIEWS"
-                             ? "Please wait while OpenPakon prepares frame previews."
-                             : "Please wait while OpenPakon prepares the roll strip.")
-                            .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
-                        Spacer()
-                        BrutalButton("Cancel", kind: .danger) {
-                            roll.cancelPrescan()
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: 460)
-            .padding(24)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private var emptyStateView: some View {
-        ZStack {
-            BrutalTheme.paper.ignoresSafeArea()
-            BrutalCard("NO ROLL LOADED") {
-                VStack(alignment: .leading, spacing: 14) {
-                    Text("Open a .raw roll file or a planar folder to inspect the prescan strip and refine frame crops.")
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
-                        .fixedSize(horizontal: false, vertical: true)
-
-                    if let err = roll.lastError, !err.isEmpty {
-                        Text(err)
-                            .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.danger)
-                            .padding(8)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(BrutalTheme.surface2)
-                            .overlay(Rectangle().stroke(BrutalTheme.danger, lineWidth: 1.5))
-                    }
-
-                    HStack(spacing: 10) {
-                        BrutalButton("Open Roll…", kind: .primary) {
-                            OpenRollPanel.openRollOrFolder(app: app)
-                        }
-                        BrutalButton("Open Planar Folder…") {
-                            pickAndOpenPlanar()
-                        }
-                        Spacer()
-                        BrutalButton("Home", kind: .ghost) {
-                            app.space = .home
-                        }
-                    }
-                }
-            }
-            .frame(maxWidth: 480)
-            .padding(24)
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-    }
-
-    private func leadAnchorID(for id: UUID) -> String {
-        "strip-lead-\(id.uuidString)"
-    }
-
-    private func centerAnchorID(for id: UUID) -> String {
-        "strip-center-\(id.uuidString)"
-    }
-
-    private func buildScrollAnchors(
-        boxes: [FrameBox],
-        rows: CGFloat,
-        fullWidth: CGFloat,
-        hiddenLeftPx: CGFloat,
-        visibleWidth: CGFloat
-    ) -> [StripAnchorItem] {
-        var rawPoints: [(id: String, x: CGFloat)] = []
-        rawPoints.reserveCapacity(boxes.count * 2)
-        for box in boxes {
-            let x0 = max(0, CGFloat(box.r0) / rows * fullWidth - hiddenLeftPx)
-            let x1 = max(x0 + 8, CGFloat(box.r1) / rows * fullWidth - hiddenLeftPx)
-            let leadX = min(visibleWidth, max(0, x0 - 16))
-            let centerX = min(visibleWidth, max(0, (x0 + x1) * 0.5))
-            rawPoints.append((leadAnchorID(for: box.id), leadX))
-            rawPoints.append((centerAnchorID(for: box.id), centerX))
-        }
-        rawPoints.sort { $0.x < $1.x }
-
-        var items: [StripAnchorItem] = []
-        items.reserveCapacity(rawPoints.count)
-        var prevX: CGFloat = 0
-        for pt in rawPoints {
-            let gap = max(0, pt.x - prevX)
-            items.append(StripAnchorItem(id: pt.id, gap: gap))
-            prevX = max(prevX, pt.x)
-        }
-        return items
-    }
-
-    private func scrollInitialFrameIfNeeded(proxy: ScrollViewProxy, previewURL: URL, force: Bool = false) {
-        if !force, local.lastAutoScrolledPreview == previewURL { return }
-        guard let firstID = boxes.first?.id ?? roll.selectedBoxID else { return }
-        local.lastAutoScrolledPreview = previewURL
-        DispatchQueue.main.async {
-            proxy.scrollTo(leadAnchorID(for: firstID), anchor: .leading)
-        }
-    }
-
-    private func handleStripTap(
-        location: CGPoint,
-        meta m: RollMeta,
-        fullWidth: CGFloat,
-        hiddenLeftPx: CGFloat,
-        height: CGFloat
-    ) {
-        guard !roll.isBusy else { return }
-        let rows = max(CGFloat(m.rows), 1)
-        let cols = max(CGFloat(m.cols), 1)
-        let clickedRow = Int(((location.x + hiddenLeftPx) / fullWidth) * rows)
-        let clampedRow = min(max(0, clickedRow), max(0, m.rows - 1))
-        let clickedCol = m.cols - Int((location.y / max(height, 1)) * cols)
-
-        let insideExisting = boxes.contains { box in
-            clampedRow >= box.r0 && clampedRow <= box.r1 && clickedCol >= box.c0 && clickedCol <= box.c1
-        }
-        guard !insideExisting else { return }
-
-        roll.addBox(atRow: clampedRow)
-    }
-
-    private func handleDragChanged(
-        boxID: UUID,
-        meta m: RollMeta,
-        fullWidth: CGFloat,
-        height: CGFloat,
-        rows: CGFloat,
-        translation: CGSize,
-        kind: FrameDragKind
-    ) {
-        guard !roll.isBusy else { return }
-
-        if local.activeDragBoxID != boxID || local.dragStartBoxes.isEmpty {
-            local.activeDragBoxID = boxID
-            local.frozenStartRow = activeStartRow
-            local.dragStartOrder = roll.boxes.map(\.id)
-            local.dragStartBoxes = Dictionary(uniqueKeysWithValues: roll.boxes.map {
-                ($0.id, (r0: $0.r0, c0: $0.c0, r1: $0.r1, c1: $0.c1))
-            })
-        }
-
-        guard let initial = local.dragStartBoxes[boxID] else { return }
-
-        if roll.selectedBoxID != boxID {
-            local.suppressNextSelectionScroll = true
-            roll.selectedBoxID = boxID
-        }
-
-        let deltaRows = Int((translation.width / max(fullWidth, 1)) * rows)
-
-        switch kind {
-        case .move:
-            let isOption = NSEvent.modifierFlags.contains(.option)
-            local.isRippleDragging = isOption
-            if let dragIdx = local.dragStartOrder.firstIndex(of: boxID) {
-                if isOption {
-                    for i in dragIdx..<local.dragStartOrder.count {
-                        let id = local.dragStartOrder[i]
-                        guard let start = local.dragStartBoxes[id] else { continue }
-                        let len = start.r1 - start.r0
-                        let maxR0 = max(0, m.rows - len)
-                        let newR0 = min(max(0, start.r0 + deltaRows), maxR0)
-                        updateBoxHorizontal(id: id, r0: newR0, r1: min(m.rows, newR0 + len))
-                    }
-                } else {
-                    let len = initial.r1 - initial.r0
-                    let maxR0 = max(0, m.rows - len)
-                    let newR0 = min(max(0, initial.r0 + deltaRows), maxR0)
-                    updateBoxHorizontal(id: boxID, r0: newR0, r1: min(m.rows, newR0 + len))
-                    // Restore subsequent boxes if Option was released mid-drag
-                    if dragIdx + 1 < local.dragStartOrder.count {
-                        for i in (dragIdx + 1)..<local.dragStartOrder.count {
-                            let id = local.dragStartOrder[i]
-                            if let start = local.dragStartBoxes[id] {
-                                updateBoxHorizontal(id: id, r0: start.r0, r1: start.r1)
-                            }
-                        }
-                    }
-                }
-            }
-
-        case .resizeLeft:
-            local.isRippleDragging = false
-            let newR0 = max(0, min(initial.r0 + deltaRows, max(0, initial.r1 - 100)))
-            updateBoxHorizontal(id: boxID, r0: newR0, r1: initial.r1)
-
-        case .resizeRight:
-            local.isRippleDragging = false
-            let newR1 = min(m.rows, max(initial.r1 + deltaRows, min(m.rows, initial.r0 + 100)))
-            updateBoxHorizontal(id: boxID, r0: initial.r0, r1: newR1)
-        }
-    }
-
-    private func handleDragEnded(boxID: UUID, meta m: RollMeta, kind: FrameDragKind) {
-        let wasRipple = local.isRippleDragging
-        let startBoxes = local.dragStartBoxes
-        let startOrder = local.dragStartOrder
-
-        local.isRippleDragging = false
-        local.frozenStartRow = nil
-        local.activeDragBoxID = nil
-        local.dragStartBoxes.removeAll()
-        local.dragStartOrder.removeAll()
-
-        guard let initial = startBoxes[boxID],
-              let currentIdx = roll.boxes.firstIndex(where: { $0.id == boxID }) else {
-            return
-        }
-        let current = roll.boxes[currentIdx]
-
-        switch kind {
-        case .move:
-            if wasRipple, let dragIdx = startOrder.firstIndex(of: boxID) {
-                let deltaRow = current.r0 - initial.r0
-                if deltaRow != 0 {
-                    // Restore pre-drag coordinates so rippleMoveBox records one clean undo snapshot
-                    for i in roll.boxes.indices {
-                        let id = roll.boxes[i].id
-                        if let s = startBoxes[id] {
-                            roll.boxes[i].r0 = s.r0
-                            roll.boxes[i].r1 = s.r1
-                        }
-                    }
-                    roll.rippleMoveBox(at: dragIdx, deltaRow: deltaRow)
-                }
-            } else if current.r0 != initial.r0 || current.r1 != initial.r1 {
-                let finalR0 = current.r0
-                let finalR1 = current.r1
-                roll.boxes[currentIdx].r0 = initial.r0
-                roll.boxes[currentIdx].r1 = initial.r1
-                roll.recordFrameUndoSnapshot()
-                roll.boxes[currentIdx].r0 = finalR0
-                roll.boxes[currentIdx].r1 = finalR1
-                roll.boxesDirty = true
-                roll.persistBoxes()
-            }
-
-        case .resizeLeft, .resizeRight:
-            if current.r0 != initial.r0 || current.r1 != initial.r1 {
-                let finalR0 = current.r0
-                let finalR1 = current.r1
-                roll.boxes[currentIdx].r0 = initial.r0
-                roll.boxes[currentIdx].r1 = initial.r1
-                roll.recordFrameUndoSnapshot()
-                roll.boxes[currentIdx].r0 = finalR0
-                roll.boxes[currentIdx].r1 = finalR1
-                roll.boxesDirty = true
-                roll.persistBoxes()
-            }
-        }
-
-        _ = m
-    }
-
-    private var footerBar: some View {
+    var footerBar: some View {
         HStack(spacing: 8) {
             if let idx = selectedIndex, idx < boxes.count {
                 let b = boxes[idx]
                 Text("SELECTED: #\(String(idx + 1))  rows \(String(b.r0))…\(String(b.r1)) (\(String(b.r1 - b.r0)) px)  cols \(String(b.c0))…\(String(b.c1)) (\(String(b.c1 - b.c0)) px)")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                     .lineLimit(1)
                     .truncationMode(.tail)
             } else {
                 Text("Click empty strip to insert frame, click frame to select, drag edges to crop.")
                     .font(.system(size: 11, design: .monospaced))
-                    .foregroundColor(BrutalTheme.muted)
+                    .foregroundColor(palette.muted)
                     .lineLimit(1)
                     .truncationMode(.tail)
             }
@@ -835,10 +312,10 @@ public struct FramesView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
     }
 
-    private func updateBoxHorizontal(id: UUID, r0: Int, r1: Int) {
+    func updateBoxHorizontal(id: UUID, r0: Int, r1: Int) {
         guard let idx = roll.boxes.firstIndex(where: { $0.id == id }) else { return }
         var updated = roll.boxes[idx]
         if updated.r0 == r0 && updated.r1 == r1 { return }
@@ -848,14 +325,14 @@ public struct FramesView: View {
         roll.boxesDirty = true
     }
 
-    private func selectAdjacent(delta: Int) {
+    func selectAdjacent(delta: Int) {
         guard !boxes.isEmpty else { return }
         let cur = selectedIndex ?? 0
         let next = min(max(0, cur + delta), boxes.count - 1)
         roll.selectedBoxID = boxes[next].id
     }
 
-    private func nudgeSelectedBox(deltaRow: Int) {
+    func nudgeSelectedBox(deltaRow: Int) {
         guard !roll.isBusy,
               let m = meta,
               let idx = selectedIndex,
@@ -875,7 +352,7 @@ public struct FramesView: View {
         roll.persistBoxes()
     }
 
-    private func proceedToAdjust() {
+    func proceedToAdjust() {
         guard !boxes.isEmpty, !roll.isBusy else { return }
         if roll.boxesDirty {
             roll.persistBoxes()
@@ -887,33 +364,24 @@ public struct FramesView: View {
         }
     }
 
-    private func pickAndOpenPlanar() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.directoryURL = app.settings.resolvedWorkDir
-        if panel.runModal() == .OK, let u = panel.url {
+    func pickAndOpenPlanar() {
+        if let u = MacPlatformServices.pickDirectory(initialDirectory: app.settings.resolvedWorkDir) {
             app.openPlanarAndProcess(u)
         }
     }
 
-    private func installKeyMonitor() {
-        guard local.keyMonitor == nil else { return }
-        local.keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak local] event in
+    func installKeyMonitor() {
+        local.keyMonitor.start(matching: .keyDown) { [weak local] event in
             guard local != nil else { return event }
             return handleKeyDown(event)
         }
     }
 
-    private func removeKeyMonitor() {
-        if let monitor = local.keyMonitor {
-            NSEvent.removeMonitor(monitor)
-            local.keyMonitor = nil
-        }
+    func removeKeyMonitor() {
+        local.keyMonitor.stop()
     }
 
-    private func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+    func handleKeyDown(_ event: NSEvent) -> NSEvent? {
         guard app.space == .frames else { return event }
         guard NSApp.modalWindow == nil else { return event }
         if NSApp.keyWindow?.firstResponder is NSTextView {

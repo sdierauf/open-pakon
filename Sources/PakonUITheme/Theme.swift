@@ -53,6 +53,17 @@ public struct ThemePalette: Equatable, Sendable {
     }
 }
 
+public struct ThemePaletteKey: EnvironmentKey {
+    public static let defaultValue: ThemePalette = BrutalTheme.palette(for: .kodak)
+}
+
+public extension EnvironmentValues {
+    var brutalPalette: ThemePalette {
+        get { self[ThemePaletteKey.self] }
+        set { self[ThemePaletteKey.self] = newValue }
+    }
+}
+
 public enum BrutalTheme {
     public static func palette(for theme: AppTheme) -> ThemePalette {
         switch theme {
@@ -167,30 +178,6 @@ public enum BrutalTheme {
         }
     }
 
-    public private(set) static var currentTheme: AppTheme = .kodak
-    public private(set) static var currentPalette: ThemePalette = palette(for: .kodak)
-
-    public static func apply(_ theme: AppTheme) {
-        currentTheme = theme
-        currentPalette = palette(for: theme)
-    }
-
-    public static var paper: Color { currentPalette.paper }
-    public static var surface: Color { currentPalette.surface }
-    public static var surface2: Color { currentPalette.surface2 }
-    public static var ink: Color { currentPalette.ink }
-    public static var muted: Color { currentPalette.muted }
-    public static var accent: Color { currentPalette.accent }
-    public static var accentInk: Color { currentPalette.accentInk }
-    public static var ok: Color { currentPalette.ok }
-    public static var warn: Color { currentPalette.warn }
-    public static var danger: Color { currentPalette.danger }
-    public static var dangerInk: Color { currentPalette.dangerInk }
-    public static var tab: Color { currentPalette.tab }
-    public static var border: Color { currentPalette.border }
-    public static var shadow: Color { currentPalette.shadow }
-    public static var isDark: Bool { currentPalette.isDark }
-
     public static let borderWidth: CGFloat = 2
     public static let radius: CGFloat = 4
 }
@@ -205,6 +192,7 @@ public extension Color {
 }
 
 public struct BrutalCard<Content: View>: View {
+    @Environment(\.brutalPalette) private var palette
     public let title: String?
     public let padding: CGFloat
     @ViewBuilder public let content: () -> Content
@@ -221,21 +209,21 @@ public struct BrutalCard<Content: View>: View {
                 Text(title.uppercased())
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
                     .tracking(0.8)
-                    .foregroundColor(BrutalTheme.muted)
+                    .foregroundColor(palette.muted)
             }
             content()
         }
-        .foregroundColor(BrutalTheme.ink)
+        .foregroundColor(palette.ink)
         .padding(padding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BrutalTheme.surface)
+        .background(palette.surface)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
+                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.shadow)
+                .fill(palette.shadow)
                 .offset(x: 3, y: 3)
         )
     }
@@ -248,6 +236,55 @@ public enum BrutalButtonStyleKind {
     case ghost
 }
 
+private struct BrutalButtonStyleBody: View {
+    @Environment(\.brutalPalette) private var palette
+    let configuration: ButtonStyleConfiguration
+    let kind: BrutalButtonStyleKind
+    let disabled: Bool
+
+    private var bgColor: Color {
+        switch kind {
+        case .normal: return palette.surface
+        case .primary: return palette.accent
+        case .danger: return palette.danger
+        case .ghost: return palette.surface2
+        }
+    }
+
+    private var fgColor: Color {
+        switch kind {
+        case .primary: return palette.accentInk
+        case .danger: return palette.dangerInk
+        default: return palette.ink
+        }
+    }
+
+    var body: some View {
+        let pressed = configuration.isPressed && !disabled
+        let shift: CGFloat = pressed ? 1.5 : 0
+        let shadowOffset: CGFloat = disabled ? 0 : (pressed ? 0.5 : 2)
+
+        configuration.label
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundColor(disabled ? palette.muted : fgColor)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 7)
+            .background(disabled ? palette.surface2 : bgColor)
+            .overlay(
+                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                    .stroke(disabled ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
+            )
+            .background(
+                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                    .fill(disabled ? Color.clear : palette.shadow)
+                    .offset(x: shadowOffset, y: shadowOffset)
+            )
+            .offset(x: shift, y: shift)
+            .contentShape(Rectangle())
+            .transaction { $0.animation = nil }
+    }
+}
+
 public struct BrutalButtonStyle: ButtonStyle {
     public let kind: BrutalButtonStyleKind
     public let disabled: Bool
@@ -257,46 +294,8 @@ public struct BrutalButtonStyle: ButtonStyle {
         self.disabled = disabled
     }
 
-    private var bgColor: Color {
-        switch kind {
-        case .normal: return BrutalTheme.surface
-        case .primary: return BrutalTheme.accent
-        case .danger: return BrutalTheme.danger
-        case .ghost: return BrutalTheme.surface2
-        }
-    }
-
-    private var fgColor: Color {
-        switch kind {
-        case .primary: return BrutalTheme.accentInk
-        case .danger: return BrutalTheme.dangerInk
-        default: return BrutalTheme.ink
-        }
-    }
-
     public func makeBody(configuration: Configuration) -> some View {
-        let pressed = configuration.isPressed && !disabled
-        let shift: CGFloat = pressed ? 1.5 : 0
-        let shadowOffset: CGFloat = disabled ? 0 : (pressed ? 0.5 : 2)
-
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundColor(disabled ? BrutalTheme.muted : fgColor)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(disabled ? BrutalTheme.surface2 : bgColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(disabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
-            )
-            .background(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(disabled ? Color.clear : BrutalTheme.shadow)
-                    .offset(x: shadowOffset, y: shadowOffset)
-            )
-            .offset(x: shift, y: shift)
-            .contentShape(Rectangle())
-            .transaction { $0.animation = nil }
+        BrutalButtonStyleBody(configuration: configuration, kind: kind, disabled: disabled)
     }
 }
 
@@ -324,6 +323,7 @@ public struct BrutalButton: View {
 }
 
 public struct BrutalSegmentedControl<Option: Hashable>: View {
+    @Environment(\.brutalPalette) private var palette
     public let options: [(Option, String)]
     @Binding public var selection: Option
     public let compact: Bool
@@ -343,12 +343,12 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
                 } label: {
                     Text(item.1)
                         .font(.system(size: compact ? 11 : 12, weight: .semibold))
-                        .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
+                        .foregroundColor(isSelected ? palette.accentInk : palette.ink)
                         .lineLimit(1)
                         .padding(.horizontal, compact ? 8 : 11)
                         .padding(.vertical, compact ? 5 : 6)
                         .frame(maxWidth: .infinity)
-                        .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface)
+                        .background(isSelected ? palette.accent : palette.surface)
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
@@ -356,7 +356,7 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
 
                 if idx + 1 < options.count {
                     Rectangle()
-                        .fill(BrutalTheme.border)
+                        .fill(palette.border)
                         .frame(width: 1.5)
                 }
             }
@@ -365,17 +365,18 @@ public struct BrutalSegmentedControl<Option: Hashable>: View {
         .clipShape(RoundedRectangle(cornerRadius: BrutalTheme.radius))
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
+                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.shadow)
+                .fill(palette.shadow)
                 .offset(x: 2, y: 2)
         )
     }
 }
 
 public struct BrutalCheckbox: View {
+    @Environment(\.brutalPalette) private var palette
     public let title: String
     public let subtitle: String?
     @Binding public var isOn: Bool
@@ -393,25 +394,25 @@ public struct BrutalCheckbox: View {
             HStack(spacing: 8) {
                 ZStack {
                     RoundedRectangle(cornerRadius: 3)
-                        .fill(isOn ? BrutalTheme.accent : BrutalTheme.surface)
+                        .fill(isOn ? palette.accent : palette.surface)
                         .frame(width: 16, height: 16)
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
-                                .stroke(BrutalTheme.border, lineWidth: 2)
+                                .stroke(palette.border, lineWidth: 2)
                         )
                     if isOn {
                         Image(systemName: "checkmark")
                             .font(.system(size: 10, weight: .black))
-                            .foregroundColor(BrutalTheme.accentInk)
+                            .foregroundColor(palette.accentInk)
                     }
                 }
                 Text(title)
                     .font(.system(size: 12, weight: .medium))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                 if let subtitle {
                     Text(subtitle)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                 }
             }
             .contentShape(Rectangle())
@@ -422,6 +423,7 @@ public struct BrutalCheckbox: View {
 }
 
 public struct BrutalTextField: View {
+    @Environment(\.brutalPalette) private var palette
     public let placeholder: String
     @Binding public var text: String
 
@@ -434,19 +436,20 @@ public struct BrutalTextField: View {
         TextField(placeholder, text: $text)
             .textFieldStyle(.plain)
             .font(.system(size: 12, design: .monospaced))
-            .foregroundColor(BrutalTheme.ink)
+            .foregroundColor(palette.ink)
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(BrutalTheme.surface)
+            .background(palette.surface)
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
+                    .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
             )
-            .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
+            .preferredColorScheme(palette.isDark ? .dark : .light)
     }
 }
 
 public struct StatusDot: View {
+    @Environment(\.brutalPalette) private var palette
     public let color: Color
     public let pulsing: Bool
 
@@ -459,7 +462,7 @@ public struct StatusDot: View {
         Circle()
             .fill(color)
             .frame(width: 9, height: 9)
-            .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1.5))
+            .overlay(Circle().stroke(palette.border, lineWidth: 1.5))
             .overlay(
                 Circle()
                     .stroke(pulsing ? color.opacity(0.55) : Color.clear, lineWidth: 3)
@@ -469,6 +472,7 @@ public struct StatusDot: View {
 }
 
 public struct BrutalProgressBar: View {
+    @Environment(\.brutalPalette) private var palette
     public let fraction: Double
     public let label: String
 
@@ -482,27 +486,28 @@ public struct BrutalProgressBar: View {
             HStack {
                 Text(label)
                     .font(.system(size: 11, weight: .medium, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                 Spacer()
                 Text("\(Int((fraction * 100).rounded()))%")
                     .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
             }
             GeometryReader { geo in
                 ZStack(alignment: .leading) {
-                    Rectangle().fill(BrutalTheme.surface2)
+                    Rectangle().fill(palette.surface2)
                     Rectangle()
-                        .fill(BrutalTheme.accent)
+                        .fill(palette.accent)
                         .frame(width: max(0, geo.size.width * fraction))
                 }
             }
             .frame(height: 12)
-            .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 2))
+            .overlay(Rectangle().stroke(palette.border, lineWidth: 2))
         }
     }
 }
 
 public struct KeyHintChip: View {
+    @Environment(\.brutalPalette) private var palette
     public let key: String
     public let label: String
 
@@ -515,16 +520,16 @@ public struct KeyHintChip: View {
         HStack(spacing: 4) {
             Text(key)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
                 .lineLimit(1)
                 .fixedSize()
                 .padding(.horizontal, 5)
                 .padding(.vertical, 2)
-                .background(BrutalTheme.surface2)
-                .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
+                .background(palette.surface2)
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
             Text(label)
                 .font(.system(size: 10, weight: .medium))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
                 .lineLimit(1)
                 .fixedSize()
         }
@@ -537,6 +542,7 @@ private final class BipolarSliderDragState: ObservableObject {
 
 /// Dark-mode-immune brutalist slider supporting both centered bipolar tracks and unipolar ranges.
 public struct BrutalBipolarSlider: View {
+    @Environment(\.brutalPalette) private var palette
     @Binding public var value: Double
     public let range: ClosedRange<Double>
     public let step: Double?
@@ -625,7 +631,7 @@ public struct BrutalBipolarSlider: View {
             let fillMaxX = max(originX, thumbCenterX)
             let fillWidth = max(0, fillMaxX - fillMinX)
 
-            let resolvedPositive = accentColor ?? BrutalTheme.accent
+            let resolvedPositive = accentColor ?? palette.accent
             let resolvedNegative = negativeColor ?? resolvedPositive
             let activeFillColor = (isBipolar && clamped < 0) ? resolvedNegative : resolvedPositive
 
@@ -633,7 +639,7 @@ public struct BrutalBipolarSlider: View {
                 // Track + fill / mixed indicator
                 ZStack(alignment: .leading) {
                     RoundedRectangle(cornerRadius: 2)
-                        .fill(BrutalTheme.surface2)
+                        .fill(palette.surface2)
 
                     if !isMixed {
                         Rectangle()
@@ -646,20 +652,20 @@ public struct BrutalBipolarSlider: View {
                             path.move(to: CGPoint(x: 4, y: y))
                             path.addLine(to: CGPoint(x: max(4, width - 4), y: y))
                         }
-                        .stroke(BrutalTheme.muted, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
+                        .stroke(palette.muted, style: StrokeStyle(lineWidth: 1.5, dash: [3, 3]))
                     }
                 }
                 .frame(width: width, height: trackHeight)
                 .clipShape(RoundedRectangle(cornerRadius: 2))
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
-                        .stroke(BrutalTheme.border, lineWidth: 1.5)
+                        .stroke(palette.border, lineWidth: 1.5)
                 )
 
                 // Center zero-tick mark for bipolar sliders
                 if isBipolar {
                     Rectangle()
-                        .fill(BrutalTheme.ink)
+                        .fill(palette.ink)
                         .frame(width: 1, height: trackHeight + 6)
                         .position(x: originX, y: height / 2)
                 }
@@ -670,7 +676,7 @@ public struct BrutalBipolarSlider: View {
                     .frame(width: thumbWidth, height: thumbHeight)
                     .overlay(
                         RoundedRectangle(cornerRadius: 2)
-                            .stroke(BrutalTheme.border, lineWidth: 1.5)
+                            .stroke(palette.border, lineWidth: 1.5)
                     )
                     .position(x: thumbCenterX, y: height / 2)
             }
@@ -706,7 +712,7 @@ public struct BrutalBipolarSlider: View {
         if dragState.isDragging {
             return activeColor
         }
-        return isMixed ? BrutalTheme.surface : BrutalTheme.ink
+        return isMixed ? palette.surface : palette.ink
     }
 
     private func updateValue(at x: CGFloat, width: CGFloat) {
@@ -728,6 +734,7 @@ public struct BrutalBipolarSlider: View {
 
 /// RGB + Luma histogram view rendered in SwiftUI Canvas with explicit Brutalist framing and clip indicators.
 public struct BrutalHistogramView: View {
+    @Environment(\.brutalPalette) private var palette
     public let r: [Float]
     public let g: [Float]
     public let b: [Float]
@@ -768,7 +775,7 @@ public struct BrutalHistogramView: View {
                 var grid = Path()
                 grid.move(to: CGPoint(x: x, y: 0))
                 grid.addLine(to: CGPoint(x: x, y: size.height))
-                context.stroke(grid, with: .color(BrutalTheme.ink.opacity(BrutalTheme.isDark ? 0.14 : 0.08)), lineWidth: 1)
+                context.stroke(grid, with: .color(palette.ink.opacity(palette.isDark ? 0.14 : 0.08)), lineWidth: 1)
             }
 
             let scale = normalizationScale()
@@ -778,7 +785,7 @@ public struct BrutalHistogramView: View {
                 (b, Self.blueColor)
             ]
 
-            let channelOpacity = BrutalTheme.isDark ? 0.40 : 0.28
+            let channelOpacity = palette.isDark ? 0.40 : 0.28
             for (bins, color) in channels {
                 if let path = fillPath(for: bins, in: size, scale: scale) {
                     context.fill(path, with: .color(color.opacity(channelOpacity)))
@@ -788,19 +795,19 @@ public struct BrutalHistogramView: View {
             if let lumaPath = strokePath(for: luma, in: size, scale: scale) {
                 context.stroke(
                     lumaPath,
-                    with: .color(BrutalTheme.ink),
+                    with: .color(palette.ink),
                     style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round)
                 )
             }
         }
         .frame(height: height)
-        .background(BrutalTheme.paper)
+        .background(palette.paper)
         .overlay(alignment: .top) {
             clippingOverlay
         }
         .overlay(
             Rectangle()
-                .stroke(BrutalTheme.border, lineWidth: 1)
+                .stroke(palette.border, lineWidth: 1)
         )
     }
 
@@ -811,22 +818,22 @@ public struct BrutalHistogramView: View {
         return HStack {
             HStack(spacing: 3) {
                 Circle()
-                    .fill(lowClipped ? Self.blueColor : BrutalTheme.surface2)
+                    .fill(lowClipped ? Self.blueColor : palette.surface2)
                     .frame(width: 6, height: 6)
-                    .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1))
+                    .overlay(Circle().stroke(palette.border, lineWidth: 1))
                 Text("LO")
                     .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundColor(lowClipped ? BrutalTheme.ink : BrutalTheme.muted)
+                    .foregroundColor(lowClipped ? palette.ink : palette.muted)
             }
             Spacer()
             HStack(spacing: 3) {
                 Text("HI")
                     .font(.system(size: 8, weight: .bold, design: .monospaced))
-                    .foregroundColor(highClipped ? BrutalTheme.ink : BrutalTheme.muted)
+                    .foregroundColor(highClipped ? palette.ink : palette.muted)
                 Circle()
-                    .fill(highClipped ? BrutalTheme.accent : BrutalTheme.surface2)
+                    .fill(highClipped ? palette.accent : palette.surface2)
                     .frame(width: 6, height: 6)
-                    .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1))
+                    .overlay(Circle().stroke(palette.border, lineWidth: 1))
             }
         }
         .padding(.horizontal, 5)
@@ -875,6 +882,7 @@ public struct BrutalHistogramView: View {
 
 /// Collapsible brutalist card with a clickable header, optional summary badge, and 1 pt hairline divider.
 public struct BrutalDisclosureCard<Content: View>: View {
+    @Environment(\.brutalPalette) private var palette
     public let title: String
     public let badge: String?
     public let padding: CGFloat
@@ -919,24 +927,24 @@ public struct BrutalDisclosureCard<Content: View>: View {
                 HStack(spacing: 6) {
                     Image(systemName: isExpanded ? "chevron.down" : "chevron.right")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .frame(width: 12, alignment: .center)
                     Text(title.uppercased())
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
                         .tracking(0.8)
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(1)
                     Spacer(minLength: 4)
                     if let badge, !badge.isEmpty {
                         Text(badge)
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 2)
-                            .background(BrutalTheme.surface2)
+                            .background(palette.surface2)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 2)
-                                    .stroke(BrutalTheme.border, lineWidth: 1)
+                                    .stroke(palette.border, lineWidth: 1)
                             )
                     }
                 }
@@ -949,24 +957,103 @@ public struct BrutalDisclosureCard<Content: View>: View {
 
             if isExpanded {
                 Rectangle()
-                    .fill(BrutalTheme.border)
+                    .fill(palette.border)
                     .frame(height: 1)
 
                 content()
                     .padding(padding)
             }
         }
-        .foregroundColor(BrutalTheme.ink)
+        .foregroundColor(palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BrutalTheme.surface)
+        .background(palette.surface)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
+                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.shadow)
+                .fill(palette.shadow)
                 .offset(x: 3, y: 3)
         )
+    }
+}
+
+public struct BrutalPill: View {
+    @Environment(\.brutalPalette) private var palette
+    public let text: String
+    public let accent: Bool
+
+    public init(_ text: String, accent: Bool = false) {
+        self.text = text
+        self.accent = accent
+    }
+
+    public var body: some View {
+        Text(text)
+            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+            .foregroundColor(accent ? palette.accentInk : palette.ink)
+            .lineLimit(1)
+            .padding(.horizontal, 6)
+            .padding(.vertical, 2)
+            .background(accent ? palette.accent : palette.surface2)
+            .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
+    }
+}
+
+public struct BrutalCompactButton: View {
+    @Environment(\.brutalPalette) private var palette
+    public let title: String
+    public let active: Bool
+    public let disabled: Bool
+    public let action: () -> Void
+
+    public init(_ title: String, active: Bool = false, disabled: Bool = false, action: @escaping () -> Void) {
+        self.title = title
+        self.active = active
+        self.disabled = disabled
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundColor(disabled ? palette.muted : (active ? palette.accentInk : palette.ink))
+                .lineLimit(1)
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .background(disabled ? palette.surface2 : (active ? palette.accent : palette.surface))
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(disabled ? palette.tab : palette.border, lineWidth: 1.5))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(disabled)
+        .transaction { $0.animation = nil }
+    }
+}
+
+public struct BrutalSectionCard<Content: View>: View {
+    @Environment(\.brutalPalette) private var palette
+    public let title: String
+    @ViewBuilder public let content: () -> Content
+
+    public init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
+        self.title = title
+        self.content = content
+    }
+
+    public var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title.uppercased())
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .tracking(0.8)
+                .foregroundColor(palette.muted)
+            content()
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(palette.surface)
+        .overlay(RoundedRectangle(cornerRadius: BrutalTheme.radius).stroke(palette.border, lineWidth: 1.5))
     }
 }

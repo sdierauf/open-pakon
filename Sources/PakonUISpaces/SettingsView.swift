@@ -17,6 +17,7 @@ private final class ThemeCardHoverState: ObservableObject {
 }
 
 private struct ThemeSwatchCard: View {
+    @Environment(\.brutalPalette) private var palette
     let theme: AppTheme
     let isActive: Bool
     let action: () -> Void
@@ -81,12 +82,12 @@ private struct ThemeSwatchCard: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(theme.displayName)
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Text(theme.subtitle)
                         .font(.system(size: 10))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .truncationMode(.tail)
                 }
@@ -94,13 +95,13 @@ private struct ThemeSwatchCard: View {
                 HStack(spacing: 4) {
                     Text(theme.isDark ? "DARK" : "LIGHT")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .padding(.horizontal, 4)
                         .padding(.vertical, 1.5)
-                        .background(BrutalTheme.surface)
+                        .background(palette.surface)
                         .overlay(
                             RoundedRectangle(cornerRadius: 2)
-                                .stroke(BrutalTheme.border, lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
 
                     Spacer(minLength: 2)
@@ -108,32 +109,32 @@ private struct ThemeSwatchCard: View {
                     if isActive {
                         Text("ACTIVE")
                             .font(.system(size: 9, weight: .black, design: .monospaced))
-                            .foregroundColor(BrutalTheme.accentInk)
+                            .foregroundColor(palette.accentInk)
                             .padding(.horizontal, 4)
                             .padding(.vertical, 1.5)
-                            .background(BrutalTheme.accent)
+                            .background(palette.accent)
                             .overlay(
                                 RoundedRectangle(cornerRadius: 2)
-                                    .stroke(BrutalTheme.border, lineWidth: 1)
+                                    .stroke(palette.border, lineWidth: 1)
                             )
                     }
                 }
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isActive ? BrutalTheme.surface : (hover.isHovered ? BrutalTheme.surface : BrutalTheme.surface2))
+            .background(isActive ? palette.surface : (hover.isHovered ? palette.surface : palette.surface2))
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
                     .inset(by: 1.5)
-                    .stroke(isActive ? BrutalTheme.accent : Color.clear, lineWidth: 2.5)
+                    .stroke(isActive ? palette.accent : Color.clear, lineWidth: 2.5)
             )
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(BrutalTheme.border, lineWidth: isActive ? 2 : 1.5)
+                    .stroke(palette.border, lineWidth: isActive ? 2 : 1.5)
             )
             .background(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(BrutalTheme.shadow)
+                    .fill(palette.shadow)
                     .offset(x: isActive ? 3 : 2, y: isActive ? 3 : 2)
             )
             .contentShape(Rectangle())
@@ -145,6 +146,7 @@ private struct ThemeSwatchCard: View {
 }
 
 public struct SettingsView: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject var app: AppState
     @ObservedObject var autoGrade: AutoGradeStore
     @StateObject private var local = SettingsLocalState()
@@ -178,7 +180,7 @@ public struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 10) {
                         Text("AUTO GRADE PROFILE")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                         BrutalSegmentedControl(
                             options: AutoGrade.Flavor.allCases.map { ($0, $0.menuDisplayName) },
                             selection: Binding(
@@ -195,7 +197,7 @@ public struct SettingsView: View {
                             ? "\(activeFlavor.subtitle) (Default)"
                             : activeFlavor.subtitle)
                             .font(.system(size: 11))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                     }
                 }
 
@@ -207,15 +209,15 @@ public struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("WORK DIRECTORY")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.muted)
+                                    .foregroundColor(palette.muted)
                                 Text(app.settings.resolvedWorkDir.path)
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(palette.ink)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Text("Scanned RAW rolls live here (and exported rolls by default).")
                                     .font(.system(size: 11))
-                                    .foregroundColor(BrutalTheme.muted)
+                                    .foregroundColor(palette.muted)
                             }
                             Spacer()
                             BrutalButton("Change Folder...") {
@@ -233,7 +235,7 @@ public struct SettingsView: View {
                         }
 
                         Rectangle()
-                            .fill(BrutalTheme.border.opacity(0.25))
+                            .fill(palette.border.opacity(0.25))
                             .frame(height: 1)
 
                         let hasExportOverride = app.settings.hasCustomExportDir
@@ -243,15 +245,15 @@ public struct SettingsView: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("EXPORT DIRECTORY")
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.muted)
+                                    .foregroundColor(palette.muted)
                                 Text(exportDisplayPath)
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(hasExportOverride ? BrutalTheme.ink : BrutalTheme.muted)
+                                    .foregroundColor(hasExportOverride ? palette.ink : palette.muted)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                                 Text(hasExportOverride ? "Custom base folder for exported rolls." : "Defaulting to Work Directory for exported rolls.")
                                     .font(.system(size: 11))
-                                    .foregroundColor(BrutalTheme.muted)
+                                    .foregroundColor(palette.muted)
                             }
                             Spacer()
                             HStack(spacing: 8) {
@@ -302,28 +304,28 @@ public struct SettingsView: View {
                     if app.eepromSummaries.isEmpty {
                         Text("No EEPROM archives found in \(app.paths.eepromDir.path). Connect a warm scanner or read EEPROM in Scan.")
                             .font(.system(size: 12))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                     } else {
                         ForEach(app.eepromSummaries) { item in
                             HStack {
                                 Text(item.name)
                                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(palette.ink)
                                 Spacer()
                                 if item.decodable {
                                     Text("\(item.modelName) · Serial \(item.serial)")
                                         .font(.system(size: 11, design: .monospaced))
-                                        .foregroundColor(BrutalTheme.ok)
+                                        .foregroundColor(palette.ok)
                                 } else {
                                     Text("Unparsed EEPROM")
                                         .font(.system(size: 11, design: .monospaced))
-                                        .foregroundColor(BrutalTheme.muted)
+                                        .foregroundColor(palette.muted)
                                 }
                             }
                         }
                     }
                     BrutalButton("Reveal EEPROM Folder") {
-                        NSWorkspace.shared.activateFileViewerSelecting([app.paths.eepromDir])
+                        MacPlatformServices.revealInFinder(app.paths.eepromDir)
                     }
                 }
 
@@ -332,7 +334,7 @@ public struct SettingsView: View {
                         let sizeStr = ByteCountFormatter.string(fromByteCount: app.calCacheBytes, countStyle: .file)
                         Text("\(sizeStr) stored across EEPROM archives & \(app.paths.calCacheDir.lastPathComponent)")
                             .font(.system(size: 12, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                         Spacer()
                         BrutalButton("Clear Cache", kind: .danger, disabled: app.calCacheBytes == 0) {
                             app.clearCalCacheAsync()
@@ -344,28 +346,28 @@ public struct SettingsView: View {
                     if local.firmwareHistory.isEmpty {
                         Text("No firmware loads recorded yet.")
                             .font(.system(size: 12))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                     } else {
                         ForEach(Array(local.firmwareHistory.enumerated()), id: \.offset) { _, rec in
                             HStack {
                                 Text(rec.timestamp.formatted(date: .abbreviated, time: .shortened))
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.muted)
+                                    .foregroundColor(palette.muted)
                                 Text(rec.kind.uppercased())
                                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(palette.ink)
                                     .padding(.horizontal, 5)
                                     .padding(.vertical, 1)
-                                    .background(BrutalTheme.surface2)
-                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
+                                    .background(palette.surface2)
+                                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
                                 Text(rec.source)
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(palette.ink)
                                     .lineLimit(1)
                                 Spacer()
                                 Text(String(rec.sha256.prefix(12)))
                                     .font(.system(size: 10, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.muted)
+                                    .foregroundColor(palette.muted)
                             }
                         }
                     }
@@ -378,21 +380,21 @@ public struct SettingsView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("Metal GPU: \(app.metalDeviceName)")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                         Text("Resource Root: \(app.paths.resourceRoot.path)")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                         Text("Log File: \(logURL.path)")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                         Text("Temp Scratch: \(app.paths.tempDir.path)")
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
 
                         HStack(spacing: 12) {
                             Text("LOG LEVEL")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
+                                .foregroundColor(palette.ink)
                             BrutalSegmentedControl(
                                 options: LogLevel.allCases.map { ($0, $0.label) },
                                 selection: Binding(
@@ -408,7 +410,7 @@ public struct SettingsView: View {
                             .frame(width: 280)
                             Text("Default: \"info\" · Active: \(effectiveLogLevel.name)")
                                 .font(.system(size: 10.5, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                                .foregroundColor(palette.muted)
                         }
                     }
 
@@ -419,14 +421,13 @@ public struct SettingsView: View {
                             reloadLogTail()
                         }
                         BrutalButton("Open Log") {
-                            NSWorkspace.shared.open(logURL)
+                            MacPlatformServices.openURL(logURL)
                         }
                         BrutalButton("Reveal in Finder") {
-                            NSWorkspace.shared.activateFileViewerSelecting([logURL])
+                            MacPlatformServices.revealInFinder(logURL)
                         }
                         BrutalButton("Copy Log Path", kind: .ghost) {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(logURL.path, forType: .string)
+                            MacPlatformServices.copyToPasteboard(logURL.path)
                         }
                         BrutalButton("Clear Log", kind: .danger) {
                             AppLogger.shared.clearLogFileAsync()
@@ -439,12 +440,12 @@ public struct SettingsView: View {
                             if local.recentLogLines.isEmpty {
                                 Text("No log lines captured in this session yet.")
                                     .font(.system(size: 11, design: .monospaced))
-                                    .foregroundColor(BrutalTheme.muted)
+                                    .foregroundColor(palette.muted)
                             } else {
                                 ForEach(Array(local.recentLogLines.enumerated()), id: \.offset) { _, line in
                                     Text(line)
                                         .font(.system(size: 10.5, design: .monospaced))
-                                        .foregroundColor(BrutalTheme.ink)
+                                        .foregroundColor(palette.ink)
                                         .textSelection(.enabled)
                                 }
                             }
@@ -453,13 +454,13 @@ public struct SettingsView: View {
                     }
                     .frame(height: 180)
                     .padding(6)
-                    .background(BrutalTheme.surface2)
-                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
+                    .background(palette.surface2)
+                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                 }
             }
             .padding(20)
         }
-        .background(BrutalTheme.paper)
+        .background(palette.paper)
         .onAppear {
             app.refreshWorkDirListingsAsync()
             app.roll.refreshLearnedTasteSummary()
@@ -503,7 +504,7 @@ public struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("DEFAULT MOOD MODE")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                                .foregroundColor(palette.muted)
                             BrutalSegmentedControl(
                                 options: AutoGrade.MoodMode.uiCases.map { ($0, $0.displayName) },
                                 selection: Binding(
@@ -522,7 +523,7 @@ public struct SettingsView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             Text("DEFAULT B&W GRADE")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                                .foregroundColor(palette.muted)
                             BrutalSegmentedControl(
                                 options: BWGrade.allCases.map { ($0, $0.displayName) },
                                 selection: Binding(
@@ -585,21 +586,21 @@ public struct SettingsView: View {
                                 VStack(alignment: .leading, spacing: 0) {
                                     tasteTableHeader
                                     Rectangle()
-                                        .fill(BrutalTheme.border.opacity(0.55))
+                                        .fill(palette.border.opacity(0.55))
                                         .frame(height: 1)
                                     ForEach(Array(taste.stocks.enumerated()), id: \.element.id) { idx, stock in
                                         tasteTableRow(stock, zebra: idx.isMultiple(of: 2))
                                     }
                                 }
-                                .background(BrutalTheme.surface)
-                                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
+                                .background(palette.surface)
+                                .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                             }
                         }
                     }
                     .padding(.top, 8)
                 }
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
             }
         }
     }
@@ -607,13 +608,13 @@ public struct SettingsView: View {
     private func tasteStatBadge(_ text: String) -> some View {
         Text(text)
             .font(.system(size: 9, weight: .bold, design: .monospaced))
-            .foregroundColor(BrutalTheme.ink)
+            .foregroundColor(palette.ink)
             .padding(.horizontal, 5)
             .padding(.vertical, 2)
-            .background(BrutalTheme.surface)
+            .background(palette.surface)
             .overlay(
                 RoundedRectangle(cornerRadius: 2)
-                    .stroke(BrutalTheme.border, lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             )
     }
 
@@ -633,10 +634,10 @@ public struct SettingsView: View {
             Text("BK").frame(width: 44, alignment: .trailing)
         }
         .font(.system(size: 9.5, weight: .black, design: .monospaced))
-        .foregroundColor(BrutalTheme.muted)
+        .foregroundColor(palette.muted)
         .padding(.horizontal, 8)
         .padding(.vertical, 5)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
     }
 
     private func tasteTableRow(_ stock: AutoGrade.LearnedStockTasteSummary, zebra: Bool) -> some View {
@@ -658,10 +659,10 @@ public struct SettingsView: View {
             Text(Self.formatTasteDelta(stock.blacksDelta)).frame(width: 44, alignment: .trailing)
         }
         .font(.system(size: 10, weight: .semibold, design: .monospaced))
-        .foregroundColor(BrutalTheme.ink)
+        .foregroundColor(palette.ink)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
-        .background(zebra ? BrutalTheme.surface : BrutalTheme.surface2.opacity(0.6))
+        .background(zebra ? palette.surface : palette.surface2.opacity(0.6))
     }
 
     private static func formatTasteDelta(_ value: Double) -> String {

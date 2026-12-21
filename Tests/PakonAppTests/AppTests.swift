@@ -1548,7 +1548,6 @@ struct AppTests {
     @MainActor
     @Test("AppTheme defaults, legacy aliases, resilient decoding, SettingsStore round-trip, and AppState.setTheme persistence")
     func appThemeDefaultsDecodingAndPersistence() throws {
-        defer { BrutalTheme.apply(.kodak) }
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
         let store = SettingsStore(paths: paths)
@@ -1608,12 +1607,10 @@ struct AppTests {
             #expect(store.loadSettings().appTheme == theme)
         }
 
-        // Verify BrutalTheme.apply swaps active palette and matches metadata isDark
+        // Verify BrutalTheme.palette(for:) returns consistent palettes matching metadata isDark
         for theme in AppTheme.allCases {
-            BrutalTheme.apply(theme)
-            #expect(BrutalTheme.currentTheme == theme)
-            #expect(BrutalTheme.isDark == theme.isDark)
-            #expect(BrutalTheme.currentPalette == BrutalTheme.palette(for: theme))
+            let palette = BrutalTheme.palette(for: theme)
+            #expect(palette.isDark == theme.isDark)
         }
     }
 

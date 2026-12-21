@@ -64,7 +64,7 @@ public enum TestWindowCapture {
         hosting.layoutSubtreeIfNeeded()
 
         await pumpRunLoop(seconds: settleSeconds)
-        RunLoop.main.run(until: Date().addingTimeInterval(0.02))
+        await Task.yield()
         hosting.layoutSubtreeIfNeeded()
         hosting.displayIfNeeded()
 

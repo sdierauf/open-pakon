@@ -21,9 +21,11 @@ private enum FilmTab: Hashable {
 @MainActor
 private final class ScanLocalState: ObservableObject {
     @Published var logExpanded: Bool = false
+    @Published var cachedNextDestination: URL? = nil
 }
 
 public struct ScanView: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject private var app: AppState
     @ObservedObject private var scanner: ScannerManager
     @StateObject private var local = ScanLocalState()
@@ -85,7 +87,16 @@ public struct ScanView: View {
     }
 
     private var nextRawDestinationPreview: URL {
-        scanner.previewNextRawDestination(
+        local.cachedNextDestination ?? scanner.previewNextRawDestination(
+            workDir: app.settings.resolvedWorkDir,
+            film: scanner.scanFilm,
+            base: 16,
+            prefix: scanner.scanRollPrefix
+        )
+    }
+
+    private func refreshNextRawDestinationPreview() {
+        local.cachedNextDestination = scanner.previewNextRawDestination(
             workDir: app.settings.resolvedWorkDir,
             film: scanner.scanFilm,
             base: 16,
@@ -118,15 +129,15 @@ public struct ScanView: View {
                         HStack {
                             Text("FILM TYPE")
                                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
+                                .foregroundColor(palette.ink)
                             Spacer()
                             Text("MAX RES · BASE 16 (2000px)")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                                .foregroundColor(palette.muted)
                                 .padding(.horizontal, 8)
                                 .padding(.vertical, 3)
-                                .background(BrutalTheme.surface2)
-                                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
+                                .background(palette.surface2)
+                                .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                         }
                         BrutalSegmentedControl(options: filmOptions, selection: filmTabBinding)
                     }
@@ -153,7 +164,7 @@ public struct ScanView: View {
                         HStack(spacing: 6) {
                             Text("ROLL PREFIX")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                                .foregroundColor(palette.muted)
                             BrutalTextField("e.g. portra-tokyo", text: $scanner.scanRollPrefix)
                                 .frame(width: 190)
                         }
@@ -166,10 +177,10 @@ public struct ScanView: View {
                     HStack(spacing: 8) {
                         Text("NEXT FILE")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                         Text(nextRawDestinationPreview.path)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(app.workDirExists ? BrutalTheme.ink : BrutalTheme.warn)
+                            .foregroundColor(app.workDirExists ? palette.ink : palette.warn)
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
@@ -177,18 +188,18 @@ public struct ScanView: View {
                         if !app.workDirExists {
                             Text("FOLDER MISSING")
                                 .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.warn)
+                                .foregroundColor(palette.warn)
                                 .padding(.horizontal, 5)
                                 .padding(.vertical, 2)
-                                .background(BrutalTheme.surface)
-                                .overlay(Rectangle().stroke(BrutalTheme.warn, lineWidth: 1))
+                                .background(palette.surface)
+                                .overlay(Rectangle().stroke(palette.warn, lineWidth: 1))
                         }
                         Spacer(minLength: 0)
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
-                    .background(BrutalTheme.surface2)
-                    .overlay(Rectangle().stroke(app.workDirExists ? BrutalTheme.tab : BrutalTheme.warn, lineWidth: 1))
+                    .background(palette.surface2)
+                    .overlay(Rectangle().stroke(app.workDirExists ? palette.tab : palette.warn, lineWidth: 1))
 
                     HStack(spacing: 10) {
                         let scanning = scanner.operation == .scanning
@@ -245,7 +256,7 @@ public struct ScanView: View {
 
                         Text(scanner.statusText)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                             .lineLimit(1)
                     }
                 }
@@ -270,7 +281,7 @@ public struct ScanView: View {
                         HStack {
                             Text("\(scanner.logLines.count) lines")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                                .foregroundColor(palette.muted)
                             Spacer()
                             BrutalButton("Clear Log", kind: .ghost, disabled: scanner.logLines.isEmpty) {
                                 scanner.clearLogs()
@@ -282,12 +293,12 @@ public struct ScanView: View {
                                     if scanner.logLines.isEmpty {
                                         Text("No hardware messages yet.")
                                             .font(.system(size: 11, design: .monospaced))
-                                            .foregroundColor(BrutalTheme.muted)
+                                            .foregroundColor(palette.muted)
                                     } else {
                                         ForEach(scanner.logLines) { line in
                                             Text(line.text)
                                                 .font(.system(size: 11, design: .monospaced))
-                                                .foregroundColor(BrutalTheme.ink)
+                                                .foregroundColor(palette.ink)
                                                 .textSelection(.enabled)
                                                 .id(line.id)
                                         }
@@ -297,8 +308,8 @@ public struct ScanView: View {
                             }
                             .frame(height: 160)
                             .padding(8)
-                            .background(BrutalTheme.surface2)
-                            .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
+                            .background(palette.surface2)
+                            .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                             .onChange(of: scanner.logLines.last?.id) { _, newId in
                                 if let newId {
                                     proxy.scrollTo(newId, anchor: .bottom)
@@ -315,7 +326,7 @@ public struct ScanView: View {
             }
             .padding(20)
         }
-        .background(BrutalTheme.paper)
+        .background(palette.paper)
         .onAppear {
             if scanner.scanFilm == .bwc41 && !scanner.scanIr {
                 scanner.scanIr = true
@@ -323,6 +334,7 @@ public struct ScanView: View {
                 scanner.scanIr = false
             }
             scanner.refreshCalibrationStatus()
+            refreshNextRawDestinationPreview()
         }
         .onChange(of: scanner.scanFilm) { _, newFilm in
             if newFilm == .bwc41 && !scanner.scanIr {
@@ -331,9 +343,19 @@ public struct ScanView: View {
                 scanner.scanIr = false
             }
             scanner.refreshCalibrationStatus()
+            refreshNextRawDestinationPreview()
         }
         .onChange(of: scanner.scanIr) { _, _ in
             scanner.refreshCalibrationStatus()
+        }
+        .onChange(of: app.settings.workDir) { _, _ in
+            refreshNextRawDestinationPreview()
+        }
+        .onChange(of: scanner.scanRollPrefix) { _, _ in
+            refreshNextRawDestinationPreview()
+        }
+        .onChange(of: scanner.lastScanURL) { _, _ in
+            refreshNextRawDestinationPreview()
         }
     }
 
@@ -346,17 +368,17 @@ public struct ScanView: View {
             HStack(spacing: 5) {
                 Image(systemName: enabled ? "speaker.wave.2.fill" : "speaker.slash.fill")
                     .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(enabled ? BrutalTheme.ink : BrutalTheme.muted)
+                    .foregroundColor(enabled ? palette.ink : palette.muted)
                 Text(enabled ? "AUDIO CUES ON" : "AUDIO CUES OFF")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(enabled ? BrutalTheme.ink : BrutalTheme.muted)
+                    .foregroundColor(enabled ? palette.ink : palette.muted)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
-            .background(enabled ? BrutalTheme.surface2 : BrutalTheme.paper)
+            .background(enabled ? palette.surface2 : palette.paper)
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(enabled ? BrutalTheme.border : BrutalTheme.tab, lineWidth: 1.5)
+                    .stroke(enabled ? palette.border : palette.tab, lineWidth: 1.5)
             )
             .contentShape(Rectangle())
         }
@@ -366,15 +388,15 @@ public struct ScanView: View {
 
     private func batchCompleteBanner(for url: URL) -> some View {
         HStack(spacing: 10) {
-            StatusDot(color: BrutalTheme.ok)
+            StatusDot(color: palette.ok)
             Text("Scan Complete: \(url.lastPathComponent)")
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
             BrutalButton("Reveal in Finder", kind: .normal) {
-                NSWorkspace.shared.activateFileViewerSelecting([url])
+                MacPlatformServices.revealInFinder(url)
             }
             BrutalButton("Open in Frames →", kind: .primary) {
                 app.openRawAndProcess(url)
@@ -382,10 +404,10 @@ public struct ScanView: View {
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 9)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(BrutalTheme.ok, lineWidth: BrutalTheme.borderWidth)
+                .stroke(palette.ok, lineWidth: BrutalTheme.borderWidth)
         )
     }
 
@@ -394,19 +416,16 @@ public struct ScanView: View {
         BrutalCard(isForeign ? "Warning" : "Bootloader Ready") {
             Text(title)
                 .font(.system(size: 15, weight: .bold))
-                .foregroundColor(BrutalTheme.warn)
+                .foregroundColor(palette.warn)
             Text("Loads bundled PknLdr.hex + Pakon7.hex or a custom .pakfw bundle over USB.")
                 .font(.system(size: 12))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
             HStack(spacing: 10) {
                 BrutalButton("Load Bundled Firmware", kind: .primary, disabled: scanner.hasActiveHardwareOperation) {
                     scanner.loadDefaultFirmware()
                 }
                 BrutalButton("Load Custom .pakfw...", disabled: scanner.hasActiveHardwareOperation) {
-                    let panel = NSOpenPanel()
-                    panel.canChooseFiles = true
-                    panel.canChooseDirectories = false
-                    if panel.runModal() == .OK, let u = panel.url {
+                    if let u = MacPlatformServices.pickFile() {
                         scanner.loadDefaultFirmware(pakfwURL: u)
                     }
                 }
@@ -416,6 +435,7 @@ public struct ScanView: View {
 }
 
 private struct ScanTelemetryBar: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject var telemetry: ScanTelemetryState
     let scanStrips: Bool
     let calibrationStatus: CalibrationCacheStatus
@@ -445,13 +465,13 @@ private struct ScanTelemetryBar: View {
                 if let dxLabel = telemetry.liveDxLabel, !dxLabel.isEmpty {
                     Text(dxLabel)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .padding(.horizontal, 7)
                         .padding(.vertical, 3)
-                        .background(BrutalTheme.accent.opacity(0.28))
+                        .background(palette.accent.opacity(0.28))
                         .overlay(
                             RoundedRectangle(cornerRadius: 2)
-                                .stroke(BrutalTheme.border, lineWidth: 1)
+                                .stroke(palette.border, lineWidth: 1)
                         )
                 }
 
@@ -469,17 +489,17 @@ private struct ScanTelemetryBar: View {
         let border: Color
         switch phase {
         case .scanning, .waitingForFilm, .stripReady:
-            bg = BrutalTheme.accent
-            fg = BrutalTheme.accentInk
-            border = BrutalTheme.border
+            bg = palette.accent
+            fg = palette.accentInk
+            border = palette.border
         case .calibrating, .warmingLamp, .ejecting:
-            bg = BrutalTheme.ink
-            fg = BrutalTheme.paper
-            border = BrutalTheme.border
+            bg = palette.ink
+            fg = palette.paper
+            border = palette.border
         case .idle:
-            bg = BrutalTheme.surface2
-            fg = BrutalTheme.muted
-            border = BrutalTheme.tab
+            bg = palette.surface2
+            fg = palette.muted
+            border = palette.tab
         }
         return Text(phase.displayLabel.uppercased())
             .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -497,10 +517,10 @@ private struct ScanTelemetryBar: View {
         HStack(spacing: 4) {
             Text(label)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
             Text(value)
                 .font(.system(size: 11, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
         }
     }
 
@@ -514,28 +534,28 @@ private struct ScanTelemetryBar: View {
         switch status {
         case .cached(_, let refreshDue):
             if refreshDue {
-                dotColor = BrutalTheme.warn
-                bg = BrutalTheme.accent.opacity(0.22)
-                fg = BrutalTheme.ink
-                border = BrutalTheme.border
+                dotColor = palette.warn
+                bg = palette.accent.opacity(0.22)
+                fg = palette.ink
+                border = palette.border
             } else {
-                dotColor = BrutalTheme.ok
-                bg = BrutalTheme.ok.opacity(0.12)
-                fg = BrutalTheme.ink
-                border = BrutalTheme.ok
+                dotColor = palette.ok
+                bg = palette.ok.opacity(0.12)
+                fg = palette.ink
+                border = palette.ok
             }
         case .missing, .unavailable:
-            dotColor = BrutalTheme.tab
-            bg = BrutalTheme.surface2
-            fg = BrutalTheme.muted
-            border = BrutalTheme.tab
+            dotColor = palette.tab
+            bg = palette.surface2
+            fg = palette.muted
+            border = palette.tab
         }
 
         return HStack(spacing: 5) {
             Circle()
                 .fill(dotColor)
                 .frame(width: 7, height: 7)
-                .overlay(Circle().stroke(BrutalTheme.border, lineWidth: 1))
+                .overlay(Circle().stroke(palette.border, lineWidth: 1))
             Text(status.displayLabel)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                 .foregroundColor(fg)
@@ -552,6 +572,7 @@ private struct ScanTelemetryBar: View {
 }
 
 private struct LiveStripPreviewCard: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject var livePreview: LivePreviewState
     let isScanning: Bool
 
@@ -576,17 +597,17 @@ private struct LiveStripPreviewCard: View {
                     }
                 }
                 .background(Color.black)
-                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 2))
+                .overlay(Rectangle().stroke(palette.border, lineWidth: 2))
             } else {
                 ZStack {
                     Rectangle()
-                        .fill(BrutalTheme.surface2)
+                        .fill(palette.surface2)
                         .frame(minHeight: 260, maxHeight: 300)
                     Text(isScanning ? "Waiting for film rows..." : "Live rolling strip appears here during scan")
                         .font(.system(size: 12, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                 }
-                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 2))
+                .overlay(Rectangle().stroke(palette.border, lineWidth: 2))
             }
         }
     }

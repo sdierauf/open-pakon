@@ -639,9 +639,7 @@ struct ScannerE2ETests {
             return
         }
 
-        let previousTheme = BrutalTheme.currentTheme
-        BrutalTheme.apply(.kodak)
-        defer { BrutalTheme.apply(previousTheme) }
+        // ContentRootView injects .environment(\.brutalPalette, ...) per app.activeTheme
 
         let outDir = URL(fileURLWithPath: outDirEnv)
         try fm.createDirectory(at: outDir, withIntermediateDirectories: true)

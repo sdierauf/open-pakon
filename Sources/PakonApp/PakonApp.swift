@@ -160,7 +160,7 @@ private struct PakonCommands: Commands {
             Divider()
 
             Button("Reveal Debug Log in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([app.paths.logFileURL])
+                MacPlatformServices.revealInFinder(app.paths.logFileURL)
             }
             .keyboardShortcut("l", modifiers: [.command, .option])
         }
