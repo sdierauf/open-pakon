@@ -1286,4 +1286,232 @@ struct CoreModernizationTests {
         #expect(abs(rTel.y50 - 128.0) <= 8.0)
         #expect(abs(rTel.y98 - 251.0) <= 6.0)
     }
+
+    @Test("PersistedRollEdits decodes future unknown Tone/LabLookKind strings without losing frame adjustments")
+    func persistedEditsUnknownEnumFallback() throws {
+        let json = """
+        {
+          "colorEngine": "psi3",
+          "colourLock": true,
+          "anchorBlackPoint": false,
+          "dxFilmOverride": "Portra 400",
+          "dxIsoOverride": "400",
+          "frames": [
+            {
+              "adjust": { "red": 12, "green": -8, "sharpness": 50, "tone": "sepia", "labLook": "frontier" },
+              "orient": { "rotate": 90, "flipH": true, "flipV": false },
+              "skip": false
+            },
+            {
+              "adjust": {
+                "red": 33,
+                "green": -11,
+                "blue": 7,
+                "brightness": -25,
+                "contrast": 40,
+                "sharpness": 88,
+                "saturation": 2,
+                "tone": "platinum_2030",
+                "labLook": "kodachrome_v9",
+                "lights": 10,
+                "darks": -5,
+                "whites": 20,
+                "blacks": -15,
+                "highlightRed": 3,
+                "highlightGreen": -4,
+                "highlightBlue": 5,
+                "shadowRed": -6,
+                "shadowGreen": 7,
+                "shadowBlue": -8
+              },
+              "orient": { "rotate": 270, "flipH": false, "flipV": true },
+              "skip": true
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(json.utf8))
+        #expect(decoded.colorEngine == "psi3")
+        #expect(decoded.colourLock == true)
+        #expect(decoded.dxFilmOverride == "Portra 400")
+        #expect(decoded.frames.count == 2)
+
+        #expect(decoded.frames[0].adjust.red == 12)
+        #expect(decoded.frames[0].adjust.tone == .sepia)
+        #expect(decoded.frames[0].adjust.labLook == .frontier)
+        #expect(decoded.frames[0].orient == Orient(rotate: 90, flipH: true, flipV: false))
+        #expect(decoded.frames[0].skip == false)
+
+        let f1 = decoded.frames[1]
+        #expect(f1.adjust.tone == .none)
+        #expect(f1.adjust.labLook == .none)
+        #expect(f1.adjust.red == 33)
+        #expect(f1.adjust.green == -11)
+        #expect(f1.adjust.blue == 7)
+        #expect(f1.adjust.brightness == -25)
+        #expect(f1.adjust.contrast == 40)
+        #expect(f1.adjust.sharpness == 88)
+        #expect(f1.adjust.saturation == 2)
+        #expect(f1.adjust.lights == 10)
+        #expect(f1.adjust.darks == -5)
+        #expect(f1.adjust.whites == 20)
+        #expect(f1.adjust.blacks == -15)
+        #expect(f1.adjust.highlightRed == 3)
+        #expect(f1.adjust.highlightGreen == -4)
+        #expect(f1.adjust.highlightBlue == 5)
+        #expect(f1.adjust.shadowRed == -6)
+        #expect(f1.adjust.shadowGreen == 7)
+        #expect(f1.adjust.shadowBlue == -8)
+        #expect(f1.orient == Orient(rotate: 270, flipH: false, flipV: true))
+        #expect(f1.skip == true)
+    }
+
+    @Test("PersistedRollEdits isolates corrupt frame elements without dropping surrounding valid frames")
+    func persistedEditsCorruptFrameIsolation() throws {
+        let json = """
+        {
+          "colorEngine": "psi24",
+          "frames": [
+            { "adjust": { "red": 42, "sharpness": 67 }, "orient": { "rotate": 90 }, "skip": false },
+            "not-an-object",
+            null,
+            123,
+            true,
+            [1, 2],
+            { "nested": { "x": 1 } },
+            { "adjust": "bad", "orient": { "rotate": 180 }, "skip": true },
+            { "adjust": { "blue": -19, "sharpness": 0 }, "orient": { "rotate": 270, "flipV": true }, "skip": true }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(json.utf8))
+        #expect(decoded.colorEngine == "psi24")
+        #expect(decoded.frames.count == 9)
+
+        // Frame 0 intact
+        #expect(decoded.frames[0].adjust.red == 42)
+        #expect(decoded.frames[0].adjust.sharpness == 67)
+        #expect(decoded.frames[0].orient.rotate == 90)
+        #expect(decoded.frames[0].skip == false)
+
+        // Corrupt primitive / array entries become default FrameEdit()
+        for idx in 1...5 {
+            #expect(decoded.frames[idx] == FrameEdit())
+        }
+
+        // Unknown object becomes default FrameEdit()
+        #expect(decoded.frames[6] == FrameEdit())
+
+        // Object with corrupt adjust field keeps valid orient/skip and defaults adjust
+        #expect(decoded.frames[7].adjust == Adjust(sharpness: FrameEdit.defaultSharpness))
+        #expect(decoded.frames[7].orient.rotate == 180)
+        #expect(decoded.frames[7].skip == true)
+
+        // Final valid frame N intact including explicit sharpness: 0
+        #expect(decoded.frames[8].adjust.blue == -19)
+        #expect(decoded.frames[8].adjust.sharpness == 0)
+        #expect(decoded.frames[8].orient == Orient(rotate: 270, flipH: false, flipV: true))
+        #expect(decoded.frames[8].skip == true)
+    }
+
+    @Test("Resilient field decoding and round-trip fidelity for PersistedRollEdits, FrameEdit, Orient, and Adjust")
+    func persistedEditsFieldResilienceAndRoundTrip() throws {
+        // 1. Wrong-type fields in PersistedRollEdits, FrameEdit, Orient, and Adjust
+        let malformedJSON = """
+        {
+          "colorEngine": 999,
+          "colourLock": "yes",
+          "anchorBlackPoint": 1,
+          "dxFilmOverride": 42,
+          "dxIsoOverride": false,
+          "frames": [
+            {
+              "adjust": {
+                "red": "bad",
+                "green": null,
+                "blue": 1.5,
+                "brightness": -40,
+                "contrast": [],
+                "sharpness": 33,
+                "tone": 123,
+                "labLook": true
+              },
+              "orient": { "rotate": "cw", "flipH": 1, "flipV": true },
+              "skip": "nope"
+            },
+            {
+              "adjust": { "red": 15 },
+              "orient": "bad"
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(malformedJSON.utf8))
+        #expect(decoded.colorEngine == ColorEngineKind.psi3.rawValue)
+        #expect(decoded.colourLock == false)
+        #expect(decoded.anchorBlackPoint == false)
+        #expect(decoded.dxFilmOverride == nil)
+        #expect(decoded.dxIsoOverride == nil)
+        #expect(decoded.frames.count == 2)
+
+        // Frame 0 preserves valid numeric/bool fields while defaulting malformed ones
+        let f0 = decoded.frames[0]
+        #expect(f0.adjust.red == 0)
+        #expect(f0.adjust.green == 0)
+        #expect(f0.adjust.blue == 0)
+        #expect(f0.adjust.brightness == -40)
+        #expect(f0.adjust.contrast == 0)
+        #expect(f0.adjust.sharpness == 33)
+        #expect(f0.adjust.tone == .none)
+        #expect(f0.adjust.labLook == .none)
+        #expect(f0.orient == Orient(rotate: 0, flipH: false, flipV: true))
+        #expect(f0.skip == false)
+
+        // Frame 1: adjust object present with missing sharpness decodes sharpness as 0 (not defaultSharpness)
+        let f1 = decoded.frames[1]
+        #expect(f1.adjust.red == 15)
+        #expect(f1.adjust.sharpness == 0)
+        #expect(f1.orient == Orient())
+        #expect(f1.skip == false)
+
+        // 2. Non-array frames defaults to []
+        let nonArrayFrames = Data(#"{"colorEngine":"psi3","frames":{"0":{}}}"#.utf8)
+        let decodedNonArray = try JSONDecoder().decode(PersistedRollEdits.self, from: nonArrayFrames)
+        #expect(decodedNonArray.frames.isEmpty)
+
+        // 3. Valid JSON round-trip preserves explicit sharpness: 0 identically
+        let original = PersistedRollEdits(
+            colorEngine: ColorEngineKind.psi3.rawValue,
+            colourLock: true,
+            anchorBlackPoint: true,
+            dxFilmOverride: "Gold 200",
+            dxIsoOverride: "200",
+            frames: [
+                FrameEdit(
+                    adjust: Adjust(red: -10, brightness: 20, sharpness: 0, tone: .warm, labLook: .noritsu),
+                    orient: Orient(rotate: 90, flipH: true, flipV: false),
+                    skip: true
+                ),
+                FrameEdit()
+            ]
+        )
+        let encoded = try JSONEncoder().encode(original)
+        let roundTripped = try JSONDecoder().decode(PersistedRollEdits.self, from: encoded)
+        #expect(roundTripped == original)
+        #expect(roundTripped.frames[0].adjust.sharpness == 0)
+        #expect(roundTripped.frames[1].adjust.sharpness == FrameEdit.defaultSharpness)
+
+        // 4. loadPersistedEdits handles non-object and missing sections cleanly
+        let dummyURL = URL(fileURLWithPath: "/tmp/dummy.raw")
+        #expect(RollManager.loadPersistedEdits(from: SidecarSnapshot(rawURL: dummyURL, sections: [:])) == nil)
+        #expect(RollManager.loadPersistedEdits(from: SidecarSnapshot(rawURL: dummyURL, sections: [.edits: "corrupt"])) == nil)
+        let validSnap = SidecarSnapshot(
+            rawURL: dummyURL,
+            sections: [.edits: ["colorEngine": "psi3", "frames": ["bad", ["adjust": ["red": 9]]]]]
+        )
+        let loaded = try #require(RollManager.loadPersistedEdits(from: validSnap))
+        #expect(loaded.frames.count == 2)
+        #expect(loaded.frames[0] == FrameEdit())
+        #expect(loaded.frames[1].adjust.red == 9)
+    }
 }

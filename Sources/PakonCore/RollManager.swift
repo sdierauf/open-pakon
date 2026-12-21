@@ -21,6 +21,55 @@ public struct FrameEdit: Codable, Equatable, Sendable {
         self.orient = orient
         self.skip = skip
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case adjust, orient, skip
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.adjust = (try? c.decodeIfPresent(Adjust.self, forKey: .adjust)) ?? Adjust(sharpness: FrameEdit.defaultSharpness)
+        self.orient = (try? c.decodeIfPresent(Orient.self, forKey: .orient)) ?? Orient()
+        self.skip = (try? c.decodeIfPresent(Bool.self, forKey: .skip)) ?? false
+    }
+}
+
+private struct IgnoredDecodable: Decodable {
+    private struct AnyCodingKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+            self.intValue = nil
+        }
+
+        init?(intValue: Int) {
+            self.stringValue = "\(intValue)"
+            self.intValue = intValue
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        if let container = try? decoder.singleValueContainer() {
+            if container.decodeNil() { return }
+            if (try? container.decode(Bool.self)) != nil { return }
+            if (try? container.decode(Double.self)) != nil { return }
+            if (try? container.decode(String.self)) != nil { return }
+        }
+        if var unkeyed = try? decoder.unkeyedContainer() {
+            while !unkeyed.isAtEnd {
+                _ = try unkeyed.decode(IgnoredDecodable.self)
+            }
+            return
+        }
+        if let keyed = try? decoder.container(keyedBy: AnyCodingKey.self) {
+            for key in keyed.allKeys {
+                _ = try keyed.decode(IgnoredDecodable.self, forKey: key)
+            }
+            return
+        }
+    }
 }
 
 public struct FrameBox: Identifiable, Equatable, Sendable {
@@ -67,12 +116,34 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.colorEngine = try c.decodeIfPresent(String.self, forKey: .colorEngine) ?? ColorEngineKind.psi3.rawValue
-        self.colourLock = try c.decodeIfPresent(Bool.self, forKey: .colourLock) ?? false
-        self.anchorBlackPoint = try c.decodeIfPresent(Bool.self, forKey: .anchorBlackPoint) ?? false
-        self.dxFilmOverride = try c.decodeIfPresent(String.self, forKey: .dxFilmOverride)
-        self.dxIsoOverride = try c.decodeIfPresent(String.self, forKey: .dxIsoOverride)
-        self.frames = try c.decodeIfPresent([FrameEdit].self, forKey: .frames) ?? []
+        self.colorEngine = (try? c.decodeIfPresent(String.self, forKey: .colorEngine)) ?? ColorEngineKind.psi3.rawValue
+        self.colourLock = (try? c.decodeIfPresent(Bool.self, forKey: .colourLock)) ?? false
+        self.anchorBlackPoint = (try? c.decodeIfPresent(Bool.self, forKey: .anchorBlackPoint)) ?? false
+        self.dxFilmOverride = (try? c.decodeIfPresent(String.self, forKey: .dxFilmOverride)) ?? nil
+        self.dxIsoOverride = (try? c.decodeIfPresent(String.self, forKey: .dxIsoOverride)) ?? nil
+        if c.contains(.frames), (try? c.decodeNil(forKey: .frames)) != true {
+            if var arr = try? c.nestedUnkeyedContainer(forKey: .frames) {
+                var decodedFrames: [FrameEdit] = []
+                while !arr.isAtEnd {
+                    let idx = arr.currentIndex
+                    if let edit = try? arr.decode(FrameEdit.self) {
+                        decodedFrames.append(edit)
+                    } else {
+                        if arr.currentIndex == idx {
+                            _ = try? arr.decode(IgnoredDecodable.self)
+                        }
+                        decodedFrames.append(FrameEdit())
+                        AppLogger.shared.warn("PersistedRollEdits: corrupt frame entry at index \(idx); substituted default FrameEdit", category: "sidecar")
+                    }
+                }
+                self.frames = decodedFrames
+            } else {
+                self.frames = []
+                AppLogger.shared.warn("PersistedRollEdits: 'frames' is not an array; defaulting to empty list", category: "sidecar")
+            }
+        } else {
+            self.frames = []
+        }
     }
 }
 
@@ -935,11 +1006,24 @@ public final class RollManager: ObservableObject {
     }
 
     nonisolated static func loadPersistedEdits(from snapshot: SidecarSnapshot) -> PersistedRollEdits? {
-        guard let dict = snapshot.dict(for: .edits),
-              let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
+        guard let rawEdits = snapshot.sections[.edits] else {
             return nil
         }
-        return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
+        guard let dict = rawEdits as? [String: Any] else {
+            AppLogger.shared.error("loadPersistedEdits: .edits section is not a JSON object (\(type(of: rawEdits))) for \(snapshot.rawURL.lastPathComponent)", category: "sidecar")
+            return nil
+        }
+        guard JSONSerialization.isValidJSONObject(dict) else {
+            AppLogger.shared.error("loadPersistedEdits: .edits section is not a valid JSON object for \(snapshot.rawURL.lastPathComponent)", category: "sidecar")
+            return nil
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: dict, options: [])
+            return try JSONDecoder().decode(PersistedRollEdits.self, from: data)
+        } catch {
+            AppLogger.shared.error("loadPersistedEdits: failed to decode .edits for \(snapshot.rawURL.lastPathComponent): \(error.localizedDescription)", category: "sidecar")
+            return nil
+        }
     }
 
     nonisolated static func loadCGImageUncached(from url: URL) -> CGImage? {
