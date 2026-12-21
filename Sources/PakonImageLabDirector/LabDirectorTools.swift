@@ -183,6 +183,186 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
     }
 }
 
+/// Low-token manual Generable schema tailored for fast per-frame Apple Intelligence grading.
+/// Intentionally omits macro attributes (@Generable/@Guide) for CLT-only Swift 6.0 builds.
+public struct FrameDirectiveOutput: Generable, Sendable {
+    public var note: String
+    public var suggestedFlavor: String?
+    public var suggestedMoodMode: String?
+    public var suggestedBWGrade: String?
+    public var redDelta: Int
+    public var greenDelta: Int
+    public var blueDelta: Int
+    public var brightnessDelta: Int
+    public var contrastDelta: Int
+    public var saturationDelta: Int
+    public var lightsDelta: Int
+    public var darksDelta: Int
+    public var whitesDelta: Int
+    public var blacksDelta: Int
+    public var highlightRedDelta: Int
+    public var highlightGreenDelta: Int
+    public var highlightBlueDelta: Int
+    public var shadowRedDelta: Int
+    public var shadowGreenDelta: Int
+    public var shadowBlueDelta: Int
+    public var confidence: Double
+
+    public static var generationSchema: GenerationSchema {
+        GenerationSchema(
+            type: Self.self,
+            description: "Per-frame relative darkroom delta adjustments for a single film frame.",
+            properties: [
+                .init(name: "note", description: "Concise 5 to 12 word darkroom note describing the change for this frame.", type: String.self),
+                .init(name: "suggestedFlavor", description: "Optional lab flavor key: pakon, frontier, noritsu, nlp, carmencita, ecn2, or nil to keep current.", type: String?.self),
+                .init(name: "suggestedMoodMode", description: "Optional mood mode key: neutral, natural, preserveMood, exactMatch, or nil to keep current.", type: String?.self),
+                .init(name: "suggestedBWGrade", description: "Optional B&W paper grade key: soft15, classic25, punch35, highKey, seleniumSplit, or nil to keep current.", type: String?.self),
+                .init(name: "redDelta", description: "Global cyan-red delta. 0 = keep current. POSITIVE adds red/warmer/less cyan; NEGATIVE adds cyan/cooler/less red. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
+                .init(name: "greenDelta", description: "Global magenta-green delta. 0 = keep current. POSITIVE adds green and removes magenta/pink/purple cast; NEGATIVE adds magenta and removes green cast. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
+                .init(name: "blueDelta", description: "Global yellow-blue delta. 0 = keep current. POSITIVE adds blue/cooler/removes yellow/warm cast; NEGATIVE adds yellow/warmer/less blue. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
+                .init(name: "brightnessDelta", description: "Exposure/density delta. 0 = keep current. POSITIVE brighter; NEGATIVE darker.", type: Int.self, guides: [.range(DirectorDeltaLimits.brightness)]),
+                .init(name: "contrastDelta", description: "Contrast delta. 0 = keep current. POSITIVE punchier; NEGATIVE softer/flatter.", type: Int.self, guides: [.range(DirectorDeltaLimits.contrast)]),
+                .init(name: "saturationDelta", description: "Saturation delta. 0 = keep current. POSITIVE more vivid; NEGATIVE more muted. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.saturation)]),
+                .init(name: "lightsDelta", description: "Highlights/lights tonal delta. 0 = keep current. NEGATIVE protects/recovers highlights; POSITIVE lifts highlights.", type: Int.self, guides: [.range(DirectorDeltaLimits.lights)]),
+                .init(name: "darksDelta", description: "Shadows/darks tonal delta. 0 = keep current. POSITIVE opens shadows; NEGATIVE deepens shadows.", type: Int.self, guides: [.range(DirectorDeltaLimits.darks)]),
+                .init(name: "whitesDelta", description: "White-point endpoint delta. 0 = keep current. POSITIVE crisper whites; NEGATIVE softer roll-off.", type: Int.self, guides: [.range(DirectorDeltaLimits.whites)]),
+                .init(name: "blacksDelta", description: "Black-point endpoint delta. 0 = keep current. NEGATIVE deeper blacks; POSITIVE lifted/matte blacks.", type: Int.self, guides: [.range(DirectorDeltaLimits.blacks)]),
+                .init(name: "highlightRedDelta", description: "Highlight cyan-red crossover delta. 0 = keep current. POSITIVE warms highlights/adds red; NEGATIVE cools highlights/adds cyan. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "highlightGreenDelta", description: "Highlight magenta-green crossover delta. 0 = keep current. POSITIVE adds green and removes magenta/pink highlights; NEGATIVE adds magenta. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "highlightBlueDelta", description: "Highlight yellow-blue crossover delta. 0 = keep current. POSITIVE cools/adds blue to highlights; NEGATIVE warms/adds yellow. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "shadowRedDelta", description: "Shadow cyan-red crossover delta. 0 = keep current. POSITIVE warms shadows/adds red; NEGATIVE cools shadows/adds cyan. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "shadowGreenDelta", description: "Shadow magenta-green crossover delta. 0 = keep current. POSITIVE adds green and removes magenta/pink shadows; NEGATIVE adds magenta. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "shadowBlueDelta", description: "Shadow yellow-blue crossover delta. 0 = keep current. POSITIVE cools/adds blue to shadows; NEGATIVE warms/adds yellow. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "confidence", description: "Confidence score for this frame adjustment between 0.0 and 1.0.", type: Double.self, guides: [.range(0.0...1.0)]),
+            ]
+        )
+    }
+
+    public var generatedContent: GeneratedContent {
+        GeneratedContent(properties: [
+            "note": note,
+            "suggestedFlavor": suggestedFlavor,
+            "suggestedMoodMode": suggestedMoodMode,
+            "suggestedBWGrade": suggestedBWGrade,
+            "redDelta": redDelta,
+            "greenDelta": greenDelta,
+            "blueDelta": blueDelta,
+            "brightnessDelta": brightnessDelta,
+            "contrastDelta": contrastDelta,
+            "saturationDelta": saturationDelta,
+            "lightsDelta": lightsDelta,
+            "darksDelta": darksDelta,
+            "whitesDelta": whitesDelta,
+            "blacksDelta": blacksDelta,
+            "highlightRedDelta": highlightRedDelta,
+            "highlightGreenDelta": highlightGreenDelta,
+            "highlightBlueDelta": highlightBlueDelta,
+            "shadowRedDelta": shadowRedDelta,
+            "shadowGreenDelta": shadowGreenDelta,
+            "shadowBlueDelta": shadowBlueDelta,
+            "confidence": confidence,
+        ])
+    }
+
+    public init(_ content: GeneratedContent) throws {
+        self.note = try content.value(String.self, forProperty: "note")
+        self.suggestedFlavor = try content.value(String?.self, forProperty: "suggestedFlavor")
+        self.suggestedMoodMode = try content.value(String?.self, forProperty: "suggestedMoodMode")
+        self.suggestedBWGrade = try content.value(String?.self, forProperty: "suggestedBWGrade")
+        self.redDelta = try content.value(Int.self, forProperty: "redDelta")
+        self.greenDelta = try content.value(Int.self, forProperty: "greenDelta")
+        self.blueDelta = try content.value(Int.self, forProperty: "blueDelta")
+        self.brightnessDelta = try content.value(Int.self, forProperty: "brightnessDelta")
+        self.contrastDelta = try content.value(Int.self, forProperty: "contrastDelta")
+        self.saturationDelta = try content.value(Int.self, forProperty: "saturationDelta")
+        self.lightsDelta = try content.value(Int.self, forProperty: "lightsDelta")
+        self.darksDelta = try content.value(Int.self, forProperty: "darksDelta")
+        self.whitesDelta = try content.value(Int.self, forProperty: "whitesDelta")
+        self.blacksDelta = try content.value(Int.self, forProperty: "blacksDelta")
+        self.highlightRedDelta = try content.value(Int.self, forProperty: "highlightRedDelta")
+        self.highlightGreenDelta = try content.value(Int.self, forProperty: "highlightGreenDelta")
+        self.highlightBlueDelta = try content.value(Int.self, forProperty: "highlightBlueDelta")
+        self.shadowRedDelta = try content.value(Int.self, forProperty: "shadowRedDelta")
+        self.shadowGreenDelta = try content.value(Int.self, forProperty: "shadowGreenDelta")
+        self.shadowBlueDelta = try content.value(Int.self, forProperty: "shadowBlueDelta")
+        self.confidence = try content.value(Double.self, forProperty: "confidence")
+    }
+
+    public init(
+        note: String,
+        suggestedFlavor: String? = nil,
+        suggestedMoodMode: String? = nil,
+        suggestedBWGrade: String? = nil,
+        redDelta: Int = 0,
+        greenDelta: Int = 0,
+        blueDelta: Int = 0,
+        brightnessDelta: Int = 0,
+        contrastDelta: Int = 0,
+        saturationDelta: Int = 0,
+        lightsDelta: Int = 0,
+        darksDelta: Int = 0,
+        whitesDelta: Int = 0,
+        blacksDelta: Int = 0,
+        highlightRedDelta: Int = 0,
+        highlightGreenDelta: Int = 0,
+        highlightBlueDelta: Int = 0,
+        shadowRedDelta: Int = 0,
+        shadowGreenDelta: Int = 0,
+        shadowBlueDelta: Int = 0,
+        confidence: Double = 0.5
+    ) {
+        self.note = note
+        self.suggestedFlavor = suggestedFlavor
+        self.suggestedMoodMode = suggestedMoodMode
+        self.suggestedBWGrade = suggestedBWGrade
+        self.redDelta = redDelta
+        self.greenDelta = greenDelta
+        self.blueDelta = blueDelta
+        self.brightnessDelta = brightnessDelta
+        self.contrastDelta = contrastDelta
+        self.saturationDelta = saturationDelta
+        self.lightsDelta = lightsDelta
+        self.darksDelta = darksDelta
+        self.whitesDelta = whitesDelta
+        self.blacksDelta = blacksDelta
+        self.highlightRedDelta = highlightRedDelta
+        self.highlightGreenDelta = highlightGreenDelta
+        self.highlightBlueDelta = highlightBlueDelta
+        self.shadowRedDelta = shadowRedDelta
+        self.shadowGreenDelta = shadowGreenDelta
+        self.shadowBlueDelta = shadowBlueDelta
+        self.confidence = confidence
+    }
+
+    public func toDirectiveOutput() -> DirectorDirectiveOutput {
+        let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return DirectorDirectiveOutput(
+            summary: trimmed,
+            suggestedFlavor: suggestedFlavor,
+            suggestedMoodMode: suggestedMoodMode,
+            suggestedBWGrade: suggestedBWGrade,
+            redDelta: redDelta,
+            greenDelta: greenDelta,
+            blueDelta: blueDelta,
+            brightnessDelta: brightnessDelta,
+            contrastDelta: contrastDelta,
+            saturationDelta: saturationDelta,
+            lightsDelta: lightsDelta,
+            darksDelta: darksDelta,
+            whitesDelta: whitesDelta,
+            blacksDelta: blacksDelta,
+            highlightRedDelta: highlightRedDelta,
+            highlightGreenDelta: highlightGreenDelta,
+            highlightBlueDelta: highlightBlueDelta,
+            shadowRedDelta: shadowRedDelta,
+            shadowGreenDelta: shadowGreenDelta,
+            shadowBlueDelta: shadowBlueDelta,
+            rationale: trimmed.isEmpty ? [] : [trimmed],
+            confidence: confidence
+        )
+    }
+}
+
 // MARK: - Tool Implementations
 
 public struct InspectRollStatsTool: Tool {
@@ -437,6 +617,34 @@ public enum LabDirectorTools {
             parts.append(s)
         }
         return parts.isEmpty ? "balanced / near-neutral" : parts.joined(separator: "; ")
+    }
+
+    public static func formatAdjustState(_ adjust: Adjust) -> String {
+        func fmtSlider(_ raw: Int32) -> String {
+            let ui = Double(raw) / 10.0
+            let uiStr = ui >= 0 ? String(format: "+%.1f", ui) : String(format: "%.1f", ui)
+            let rawStr = raw >= 0 ? "+\(raw)" : "\(raw)"
+            return "\(uiStr) (raw \(rawStr))"
+        }
+        let satStr = adjust.saturation >= 0 ? "+\(adjust.saturation)" : "\(adjust.saturation)"
+        return [
+            "C/R=\(fmtSlider(adjust.red))",
+            "M/G=\(fmtSlider(adjust.green))",
+            "Y/B=\(fmtSlider(adjust.blue))",
+            "DENS=\(fmtSlider(adjust.brightness))",
+            "LIGHTS=\(fmtSlider(adjust.lights))",
+            "DARKS=\(fmtSlider(adjust.darks))",
+            "WHITES=\(fmtSlider(adjust.whites))",
+            "BLACKS=\(fmtSlider(adjust.blacks))",
+            "CONT=\(fmtSlider(adjust.contrast))",
+            "SAT=\(satStr)",
+            "HI C/R=\(fmtSlider(adjust.highlightRed))",
+            "HI M/G=\(fmtSlider(adjust.highlightGreen))",
+            "HI Y/B=\(fmtSlider(adjust.highlightBlue))",
+            "SH C/R=\(fmtSlider(adjust.shadowRed))",
+            "SH M/G=\(fmtSlider(adjust.shadowGreen))",
+            "SH Y/B=\(fmtSlider(adjust.shadowBlue))",
+        ].joined(separator: ", ")
     }
 
     public static func formatAppliedDeltaBadges(_ directive: AutoGrade.DirectorRollDirective) -> [String] {

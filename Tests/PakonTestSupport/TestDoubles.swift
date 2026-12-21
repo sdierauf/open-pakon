@@ -141,15 +141,18 @@ public struct MockLabDirectorClient: LabDirectorSessionClient {
     public let avail: AutoGrade.LabDirectorAvailability
     public let directive: AutoGrade.DirectorRollDirective
     public let delayNs: UInt64
+    public let perFrameHandler: (@Sendable (String, AutoGrade.FrameDirectorContext) async -> AutoGrade.DirectorRollDirective)?
 
     public init(
         avail: AutoGrade.LabDirectorAvailability = .available,
         directive: AutoGrade.DirectorRollDirective = AutoGrade.DirectorRollDirective(summary: "Mock directive", usedAppleIntelligence: true, confidence: 0.9),
-        delayNs: UInt64 = 0
+        delayNs: UInt64 = 0,
+        perFrameHandler: (@Sendable (String, AutoGrade.FrameDirectorContext) async -> AutoGrade.DirectorRollDirective)? = nil
     ) {
         self.avail = avail
         self.directive = directive
         self.delayNs = delayNs
+        self.perFrameHandler = perFrameHandler
     }
 
     public func availability() -> AutoGrade.LabDirectorAvailability { avail }
@@ -169,6 +172,34 @@ public struct MockLabDirectorClient: LabDirectorSessionClient {
     ) async -> AutoGrade.DirectorRollDirective {
         if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
         return directive
+    }
+
+    public func directFrame(
+        prompt: String,
+        frameContext: AutoGrade.FrameDirectorContext,
+        frameImage: CGImage?,
+        enableAppleIntelligence: Bool
+    ) async -> AutoGrade.DirectorFrameResult {
+        if delayNs > 0 { try? await Task.sleep(nanoseconds: delayNs) }
+        let applied: AutoGrade.DirectorRollDirective
+        if let perFrameHandler {
+            applied = await perFrameHandler(prompt, frameContext)
+        } else {
+            applied = directive
+        }
+        let updated = LabDirector.applyDirective(
+            applied,
+            to: frameContext.currentAdjust,
+            isGrey: frameContext.rollContext.isGrey
+        )
+        return AutoGrade.DirectorFrameResult(
+            frameIndex: frameContext.frameIndex,
+            updatedAdjust: updated,
+            appliedDelta: applied,
+            summary: applied.summary,
+            usedAppleIntelligence: applied.usedAppleIntelligence,
+            confidence: applied.confidence
+        )
     }
 }
 

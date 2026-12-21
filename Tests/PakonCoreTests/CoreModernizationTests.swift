@@ -721,4 +721,271 @@ struct CoreModernizationTests {
         #expect(!roll.autoGrade.hasLabDirectorCompare)
         #expect(!roll.autoGrade.isShowingLabDirectorBefore)
     }
+
+    @MainActor
+    @Test("Progressive per-frame Lab Director updates 3 frames distinctly with 1-step Undo and full Before/After compare")
+    func labDirectorPerFrameProgressiveMultiFrame() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-ld-perframe")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        @MainActor
+        func waitUntil(timeout: TimeInterval = 5.0, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return condition()
+        }
+
+        final class CaptureBox: @unchecked Sendable {
+            private let lock = NSLock()
+            var seen: [Int: Adjust] = [:]
+            var anchors: [Int: String?] = [:]
+            func record(idx: Int, adjust: Adjust, anchor: String?) {
+                lock.lock()
+                seen[idx] = adjust
+                anchors[idx] = anchor
+                lock.unlock()
+            }
+        }
+        let capture = CaptureBox()
+
+        let mock = MockLabDirectorClient(
+            avail: .available,
+            perFrameHandler: { _, fCtx in
+                capture.record(idx: fCtx.frameIndex, adjust: fCtx.currentAdjust, anchor: fCtx.previousFrameAnchor)
+                let greenShift = (fCtx.frameIndex + 1) * 20
+                return AutoGrade.DirectorRollDirective(
+                    summary: "Frame #\(fCtx.frameNumber) +\(greenShift)G",
+                    redDelta: -greenShift / 2,
+                    greenDelta: greenShift,
+                    blueDelta: -greenShift / 2,
+                    usedAppleIntelligence: true,
+                    confidence: 0.9
+                )
+            }
+        )
+
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(
+            paths: paths,
+            settingsStore: store,
+            autoGradeServices: AutoGradeServices(labDirector: mock)
+        )
+        roll.film = .c41
+        roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 64, c1: 64),
+            FrameBox(r0: 70, c0: 0, r1: 134, c1: 64),
+            FrameBox(r0: 140, c0: 0, r1: 204, c1: 64),
+        ]
+        let adj0 = Adjust(red: 5, whites: 10)
+        let adj1 = Adjust(green: -10, blacks: -15)
+        let adj2 = Adjust(blue: 20, sharpness: 18)
+        roll.frameEdits = [FrameEdit(adjust: adj0), FrameEdit(adjust: adj1), FrameEdit(adjust: adj2)]
+        roll.selectedFrameIndices = [0, 1, 2]
+        roll.primarySelectedFrameIndex = 0
+        roll.previewer = FakeRollPreviewer()
+
+        let before0 = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 150, g: 100, b: 150)))
+        let before1 = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 130, g: 120, b: 130)))
+        let before2 = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 110, g: 140, b: 150)))
+        let after0 = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 125, g: 125, b: 125)))
+        let after1 = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 120, g: 125, b: 120)))
+        let after2 = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 115, g: 125, b: 120)))
+        roll.adjustImages = [0: before0, 1: before1, 2: before2]
+
+        roll.submitLabDirectorPrompt("fix casts across all frames")
+        #expect(await waitUntil { !roll.autoGrade.isRunningLabDirector })
+
+        // Verify distinct currentAdjust passed per frame and session anchor forwarded
+        #expect(capture.seen[0] == adj0)
+        #expect(capture.seen[1] == adj1)
+        #expect(capture.seen[2] == adj2)
+        #expect(capture.anchors[0] == .some(nil))
+        #expect(capture.anchors[1]??.contains("Frame #1") == true)
+        #expect(capture.anchors[2]??.contains("Frame #2") == true)
+
+        // Verify distinct updatedAdjust per frame
+        #expect(roll.frameEdits[0].adjust.green == 20)
+        #expect(roll.frameEdits[1].adjust.green == 30)
+        #expect(roll.frameEdits[2].adjust.green == 60)
+        #expect(roll.frameEdits[0].adjust.whites == 10)
+        #expect(roll.frameEdits[1].adjust.blacks == -15)
+        #expect(roll.frameEdits[2].adjust.sharpness == 18)
+        #expect(roll.autoGrade.labDirectorCompletedCount == 3)
+        #expect(roll.autoGrade.labDirectorTotalCount == 3)
+        #expect(roll.autoGrade.labDirectorActiveFrameNumber == nil)
+
+        // Verify Before / After swaps all 3 frames cleanly
+        roll.adjustImages = [0: after0, 1: after1, 2: after2]
+        #expect(roll.autoGrade.hasLabDirectorCompare)
+        roll.toggleLabDirectorBefore()
+        #expect(roll.displayImage(for: 0) === before0)
+        #expect(roll.displayImage(for: 1) === before1)
+        #expect(roll.displayImage(for: 2) === before2)
+        roll.toggleLabDirectorBefore()
+        #expect(roll.displayImage(for: 0) === after0)
+        #expect(roll.displayImage(for: 1) === after1)
+        #expect(roll.displayImage(for: 2) === after2)
+
+        // Verify single Undo reverts ALL 3 frames in one step
+        roll.undoAdjust()
+        #expect(roll.frameEdits[0].adjust == adj0)
+        #expect(roll.frameEdits[1].adjust == adj1)
+        #expect(roll.frameEdits[2].adjust == adj2)
+        #expect(!roll.autoGrade.hasLabDirectorCompare)
+    }
+
+    @MainActor
+    @Test("Lab Director mid-batch cancel keeps frame 1 with 1-step Undo and Before/After intact")
+    func labDirectorMidBatchCancel() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-ld-cancel")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        @MainActor
+        func waitUntil(timeout: TimeInterval = 5.0, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return condition()
+        }
+
+        let frame2Gate = AsyncGate()
+        let mock = MockLabDirectorClient(
+            avail: .available,
+            perFrameHandler: { _, fCtx in
+                if fCtx.frameIndex == 1 {
+                    frame2Gate.wait()
+                }
+                return AutoGrade.DirectorRollDirective(
+                    summary: "Adjusted #\(fCtx.frameNumber)",
+                    greenDelta: 40,
+                    usedAppleIntelligence: true,
+                    confidence: 0.85
+                )
+            }
+        )
+
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(
+            paths: paths,
+            settingsStore: store,
+            autoGradeServices: AutoGradeServices(labDirector: mock)
+        )
+        roll.film = .c41
+        roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 64, c1: 64),
+            FrameBox(r0: 70, c0: 0, r1: 134, c1: 64),
+            FrameBox(r0: 140, c0: 0, r1: 204, c1: 64),
+        ]
+        roll.frameEdits = [FrameEdit(), FrameEdit(), FrameEdit()]
+        roll.selectedFrameIndices = [0, 1, 2]
+        roll.primarySelectedFrameIndex = 0
+        let before0 = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 150, g: 100, b: 150)))
+        roll.adjustImages = [0: before0]
+
+        roll.submitLabDirectorPrompt("clean magenta across all frames")
+        let entered = await Task.detached { frame2Gate.waitUntilEntered(timeout: 3.0) }.value
+        #expect(entered)
+        #expect(await waitUntil { roll.autoGrade.labDirectorCompletedCount == 1 })
+        #expect(roll.frameEdits[0].adjust.green == 40)
+        #expect(roll.autoGrade.hasLabDirectorCompare)
+
+        roll.cancelLabDirector()
+        #expect(!roll.autoGrade.isRunningLabDirector)
+        #expect(roll.autoGrade.labDirectorActiveFrameNumber == nil)
+        #expect(roll.autoGrade.lastLabDirectorNote?.summary.contains("Cancelled after 1 / 3") == true)
+
+        // Release blocked frame 2 and verify stale result is dropped
+        frame2Gate.release()
+        let exited = await Task.detached { frame2Gate.waitUntilExited(timeout: 3.0) }.value
+        #expect(exited)
+        await Task.yield()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        #expect(roll.frameEdits[0].adjust.green == 40)
+        #expect(roll.frameEdits[1].adjust.green == 0)
+        #expect(roll.frameEdits[2].adjust.green == 0)
+        #expect(roll.autoGrade.hasLabDirectorCompare)
+        #expect(roll.canUndoAdjust)
+
+        roll.undoAdjust()
+        #expect(roll.frameEdits[0].adjust.green == 0)
+        #expect(!roll.autoGrade.hasLabDirectorCompare)
+    }
+
+    @MainActor
+    @Test("Lab Director skips frame manually edited mid-batch without clobbering user edit")
+    func labDirectorSkipsManualEditMidBatch() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-ld-manual-race")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        @MainActor
+        func waitUntil(timeout: TimeInterval = 5.0, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return condition()
+        }
+
+        let frame2Gate = AsyncGate()
+        let mock = MockLabDirectorClient(
+            avail: .available,
+            perFrameHandler: { _, fCtx in
+                if fCtx.frameIndex == 1 {
+                    frame2Gate.wait()
+                }
+                return AutoGrade.DirectorRollDirective(
+                    summary: "AI #\(fCtx.frameNumber)",
+                    greenDelta: 45,
+                    usedAppleIntelligence: true,
+                    confidence: 0.9
+                )
+            }
+        )
+
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(
+            paths: paths,
+            settingsStore: store,
+            autoGradeServices: AutoGradeServices(labDirector: mock)
+        )
+        roll.film = .c41
+        roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 64, c1: 64),
+            FrameBox(r0: 70, c0: 0, r1: 134, c1: 64),
+            FrameBox(r0: 140, c0: 0, r1: 204, c1: 64),
+        ]
+        roll.frameEdits = [FrameEdit(), FrameEdit(), FrameEdit()]
+        roll.selectedFrameIndices = [0, 1, 2]
+        roll.primarySelectedFrameIndex = 0
+
+        roll.submitLabDirectorPrompt("fix all frames")
+        let entered = await Task.detached { frame2Gate.waitUntilEntered(timeout: 3.0) }.value
+        #expect(entered)
+        #expect(await waitUntil { roll.autoGrade.labDirectorCompletedCount == 1 })
+
+        // User manually edits frame 2 while frame 2's AI inference is in flight
+        roll.selectedFrameIndices = [1]
+        roll.primarySelectedFrameIndex = 1
+        roll.applyEditToSelection { $0.adjust.brightness = 77; $0.adjust.green = -12 }
+
+        frame2Gate.release()
+        let exited = await Task.detached { frame2Gate.waitUntilExited(timeout: 3.0) }.value
+        #expect(exited)
+        #expect(await waitUntil { !roll.autoGrade.isRunningLabDirector })
+
+        #expect(roll.frameEdits[0].adjust.green == 45)
+        // Frame 2 keeps user's manual edit untouched
+        #expect(roll.frameEdits[1].adjust.brightness == 77)
+        #expect(roll.frameEdits[1].adjust.green == -12)
+        // Frame 3 still gets AI update
+        #expect(roll.frameEdits[2].adjust.green == 45)
+        #expect(roll.autoGrade.lastLabDirectorNote?.summary.contains("skipped") == true)
+    }
 }

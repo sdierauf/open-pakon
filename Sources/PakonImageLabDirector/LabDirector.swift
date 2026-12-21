@@ -57,6 +57,55 @@ public enum LabDirector {
         return parseDeterministicDirective(prompt: trimmed, context: context)
     }
 
+    public static func directFrame(
+        prompt: String,
+        frameContext: AutoGrade.FrameDirectorContext,
+        frameImage: CGImage? = nil,
+        enableAppleIntelligence: Bool = true
+    ) async -> AutoGrade.DirectorFrameResult {
+        let trimmed = prompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            let noop = AutoGrade.DirectorRollDirective(
+                summary: "No instruction provided — keeping frame #\(frameContext.frameNumber) unchanged.",
+                targetFrameIndices: [frameContext.frameIndex],
+                rationale: [],
+                usedAppleIntelligence: false,
+                confidence: 1.0
+            )
+            return AutoGrade.DirectorFrameResult(
+                frameIndex: frameContext.frameIndex,
+                updatedAdjust: frameContext.currentAdjust,
+                appliedDelta: noop,
+                summary: noop.summary,
+                usedAppleIntelligence: false,
+                confidence: 1.0
+            )
+        }
+
+        let framePacket = buildFrameContextPacket(from: frameContext)
+
+        if enableAppleIntelligence, availability().isAvailable {
+            return await directFrameWithAppleIntelligence(
+                prompt: trimmed,
+                frameContext: frameContext,
+                framePacket: framePacket,
+                frameImage: frameImage
+            )
+        }
+
+        var directive = parseDeterministicDirective(prompt: trimmed, context: framePacket)
+        directive.targetFrameIndices = [frameContext.frameIndex]
+        let updated = applyDirective(directive, to: frameContext.currentAdjust, isGrey: framePacket.isGrey)
+        return AutoGrade.DirectorFrameResult(
+            frameIndex: frameContext.frameIndex,
+            updatedAdjust: updated,
+            appliedDelta: directive,
+            summary: directive.summary,
+            usedAppleIntelligence: false,
+            confidence: directive.confidence
+        )
+    }
+
     // MARK: - Apply Directive
 
     public static func applyDirective(
@@ -248,6 +297,224 @@ public enum LabDirector {
             lines.append("Current slider state: \(adj)")
         }
         lines.append("Scenes: [\(scenes)]")
+        return lines.joined(separator: "\n")
+    }
+
+    private static func buildFrameContextPacket(from fc: AutoGrade.FrameDirectorContext) -> AutoGrade.RollContextPacket {
+        var packet = fc.rollContext
+        packet.medianY50 = fc.y50
+        packet.medianSpan = fc.span
+        packet.highlightClipPct = fc.hiClipPct
+        packet.shadowClipPct = fc.shClipPct
+        packet.medianCastR = fc.midCastR
+        packet.medianCastG = fc.midCastG
+        packet.medianCastB = fc.midCastB
+        packet.highlightCastR = fc.hiCastR
+        packet.highlightCastG = fc.hiCastG
+        packet.highlightCastB = fc.hiCastB
+        packet.shadowCastR = fc.shCastR
+        packet.shadowCastG = fc.shCastG
+        packet.shadowCastB = fc.shCastB
+        packet.hasLivePreviewTelemetry = fc.hasLivePreviewTelemetry
+        packet.currentAdjustSummary = LabDirectorTools.formatAdjustState(fc.currentAdjust)
+        if let scene = fc.sceneSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !scene.isEmpty {
+            var scenes = packet.sceneSummaries.filter { $0 != scene }
+            scenes.insert(scene, at: 0)
+            packet.sceneSummaries = Array(scenes.prefix(6))
+        }
+        return packet
+    }
+
+    private static func directFrameWithAppleIntelligence(
+        prompt: String,
+        frameContext: AutoGrade.FrameDirectorContext,
+        framePacket: AutoGrade.RollContextPacket,
+        frameImage: CGImage?
+    ) async -> AutoGrade.DirectorFrameResult {
+        let model = SystemLanguageModel.default
+        let capabilities = model.capabilities
+        let supportsVision = capabilities.contains(.vision)
+        let hasVisionImage = supportsVision && frameImage != nil
+
+        guard capabilities.contains(.guidedGeneration) else {
+            var directive = fallbackWithNote(
+                prompt: prompt,
+                context: framePacket,
+                note: "Guided generation unavailable; used deterministic darkroom parser."
+            )
+            directive.targetFrameIndices = [frameContext.frameIndex]
+            let updated = applyDirective(directive, to: frameContext.currentAdjust, isGrey: framePacket.isGrey)
+            return AutoGrade.DirectorFrameResult(
+                frameIndex: frameContext.frameIndex,
+                updatedAdjust: updated,
+                appliedDelta: directive,
+                summary: directive.summary,
+                usedAppleIntelligence: false,
+                confidence: directive.confidence
+            )
+        }
+
+        // Fast per-frame path: fresh session, no tool calls, compact token budget.
+        let session = LanguageModelSession(
+            model: model,
+            tools: [],
+            instructions: Instructions(perFramePrinterInstructions(isGrey: framePacket.isGrey, hasVision: hasVisionImage))
+        )
+
+        let promptText = formatFramePromptText(
+            prompt: prompt,
+            frameContext: frameContext,
+            framePacket: framePacket
+        )
+        let builtPrompt = Prompt {
+            if let frameImage, supportsVision {
+                Attachment(frameImage).label("frame_\(frameContext.frameNumber)")
+            }
+            promptText
+        }
+
+        let generationOptions = GenerationOptions(
+            samplingMode: .greedy,
+            temperature: nil,
+            maximumResponseTokens: 320,
+            toolCallingMode: .disallowed
+        )
+
+        let contextOptions = ContextOptions(
+            includeSchemaInPrompt: true,
+            reasoningLevel: nil
+        )
+
+        do {
+            let response = try await session.respond(
+                to: builtPrompt,
+                generating: FrameDirectiveOutput.self,
+                options: generationOptions,
+                contextOptions: contextOptions
+            )
+            let validated = LabDirectorTools.validateDirectiveOutput(
+                response.content.toDirectiveOutput(),
+                isGrey: framePacket.isGrey,
+                usedAppleIntelligence: true
+            )
+            var refined = LabDirectorTools.refineDirectiveForPrompt(
+                validated,
+                prompt: prompt,
+                context: framePacket
+            )
+            refined.targetFrameIndices = [frameContext.frameIndex]
+            let updated = applyDirective(refined, to: frameContext.currentAdjust, isGrey: framePacket.isGrey)
+            return AutoGrade.DirectorFrameResult(
+                frameIndex: frameContext.frameIndex,
+                updatedAdjust: updated,
+                appliedDelta: refined,
+                summary: refined.summary,
+                usedAppleIntelligence: true,
+                confidence: refined.confidence
+            )
+        } catch let error as LanguageModelError {
+            var directive = fallbackWithNote(
+                prompt: prompt,
+                context: framePacket,
+                note: "Apple Intelligence fallback (\(describeLanguageModelError(error)))."
+            )
+            directive.targetFrameIndices = [frameContext.frameIndex]
+            let updated = applyDirective(directive, to: frameContext.currentAdjust, isGrey: framePacket.isGrey)
+            return AutoGrade.DirectorFrameResult(
+                frameIndex: frameContext.frameIndex,
+                updatedAdjust: updated,
+                appliedDelta: directive,
+                summary: directive.summary,
+                usedAppleIntelligence: false,
+                confidence: directive.confidence
+            )
+        } catch {
+            var directive = fallbackWithNote(
+                prompt: prompt,
+                context: framePacket,
+                note: "Apple Intelligence fallback (\(error.localizedDescription))."
+            )
+            directive.targetFrameIndices = [frameContext.frameIndex]
+            let updated = applyDirective(directive, to: frameContext.currentAdjust, isGrey: framePacket.isGrey)
+            return AutoGrade.DirectorFrameResult(
+                frameIndex: frameContext.frameIndex,
+                updatedAdjust: updated,
+                appliedDelta: directive,
+                summary: directive.summary,
+                usedAppleIntelligence: false,
+                confidence: directive.confidence
+            )
+        }
+    }
+
+    private static func perFramePrinterInstructions(isGrey: Bool, hasVision: Bool) -> String {
+        var lines = [
+            "You are a master film darkroom colorist grading ONE specific frame at a time.",
+            "Return relative integer deltas across the 16 controls where 0 = keep current value unchanged.",
+            "Only adjust controls needed for THIS frame and the user's instruction; leave unrelated tone sliders at 0.",
+            "Do NOT repeat the same number across unrelated controls.",
+            "EXACT SIGN CONVENTIONS: redDelta (+ adds red/warmer, - adds cyan/cooler), greenDelta (+ adds green and removes magenta/pink, - adds magenta and removes green), blueDelta (+ adds blue/cooler and removes yellow/warm, - adds yellow/warmer). Same signs apply to highlightRed/Green/BlueDelta and shadowRed/Green/BlueDelta.",
+            "Keep RGB triplets near zero-sum so luminance does not shift unintentionally."
+        ]
+        if isGrey {
+            lines.append("Monochrome B&W frame: ALL color and saturation deltas MUST be 0.")
+        }
+        if hasVision {
+            lines.append("Examine the attached rendered image of THIS frame and tailor your correction to its actual visible color casts and exposure.")
+        }
+        return lines.joined(separator: " ")
+    }
+
+    private static func formatFramePromptText(
+        prompt: String,
+        frameContext: AutoGrade.FrameDirectorContext,
+        framePacket: AutoGrade.RollContextPacket
+    ) -> String {
+        let stock = framePacket.filmStockName ?? "Unknown stock"
+        let kind = framePacket.isGrey ? "B&W monochrome" : (framePacket.isSlide ? "slide" : "color negative")
+        let sourceTag = frameContext.hasLivePreviewTelemetry ? "live preview" : "pre-edit stats"
+        var lines: [String] = [
+            "Frame #\(frameContext.frameNumber) (\(frameContext.positionInBatch)/\(frameContext.totalTargets)) | \(stock) | \(kind) | flavor=\(framePacket.currentFlavor.rawValue) | mood=\(framePacket.currentMoodMode.rawValue)",
+            String(
+                format: "This frame (%@): y50=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%",
+                sourceTag,
+                frameContext.y50,
+                frameContext.span,
+                frameContext.hiClipPct,
+                frameContext.shClipPct
+            ),
+            "Current 16 sliders for this frame: \(LabDirectorTools.formatAdjustState(frameContext.currentAdjust))",
+        ]
+        if let scene = frameContext.sceneSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !scene.isEmpty {
+            lines.append("Frame scene: \(scene)")
+        }
+        if !framePacket.isGrey {
+            let castDiag = LabDirectorTools.describeLiveCast(framePacket)
+            lines.append(
+                String(
+                    format: "This frame log10 casts (+ = excess): mid=(R %.3f, G %.3f, B %.3f), hi=(R %.3f, G %.3f, B %.3f), sh=(R %.3f, G %.3f, B %.3f)",
+                    frameContext.midCastR, frameContext.midCastG, frameContext.midCastB,
+                    frameContext.hiCastR, frameContext.hiCastG, frameContext.hiCastB,
+                    frameContext.shCastR, frameContext.shCastG, frameContext.shCastB
+                )
+            )
+            lines.append("This frame cast diagnosis: \(castDiag)")
+            let rc = frameContext.rollContext
+            lines.append(
+                String(
+                    format: "Roll median context (%d frames): y50=%.1f, span=%.1f, midCast=(R %.3f, G %.3f, B %.3f)",
+                    rc.frameCount, rc.medianY50, rc.medianSpan,
+                    rc.medianCastR, rc.medianCastG, rc.medianCastB
+                )
+            )
+        }
+        if let anchor = frameContext.previousFrameAnchor?.trimmingCharacters(in: .whitespacesAndNewlines), !anchor.isEmpty {
+            lines.append("Previous frame anchor (cohesion reference): \(anchor)")
+        }
+        lines.append("")
+        lines.append("User darkroom direction: \"\(prompt)\"")
+        lines.append("")
+        lines.append("Return concise note and integer deltas for THIS frame only. Set 0 = keep current for every unrelated control. Use nil for flavor, moodMode, and bwGrade unless requested.")
         return lines.joined(separator: "\n")
     }
 

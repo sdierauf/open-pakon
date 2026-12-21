@@ -795,6 +795,137 @@ extension AutoGrade {
         }
     }
 
+    public struct FrameDirectorContext: Codable, Equatable, Sendable {
+        public var frameIndex: Int
+        public var frameNumber: Int
+        public var positionInBatch: Int
+        public var totalTargets: Int
+        public var currentAdjust: Adjust
+        public var sessionID: Int?
+        public var sceneSummary: String?
+        public var y50: Double
+        public var span: Double
+        public var hiClipPct: Double
+        public var shClipPct: Double
+        public var midCastR: Double
+        public var midCastG: Double
+        public var midCastB: Double
+        public var hiCastR: Double
+        public var hiCastG: Double
+        public var hiCastB: Double
+        public var shCastR: Double
+        public var shCastG: Double
+        public var shCastB: Double
+        public var hasLivePreviewTelemetry: Bool
+        public var previousFrameAnchor: String?
+        public var rollContext: AutoGrade.RollContextPacket
+
+        public init(
+            frameIndex: Int,
+            frameNumber: Int? = nil,
+            positionInBatch: Int = 1,
+            totalTargets: Int = 1,
+            currentAdjust: Adjust = Adjust(),
+            sessionID: Int? = nil,
+            sceneSummary: String? = nil,
+            y50: Double = 128,
+            span: Double = 200,
+            hiClipPct: Double = 0,
+            shClipPct: Double = 0,
+            midCastR: Double = 0,
+            midCastG: Double = 0,
+            midCastB: Double = 0,
+            hiCastR: Double = 0,
+            hiCastG: Double = 0,
+            hiCastB: Double = 0,
+            shCastR: Double = 0,
+            shCastG: Double = 0,
+            shCastB: Double = 0,
+            hasLivePreviewTelemetry: Bool = false,
+            previousFrameAnchor: String? = nil,
+            rollContext: AutoGrade.RollContextPacket = AutoGrade.RollContextPacket(frameCount: 1)
+        ) {
+            self.frameIndex = frameIndex
+            self.frameNumber = frameNumber ?? (frameIndex + 1)
+            self.positionInBatch = positionInBatch
+            self.totalTargets = totalTargets
+            self.currentAdjust = currentAdjust
+            self.sessionID = sessionID
+            self.sceneSummary = sceneSummary
+            self.y50 = y50
+            self.span = span
+            self.hiClipPct = hiClipPct
+            self.shClipPct = shClipPct
+            self.midCastR = midCastR
+            self.midCastG = midCastG
+            self.midCastB = midCastB
+            self.hiCastR = hiCastR
+            self.hiCastG = hiCastG
+            self.hiCastB = hiCastB
+            self.shCastR = shCastR
+            self.shCastG = shCastG
+            self.shCastB = shCastB
+            self.hasLivePreviewTelemetry = hasLivePreviewTelemetry
+            self.previousFrameAnchor = previousFrameAnchor
+            self.rollContext = rollContext
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            let decodedFrameIndex = try c.decodeIfPresent(Int.self, forKey: .frameIndex) ?? 0
+            let decodedTotal = try c.decodeIfPresent(Int.self, forKey: .totalTargets) ?? 1
+            self.frameIndex = decodedFrameIndex
+            self.frameNumber = try c.decodeIfPresent(Int.self, forKey: .frameNumber) ?? (decodedFrameIndex + 1)
+            self.positionInBatch = try c.decodeIfPresent(Int.self, forKey: .positionInBatch) ?? 1
+            self.totalTargets = decodedTotal
+            self.currentAdjust = try c.decodeIfPresent(Adjust.self, forKey: .currentAdjust) ?? Adjust()
+            self.sessionID = try c.decodeIfPresent(Int.self, forKey: .sessionID)
+            self.sceneSummary = try c.decodeIfPresent(String.self, forKey: .sceneSummary)
+            self.y50 = try c.decodeIfPresent(Double.self, forKey: .y50) ?? 128
+            self.span = try c.decodeIfPresent(Double.self, forKey: .span) ?? 200
+            self.hiClipPct = try c.decodeIfPresent(Double.self, forKey: .hiClipPct) ?? 0
+            self.shClipPct = try c.decodeIfPresent(Double.self, forKey: .shClipPct) ?? 0
+            self.midCastR = try c.decodeIfPresent(Double.self, forKey: .midCastR) ?? 0
+            self.midCastG = try c.decodeIfPresent(Double.self, forKey: .midCastG) ?? 0
+            self.midCastB = try c.decodeIfPresent(Double.self, forKey: .midCastB) ?? 0
+            self.hiCastR = try c.decodeIfPresent(Double.self, forKey: .hiCastR) ?? 0
+            self.hiCastG = try c.decodeIfPresent(Double.self, forKey: .hiCastG) ?? 0
+            self.hiCastB = try c.decodeIfPresent(Double.self, forKey: .hiCastB) ?? 0
+            self.shCastR = try c.decodeIfPresent(Double.self, forKey: .shCastR) ?? 0
+            self.shCastG = try c.decodeIfPresent(Double.self, forKey: .shCastG) ?? 0
+            self.shCastB = try c.decodeIfPresent(Double.self, forKey: .shCastB) ?? 0
+            self.hasLivePreviewTelemetry = try c.decodeIfPresent(Bool.self, forKey: .hasLivePreviewTelemetry) ?? false
+            self.previousFrameAnchor = try c.decodeIfPresent(String.self, forKey: .previousFrameAnchor)
+            self.rollContext = try c.decodeIfPresent(AutoGrade.RollContextPacket.self, forKey: .rollContext)
+                ?? AutoGrade.RollContextPacket(frameCount: max(1, decodedTotal))
+        }
+    }
+
+    public struct DirectorFrameResult: Codable, Equatable, Sendable {
+        public var frameIndex: Int
+        public var updatedAdjust: Adjust
+        public var appliedDelta: AutoGrade.DirectorRollDirective
+        public var summary: String
+        public var usedAppleIntelligence: Bool
+        public var confidence: Double
+
+        public init(
+            frameIndex: Int,
+            updatedAdjust: Adjust,
+            appliedDelta: AutoGrade.DirectorRollDirective,
+            summary: String,
+            usedAppleIntelligence: Bool = false,
+            confidence: Double = 0.0
+        ) {
+            self.frameIndex = frameIndex
+            self.updatedAdjust = updatedAdjust
+            self.appliedDelta = appliedDelta
+            self.summary = summary
+            self.usedAppleIntelligence = usedAppleIntelligence
+            self.confidence = confidence
+        }
+    }
+
     public enum LabDirectorAvailability: Equatable, Sendable {
         case available
         case unavailable(reason: String)

@@ -466,4 +466,150 @@ struct LabDirectorTests {
         #expect(badges.contains("LIGHTS -5.5"))
         #expect(badges.contains("HI M/G +7"))
     }
+
+    @Test func frameDirectiveOutputGenerableRoundTripAndSchema() throws {
+        let schema = FrameDirectiveOutput.generationSchema
+        let original = FrameDirectiveOutput(
+            note: "Cut magenta highlight cast cleanly",
+            suggestedFlavor: "frontier",
+            suggestedMoodMode: "natural",
+            suggestedBWGrade: nil,
+            redDelta: -30,
+            greenDelta: 60,
+            blueDelta: -30,
+            brightnessDelta: 10,
+            contrastDelta: 20,
+            saturationDelta: -1,
+            lightsDelta: -25,
+            darksDelta: 15,
+            whitesDelta: 10,
+            blacksDelta: -5,
+            highlightRedDelta: -15,
+            highlightGreenDelta: 30,
+            highlightBlueDelta: -15,
+            shadowRedDelta: 0,
+            shadowGreenDelta: 0,
+            shadowBlueDelta: 0,
+            confidence: 0.84
+        )
+        let content = original.generatedContent
+        let decoded = try FrameDirectiveOutput(content)
+        #expect(!schema.debugDescription.isEmpty)
+        #expect(decoded.note == original.note)
+        #expect(decoded.suggestedFlavor == "frontier")
+        #expect(decoded.suggestedMoodMode == "natural")
+        #expect(decoded.suggestedBWGrade == nil)
+        #expect(decoded.redDelta == -30)
+        #expect(decoded.greenDelta == 60)
+        #expect(decoded.blueDelta == -30)
+        #expect(decoded.highlightGreenDelta == 30)
+        #expect(decoded.whitesDelta == 10)
+        #expect(decoded.blacksDelta == -5)
+        #expect(decoded.saturationDelta == -1)
+        #expect(abs(decoded.confidence - 0.84) < 0.0001)
+
+        let dirOut = decoded.toDirectiveOutput()
+        #expect(dirOut.summary == original.note)
+        #expect(dirOut.rationale == [original.note])
+
+        let formatted = LabDirectorTools.formatAdjustState(Adjust(red: 15, green: -20, saturation: 2, whites: 100, blacks: -50))
+        #expect(formatted.contains("C/R=+1.5 (raw +15)"))
+        #expect(formatted.contains("M/G=-2.0 (raw -20)"))
+        #expect(formatted.contains("SAT=+2"))
+        #expect(formatted.contains("WHITES=+10.0 (raw +100)"))
+        #expect(formatted.contains("BLACKS=-5.0 (raw -50)"))
+    }
+
+    @Test func directFrameTailorsPerFrameCastAndPreservesMetadataAndUntouchedSliders() async throws {
+        let rollCtx = AutoGrade.RollContextPacket(
+            frameCount: 2,
+            filmStockName: "Kodak Portra 400",
+            iso: 400,
+            isGrey: false,
+            isSlide: false,
+            currentFlavor: .pakon,
+            currentMoodMode: .natural,
+            hasLivePreviewTelemetry: true
+        )
+
+        let baseAdjust1 = Adjust(
+            sharpness: 37,
+            tone: .warm,
+            labLook: .noritsu,
+            whites: 40,
+            blacks: -25
+        )
+        let magentaFrame = AutoGrade.FrameDirectorContext(
+            frameIndex: 0,
+            frameNumber: 1,
+            positionInBatch: 1,
+            totalTargets: 2,
+            currentAdjust: baseAdjust1,
+            y50: 128,
+            span: 205,
+            midCastR: 0.03,
+            midCastG: -0.06,
+            midCastB: 0.03,
+            hiCastR: 0.02,
+            hiCastG: -0.05,
+            hiCastB: 0.03,
+            hasLivePreviewTelemetry: true,
+            rollContext: rollCtx
+        )
+
+        let neutralFrame = AutoGrade.FrameDirectorContext(
+            frameIndex: 1,
+            frameNumber: 2,
+            positionInBatch: 2,
+            totalTargets: 2,
+            currentAdjust: Adjust(sharpness: 12, tone: .none, labLook: .pakon, whites: 15, blacks: -10),
+            y50: 128,
+            span: 205,
+            midCastR: 0.0,
+            midCastG: 0.0,
+            midCastB: 0.0,
+            hiCastR: 0.0,
+            hiCastG: 0.0,
+            hiCastB: 0.0,
+            hasLivePreviewTelemetry: true,
+            rollContext: rollCtx
+        )
+
+        let res1 = await LabDirector.directFrame(
+            prompt: "make it look natural and true to life",
+            frameContext: magentaFrame,
+            frameImage: nil,
+            enableAppleIntelligence: false
+        )
+        let res2 = await LabDirector.directFrame(
+            prompt: "make it look natural and true to life",
+            frameContext: neutralFrame,
+            frameImage: nil,
+            enableAppleIntelligence: false
+        )
+
+        #expect(!res1.usedAppleIntelligence)
+        #expect(!res2.usedAppleIntelligence)
+        #expect(res1.frameIndex == 0)
+        #expect(res2.frameIndex == 1)
+        // Magenta frame receives strong positive green correction; neutral frame stays untouched/minimal.
+        #expect(res1.appliedDelta.greenDelta >= 30)
+        #expect(res1.appliedDelta.highlightGreenDelta >= 15)
+        #expect(abs(res2.appliedDelta.greenDelta) < abs(res1.appliedDelta.greenDelta))
+        #expect(res2.appliedDelta.greenDelta == 0)
+
+        // Preserves untouched sharpness, tone, labLook, whites, and blacks.
+        #expect(res1.updatedAdjust.sharpness == 37)
+        #expect(res1.updatedAdjust.tone == .warm)
+        #expect(res1.updatedAdjust.labLook == .noritsu)
+        #expect(res1.updatedAdjust.whites == 40)
+        #expect(res1.updatedAdjust.blacks == -25)
+
+        // FrameDirectorContext Codable backwards compatibility
+        let minimalJSON = #"{"frameIndex": 3}"#.data(using: .utf8)!
+        let decodedMinimal = try JSONDecoder().decode(AutoGrade.FrameDirectorContext.self, from: minimalJSON)
+        #expect(decodedMinimal.frameIndex == 3)
+        #expect(decodedMinimal.frameNumber == 4)
+        #expect(decodedMinimal.currentAdjust == Adjust())
+    }
 }

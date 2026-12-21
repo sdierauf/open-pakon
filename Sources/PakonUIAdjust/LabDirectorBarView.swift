@@ -77,13 +77,25 @@ public struct LabDirectorBarView: View {
                 Spacer(minLength: 8)
 
                 if autoGrade.isRunningLabDirector {
+                    let progressLabel: String = {
+                        if autoGrade.labDirectorTotalCount > 1 {
+                            if let active = autoGrade.labDirectorActiveFrameNumber {
+                                return "Directing #\(active) (\(autoGrade.labDirectorCompletedCount)/\(autoGrade.labDirectorTotalCount))…"
+                            }
+                            return "Frame \(autoGrade.labDirectorCompletedCount)/\(autoGrade.labDirectorTotalCount)"
+                        }
+                        return "Directing…"
+                    }()
                     HStack(spacing: 4) {
                         ProgressView()
                             .controlSize(.mini)
-                        Text("Directing…")
+                        Text(progressLabel)
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             .foregroundColor(palette.ink)
+                            .lineLimit(1)
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(progressLabel)
                 }
 
                 if autoGrade.hasLabDirectorCompare {
@@ -152,12 +164,27 @@ public struct LabDirectorBarView: View {
                         onDismissFocus?()
                     }
 
-                BrutalButton(
-                    autoGrade.isRunningLabDirector ? "Running…" : "Submit",
-                    kind: .primary,
-                    disabled: autoGrade.isRunningLabDirector || trimmedPrompt.isEmpty
-                ) {
-                    submitCurrentPrompt()
+                if autoGrade.isRunningLabDirector {
+                    BrutalButton(
+                        "Cancel",
+                        kind: .danger,
+                        disabled: false
+                    ) {
+                        roll.cancelLabDirector()
+                        promptFocused = false
+                        onDismissFocus?()
+                    }
+                    .accessibilityLabel("Cancel Lab Director")
+                    .help("Cancel in-progress Lab Director run (keeps completed frames)")
+                } else {
+                    BrutalButton(
+                        "Submit",
+                        kind: .primary,
+                        disabled: trimmedPrompt.isEmpty
+                    ) {
+                        submitCurrentPrompt()
+                    }
+                    .accessibilityLabel("Submit Lab Director prompt")
                 }
             }
 
