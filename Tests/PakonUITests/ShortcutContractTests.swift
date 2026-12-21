@@ -92,16 +92,25 @@ struct ShortcutContractTests {
         #expect(pano.cols * pano.rows >= count)
     }
 
-    @Test("UI shortcut labels match safe contract (local Adjust ⇧A separated from CommandMenu ⌥⌘A)")
+    @Test("UI shortcut labels match unified contract (⌥⌘A Auto, ⇧⌘C/V Copy/Paste Grade, no toolbar ⌘A hijack)")
     func uiShortcutLabels() throws {
         #expect(AutoGradeUIHelpers.ringAroundShortcutLabel == "⌥A")
         #expect(AutoGradeUIHelpers.labDirectorShortcutLabel == "⌘L")
-        #expect(AutoGradeUIHelpers.autoGradeShortcutLabel == "⇧A")
+        #expect(AutoGradeUIHelpers.autoGradeShortcutLabel == "⌥⌘A")
         #expect(AutoGradeUIHelpers.debugLogShortcutLabel == "⌥⌘L")
 
         let pakonAppSrc = try String(contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonApp/PakonApp.swift"), encoding: .utf8)
         #expect(pakonAppSrc.contains("keyboardShortcut(\"a\", modifiers: [.command, .option])"))
+        #expect(pakonAppSrc.contains("keyboardShortcut(\"c\", modifiers: [.command, .shift])"))
+        #expect(pakonAppSrc.contains("keyboardShortcut(\"v\", modifiers: [.command, .shift])"))
+        #expect(pakonAppSrc.contains("keyboardShortcut(\"v\", modifiers: [.command, .option, .shift])"))
         #expect(!pakonAppSrc.contains("keyboardShortcut(\"a\", modifiers: .shift)"))
         #expect(!pakonAppSrc.contains("keyboardShortcut(\"A\""))
+
+        let toolbarSrc = try String(contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustToolbarView.swift"), encoding: .utf8)
+        #expect(!toolbarSrc.contains(".keyboardShortcut(\"a\", modifiers: .command)"))
+
+        let adjustSrc = try String(contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustView.swift"), encoding: .utf8)
+        #expect(adjustSrc.contains("case \"b\":"))
     }
 }

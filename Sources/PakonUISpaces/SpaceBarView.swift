@@ -68,6 +68,7 @@ public struct SpaceBarView: View {
                     .environment(\.brutalPalette, palette)
                     .preferredColorScheme(palette.isDark ? .dark : .light)
             }
+            .layoutPriority(1)
 
             Spacer(minLength: 8)
 
@@ -122,6 +123,7 @@ public struct SpaceBarView: View {
                     }
                 }
             }
+            .layoutPriority(2)
 
             Spacer(minLength: 8)
 
@@ -296,7 +298,6 @@ private struct ActiveRollPill: View {
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .frame(maxWidth: 320, alignment: .trailing)
             .background(palette.surface)
             .overlay(RoundedRectangle(cornerRadius: 3).stroke(isOnAdjust ? palette.accent : palette.border, lineWidth: 1.5))
             .contentShape(Rectangle())

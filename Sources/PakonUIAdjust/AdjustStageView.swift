@@ -48,7 +48,7 @@ struct FrameTileView: View, Equatable {
             } else if hasError {
                 Text("PREVIEW ERR")
                     .font(.system(size: 9, weight: .bold, design: .monospaced))
-                    .foregroundColor(palette.dangerText)
+                    .foregroundColor(Color(hex: 0xF87171))
                     .frame(width: width, height: height)
             } else {
                 ProgressView()

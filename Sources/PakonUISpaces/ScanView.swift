@@ -218,6 +218,7 @@ public struct ScanView: View {
                                 .frame(width: 190)
                                 .disabled(configLocked)
                         }
+                        .opacity(configLocked ? 0.65 : 1.0)
 
                         Spacer()
 

@@ -391,4 +391,60 @@ struct CoreModernizationTests {
         #expect(roll.frameEdits[0].adjust.red == redBeforeLD + 15)
         #expect(roll.frameEdits[0].adjust.contrast == contrastBeforeLD + 10)
     }
+
+    @MainActor
+    @Test("UX invariants: Original auto-exit on edit, non-interrupting completeScan, CommandMenuStore text/sheet guards, SpaceBarState scoping")
+    func uxBehavioralInvariants() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-ux-inv")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+
+        // 1. Editing clears Original (Space) so users never edit blind behind a frozen preview
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)]
+        roll.frameEdits = [FrameEdit()]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.setShowOriginal(true)
+        #expect(roll.showOriginal)
+        roll.applyEditToSelection { $0.adjust.red = 25 }
+        #expect(!roll.showOriginal)
+
+        // 2. completeScan while on .adjust never hijacks space or clears active roll
+        let scanURL = paths.defaultWorkDir.appendingPathComponent("roll-b.raw")
+        app.settings.batchScanStayInScan = false
+        app.space = .adjust
+        app.completeScan(scanURL)
+        #expect(app.space == .adjust)
+        #expect(app.completedScanNotice == scanURL)
+        app.dismissCompletedScanNotice()
+        #expect(app.completedScanNotice == nil)
+
+        // 3. CommandMenuStore guards Ring-Around while open & keeps Undo enabled while editing text
+        app.commandMenu.space = .adjust
+        app.commandMenu.hasBoxes = true
+        app.commandMenu.isBusy = false
+        app.commandMenu.showRingAroundSheet = true
+        #expect(!app.commandMenu.state().canOpenRingAround)
+        app.commandMenu.isEditingText = true
+        #expect(app.commandMenu.state().canUndo)
+        #expect(app.commandMenu.state().canRedo)
+
+        // 4. SpaceBarState scopes busy indicators by active phase
+        app.spaceBarState.rollBusy = true
+        app.spaceBarState.rollBusyTitle = "PRESCAN / PROCESSING"
+        #expect(app.spaceBarState.isSpaceBusy(.frames))
+        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+        app.spaceBarState.rollBusyTitle = "PREPARING PREVIEWS"
+        #expect(!app.spaceBarState.isSpaceBusy(.frames))
+        #expect(app.spaceBarState.isSpaceBusy(.adjust))
+
+        // 5. Export error isolation
+        roll.export.clearExportError()
+        #expect(roll.export.lastExportError == nil)
+
+        // 6. FrameUndoSnapshot round-trips format & rollEdgeInset
+        let snap = FrameUndoSnapshot(boxes: roll.boxes, frameEdits: roll.frameEdits, selectedBoxIndex: 0, format: .pano, rollEdgeInset: 12)
+        #expect(snap.format == .pano && snap.rollEdgeInset == 12)
+    }
 }
