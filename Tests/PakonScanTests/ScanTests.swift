@@ -480,7 +480,7 @@ struct ScanTests {
         let cap = TimeoutCaptureLink()
         ScanCommand.bridgeOpen(cap, timeoutMs: 2000)
         #expect(cap.sentFrames.count == 2)
-        #expect(cap.recvTimeouts == [200, 200])
+        #expect(cap.recvTimeouts == [200, 25, 200, 25])
     }
 
     @Test func probeReadBulkUnpacksLittleEndianU16() throws {
@@ -1162,5 +1162,197 @@ struct ScanTests {
             )
         }
         #expect(!logs.contains { $0.contains("calibrating from scratch") })
+    }
+
+    @Test func scanErrorMapsUSBStall() {
+        #expect(ScanError.from(.stall) == .stall)
+        #expect(ScanError.stall.errorDescription == "endpoint stalled")
+        let encoded = LinkTraceEncoding.encodeError(ScanError.stall)
+        #expect(encoded == "stall")
+        #expect(LinkTraceEncoding.decodeError(encoded) == .stall)
+    }
+
+    @Test func runOneRejectsMismatchedReadLengthAndDrains() throws {
+        final class StaleQueueLink: PakonLink {
+            var queue: [Result<Data, ScanError>] = []
+            var recvCalls = 0
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int { wire.count }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                recvCalls += 1
+                guard !queue.isEmpty else { throw ScanError.timeout }
+                return try queue.removeFirst().get()
+            }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        let link = StaleQueueLink()
+        // Stale 6-byte lampTemps reply queued ahead of a 1-byte lampFlags read (expected 3 data bytes),
+        // followed by another stale reply that should be drained.
+        link.queue = [
+            .success(Data([0x01, 0x06, 0x20, 0x00, 0x80, 0x02, 0xCD, 0x01])),
+            .success(Data([0x01, 0x03, 0x20, 0x00, 0x02])),
+        ]
+        var seq = FrameSeq()
+        seq.readReg(BusAddress.picL.rawValue, 0x01, 0x83)
+        do {
+            try ScanCommand.runSeq(link, seq: seq, timeoutMs: 100)
+            Issue.record("Expected ScanError.proto for mismatched read length")
+        } catch let e as ScanError {
+            if case .proto = e {
+                // expected
+            } else {
+                Issue.record("Expected ScanError.proto, got \(e)")
+            }
+        }
+        #expect(link.queue.isEmpty)
+        #expect(link.recvCalls == 3) // 1 mismatched reply + 1 drained stale reply + 1 timeout ending drain
+    }
+
+    @Test func transportReadLevelsRejectsOversizedDxReply() throws {
+        final class DxSpoofLink: PakonLink {
+            var lastSent: [UInt8] = []
+            var sensorReads = 0
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                lastSent = [UInt8](wire)
+                return wire.count
+            }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                let f = try Frame.parse(lastSent)
+                if f.rawType == PacketType.readStatus.rawValue {
+                    return Data([0x03, 0x02, f.addr, 0x00])
+                }
+                if f.rawType == PacketType.read.rawValue && f.data.count >= 3 && f.data[2] == 0x93 {
+                    sensorReads += 1
+                    // Return a 32-byte DX-sized reply containing values >= 170 (would spoof "clear" if not exact-length checked)
+                    return Data([0x01, UInt8(2 + DX.replyLen), f.addr, 0x00] + [UInt8](repeating: 200, count: DX.replyLen))
+                }
+                return Data([0x07, 0x02, f.addr, 0x00])
+            }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: 0x20, scn: 0x24, ledPeriod: PakonConstants.ledPeriodF135)
+        let link = DxSpoofLink()
+
+        // With minRun > maxRun, if readLevels returned nil only after minRun it would return .stripOut;
+        // before minRun, returning nil falls through until maxRun and ends with .timeLimit.
+        let end = try Transport.ejectTailWith(
+            link, st: st, eeprom: eeprom, timeoutMs: 100,
+            minRun: 5.0, maxRun: 0.05, pollInterval: 0.01,
+            stop: AtomicFlag(false), out: { _ in }
+        )
+        #expect(link.sensorReads > 0)
+        #expect(end == .timeLimit)
+    }
+
+    @Test func bridgeOpenDrainsStaleReplyAfterTimeoutBeforeProbePic() {
+        final class BridgeDrainLink: PakonLink {
+            var recvQueue: [Result<Data, ScanError>] = []
+            var sentFrames: [[UInt8]] = []
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                sentFrames.append([UInt8](wire))
+                return wire.count
+            }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                guard !recvQueue.isEmpty else { throw ScanError.timeout }
+                return try recvQueue.removeFirst().get()
+            }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        let link = BridgeDrainLink()
+        // HostReset times out, then delayed stale HostReset reply arrives during drain.
+        // HostSetMode times out with nothing queued.
+        // probePic then reads the fresh .present reply for 0x24.
+        link.recvQueue = [
+            .failure(.timeout),
+            .success(Data([0x07, 0x02, BusAddress.host.rawValue, 0x00])), // stale HostReset reply
+            .failure(.timeout), // stops drain 1
+            .failure(.timeout), // HostSetMode timeout
+            .failure(.timeout), // stops drain 2
+            .success(Data([0x07, 0x02, BusAddress.picM.rawValue, 0x00])), // fresh probePic(0x24) reply
+        ]
+        ScanCommand.bridgeOpen(link, timeoutMs: 500)
+        let state = ScanCommand.probePic(link, addr: BusAddress.picM.rawValue, timeoutMs: 500)
+        #expect(state == .present)
+        #expect(link.recvQueue.isEmpty)
+    }
+
+    @Test func runOneRetriesAfterStallAndDrains() throws {
+        final class StallOnceLink: PakonLink {
+            var writeAttempts = 0
+            var drainedStale = false
+            var lastSent: [UInt8] = []
+            var phase: Int = 0
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                lastSent = [UInt8](wire)
+                let f = try Frame.parse(lastSent)
+                if f.rawType == PacketType.write.rawValue {
+                    writeAttempts += 1
+                    phase = writeAttempts == 1 ? 1 : 3
+                } else {
+                    phase = 4
+                }
+                return wire.count
+            }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                switch phase {
+                case 1:
+                    phase = 2
+                    throw ScanError.stall
+                case 2:
+                    if !drainedStale {
+                        drainedStale = true
+                        return Data([0x07, 0x02, BusAddress.picL.rawValue, 0x09]) // stale reply to discard
+                    }
+                    throw ScanError.timeout
+                case 3:
+                    return Data([0x07, 0x02, BusAddress.picL.rawValue, 0x00])
+                default:
+                    return Data([0x03, 0x02, BusAddress.picL.rawValue, 0x00])
+                }
+            }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        let link = StallOnceLink()
+        var seq = FrameSeq()
+        seq.writeU8(BusAddress.picL.rawValue, 0x80, 0x01)
+        try ScanCommand.runSeq(link, seq: seq, timeoutMs: 100)
+        #expect(link.writeAttempts == 2)
+        #expect(link.drainedStale)
+    }
+
+    @Test func runOneDoesNotRetryNoDevice() throws {
+        final class NoDeviceOnceLink: PakonLink {
+            var sendCalls = 0
+            var recvCalls = 0
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                sendCalls += 1
+                return wire.count
+            }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                recvCalls += 1
+                throw ScanError.noDevice
+            }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        let link = NoDeviceOnceLink()
+        var seq = FrameSeq()
+        seq.writeU8(BusAddress.picL.rawValue, 0x80, 0x01)
+        #expect(throws: ScanError.noDevice) {
+            try ScanCommand.runSeq(link, seq: seq, timeoutMs: 100)
+        }
+        #expect(link.sendCalls == 1)
+        #expect(link.recvCalls == 1) // no retry and no drain
     }
 }

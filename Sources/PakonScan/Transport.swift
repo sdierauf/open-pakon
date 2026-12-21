@@ -87,7 +87,7 @@ public enum Transport {
         }
         guard let r else { return nil }
         let d = r.data
-        guard r.rawType == PacketType.read.rawValue, d.count >= 6, d[0] == st.low else { return nil }
+        guard r.rawType == PacketType.read.rawValue, d.count == 6, d[0] == st.low else { return nil }
         return [d[2], d[3], d[4], d[5]]
     }
 

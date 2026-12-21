@@ -143,6 +143,7 @@ enum LinkTraceEncoding {
         if let se = error as? ScanError {
             switch se {
             case .timeout: return "timeout"
+            case .stall: return "stall"
             case .noDevice: return "noDevice"
             case .proto(let s): return "proto:\(s)"
             case .status(let s): return String(format: "status:0x%02x", s)
@@ -158,6 +159,7 @@ enum LinkTraceEncoding {
 
     static func decodeError(_ s: String) -> ScanError {
         if s == "timeout" { return .timeout }
+        if s == "stall" { return .stall }
         if s == "noDevice" { return .noDevice }
         if s.hasPrefix("proto:") { return .proto(String(s.dropFirst(6))) }
         if s.hasPrefix("param:") { return .param(String(s.dropFirst(6))) }

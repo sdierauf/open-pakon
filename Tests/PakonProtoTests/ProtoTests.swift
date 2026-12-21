@@ -610,4 +610,40 @@ struct ProtoTests {
         #expect(try loadMutated { writeDouble(&$0, at: 280, .infinity) } == nil) // Inf in bright
         #expect(try loadMutated { $0.append(0x00) } == nil)                      // trailing byte
     }
+
+    @Test func exactReplyLengthParsing() throws {
+        let low = BusAddress.picL.rawValue
+
+        // lampFlagsParse requires exact length 3: [low, flags, lampFlags]
+        let okFlags = try Frame(type: .read, data: [low, 0x00, PakonConstants.lampStable])
+        #expect(Setup.lampFlagsParse(okFlags, low: low) == PakonConstants.lampStable)
+        let shortFlags = try Frame(type: .read, data: [low, 0x00])
+        #expect(Setup.lampFlagsParse(shortFlags, low: low) == nil)
+        let oversizedFlags = try Frame(type: .read, data: [low, 0x00, PakonConstants.lampStable, 0x00])
+        #expect(Setup.lampFlagsParse(oversizedFlags, low: low) == nil)
+        let tempsAsFlags = try Frame(type: .read, data: [low, 0x00, 0x80, 0x02, 0xCD, 0x01])
+        #expect(Setup.lampFlagsParse(tempsAsFlags, low: low) == nil)
+
+        // lampTempsParse requires exact length 6: [low, flags, t0_lo, t0_hi, t1_lo, t1_hi]
+        let okTemps = try Frame(type: .read, data: [low, 0x00, 0x80, 0x02, 0x80, 0x01])
+        let temps = try #require(Setup.lampTempsParse(okTemps, low: low))
+        #expect(temps.0 == 40.0)
+        #expect(temps.1 == 24.0)
+        let shortTemps = try Frame(type: .read, data: [low, 0x00, 0x80, 0x02, 0x80])
+        #expect(Setup.lampTempsParse(shortTemps, low: low) == nil)
+        let oversizedTemps = try Frame(type: .read, data: [low, 0x00, 0x80, 0x02, 0x80, 0x01, 0x00])
+        #expect(Setup.lampTempsParse(oversizedTemps, low: low) == nil)
+        let dxAsTemps = try Frame(type: .read, data: [low, 0x00] + [UInt8](repeating: 0x01, count: DX.replyLen))
+        #expect(Setup.lampTempsParse(dxAsTemps, low: low) == nil)
+
+        // eventParse requires exact length 3: [addr, flags (bit 7 set), status]
+        let okEvent = try Frame(type: .read, data: [low, 0x80, PakonConstants.lampStable])
+        #expect(Setup.eventParse(okEvent, addr: low) == PakonConstants.lampStable)
+        let shortEvent = try Frame(type: .read, data: [low, 0x80])
+        #expect(Setup.eventParse(shortEvent, addr: low) == nil)
+        let fourByteEvent = try Frame(type: .read, data: [low, 0x80, PakonConstants.lampStable, 0x00])
+        #expect(Setup.eventParse(fourByteEvent, addr: low) == nil)
+        let dxAsEvent = try Frame(type: .read, data: [low, 0x80] + [UInt8](repeating: 0x02, count: DX.replyLen))
+        #expect(Setup.eventParse(dxAsEvent, addr: low) == nil)
+    }
 }

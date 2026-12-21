@@ -475,7 +475,7 @@ public enum Setup {
 
     public static func eventParse(_ reply: Frame, addr: UInt8) -> UInt8? {
         let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count >= 3, d[0] == addr, (d[1] & 0x80) != 0 else {
+        guard reply.rawType == PacketType.read.rawValue, d.count == 3, d[0] == addr, (d[1] & 0x80) != 0 else {
             return nil
         }
         return d[2]
@@ -502,13 +502,13 @@ public enum Setup {
 
     public static func lampFlagsParse(_ reply: Frame, low: UInt8) -> UInt8? {
         let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count >= 3, d[0] == low else { return nil }
+        guard reply.rawType == PacketType.read.rawValue, d.count == 3, d[0] == low else { return nil }
         return d[2]
     }
 
     public static func lampTempsParse(_ reply: Frame, low: UInt8) -> (Double, Double)? {
         let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count >= 6, d[0] == low else { return nil }
+        guard reply.rawType == PacketType.read.rawValue, d.count == 6, d[0] == low else { return nil }
         func temp(_ i: Int) -> Double {
             let raw = Int16(bitPattern: UInt16(d[i]) | (UInt16(d[i + 1]) << 8))
             return Double(raw) / 16.0

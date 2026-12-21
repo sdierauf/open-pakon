@@ -4,6 +4,7 @@ import PakonUSB
 
 public enum ScanError: Error, LocalizedError, Equatable, Sendable {
     case timeout
+    case stall
     case proto(String)
     case status(UInt8)
     case param(String)
@@ -14,6 +15,7 @@ public enum ScanError: Error, LocalizedError, Equatable, Sendable {
     public var errorDescription: String? {
         switch self {
         case .timeout: return "timeout"
+        case .stall: return "endpoint stalled"
         case .proto(let s): return "protocol: \(s)"
         case .status(let s): return String(format: "device status 0x%02x", s)
         case .param(let s): return "refused: \(s)"
@@ -28,6 +30,7 @@ public enum ScanError: Error, LocalizedError, Equatable, Sendable {
     public static func from(_ e: USBError) -> ScanError {
         switch e {
         case .timeout: return .timeout
+        case .stall: return .stall
         case .cancelled: return .usb("transfer cancelled")
         case .noDevice: return .noDevice
         case .refused(let s): return .param(s)
