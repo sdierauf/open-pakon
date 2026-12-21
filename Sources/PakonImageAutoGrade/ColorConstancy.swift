@@ -1,0 +1,537 @@
+import Foundation
+import simd
+import PakonImageCore
+
+/// Multi-illuminant color constancy combining Shades of Grey (Minkowski p-norm),
+/// Grey Edge (1st-order spatial gradients), bright neutral specular anchor,
+/// skin/sky exclusion, Planckian/daylight CCT & Duv tint estimation, and `MoodMode` adaptation.
+public enum ColorConstancy {
+    public struct IlluminantEstimate: Equatable, Sendable {
+        /// Estimated scene illuminant in linear sRGB (geometric mean normalized to 1.0).
+        public var illuminantRGB: SIMD3<Float>
+        /// Zero-centered `log10(illuminantRGB)` (positive = channel is currently too strong).
+        public var logCastR: Double
+        public var logCastG: Double
+        public var logCastB: Double
+        /// Correlated Color Temperature in Kelvin, clamped `[1800, 15000]`.
+        public var cctKelvin: Double
+        /// Signed Duv tint distance from the Planckian locus (positive = green, negative = magenta).
+        public var tintDuv: Double
+        /// Confidence in `[0.15, 1.0]`.
+        public var confidence: Double
+        /// Effective fusion weights used across the three estimators.
+        public var shadesOfGreyWeight: Double
+        public var greyEdgeWeight: Double
+        public var specularAnchorWeight: Double
+        /// Zone-separated zero-centered log10 casts for crossover estimation.
+        public var shadowCast: SIMD3<Double>
+        public var highlightCast: SIMD3<Double>
+        public var shadowConfidence: Double
+        public var highlightConfidence: Double
+        /// Fraction of sampled pixels excluded as skin locus or Vision skin mask.
+        public var skinExcludedFraction: Double
+
+        public var logCast: SIMD3<Double> {
+            SIMD3<Double>(logCastR, logCastG, logCastB)
+        }
+
+        public init(
+            illuminantRGB: SIMD3<Float> = SIMD3<Float>(1, 1, 1),
+            logCastR: Double = 0,
+            logCastG: Double = 0,
+            logCastB: Double = 0,
+            cctKelvin: Double = 5500,
+            tintDuv: Double = 0,
+            confidence: Double = 0.5,
+            shadesOfGreyWeight: Double = 0.5,
+            greyEdgeWeight: Double = 0.3,
+            specularAnchorWeight: Double = 0.2,
+            shadowCast: SIMD3<Double> = .zero,
+            highlightCast: SIMD3<Double> = .zero,
+            shadowConfidence: Double = 0,
+            highlightConfidence: Double = 0,
+            skinExcludedFraction: Double = 0
+        ) {
+            self.illuminantRGB = illuminantRGB
+            self.logCastR = logCastR
+            self.logCastG = logCastG
+            self.logCastB = logCastB
+            self.cctKelvin = cctKelvin
+            self.tintDuv = tintDuv
+            self.confidence = confidence
+            self.shadesOfGreyWeight = shadesOfGreyWeight
+            self.greyEdgeWeight = greyEdgeWeight
+            self.specularAnchorWeight = specularAnchorWeight
+            self.shadowCast = shadowCast
+            self.highlightCast = highlightCast
+            self.shadowConfidence = shadowConfidence
+            self.highlightConfidence = highlightConfidence
+            self.skinExcludedFraction = skinExcludedFraction
+        }
+    }
+
+    // Orthogonal unit basis vectors spanning the zero-sum plane r + g + b == 0.
+    // Temperature (warm-cool): R vs B.
+    private static let cctBasis = SIMD3<Double>(1.0 / 2.0.squareRoot(), 0.0, -1.0 / 2.0.squareRoot())
+    // Tint (green-magenta): G vs (R + B) / 2.
+    private static let tintBasis = SIMD3<Double>(
+        -1.0 / 6.0.squareRoot(),
+        2.0 / 6.0.squareRoot(),
+        -1.0 / 6.0.squareRoot()
+    )
+
+    // Precomputed CIE 1960 UCS Planckian locus table from 1667K to 25000K for fast Duv tint lookup.
+    private static let planckianTable: [(t: Double, u: Double, v: Double)] = {
+        var pts: [(Double, Double, Double)] = []
+        let miredMin = 1_000_000.0 / 20_000.0
+        let miredMax = 1_000_000.0 / 1_667.0
+        let steps = 96
+        pts.reserveCapacity(steps + 1)
+        for i in 0...steps {
+            let mired = miredMin + (miredMax - miredMin) * (Double(i) / Double(steps))
+            let t = 1_000_000.0 / mired
+            let (u, v) = planckianUV(kelvin: t)
+            pts.append((t, u, v))
+        }
+        return pts
+    }()
+
+    /// Krystek (1985) CIE 1960 UCS `(u, v)` coordinates of a Planckian radiator at `kelvin`.
+    private static func planckianUV(kelvin t: Double) -> (Double, Double) {
+        let tt = t * t
+        let u = (0.860117757 + 1.54118254e-4 * t + 1.28641212e-7 * tt)
+            / (1.0 + 8.42420235e-4 * t + 7.08145163e-7 * tt)
+        let v = (0.317398726 + 4.22806245e-5 * t + 4.20481691e-8 * tt)
+            / (1.0 - 2.89741816e-5 * t + 1.61456053e-7 * tt)
+        return (u, v)
+    }
+
+    /// Converts linear sRGB to CIE 1931 XYZ (D65) and returns chromaticity `(x, y)` and UCS `(u, v)`.
+    private static func linearRGBToChromaticity(_ rgb: SIMD3<Float>) -> (x: Double, y: Double, u: Double, v: Double) {
+        let r = max(Double(rgb.x), 1e-6)
+        let g = max(Double(rgb.y), 1e-6)
+        let b = max(Double(rgb.z), 1e-6)
+        let X = 0.4124564 * r + 0.3575761 * g + 0.1804375 * b
+        let Y = 0.2126729 * r + 0.7151522 * g + 0.0721750 * b
+        let Z = 0.0193339 * r + 0.1191920 * g + 0.9503041 * b
+        let sum = max(X + Y + Z, 1e-9)
+        let x = X / sum
+        let y = Y / sum
+        let denom = max(X + 15.0 * Y + 3.0 * Z, 1e-9)
+        let u = (4.0 * X) / denom
+        let v = (6.0 * Y) / denom
+        return (x, y, u, v)
+    }
+
+    /// Estimates Correlated Color Temperature in Kelvin from linear sRGB using McCamy's approximation.
+    public static func estimateCCTKelvin(fromLinearRGB rgb: SIMD3<Float>) -> Double {
+        let (x, y, _, _) = linearRGBToChromaticity(rgb)
+        let denom = 0.1858 - y
+        guard abs(denom) > 1e-6 else { return 6500.0 }
+        let n = (x - 0.3320) / denom
+        let cct = 449.0 * n * n * n + 3525.0 * n * n + 6823.3 * n + 5520.33
+        if !cct.isFinite { return 6500.0 }
+        return min(max(cct, 1800.0), 15000.0)
+    }
+
+    /// Estimates signed Duv tint distance from the Planckian locus (positive = green, negative = magenta).
+    public static func estimateDuv(fromLinearRGB rgb: SIMD3<Float>) -> Double {
+        let (_, _, u, v) = linearRGBToChromaticity(rgb)
+        var bestDistSq = Double.infinity
+        var bestV = v
+        for pt in planckianTable {
+            let du = u - pt.u
+            let dv = v - pt.v
+            let dSq = du * du + dv * dv
+            if dSq < bestDistSq {
+                bestDistSq = dSq
+                bestV = pt.v
+            }
+        }
+        let dist = bestDistSq.squareRoot()
+        return (v >= bestV ? dist : -dist)
+    }
+
+    /// Normalizes a positive RGB illuminant vector so its geometric mean is 1.0, returning `(rgb, zeroCenteredLog10)`.
+    private static func normalizeIlluminant(_ raw: SIMD3<Double>) -> (rgb: SIMD3<Float>, logCast: SIMD3<Double>) {
+        let r = max(raw.x, 1e-5)
+        let g = max(raw.y, 1e-5)
+        let b = max(raw.z, 1e-5)
+        let lr = log10(r)
+        let lg = log10(g)
+        let lb = log10(b)
+        let meanLog = (lr + lg + lb) / 3.0
+        let cr = lr - meanLog
+        let cg = lg - meanLog
+        let cb = lb - meanLog
+        let normRGB = SIMD3<Float>(
+            Float(pow(10.0, cr)),
+            Float(pow(10.0, cg)),
+            Float(pow(10.0, cb))
+        )
+        return (normRGB, SIMD3<Double>(cr, cg, cb))
+    }
+
+    /// Applies `MoodMode` adaptation independently along orthogonal CCT (R-B) and Tint (G-M) axes.
+    public static func applyMoodAdaptation(
+        logCast: SIMD3<Double>,
+        moodMode: AutoGrade.MoodMode
+    ) -> SIMD3<Double> {
+        let mean = (logCast.x + logCast.y + logCast.z) / 3.0
+        let z = SIMD3<Double>(logCast.x - mean, logCast.y - mean, logCast.z - mean)
+        let cctComp = simd_dot(z, cctBasis)
+        let tintComp = simd_dot(z, tintBasis)
+        let adapted = cctBasis * (cctComp * moodMode.cctAdaptationFactor)
+            + tintBasis * (tintComp * moodMode.tintAdaptationFactor)
+        // Re-center tiny floating residuals
+        let m2 = (adapted.x + adapted.y + adapted.z) / 3.0
+        return SIMD3<Double>(adapted.x - m2, adapted.y - m2, adapted.z - m2)
+    }
+
+    /// Samples a normalized single-channel mask `[Float]` at pixel `(x, y)` inside an image of `(cols, rows)`.
+    @inline(__always)
+    private static func sampleMask(
+        _ mask: [Float]?,
+        maskWidth: Int,
+        maskHeight: Int,
+        x: Int,
+        y: Int,
+        cols: Int,
+        rows: Int
+    ) -> Float {
+        guard let mask, maskWidth > 0, maskHeight > 0, mask.count >= maskWidth * maskHeight else {
+            return 0.0
+        }
+        let mx = min(maskWidth - 1, max(0, (x * maskWidth) / max(cols, 1)))
+        let my = min(maskHeight - 1, max(0, (y * maskHeight) / max(rows, 1)))
+        return mask[my * maskWidth + mx]
+    }
+
+    /// Estimates scene illuminant from an `ImageU8` using Shades of Grey, Grey Edge,
+    /// bright neutral specular anchor, and skin/sky exclusion.
+    public static func estimate(
+        image: ImageU8,
+        stats: AutoGrade.FrameStats? = nil,
+        semantic: AutoGrade.SemanticFrameContext? = nil,
+        minkowskiP: Double = 6.0,
+        greyEdgeP: Double = 4.0
+    ) -> IlluminantEstimate {
+        let rows = image.rows
+        let cols = image.cols
+        let ch = image.channels
+        guard rows >= 4, cols >= 4, ch >= 3, image.data.count >= rows * cols * ch else {
+            return estimate(from: stats ?? AutoGrade.FrameStats())
+        }
+
+        let insetX = min(cols / 4, Int((Double(cols) * 0.06).rounded()))
+        let insetY = min(rows / 4, Int((Double(rows) * 0.06).rounded()))
+        let x0 = insetX
+        let x1 = max(x0 + 2, cols - insetX)
+        let y0 = insetY
+        let y1 = max(y0 + 2, rows - insetY)
+        let roiW = x1 - x0
+        let roiH = y1 - y0
+        let step = (roiW * roiH > 80_000) ? 2 : 1
+
+        let lut = Oklab.srgbU8ToLinearLUT
+        let skinMask = semantic?.skinMask
+        let skyMask = semantic?.skyMask
+        let maskW = semantic?.maskWidth ?? 0
+        let maskH = semantic?.maskHeight ?? 0
+
+        // Minkowski p-norm accumulators (Shades of Grey, non-sky/non-skin preferred + unfiltered fallback)
+        var sogR = 0.0, sogG = 0.0, sogB = 0.0, sogCount = 0
+        var sogAllR = 0.0, sogAllG = 0.0, sogAllB = 0.0, sogAllCount = 0
+
+        // Grey Edge (1st-order spatial gradient) accumulators
+        var geR = 0.0, geG = 0.0, geB = 0.0, geCount = 0
+        var geAllR = 0.0, geAllG = 0.0, geAllB = 0.0, geAllCount = 0
+
+        // Bright neutral specular anchor accumulators (linear RGB)
+        var specR = 0.0, specG = 0.0, specB = 0.0, specW = 0.0
+
+        // Zone-separated low-chroma log10 accumulators
+        var shLogR = 0.0, shLogG = 0.0, shLogB = 0.0, shW = 0.0
+        var hiLogR = 0.0, hiLogG = 0.0, hiLogB = 0.0, hiW = 0.0
+        var hiAllLogR = 0.0, hiAllLogG = 0.0, hiAllLogB = 0.0, hiAllW = 0.0
+
+        var skinExcluded = 0
+        var totalSamples = 0
+        var neutralMidCount = 0
+
+        image.data.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            let rowStride = cols * ch
+
+            var y = y0
+            while y < y1 {
+                let rowOff = y * rowStride
+                let yNext = min(y + step, rows - 1)
+                let rowOffY = yNext * rowStride
+
+                var x = x0
+                while x < x1 {
+                    let off = rowOff + x * ch
+                    let ri = Int(ptr[off])
+                    let gi = Int(ptr[off + 1])
+                    let bi = Int(ptr[off + 2])
+                    totalSamples += 1
+
+                    let mx = max(ri, max(gi, bi))
+                    let mn = min(ri, min(gi, bi))
+                    let luma = (54 * ri + 183 * gi + 19 * bi) >> 8
+
+                    if mx >= 252 || mx < 8 {
+                        x += step
+                        continue
+                    }
+
+                    let lr = Double(lut[ri])
+                    let lg = Double(lut[gi])
+                    let lb = Double(lut[bi])
+                    let relChroma = Double(mx - mn) / Double(max(mx, 24))
+
+                    let lab = Oklab.linearToOklab(SIMD3<Float>(Float(lr), Float(lg), Float(lb)))
+                    let extSkin = sampleMask(skinMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
+                    let extSky = sampleMask(skyMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
+                    let isSkin = extSkin > 0.35 || Oklab.skinLocusWeight(lab) > 0.45
+                    let isSky = extSky > 0.35 || (bi > ri + 20 && gi > ri + 10 && luma >= 60)
+
+                    if isSkin { skinExcluded += 1 }
+                    if relChroma < 0.18 && luma >= 45 && luma <= 215 && !isSky && !isSkin {
+                        neutralMidCount += 1
+                    }
+
+                    // 1. Shades of Grey
+                    let pr = pow(max(lr, 1e-6), minkowskiP)
+                    let pg = pow(max(lg, 1e-6), minkowskiP)
+                    let pb = pow(max(lb, 1e-6), minkowskiP)
+                    sogAllR += pr; sogAllG += pg; sogAllB += pb; sogAllCount += 1
+                    if !isSkin && !isSky {
+                        sogR += pr; sogG += pg; sogB += pb; sogCount += 1
+                    }
+
+                    // 2. Grey Edge (finite-difference gradient magnitude in linear RGB)
+                    let xNext = min(x + step, cols - 1)
+                    let offX = rowOff + xNext * ch
+                    let offY = rowOffY + x * ch
+                    if ptr[offX] < 252 && ptr[offX + 1] < 252 && ptr[offX + 2] < 252
+                        && ptr[offY] < 252 && ptr[offY + 1] < 252 && ptr[offY + 2] < 252 {
+                        let gxR = Double(lut[Int(ptr[offX])]) - lr
+                        let gxG = Double(lut[Int(ptr[offX + 1])]) - lg
+                        let gxB = Double(lut[Int(ptr[offX + 2])]) - lb
+                        let gyR = Double(lut[Int(ptr[offY])]) - lr
+                        let gyG = Double(lut[Int(ptr[offY + 1])]) - lg
+                        let gyB = Double(lut[Int(ptr[offY + 2])]) - lb
+                        let eR = (gxR * gxR + gyR * gyR).squareRoot()
+                        let eG = (gxG * gxG + gyG * gyG).squareRoot()
+                        let eB = (gxB * gxB + gyB * gyB).squareRoot()
+                        let maxE = max(eR, max(eG, eB))
+                        if maxE > 0.008 && maxE < 0.75 {
+                            let erp = pow(eR, greyEdgeP)
+                            let egp = pow(eG, greyEdgeP)
+                            let ebp = pow(eB, greyEdgeP)
+                            geAllR += erp; geAllG += egp; geAllB += ebp; geAllCount += 1
+                            if !isSkin && !isSky {
+                                geR += erp; geG += egp; geB += ebp; geCount += 1
+                            }
+                        }
+                    }
+
+                    // 3. Bright neutral specular anchor
+                    if luma >= 182 && luma <= 248 && relChroma < 0.24 && !isSkin && !isSky {
+                        let t = relChroma / 0.24
+                        let w = exp(-(t * t)) * (Double(luma) / 255.0)
+                        specR += w * lr
+                        specG += w * lg
+                        specB += w * lb
+                        specW += w
+                    }
+
+                    // 4. Zone casts (shadow & highlight, matching log10 scale used by AutoGrade)
+                    let inSh = (luma >= 18 && luma <= 95)
+                    let inHi = (luma >= 160 && luma <= 248)
+                    if inSh || inHi {
+                        let inv255 = 1.0 / 255.0
+                        let lgR = log10(max(Double(ri), 2.0) * inv255)
+                        let lgG = log10(max(Double(gi), 2.0) * inv255)
+                        let lgB = log10(max(Double(bi), 2.0) * inv255)
+                        if inSh && !isSkin {
+                            let ts = relChroma / 0.20
+                            let ws = exp(-(ts * ts))
+                            shLogR += ws * lgR; shLogG += ws * lgG; shLogB += ws * lgB; shW += ws
+                        }
+                        if inHi && !isSkin {
+                            let th = relChroma / 0.22
+                            let wh = exp(-(th * th))
+                            hiAllLogR += wh * lgR; hiAllLogG += wh * lgG; hiAllLogB += wh * lgB; hiAllW += wh
+                            if !isSky {
+                                hiLogR += wh * lgR; hiLogG += wh * lgG; hiLogB += wh * lgB; hiW += wh
+                            }
+                        }
+                    }
+
+                    x += step
+                }
+                y += step
+            }
+        }
+
+        let invTotal = 1.0 / Double(max(totalSamples, 1))
+        let skinFrac = Double(skinExcluded) * invTotal
+
+        // Resolve Shades of Grey
+        let hasFilteredSoG = Double(sogCount) * invTotal >= 0.08
+        let effSoGR = hasFilteredSoG ? sogR : sogAllR
+        let effSoGG = hasFilteredSoG ? sogG : sogAllG
+        let effSoGB = hasFilteredSoG ? sogB : sogAllB
+        let effSoGC = hasFilteredSoG ? sogCount : sogAllCount
+        let sogValid = effSoGC >= 16
+        let invP = 1.0 / minkowskiP
+        let sogVec = sogValid
+            ? normalizeIlluminant(SIMD3<Double>(
+                pow(max(effSoGR / Double(effSoGC), 1e-18), invP),
+                pow(max(effSoGG / Double(effSoGC), 1e-18), invP),
+                pow(max(effSoGB / Double(effSoGC), 1e-18), invP)
+            )).logCast
+            : .zero
+
+        // Resolve Grey Edge
+        let hasFilteredGE = geCount >= 24
+        let effGER = hasFilteredGE ? geR : geAllR
+        let effGEG = hasFilteredGE ? geG : geAllG
+        let effGEB = hasFilteredGE ? geB : geAllB
+        let effGEC = hasFilteredGE ? geCount : geAllCount
+        let geValid = effGEC >= 16
+        let invGEP = 1.0 / greyEdgeP
+        let geVec = geValid
+            ? normalizeIlluminant(SIMD3<Double>(
+                pow(max(effGER / Double(effGEC), 1e-18), invGEP),
+                pow(max(effGEG / Double(effGEC), 1e-18), invGEP),
+                pow(max(effGEB / Double(effGEC), 1e-18), invGEP)
+            )).logCast
+            : .zero
+
+        // Resolve specular anchor
+        let specValid = (specW * invTotal) >= 0.012
+        let specVec = specValid
+            ? normalizeIlluminant(SIMD3<Double>(specR / specW, specG / specW, specB / specW)).logCast
+            : .zero
+
+        // Adaptive estimator fusion
+        var wSOG = sogValid ? 0.50 : 0.0
+        var wGE = geValid ? 0.30 : 0.0
+        var wSpec = specValid ? 0.20 : 0.0
+        if specValid && neutralMidCount == 0 {
+            wSpec = 0.45
+        }
+        let wSum = wSOG + wGE + wSpec
+        let fusedLog: SIMD3<Double>
+        if wSum > 1e-6 {
+            wSOG /= wSum
+            wGE /= wSum
+            wSpec /= wSum
+            // Convert linear-domain Minkowski log10 casts to gamma-2.2/sRGB-compatible log10 scale
+            // matching `AutoGrade.FrameStats.castR/G/B` (`~1 / 2.2` factor).
+            let rawLinLog = sogVec * wSOG + geVec * wGE + specVec * wSpec
+            let gammaScaled = rawLinLog * (1.0 / 2.2)
+            let mean = (gammaScaled.x + gammaScaled.y + gammaScaled.z) / 3.0
+            fusedLog = SIMD3<Double>(gammaScaled.x - mean, gammaScaled.y - mean, gammaScaled.z - mean)
+        } else {
+            return estimate(from: stats ?? AutoGrade.FrameStats())
+        }
+
+        // For CCT/Duv, reconstruct linear illuminant RGB from linear-domain fused log10.
+        let linLog = sogVec * wSOG + geVec * wGE + specVec * wSpec
+        let linIllum = normalizeIlluminant(SIMD3<Double>(
+            pow(10.0, linLog.x),
+            pow(10.0, linLog.y),
+            pow(10.0, linLog.z)
+        )).rgb
+        let cct = estimateCCTKelvin(fromLinearRGB: linIllum)
+        let duv = estimateDuv(fromLinearRGB: linIllum)
+
+        // Zone casts (prefer non-sky highlight pool when populated)
+        let useNonSkyHi = (hiW * invTotal) >= 0.015
+        let effHiR = useNonSkyHi ? hiLogR : hiAllLogR
+        let effHiG = useNonSkyHi ? hiLogG : hiAllLogG
+        let effHiB = useNonSkyHi ? hiLogB : hiAllLogB
+        let effHiW = useNonSkyHi ? hiW : hiAllW
+
+        var shCast = SIMD3<Double>.zero
+        var shConf = 0.0
+        if (shW * invTotal) >= 0.015 {
+            let sr = shLogR / shW, sg = shLogG / shW, sb = shLogB / shW
+            let sm = (sr + sg + sb) / 3.0
+            shCast = SIMD3<Double>(sr - sm, sg - sm, sb - sm)
+            shConf = min(1.0, (shW * invTotal) / 0.12)
+        }
+
+        var hiCast = SIMD3<Double>.zero
+        var hiConf = 0.0
+        if (effHiW * invTotal) >= 0.008 {
+            let hr = effHiR / effHiW, hg = effHiG / effHiW, hb = effHiB / effHiW
+            let hm = (hr + hg + hb) / 3.0
+            hiCast = SIMD3<Double>(hr - hm, hg - hm, hb - hm)
+            hiConf = min(1.0, (effHiW * invTotal) / 0.08)
+        }
+
+        // Confidence combines neutral coverage, specular support, and cross-estimator agreement.
+        let neutralFrac = Double(neutralMidCount) * invTotal
+        let baseConf = min(1.0, neutralFrac / 0.22) * 0.55 + min(1.0, (specW * invTotal) / 0.05) * 0.25 + (geValid ? 0.20 : 0.0)
+        var agreement = 1.0
+        if sogValid && geValid {
+            let diff = simd_length(sogVec - geVec)
+            agreement = max(0.35, 1.0 - diff * 1.4)
+        }
+        let confidence = min(1.0, max(0.15, baseConf * (0.55 + 0.45 * agreement)))
+
+        return IlluminantEstimate(
+            illuminantRGB: linIllum,
+            logCastR: fusedLog.x,
+            logCastG: fusedLog.y,
+            logCastB: fusedLog.z,
+            cctKelvin: cct,
+            tintDuv: duv,
+            confidence: confidence,
+            shadesOfGreyWeight: wSOG,
+            greyEdgeWeight: wGE,
+            specularAnchorWeight: wSpec,
+            shadowCast: shCast,
+            highlightCast: hiCast,
+            shadowConfidence: shConf,
+            highlightConfidence: hiConf,
+            skinExcludedFraction: skinFrac
+        )
+    }
+
+    /// Fallback estimator when only `AutoGrade.FrameStats` are available (no pixel thumbnail).
+    public static func estimate(from stats: AutoGrade.FrameStats) -> IlluminantEstimate {
+        let logCast = SIMD3<Double>(stats.castR, stats.castG, stats.castB)
+        let linLog = logCast * 2.2
+        let linIllum = normalizeIlluminant(SIMD3<Double>(
+            pow(10.0, linLog.x),
+            pow(10.0, linLog.y),
+            pow(10.0, linLog.z)
+        )).rgb
+        let cct = estimateCCTKelvin(fromLinearRGB: linIllum)
+        let duv = estimateDuv(fromLinearRGB: linIllum)
+        return IlluminantEstimate(
+            illuminantRGB: linIllum,
+            logCastR: stats.castR,
+            logCastG: stats.castG,
+            logCastB: stats.castB,
+            cctKelvin: cct,
+            tintDuv: duv,
+            confidence: min(1.0, max(0.15, stats.wbConfidence)),
+            shadesOfGreyWeight: 1.0,
+            greyEdgeWeight: 0.0,
+            specularAnchorWeight: 0.0,
+            shadowCast: SIMD3<Double>(stats.shadowCastR, stats.shadowCastG, stats.shadowCastB),
+            highlightCast: SIMD3<Double>(stats.highlightCastR, stats.highlightCastG, stats.highlightCastB),
+            shadowConfidence: stats.shadowWbConfidence,
+            highlightConfidence: stats.highlightWbConfidence,
+            skinExcludedFraction: 0.0
+        )
+    }
+}

@@ -275,9 +275,23 @@ public enum BalanceEngine {
         targetMidRpd: Float = 1565.0,
         baseTargetRpd: Float = 380.0
     ) -> SceneBalanceResult {
-        _ = sceneDmin
-        _ = baseTargetRpd
         guard !crops.isEmpty else { return SceneBalanceResult() }
+
+        // Treat nil, invalid, or sentinel [1, 1, 1] sceneDmin as absent so output is bit-identical.
+        let validSceneDmin: [Float]? = {
+            guard let d = sceneDmin, d.count >= 3,
+                  d[0].isFinite, d[1].isFinite, d[2].isFinite,
+                  d[0] > 0.0, d[1] > 0.0, d[2] > 0.0 else {
+                return nil
+            }
+            let isSentinel = abs(d[0] - 1.0) < 1e-4 && abs(d[1] - 1.0) < 1e-4 && abs(d[2] - 1.0) < 1e-4
+            if isSentinel { return nil }
+            let maxChan = max(d[0], max(d[1], d[2]))
+            if maxChan <= 1.5 {
+                return [Float(d[0] * 65535.0), Float(d[1] * 65535.0), Float(d[2] * 65535.0)]
+            }
+            return [Float(d[0]), Float(d[1]), Float(d[2])]
+        }()
 
         // 1. Sample an inset ~64x96 RPD grid directly from each crop (avoiding full-image RPD allocation).
         var frameSamples: [[(Float, Float, Float)]] = []
@@ -370,6 +384,33 @@ public enum BalanceEngine {
                 for c in 0..<3 {
                     let g = 1.0 + prop * (k[c] - 1.0)
                     scpGain[c] = min(max(g, 0.72), 1.38)
+                }
+            }
+        }
+
+        // Gentle emulsion-mask / base-fog compensation when non-sentinel sceneDmin is supplied.
+        if let d = validSceneDmin {
+            let bT = Colour.rpd((d[0], d[1], d[2]), matrix, lut)
+            let bArr = [bT.0, bT.1, bT.2]
+            let bMean = Stats.mean3(bArr[0], bArr[1], bArr[2])
+            let maxSpread = max(abs(bArr[0] - bMean), max(abs(bArr[1] - bMean), abs(bArr[2] - bMean)))
+            let fogOffset = max(0.0, bMean - baseTargetRpd)
+            let agingWeight = min(max(fogOffset / 450.0, 0.0), 1.0)
+            let spreadWeight = min(max((maxSpread - 40.0) / 360.0, 0.0), 1.0)
+            let compWeight = max(agingWeight, spreadWeight) * 0.28
+            if compWeight > 1e-4 {
+                let rawComp = [
+                    Double((bMean + 800.0) / max(bArr[0] + 800.0, 100.0)),
+                    Double((bMean + 800.0) / max(bArr[1] + 800.0, 100.0)),
+                    Double((bMean + 800.0) / max(bArr[2] + 800.0, 100.0)),
+                ]
+                let gm = pow(max(rawComp[0] * rawComp[1] * rawComp[2], 1e-6), 1.0 / 3.0)
+                let compWeightD = Double(compWeight)
+                for c in 0..<3 {
+                    let ratio = rawComp[c] / gm
+                    let nudge = Float(1.0 + compWeightD * (ratio - 1.0))
+                    let clampedNudge = min(max(nudge, 0.94), 1.06)
+                    scpGain[c] = min(max(scpGain[c] * clampedNudge, 0.72), 1.38)
                 }
             }
         }
