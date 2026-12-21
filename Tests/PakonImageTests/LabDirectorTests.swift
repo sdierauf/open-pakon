@@ -612,4 +612,84 @@ struct LabDirectorTests {
         #expect(decodedMinimal.frameNumber == 4)
         #expect(decodedMinimal.currentAdjust == Adjust())
     }
+
+    @Test func refineDirectiveUsesWordBoundaryToneCheckAndDropsSmallUnrequestedToneDrift() {
+        var ctx = sampleColorContext()
+        ctx.highlightClipPct = 0.2
+        ctx.shadowClipPct = 0.1
+
+        let drifted = AutoGrade.DirectorRollDirective(
+            summary: "Trim magenta",
+            redDelta: -30,
+            greenDelta: 60,
+            blueDelta: -30,
+            brightnessDelta: -10,
+            contrastDelta: -15,
+            lightsDelta: -12,
+            darksDelta: -20,
+            whitesDelta: -5,
+            blacksDelta: -18
+        )
+
+        for prompt in [
+            "slightly warmer",
+            "slightly less magenta",
+            "natural daylight portrait",
+            "moonlight mood",
+            "clean darkroom balance",
+        ] {
+            let refined = LabDirectorTools.refineDirectiveForPrompt(drifted, prompt: prompt, context: ctx)
+            #expect(refined.brightnessDelta == 0)
+            #expect(refined.contrastDelta == 0)
+            #expect(refined.lightsDelta == 0)
+            #expect(refined.darksDelta == 0)
+            #expect(refined.whitesDelta == 0)
+            #expect(refined.blacksDelta == 0)
+            #expect(refined.redDelta != 0 || refined.greenDelta != 0 || refined.blueDelta != 0)
+        }
+
+        // Explicit clipping preserves tone adjustments even without tone words in prompt
+        var clippedCtx = ctx
+        clippedCtx.highlightClipPct = 4.5
+        let keptForClip = LabDirectorTools.refineDirectiveForPrompt(drifted, prompt: "slightly less magenta", context: clippedCtx)
+        #expect(keptForClip.lightsDelta == -12)
+        #expect(keptForClip.brightnessDelta == -10)
+    }
+
+    @Test func directFrameOnGreyRollZeroesAllColorSaturationAndCrossoverDeltas() async {
+        let greyCtx = AutoGrade.FrameDirectorContext(
+            frameIndex: 0,
+            frameNumber: 1,
+            positionInBatch: 1,
+            totalTargets: 1,
+            currentAdjust: Adjust(sharpness: 25, tone: .cold, labLook: .none, whites: 30, blacks: -20),
+            y50: 122,
+            span: 195,
+            midCastR: 0.04,
+            midCastG: -0.05,
+            midCastB: 0.01,
+            hasLivePreviewTelemetry: true,
+            rollContext: sampleGreyContext()
+        )
+        let res = await LabDirector.directFrame(
+            prompt: "much warmer, less magenta, more saturated, cyan shadows, punchier",
+            frameContext: greyCtx,
+            frameImage: nil,
+            enableAppleIntelligence: false
+        )
+        #expect(res.appliedDelta.redDelta == 0)
+        #expect(res.appliedDelta.greenDelta == 0)
+        #expect(res.appliedDelta.blueDelta == 0)
+        #expect(res.appliedDelta.saturationDelta == 0)
+        #expect(res.appliedDelta.highlightRedDelta == 0)
+        #expect(res.appliedDelta.highlightGreenDelta == 0)
+        #expect(res.appliedDelta.highlightBlueDelta == 0)
+        #expect(res.appliedDelta.shadowRedDelta == 0)
+        #expect(res.appliedDelta.shadowGreenDelta == 0)
+        #expect(res.appliedDelta.shadowBlueDelta == 0)
+        #expect(res.appliedDelta.contrastDelta > 0)
+        #expect(res.updatedAdjust.contrast > 0)
+        #expect(res.updatedAdjust.sharpness == 25)
+        #expect(res.updatedAdjust.tone == .cold)
+    }
 }

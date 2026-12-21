@@ -758,22 +758,63 @@ public enum LabDirectorTools {
             out.targetFrameIndices = Array(0..<context.frameCount)
         }
 
-        // 1b. Guard against 3B model mode-collapse (copying one constant across unrelated tone sliders when tone wasn't requested)
-        let toneKeywords = ["bright", "dark", "expos", "density", "light", "shadow", "highlight", "white", "black", "contrast", "punch", "flat", "soft", "matte", "faded", "airy", "overexpos", "underexpos", "clip", "crush", "shoulder", "toe", "lift", "recover", "deepen", "moody"]
-        let askedTone = toneKeywords.contains { lower.contains($0) }
+        // 1b. Guard against 3B model mode-collapse and unrequested small tone drift.
+        let words = Set(
+            lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        )
+        let exactToneWords: Set<String> = [
+            "bright", "brighter", "brightest", "brighten",
+            "dark", "darker", "darkest", "darken", "darks",
+            "exposure", "expose", "exposed", "overexposed", "underexposed", "overexpose", "underexpose",
+            "density", "dense",
+            "light", "lighter", "lights",
+            "shadow", "shadows",
+            "highlight", "highlights",
+            "white", "whites", "whiter",
+            "black", "blacks", "blacker",
+            "contrast", "contrasty", "contrastier",
+            "punch", "punchy", "punchier",
+            "flat", "flatter",
+            "soft", "softer",
+            "matte", "faded", "airy", "airier",
+            "clip", "clipped", "clipping",
+            "crush", "crushed", "crunchy",
+            "shoulder", "toe",
+            "lift", "lifted",
+            "recover", "recovery",
+            "deepen", "deepened", "deeper",
+            "moody", "dim", "dimmer", "snappy", "snappier", "harsh",
+        ]
+        let askedTone = !words.isDisjoint(with: exactToneWords)
         let toneValues = [out.brightnessDelta, out.lightsDelta, out.darksDelta, out.whitesDelta, out.blacksDelta, out.contrastDelta]
         let nonZeroTones = toneValues.filter { $0 != 0 }
-        if !askedTone && nonZeroTones.count >= 3 {
-            var counts: [Int: Int] = [:]
-            for v in nonZeroTones { counts[v, default: 0] += 1 }
-            if let mostCommonCount = counts.values.max(), mostCommonCount >= 3 {
-                out.brightnessDelta = 0
-                out.lightsDelta = 0
-                out.darksDelta = 0
-                out.whitesDelta = 0
-                out.blacksDelta = 0
-                out.contrastDelta = 0
-                out.rationale.append("Dropped unrequested uniform tone deltas so exposure stays balanced.")
+        if !askedTone {
+            var droppedUniform = false
+            if nonZeroTones.count >= 3 {
+                var counts: [Int: Int] = [:]
+                for v in nonZeroTones { counts[v, default: 0] += 1 }
+                if let mostCommonCount = counts.values.max(), mostCommonCount >= 3 {
+                    out.brightnessDelta = 0
+                    out.lightsDelta = 0
+                    out.darksDelta = 0
+                    out.whitesDelta = 0
+                    out.blacksDelta = 0
+                    out.contrastDelta = 0
+                    droppedUniform = true
+                    out.rationale.append("Dropped unrequested uniform tone deltas so exposure stays balanced.")
+                }
+            }
+            if !droppedUniform && context.highlightClipPct < 2.0 && context.shadowClipPct < 2.0 {
+                var droppedSmall = false
+                if out.brightnessDelta != 0 && abs(out.brightnessDelta) <= 25 { out.brightnessDelta = 0; droppedSmall = true }
+                if out.lightsDelta != 0 && abs(out.lightsDelta) <= 25 { out.lightsDelta = 0; droppedSmall = true }
+                if out.darksDelta != 0 && abs(out.darksDelta) <= 25 { out.darksDelta = 0; droppedSmall = true }
+                if out.whitesDelta != 0 && abs(out.whitesDelta) <= 25 { out.whitesDelta = 0; droppedSmall = true }
+                if out.blacksDelta != 0 && abs(out.blacksDelta) <= 25 { out.blacksDelta = 0; droppedSmall = true }
+                if out.contrastDelta != 0 && abs(out.contrastDelta) <= 25 { out.contrastDelta = 0; droppedSmall = true }
+                if droppedSmall {
+                    out.rationale.append("Dropped small unrequested tone nudges to preserve exposure.")
+                }
             }
         }
 

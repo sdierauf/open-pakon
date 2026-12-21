@@ -403,6 +403,7 @@ extension RollManager {
     }
 
     func sortBoxesPreservingEdits(trackingBoxID: UUID? = nil) {
+        cancelLabDirector()
         isRestoringEdits = true
         var syncedEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
         let indexed = boxes.enumerated().map { (idx: $0.offset, box: $0.element, edit: syncedEdits[$0.offset]) }
@@ -522,6 +523,7 @@ extension RollManager {
 
     public func deleteSelectedBox() {
         guard let sid = selectedBoxID, let idx = boxes.firstIndex(where: { $0.id == sid }) else { return }
+        cancelLabDirector()
         pushFrameUndoSnapshot()
         boxes.remove(at: idx)
         isRestoringEdits = true

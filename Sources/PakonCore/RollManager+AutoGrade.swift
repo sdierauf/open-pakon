@@ -722,6 +722,7 @@ extension RollManager {
         if !labDirectorBeforeImages.isEmpty {
             labDirectorBeforeImages.removeAll()
         }
+        labDirectorCompareEpoch &+= 1
     }
 
     public func cancelLabDirector() {
@@ -767,6 +768,7 @@ extension RollManager {
 
         let targetIndices = labDirectorTargetIndices(for: trimmed)
         guard !targetIndices.isEmpty else {
+            _ = autoGrade.runtime.labDirectorGen.next()
             autoGrade.isRunningLabDirector = false
             autoGrade.labDirectorCompletedCount = 0
             autoGrade.labDirectorTotalCount = 0
@@ -782,11 +784,13 @@ extension RollManager {
             return
         }
 
-        // Snapshot before-state for Undo, Before/After compare, and manual-edit conflict detection.
+        // Snapshot before-state for Undo, Before/After compare, box identity, and manual-edit conflict detection.
         var beforeImgs: [Int: CGImage] = [:]
         beforeImgs.reserveCapacity(targetIndices.count)
         var initialEdits: [Int: FrameEdit] = [:]
         initialEdits.reserveCapacity(targetIndices.count)
+        var expectedBoxIDs: [Int: UUID] = [:]
+        expectedBoxIDs.reserveCapacity(targetIndices.count)
         var sessionIDs: [Int: Int?] = [:]
         var sceneSummaries: [Int: String?] = [:]
         for idx in targetIndices {
@@ -794,6 +798,9 @@ extension RollManager {
                 beforeImgs[idx] = img
             }
             initialEdits[idx] = frameEdits[idx]
+            if boxes.indices.contains(idx) {
+                expectedBoxIDs[idx] = boxes[idx].id
+            }
             let diag = autoGrade.diagnoses[idx]
             sessionIDs[idx] = diag?.sessionID
             sceneSummaries[idx] = diag?.summary
@@ -894,6 +901,7 @@ extension RollManager {
                 if let preSnapshot {
                     pushAdjustUndo(preSnapshot)
                 }
+                labDirectorCompareEpoch &+= 1
                 labDirectorBeforeImages = updatedBeforeImages
                 autoGrade.hasLabDirectorCompare = !updatedBeforeImages.isEmpty
                 autoGrade.isShowingLabDirectorBefore = false
@@ -945,7 +953,7 @@ extension RollManager {
         autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
             prompt: trimmed,
             summary: total > 1
-                ? "Directing frame #\(targetIndices[0] + 1) (1/\(total))…"
+                ? "Directing frame #\(targetIndices[0] + 1) (0/\(total) done)…"
                 : "Consulting Apple Intelligence Lab Director…",
             rationale: [],
             appliedDeltaBadges: [],
@@ -957,9 +965,9 @@ extension RollManager {
             var lastAnchorBySession: [Int: String] = [:]
             var lastUnclusteredAnchor: String? = nil
 
-            var pushedUndoForBatch = false
+            var batchUndoEpoch: UInt64? = nil
+            var batchCompareEpoch: UInt64? = nil
             var firstStyleApplied = false
-            var batchBeforeImages: [Int: CGImage] = [:]
             var appliedDirectives: [AutoGrade.DirectorRollDirective] = []
             var changedCount = 0
             var skippedManualCount = 0
@@ -995,19 +1003,26 @@ extension RollManager {
 
                 guard runtime.labDirectorGen.current() == gen else { return }
 
-                let alreadyPushedUndo = pushedUndoForBatch
+                let expectedUndoEpoch = batchUndoEpoch
+                let expectedCompareEpoch = batchCompareEpoch
                 let alreadyAppliedStyle = firstStyleApplied
-                let expectedBeforeImages = batchBeforeImages
-                let outcome = await MainActor.run { [weak self] () -> (applied: Bool, changed: Bool, skippedManual: Bool, pushedUndo: Bool, appliedStyle: Bool, beforeImage: CGImage?) in
+                let expectedBoxID = expectedBoxIDs[idx]
+                let outcome = await MainActor.run { [weak self] () -> (applied: Bool, changed: Bool, skippedManual: Bool, nextUndoEpoch: UInt64?, nextCompareEpoch: UInt64?, appliedStyle: Bool) in
                     guard let self,
                           self.rollSessionGen == sessionGen,
                           runtime.labDirectorGen.current() == gen,
                           self.frameEdits.indices.contains(idx) else {
-                        return (false, false, false, false, false, nil)
+                        return (false, false, false, expectedUndoEpoch, expectedCompareEpoch, false)
+                    }
+
+                    if let expectedBoxID {
+                        guard self.boxes.indices.contains(idx), self.boxes[idx].id == expectedBoxID else {
+                            return (false, false, false, expectedUndoEpoch, expectedCompareEpoch, false)
+                        }
                     }
 
                     if let expectedInitial = initialEdits[idx], self.frameEdits[idx] != expectedInitial {
-                        return (false, false, true, false, false, nil)
+                        return (false, false, true, expectedUndoEpoch, expectedCompareEpoch, false)
                     }
 
                     let old = self.frameEdits[idx]
@@ -1022,16 +1037,16 @@ extension RollManager {
                     }
 
                     var didChange = false
-                    var didPushUndo = false
+                    var nextUndoEpoch = expectedUndoEpoch
+                    var nextCompareEpoch = expectedCompareEpoch
                     var didApplyStyle = false
-                    var savedBefore: CGImage? = nil
                     if next != old {
                         didChange = true
-                        if !alreadyPushedUndo {
+                        if expectedUndoEpoch == nil || self.adjustUndoEpoch != expectedUndoEpoch {
                             if self.continuousEditDepth == 0 {
                                 self.pushAdjustUndo(self.currentAdjustSnapshot())
+                                nextUndoEpoch = self.adjustUndoEpoch
                             }
-                            didPushUndo = true
                         }
                         if self.showOriginal {
                             self.setShowOriginal(false)
@@ -1044,19 +1059,25 @@ extension RollManager {
                         }
                         self.frameEdits[idx] = next
                         if let before = beforeImgs[idx] {
-                            var mergedBefore = expectedBeforeImages
-                            mergedBefore[idx] = before
-                            self.labDirectorBeforeImages = mergedBefore
+                            if expectedCompareEpoch == nil || self.labDirectorCompareEpoch != expectedCompareEpoch {
+                                self.labDirectorCompareEpoch &+= 1
+                                self.labDirectorBeforeImages = [idx: before]
+                                nextCompareEpoch = self.labDirectorCompareEpoch
+                            } else {
+                                self.labDirectorBeforeImages[idx] = before
+                            }
                             self.autoGrade.hasLabDirectorCompare = true
                             self.autoGrade.isShowingLabDirectorBefore = false
-                            savedBefore = before
                         }
                         self.refreshEditedPreviews(editedIndices: [idx])
                     }
-                    return (true, didChange, false, didPushUndo, didApplyStyle, savedBefore)
+                    return (true, didChange, false, nextUndoEpoch, nextCompareEpoch, didApplyStyle)
                 }
 
                 guard runtime.labDirectorGen.current() == gen else { return }
+
+                batchUndoEpoch = outcome.nextUndoEpoch
+                batchCompareEpoch = outcome.nextCompareEpoch
 
                 if outcome.skippedManual {
                     skippedManualCount += 1
@@ -1067,11 +1088,7 @@ extension RollManager {
                     }
                     if outcome.changed {
                         changedCount += 1
-                        if outcome.pushedUndo { pushedUndoForBatch = true }
                         if outcome.appliedStyle { firstStyleApplied = true }
-                        if let before = outcome.beforeImage {
-                            batchBeforeImages[idx] = before
-                        }
                         let newAnchor = Self.formatFrameAnchor(frameNumber: idx + 1, result: result)
                         if let sid {
                             lastAnchorBySession[sid] = newAnchor
@@ -1872,8 +1889,7 @@ extension RollManager {
             return "Frame #\(frameNumber): kept neutral"
         }
         let deltaSummary = badges.prefix(4).joined(separator: ", ")
-        let note = result.summary.trimmingCharacters(in: .whitespacesAndNewlines)
-        return note.isEmpty ? "Frame #\(frameNumber): \(deltaSummary)" : "Frame #\(frameNumber): \(deltaSummary) — \(note)"
+        return "Frame #\(frameNumber): \(deltaSummary)"
     }
 
     private nonisolated static func collectUniqueRationales(
@@ -1999,6 +2015,7 @@ extension RollManager {
             if let preSnapshot {
                 pushAdjustUndo(preSnapshot)
             }
+            labDirectorCompareEpoch &+= 1
             labDirectorBeforeImages = beforeSnapshotImages
             autoGrade.hasLabDirectorCompare = !beforeSnapshotImages.isEmpty
             autoGrade.isShowingLabDirectorBefore = false
