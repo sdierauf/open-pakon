@@ -114,8 +114,8 @@ public struct SpaceBarView: View {
 
             Spacer(minLength: 8)
 
-            if state.rollHasOpenedURL {
-                ActiveRollPill(app: app)
+            if state.activeRollURL != nil {
+                ActiveRollPill(app: app, state: state)
             }
         }
         .padding(.horizontal, 14)
@@ -240,40 +240,20 @@ private struct ScannerPopoverContent: View {
 
 private struct ActiveRollPill: View {
     private let app: AppState
-    @ObservedObject private var roll: RollManager
+    @ObservedObject private var state: SpaceBarState
 
-    init(app: AppState) {
+    init(app: AppState, state: SpaceBarState) {
         self.app = app
-        self._roll = ObservedObject(wrappedValue: app.roll)
-    }
-
-    private var filmLabel: String {
-        switch roll.film {
-        case .c41: return "C-41"
-        case .bw, .bwc41: return "B&W"
-        case .slide: return "Slide"
-        }
-    }
-
-    private var badgeText: String {
-        let ovrFilm = roll.dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dxName = !ovrFilm.isEmpty
-            ? ovrFilm
-            : (roll.meta?.dx?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
-        if !dxName.isEmpty {
-            return "\(filmLabel) · \(dxName)"
-        }
-        return filmLabel
+        self._state = ObservedObject(wrappedValue: state)
     }
 
     var body: some View {
-        if let url = roll.openedURL {
-            let displayName = app.rollDisplayName(for: url, isPlanar: roll.isPlanarRoll)
+        if let displayName = state.activeRollName {
             Button {
-                if app.space == .adjust {
+                if state.space == .adjust {
                     return
                 }
-                if app.isSpaceAvailable(.adjust) {
+                if state.isSpaceAvailable(.adjust) {
                     app.space = .adjust
                 } else {
                     app.space = .frames
@@ -286,7 +266,7 @@ private struct ActiveRollPill: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: 150, alignment: .leading)
-                    Text(badgeText)
+                    Text(state.activeRollBadge)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(BrutalTheme.accentInk)
                         .lineLimit(1)
@@ -304,7 +284,7 @@ private struct ActiveRollPill: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(app.space == .adjust ? "\(displayName) (current)" : "Jump to \(displayName)")
+            .help(state.space == .adjust ? "\(displayName) (current)" : "Jump to \(displayName)")
         }
     }
 }

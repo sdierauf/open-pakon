@@ -309,7 +309,7 @@ struct AppTests {
         let s1 = app.roll.currentPreviewSignature()
         app.roll.boxes[0].r0 = 25
         let s2 = app.roll.currentPreviewSignature()
-        app.roll.rawBorders.toggle()
+        app.roll.export.rawBorders.toggle()
         let s3 = app.roll.currentPreviewSignature()
 
         #expect(s0 != s1)
@@ -1484,11 +1484,11 @@ struct AppTests {
         let nestedRaw = nestedDir.appendingPathComponent("2026-12-15-16-23-scan.raw")
         try Data(repeating: 0x01, count: 64).write(to: nestedRaw)
         app.roll.openRaw(nestedRaw)
-        #expect(app.roll.exportOrderName == "ektar engadine")
+        #expect(app.roll.export.exportOrderName == "ektar engadine")
         #expect(app.roll.rollContainerFolder?.standardizedFileURL == nestedDir.standardizedFileURL)
         let nestedPreview = app.roll.previewExportDestination(
             baseDir: app.settings.resolvedExportDir,
-            customName: app.roll.exportOrderName,
+            customName: app.roll.export.exportOrderName,
             selectedFormats: [.jpeg, .contact]
         )
         #expect(nestedPreview.directory.standardizedFileURL == nestedDir.standardizedFileURL)
@@ -1500,7 +1500,7 @@ struct AppTests {
         let depth0Raw = workDir.appendingPathComponent("top-scan.raw")
         try Data(repeating: 0x02, count: 64).write(to: depth0Raw)
         app.roll.openRaw(depth0Raw)
-        #expect(app.roll.exportOrderName == "top-scan")
+        #expect(app.roll.export.exportOrderName == "top-scan")
         #expect(app.roll.rollContainerFolder == nil)
 
         // setExportDir normalizes workDir to nil and custom directory to override
@@ -1512,10 +1512,10 @@ struct AppTests {
         app.setExportDir(customExport)
         #expect(app.settings.hasCustomExportDir)
         app.roll.openRaw(nestedRaw)
-        #expect(app.roll.exportOrderName == "ektar engadine")
+        #expect(app.roll.export.exportOrderName == "ektar engadine")
         let customPreview = app.roll.previewExportDestination(
             baseDir: app.settings.resolvedExportDir,
-            customName: app.roll.exportOrderName,
+            customName: app.roll.export.exportOrderName,
             selectedFormats: [.jpeg, .contact]
         )
         #expect(customPreview.directory.standardizedFileURL == customExport.appendingPathComponent("ektar engadine").standardizedFileURL)
@@ -1813,7 +1813,7 @@ struct AppTests {
         let app = AppState(paths: paths, configureSharedLogger: false)
         #expect(!app.roll.canAutoGrade)
         app.roll.autoGradeSelectedFrames()
-        #expect(!app.roll.isAutoGrading)
+        #expect(!app.roll.autoGrade.isAutoGrading)
     }
 
     @MainActor

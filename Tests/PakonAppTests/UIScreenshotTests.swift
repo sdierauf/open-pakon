@@ -239,7 +239,7 @@ struct UIScreenshotTests {
         )
         app.roll.dxFilmOverride = "Kodak Portra 400"
         app.roll.dxIsoOverride = "400"
-        app.roll.exportOrderName = "tokyo-portra-01"
+        app.roll.export.exportOrderName = "tokyo-portra-01"
 
         // 1. Home (Resume Active Roll banner + Recent Scans + Recent Export Orders)
         app.scanner.applyMockState(
@@ -342,7 +342,7 @@ struct UIScreenshotTests {
         )
         app.roll.dxFilmOverride = "Kodak Portra 400"
         app.roll.dxIsoOverride = "400"
-        app.roll.exportOrderName = "tokyo-portra-01"
+        app.roll.export.exportOrderName = "tokyo-portra-01"
         app.roll.adjustViewMode = .roll
 
         // 5. Adjust (bipolar sliders, histogram, separated Roll Settings)
@@ -406,7 +406,7 @@ struct UIScreenshotTests {
         app.roll.format = .full
         app.roll.dxFilmOverride = "Kodak Portra 400"
         app.roll.dxIsoOverride = "400"
-        app.roll.exportOrderName = "tokyo-portra-01"
+        app.roll.export.exportOrderName = "tokyo-portra-01"
 
         // 7. Export (2-column top layout with Contact Sheet visible above the fold)
         app.space = .export

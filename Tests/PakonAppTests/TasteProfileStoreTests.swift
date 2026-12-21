@@ -246,12 +246,12 @@ struct TasteProfileStoreTests {
         ]
         roll.selectedFrameIndices = [0]
         roll.primarySelectedFrameIndex = 0
-        roll.autoGradeUseLabDirector = false // exercise deterministic LabDirector synchronously
+        roll.autoGrade.useLabDirector = false // exercise deterministic LabDirector synchronously
 
         // Lab Director availability reports explicit state on bar open.
         roll.toggleLabDirectorBar()
-        #expect(roll.labDirectorBarVisible)
-        #expect(!roll.labDirectorAvailabilityText.isEmpty)
+        #expect(roll.autoGrade.labDirectorBarVisible)
+        #expect(!roll.autoGrade.labDirectorAvailabilityText.isEmpty)
 
         // Lab Director prompt applies deltas via LabDirector.applyDirective preserving sharpness/tone + 1-step undo.
         roll.submitLabDirectorPrompt("warmer with open shadows and punchier contrast")
@@ -267,37 +267,37 @@ struct TasteProfileStoreTests {
         #expect(roll.frameEdits[0].adjust.darks == 0)
 
         // Teaching Personal Lab Tech records delta from lastAutoGradeResults -> TasteProfileStore.
-        roll.lastAutoGradeResults = [0: AutoGrade.Result(brightness: 10, whites: 5, blacks: -5)]
+        roll.autoGrade.lastResults = [0: AutoGrade.Result(brightness: 10, whites: 5, blacks: -5)]
         roll.frameEdits[0].adjust.brightness = 30
         roll.frameEdits[0].adjust.whites = 25
         roll.frameEdits[0].adjust.blacks = -20
         roll.recordTasteFeedbackForSelectedFrames()
-        #expect(roll.learnedTasteSummary.totalSamples == 1)
-        #expect(roll.learnedTasteSummary.stockCount == 1)
+        #expect(roll.autoGrade.learnedTasteSummary.totalSamples == 1)
+        #expect(roll.autoGrade.learnedTasteSummary.stockCount == 1)
         roll.resetLearnedTasteProfile()
-        #expect(roll.learnedTasteSummary == .empty)
+        #expect(roll.autoGrade.learnedTasteSummary == .empty)
 
         // Automatic silent roll-export taste recording honors autoGradePersonalTasteEnabled.
-        roll.lastAutoGradeResults = [0: AutoGrade.Result(brightness: 5, contrast: 10)]
+        roll.autoGrade.lastResults = [0: AutoGrade.Result(brightness: 5, contrast: 10)]
         roll.frameEdits[0].adjust.brightness = 25
         roll.frameEdits[0].adjust.contrast = 20
-        roll.autoGradePersonalTasteEnabled = false
+        roll.autoGrade.personalTasteEnabled = false
         roll.recordTasteFeedbackForAutoGradedRoll()
-        #expect(roll.learnedTasteSummary.totalSamples == 0)
-        roll.autoGradePersonalTasteEnabled = true
+        #expect(roll.autoGrade.learnedTasteSummary.totalSamples == 0)
+        roll.autoGrade.personalTasteEnabled = true
         roll.recordTasteFeedbackForAutoGradedRoll()
-        #expect(roll.learnedTasteSummary.totalSamples == 1)
+        #expect(roll.autoGrade.learnedTasteSummary.totalSamples == 1)
         // Re-exporting unchanged adjustments must not double-count.
         roll.recordTasteFeedbackForAutoGradedRoll()
-        #expect(roll.learnedTasteSummary.totalSamples == 1)
+        #expect(roll.autoGrade.learnedTasteSummary.totalSamples == 1)
         // Skipped frames must never be learned from.
         roll.frameEdits[0].skip = true
         roll.frameEdits[0].adjust.brightness = 40
         roll.recordTasteFeedbackForAutoGradedRoll()
-        #expect(roll.learnedTasteSummary.totalSamples == 1)
+        #expect(roll.autoGrade.learnedTasteSummary.totalSamples == 1)
         roll.frameEdits[0].skip = false
         roll.resetLearnedTasteProfile()
-        #expect(roll.learnedTasteSummary == .empty)
+        #expect(roll.autoGrade.learnedTasteSummary == .empty)
 
         // applyOrientations updates orientation cleanly in a single undo step.
         let rotated = roll.applyOrientations([0: Orient(rotate: 90), 1: Orient(rotate: 180)])

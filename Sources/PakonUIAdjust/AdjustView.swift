@@ -212,12 +212,14 @@ public struct AdjustView: View {
 
     private let app: AppState
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var autoGrade: AutoGradeStore
     @StateObject private var local = AdjustLocalState()
     @FocusState private var canvasFocused: Bool
 
     public init(app: AppState) {
         self.app = app
         self._roll = ObservedObject(wrappedValue: app.roll)
+        self._autoGrade = ObservedObject(wrappedValue: app.roll.autoGrade)
     }
 
     private var frameCount: Int { roll.boxes.count }
@@ -375,7 +377,7 @@ public struct AdjustView: View {
             .onKeyPress(characters: Self.viewShortcutCharacters) { press in
                 handleCharacterKey(press)
             }
-            .sheet(isPresented: $roll.showRingAroundSheet) {
+            .sheet(isPresented: $autoGrade.showRingAroundSheet) {
                 RingAroundSheetView(roll: roll, frameIndex: activeFrameIndex)
             }
     }
@@ -385,7 +387,7 @@ public struct AdjustView: View {
             VStack(spacing: 0) {
                 topBar
                 Divider().background(BrutalTheme.border)
-                if roll.labDirectorBarVisible {
+                if autoGrade.labDirectorBarVisible {
                     LabDirectorBarView(roll: roll, onDismissFocus: { canvasFocused = true })
                     Divider().background(BrutalTheme.border)
                 }
@@ -558,10 +560,10 @@ public struct AdjustView: View {
         if press.modifiers.contains(.shift) && ch == "a" {
             guard roll.canAutoGrade else { return .ignored }
             roll.autoGradeSelectedFrames(
-                flavor: roll.autoGradeFlavor,
-                scope: roll.autoGradeScope,
-                moodMode: roll.autoGradeMoodMode,
-                bwGrade: roll.autoGradeBWGrade
+                flavor: autoGrade.flavor,
+                scope: autoGrade.scope,
+                moodMode: autoGrade.moodMode,
+                bwGrade: autoGrade.bwGrade
             )
             return .handled
         }
@@ -1148,7 +1150,7 @@ public struct AdjustView: View {
                     if local.isEyedropperMode {
                         stageBadge("CLICK NEUTRAL WB", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
                     }
-                    if roll.isSegmentingTapTarget {
+                    if autoGrade.isSegmentingTapTarget {
                         HStack(spacing: 4) {
                             ProgressView()
                                 .controlSize(.mini)
@@ -1163,7 +1165,7 @@ public struct AdjustView: View {
                     } else if local.isTapToBalanceArmed {
                         stageBadge("CLICK REGION TO BALANCE", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
                     }
-                    if let tapText = roll.tapBalanceOverlayText, !tapText.isEmpty, !roll.isSegmentingTapTarget {
+                    if let tapText = autoGrade.tapBalanceOverlayText, !tapText.isEmpty, !autoGrade.isSegmentingTapTarget {
                         stageBadge(tapText, bg: BrutalTheme.surface, fg: BrutalTheme.ink)
                     }
                 }

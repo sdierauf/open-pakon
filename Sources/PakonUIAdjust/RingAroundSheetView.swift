@@ -5,10 +5,12 @@ import PakonUITheme
 
 public struct RingAroundSheetView: View {
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var autoGrade: AutoGradeStore
     private let frameIndex: Int?
 
     public init(roll: RollManager, frameIndex: Int? = nil) {
         self._roll = ObservedObject(wrappedValue: roll)
+        self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
         self.frameIndex = frameIndex
     }
 
@@ -26,9 +28,9 @@ public struct RingAroundSheetView: View {
             Divider().background(BrutalTheme.border)
 
             Group {
-                if roll.isGeneratingRingAround && roll.ringAroundCandidates.isEmpty {
+                if autoGrade.isGeneratingRingAround && autoGrade.ringAroundCandidates.isEmpty {
                     loadingState
-                } else if roll.ringAroundCandidates.isEmpty {
+                } else if autoGrade.ringAroundCandidates.isEmpty {
                     emptyState
                 } else {
                     candidateGrid
@@ -65,7 +67,7 @@ public struct RingAroundSheetView: View {
 
             Spacer()
 
-            if roll.isGeneratingRingAround && !roll.ringAroundCandidates.isEmpty {
+            if autoGrade.isGeneratingRingAround && !autoGrade.ringAroundCandidates.isEmpty {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
@@ -120,7 +122,7 @@ public struct RingAroundSheetView: View {
                 columns: [GridItem(.adaptive(minimum: 240, maximum: 320), spacing: 14)],
                 spacing: 14
             ) {
-                ForEach(roll.ringAroundCandidates) { candidate in
+                ForEach(autoGrade.ringAroundCandidates) { candidate in
                     candidateCard(candidate)
                 }
             }
@@ -144,7 +146,7 @@ public struct RingAroundSheetView: View {
                         .padding(6)
                 } else {
                     VStack(spacing: 6) {
-                        if roll.isGeneratingRingAround {
+                        if autoGrade.isGeneratingRingAround {
                             ProgressView()
                                 .colorScheme(.dark)
                                 .controlSize(.small)
@@ -153,7 +155,7 @@ public struct RingAroundSheetView: View {
                                 .font(.system(size: 20, weight: .medium))
                                 .foregroundColor(Color(white: 0.58))
                         }
-                        Text(roll.isGeneratingRingAround ? "RENDERING" : "PREVIEW UNAVAILABLE")
+                        Text(autoGrade.isGeneratingRingAround ? "RENDERING" : "PREVIEW UNAVAILABLE")
                             .font(.system(size: 9, weight: .bold, design: .monospaced))
                             .foregroundColor(Color(white: 0.68))
                     }
@@ -258,7 +260,7 @@ public struct RingAroundSheetView: View {
 
     private var footerBar: some View {
         HStack {
-            Text("\(roll.ringAroundCandidates.count) candidate\(roll.ringAroundCandidates.count == 1 ? "" : "s")")
+            Text("\(autoGrade.ringAroundCandidates.count) candidate\(autoGrade.ringAroundCandidates.count == 1 ? "" : "s")")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundColor(BrutalTheme.muted)
             Spacer()

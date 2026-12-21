@@ -178,16 +178,16 @@ struct AutoGradeV2UITests {
         roll.primarySelectedFrameIndex = 0
 
         // Anchor toggle
-        #expect(!roll.autoGradeAnchorFrames.contains(0))
+        #expect(!roll.autoGrade.anchorFrames.contains(0))
         roll.toggleAnchorFrame(0)
-        #expect(roll.autoGradeAnchorFrames.contains(0))
+        #expect(roll.autoGrade.anchorFrames.contains(0))
         roll.toggleAnchorFrame(0)
-        #expect(!roll.autoGradeAnchorFrames.contains(0))
+        #expect(!roll.autoGrade.anchorFrames.contains(0))
 
         // Ring-Around sheet lifecycle + applying candidate
-        #expect(!roll.showRingAroundSheet)
+        #expect(!roll.autoGrade.showRingAroundSheet)
         roll.openRingAroundSheet(for: 0)
-        #expect(roll.showRingAroundSheet)
+        #expect(roll.autoGrade.showRingAroundSheet)
         let candidate = AutoGrade.RingAroundCandidate(
             title: "ECN-2 Soft",
             subtitle: "Balanced teal shadows",
@@ -197,25 +197,25 @@ struct AutoGradeV2UITests {
             isCurrentBaseline: false
         )
         roll.applyRingAroundCandidate(candidate, applyToSelection: false)
-        #expect(!roll.showRingAroundSheet)
+        #expect(!roll.autoGrade.showRingAroundSheet)
         #expect(roll.frameEdits[0].adjust.brightness == 20)
         #expect(roll.frameEdits[0].adjust.whites == 15)
         #expect(roll.frameEdits[0].adjust.blacks == -10)
 
         roll.openRingAroundSheet(for: 0)
         roll.dismissRingAroundSheet()
-        #expect(!roll.showRingAroundSheet)
+        #expect(!roll.autoGrade.showRingAroundSheet)
 
         // Lab Director bar toggle + prompt submission
-        #expect(!roll.labDirectorBarVisible)
+        #expect(!roll.autoGrade.labDirectorBarVisible)
         roll.toggleLabDirectorBar()
-        #expect(roll.labDirectorBarVisible)
+        #expect(roll.autoGrade.labDirectorBarVisible)
         roll.submitLabDirectorPrompt("   ")
-        #expect(roll.lastLabDirectorNote == nil)
+        #expect(roll.autoGrade.lastLabDirectorNote == nil)
         roll.submitLabDirectorPrompt("Warmer editorial")
-        #expect(roll.lastLabDirectorNote?.prompt == "Warmer editorial")
+        #expect(roll.autoGrade.lastLabDirectorNote?.prompt == "Warmer editorial")
         roll.toggleLabDirectorBar()
-        #expect(!roll.labDirectorBarVisible)
+        #expect(!roll.autoGrade.labDirectorBarVisible)
 
         // Auto Grade V2 settings mutation
         roll.setAutoGradeSettings(
@@ -226,15 +226,15 @@ struct AutoGradeV2UITests {
             enableLabLookDNA: false,
             personalTasteEnabled: false
         )
-        #expect(roll.autoGradeMoodMode == .preserveMood)
-        #expect(roll.autoGradeBWGrade == .seleniumSplit)
-        #expect(roll.autoGradeUseVision == false)
-        #expect(roll.autoGradeUseLabDirector == false)
-        #expect(roll.autoGradeEnableLabLookDNA == false)
-        #expect(roll.autoGradePersonalTasteEnabled == false)
+        #expect(roll.autoGrade.moodMode == .preserveMood)
+        #expect(roll.autoGrade.bwGrade == .seleniumSplit)
+        #expect(roll.autoGrade.useVision == false)
+        #expect(roll.autoGrade.useLabDirector == false)
+        #expect(roll.autoGrade.enableLabLookDNA == false)
+        #expect(roll.autoGrade.personalTasteEnabled == false)
 
         // Learned taste reset
-        roll.learnedTasteSummary = AutoGrade.TasteProfileSummary(
+        roll.autoGrade.learnedTasteSummary = AutoGrade.TasteProfileSummary(
             totalSamples: 4,
             stockCount: 1,
             globalBiasSummary: "Warm shadows",
@@ -250,7 +250,7 @@ struct AutoGradeV2UITests {
             ]
         )
         roll.resetLearnedTasteProfile()
-        #expect(roll.learnedTasteSummary == .empty)
+        #expect(roll.autoGrade.learnedTasteSummary == .empty)
 
         // Backward-compatible Diagnosis JSON decoding
         let emptyDiag = try JSONDecoder().decode(AutoGrade.AutoGradeDiagnosis.self, from: Data("{}".utf8))
@@ -274,16 +274,16 @@ struct AutoGradeV2UITests {
         roll.frameEdits = [FrameEdit(), FrameEdit()]
         roll.selectedFrameIndices = [0, 1]
         roll.primarySelectedFrameIndex = 0
-        roll.autoGradeAnchorFrames = [0]
-        roll.autoGradeStatusText = "V2 ready"
-        roll.labDirectorAvailabilityText = "Apple Intelligence Available"
-        roll.lastLabDirectorNote = AutoGrade.LabDirectorNote(
+        roll.autoGrade.anchorFrames = [0]
+        roll.autoGrade.statusText = "V2 ready"
+        roll.autoGrade.labDirectorAvailabilityText = "Apple Intelligence Available"
+        roll.autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
             prompt: "Warmer editorial",
             summary: "Shifted midtones +8 warm and lifted darks slightly",
             rationale: ["Warmth +8", "Darks +10", "Skin protected"],
             usedAppleIntelligence: true
         )
-        roll.ringAroundCandidates = [
+        roll.autoGrade.ringAroundCandidates = [
             AutoGrade.RingAroundCandidate(
                 title: "Current Baseline",
                 subtitle: "Active frame edit",
@@ -304,7 +304,7 @@ struct AutoGradeV2UITests {
                 isCurrentBaseline: false
             )
         ]
-        roll.learnedTasteSummary = AutoGrade.TasteProfileSummary(
+        roll.autoGrade.learnedTasteSummary = AutoGrade.TasteProfileSummary(
             totalSamples: 12,
             stockCount: 1,
             globalBiasSummary: "Slightly warmer highlights, +5 Whites, -3 Blacks",

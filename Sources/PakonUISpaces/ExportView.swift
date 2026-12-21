@@ -15,11 +15,13 @@ private final class ExportLocalState: ObservableObject {
 public struct ExportView: View {
     @ObservedObject var app: AppState
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var export: RollExportStore
     @StateObject private var local = ExportLocalState()
 
     public init(app: AppState) {
         self.app = app
         self._roll = ObservedObject(wrappedValue: app.roll)
+        self._export = ObservedObject(wrappedValue: app.roll.export)
     }
 
     private var activeFrameCount: Int {
@@ -36,7 +38,7 @@ public struct ExportView: View {
     }
 
     private var exportCTATitle: String {
-        if roll.isExporting { return "Exporting..." }
+        if export.isExporting { return "Exporting..." }
         return activeFrameCount == 1 ? "Export 1 Frame" : "Export \(activeFrameCount) Frames"
     }
 
@@ -55,7 +57,7 @@ public struct ExportView: View {
     }
 
     private var orderNameValidationError: String? {
-        let trimmed = roll.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = export.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         do {
             _ = try OrderManager.validateCustomName(trimmed)
@@ -68,7 +70,7 @@ public struct ExportView: View {
     private var destinationPreview: ExportDestinationPreview {
         roll.previewExportDestination(
             baseDir: app.settings.resolvedExportDir,
-            customName: roll.exportOrderName,
+            customName: export.exportOrderName,
             selectedFormats: local.selectedFormats
         )
     }
@@ -104,7 +106,7 @@ public struct ExportView: View {
     }
 
     private var contactHeaderSummary: String {
-        if let outDir = roll.exportedOrderDir, roll.contactSheetImage != nil {
+        if let outDir = export.exportedOrderDir, export.contactSheetImage != nil {
             return "\(outDir.lastPathComponent) · \(resolvedFilmLine) · \(activeFrameCount) \(activeFrameCount == 1 ? "frame" : "frames")"
         }
         guard roll.meta != nil else { return "No roll loaded" }
@@ -115,7 +117,7 @@ public struct ExportView: View {
         if roll.meta == nil {
             return "Open a .raw scan or planar folder to export a contact sheet."
         }
-        if roll.isExporting && local.selectedFormats.contains(.contact) {
+        if export.isExporting && local.selectedFormats.contains(.contact) {
             return "Generating contact_sheet.jpg..."
         }
         if !local.selectedFormats.contains(.contact) {
@@ -128,13 +130,13 @@ public struct ExportView: View {
         Binding(
             get: {
                 let presets = [85, 92, 95, 98]
-                if presets.contains(roll.jpegQuality) {
-                    return roll.jpegQuality
+                if presets.contains(export.jpegQuality) {
+                    return export.jpegQuality
                 }
-                return presets.min(by: { abs($0 - roll.jpegQuality) < abs($1 - roll.jpegQuality) }) ?? 95
+                return presets.min(by: { abs($0 - export.jpegQuality) < abs($1 - export.jpegQuality) }) ?? 95
             },
             set: { newValue in
-                roll.jpegQuality = newValue
+                export.jpegQuality = newValue
                 app.settings.jpegQuality = newValue
                 app.saveSettings()
             }
@@ -143,9 +145,9 @@ public struct ExportView: View {
 
     private var rawBordersBinding: Binding<Bool> {
         Binding(
-            get: { roll.rawBorders },
+            get: { export.rawBorders },
             set: { newValue in
-                roll.rawBorders = newValue
+                export.rawBorders = newValue
                 app.settings.rawBorders = newValue
                 app.saveSettings()
             }
@@ -188,7 +190,7 @@ public struct ExportView: View {
 
                     contactSheetCard(previewHeight: contactPreviewHeight)
 
-                    if !roll.exportedFrames.isEmpty, let outDir = roll.exportedOrderDir {
+                    if !export.exportedFrames.isEmpty, let outDir = export.exportedOrderDir {
                         exportedFramesCard(outDir: outDir)
                     }
                 }
@@ -213,9 +215,9 @@ public struct ExportView: View {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     fieldLabel("ORDER NAME")
-                    BrutalTextField("Blank for sequential (e.g. 000001)", text: $roll.exportOrderName)
-                        .disabled(roll.isExporting)
-                        .opacity(roll.isExporting ? 0.55 : 1.0)
+                    BrutalTextField("Blank for sequential (e.g. 000001)", text: $export.exportOrderName)
+                        .disabled(export.isExporting)
+                        .opacity(export.isExporting ? 0.55 : 1.0)
                     if let err = orderNameValidationError {
                         Text(err)
                             .font(.system(size: 10, design: .monospaced))
@@ -232,12 +234,12 @@ public struct ExportView: View {
                             revealDestination(preview.directory)
                         }
                         .help(preview.directoryExists ? "Reveal destination folder in Finder" : "Reveal parent folder in Finder")
-                        compactActionButton("Folder...", disabled: roll.isExporting) {
+                        compactActionButton("Folder...", disabled: export.isExporting) {
                             chooseExportDirectory()
                         }
                         .help("Choose base export folder (shared with Settings)")
                         if app.settings.hasCustomExportDir {
-                            compactActionButton("Reset", disabled: roll.isExporting) {
+                            compactActionButton("Reset", disabled: export.isExporting) {
                                 app.setExportDir(nil)
                             }
                             .help("Reset export folder to Work Directory")
@@ -280,9 +282,9 @@ public struct ExportView: View {
                     .fill(BrutalTheme.ink.opacity(0.15))
                     .frame(height: 1)
 
-                if roll.isExporting {
+                if export.isExporting {
                     VStack(alignment: .leading, spacing: 8) {
-                        BrutalProgressBar(fraction: roll.exportProgressFraction, label: roll.exportProgressStep)
+                        BrutalProgressBar(fraction: export.exportProgressFraction, label: export.exportProgressStep)
                         HStack(spacing: 8) {
                             Text(frameSummaryText)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
@@ -310,7 +312,7 @@ public struct ExportView: View {
 
                         Spacer(minLength: 6)
 
-                        if let outDir = roll.exportedOrderDir {
+                        if let outDir = export.exportedOrderDir {
                             BrutalButton("Open Folder") {
                                 NSWorkspace.shared.activateFileViewerSelecting([outDir])
                             }
@@ -319,13 +321,13 @@ public struct ExportView: View {
                         BrutalButton(
                             exportCTATitle,
                             kind: .primary,
-                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || roll.isExporting || roll.isBusy || orderNameValidationError != nil
+                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || export.isExporting || roll.isBusy || orderNameValidationError != nil
                         ) {
-                            app.settings.rawBorders = roll.rawBorders
-                            app.settings.jpegQuality = roll.jpegQuality
+                            app.settings.rawBorders = export.rawBorders
+                            app.settings.jpegQuality = export.jpegQuality
                             app.saveSettings()
                             roll.runExport(
-                                requestedOrderName: roll.exportOrderName,
+                                requestedOrderName: export.exportOrderName,
                                 formats: local.selectedFormats,
                                 destinationRoot: app.settings.resolvedExportDir
                             )
@@ -405,7 +407,7 @@ public struct ExportView: View {
                     "Advanced Formats",
                     badge: advancedFormatsBadge,
                     padding: 10,
-                    isExpanded: $roll.advancedFormatsExpanded
+                    isExpanded: $export.advancedFormatsExpanded
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
                         BrutalCheckbox("NLP ProPhoto 16-bit TIFF", isOn: formatBinding(.nlp))
@@ -429,14 +431,14 @@ public struct ExportView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    if let csURL = roll.contactSheetURL, roll.contactSheetImage != nil {
+                    if let csURL = export.contactSheetURL, export.contactSheetImage != nil {
                         compactActionButton("Reveal JPEG") {
                             NSWorkspace.shared.activateFileViewerSelecting([csURL])
                         }
                     }
                 }
 
-                if let cg = roll.contactSheetImage {
+                if let cg = export.contactSheetImage {
                     Image(decorative: cg, scale: 1.0)
                         .resizable()
                         .scaledToFit()
@@ -498,7 +500,7 @@ public struct ExportView: View {
     private func exportedFramesCard(outDir: URL) -> some View {
         BrutalCard("Exported Files: \(outDir.lastPathComponent)", padding: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(roll.exportedFrames, id: \.index) { ff in
+                ForEach(export.exportedFrames, id: \.index) { ff in
                     HStack(spacing: 8) {
                         Text(String(format: "Frame %02d", ff.index))
                             .font(.system(size: 11, weight: .bold, design: .monospaced))

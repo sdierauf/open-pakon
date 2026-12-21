@@ -5,20 +5,22 @@ import PakonUITheme
 
 public struct LabDirectorBarView: View {
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var autoGrade: AutoGradeStore
     private let onDismissFocus: (() -> Void)?
     @FocusState private var promptFocused: Bool
 
     public init(roll: RollManager, onDismissFocus: (() -> Void)? = nil) {
         self._roll = ObservedObject(wrappedValue: roll)
+        self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
         self.onDismissFocus = onDismissFocus
     }
 
     private var trimmedPrompt: String {
-        roll.labDirectorPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
+        autoGrade.labDirectorPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var availabilityLabel: String {
-        let trimmed = roll.labDirectorAvailabilityText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = autoGrade.labDirectorAvailabilityText.trimmingCharacters(in: .whitespacesAndNewlines)
         return trimmed.isEmpty ? "On-Device Ready" : trimmed
     }
 
@@ -64,7 +66,7 @@ public struct LabDirectorBarView: View {
 
                 Spacer(minLength: 8)
 
-                if roll.isRunningLabDirector {
+                if autoGrade.isRunningLabDirector {
                     HStack(spacing: 4) {
                         ProgressView()
                             .controlSize(.mini)
@@ -96,7 +98,7 @@ public struct LabDirectorBarView: View {
 
             // Prompt entry row
             HStack(spacing: 6) {
-                TextField("Direct the grade (e.g. \"Warmer editorial portraits, open shadows\")", text: $roll.labDirectorPrompt)
+                TextField("Direct the grade (e.g. \"Warmer editorial portraits, open shadows\")", text: $autoGrade.labDirectorPrompt)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundColor(BrutalTheme.ink)
@@ -114,9 +116,9 @@ public struct LabDirectorBarView: View {
                     }
 
                 BrutalButton(
-                    roll.isRunningLabDirector ? "Running…" : "Submit",
+                    autoGrade.isRunningLabDirector ? "Running…" : "Submit",
                     kind: .primary,
-                    disabled: roll.isRunningLabDirector || trimmedPrompt.isEmpty
+                    disabled: autoGrade.isRunningLabDirector || trimmedPrompt.isEmpty
                 ) {
                     submitCurrentPrompt()
                 }
@@ -127,7 +129,7 @@ public struct LabDirectorBarView: View {
                 HStack(spacing: 5) {
                     ForEach(AutoGradeUIHelpers.labDirectorPresets, id: \.self) { preset in
                         Button {
-                            roll.labDirectorPrompt = preset
+                            autoGrade.labDirectorPrompt = preset
                             roll.submitLabDirectorPrompt(preset)
                         } label: {
                             Text(preset)
@@ -144,14 +146,14 @@ public struct LabDirectorBarView: View {
                                 .contentShape(Rectangle())
                         }
                         .buttonStyle(.plain)
-                        .disabled(roll.isRunningLabDirector)
+                        .disabled(autoGrade.isRunningLabDirector)
                         .transaction { $0.animation = nil }
                     }
                 }
             }
 
             // Last LabDirectorNote display
-            if let note = roll.lastLabDirectorNote {
+            if let note = autoGrade.lastLabDirectorNote {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         Text(note.usedAppleIntelligence ? "APPLE INTELLIGENCE" : "HEURISTIC")
@@ -216,7 +218,7 @@ public struct LabDirectorBarView: View {
     }
 
     private func submitCurrentPrompt() {
-        guard !roll.isRunningLabDirector, !trimmedPrompt.isEmpty else { return }
+        guard !autoGrade.isRunningLabDirector, !trimmedPrompt.isEmpty else { return }
         roll.submitLabDirectorPrompt(trimmedPrompt)
     }
 }

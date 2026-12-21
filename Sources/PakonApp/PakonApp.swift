@@ -84,7 +84,7 @@ struct PakonApp: App {
         }
         .windowStyle(.titleBar)
         .commands {
-            PakonCommands(app: app, roll: app.roll)
+            PakonCommands(app: app, roll: app.roll, autoGrade: app.roll.autoGrade)
         }
     }
 }
@@ -93,48 +93,36 @@ struct PakonApp: App {
 private struct PakonCommands: Commands {
     @ObservedObject var app: AppState
     @ObservedObject var roll: RollManager
+    @ObservedObject var autoGrade: AutoGradeStore
 
     private var isEditingText: Bool {
         NSApp.keyWindow?.firstResponder is NSTextView
     }
 
-    private var canUndo: Bool {
-        if isEditingText { return true }
-        switch app.space {
-        case .frames: return !roll.isBusy && roll.canUndoFrames
-        case .adjust: return !roll.isBusy && roll.canUndoAdjust
-        default: return false
-        }
+    private var menuState: CommandMenuState {
+        CommandMenuState(
+            space: app.space,
+            isEditingText: isEditingText,
+            isBusy: roll.isBusy,
+            canUndoFrames: roll.canUndoFrames,
+            canRedoFrames: roll.canRedoFrames,
+            canUndoAdjust: roll.canUndoAdjust,
+            canRedoAdjust: roll.canRedoAdjust,
+            canAutoGradeRoll: roll.canAutoGrade,
+            hasBoxes: !roll.boxes.isEmpty,
+            hasSelectedFrames: !roll.selectedFrameIndices.isEmpty,
+            hasFrameEdits: !roll.frameEdits.isEmpty,
+            hasCopiedGrade: roll.hasCopiedGrade
+        )
     }
 
-    private var canRedo: Bool {
-        if isEditingText { return true }
-        switch app.space {
-        case .frames: return !roll.isBusy && roll.canRedoFrames
-        case .adjust: return !roll.isBusy && roll.canRedoAdjust
-        default: return false
-        }
-    }
-
-    private var canAutoGrade: Bool {
-        !isEditingText && app.space == .adjust && roll.canAutoGrade
-    }
-
-    private var canOpenRingAround: Bool {
-        !isEditingText && app.space == .adjust && !roll.boxes.isEmpty && !roll.isBusy
-    }
-
-    private var canToggleLabDirector: Bool {
-        app.space == .adjust
-    }
-
-    private var canCopyGrade: Bool {
-        !isEditingText && app.space == .adjust && !roll.selectedFrameIndices.isEmpty && !roll.frameEdits.isEmpty
-    }
-
-    private var canPasteGrade: Bool {
-        !isEditingText && app.space == .adjust && roll.hasCopiedGrade && !roll.selectedFrameIndices.isEmpty
-    }
+    private var canUndo: Bool { menuState.canUndo }
+    private var canRedo: Bool { menuState.canRedo }
+    private var canAutoGrade: Bool { menuState.canAutoGrade }
+    private var canOpenRingAround: Bool { menuState.canOpenRingAround }
+    private var canToggleLabDirector: Bool { menuState.canToggleLabDirector }
+    private var canCopyGrade: Bool { menuState.canCopyGrade }
+    private var canPasteGrade: Bool { menuState.canPasteGrade }
 
     private func switchSpace(_ space: AppSpace) {
         if app.isSpaceAvailable(space) {
@@ -221,7 +209,7 @@ private struct PakonCommands: Commands {
                 app.refreshWorkDirListings()
             }
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(app.space != .home)
+            .disabled(!menuState.canRefreshWorkFolder)
         }
 
         CommandGroup(replacing: .undoRedo) {
@@ -259,10 +247,10 @@ private struct PakonCommands: Commands {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
                 if app.space == .adjust {
                     roll.autoGradeSelectedFrames(
-                        flavor: roll.autoGradeFlavor,
-                        scope: roll.autoGradeScope,
-                        moodMode: roll.autoGradeMoodMode,
-                        bwGrade: roll.autoGradeBWGrade
+                        flavor: autoGrade.flavor,
+                        scope: autoGrade.scope,
+                        moodMode: autoGrade.moodMode,
+                        bwGrade: autoGrade.bwGrade
                     )
                 }
             }
@@ -278,7 +266,7 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("a", modifiers: .option)
             .disabled(!canOpenRingAround)
 
-            Button(roll.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
+            Button(autoGrade.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
                 if app.space == .adjust {
                     roll.toggleLabDirectorBar()
                 }
@@ -291,18 +279,18 @@ private struct PakonCommands: Commands {
                     Toggle(
                         flavor.menuDisplayName,
                         isOn: Binding(
-                            get: { roll.autoGradeFlavor == flavor },
+                            get: { autoGrade.flavor == flavor },
                             set: { isOn in
                                 guard isOn else { return }
-                                roll.autoGradeFlavor = flavor
+                                autoGrade.flavor = flavor
                                 app.settings.autoGradeFlavor = flavor.rawValue
                                 app.saveSettings()
                                 if app.space == .adjust && roll.canAutoGrade {
                                     roll.autoGradeSelectedFrames(
                                         flavor: flavor,
-                                        scope: roll.autoGradeScope,
-                                        moodMode: roll.autoGradeMoodMode,
-                                        bwGrade: roll.autoGradeBWGrade
+                                        scope: autoGrade.scope,
+                                        moodMode: autoGrade.moodMode,
+                                        bwGrade: autoGrade.bwGrade
                                     )
                                 }
                             }

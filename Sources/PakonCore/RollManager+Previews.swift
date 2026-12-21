@@ -1,0 +1,657 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import Combine
+import PakonProto
+@preconcurrency import PakonImage
+import PakonImageVision
+import PakonImageLabDirector
+import PakonScan
+import PakonSidecar
+
+
+@MainActor
+extension RollManager {
+    // MARK: - Previewer & Convenience Image Accessors
+
+    public func currentPreviewSignature() -> String {
+        let boxStr = boxes.map { "\($0.r0),\($0.c0),\($0.r1),\($0.c1)" }.joined(separator: ";")
+        return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(export.rawBorders)|\(blackPoint)|\(boxStr)"
+    }
+
+    var activePreviewerIfMatching: (any RollPreviewing)? {
+        guard let prev = previewer, previewerSignature == currentPreviewSignature() else {
+            return nil
+        }
+        prev.setColourLock(colourLock)
+        return prev
+    }
+
+    public func ensurePreviewerReady() {
+        guard let m = meta, !m.ribbon.path.isEmpty, !boxes.isEmpty, !isBusy else { return }
+        let sig = currentPreviewSignature()
+        if previewerSignature == sig && (previewer != nil || !adjustImages.isEmpty) {
+            return
+        }
+        preparePreviewer()
+    }
+
+    public func preparePreviewer(onReady: (() -> Void)? = nil) {
+        guard let m = meta, !isBusy else { return }
+        prescanCancelFlag?.value = true
+        let cancelFlag = AtomicFlag(false)
+        prescanCancelFlag = cancelFlag
+        let sessionGen = rollSessionGen
+        isBusy = true
+        busyTitle = "PREPARING PREVIEWS"
+        lastError = nil
+        progressStep = "Loading frame previews..."
+        progressFraction = 0.0
+        if frameEdits.count != boxes.count {
+            resetEditsToBoxCount()
+        }
+        let crops = makeFrameCrops(forAll: true)
+        let env = buildEnv()
+        let sig = currentPreviewSignature()
+        let curColourLock = colourLock
+        let t0 = Date()
+        AppLogger.shared.info("preparePreviewer frames=\(crops.count) engine=\(engine.rawValue) ice=\(useICE && m.ir)", category: "image")
+        let req = ExportRequest(
+            ribbonURL: m.ribbon,
+            irRibbonURL: m.irRibbon,
+            irNoiseURL: m.irNoise,
+            outDir: paths.tempDir,
+            film: film,
+            engine: engine,
+            frames: crops,
+            dmin: m.dmin,
+            formats: [.jpeg],
+            useICE: useICE && m.ir,
+            blackPoint: blackPoint,
+            rawBorders: export.rawBorders,
+            colourLock: nil,
+            rawURL: openedURL,
+            baseK: m.baseK
+        )
+
+        rollJobQueue.async { [weak self] in
+            do {
+                let prev = try RollEngine.previewer(env: env, req: req, meta: m, cancel: cancelFlag) { step, frac in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.rollSessionGen == sessionGen else { return }
+                        self.progressStep = step
+                        self.progressFraction = frac
+                    }
+                }
+                if cancelFlag.value { throw PakonImageError.cancelled }
+                prev.setColourLock(curColourLock)
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(String(format: "previewer ready in %.2fs", dt), category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.prescanCancelFlag = nil
+                    prev.setColourLock(self.colourLock)
+                    self.previewer = prev
+                    self.previewerSignature = sig
+                    self.originalAdjustImages = [:]
+                    _ = self.originalGen.next()
+                    self.isBusy = false
+                    self.refreshAllPreviews()
+                    onReady?()
+                }
+            } catch PakonImageError.cancelled {
+                AppLogger.shared.info("preparePreviewer cancelled", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.prescanCancelFlag = nil
+                    self.isBusy = false
+                    self.progressStep = "Cancelled"
+                    self.progressFraction = 0.0
+                    self.lastError = nil
+                }
+            } catch {
+                AppLogger.shared.error("preparePreviewer failed: \(error.localizedDescription)", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.prescanCancelFlag = nil
+                    self.isBusy = false
+                    self.lastError = error.localizedDescription
+                }
+            }
+        }
+    }
+
+    nonisolated static func imageU8(from cg: CGImage, maxSide: Int? = nil) -> ImageU8? {
+        let srcW = cg.width
+        let srcH = cg.height
+        guard srcW > 0, srcH > 0 else { return nil }
+        let w: Int
+        let h: Int
+        if let maxSide, maxSide > 0, max(srcW, srcH) > maxSide {
+            let scale = Double(maxSide) / Double(max(srcW, srcH))
+            w = min(maxSide, max(1, Int((Double(srcW) * scale).rounded())))
+            h = min(maxSide, max(1, Int((Double(srcH) * scale).rounded())))
+        } else {
+            w = srcW
+            h = srcH
+        }
+        var rgba = [UInt8](repeating: 0, count: w * h * 4)
+        let cs = CGColorSpaceCreateDeviceRGB()
+        let bitmapInfo = CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+        let drew: Bool = rgba.withUnsafeMutableBytes { rawBuf in
+            guard let base = rawBuf.baseAddress,
+                  let ctx = CGContext(
+                      data: base,
+                      width: w,
+                      height: h,
+                      bitsPerComponent: 8,
+                      bytesPerRow: w * 4,
+                      space: cs,
+                      bitmapInfo: bitmapInfo
+                  ) else {
+                return false
+            }
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return true
+        }
+        guard drew else { return nil }
+
+        let count = w * h
+        var out = ImageU8(uninitializedRows: h, cols: w, channels: 3)
+        rgba.withUnsafeBufferPointer { srcBuf in
+            out.data.withUnsafeMutableBufferPointer { dstBuf in
+                guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress else { return }
+                for i in 0..<count {
+                    let s = i * 4
+                    let d = i * 3
+                    dp[d] = sp[s]
+                    dp[d + 1] = sp[s + 1]
+                    dp[d + 2] = sp[s + 2]
+                }
+            }
+        }
+        return out
+    }
+
+    public func cancelLoupeRequests() {
+        _ = loupeGen.next()
+    }
+
+    public func requestLoupeImage(
+        for index: Int,
+        icePreview: Bool? = nil,
+        completion: @escaping @MainActor (CGImage?) -> Void
+    ) {
+        let counter = loupeGen
+        let gen = counter.next()
+        let sessionGen = rollSessionGen
+        guard let prev = previewer, boxes.indices.contains(index) else {
+            completion(displayImage(for: index))
+            return
+        }
+        let crop = makeFrameCrop(at: index)
+        let useIce = icePreview ?? effectivePreviewICE
+        previewQueue.async { [weak self] in
+            guard counter.current() == gen else { return }
+            guard let u8 = try? prev.frameImageU8(index: index, size: "big", crop: crop, original: false, icePreview: useIce) else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                        completion(nil)
+                    }
+                }
+                return
+            }
+            guard counter.current() == gen else { return }
+            let cg = Output.cgImage(fromRGB8: u8)
+            guard counter.current() == gen else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                    completion(cg)
+                }
+            }
+        }
+    }
+
+    public func displayImage(for index: Int) -> CGImage? {
+        if showOriginal, let orig = originalAdjustImages[index] {
+            return orig
+        }
+        return adjustImages[index]
+    }
+
+    public func setShowOriginal(_ on: Bool) {
+        guard showOriginal != on else { return }
+        showOriginal = on
+        if on {
+            ensureOriginalPreviewsLoaded()
+        }
+    }
+
+    func priorityVisibleIndices() -> [Int] {
+        guard !boxes.isEmpty else { return [] }
+        switch adjustViewMode {
+        case .one:
+            let idx = min(max(0, primarySelectedFrameIndex ?? adjustPageStart), boxes.count - 1)
+            return [idx]
+        case .two, .four:
+            let per = (adjustViewMode == .two) ? 2 : 4
+            let start = min(max(0, adjustPageStart), max(0, boxes.count - 1))
+            let end = min(boxes.count, start + per)
+            var list = Array(start..<end)
+            if let p = primarySelectedFrameIndex, boxes.indices.contains(p), !list.contains(p) {
+                list.insert(p, at: 0)
+            }
+            return list
+        case .roll:
+            if let p = primarySelectedFrameIndex, boxes.indices.contains(p) {
+                return [p]
+            }
+            return []
+        }
+    }
+
+    public func ensureOriginalPreviewsLoaded() {
+        guard let prev = previewer, !boxes.isEmpty else { return }
+        let missingSet = Set((0..<boxes.count).filter { originalAdjustImages[$0] == nil })
+        guard !missingSet.isEmpty else { return }
+
+        let priorityOrder = priorityVisibleIndices().filter { missingSet.contains($0) }
+        let prioritySet = Set(priorityOrder)
+        let remainingOrder = missingSet.subtracting(prioritySet).sorted()
+
+        let priorityItems: [(Int, FrameCrop)] = priorityOrder.map { ($0, makeFrameCrop(at: $0)) }
+        let remainingItems: [(Int, FrameCrop)] = remainingOrder.map { ($0, makeFrameCrop(at: $0)) }
+
+        let sessionGen = rollSessionGen
+        let counter = originalGen
+        let gen = counter.next()
+
+        previewQueue.async { [weak self] in
+            let streamer = TileBatchStreamer { batch in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                        var updated = self.originalAdjustImages
+                        for (k, v) in batch {
+                            updated[k] = v
+                        }
+                        self.originalAdjustImages = updated
+                    }
+                }
+            }
+
+            Self.renderBatch(
+                items: priorityItems.map { ($0.0, $0.1, "big") },
+                prev: prev,
+                original: true,
+                icePreview: false,
+                counter: counter,
+                gen: gen,
+                streamer: streamer,
+                flushAfterCompletion: true
+            )
+            Self.renderBatch(
+                items: remainingItems.map { ($0.0, $0.1, "big") },
+                prev: prev,
+                original: true,
+                icePreview: false,
+                counter: counter,
+                gen: gen,
+                streamer: streamer,
+                flushAfterCompletion: true
+            )
+        }
+    }
+
+    nonisolated static func renderBatch(
+        items: [(index: Int, crop: FrameCrop, size: String)],
+        prev: any RollPreviewing,
+        original: Bool,
+        icePreview: Bool,
+        counter: PreviewGenCounter,
+        gen: UInt64,
+        streamer: TileBatchStreamer,
+        flushAfterCompletion: Bool
+    ) {
+        guard !items.isEmpty, counter.current() == gen else { return }
+        if items.count == 1 {
+            let item = items[0]
+            if counter.current() == gen,
+               let cg = try? prev.frameCGImage(index: item.index, size: item.size, crop: item.crop, original: original, icePreview: icePreview),
+               counter.current() == gen {
+                streamer.record(item.index, image: cg, forceFlush: flushAfterCompletion)
+            }
+        } else {
+            let maxWorkers = min(items.count, min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6))
+            let nextIdx = WorkIndexCounter(count: items.count)
+            ParallelContext.withOuterParallelism {
+                DispatchQueue.concurrentPerform(iterations: maxWorkers) { _ in
+                    ParallelContext.withOuterParallelism {
+                        while counter.current() == gen, let k = nextIdx.next() {
+                            let item = items[k]
+                            if let cg = try? prev.frameCGImage(index: item.index, size: item.size, crop: item.crop, original: original, icePreview: icePreview),
+                               counter.current() == gen {
+                                streamer.record(item.index, image: cg, forceFlush: false)
+                            }
+                        }
+                    }
+                }
+            }
+            if flushAfterCompletion && counter.current() == gen {
+                streamer.flush()
+            }
+        }
+    }
+
+    public func refreshAllPreviews() {
+        guard previewer != nil else { return }
+        _ = previewGen.next()
+        dirtyPreviewIndices = Set(0..<boxes.count)
+        let focus = priorityVisibleIndices()
+        if !focus.isEmpty {
+            focusedPreviewRequest = FocusedPreviewRequest(
+                indices: focus,
+                preferBig: (adjustViewMode == .one && preferBigSinglePreview)
+            )
+        } else {
+            focusedPreviewRequest = nil
+        }
+        drainPendingPreviewRender()
+    }
+
+    public func refreshSelectedPreviews(preferBig: Bool? = nil) {
+        guard previewer != nil else { return }
+        let validSelected = selectedFrameIndices.filter { boxes.indices.contains($0) }.sorted()
+        if let explicitBig = preferBig {
+            // Navigation / focus request: last-wins replacement, never union aborted frames or pollute dirtyPreviewIndices.
+            let targetIndices: [Int]
+            if adjustViewMode == .one {
+                let idx = min(max(0, primarySelectedFrameIndex ?? adjustPageStart), max(0, boxes.count - 1))
+                targetIndices = boxes.indices.contains(idx) ? [idx] : validSelected
+            } else {
+                targetIndices = validSelected
+            }
+            guard !targetIndices.isEmpty else { return }
+            _ = previewGen.next()
+            focusedPreviewRequest = FocusedPreviewRequest(indices: targetIndices, preferBig: explicitBig)
+            drainPendingPreviewRender()
+        } else {
+            guard !validSelected.isEmpty else { return }
+            refreshEditedPreviews(editedIndices: Set(validSelected))
+        }
+    }
+
+    public func reprioritizeVisiblePreviewsIfDirty() {
+        guard previewer != nil else { return }
+        guard !dirtyPreviewIndices.isEmpty || !inFlightDirtyIndices.isEmpty else { return }
+        let vis = priorityVisibleIndices()
+        guard !vis.isEmpty else { return }
+        let dirtyPool = dirtyPreviewIndices.union(inFlightDirtyIndices)
+        guard vis.contains(where: { dirtyPool.contains($0) }) else { return }
+        _ = previewGen.next()
+        focusedPreviewRequest = FocusedPreviewRequest(
+            indices: vis,
+            preferBig: (adjustViewMode == .one && preferBigSinglePreview)
+        )
+        drainPendingPreviewRender()
+    }
+
+    func refreshEditedPreviews(editedIndices: Set<Int>) {
+        guard previewer != nil else { return }
+        let validEdited = editedIndices.filter { boxes.indices.contains($0) }
+        guard !validEdited.isEmpty else { return }
+        _ = previewGen.next()
+        dirtyPreviewIndices.formUnion(validEdited)
+        if adjustViewMode == .one {
+            let idx = min(max(0, primarySelectedFrameIndex ?? adjustPageStart), max(0, boxes.count - 1))
+            if boxes.indices.contains(idx) && dirtyPreviewIndices.contains(idx) {
+                focusedPreviewRequest = FocusedPreviewRequest(indices: [idx], preferBig: preferBigSinglePreview)
+            }
+        } else {
+            let vis = priorityVisibleIndices().filter { dirtyPreviewIndices.contains($0) }
+            if !vis.isEmpty {
+                focusedPreviewRequest = FocusedPreviewRequest(indices: vis, preferBig: false)
+            }
+        }
+        drainPendingPreviewRender()
+    }
+
+    func drainPendingPreviewRender() {
+        guard !previewRenderInFlight else { return }
+        guard focusedPreviewRequest != nil || !dirtyPreviewIndices.isEmpty else { return }
+        guard let prev = previewer, !boxes.isEmpty else {
+            focusedPreviewRequest = nil
+            dirtyPreviewIndices.removeAll()
+            return
+        }
+
+        let focused = focusedPreviewRequest
+        focusedPreviewRequest = nil
+
+        let dirty = dirtyPreviewIndices.filter { boxes.indices.contains($0) }
+        dirtyPreviewIndices.removeAll()
+
+        var bigSet = Set<Int>()
+        var priorityOrder: [Int] = []
+        var seenPriority = Set<Int>()
+
+        if let focused {
+            let validFocused = focused.indices.filter { boxes.indices.contains($0) }
+            if focused.preferBig, let primaryBig = validFocused.first {
+                bigSet.insert(primaryBig)
+            }
+            for i in validFocused where seenPriority.insert(i).inserted {
+                priorityOrder.append(i)
+            }
+        }
+
+        for i in priorityVisibleIndices() where (dirty.contains(i) || bigSet.contains(i)) && seenPriority.insert(i).inserted {
+            priorityOrder.append(i)
+        }
+
+        let remainingDirty = dirty.filter { !seenPriority.contains($0) }.sorted()
+
+        let priorityItems: [(index: Int, crop: FrameCrop, size: String)] = priorityOrder.map { i in
+            (i, makeFrameCrop(at: i), "big")
+        }
+        let backgroundItems: [(index: Int, crop: FrameCrop, size: String)] = remainingDirty.map { i in
+            (i, makeFrameCrop(at: i), "big")
+        }
+
+        guard !priorityItems.isEmpty || !backgroundItems.isEmpty else { return }
+
+        previewRenderInFlight = true
+        inFlightDirtyIndices = dirty
+        let sessionGen = rollSessionGen
+        let counter = previewGen
+        let gen = counter.current()
+        let useIce = effectivePreviewICE
+
+        previewQueue.async { [weak self] in
+            let streamer = TileBatchStreamer { batch in
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                        var updated = self.adjustImages
+                        for (k, v) in batch {
+                            updated[k] = v
+                            self.inFlightDirtyIndices.remove(k)
+                        }
+                        self.adjustImages = updated
+                    }
+                }
+            }
+
+            Self.renderBatch(
+                items: priorityItems,
+                prev: prev,
+                original: false,
+                icePreview: useIce,
+                counter: counter,
+                gen: gen,
+                streamer: streamer,
+                flushAfterCompletion: true
+            )
+            Self.renderBatch(
+                items: backgroundItems,
+                prev: prev,
+                original: false,
+                icePreview: useIce,
+                counter: counter,
+                gen: gen,
+                streamer: streamer,
+                flushAfterCompletion: true
+            )
+
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    if counter.current() != gen, !self.inFlightDirtyIndices.isEmpty {
+                        self.dirtyPreviewIndices.formUnion(self.inFlightDirtyIndices)
+                    }
+                    self.inFlightDirtyIndices.removeAll()
+                    self.previewRenderInFlight = false
+                    self.drainPendingPreviewRender()
+                }
+            }
+        }
+    }
+
+    public func setColourLock(_ on: Bool) {
+        colourLock = on
+        previewer?.setColourLock(on)
+        refreshAllPreviews()
+    }
+
+    public func selectFrame(index i: Int, shift: Bool, command: Bool) {
+        guard i >= 0 && i < boxes.count else { return }
+        if command {
+            if selectedFrameIndices.contains(i) {
+                selectedFrameIndices.remove(i)
+                if primarySelectedFrameIndex == i {
+                    primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+                }
+            } else {
+                selectedFrameIndices.insert(i)
+                primarySelectedFrameIndex = i
+            }
+        } else if shift, let anchor = primarySelectedFrameIndex {
+            let lo = min(anchor, i), hi = max(anchor, i)
+            selectedFrameIndices = Set(lo...hi)
+        } else {
+            selectedFrameIndices = [i]
+            primarySelectedFrameIndex = i
+        }
+    }
+
+    public func selectFrameRange(anchor: Int, active: Int) {
+        guard !boxes.isEmpty else { return }
+        let a = min(max(0, anchor), boxes.count - 1)
+        let b = min(max(0, active), boxes.count - 1)
+        selectedFrameIndices = Set(min(a, b)...max(a, b))
+        primarySelectedFrameIndex = b
+    }
+
+    public func selectAllFrames() {
+        selectedFrameIndices = Set(0..<boxes.count)
+        if primarySelectedFrameIndex == nil && !boxes.isEmpty {
+            primarySelectedFrameIndex = 0
+        }
+    }
+
+    public func setSkipForSelection(_ skip: Bool) {
+        var edits = frameEdits
+        var changed = false
+        for i in selectedFrameIndices where i < edits.count {
+            if edits[i].skip != skip {
+                edits[i].skip = skip
+                changed = true
+            }
+        }
+        if changed {
+            if continuousEditDepth == 0 {
+                pushAdjustUndo(currentAdjustSnapshot())
+            }
+            frameEdits = edits
+        }
+    }
+
+    public func applyEditToSelection(_ mutate: (inout FrameEdit) -> Void) {
+        var edits = frameEdits
+        var origImages = originalAdjustImages
+        var editsChanged = false
+        var dirtyIndices: Set<Int> = []
+        var invalidatedOriginal = false
+        let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
+        for i in selectedFrameIndices where i < edits.count {
+            let old = edits[i]
+            mutate(&edits[i])
+            let new = edits[i]
+            if new != old {
+                editsChanged = true
+            }
+            if new.orient != old.orient {
+                origImages.removeValue(forKey: i)
+                invalidatedOriginal = true
+                dirtyIndices.insert(i)
+            } else if new.adjust != old.adjust {
+                dirtyIndices.insert(i)
+            }
+        }
+        if editsChanged {
+            if let preSnapshot {
+                pushAdjustUndo(preSnapshot)
+            }
+            frameEdits = edits
+        }
+        if invalidatedOriginal {
+            originalAdjustImages = origImages
+            _ = originalGen.next()
+        }
+        if !dirtyIndices.isEmpty {
+            refreshEditedPreviews(editedIndices: dirtyIndices)
+        }
+        if invalidatedOriginal && showOriginal {
+            ensureOriginalPreviewsLoaded()
+        }
+    }
+
+    public func resetSelectedEdits() {
+        applyEditToSelection { edit in
+            edit = FrameEdit()
+        }
+    }
+
+    internal func applyOrientations(_ updates: [Int: Orient]) -> Int {
+        guard !updates.isEmpty else { return 0 }
+        var edits = frameEdits
+        var origImages = originalAdjustImages
+        var dirtyIndices: Set<Int> = []
+        let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
+
+        for (i, newOrient) in updates where edits.indices.contains(i) {
+            if edits[i].orient != newOrient {
+                edits[i].orient = newOrient
+                origImages.removeValue(forKey: i)
+                dirtyIndices.insert(i)
+            }
+        }
+
+        guard !dirtyIndices.isEmpty else { return 0 }
+        if let preSnapshot {
+            pushAdjustUndo(preSnapshot)
+        }
+        frameEdits = edits
+        originalAdjustImages = origImages
+        _ = originalGen.next()
+        refreshEditedPreviews(editedIndices: dirtyIndices)
+        if showOriginal {
+            ensureOriginalPreviewsLoaded()
+        }
+        return dirtyIndices.count
+    }
+
+
+}

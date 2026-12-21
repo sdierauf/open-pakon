@@ -61,6 +61,7 @@ public enum AutoGradeUIHelpers {
 
 public struct AutoGradeControlsView: View {
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var autoGrade: AutoGradeStore
     private let activeFrameIndex: Int?
     private let onFocusCanvas: () -> Void
     private let onSaveFlavor: ((AutoGrade.Flavor) -> Void)?
@@ -72,6 +73,7 @@ public struct AutoGradeControlsView: View {
         onSaveFlavor: ((AutoGrade.Flavor) -> Void)? = nil
     ) {
         self._roll = ObservedObject(wrappedValue: roll)
+        self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
         self.activeFrameIndex = activeFrameIndex
         self.onFocusCanvas = onFocusCanvas
         self.onSaveFlavor = onSaveFlavor
@@ -82,26 +84,26 @@ public struct AutoGradeControlsView: View {
     private var hasActiveFrame: Bool { activeFrameIndex != nil && !roll.boxes.isEmpty }
     private var isActiveAnchored: Bool {
         guard let idx = activeFrameIndex else { return false }
-        return roll.autoGradeAnchorFrames.contains(idx)
+        return autoGrade.anchorFrames.contains(idx)
     }
 
     private var activeSessionID: Int? {
         guard let idx = activeFrameIndex else { return nil }
-        return roll.autoGradeDiagnoses[idx]?.sessionID
+        return autoGrade.diagnoses[idx]?.sessionID
     }
 
     private var canPropagate: Bool {
         guard let idx = activeFrameIndex, hasActiveFrame, !roll.isBusy else { return false }
-        return roll.autoGradeAnchorFrames.contains(idx) || activeSessionID != nil
+        return autoGrade.anchorFrames.contains(idx) || activeSessionID != nil
     }
 
     private var autoButtonLabel: String {
-        if roll.isAutoGrading { return "Auto…" }
+        if autoGrade.isAutoGrading { return "Auto…" }
         return selCount > 1 ? "Auto (\(selCount))" : "Auto"
     }
 
     private var hasNonDefaultMode: Bool {
-        roll.autoGradeScope != .all || (!roll.film.isGrey && roll.autoGradeMoodMode != .natural) || (roll.film.isGrey && roll.autoGradeBWGrade != .classic25)
+        autoGrade.scope != .all || (!roll.film.isGrey && autoGrade.moodMode != .natural) || (roll.film.isGrey && autoGrade.bwGrade != .classic25)
     }
 
     public var body: some View {
@@ -111,13 +113,13 @@ public struct AutoGradeControlsView: View {
                 Menu {
                     ForEach(AutoGrade.Flavor.allCases) { flavor in
                         Button {
-                            roll.autoGradeFlavor = flavor
+                            autoGrade.flavor = flavor
                             onSaveFlavor?(flavor)
                             onFocusCanvas()
                         } label: {
                             HStack {
                                 Text(flavor.menuDisplayName)
-                                if roll.autoGradeFlavor == flavor {
+                                if autoGrade.flavor == flavor {
                                     Image(systemName: "checkmark")
                                 }
                             }
@@ -125,7 +127,7 @@ public struct AutoGradeControlsView: View {
                     }
                 } label: {
                     HStack(spacing: 4) {
-                        Text(roll.autoGradeFlavor.menuDisplayName)
+                        Text(autoGrade.flavor.menuDisplayName)
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundColor(BrutalTheme.ink)
                             .lineLimit(1)
@@ -146,14 +148,14 @@ public struct AutoGradeControlsView: View {
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
-                .help(roll.autoGradeFlavor.subtitle)
+                .help(autoGrade.flavor.subtitle)
 
                 Button {
                     roll.autoGradeSelectedFrames(
-                        flavor: roll.autoGradeFlavor,
-                        scope: roll.autoGradeScope,
-                        moodMode: roll.autoGradeMoodMode,
-                        bwGrade: roll.autoGradeBWGrade
+                        flavor: autoGrade.flavor,
+                        scope: autoGrade.scope,
+                        moodMode: autoGrade.moodMode,
+                        bwGrade: autoGrade.bwGrade
                     )
                     onFocusCanvas()
                 } label: {
@@ -162,7 +164,7 @@ public struct AutoGradeControlsView: View {
                             .font(.system(size: 10, weight: .black, design: .monospaced))
                             .foregroundColor(autoDisabled ? BrutalTheme.muted : BrutalTheme.accentInk)
                             .lineLimit(1)
-                        if !roll.isAutoGrading {
+                        if !autoGrade.isAutoGrading {
                             Text(AutoGradeUIHelpers.autoGradeShortcutLabel)
                                 .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                                 .foregroundColor(autoDisabled ? BrutalTheme.muted.opacity(0.7) : BrutalTheme.accentInk.opacity(0.78))
@@ -187,8 +189,8 @@ public struct AutoGradeControlsView: View {
                 .disabled(autoDisabled)
                 .transaction { $0.animation = nil }
                 .help(selCount > 1
-                    ? "Auto-grade \(selCount) selected frames with \(roll.autoGradeFlavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))"
-                    : "Auto-grade selected frame with \(roll.autoGradeFlavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))")
+                    ? "Auto-grade \(selCount) selected frames with \(autoGrade.flavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))"
+                    : "Auto-grade selected frame with \(autoGrade.flavor.menuDisplayName) (\(AutoGradeUIHelpers.autoGradeShortcutLabel))")
 
                 Menu {
                     Button {
@@ -219,12 +221,12 @@ public struct AutoGradeControlsView: View {
                     Menu("Scope") {
                         ForEach(AutoGrade.AutoGradeScope.uiCases) { scope in
                             Button {
-                                roll.autoGradeScope = scope
+                                autoGrade.scope = scope
                                 onFocusCanvas()
                             } label: {
                                 HStack {
                                     Text(scope.displayName)
-                                    if roll.autoGradeScope == scope {
+                                    if autoGrade.scope == scope {
                                         Image(systemName: "checkmark")
                                     }
                                 }
@@ -236,12 +238,12 @@ public struct AutoGradeControlsView: View {
                         Menu("B&W Paper Grade") {
                             ForEach(BWGrade.allCases) { grade in
                                 Button {
-                                    roll.autoGradeBWGrade = grade
+                                    autoGrade.bwGrade = grade
                                     onFocusCanvas()
                                 } label: {
                                     HStack {
                                         Text(grade.displayName)
-                                        if roll.autoGradeBWGrade == grade {
+                                        if autoGrade.bwGrade == grade {
                                             Image(systemName: "checkmark")
                                         }
                                     }
@@ -252,12 +254,12 @@ public struct AutoGradeControlsView: View {
                         Menu("Mood") {
                             ForEach(AutoGrade.MoodMode.uiCases) { mood in
                                 Button {
-                                    roll.autoGradeMoodMode = mood
+                                    autoGrade.moodMode = mood
                                     onFocusCanvas()
                                 } label: {
                                     HStack {
                                         Text(mood.displayName)
-                                        if roll.autoGradeMoodMode == mood {
+                                        if autoGrade.moodMode == mood {
                                             Image(systemName: "checkmark")
                                         }
                                     }
@@ -328,9 +330,9 @@ public struct AutoGradeControlsView: View {
                         .foregroundColor(BrutalTheme.accentInk)
                         .lineLimit(1)
                     Button {
-                        roll.autoGradeScope = .all
-                        roll.autoGradeMoodMode = .natural
-                        roll.autoGradeBWGrade = .classic25
+                        autoGrade.scope = .all
+                        autoGrade.moodMode = .natural
+                        autoGrade.bwGrade = .classic25
                         onFocusCanvas()
                     } label: {
                         Image(systemName: "xmark")
@@ -350,7 +352,7 @@ public struct AutoGradeControlsView: View {
             }
 
             // Quiet single-line status caption only when relevant
-            if let status = roll.autoGradeStatusText, !status.isEmpty {
+            if let status = autoGrade.statusText, !status.isEmpty {
                 Text(status)
                     .font(.system(size: 9, weight: .medium, design: .monospaced))
                     .foregroundColor(BrutalTheme.muted)
@@ -363,9 +365,9 @@ public struct AutoGradeControlsView: View {
 
     private var nonDefaultModeLabel: String {
         var parts: [String] = []
-        if roll.autoGradeScope != .all { parts.append(roll.autoGradeScope.displayName) }
-        if !roll.film.isGrey && roll.autoGradeMoodMode != .natural { parts.append(roll.autoGradeMoodMode.displayName) }
-        if roll.film.isGrey && roll.autoGradeBWGrade != .classic25 { parts.append(roll.autoGradeBWGrade.displayName) }
+        if autoGrade.scope != .all { parts.append(autoGrade.scope.displayName) }
+        if !roll.film.isGrey && autoGrade.moodMode != .natural { parts.append(autoGrade.moodMode.displayName) }
+        if roll.film.isGrey && autoGrade.bwGrade != .classic25 { parts.append(autoGrade.bwGrade.displayName) }
         return parts.joined(separator: " · ")
     }
 }

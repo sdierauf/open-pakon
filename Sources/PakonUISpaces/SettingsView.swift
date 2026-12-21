@@ -146,12 +146,12 @@ private struct ThemeSwatchCard: View {
 
 public struct SettingsView: View {
     @ObservedObject var app: AppState
-    @ObservedObject var roll: RollManager
+    @ObservedObject var autoGrade: AutoGradeStore
     @StateObject private var local = SettingsLocalState()
 
     public init(app: AppState) {
         self.app = app
-        self.roll = app.roll
+        self._autoGrade = ObservedObject(wrappedValue: app.roll.autoGrade)
     }
 
     public var body: some View {
@@ -185,7 +185,7 @@ public struct SettingsView: View {
                                 get: { activeFlavor },
                                 set: { flavor in
                                     app.settings.autoGradeFlavor = flavor.rawValue
-                                    app.roll.autoGradeFlavor = flavor
+                                    autoGrade.flavor = flavor
                                     app.saveSettings()
                                 }
                             ),
@@ -415,7 +415,7 @@ public struct SettingsView: View {
                     HStack(spacing: 8) {
                         BrutalButton("Refresh") {
                             app.refreshWorkDirListingsAsync()
-                            local.firmwareHistory = app.settingsStore.loadFirmwareHistory()
+                            reloadFirmwareHistory()
                             reloadLogTail()
                         }
                         BrutalButton("Open Log") {
@@ -463,7 +463,7 @@ public struct SettingsView: View {
         .onAppear {
             app.refreshWorkDirListingsAsync()
             app.roll.refreshLearnedTasteSummary()
-            local.firmwareHistory = app.settingsStore.loadFirmwareHistory()
+            reloadFirmwareHistory()
             reloadLogTail()
         }
     }
@@ -471,7 +471,7 @@ public struct SettingsView: View {
     private var autoGradeV2Card: some View {
         let activeMood = app.settings.resolvedAutoGradeMoodMode
         let activeBWGrade = app.settings.resolvedAutoGradeBWGrade
-        let taste = app.roll.learnedTasteSummary
+        let taste = autoGrade.learnedTasteSummary
 
         return BrutalCard("Auto Grade Options") {
             VStack(alignment: .leading, spacing: 10) {
@@ -483,7 +483,7 @@ public struct SettingsView: View {
                             get: { app.settings.autoGradePersonalTasteEnabled },
                             set: { enabled in
                                 app.settings.autoGradePersonalTasteEnabled = enabled
-                                app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                 app.roll.setAutoGradeSettings(personalTasteEnabled: enabled, persist: false)
                                 app.saveSettings()
                             }
@@ -510,7 +510,7 @@ public struct SettingsView: View {
                                     get: { AutoGrade.MoodMode.uiCases.contains(activeMood) ? activeMood : .natural },
                                     set: { mood in
                                         app.settings.autoGradeMoodMode = mood.rawValue
-                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(moodMode: mood, persist: false)
                                         app.saveSettings()
                                     }
@@ -529,7 +529,7 @@ public struct SettingsView: View {
                                     get: { activeBWGrade },
                                     set: { grade in
                                         app.settings.autoGradeBWGrade = grade.rawValue
-                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(bwGrade: grade, persist: false)
                                         app.saveSettings()
                                     }
@@ -546,7 +546,7 @@ public struct SettingsView: View {
                                     get: { app.settings.autoGradeUseVision },
                                     set: { enabled in
                                         app.settings.autoGradeUseVision = enabled
-                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(useVision: enabled, persist: false)
                                         app.saveSettings()
                                     }
@@ -559,7 +559,7 @@ public struct SettingsView: View {
                                     get: { app.settings.autoGradeUseLabDirector },
                                     set: { enabled in
                                         app.settings.autoGradeUseLabDirector = enabled
-                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(useLabDirector: enabled, persist: false)
                                         app.saveSettings()
                                     }
@@ -572,7 +572,7 @@ public struct SettingsView: View {
                                     get: { app.settings.autoGradeEnableLabLookDNA },
                                     set: { enabled in
                                         app.settings.autoGradeEnableLabLookDNA = enabled
-                                        app.settings.autoGradeFlavor = app.roll.autoGradeFlavor.rawValue
+                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(enableLabLookDNA: enabled, persist: false)
                                         app.saveSettings()
                                     }
@@ -673,14 +673,27 @@ public struct SettingsView: View {
         return String(format: "%+.1f", value)
     }
 
+    private func reloadFirmwareHistory() {
+        let store = app.settingsStore
+        DispatchQueue.global(qos: .utility).async {
+            let history = store.loadFirmwareHistory()
+            Task { @MainActor in
+                local.firmwareHistory = history
+            }
+        }
+    }
+
     private func reloadLogTail() {
         let ring = AppLogger.shared.recentLines(limit: 120)
         if !ring.isEmpty {
             local.recentLogLines = ring
         } else {
-            let tail = AppLogger.shared.readFileTail(maxBytes: 32768)
-            let lines = tail.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
-            local.recentLogLines = Array(lines.suffix(120))
+            AppLogger.shared.readFileTailAsync(maxBytes: 32768) { tail in
+                let lines = tail.split(separator: "\n", omittingEmptySubsequences: true).map(String.init)
+                Task { @MainActor in
+                    local.recentLogLines = Array(lines.suffix(120))
+                }
+            }
         }
     }
 }

@@ -346,11 +346,11 @@ struct ScannerE2ETests {
         // 7. Export JPEG + Linear DNG + Contact sheet
         app.roll.runExport(requestedOrderName: "e2e_virtual", formats: [.jpeg, .raw, .contact])
         #expect(await TestWindowCapture.waitUntil(timeout: 45.0) {
-            !app.roll.isExporting && app.roll.exportedOrderDir != nil
+            !app.roll.export.isExporting && app.roll.export.exportedOrderDir != nil
         })
-        let orderDir = try #require(app.roll.exportedOrderDir)
+        let orderDir = try #require(app.roll.export.exportedOrderDir)
         #expect(FileManager.default.fileExists(atPath: orderDir.appendingPathComponent("contact_sheet.jpg").path))
-        #expect(!app.roll.exportedFrames.isEmpty)
+        #expect(!app.roll.export.exportedFrames.isEmpty)
         app.space = .export
         Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
@@ -572,7 +572,7 @@ struct ScannerE2ETests {
 
         app.roll.runExport(requestedOrderName: "e2e_real_excerpt", formats: [.jpeg, .raw, .contact])
         #expect(await TestWindowCapture.waitUntil(timeout: 60.0) {
-            !app.roll.isExporting && app.roll.exportedOrderDir != nil
+            !app.roll.export.isExporting && app.roll.export.exportedOrderDir != nil
         })
         app.space = .export
         Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
@@ -851,13 +851,13 @@ struct ScannerE2ETests {
         try await captureDoc("adjust", settleSeconds: 0.3)
 
         // 4. export.jpg — JPEG + contact sheet exported into roll folder
-        app.roll.exportOrderName = "opticolor-saastal"
+        app.roll.export.exportOrderName = "opticolor-saastal"
         app.settings.lastExportFormats = ["jpeg", "contact"]
         app.saveSettings()
         app.roll.useICE = true
         app.roll.runExport(requestedOrderName: "opticolor-saastal", formats: [.jpeg, .contact])
         #expect(await TestWindowCapture.waitUntil(timeout: 90.0) {
-            !app.roll.isExporting && app.roll.exportedOrderDir != nil
+            !app.roll.export.isExporting && app.roll.export.exportedOrderDir != nil
         })
         app.space = .export
         try await captureDoc("export", settleSeconds: 0.25)
@@ -962,7 +962,7 @@ struct ScannerE2ETests {
         ))
 
         app.roll.runExport(requestedOrderName: "e2e_captured", formats: [.jpeg, .raw, .contact])
-        #expect(await TestWindowCapture.waitUntil(timeout: 60.0) { !app.roll.isExporting && app.roll.exportedOrderDir != nil })
+        #expect(await TestWindowCapture.waitUntil(timeout: 60.0) { !app.roll.export.isExporting && app.roll.export.exportedOrderDir != nil })
         app.space = .export
         Self.assertDarkModeMetrics(try await TestWindowCapture.renderWindowScreenshot(
             app: app,
