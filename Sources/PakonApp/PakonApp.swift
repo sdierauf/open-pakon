@@ -104,6 +104,14 @@ private struct PakonCommands: Commands {
         !isEditingText && app.space == .adjust && roll.canAutoGrade
     }
 
+    private var canOpenRingAround: Bool {
+        !isEditingText && app.space == .adjust && !roll.boxes.isEmpty && !roll.isBusy
+    }
+
+    private var canToggleLabDirector: Bool {
+        app.space == .adjust
+    }
+
     private var canCopyGrade: Bool {
         !isEditingText && app.space == .adjust && !roll.selectedFrameIndices.isEmpty && !roll.frameEdits.isEmpty
     }
@@ -234,16 +242,38 @@ private struct PakonCommands: Commands {
             Button("Auto Grade") {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
                 if app.space == .adjust {
-                    roll.autoGradeSelectedFrames()
+                    roll.autoGradeSelectedFrames(
+                        flavor: roll.autoGradeFlavor,
+                        scope: roll.autoGradeScope,
+                        moodMode: roll.autoGradeMoodMode,
+                        bwGrade: roll.autoGradeBWGrade
+                    )
                 }
             }
             .keyboardShortcut("a", modifiers: [.command, .option])
             .disabled(!canAutoGrade)
 
+            Button("Ring-Around...") {
+                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+                if app.space == .adjust && !roll.boxes.isEmpty {
+                    roll.openRingAroundSheet(for: roll.primarySelectedFrameIndex)
+                }
+            }
+            .keyboardShortcut("a", modifiers: .option)
+            .disabled(!canOpenRingAround)
+
+            Button(roll.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
+                if app.space == .adjust {
+                    roll.toggleLabDirectorBar()
+                }
+            }
+            .keyboardShortcut("l", modifiers: .command)
+            .disabled(!canToggleLabDirector)
+
             Menu("Auto Grade Flavor") {
                 ForEach(AutoGrade.Flavor.allCases) { flavor in
                     Toggle(
-                        flavor.displayName,
+                        flavor.menuDisplayName,
                         isOn: Binding(
                             get: { roll.autoGradeFlavor == flavor },
                             set: { isOn in
@@ -252,7 +282,12 @@ private struct PakonCommands: Commands {
                                 app.settings.autoGradeFlavor = flavor.rawValue
                                 app.saveSettings()
                                 if app.space == .adjust && roll.canAutoGrade {
-                                    roll.autoGradeSelectedFrames(flavor: flavor)
+                                    roll.autoGradeSelectedFrames(
+                                        flavor: flavor,
+                                        scope: roll.autoGradeScope,
+                                        moodMode: roll.autoGradeMoodMode,
+                                        bwGrade: roll.autoGradeBWGrade
+                                    )
                                 }
                             }
                         )

@@ -178,7 +178,7 @@ public struct SettingsView: View {
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundColor(BrutalTheme.muted)
                         BrutalSegmentedControl(
-                            options: AutoGrade.Flavor.allCases.map { ($0, $0.displayName) },
+                            options: AutoGrade.Flavor.allCases.map { ($0, $0.menuDisplayName) },
                             selection: Binding(
                                 get: { activeFlavor },
                                 set: { flavor in
@@ -196,6 +196,8 @@ public struct SettingsView: View {
                             .foregroundColor(BrutalTheme.muted)
                     }
                 }
+
+                autoGradeV2Card
 
                 BrutalCard("Workspace & Output Directory") {
                     VStack(alignment: .leading, spacing: 12) {
@@ -458,9 +460,236 @@ public struct SettingsView: View {
         .background(BrutalTheme.paper)
         .onAppear {
             app.refreshWorkDirListingsAsync()
+            app.roll.refreshLearnedTasteSummary()
             local.firmwareHistory = app.settingsStore.loadFirmwareHistory()
             reloadLogTail()
         }
+    }
+
+    private var autoGradeV2Card: some View {
+        let activeMood = app.settings.resolvedAutoGradeMoodMode
+        let activeBWGrade = app.settings.resolvedAutoGradeBWGrade
+        let taste = app.roll.learnedTasteSummary
+
+        return BrutalCard("Auto Grade V2") {
+            VStack(alignment: .leading, spacing: 12) {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("DEFAULT MOOD MODE")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+                    BrutalSegmentedControl(
+                        options: AutoGrade.MoodMode.uiCases.map { ($0, $0.displayName) },
+                        selection: Binding(
+                            get: { AutoGrade.MoodMode.uiCases.contains(activeMood) ? activeMood : .natural },
+                            set: { mood in
+                                app.settings.autoGradeMoodMode = mood.rawValue
+                                app.roll.setAutoGradeSettings(moodMode: mood)
+                                app.saveSettings()
+                            }
+                        ),
+                        compact: true
+                    )
+                }
+
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("DEFAULT B&W GRADE")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+                    BrutalSegmentedControl(
+                        options: BWGrade.allCases.map { ($0, $0.displayName) },
+                        selection: Binding(
+                            get: { activeBWGrade },
+                            set: { grade in
+                                app.settings.autoGradeBWGrade = grade.rawValue
+                                app.roll.setAutoGradeSettings(bwGrade: grade)
+                                app.saveSettings()
+                            }
+                        ),
+                        compact: true
+                    )
+                }
+
+                Rectangle()
+                    .fill(BrutalTheme.border.opacity(0.25))
+                    .frame(height: 1)
+
+                VStack(alignment: .leading, spacing: 8) {
+                    BrutalCheckbox(
+                        "Vision Semantics",
+                        subtitle: "faces, sky, foliage, horizon, auto-orient",
+                        isOn: Binding(
+                            get: { app.settings.autoGradeUseVision },
+                            set: { enabled in
+                                app.settings.autoGradeUseVision = enabled
+                                app.roll.setAutoGradeSettings(useVision: enabled)
+                                app.saveSettings()
+                            }
+                        )
+                    )
+                    BrutalCheckbox(
+                        "Lab Director (Apple Intelligence)",
+                        subtitle: "natural-language roll direction (⌘L)",
+                        isOn: Binding(
+                            get: { app.settings.autoGradeUseLabDirector },
+                            set: { enabled in
+                                app.settings.autoGradeUseLabDirector = enabled
+                                app.roll.setAutoGradeSettings(useLabDirector: enabled)
+                                app.saveSettings()
+                            }
+                        )
+                    )
+                    BrutalCheckbox(
+                        "3D Lab Look DNA",
+                        subtitle: "Frontier / Noritsu / Carmencita / ECN-2",
+                        isOn: Binding(
+                            get: { app.settings.autoGradeEnableLabLookDNA },
+                            set: { enabled in
+                                app.settings.autoGradeEnableLabLookDNA = enabled
+                                app.roll.setAutoGradeSettings(enableLabLookDNA: enabled)
+                                app.saveSettings()
+                            }
+                        )
+                    )
+                    BrutalCheckbox(
+                        "Personal Lab Tech Taste",
+                        subtitle: "learn per-stock offsets from tweaks",
+                        isOn: Binding(
+                            get: { app.settings.autoGradePersonalTasteEnabled },
+                            set: { enabled in
+                                app.settings.autoGradePersonalTasteEnabled = enabled
+                                app.roll.setAutoGradeSettings(personalTasteEnabled: enabled)
+                                app.saveSettings()
+                            }
+                        )
+                    )
+                }
+
+                Rectangle()
+                    .fill(BrutalTheme.border.opacity(0.25))
+                    .frame(height: 1)
+
+                // Learned taste summary card
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 8) {
+                        Text("LEARNED TASTE PROFILE")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(BrutalTheme.ink)
+
+                        tasteStatBadge("\(taste.totalSamples) sample\(taste.totalSamples == 1 ? "" : "s")")
+                        tasteStatBadge("\(taste.stockCount) stock\(taste.stockCount == 1 ? "" : "s")")
+
+                        Spacer()
+
+                        BrutalButton(
+                            "Reset Learned Taste",
+                            kind: .danger,
+                            disabled: taste.totalSamples == 0 && taste.stocks.isEmpty
+                        ) {
+                            app.roll.resetLearnedTasteProfile()
+                        }
+                    }
+
+                    Text(taste.globalBiasSummary)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(BrutalTheme.muted)
+
+                    if !taste.stocks.isEmpty {
+                        ScrollView(.horizontal, showsIndicators: true) {
+                            VStack(alignment: .leading, spacing: 0) {
+                                tasteTableHeader
+                                Rectangle()
+                                    .fill(BrutalTheme.border.opacity(0.55))
+                                    .frame(height: 1)
+                                ForEach(Array(taste.stocks.enumerated()), id: \.element.id) { idx, stock in
+                                    tasteTableRow(stock, zebra: idx.isMultiple(of: 2))
+                                }
+                            }
+                            .background(BrutalTheme.surface)
+                            .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
+                        }
+                    } else {
+                        Text("Fine-tune frames after Auto Grade to build per-stock colour, tone, Whites, and Blacks preferences.")
+                            .font(.system(size: 11))
+                            .foregroundColor(BrutalTheme.muted)
+                    }
+                }
+                .padding(10)
+                .background(BrutalTheme.surface2)
+                .overlay(
+                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                        .stroke(BrutalTheme.border, lineWidth: 1.5)
+                )
+            }
+        }
+    }
+
+    private func tasteStatBadge(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 9, weight: .bold, design: .monospaced))
+            .foregroundColor(BrutalTheme.ink)
+            .padding(.horizontal, 5)
+            .padding(.vertical, 2)
+            .background(BrutalTheme.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 2)
+                    .stroke(BrutalTheme.border, lineWidth: 1)
+            )
+    }
+
+    private var tasteTableHeader: some View {
+        HStack(spacing: 4) {
+            Text("STOCK").frame(width: 140, alignment: .leading)
+            Text("N").frame(width: 34, alignment: .trailing)
+            Text("R").frame(width: 44, alignment: .trailing)
+            Text("G").frame(width: 44, alignment: .trailing)
+            Text("B").frame(width: 44, alignment: .trailing)
+            Text("DENS").frame(width: 46, alignment: .trailing)
+            Text("CON").frame(width: 44, alignment: .trailing)
+            Text("SAT").frame(width: 40, alignment: .trailing)
+            Text("LT").frame(width: 44, alignment: .trailing)
+            Text("DK").frame(width: 44, alignment: .trailing)
+            Text("WH").frame(width: 44, alignment: .trailing)
+            Text("BK").frame(width: 44, alignment: .trailing)
+        }
+        .font(.system(size: 9.5, weight: .black, design: .monospaced))
+        .foregroundColor(BrutalTheme.muted)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(BrutalTheme.surface2)
+    }
+
+    private func tasteTableRow(_ stock: AutoGrade.LearnedStockTasteSummary, zebra: Bool) -> some View {
+        HStack(spacing: 4) {
+            Text(stock.displayName)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .frame(width: 140, alignment: .leading)
+            Text("\(stock.sampleCount)").frame(width: 34, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.redDelta)).frame(width: 44, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.greenDelta)).frame(width: 44, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.blueDelta)).frame(width: 44, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.brightnessDelta)).frame(width: 46, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.contrastDelta)).frame(width: 44, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.saturationDelta)).frame(width: 40, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.lightsDelta)).frame(width: 44, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.darksDelta)).frame(width: 44, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.whitesDelta)).frame(width: 44, alignment: .trailing)
+            Text(Self.formatTasteDelta(stock.blacksDelta)).frame(width: 44, alignment: .trailing)
+        }
+        .font(.system(size: 10, weight: .semibold, design: .monospaced))
+        .foregroundColor(BrutalTheme.ink)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 4)
+        .background(zebra ? BrutalTheme.surface : BrutalTheme.surface2.opacity(0.6))
+    }
+
+    private static func formatTasteDelta(_ value: Double) -> String {
+        guard value.isFinite, abs(value) >= 0.05 else { return "0" }
+        let roundedInt = value.rounded()
+        if abs(value - roundedInt) < 0.05 {
+            return String(format: "%+.0f", roundedInt)
+        }
+        return String(format: "%+.1f", value)
     }
 
     private func reloadLogTail() {
