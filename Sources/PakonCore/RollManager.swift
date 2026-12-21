@@ -790,9 +790,30 @@ public final class RollManager: ObservableObject {
         sidecarStore.flushAsync()
     }
 
-    /// Prepares the sidecar store to be flushed synchronously on a quit teardown queue.
+    /// Prepares the sidecar store to be flushed synchronously on a quit teardown queue,
+    /// committing any uncommitted box edits and cancelling in-flight prescan/export jobs.
     public func prepareSidecarFlushOnQuit() {
-        // SidecarStore already tracks pending edits/crops continuously; flushAndWait drains safely.
+        if boxesDirty {
+            persistBoxes()
+        }
+        prescanCancelFlag?.value = true
+        exportCancelFlag?.value = true
+    }
+
+    /// True while a prescan/reframe job or export job is active.
+    public var hasActiveRollJob: Bool {
+        isBusy || export.isExporting
+    }
+
+    /// Enqueues a barrier onto the serial `rollJobQueue` and waits up to `timeout` seconds.
+    /// Returns `true` if all prior roll jobs finished before the deadline, `false` on timeout.
+    @discardableResult
+    nonisolated public func waitForRollJobs(timeout: TimeInterval = 5.0) -> Bool {
+        let sem = DispatchSemaphore(value: 0)
+        rollJobQueue.async {
+            sem.signal()
+        }
+        return sem.wait(timeout: .now() + timeout) == .success
     }
 
     @discardableResult

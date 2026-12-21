@@ -2022,4 +2022,75 @@ struct CoreModernizationTests {
         let entries = try fm.contentsOfDirectory(atPath: exportRoot.path)
         #expect(!entries.contains(where: { $0.contains(".staging.") }))
     }
+
+    @MainActor
+    @Test("prepareSidecarFlushOnQuit commits dirty boxes, cancels active flags, and waitForRollJobs drains or times out cleanly")
+    func quitFlushCommitsDirtyBoxesAndDrainsRollJobQueue() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-quit-drain")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("dirty-boxes.raw")
+        try Data(repeating: 0, count: 64).write(to: rawURL)
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+                ir: false,
+                rows: 400,
+                cols: 200,
+                previewScale: 1,
+                previewRows: 400,
+                previewCols: 200,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[10, 5, 190, 195]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 20, c0: 10, r1: 210, c1: 190)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:]
+        )
+
+        // 1. Dirty boxes are committed on prepareSidecarFlushOnQuit() + flush, and boxesDirty is cleared
+        roll.boxesDirty = true
+        let prescanFlag = AtomicFlag()
+        let exportFlag = AtomicFlag()
+        roll.prescanCancelFlag = prescanFlag
+        roll.exportCancelFlag = exportFlag
+
+        roll.prepareSidecarFlushOnQuit()
+        #expect(!roll.boxesDirty)
+        #expect(prescanFlag.value == true)
+        #expect(exportFlag.value == true)
+
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+        let snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        let crops = try #require(snap.dict(for: .crops))
+        #expect(crops["rows"] as? Int == 400)
+        #expect(crops["cols"] as? Int == 200)
+        #expect((crops["boxes"] as? [[Int]]) == [[20, 10, 210, 190]])
+
+        // 2. waitForRollJobs waits for an in-flight rollJobQueue task and returns true
+        let gate = AsyncGate()
+        let finished = AtomicFlag()
+        roll.rollJobQueue.async {
+            gate.wait()
+            finished.value = true
+        }
+        #expect(gate.waitUntilEntered(timeout: 2.0))
+
+        // 3. While blocked on gate, waitForRollJobs returns false on timeout without hanging
+        #expect(!roll.waitForRollJobs(timeout: 0.05))
+        #expect(!finished.value)
+
+        // 4. After releasing the gate, waitForRollJobs returns true once the job finishes
+        gate.release()
+        #expect(roll.waitForRollJobs(timeout: 2.0))
+        #expect(finished.value)
+    }
 }

@@ -104,19 +104,26 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         }
         app.scanner.stopMonitoring()
         removeSleepObserver()
+        app.roll.prepareSidecarFlushOnQuit()
+        let roll = app.roll
+        let needsRollDrain = roll.hasActiveRollJob
         let tempDir = app.paths.tempDir
-        let sidecarStore = app.roll.sidecarStore
-        let tasteStore = app.roll.tasteProfileStore
+        let sidecarStore = roll.sidecarStore
+        let tasteStore = roll.tasteProfileStore
         if let group = app.scanner.beginTeardownWait() {
             AppLogger.shared.warn("waiting up to 120s for hardware teardown on quit", category: "app")
             app.isQuittingHardwareTeardown = true
-            app.roll.prepareSidecarFlushOnQuit()
             let queue = DispatchQueue(label: "pakon.quit.teardown")
             queue.async {
+                let rollDrained = roll.waitForRollJobs(timeout: 5.0)
                 _ = sidecarStore.flushAndWait(timeout: 2.0)
                 tasteStore.flushPersistence()
                 _ = group.wait(timeout: .now() + 120.0)
-                AppPaths.clearTempDir(tempDir, full: true)
+                if rollDrained {
+                    AppPaths.clearTempDir(tempDir, full: true)
+                } else {
+                    AppLogger.shared.warn("rollJobQueue did not drain within 5.0s; skipping tempDir cleanup on quit", category: "app")
+                }
                 AppLogger.shared.info("hardware teardown finished; terminating", category: "app")
                 AppLogger.shared.flush()
                 DispatchQueue.main.async {
@@ -126,9 +133,34 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
             }
             return .terminateLater
         }
-        _ = app.roll.flushPendingSidecarWritesAndWait(timeout: 2.0)
+        if needsRollDrain {
+            AppLogger.shared.warn("waiting up to 5s for active roll job drain on quit", category: "app")
+            let queue = DispatchQueue(label: "pakon.quit.roll-drain")
+            queue.async {
+                let rollDrained = roll.waitForRollJobs(timeout: 5.0)
+                _ = sidecarStore.flushAndWait(timeout: 2.0)
+                tasteStore.flushPersistence()
+                if rollDrained {
+                    AppPaths.clearTempDir(tempDir, full: true)
+                } else {
+                    AppLogger.shared.warn("rollJobQueue did not drain within 5.0s; skipping tempDir cleanup on quit", category: "app")
+                }
+                AppLogger.shared.info("roll job drain finished; terminating", category: "app")
+                AppLogger.shared.flush()
+                DispatchQueue.main.async {
+                    NSApp.reply(toApplicationShouldTerminate: true)
+                }
+            }
+            return .terminateLater
+        }
+        let rollDrained = roll.waitForRollJobs(timeout: 1.0)
+        _ = sidecarStore.flushAndWait(timeout: 2.0)
         tasteStore.flushPersistence()
-        AppPaths.clearTempDir(tempDir, full: true)
+        if rollDrained {
+            AppPaths.clearTempDir(tempDir, full: true)
+        } else {
+            AppLogger.shared.warn("rollJobQueue did not drain within 1.0s; skipping tempDir cleanup on quit", category: "app")
+        }
         AppLogger.shared.info("terminating cleanly", category: "app")
         AppLogger.shared.flush()
         return .terminateNow
