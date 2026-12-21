@@ -5,6 +5,30 @@ import PakonImageCore
 public final class MetalEngine {
     public static let shared: MetalEngine? = MetalEngine()
 
+    public static let allKernelNames: [String] = [
+        "decodeFlatFieldKernel",
+        "renderOemKernel",
+        "rpdBaseKernel",
+        "rpdPostStageKernel",
+        "rpdPostStageF3Kernel",
+        "rpdF3ToF4AdjKernel",
+        "unsharpAndLutKernel",
+        "renderSlideKernel",
+        "renderSlideToF4Kernel",
+        "applyLut3DKernel",
+        "nraStarKernel",
+        "ebpGainGammaKernel",
+        "iceDensityGateF32Kernel",
+        "iceDensityGateU16Kernel",
+        "iceConfidenceAndWeightKernel",
+        "iceDecideMaskKernel",
+        "iceLevel0Kernel",
+        "iceLevel1Kernel",
+        "iceLevel2TentKernel",
+        "iceRebuildF32Kernel",
+        "iceRebuildU16Kernel",
+    ]
+
     public let device: MTLDevice
     private let queue: MTLCommandQueue
     private let library: MTLLibrary
@@ -12,12 +36,13 @@ public final class MetalEngine {
     private var psoCache: [String: MTLComputePipelineState] = [:]
 
     private let dummyBuf: MTLBuffer
+    public var dummyBuffer: MTLBuffer { dummyBuf }
     private let cacheLock = NSLock()
-    private var lutCache: [(storage: [Float], ptr: UnsafePointer<Float>, buf: MTLBuffer)] = []
-    private var tableCache: [(storage: [SIMD4<Float>], ptr: UnsafePointer<SIMD4<Float>>, n: Int, buf: MTLBuffer)] = []
-    private var nraSigmaCache: [(storage: [[Int16]], p0: UnsafePointer<Int16>, p1: UnsafePointer<Int16>, p2: UnsafePointer<Int16>, buf: MTLBuffer)] = []
-    private var u16LutCache: [(storage: [Float], ptr: UnsafePointer<Float>, buf: MTLBuffer)] = []
-    private var d2fLutCache: [(storage: [Double], ptr: UnsafePointer<Double>, buf: MTLBuffer)] = []
+    private var lutCache: [(storage: [Float], digest: UInt64, buf: MTLBuffer)] = []
+    private var tableCache: [(storage: [SIMD4<Float>], digest: UInt64, n: Int, buf: MTLBuffer)] = []
+    private var nraSigmaCache: [(storage: [[Int16]], digest: UInt64, buf: MTLBuffer)] = []
+    private var u16LutCache: [(storage: [Float], digest: UInt64, buf: MTLBuffer)] = []
+    private var d2fLutCache: [(storage: [Double], digest: UInt64, buf: MTLBuffer)] = []
 
     private let bufPoolLock = NSLock()
     private var sharedPool: [MTLBuffer] = []
@@ -33,17 +58,57 @@ public final class MetalEngine {
         return UInt32((num / den) + 1)
     }
 
-    private final class IceScratch {
-        let capacity: Int
-        let lvPL3: MTLBuffer    // float4 * cap (g, d0, d1, d2)
-        let wBuf: MTLBuffer     // float * cap
-        let wPackBuf: MTLBuffer // float4 * cap (w*g, w*d0, w*d1, w*d2)
-        let maskBuf: MTLBuffer  // uchar * cap
-        let lvPL0: MTLBuffer    // float4 * cap (lvP0, lvL0[0..2])
-        let lvPL1: MTLBuffer    // float4 * cap (lvP1, lvL1[0..2])
-        let lvPL2: MTLBuffer    // float4 * cap (lvP2, lvL2[0..2])
-        let c1Buf: MTLBuffer    // float * cap
-        let c2Buf: MTLBuffer    // float * cap
+    private static func contentDigest(_ bytes: UnsafeRawBufferPointer) -> UInt64 {
+        var h: UInt64 = 0xcbf29ce484222325
+        let prime: UInt64 = 0x100000001b3
+        let count = bytes.count
+        h ^= UInt64(bitPattern: Int64(count))
+        h = h &* prime
+        guard count > 0 else { return h }
+        let wordCount = count / 8
+        let stride = max(1, wordCount / 512)
+        var i = 0
+        while i < wordCount {
+            h ^= bytes.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self)
+            h = h &* prime
+            i += stride
+        }
+        let remStart = wordCount * 8
+        if remStart < count {
+            for idx in remStart..<count {
+                h ^= UInt64(bytes[idx])
+                h = h &* prime
+            }
+        }
+        h ^= UInt64(bytes[0])
+        h = h &* prime
+        h ^= UInt64(bytes[count - 1])
+        h = h &* prime
+        return h
+    }
+
+    private static func bytesEqual<T>(_ a: [T], _ b: [T]) -> Bool {
+        guard a.count == b.count else { return false }
+        let n = a.count * MemoryLayout<T>.stride
+        guard n > 0 else { return true }
+        return a.withUnsafeBytes { ab in
+            b.withUnsafeBytes { bb in
+                memcmp(ab.baseAddress!, bb.baseAddress!, n) == 0
+            }
+        }
+    }
+
+    public final class IceScratch {
+        public let capacity: Int
+        public let lvPL3: MTLBuffer    // float4 * cap (g, d0, d1, d2)
+        public let wBuf: MTLBuffer     // float * cap
+        public let wPackBuf: MTLBuffer // float4 * cap (w*g, w*d0, w*d1, w*d2)
+        public let maskBuf: MTLBuffer  // uchar * cap
+        public let lvPL0: MTLBuffer    // float4 * cap (lvP0, lvL0[0..2])
+        public let lvPL1: MTLBuffer    // float4 * cap (lvP1, lvL1[0..2])
+        public let lvPL2: MTLBuffer    // float4 * cap (lvP2, lvL2[0..2])
+        public let c1Buf: MTLBuffer    // float * cap
+        public let c2Buf: MTLBuffer    // float * cap
 
         init?(device: MTLDevice, capacity n: Int) {
             let f4 = n * 16
@@ -90,7 +155,19 @@ public final class MetalEngine {
         }
     }
 
-    private func pso(_ name: String) -> MTLComputePipelineState? {
+    public func makeCommandBuffer() -> MTLCommandBuffer? {
+        queue.makeCommandBuffer()
+    }
+
+    public func iceSemaphoreWait() {
+        iceSemaphore.wait()
+    }
+
+    public func iceSemaphoreSignal() {
+        iceSemaphore.signal()
+    }
+
+    public func pso(_ name: String) -> MTLComputePipelineState? {
         psoLock.lock()
         if let cached = psoCache[name] {
             psoLock.unlock()
@@ -107,7 +184,7 @@ public final class MetalEngine {
         return state
     }
 
-    private func acquireBuffer(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
+    public func acquireBuffer(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
         guard minLength > 0 else { return nil }
         let unit = 256 * 1024
         let rounded = ((minLength + unit - 1) / unit) * unit
@@ -129,7 +206,7 @@ public final class MetalEngine {
         return device.makeBuffer(length: rounded, options: privateStorage ? .storageModePrivate : .storageModeShared)
     }
 
-    private func releaseBuffer(_ buf: MTLBuffer, privateStorage: Bool) {
+    public func releaseBuffer(_ buf: MTLBuffer, privateStorage: Bool) {
         bufPoolLock.lock()
         if privateStorage {
             if privatePool.count < 6 { privatePool.append(buf) }
@@ -139,11 +216,11 @@ public final class MetalEngine {
         bufPoolLock.unlock()
     }
 
-    private func cachedFloatBuffer(_ values: [Float]) -> MTLBuffer? {
-        guard !values.isEmpty, let ptr = values.withUnsafeBufferPointer({ $0.baseAddress }) else { return nil }
-        let count = values.count
+    public func cachedFloatBuffer(_ values: [Float]) -> MTLBuffer? {
+        guard !values.isEmpty else { return nil }
+        let digest = values.withUnsafeBytes { Self.contentDigest($0) }
         cacheLock.lock()
-        for entry in u16LutCache where entry.ptr == ptr && entry.storage.count == count {
+        for entry in u16LutCache where entry.digest == digest && Self.bytesEqual(entry.storage, values) {
             let buf = entry.buf
             cacheLock.unlock()
             return buf
@@ -151,19 +228,19 @@ public final class MetalEngine {
         cacheLock.unlock()
         guard let buf = makeBuffer(values) else { return nil }
         cacheLock.lock()
-        if !u16LutCache.contains(where: { $0.ptr == ptr && $0.storage.count == count }) {
+        if !u16LutCache.contains(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
             if u16LutCache.count >= 8 { u16LutCache.removeFirst() }
-            u16LutCache.append((storage: values, ptr: ptr, buf: buf))
+            u16LutCache.append((storage: values, digest: digest, buf: buf))
         }
         cacheLock.unlock()
         return buf
     }
 
-    private func cachedDoubleAsFloatBuffer(_ values: [Double]) -> MTLBuffer? {
-        guard !values.isEmpty, let ptr = values.withUnsafeBufferPointer({ $0.baseAddress }) else { return nil }
-        let count = values.count
+    public func cachedDoubleAsFloatBuffer(_ values: [Double]) -> MTLBuffer? {
+        guard !values.isEmpty else { return nil }
+        let digest = values.withUnsafeBytes { Self.contentDigest($0) }
         cacheLock.lock()
-        for entry in d2fLutCache where entry.ptr == ptr && entry.storage.count == count {
+        for entry in d2fLutCache where entry.digest == digest && Self.bytesEqual(entry.storage, values) {
             let buf = entry.buf
             cacheLock.unlock()
             return buf
@@ -172,26 +249,26 @@ public final class MetalEngine {
         let floats = values.map { Float($0) }
         guard let buf = makeBuffer(floats) else { return nil }
         cacheLock.lock()
-        if !d2fLutCache.contains(where: { $0.ptr == ptr && $0.storage.count == count }) {
+        if !d2fLutCache.contains(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
             if d2fLutCache.count >= 12 { d2fLutCache.removeFirst() }
-            d2fLutCache.append((storage: values, ptr: ptr, buf: buf))
+            d2fLutCache.append((storage: values, digest: digest, buf: buf))
         }
         cacheLock.unlock()
         return buf
     }
 
-    private func makeBuffer<T>(_ array: [T]) -> MTLBuffer? {
+    public func makeBuffer<T>(_ array: [T]) -> MTLBuffer? {
         guard !array.isEmpty else { return nil }
         return array.withUnsafeBytes { raw in
             device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
         }
     }
 
-    private func cachedLutBuffer(_ lut: [Float]) -> MTLBuffer? {
-        guard !lut.isEmpty, let ptr = lut.withUnsafeBufferPointer({ $0.baseAddress }) else { return nil }
-        let count = lut.count
+    public func cachedLutBuffer(_ lut: [Float]) -> MTLBuffer? {
+        guard !lut.isEmpty else { return nil }
+        let digest = lut.withUnsafeBytes { Self.contentDigest($0) }
         cacheLock.lock()
-        for entry in lutCache where entry.ptr == ptr && entry.storage.count == count {
+        for entry in lutCache where entry.digest == digest && Self.bytesEqual(entry.storage, lut) {
             let buf = entry.buf
             cacheLock.unlock()
             return buf
@@ -200,20 +277,21 @@ public final class MetalEngine {
 
         guard let buf = makeBuffer(lut) else { return nil }
         cacheLock.lock()
-        if !lutCache.contains(where: { $0.ptr == ptr && $0.storage.count == count }) {
+        if !lutCache.contains(where: { $0.digest == digest && Self.bytesEqual($0.storage, lut) }) {
             if lutCache.count >= 4 { lutCache.removeFirst() }
-            lutCache.append((storage: lut, ptr: ptr, buf: buf))
+            lutCache.append((storage: lut, digest: digest, buf: buf))
         }
         cacheLock.unlock()
         return buf
     }
 
-    private func cachedTableBuffer(_ table: Table3D) -> MTLBuffer? {
+    public func cachedTableBuffer(_ table: Table3D) -> MTLBuffer? {
         let d4 = table.data4
-        guard !d4.isEmpty, let ptr = d4.withUnsafeBufferPointer({ $0.baseAddress }) else { return nil }
+        guard !d4.isEmpty else { return nil }
         let n = table.n
+        let digest = d4.withUnsafeBytes { Self.contentDigest($0) }
         cacheLock.lock()
-        for entry in tableCache where entry.ptr == ptr && entry.n == n {
+        for entry in tableCache where entry.n == n && entry.digest == digest && Self.bytesEqual(entry.storage, d4) {
             let buf = entry.buf
             cacheLock.unlock()
             return buf
@@ -222,9 +300,9 @@ public final class MetalEngine {
 
         guard let buf = makeBuffer(d4) else { return nil }
         cacheLock.lock()
-        if !tableCache.contains(where: { $0.ptr == ptr && $0.n == n }) {
+        if !tableCache.contains(where: { $0.n == n && $0.digest == digest && Self.bytesEqual($0.storage, d4) }) {
             if tableCache.count >= 8 { tableCache.removeFirst() }
-            tableCache.append((storage: d4, ptr: ptr, n: n, buf: buf))
+            tableCache.append((storage: d4, digest: digest, n: n, buf: buf))
         }
         cacheLock.unlock()
         return buf
@@ -232,14 +310,16 @@ public final class MetalEngine {
 
     private func cachedNraSigmaBuffer(_ sigma: [[Int16]]) -> MTLBuffer? {
         guard sigma.count == 3,
-              sigma[0].count >= 4096, sigma[1].count >= 4096, sigma[2].count >= 4096,
-              let p0 = sigma[0].withUnsafeBufferPointer({ $0.baseAddress }),
-              let p1 = sigma[1].withUnsafeBufferPointer({ $0.baseAddress }),
-              let p2 = sigma[2].withUnsafeBufferPointer({ $0.baseAddress }) else {
+              sigma[0].count >= 4096, sigma[1].count >= 4096, sigma[2].count >= 4096 else {
             return nil
         }
+        var digest: UInt64 = 0xcbf29ce484222325
+        for c in 0..<3 {
+            let d = sigma[c].withUnsafeBytes { Self.contentDigest($0) }
+            digest = (digest ^ d) &* 0x100000001b3
+        }
         cacheLock.lock()
-        for entry in nraSigmaCache where entry.p0 == p0 && entry.p1 == p1 && entry.p2 == p2 {
+        for entry in nraSigmaCache where entry.digest == digest && entry.storage == sigma {
             let buf = entry.buf
             cacheLock.unlock()
             return buf
@@ -254,15 +334,15 @@ public final class MetalEngine {
             }
         }
         cacheLock.lock()
-        if !nraSigmaCache.contains(where: { $0.p0 == p0 && $0.p1 == p1 && $0.p2 == p2 }) {
+        if !nraSigmaCache.contains(where: { $0.digest == digest && $0.storage == sigma }) {
             if nraSigmaCache.count >= 4 { nraSigmaCache.removeFirst() }
-            nraSigmaCache.append((storage: sigma, p0: p0, p1: p1, p2: p2, buf: buf))
+            nraSigmaCache.append((storage: sigma, digest: digest, buf: buf))
         }
         cacheLock.unlock()
         return buf
     }
 
-    private func acquireIceScratch(pixelCount n: Int) -> IceScratch? {
+    public func acquireIceScratch(pixelCount n: Int) -> IceScratch? {
         let unit = 512 * 1024
         let roundedCap = ((n + unit - 1) / unit) * unit
         icePoolLock.lock()
@@ -278,7 +358,7 @@ public final class MetalEngine {
         return IceScratch(device: device, capacity: roundedCap)
     }
 
-    private func releaseIceScratch(_ scratch: IceScratch) {
+    public func releaseIceScratch(_ scratch: IceScratch) {
         icePoolLock.lock()
         if icePool.count < 2 {
             icePool.append(scratch)
@@ -308,7 +388,7 @@ public final class MetalEngine {
         cacheLock.unlock()
     }
 
-    private func dispatch1D(_ pso: MTLComputePipelineState, count: Int, encode: (MTLComputeCommandEncoder) -> Void) -> Bool {
+    public func dispatch1D(_ pso: MTLComputePipelineState, count: Int, encode: (MTLComputeCommandEncoder) -> Void) -> Bool {
         guard count > 0,
               let cb = queue.makeCommandBuffer(),
               let enc = cb.makeComputeCommandEncoder() else { return false }
@@ -400,15 +480,26 @@ public final class MetalEngine {
         var sh0: Float; var sh1: Float; var sh2: Float
     }
 
-    private struct UnsharpLutUniforms {
-        var w: UInt32
-        var h: UInt32
-        var tableN: UInt32
-        var grey: UInt32
-        var sharp: Float
-        var _pad0: Float
-        var _pad1: Float
-        var _pad2: Float
+    public struct UnsharpLutUniforms {
+        public var w: UInt32
+        public var h: UInt32
+        public var tableN: UInt32
+        public var grey: UInt32
+        public var sharp: Float
+        public var _pad0: Float
+        public var _pad1: Float
+        public var _pad2: Float
+
+        public init(w: UInt32, h: UInt32, tableN: UInt32, grey: UInt32, sharp: Float, _pad0: Float = 0, _pad1: Float = 0, _pad2: Float = 0) {
+            self.w = w
+            self.h = h
+            self.tableN = tableN
+            self.grey = grey
+            self.sharp = sharp
+            self._pad0 = _pad0
+            self._pad1 = _pad1
+            self._pad2 = _pad2
+        }
     }
 
     private struct NraUniforms {
@@ -416,7 +507,7 @@ public final class MetalEngine {
         var h: UInt32
     }
 
-    private func packMatrix(_ matrix: Matrix3x10) -> (flat: [Float], isLinear: Bool) {
+    public func packMatrix(_ matrix: Matrix3x10) -> (flat: [Float], isLinear: Bool) {
         var flatMat = [Float](repeating: 0, count: 30)
         var isLinear = true
         for c in 0..<3 {
@@ -965,151 +1056,6 @@ public final class MetalEngine {
         return ImageU16(rows: h, cols: w, channels: 3, data: outData)
     }
 
-    public func renderSlide(
-        rgb: ImageU16,
-        slidePath sp: SlidePath,
-        densityLut: [Float],
-        flare: [Float]?,
-        adj: Adjust?,
-        table: Table3D
-    ) -> ImageU16? {
-        let h = rgb.rows, w = rgb.cols
-        let count = w * h
-        let n3 = count * 3
-        let u16Bytes = n3 * 2
-        let f4Bytes = count * 16
-        let sharp = adj?.sharpAmount ?? 0
-        guard let slidePSO = pso(sharp > 0 ? "renderSlideToF4Kernel" : "renderSlideKernel"),
-              w > 0, h > 0, rgb.channels == 3, rgb.data.count == n3,
-              densityLut.count >= 65536,
-              table.n >= 2, table.data4.count == table.n * table.n * table.n,
-              let imgBuf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
-              let dLutBuf = cachedFloatBuffer(densityLut),
-              let in0 = cachedDoubleAsFloatBuffer(sp.link.inp[0]),
-              let in1 = cachedDoubleAsFloatBuffer(sp.link.inp[1]),
-              let in2 = cachedDoubleAsFloatBuffer(sp.link.inp[2]),
-              let clutBuf = cachedTableBuffer(sp.link.clut),
-              let out0 = cachedDoubleAsFloatBuffer(sp.link.outp[0]),
-              let out1 = cachedDoubleAsFloatBuffer(sp.link.outp[1]),
-              let out2 = cachedDoubleAsFloatBuffer(sp.link.outp[2]),
-              let tblBuf = cachedTableBuffer(table) else {
-            return nil
-        }
-        defer { releaseBuffer(imgBuf, privateStorage: false) }
-
-        var f4Buf: MTLBuffer?
-        var unsharpPSO: MTLComputePipelineState?
-        if sharp > 0 {
-            guard let uPSO = pso("unsharpAndLutKernel"),
-                  let fBuf = acquireBuffer(minLength: f4Bytes, privateStorage: true) else {
-                return nil
-            }
-            unsharpPSO = uPSO
-            f4Buf = fBuf
-        }
-        defer {
-            if let f = f4Buf { releaseBuffer(f, privateStorage: true) }
-        }
-
-        struct SlideUniforms {
-            var w: UInt32
-            var h: UInt32
-            var clutN: UInt32
-            var tblN: UInt32
-            var inNm1_0: UInt32; var inNm1_1: UInt32; var inNm1_2: UInt32
-            var outNm1_0: UInt32; var outNm1_1: UInt32; var outNm1_2: UInt32
-            var hasContrast: UInt32
-            var hasOff: UInt32
-            var flare0: Float; var flare1: Float; var flare2: Float
-            var ck: Float
-            var pivot: Float
-            var off0: Float; var off1: Float; var off2: Float
-            var hasZone: UInt32
-            var _padZone: UInt32
-            var zoneLights: Float; var zoneDarks: Float
-            var zoneWhites: Float; var zoneBlacks: Float
-            var hi0: Float; var hi1: Float; var hi2: Float
-            var sh0: Float; var sh1: Float; var sh2: Float
-        }
-
-        let off = adj?.offsets ?? (0, 0, 0)
-        let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
-        let zone = adj?.zoneAdjust ?? .zero
-        let contrast = adj?.contrast ?? 0
-        let ck = Float(1000.0 + Double(contrast) / 2.0) * 0.001
-        let (flatMat, _) = packMatrix(sp.posMatrix)
-        var uni = SlideUniforms(
-            w: UInt32(w), h: UInt32(h),
-            clutN: UInt32(sp.link.clut.n), tblN: UInt32(table.n),
-            inNm1_0: UInt32(sp.link.inp[0].count - 1),
-            inNm1_1: UInt32(sp.link.inp[1].count - 1),
-            inNm1_2: UInt32(sp.link.inp[2].count - 1),
-            outNm1_0: UInt32(sp.link.outp[0].count - 1),
-            outNm1_1: UInt32(sp.link.outp[1].count - 1),
-            outNm1_2: UInt32(sp.link.outp[2].count - 1),
-            hasContrast: contrast != 0 ? 1 : 0,
-            hasOff: hasOff ? 1 : 0,
-            flare0: flare?[0] ?? 0, flare1: flare?[1] ?? 0, flare2: flare?[2] ?? 0,
-            ck: ck, pivot: Colour.contrastPivot,
-            off0: off.0, off1: off.1, off2: off.2,
-            hasZone: zone.isActive ? 1 : 0,
-            _padZone: 0,
-            zoneLights: zone.lights, zoneDarks: zone.darks,
-            zoneWhites: zone.whites, zoneBlacks: zone.blacks,
-            hi0: zone.hi0, hi1: zone.hi1, hi2: zone.hi2,
-            sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
-        )
-
-        rgb.data.withUnsafeBytes { raw in
-            _ = memcpy(imgBuf.contents(), raw.baseAddress!, u16Bytes)
-        }
-
-        guard let cb = queue.makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else { return nil }
-        let grid2D = MTLSize(width: w, height: h, depth: 1)
-        let tg2D = MTLSize(width: 16, height: 16, depth: 1)
-        enc.setComputePipelineState(slidePSO)
-        enc.setBuffer(imgBuf, offset: 0, index: 0)
-        enc.setBuffer(dLutBuf, offset: 0, index: 1)
-        enc.setBuffer(in0, offset: 0, index: 2)
-        enc.setBuffer(in1, offset: 0, index: 3)
-        enc.setBuffer(in2, offset: 0, index: 4)
-        enc.setBuffer(clutBuf, offset: 0, index: 5)
-        enc.setBuffer(out0, offset: 0, index: 6)
-        enc.setBuffer(out1, offset: 0, index: 7)
-        enc.setBuffer(out2, offset: 0, index: 8)
-        enc.setBuffer(f4Buf ?? tblBuf, offset: 0, index: 9)
-        flatMat.withUnsafeBytes { raw in enc.setBytes(raw.baseAddress!, length: raw.count, index: 10) }
-        enc.setBytes(&uni, length: MemoryLayout<SlideUniforms>.stride, index: 11)
-        enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
-
-        if let uPSO = unsharpPSO, let fBuf = f4Buf {
-            var uUni = UnsharpLutUniforms(
-                w: UInt32(w), h: UInt32(h), tableN: UInt32(table.n),
-                grey: 0, sharp: sharp, _pad0: 0, _pad1: 0, _pad2: 0
-            )
-            let tgCount = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
-            enc.setComputePipelineState(uPSO)
-            enc.setBuffer(fBuf, offset: 0, index: 0)
-            enc.setBuffer(imgBuf, offset: 0, index: 1)
-            enc.setBuffer(tblBuf, offset: 0, index: 2)
-            enc.setBytes(&uUni, length: MemoryLayout<UnsharpLutUniforms>.stride, index: 3)
-            enc.dispatchThreadgroups(tgCount, threadsPerThreadgroup: tg2D)
-        }
-
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        guard cb.status == .completed else { return nil }
-
-        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
-            let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
-            _ = memcpy(dst.baseAddress!, ptr, u16Bytes)
-            initializedCount = n3
-        }
-        return ImageU16(rows: h, cols: w, channels: 3, data: outData)
-    }
-
     public func applyTable3DU16(_ img: inout ImageU16, table: Table3D) -> Bool {
         let count = img.rows * img.cols
         let n3 = count * 3
@@ -1178,394 +1124,6 @@ public final class MetalEngine {
             _ = memcpy(dst.baseAddress!, ptr, byteCount)
         }
         return true
-    }
-
-    public func applyEbpGainGamma(f: inout EbpFPlanes, params p: HqParams, lossModel: Bool) -> Bool {
-        let count = f.w * f.h
-        let fBytes = count * 4
-        guard let ebpGainGammaPSO = pso("ebpGainGammaKernel"),
-              f.w > 0, f.h > 0, f.p.count == 3,
-              f.p[0].count == count, f.p[1].count == count, f.p[2].count == count,
-              let rBuf = acquireBuffer(minLength: fBytes, privateStorage: false),
-              let gBuf = acquireBuffer(minLength: fBytes, privateStorage: false),
-              let bBuf = acquireBuffer(minLength: fBytes, privateStorage: false) else {
-            return false
-        }
-        defer {
-            releaseBuffer(rBuf, privateStorage: false)
-            releaseBuffer(gBuf, privateStorage: false)
-            releaseBuffer(bBuf, privateStorage: false)
-        }
-        f.p[0].withUnsafeBytes { _ = memcpy(rBuf.contents(), $0.baseAddress!, fBytes) }
-        f.p[1].withUnsafeBytes { _ = memcpy(gBuf.contents(), $0.baseAddress!, fBytes) }
-        f.p[2].withUnsafeBytes { _ = memcpy(bBuf.contents(), $0.baseAddress!, fBytes) }
-        struct EbpUniforms {
-            var count: UInt32
-            var hasKnee: UInt32
-            var shrink: UInt32
-            var off0: Float, off1: Float, off2: Float
-            var s0: Float, s1: Float, s2: Float
-            var l2: Float, h2: Float, tl: Float, th: Float, k1: Float, k2: Float
-            var p: Float
-            var gamma: Float
-        }
-        let kn = p.gain.knee ?? [0, 0, 0, 0, 1, 1]
-        var uni = EbpUniforms(
-            count: UInt32(count),
-            hasKnee: p.gain.knee != nil ? 1 : 0,
-            shrink: lossModel ? 1 : 0,
-            off0: Float(p.gain.off[0]), off1: Float(p.gain.off[1]), off2: Float(p.gain.off[2]),
-            s0: Float(p.gain.s[0]), s1: Float(p.gain.s[1]), s2: Float(p.gain.s[2]),
-            l2: Float(kn[0]), h2: Float(kn[1]), tl: Float(kn[2]), th: Float(kn[3]), k1: Float(kn[4]), k2: Float(kn[5]),
-            p: Float(p.gain.p),
-            gamma: Float(p.gamma)
-        )
-        guard dispatch1D(ebpGainGammaPSO, count: count, encode: { enc in
-            enc.setBuffer(rBuf, offset: 0, index: 0)
-            enc.setBuffer(gBuf, offset: 0, index: 1)
-            enc.setBuffer(bBuf, offset: 0, index: 2)
-            enc.setBytes(&uni, length: MemoryLayout<EbpUniforms>.stride, index: 3)
-        }) else { return false }
-
-        for (c, buf) in [rBuf, gBuf, bBuf].enumerated() {
-            let ptr = buf.contents().bindMemory(to: Float.self, capacity: count)
-            f.p[c].withUnsafeMutableBufferPointer { dst in
-                _ = memcpy(dst.baseAddress!, ptr, count * 4)
-            }
-        }
-        return true
-    }
-
-    private func runICEPipeline(
-        w: Int,
-        h: Int,
-        params p: ICE.IceParams,
-        rgbBuf: MTLBuffer,
-        irBuf: MTLBuffer,
-        isU16: Bool,
-        needMask: Bool = true
-    ) -> [Bool]? {
-        let n = w * h
-        iceSemaphore.wait()
-        defer { iceSemaphore.signal() }
-
-        guard let scratch = acquireIceScratch(pixelCount: n) else { return nil }
-        defer { releaseIceScratch(scratch) }
-
-        let colExtraBuf: MTLBuffer
-        if !p.colExtra.isEmpty {
-            guard let cb = makeBuffer(p.colExtra) else { return nil }
-            colExtraBuf = cb
-        } else {
-            colExtraBuf = dummyBuf
-        }
-
-        let doneBuf: MTLBuffer
-        if needMask {
-            guard let db = device.makeBuffer(length: n, options: .storageModeShared) else { return nil }
-            doneBuf = db
-        } else {
-            doneBuf = dummyBuf
-        }
-        guard let cb = queue.makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
-            return nil
-        }
-
-        struct IceGateUniforms {
-            var count: UInt32
-            var c: Float
-            var den: Float
-            var theta: Float
-        }
-        struct IceConfUniforms {
-            var w: UInt32
-            var h: UInt32
-            var min3: UInt32
-            var colExtraLen: UInt32
-            var rampBias: Float
-            var rampS: Float
-        }
-        struct IceMaskUniforms {
-            var w: UInt32
-            var h: UInt32
-            var phi: Float
-        }
-        struct IceDimUniforms {
-            var w: UInt32
-            var h: UInt32
-        }
-        struct IceRebuildUniforms {
-            var w: UInt32
-            var h: UInt32
-            var crossBeta: UInt32
-            var writeDone: UInt32
-            var irRef: Float
-            var etaLo: Float
-            var etaHi: Float
-        }
-
-        var gUni = IceGateUniforms(count: UInt32(n), c: Float(p.c), den: Float(1.0 - p.c), theta: Float(p.theta))
-        var cUni = IceConfUniforms(
-            w: UInt32(w),
-            h: UInt32(h),
-            min3: p.min3 ? 1 : 0,
-            colExtraLen: UInt32(p.colExtra.count),
-            rampBias: Float(p.rampBias),
-            rampS: Float(p.rampS)
-        )
-        var mUni = IceMaskUniforms(w: UInt32(w), h: UInt32(h), phi: Float(p.phi))
-        var dUni = IceDimUniforms(w: UInt32(w), h: UInt32(h))
-        var rUni = IceRebuildUniforms(
-            w: UInt32(w),
-            h: UInt32(h),
-            crossBeta: p.crossBeta ? 1 : 0,
-            writeDone: needMask ? 1 : 0,
-            irRef: Float(p.irRef),
-            etaLo: Float(p.eta.0),
-            etaHi: Float(p.eta.1)
-        )
-
-        let grid2D = MTLSize(width: w, height: h, depth: 1)
-        let tg2D = MTLSize(width: 16, height: 16, depth: 1)
-        let tgCount2D = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
-
-        // 1. Density + Gate -> lvPL3 (float4: g, d0, d1, d2)
-        guard let gatePSO = pso(isU16 ? "iceDensityGateU16Kernel" : "iceDensityGateF32Kernel"),
-              let confPSO = pso("iceConfidenceAndWeightKernel"),
-              let maskPSO = pso("iceDecideMaskKernel"),
-              let lv0PSO = pso("iceLevel0Kernel"),
-              let lv1PSO = pso("iceLevel1Kernel"),
-              let lv2PSO = pso("iceLevel2TentKernel"),
-              let rebuildPSO = pso(isU16 ? "iceRebuildU16Kernel" : "iceRebuildF32Kernel") else {
-            return nil
-        }
-        enc.setComputePipelineState(gatePSO)
-        enc.setBuffer(rgbBuf, offset: 0, index: 0)
-        enc.setBuffer(irBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 2)
-        enc.setBytes(&gUni, length: MemoryLayout<IceGateUniforms>.stride, index: 3)
-        let gateTg = min(gatePSO.maxTotalThreadsPerThreadgroup, 256)
-        enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: gateTg, height: 1, depth: 1))
-
-        // 2. Confidence (fused 3x3 min + weight, 18x18 tiled TG memory) + weighted planes (wg, wd0..2)
-        enc.setComputePipelineState(confPSO)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
-        enc.setBuffer(colExtraBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 2)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 3)
-        enc.setBytes(&cUni, length: MemoryLayout<IceConfUniforms>.stride, index: 4)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
-
-        // 3. Decide Mask (24x24 tiled TG memory)
-        enc.setComputePipelineState(maskPSO)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
-        enc.setBytes(&mUni, length: MemoryLayout<IceMaskUniforms>.stride, index: 3)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
-
-        // 4. Level 0 Octagon (69 taps, 24x24 tiled TG memory) + normalize -> lvPL0
-        enc.setComputePipelineState(lv0PSO)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.lvPL0, offset: 0, index: 2)
-        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 3)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
-
-        // 5. Level 1 Octagon (21 taps, 20x20 tiled TG memory) + normalize -> c1, lvPL1
-        enc.setComputePipelineState(lv1PSO)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.c1Buf, offset: 0, index: 2)
-        enc.setBuffer(scratch.lvPL1, offset: 0, index: 3)
-        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
-
-        // 6. Level 2 Tent3 (3x3, 18x18 tiled TG memory) + normalize -> c2, lvPL2
-        enc.setComputePipelineState(lv2PSO)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.c2Buf, offset: 0, index: 2)
-        enc.setBuffer(scratch.lvPL2, offset: 0, index: 3)
-        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
-
-        // 7. Rebuild (fused bands + crossMinMax on masked pixels only) -> rgbBuf in-place + doneBuf
-        enc.setComputePipelineState(rebuildPSO)
-        enc.setBuffer(rgbBuf, offset: 0, index: 0)
-        enc.setBuffer(doneBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
-        enc.setBuffer(scratch.c1Buf, offset: 0, index: 3)
-        enc.setBuffer(scratch.c2Buf, offset: 0, index: 4)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 5)
-        enc.setBuffer(scratch.lvPL0, offset: 0, index: 6)
-        enc.setBuffer(scratch.lvPL1, offset: 0, index: 7)
-        enc.setBuffer(scratch.lvPL2, offset: 0, index: 8)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 9)
-        enc.setBytes(&rUni, length: MemoryLayout<IceRebuildUniforms>.stride, index: 10)
-        enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
-
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        guard cb.status == .completed else { return nil }
-
-        if !needMask {
-            return []
-        }
-        let donePtr = doneBuf.contents().bindMemory(to: UInt8.self, capacity: n)
-        return [Bool](unsafeUninitializedCapacity: n) { dst, initializedCount in
-            if let base = dst.baseAddress {
-                for i in 0..<n { base[i] = donePtr[i] != 0 }
-            }
-            initializedCount = n
-        }
-    }
-
-    public func cleanICE(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageF32, [Bool])? {
-        let h = ir.rows, w = ir.cols, n = w * h
-        guard h > 0, w > 0 else { return (rgb, needMask ? [Bool](repeating: false, count: max(0, n)) : []) }
-        guard rgb.rows == h, rgb.cols == w, rgb.channels == 3,
-              rgb.data.count == n * 3, ir.data.count == n else {
-            return nil
-        }
-
-        let rh = h / 4, rw = w / 4
-        var red4 = PlaneF32(rows: rh, cols: rw)
-        var ir4 = PlaneF32(rows: rh, cols: rw)
-        if rh > 0 && rw > 0 {
-            rgb.data.withUnsafeBufferPointer { rBuf in
-                ir.data.withUnsafeBufferPointer { iBuf in
-                    red4.data.withUnsafeMutableBufferPointer { r4Buf in
-                        ir4.data.withUnsafeMutableBufferPointer { i4Buf in
-                            guard let rSrc = rBuf.baseAddress, let iSrc = iBuf.baseAddress,
-                                  let rDst = r4Buf.baseAddress, let iDst = i4Buf.baseAddress else { return }
-                            parallelRows(rh) { i in
-                                let dstOff = i * rw
-                                let y0 = 4 * i
-                                for j in 0..<rw {
-                                    let x0 = 4 * j
-                                    var sr: Float = 0, si: Float = 0
-                                    for dy in 0..<4 {
-                                        let rowBase = (y0 + dy) * w + x0
-                                        var rRow: Float = 0, iRow: Float = 0
-                                        for dx in 0..<4 {
-                                            let idx = rowBase + dx
-                                            rRow += rSrc[3 * idx]
-                                            iRow += iSrc[idx]
-                                        }
-                                        sr += rRow
-                                        si += iRow
-                                    }
-                                    rDst[dstOff + j] = sr * 0.0625
-                                    iDst[dstOff + j] = si * 0.0625
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        guard let cal = ICE.calibrate(red: red4, ir: ir4) else {
-            return (rgb, [Bool](repeating: false, count: n))
-        }
-        let p = ICE.IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
-
-        guard let rgbBuf = makeBuffer(rgb.data),
-              let irBuf = makeBuffer(ir.data) else {
-            return nil
-        }
-
-        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: false, needMask: needMask) else {
-            return nil
-        }
-
-        let n3 = n * 3
-        let outData = [Float](unsafeUninitializedCapacity: n3) { dst, initializedCount in
-            let ptr = rgbBuf.contents().bindMemory(to: Float.self, capacity: n3)
-            _ = memcpy(dst.baseAddress!, ptr, n3 * 4)
-            initializedCount = n3
-        }
-        return (ImageF32(rows: h, cols: w, channels: 3, data: outData), outDone)
-    }
-
-    public func cleanICEU16(raw: ImageU16, ir: PlaneU16, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageU16, [Bool])? {
-        let h = ir.rows, w = ir.cols, n = w * h
-        guard h > 0, w > 0 else { return (raw, needMask ? [Bool](repeating: false, count: max(0, n)) : []) }
-        guard raw.rows == h, raw.cols == w, raw.channels == 3,
-              raw.data.count == n * 3, ir.data.count == n else {
-            return nil
-        }
-
-        let rh = h / 4, rw = w / 4
-        var red4 = PlaneF32(rows: rh, cols: rw)
-        var ir4 = PlaneF32(rows: rh, cols: rw)
-        if rh > 0 && rw > 0 {
-            raw.data.withUnsafeBufferPointer { rBuf in
-                ir.data.withUnsafeBufferPointer { iBuf in
-                    red4.data.withUnsafeMutableBufferPointer { r4Buf in
-                        ir4.data.withUnsafeMutableBufferPointer { i4Buf in
-                            guard let rSrc = rBuf.baseAddress, let iSrc = iBuf.baseAddress,
-                                  let rDst = r4Buf.baseAddress, let iDst = i4Buf.baseAddress else { return }
-                            parallelRows(rh) { i in
-                                let dstOff = i * rw
-                                let y0 = 4 * i
-                                for j in 0..<rw {
-                                    let x0 = 4 * j
-                                    var sr: Float = 0, si: Float = 0
-                                    for dy in 0..<4 {
-                                        let rowBase = (y0 + dy) * w + x0
-                                        var rRow: Float = 0, iRow: Float = 0
-                                        for dx in 0..<4 {
-                                            let idx = rowBase + dx
-                                            let rv = Float(rSrc[3 * idx]) - rawBlack
-                                            rRow += min(max(rv, 0.0), 65535.0)
-                                            iRow += Float(iSrc[idx])
-                                        }
-                                        sr += rRow
-                                        si += iRow
-                                    }
-                                    rDst[dstOff + j] = sr * 0.0625
-                                    iDst[dstOff + j] = si * 0.0625
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        guard let cal = ICE.calibrate(red: red4, ir: ir4) else {
-            let minU16 = UInt16(rawBlack)
-            let clamped = raw.data.map { $0 < minU16 ? minU16 : $0 }
-            return (ImageU16(rows: h, cols: w, channels: 3, data: clamped), needMask ? [Bool](repeating: false, count: n) : [])
-        }
-        let p = ICE.IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
-
-        let n3 = n * 3
-        let rgbBytes = n3 * 2
-        let irBytes = n * 2
-        guard let rgbBuf = acquireBuffer(minLength: rgbBytes, privateStorage: false),
-              let irBuf = acquireBuffer(minLength: irBytes, privateStorage: false) else {
-            return nil
-        }
-        defer {
-            releaseBuffer(rgbBuf, privateStorage: false)
-            releaseBuffer(irBuf, privateStorage: false)
-        }
-        raw.data.withUnsafeBytes { _ = memcpy(rgbBuf.contents(), $0.baseAddress!, rgbBytes) }
-        ir.data.withUnsafeBytes { _ = memcpy(irBuf.contents(), $0.baseAddress!, irBytes) }
-
-        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: true, needMask: needMask) else {
-            return nil
-        }
-
-        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
-            let ptr = rgbBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
-            _ = memcpy(dst.baseAddress!, ptr, rgbBytes)
-            initializedCount = n3
-        }
-        return (ImageU16(rows: h, cols: w, channels: 3, data: outData), outDone)
     }
 
 }

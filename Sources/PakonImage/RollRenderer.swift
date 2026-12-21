@@ -1,0 +1,533 @@
+import Foundation
+import CoreGraphics
+import PakonProto
+import PakonSidecar
+
+
+
+public struct OemData {
+    public let negMatrix: Matrix3x10
+    public let posMatrix: Matrix3x10
+    public let lut: [Float]
+    public let table: Table3D
+}
+
+
+final class RollRenderer {
+    let engine: ColorEngineKind
+    let grey: Bool
+    let base: [Float]
+    let flare: [Float]?
+    let rpdBalance: Balance?
+    let profilesDir: URL
+    let slide: SlidePath?
+    let oem: OemData?
+    let lut: [Float]
+    let rpdJpeg: Table3D
+    let shifts: [[Float]]?
+    let rollColour: [Float]?
+    private let lock = NSLock()
+    var colourLocked: Bool = false
+    let scpLuts: [[UInt16]]?
+    let scpSmooth: [[Float]]?
+    let tones: [[Float]]?
+    let aggr: [UInt8]?
+    let citras: Bool
+    let pfd: Bool
+    let falloff: Falloff?
+    let nra: Nra?
+    let psi3Ebp: Bool
+    let ebpNoise: Bool
+    let blackPoint: Bool
+    let measureInset: Float
+    let preferGPU: Bool
+    private let tablesCache = LruCache<String, Table3D>(capacity: 16)
+    private let srgbTablesCache = LruCache<String, Table3D>(capacity: 16)
+
+    init(
+        env: RollEnv,
+        req: ExportRequest,
+        crops: [ImageU16],
+        rollFrames: [ImageU16]?,
+        slideFlare: [Float]? = nil,
+        redDensityScale: Double = 1.0
+    ) throws {
+        self.engine = req.engine
+        self.grey = req.film.isGrey
+        self.profilesDir = env.profilesDir
+        self.citras = env.useCitras
+        self.pfd = env.usePfd
+        self.psi3Ebp = env.psi3Ebp
+        self.ebpNoise = env.ebpNoise
+        self.blackPoint = req.blackPoint
+        self.measureInset = req.measureInset
+        self.preferGPU = env.preferGPU
+        self.lut = Colour.cachedC41Lut
+
+        self.rpdJpeg = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+
+        var eepromDecoded: Eeprom?
+        if let dir = env.eepromDir {
+            let bins = EepromLayout.loadDir(dir)
+            let dec = EepromLayout.decode(bins)
+            if dec.decodable { eepromDecoded = dec }
+        }
+
+        let engineTable = try ResourceTableCache.shared.table(named: req.engine.rpdTableResource, n: 52)
+
+        if req.film == .slide {
+            let posMat = eepromDecoded?.posMatrix ?? Colour.posMatrixDefault()
+            self.slide = try? SlidePath.load(posMatrix: posMat, profilesDir: env.profilesDir)
+            self.oem = nil
+        } else {
+            self.slide = nil
+            let scaleC41 = (req.film == .c41 && redDensityScale > 1.0)
+            if let negMat = eepromDecoded?.negMatrix {
+                let scaled = scaleC41 ? RollEngine.scaleNegMatrixRed(negMat, scale: redDensityScale) : negMat
+                self.oem = OemData(negMatrix: scaled, posMatrix: eepromDecoded?.posMatrix ?? Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
+            } else if req.engine == .psi24 {
+                let defMat = Colour.psi24NegMatrixDefault()
+                let scaled = scaleC41 ? RollEngine.scaleNegMatrixRed(defMat, scale: redDensityScale) : defMat
+                self.oem = OemData(negMatrix: scaled, posMatrix: Colour.posMatrixDefault(), lut: self.lut, table: engineTable)
+            } else {
+                self.oem = nil
+            }
+        }
+
+        if let dm = req.dmin, dm.count == 3 {
+            self.base = dm.map(Float.init)
+        } else if let first = crops.first {
+            self.base = BalanceEngine.dmin(rgb: first)
+        } else {
+            self.base = [64000, 64000, 64000]
+        }
+
+        self.flare = (req.film == .slide) ? slideFlare : nil
+
+        if req.film.isNegative && env.useSba, let o = self.oem, !crops.isEmpty {
+            let sb = BalanceEngine.nativeSceneBalance(
+                crops: crops,
+                matrix: o.negMatrix,
+                lut: self.lut,
+                sceneDmin: req.dmin,
+                premium: req.engine == .psi3premium
+            )
+            self.shifts = sb.shifts
+            self.scpLuts = sb.scpLuts
+            self.scpSmooth = sb.scpLuts.map { Colour.smoothScp($0, width: 9) }
+            self.tones = sb.tones
+            self.aggr = sb.aggr
+            self.rpdBalance = nil
+        } else {
+            self.shifts = nil
+            self.scpLuts = nil
+            self.scpSmooth = nil
+            self.tones = nil
+            self.aggr = nil
+            if req.film.isNegative, let o = self.oem {
+                if let rf = rollFrames?.first {
+                    self.rpdBalance = BalanceEngine.rollBalance(rgb: rf, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
+                } else if let c0 = crops.first {
+                    self.rpdBalance = BalanceEngine.rollBalance(rgb: c0, matrix: o.negMatrix, lut: self.lut, strength: BalanceEngine.oemBalanceStrength)
+                } else {
+                    self.rpdBalance = nil
+                }
+            } else {
+                self.rpdBalance = nil
+            }
+        }
+
+        if let lock = req.colourLock, lock.count == 3 {
+            self.rollColour = lock
+            self.colourLocked = true
+        } else if let shifts = self.shifts, !shifts.isEmpty {
+            var s0: Float = 0, s1: Float = 0, s2: Float = 0
+            for sh in shifts {
+                let m = (sh[0] + sh[1] + sh[2]) / 3.0
+                s0 += sh[0] - m
+                s1 += sh[1] - m
+                s2 += sh[2] - m
+            }
+            let nf = Float(shifts.count)
+            self.rollColour = [s0 / nf, s1 / nf, s2 / nf]
+            self.colourLocked = req.lockRollColour
+        } else {
+            self.rollColour = nil
+            self.colourLocked = false
+        }
+
+        if env.useFalloff && req.film.isNegative && (req.engine == .psi3 || req.engine == .psi3premium) {
+            self.falloff = Self.loadFalloff(repoRoot: env.repoRoot)
+        } else {
+            self.falloff = nil
+        }
+
+        if env.useNra && req.film.isNegative && (req.engine == .psi3 || req.engine == .psi3premium) {
+            self.nra = try? Nra.load(anselDir: env.anselDir)
+        } else {
+            self.nra = nil
+        }
+    }
+
+    static func computeSlideFlare(mapped: NpyArray) -> [Float]? {
+        guard mapped.shape.count == 3, mapped.descr == "<u2" || mapped.descr == "|u2" else { return nil }
+        let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
+        guard rows > 0, cols >= 8, chs == 3 else { return nil }
+        let (rc, ov1) = rows.multipliedReportingOverflow(by: cols)
+        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
+        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
+        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else { return nil }
+
+        let rowStep = max(1, (rows + 2999) / 3000)
+        let colStep = max(1, (cols + 399) / 400)
+        let outRows = (rows + rowStep - 1) / rowStep
+        let outCols = (cols + colStep - 1) / colStep
+        guard outRows > 0, outCols >= 8 else { return nil }
+
+        var sub = ImageU16(uninitializedRows: outRows, cols: outCols, channels: 3)
+        let srcRowStride = cols * 3
+        mapped.data.withUnsafeBytes { raw in
+            guard let rawBase = raw.baseAddress else { return }
+            let src = rawBase.advanced(by: mapped.payloadOffset).assumingMemoryBound(to: UInt16.self)
+            sub.data.withUnsafeMutableBufferPointer { dstBuf in
+                guard let dst = dstBuf.baseAddress else { return }
+                for dy in 0..<outRows {
+                    let sRow = src.advanced(by: (dy * rowStep) * srcRowStride)
+                    let dRow = dst.advanced(by: dy * outCols * 3)
+                    for dx in 0..<outCols {
+                        let sp = (dx * colStep) * 3
+                        let dp = dx * 3
+                        dRow[dp]     = sRow[sp]
+                        dRow[dp + 1] = sRow[sp + 1]
+                        dRow[dp + 2] = sRow[sp + 2]
+                    }
+                }
+            }
+        }
+        let gaps = Slide.findSlideGaps(rgb: sub, minRows: max(2, 80 / rowStep), k: 3.0)
+        return Slide.measureSlideFlare(rgb: sub, gaps: gaps)
+    }
+
+    private static func loadFalloff(repoRoot: URL) -> Falloff? {
+        let p = repoRoot.appendingPathComponent("oem/ansel/falloff/falloff-srcType-SUC-NEGATIVE_35-NO.dpi")
+        guard let text = try? String(contentsOf: p, encoding: .utf8) else {
+            return nil
+        }
+        var scale: Float?
+        var maxV: Float?
+        var stops: Float?
+        for rawLine in text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n") {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            let parts = line.split(separator: "=", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            guard parts.count == 2 else { continue }
+            let key = parts[0].lowercased()
+            if key == "scale" { scale = Float(parts[1]) }
+            if key == "max" { maxV = Float(parts[1]) }
+            if key == "stops" { stops = Float(parts[1]) }
+        }
+        if let sc = scale, let mx = maxV, let st = stops {
+            return Falloff(scale: sc, max: mx, stops: st)
+        }
+        return nil
+    }
+
+    func setColourLock(_ on: Bool) {
+        lock.lock()
+        colourLocked = on
+        lock.unlock()
+    }
+
+    func isColourLocked() -> Bool {
+        lock.lock()
+        let v = colourLocked
+        lock.unlock()
+        return v
+    }
+
+    func tableFor(base: Table3D, profileURL: URL, adj: Adjust) throws -> Table3D {
+        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
+        lock.lock()
+        if let cached = tablesCache.get(key) {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone, labLook: adj.labLook)
+        lock.lock()
+        tablesCache.put(key, built)
+        lock.unlock()
+        return built
+    }
+
+    func srgbTableFor(adj: Adjust) throws -> Table3D {
+        let key = "srgb_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
+        lock.lock()
+        if let cached = srgbTablesCache.get(key) {
+            lock.unlock()
+            return cached
+        }
+        lock.unlock()
+
+        let built = try ICC.srgbAdjustTable(folder: profilesDir, saturation: adj.saturation, tone: adj.tone, n: 33, labLook: adj.labLook)
+        lock.lock()
+        srgbTablesCache.put(key, built)
+        lock.unlock()
+        return built
+    }
+
+    func balanceOf(frameIndex i: Int) -> Balance? {
+        if let shifts = shifts, i < shifts.count {
+            var o = shifts[i]
+            if isColourLocked(), let c = rollColour {
+                let n = (o[0] + o[1] + o[2]) / 3.0
+                o = [n + c[0], n + c[1], n + c[2]]
+            }
+            return Balance(gain: [1, 1, 1], offset: o)
+        }
+        return rpdBalance
+    }
+
+    func toneOf(frameIndex i: Int) -> ToneScale? {
+        guard let tones = tones, i < tones.count else { return nil }
+        let t = tones[i]
+        if !citras { return .point(t) }
+        let low = aggr.flatMap { i < $0.count ? $0[i] < 2 : nil } ?? false
+        if low { return .ast(t) }
+        return pfd ? .pfd(t) : .citras(t)
+    }
+
+    static func psi24DecisionAdjust(_ adj: Adjust?) -> Adjust? {
+        guard let a = adj else { return nil }
+        return Adjust(red: a.red, green: a.green, blue: a.blue, brightness: a.brightness).cleaned
+    }
+
+    func field(frameIndex i: Int, part: ImageU16, adj: Adjust?) -> [Float]? {
+        guard let o = oem else { return nil }
+        var a = adj ?? Adjust()
+        a.contrast = 0
+        return Colour.rpdField(rgb: part, matrix: o.negMatrix, lut: o.lut, scpF: scpSmooth, bal: balanceOf(frameIndex: i), adj: a.cleaned)
+    }
+
+    func decisionsFrom(baseField: [Float], width: Int, height: Int, adj: Adjust?) -> HqParams? {
+        guard engine == .psi24 && !grey else { return nil }
+        return PSI24.hqDecisionsShifted(base: baseField, width: width, height: height, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
+    }
+
+    private static func u16ToU8Rounded(_ img: ImageU16) -> ImageU8 {
+        let h = img.rows, w = img.cols, ch = img.channels
+        let count = h * w * ch
+        guard count > 0 else { return ImageU8(rows: h, cols: w, channels: ch) }
+        let rowLen = w * ch
+        let data = [UInt8](unsafeUninitializedCapacity: count) { dstBuf, initializedCount in
+            img.data.withUnsafeBufferPointer { srcBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                parallelRowRanges(h) { yRange in
+                    let start = yRange.lowerBound * rowLen
+                    let end = yRange.upperBound * rowLen
+                    for i in start..<end {
+                        dst[i] = UInt8((UInt32(src[i]) + 128) / 257)
+                    }
+                }
+            }
+            initializedCount = count
+        }
+        return ImageU8(rows: h, cols: w, channels: ch, data: data)
+    }
+
+    func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind, needU8: Bool = true) throws -> (Picture16, ImageU8) {
+        let cleanedAdj = adj?.cleaned
+        let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
+        if film == .slide {
+            var out: ImageU16
+            if let sp = slide {
+                if let a = cleanedAdj {
+                    let rommProfile = profilesDir.appendingPathComponent("romm.pf")
+                    let tbl = (a.saturation != 0 || a.tone != .none || a.labLook != .none)
+                        ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
+                        : sp.romm
+                    out = Slide.renderSlideAdjusted(rgb: part, slidePath: sp, flare: flare, adj: a, table: tbl)
+                } else {
+                    out = Slide.renderSlide(rgb: part, slidePath: sp, flare: flare)
+                }
+            } else {
+                out = part
+            }
+            if blackPoint {
+                Output.autoBlackPointWithin(&out, inset: measureInset)
+            }
+            let pic = Picture16.rgb(out)
+            return (pic, needU8 ? Output.toU8(pic) : emptyU8)
+        }
+
+        guard let o = oem else {
+            var pos = Fallback.invertC41(rgb: part, base: base, lut: lut)
+            let pic: Picture16
+            if grey {
+                var g = Colour.toGrey(pos)
+                if blackPoint {
+                    Output.autoBlackPointWithin(&g, inset: measureInset)
+                }
+                pic = .grey(g)
+            } else {
+                if blackPoint {
+                    Output.autoBlackPointWithin(&pos, inset: measureInset)
+                }
+                pic = .rgb(pos)
+            }
+            let u8: ImageU8
+            if needU8 {
+                u8 = grey ? Output.toU8(pic) : Fallback.renderJpeg(rgb: pos, rpdTable: rpdJpeg)
+            } else {
+                u8 = emptyU8
+            }
+            return (pic, u8)
+        }
+
+        if engine == .psi24 && !grey {
+            let f = field(frameIndex: i, part: part, adj: cleanedAdj) ?? []
+            let w = part.cols, h = part.rows
+            let opts = HqOptions(lossModel: true, noiseFilter: ebpNoise)
+            var img: ImageU16
+            if let d = decisions {
+                img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: d, opts: opts)
+            } else {
+                let decisionAdj = Self.psi24DecisionAdjust(cleanedAdj)
+                let df: [Float]
+                if decisionAdj == cleanedAdj {
+                    df = f
+                } else {
+                    df = field(frameIndex: i, part: part, adj: decisionAdj) ?? f
+                }
+                let params: HqParams
+                if measureInset > 0.0 {
+                    let dy = Output.insetPx(h, inset: measureInset)
+                    let dx = Output.insetPx(w, inset: measureInset)
+                    if (dy > 0 || dx > 0) && h > 2 * dy && w > 2 * dx {
+                        let iw = w - 2 * dx, ih = h - 2 * dy
+                        var insetF = [Float](repeating: 0, count: ih * iw * 3)
+                        for y in 0..<ih {
+                            let sOff = ((y + dy) * w + dx) * 3
+                            let dOff = y * iw * 3
+                            insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: df[sOff..<(sOff + iw * 3)])
+                        }
+                        var q = PSI24.preEbp(rpd: insetF, width: iw, height: ih)
+                        params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
+                    } else {
+                        var q = PSI24.preEbp(rpd: df, width: w, height: h)
+                        params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
+                    }
+                } else {
+                    var q = PSI24.preEbp(rpd: df, width: w, height: h)
+                    params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
+                }
+                img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: params, opts: opts)
+            }
+
+            if let c = cleanedAdj?.contrast, c != 0 {
+                PSI24.applyContrast(&img, contrast: c)
+            }
+            if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+                let tbl = try srgbTableFor(adj: a)
+                ICC.applySrgbTable(&img, table: tbl)
+            }
+            if blackPoint {
+                Output.autoBlackPointWithin(&img, inset: measureInset)
+            }
+            if needU8 {
+                return (.rgb(img), Self.u16ToU8Rounded(img))
+            }
+            return (.rgb(img), emptyU8)
+        }
+
+        // PSI 3 / PSI 3 Premium / B&W table render
+        let tbl: Table3D
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+            tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
+        } else {
+            tbl = o.table
+        }
+        let out = Colour.renderOemScp(
+            rgb: part,
+            matrix: o.negMatrix,
+            lut: o.lut,
+            table: tbl,
+            scpU: scpLuts,
+            bal: balanceOf(frameIndex: i),
+            falloff: falloff,
+            tone: toneOf(frameIndex: i),
+            nra: nra,
+            adj: cleanedAdj,
+            grey: grey,
+            preferGPU: preferGPU
+        )
+        return finishOemRender(out, cleanedAdj: cleanedAdj, needU8: needU8)
+    }
+
+    func renderFromPostNraBase(
+        frameIndex i: Int,
+        base: [UInt16],
+        rows: Int,
+        cols: Int,
+        adj: Adjust?,
+        film: FilmKind,
+        needU8: Bool = true
+    ) throws -> (Picture16, ImageU8) {
+        let cleanedAdj = adj?.cleaned
+        let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
+        guard let o = oem else {
+            return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
+        }
+        let tbl: Table3D
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+            tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
+        } else {
+            tbl = o.table
+        }
+        let out = Colour.renderFromPostNraBase(
+            base: base,
+            rows: rows,
+            cols: cols,
+            table: tbl,
+            scpU: scpLuts,
+            bal: balanceOf(frameIndex: i),
+            falloff: falloff,
+            tone: toneOf(frameIndex: i),
+            adj: cleanedAdj,
+            grey: grey,
+            preferGPU: preferGPU
+        )
+        return finishOemRender(out, cleanedAdj: cleanedAdj, needU8: needU8)
+    }
+
+    private func finishOemRender(_ initialOut: ImageU16, cleanedAdj: Adjust?, needU8: Bool) -> (Picture16, ImageU8) {
+        let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
+        var out = initialOut
+        if psi3Ebp && !grey {
+            _ = EBP.applyToSrgb16(&out, gamma: .auto(cap: PSI24.gammaCap))
+            if blackPoint {
+                Output.autoBlackPointWithin(&out, inset: measureInset)
+            }
+            if needU8 {
+                return (.rgb(out), Self.u16ToU8Rounded(out))
+            }
+            return (.rgb(out), emptyU8)
+        }
+        let keepColour = (cleanedAdj?.tone ?? .none) != Tone.none
+        let pic: Picture16
+        if grey && !keepColour {
+            var g = Colour.toGrey(out)
+            if blackPoint {
+                Output.autoBlackPointWithin(&g, inset: measureInset)
+            }
+            pic = .grey(g)
+        } else {
+            if blackPoint {
+                Output.autoBlackPointWithin(&out, inset: measureInset)
+            }
+            pic = .rgb(out)
+        }
+        return (pic, needU8 ? Output.toU8(pic) : emptyU8)
+    }
+}
+
