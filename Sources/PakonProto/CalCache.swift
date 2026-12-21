@@ -129,7 +129,7 @@ public enum CalCache {
 
     public static func save(_ rec: CalRecord, to url: URL) throws {
         let bytes = try encode(rec)
-        try AtomicFileWriter.write(bytes, to: url, createParentDirectory: true)
+        try AtomicFileWriter.write(bytes, to: url, createParentDirectory: true, sync: true)
     }
 
     public static func load(from url: URL, serial: UInt32, offset: UInt32, film: FilmKind, linePx: Int) -> CalRecord? {

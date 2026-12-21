@@ -282,7 +282,7 @@ public final class MetalAutoBatch: @unchecked Sendable {
         return metrics
     }
 
-    /// Async batch analysis that additionally performs batch mean-luma normalization via CoreML `MLTensor` on macOS 26/27.
+    /// Async batch analysis that additionally performs pure-Swift z-score batch mean-luma normalization.
     public func analyzeBatchWithMLTensor(_ images: [ImageU8]) async -> [MetalBatchFrameMetrics] {
         var metrics = analyzeBatch(images)
         let validIndices = metrics.indices.filter { metrics[$0].pixelCount > 0 }

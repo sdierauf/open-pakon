@@ -1,7 +1,6 @@
 import Foundation
 import Accelerate
 import CoreGraphics
-import CoreText
 import ImageIO
 import UniformTypeIdentifiers
 import PakonImageCore

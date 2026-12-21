@@ -207,7 +207,7 @@ public final class SettingsStore: @unchecked Sendable {
         let enc = JSONEncoder()
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try enc.encode(settings)
-        try data.write(to: paths.settingsURL, options: .atomic)
+        try AtomicFileWriter.write(data, to: paths.settingsURL, createParentDirectory: true, sync: true)
     }
 
     public func loadFirmwareHistory() -> [FirmwareLoadRecord] {
@@ -234,6 +234,6 @@ public final class SettingsStore: @unchecked Sendable {
         enc.dateEncodingStrategy = .iso8601
         enc.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try enc.encode(list)
-        try data.write(to: paths.firmwareLoadsURL, options: .atomic)
+        try AtomicFileWriter.write(data, to: paths.firmwareLoadsURL, createParentDirectory: true, sync: true)
     }
 }

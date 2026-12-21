@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import PakonCore
 import PakonImage
 import PakonProto
@@ -221,15 +220,11 @@ public struct SettingsView: View {
                             }
                             Spacer()
                             BrutalButton("Change Folder...") {
-                                let panel = NSOpenPanel()
-                                panel.canChooseFiles = false
-                                panel.canChooseDirectories = true
-                                panel.canCreateDirectories = true
-                                panel.directoryURL = app.settings.resolvedWorkDir
-                                if panel.runModal() == .OK, let u = panel.url {
-                                    app.settings.workDir = u.path
-                                    app.saveSettings()
-                                    app.refreshWorkDirListingsAsync()
+                                if let u = MacPlatformServices.pickDirectory(
+                                    initialDirectory: app.settings.resolvedWorkDir,
+                                    canCreateDirectories: true
+                                ) {
+                                    app.setWorkDir(u)
                                 }
                             }
                         }
@@ -258,12 +253,10 @@ public struct SettingsView: View {
                             Spacer()
                             HStack(spacing: 8) {
                                 BrutalButton("Choose…") {
-                                    let panel = NSOpenPanel()
-                                    panel.canChooseFiles = false
-                                    panel.canChooseDirectories = true
-                                    panel.canCreateDirectories = true
-                                    panel.directoryURL = app.settings.resolvedExportDir
-                                    if panel.runModal() == .OK, let u = panel.url {
+                                    if let u = MacPlatformServices.pickDirectory(
+                                        initialDirectory: app.settings.resolvedExportDir,
+                                        canCreateDirectories: true
+                                    ) {
                                         app.setExportDir(u)
                                     }
                                 }

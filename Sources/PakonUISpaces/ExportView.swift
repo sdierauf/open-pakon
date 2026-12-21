@@ -69,11 +69,32 @@ public struct ExportView: View {
     }
 
     private var destinationPreview: ExportDestinationPreview {
-        roll.previewExportDestination(
-            baseDir: app.settings.resolvedExportDir,
-            customName: export.exportOrderName,
-            selectedFormats: local.selectedFormats
+        if let cached = export.destinationPreview {
+            return cached
+        }
+        let trimmed = export.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = trimmed.isEmpty ? "000001" : trimmed
+        return ExportDestinationPreview(
+            directory: app.settings.resolvedExportDir.appendingPathComponent(fallbackName),
+            directoryExists: false,
+            existingFormats: [],
+            overwrittenFormats: [],
+            label: "New folder: \(fallbackName)"
         )
+    }
+
+    private func scheduleDestinationPreviewRefresh(debounceSeconds: TimeInterval = 0.15) {
+        let baseDir = app.settings.resolvedExportDir
+        let customName = export.exportOrderName
+        let formats = local.selectedFormats
+        export.refreshDestinationPreviewAsync(
+            baseDir: baseDir,
+            customName: customName,
+            selectedFormats: formats,
+            debounceSeconds: debounceSeconds
+        ) { base, name, fmts in
+            RollManager.computeExportDestinationPreview(baseDir: base, customName: name, selectedFormats: fmts)
+        }
     }
 
     private var advancedFormatsBadge: String? {
@@ -207,6 +228,22 @@ public struct ExportView: View {
                 local.selectedFormats = app.settings.exportFormatSet
                 local.didInitFormats = true
             }
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: export.exportOrderName) { _, _ in
+            scheduleDestinationPreviewRefresh()
+        }
+        .onChange(of: local.selectedFormats) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: app.settings.exportDir) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: app.settings.workDir) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: export.exportedOrderDir) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
         }
     }
 
@@ -583,14 +620,12 @@ public struct ExportView: View {
     }
 
     private func chooseExportDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = app.settings.resolvedExportDir
-        panel.prompt = "Choose Export Folder"
-        panel.message = "Exports are saved in a folder named after Order Name inside this directory."
-        if panel.runModal() == .OK, let u = panel.url {
+        if let u = MacPlatformServices.pickDirectory(
+            initialDirectory: app.settings.resolvedExportDir,
+            canCreateDirectories: true,
+            prompt: "Choose Export Folder",
+            message: "Exports are saved in a folder named after Order Name inside this directory."
+        ) {
             app.setExportDir(u)
         }
     }

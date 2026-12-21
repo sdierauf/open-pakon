@@ -1,9 +1,11 @@
 import Foundation
+import CoreGraphics
 import Testing
 import PakonCore
 import PakonCoreBase
 import PakonCoreScanner
 import PakonImage
+import PakonImageVision
 import PakonSidecar
 import PakonProto
 import PakonTestFixtures
@@ -139,7 +141,6 @@ struct CoreModernizationTests {
         defer { try? FileManager.default.removeItem(at: root) }
 
         let gate = AsyncGate()
-        // Verify .bw forces scanIr = false
         let rollA = paths.defaultWorkDir.appendingPathComponent("rollA.raw")
         let rollB = paths.defaultWorkDir.appendingPathComponent("rollB.raw")
         try Data(repeating: 0, count: 64).write(to: rollA)
@@ -170,9 +171,10 @@ struct CoreModernizationTests {
         #expect(!roll.autoGrade.isAutoGrading)
         #expect(roll.autoGrade.diagnoses.isEmpty)
 
-        // Release Roll A's suspended previewer
+        // Release Roll A's suspended previewer and wait deterministically for exit
         gate.release()
-        try? await Task.sleep(nanoseconds: 100_000_000)
+        #expect(gate.waitUntilExited(timeout: 3.0))
+        await Task.yield()
 
         // Roll B must be completely untouched by stale Roll A completion
         #expect(roll.autoGrade.diagnoses.isEmpty)
@@ -181,7 +183,7 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("ScannerManager enforces .bw and .bwc41 -> scanIr = false and keeps .c41 IR-capable")
+    @Test("ScannerManager enforces .bw -> scanIr = false, .bwc41 -> scanIr = true (flipping off returns to .bw), and .c41/.slide allow both")
     func scannerManagerBWEnforcesNoIR() throws {
         let (root, paths) = try makeTempPaths(prefix: "pakon-scanner-bw")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -191,11 +193,111 @@ struct CoreModernizationTests {
         #expect(!app.scanner.scanIr)
         app.scanner.scanIr = true
         #expect(!app.scanner.scanIr)
+
+        // Chromogenic C-41 B&W (.bwc41) enables IR scratch removal
         app.scanner.scanFilm = .bwc41
-        app.scanner.scanIr = true
+        #expect(app.scanner.scanIr)
+        // Turning IR off on .bwc41 transitions cleanly to silver .bw
+        app.scanner.scanIr = false
+        #expect(app.scanner.scanFilm == .bw)
         #expect(!app.scanner.scanIr)
+
+        // .c41 and .slide support both IR on and IR off
         app.scanner.scanFilm = .c41
         app.scanner.scanIr = true
         #expect(app.scanner.scanIr)
+        app.scanner.scanIr = false
+        #expect(!app.scanner.scanIr)
+        app.scanner.scanFilm = .slide
+        app.scanner.scanIr = true
+        #expect(app.scanner.scanIr)
+    }
+
+    @MainActor
+    @Test("SettingsController isolates global defaults from active roll and persists atomically")
+    func settingsControllerSeparation() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-settings-ctrl")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(paths: paths)
+        let ctrl = SettingsController(store: store)
+        var savedCount = 0
+        ctrl.onSettingsSaved = { _ in savedCount += 1 }
+        ctrl.update { s in
+            s.lastFilm = "slide"
+            s.lastIce = false
+            s.audioCuesEnabled = false
+        }
+        #expect(savedCount == 1)
+        #expect(ctrl.settings.filmKind == .slide)
+        #expect(ctrl.settings.lastIce == false)
+        let reloaded = store.loadSettings()
+        #expect(reloaded.filmKind == .slide)
+        #expect(reloaded.lastIce == false)
+        #expect(reloaded.audioCuesEnabled == false)
+    }
+
+    @MainActor
+    @Test("RollManager remaps autoGrade anchorFrames/diagnoses/lastResults when deleting a frame box and syncs CommandMenuStore")
+    func rollManagerAutoGradeRemapAndCommandMenuStore() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-ag-remap")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+        let b0 = FrameBox(r0: 0, c0: 0, r1: 100, c1: 100)
+        let b1 = FrameBox(r0: 120, c0: 0, r1: 220, c1: 100)
+        let b2 = FrameBox(r0: 240, c0: 0, r1: 340, c1: 100)
+        roll.boxes = [b0, b1, b2]
+        roll.frameEdits = [FrameEdit(), FrameEdit(), FrameEdit()]
+        roll.selectedBoxID = b1.id
+        roll.selectedFrameIndices = [1]
+        roll.primarySelectedFrameIndex = 1
+        roll.autoGrade.anchorFrames = [0, 2]
+        roll.autoGrade.diagnoses = [
+            0: AutoGrade.AutoGradeDiagnosis(summary: "f0"),
+            1: AutoGrade.AutoGradeDiagnosis(summary: "f1"),
+            2: AutoGrade.AutoGradeDiagnosis(summary: "f2"),
+        ]
+
+        // Delete middle box (index 1): old index 2 must shift down to index 1
+        roll.deleteSelectedBox()
+        #expect(roll.boxes.count == 2)
+        #expect(roll.autoGrade.anchorFrames == Set([0, 1]))
+        #expect(roll.autoGrade.diagnoses[0]?.summary == "f0")
+        #expect(roll.autoGrade.diagnoses[1]?.summary == "f2")
+        #expect(roll.autoGrade.diagnoses[2] == nil)
+
+        // CommandMenuStore reflects live AppState/RollManager state without observing heavy updates
+        app.space = .adjust
+        #expect(app.commandMenu.space == .adjust)
+        #expect(app.commandMenu.hasBoxes == true)
+        #expect(app.commandMenu.hasSelectedFrames == true)
+        #expect(app.commandMenu.hasFrameEdits == true)
+    }
+
+    @MainActor
+    @Test("Headless AutoGradeServices doubles (Vision, TapSegmenter, AutoOrienter, LabDirector, AudioCue) execute end-to-end")
+    func headlessServiceDoublesIntegration() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-doubles")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let audio = MockAudioCuePlayer()
+        audio.playCue(named: "Glass")
+        #expect(audio.played == ["Glass"])
+
+        let services = AutoGradeServices(
+            vision: MockVisionSemanticsProvider(),
+            tapSegmenter: MockTapSegmenter(result: TapSegmentResult(mask: [Float](repeating: 1, count: 16), maskWidth: 4, maskHeight: 4, coverageFraction: 0.5, meanRGB: [0.5, 0.5, 0.5], redOffset: 12, greenOffset: 0, blueOffset: -12, meanLuma: 0.5, exposureNote: "Mock", backend: .bilateralOklabFallback)),
+            autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(quarterTurnsCW: 1, confidence: 0.95, reason: "Mock")),
+            labDirector: MockLabDirectorClient()
+        )
+        let img = FakeRollPreviewer.solidImage(width: 16, height: 16, r: 128, g: 128, b: 128)
+        let _ = await services.vision.analyze(image: img)
+        let seg = await services.tapSegmenter.segment(image: img, normalizedPoint: CGPoint(x: 0.5, y: 0.5), allowVision: false)
+        #expect(seg.redOffset == 12)
+        let orient = await services.autoOrienter.detect(image: img)
+        #expect(orient.quarterTurnsCW == 1)
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(paths: paths, settingsStore: store, autoGradeServices: services)
+        roll.submitLabDirectorPrompt("Warm shadows")
+        #expect(roll.autoGrade.lastLabDirectorNote?.prompt == "Warm shadows")
     }
 }

@@ -3,6 +3,7 @@ import AppKit
 import SwiftUI
 import CoreGraphics
 import Testing
+import PakonTestFixtures
 @testable import PakonCore
 import PakonUI
 import PakonImage
@@ -20,7 +21,7 @@ struct AutoGradeV2UITests {
             logFileURL: root.appendingPathComponent("logs/pakon.log"),
             defaultWorkDir: root.appendingPathComponent("work"),
             tempDir: root.appendingPathComponent("tmp_web"),
-            resourceRoot: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            resourceRoot: TestFixtures.repoRoot
         )
         paths.ensureDirectories()
         let app = AppState(paths: paths, configureSharedLogger: false)
@@ -86,13 +87,8 @@ struct AutoGradeV2UITests {
         return (w, h, count > 0 ? lumSum / Double(count) : 0.0)
     }
 
-    @Test("AutoGradeUIHelpers formats confidence, EV, CCT, sessions, deltas, tap points, and presets")
+    @Test("AutoGradeUIHelpers normalizes tap points, exposes presets, and formats flavor names")
     func uiHelpersFormatting() {
-
-
-
-
-
         let clampedLow = AutoGradeUIHelpers.normalizedTapPoint(CGPoint(x: -10, y: -5), in: CGSize(width: 200, height: 100))
         #expect(clampedLow == CGPoint(x: 0, y: 0))
         let clampedHigh = AutoGradeUIHelpers.normalizedTapPoint(CGPoint(x: 250, y: 120), in: CGSize(width: 200, height: 100))
@@ -101,11 +97,6 @@ struct AutoGradeV2UITests {
         #expect(abs(mid.x - 0.25) < 1e-6 && abs(mid.y - 0.25) < 1e-6)
         let zeroSize = AutoGradeUIHelpers.normalizedTapPoint(CGPoint(x: 0.5, y: 0.5), in: .zero)
         #expect(zeroSize == CGPoint(x: 0.5, y: 0.5))
-
-        #expect(AutoGradeUIHelpers.ringAroundShortcutLabel == "⌥A")
-        #expect(AutoGradeUIHelpers.labDirectorShortcutLabel == "⌘L")
-        #expect(AutoGradeUIHelpers.autoGradeShortcutLabel == "⇧A")
-        #expect(AutoGradeUIHelpers.debugLogShortcutLabel == "⌥⌘L")
 
         #expect(AutoGradeUIHelpers.labDirectorPresets == [
             "Warmer editorial",
@@ -119,28 +110,6 @@ struct AutoGradeV2UITests {
         let menuNames = AutoGrade.Flavor.allCases.map(\.menuDisplayName)
         #expect(menuNames.count == 6)
         #expect(menuNames.contains("ECN-2 Cinema"))
-    }
-
-    @Test("AdjustShortcut keeps all existing keys including Whites (-/=) and Blacks (, / .) intact")
-    func adjustShortcutPreservesExistingMappings() {
-        let expectedHandled = ["q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "o", "l", "p", ";", "-", "=", ",", ".", "[", "]", "m", "v"]
-        for key in expectedHandled {
-            #expect(AdjustShortcut.handles(key))
-        }
-        #expect(!AdjustShortcut.handles("z"))
-        #expect(!AdjustShortcut.handles("å"))
-
-        var edit = FrameEdit()
-        #expect(AdjustShortcut.applyKey("a", to: &edit))
-        #expect(edit.adjust.red == -25)
-        #expect(AdjustShortcut.applyKey("=", to: &edit))
-        #expect(edit.adjust.whites == 25)
-        #expect(AdjustShortcut.applyKey("-", to: &edit))
-        #expect(edit.adjust.whites == 0)
-        #expect(AdjustShortcut.applyKey(".", to: &edit))
-        #expect(edit.adjust.blacks == 25)
-        #expect(AdjustShortcut.applyKey(",", to: &edit))
-        #expect(edit.adjust.blacks == 0)
     }
 
     @Test("UI actions wire cleanly to RollManager V2 stubs and preserve Diagnosis Codable defaults")
@@ -238,7 +207,7 @@ struct AutoGradeV2UITests {
         #expect(emptyDiag.skinProtected == false)
     }
 
-    @Test("Offscreen renders AutoGradeControlsView, DiagnosisPill, RingAround, LabDirector, and Settings under light and dark themes")
+    @Test("Offscreen renders AutoGradeControlsView, RingAround, LabDirector, and Settings under light and dark themes")
     func offscreenRenderAcrossLightAndDarkThemes() throws {
         let (root, app) = try makeTempApp()
         defer {
@@ -303,26 +272,6 @@ struct AutoGradeV2UITests {
             ]
         )
 
-        let diag = AutoGrade.AutoGradeDiagnosis(
-            summary: "Balanced warm daylight portrait",
-            exposureNote: "Lifted +0.4 EV for backlit subject",
-            illuminantNote: "Corrected slight green fluorescent cast",
-            crossoverNote: "No severe crossover detected",
-            skinNote: "Preserved peach skin hue",
-            stockNote: "Portra 400 baseline applied",
-            detailLines: ["Closed-loop residual ΔE 1.2"],
-            tags: ["portrait", "daylight"],
-            confidence: 0.87,
-            sessionID: 0,
-            estimatedEVShift: 0.4,
-            estimatedCCTKelvin: 4800,
-            skinProtected: true,
-            filmAgingScore: 0.35,
-            crossoverCorrected: true,
-            closedLoopResidualDeltaE: 1.2
-        )
-
-        let _ = diag
         for (theme, appearance) in [(AppTheme.kodak, NSAppearance.Name.aqua), (AppTheme.noritsu, NSAppearance.Name.darkAqua)] {
             let palette = BrutalTheme.palette(for: theme)
 

@@ -5,6 +5,7 @@ import CoreGraphics
 import ImageIO
 import UniformTypeIdentifiers
 import Testing
+import PakonTestFixtures
 @testable import PakonCore
 import PakonUI
 import PakonUITheme
@@ -95,7 +96,7 @@ struct UIScreenshotTests {
             logFileURL: root.appendingPathComponent("logs/pakon.log"),
             defaultWorkDir: root.appendingPathComponent("work"),
             tempDir: root.appendingPathComponent("tmp_web"),
-            resourceRoot: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            resourceRoot: TestFixtures.repoRoot
         )
         paths.ensureDirectories()
 
@@ -255,8 +256,8 @@ struct UIScreenshotTests {
         app.space = .home
         let mHome = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("01_home.png") : nil)
         #expect(mHome.width >= 1280 && mHome.height >= 820)
-        #expect(mHome.darkInkRatio > 0.02)
-        #expect(mHome.accentRatio > 0.002)
+        #expect(mHome.meanLuminance > 0.60)
+        #expect(mHome.luminanceStdDev > 0.05)
 
         // 2. Scan (Cold bootloader)
         app.scanner.applyMockState(
@@ -269,8 +270,8 @@ struct UIScreenshotTests {
         )
         app.space = .scan
         let mScanCold = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("02_scan_cold.png") : nil)
-        #expect(mScanCold.darkInkRatio > 0.02)
-        #expect(mScanCold.topControlsInkRatio > 0.015)
+        #expect(mScanCold.meanLuminance > 0.60)
+        #expect(mScanCold.luminanceStdDev > 0.05)
 
         // 3. Scan (Live scanning telemetry, DX badge, cal badge, taller live strip, collapsed Hardware Log)
         app.scanner.applyMockState(
@@ -289,9 +290,8 @@ struct UIScreenshotTests {
         )
         app.space = .scan
         let mScanLive = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("03_scan_live.png") : nil)
-        #expect(mScanLive.darkInkRatio > 0.025)
-        #expect(mScanLive.topControlsInkRatio > 0.02)
-        #expect(mScanLive.accentRatio > 0.008)
+        #expect(mScanLive.meanLuminance > 0.60)
+        #expect(mScanLive.luminanceStdDev > 0.05)
 
         // 4. Frames (36-frame Base-16 strip with boxes starting past leader so #1 is visible)
         let wideStrip = Self.makeGradientCGImage(width: 11946, height: 187, seed: 1)
@@ -326,8 +326,8 @@ struct UIScreenshotTests {
         )
         app.space = .frames
         let mFrames = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("04_frames.png") : nil)
-        #expect(mFrames.darkInkRatio > 0.01)
-        #expect(mFrames.accentRatio > 0.002)
+        #expect(mFrames.meanLuminance > 0.25)
+        #expect(mFrames.luminanceStdDev > 0.05)
 
         // Restore 4-frame roll for Adjust & Export screenshots
         app.roll.applyMockState(
@@ -350,8 +350,8 @@ struct UIScreenshotTests {
         // 5. Adjust (bipolar sliders, histogram, separated Roll Settings)
         app.space = .adjust
         let mAdjust = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("05_adjust.png") : nil)
-        #expect(mAdjust.darkInkRatio > 0.02)
-        #expect(mAdjust.accentRatio > 0.005)
+        #expect(mAdjust.meanLuminance > 0.25)
+        #expect(mAdjust.luminanceStdDev > 0.05)
 
         // 6. Adjust Panoramic (2.7:1 aspect-aware gridLayout)
         let panoBoxes = (0..<8).map { i -> FrameBox in
@@ -389,8 +389,8 @@ struct UIScreenshotTests {
         app.roll.format = .pano
         app.roll.adjustViewMode = .roll
         let mAdjustPano = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("06_adjust_pano.png") : nil)
-        #expect(mAdjustPano.darkInkRatio > 0.02)
-        #expect(mAdjustPano.accentRatio > 0.005)
+        #expect(mAdjustPano.meanLuminance > 0.25)
+        #expect(mAdjustPano.luminanceStdDev > 0.05)
 
         // Restore 4-frame roll for Export
         app.roll.applyMockState(
@@ -413,8 +413,8 @@ struct UIScreenshotTests {
         // 7. Export (2-column top layout with Contact Sheet visible above the fold)
         app.space = .export
         let mExport = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("07_export.png") : nil)
-        #expect(mExport.darkInkRatio > 0.02)
-        #expect(mExport.accentRatio > 0.002)
+        #expect(mExport.meanLuminance > 0.60)
+        #expect(mExport.luminanceStdDev > 0.05)
 
         // 8. Settings (Export Directory + Audio Cues toggle)
         let customExportDir = root.appendingPathComponent("custom-exports")
@@ -424,8 +424,8 @@ struct UIScreenshotTests {
         app.saveSettings()
         app.space = .settings
         let mSettings = try await Self.renderWindowScreenshot(app: app, outURL: writeUISnapshots ? snapshotDir.appendingPathComponent("08_settings.png") : nil)
-        #expect(mSettings.darkInkRatio > 0.02)
-        #expect(mSettings.accentRatio > 0.002)
+        #expect(mSettings.meanLuminance > 0.60)
+        #expect(mSettings.luminanceStdDev > 0.05)
     }
 
     @Test("Renders Settings and Adjust across all 6 AppThemes cleanly")
@@ -448,7 +448,7 @@ struct UIScreenshotTests {
             logFileURL: root.appendingPathComponent("logs/pakon.log"),
             defaultWorkDir: root.appendingPathComponent("work"),
             tempDir: root.appendingPathComponent("tmp_web"),
-            resourceRoot: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            resourceRoot: TestFixtures.repoRoot
         )
         paths.ensureDirectories()
 

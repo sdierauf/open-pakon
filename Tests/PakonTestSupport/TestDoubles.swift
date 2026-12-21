@@ -176,6 +176,7 @@ public struct MockLabDirectorClient: LabDirectorSessionClient {
 public final class AsyncGate: @unchecked Sendable {
     private let sem = DispatchSemaphore(value: 0)
     private let enteredSem = DispatchSemaphore(value: 0)
+    private let exitedSem = DispatchSemaphore(value: 0)
     private let lock = NSLock()
     private var entered = false
 
@@ -188,10 +189,15 @@ public final class AsyncGate: @unchecked Sendable {
         lock.unlock()
         if first { enteredSem.signal() }
         sem.wait()
+        exitedSem.signal()
     }
 
     public func waitUntilEntered(timeout: TimeInterval = 5.0) -> Bool {
         enteredSem.wait(timeout: .now() + timeout) == .success
+    }
+
+    public func waitUntilExited(timeout: TimeInterval = 5.0) -> Bool {
+        exitedSem.wait(timeout: .now() + timeout) == .success
     }
 
     public func release() {

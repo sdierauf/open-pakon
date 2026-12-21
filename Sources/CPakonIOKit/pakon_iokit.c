@@ -29,6 +29,7 @@ struct pakon_usb_handle {
     // Async event loop state
     pthread_t async_thread;
     bool async_running;
+    bool async_stopping;
     pthread_mutex_t async_mu;
     pthread_cond_t async_cv;
     CFRunLoopRef async_rl;
@@ -66,6 +67,19 @@ static void handle_release(pakon_usb_handle_t *h) {
     pthread_mutex_destroy(&h->async_mu);
     pthread_cond_destroy(&h->async_cv);
     free(h);
+}
+
+void pakon_usb_retain(pakon_usb_handle_t *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->async_mu);
+    if (h->refcount > 0) {
+        h->refcount++;
+    }
+    pthread_mutex_unlock(&h->async_mu);
+}
+
+void pakon_usb_release(pakon_usb_handle_t *h) {
+    handle_release(h);
 }
 
 typedef struct pakon_async_req {
@@ -567,6 +581,9 @@ static void *async_thread_main(void *arg) {
 pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, size_t err_len) {
     if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
     pthread_mutex_lock(&h->async_mu);
+    while (h->async_stopping) {
+        pthread_cond_wait(&h->async_cv, &h->async_mu);
+    }
     if (h->async_running) {
         pthread_mutex_unlock(&h->async_mu);
         return PAKON_USB_OK;
@@ -612,12 +629,17 @@ pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, s
 void pakon_usb_async_stop(pakon_usb_handle_t *h) {
     if (!h) return;
     pthread_mutex_lock(&h->async_mu);
+    while (h->async_stopping) {
+        pthread_cond_wait(&h->async_cv, &h->async_mu);
+    }
     if (!h->async_running) {
         h->async_stop_requested = true;
         pthread_mutex_unlock(&h->async_mu);
         return;
     }
-    // Set stop flag BEFORE AbortPipe so racing pakon_usb_async_read calls cannot slip past abort.
+    // Set stop/stopping flags BEFORE unlocking and AbortPipe so concurrent stoppers wait
+    // instead of double-joining async_thread, and racing async_read calls cannot slip past abort.
+    h->async_stopping = true;
     h->async_stop_requested = true;
     bool has_pipe = (h->pipe_img_in != 0 && h->intf != NULL);
     uint8_t pipe = h->pipe_img_in;
@@ -655,6 +677,8 @@ void pakon_usb_async_stop(pakon_usb_handle_t *h) {
 
     pthread_mutex_lock(&h->async_mu);
     h->async_running = false;
+    h->async_stopping = false;
+    pthread_cond_broadcast(&h->async_cv);
     pthread_mutex_unlock(&h->async_mu);
 }
 

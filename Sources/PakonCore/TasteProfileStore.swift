@@ -1,4 +1,5 @@
 import Foundation
+import PakonFoundation
 import PakonImageCore
 import PakonImageContracts
 import PakonCoreBase
@@ -589,7 +590,7 @@ public final class TasteProfileStore: @unchecked Sendable {
             enc.dateEncodingStrategy = .iso8601
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
             let data = try enc.encode(snapshot)
-            try data.write(to: fileURL, options: .atomic)
+            try AtomicFileWriter.write(data, to: fileURL, createParentDirectory: true, sync: true)
         } catch {
             AppLogger.shared.error("Failed to save taste profile: \(error.localizedDescription)", category: "image")
         }

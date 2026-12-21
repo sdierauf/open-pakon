@@ -18,6 +18,11 @@ public final class RollExportStore: ObservableObject {
     @Published public internal(set) var exportedOrderDir: URL?
     @Published public internal(set) var contactSheetURL: URL?
     @Published public internal(set) var contactSheetImage: CGImage?
+    @Published public var destinationPreview: ExportDestinationPreview?
+
+    private let previewQueue = DispatchQueue(label: "pakon.export.dest-preview", qos: .utility)
+    private var previewDebounceItem: DispatchWorkItem?
+    private var previewGen: UInt64 = 0
 
     public init(settings: AppSettings) {
         self.rawBorders = settings.rawBorders
@@ -30,5 +35,31 @@ public final class RollExportStore: ObservableObject {
         exportedOrderDir = nil
         contactSheetURL = nil
         contactSheetImage = nil
+        destinationPreview = nil
+    }
+
+    public func refreshDestinationPreviewAsync(
+        baseDir: URL,
+        customName: String,
+        selectedFormats: Set<ExportFormat>,
+        debounceSeconds: TimeInterval = 0.15,
+        compute: @escaping @Sendable (URL, String, Set<ExportFormat>) -> ExportDestinationPreview
+    ) {
+        previewGen &+= 1
+        let gen = previewGen
+        previewDebounceItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            let preview = compute(baseDir, customName, selectedFormats)
+            Task { @MainActor [weak self] in
+                guard let self, self.previewGen == gen else { return }
+                self.destinationPreview = preview
+            }
+        }
+        previewDebounceItem = item
+        if debounceSeconds > 0 {
+            previewQueue.asyncAfter(deadline: .now() + debounceSeconds, execute: item)
+        } else {
+            previewQueue.async(execute: item)
+        }
     }
 }

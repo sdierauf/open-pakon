@@ -76,13 +76,14 @@ extension ScannerManager {
                 pump.cancel()
                 tracker.leave()
                 Task { @MainActor [weak self] in
-                    if self?.scanSessionID == sessionID {
-                        self?.activeLivePump = nil
-                        self?.telemetry.setScanPhase(.idle)
+                    guard let self else { return }
+                    self.flushPendingLogs()
+                    if self.scanSessionID == sessionID {
+                        self.activeLivePump = nil
+                        self.telemetry.setScanPhase(.idle)
+                        self.operation = .idle
+                        self.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
                     }
-                    self?.flushPendingLogs()
-                    self?.operation = .idle
-                    self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
@@ -161,8 +162,8 @@ extension ScannerManager {
                     if self.scanSessionID == sessionID {
                         self.activeLivePump = nil
                         self.telemetry.setScanPhase(.idle)
+                        self.operation = .idle
                     }
-                    self.operation = .idle
                     self.lastScanURL = targetURL
                     if stats.written > self.telemetry.scanBytesWritten {
                         self.telemetry.setScanBytesWritten(stats.written)

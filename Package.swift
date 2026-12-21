@@ -224,7 +224,7 @@ let package = Package(
         ),
         .executableTarget(
             name: "Pakon",
-            dependencies: ["PakonUI", "PakonCore", "PakonImage"],
+            dependencies: ["PakonUI", "PakonUISpaces", "PakonCore", "PakonImage"],
             path: "Sources/PakonApp",
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
@@ -274,7 +274,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PakonScanTests",
-            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonTestFixtures", "PakonTestSupport"],
+            dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonTestFixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
@@ -296,7 +296,6 @@ let package = Package(
                 "PakonSidecar",
                 "PakonScan",
                 "PakonTestFixtures",
-                "PakonTestSupport",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
@@ -336,7 +335,6 @@ let package = Package(
                 "PakonProto",
                 "PakonScan",
                 "PakonTestFixtures",
-                "PakonTestSupport",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),

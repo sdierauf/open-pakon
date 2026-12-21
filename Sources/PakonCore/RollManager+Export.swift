@@ -17,6 +17,14 @@ extension RollManager {
         customName: String,
         selectedFormats: Set<ExportFormat> = Set(ExportFormat.allCases)
     ) -> ExportDestinationPreview {
+        Self.computeExportDestinationPreview(baseDir: baseDir, customName: customName, selectedFormats: selectedFormats)
+    }
+
+    nonisolated public static func computeExportDestinationPreview(
+        baseDir: URL,
+        customName: String,
+        selectedFormats: Set<ExportFormat> = Set(ExportFormat.allCases)
+    ) -> ExportDestinationPreview {
         let fm = FileManager.default
         let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed.isEmpty {
@@ -145,7 +153,7 @@ extension RollManager {
         lastError = nil
         let outDir: URL
         do {
-            let destRoot = destinationRoot ?? settingsStore.loadSettings().resolvedExportDir
+            let destRoot = destinationRoot ?? settingsController.settings.resolvedExportDir
             outDir = try OrderManager.resolveOrderDirectory(
                 in: destRoot,
                 requestedName: requestedOrderName,
@@ -195,8 +203,9 @@ extension RollManager {
             contactHeader: header
         )
 
+        let scStore = sidecarStore
         rollJobQueue.async { [weak self] in
-            self?.sidecarQueue.sync {}
+            scStore.drain()
             AppPaths.clearTempDir(tempDir, full: false)
             do {
                 let files = try RollEngine.exportFrames(

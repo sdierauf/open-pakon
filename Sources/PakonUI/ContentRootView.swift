@@ -152,15 +152,13 @@ public struct ContentRootView: View {
             local.dismissNotice()
         case .needsChoice(let folder, let raws):
             local.dismissNotice()
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = true
-            panel.canChooseDirectories = false
-            panel.allowsMultipleSelection = false
-            panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-            panel.directoryURL = folder
-            panel.prompt = "Open Roll"
-            panel.message = "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
-            if panel.runModal() == .OK, let chosen = panel.url {
+            let rawType = UTType(filenameExtension: "raw") ?? .data
+            if let chosen = MacPlatformServices.pickFile(
+                initialDirectory: folder,
+                allowedContentTypes: [rawType],
+                prompt: "Open Roll",
+                message: "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
+            ) {
                 if case .unsupported(let bad) = app.openRollOrFolder(chosen) {
                     local.showNotice("Unsupported file: \(bad.lastPathComponent).")
                 }

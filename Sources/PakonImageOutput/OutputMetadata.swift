@@ -1,9 +1,5 @@
 import Foundation
-import Accelerate
 import CoreGraphics
-import CoreText
-import ImageIO
-import UniformTypeIdentifiers
 import PakonImageCore
 
 public typealias TiffTag = (tag: UInt16, type: UInt16, count: UInt32, value: Data)

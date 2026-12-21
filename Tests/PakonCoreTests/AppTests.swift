@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import Testing
+import PakonTestFixtures
 @testable import PakonCore
 import PakonImage
 import PakonImageLive
@@ -19,7 +20,7 @@ struct AppTests {
             logFileURL: root.appendingPathComponent("logs/pakon.log"),
             defaultWorkDir: root.appendingPathComponent("work"),
             tempDir: root.appendingPathComponent("tmp_web"),
-            resourceRoot: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            resourceRoot: TestFixtures.repoRoot
         )
         paths.ensureDirectories()
         return (root, paths)
@@ -1176,6 +1177,7 @@ struct AppTests {
 
         let missing = root.appendingPathComponent("does_not_exist")
         app.setWorkDir(missing)
+        app.refreshWorkDirListings()
         #expect(app.workDirExists == false)
         #expect(app.recentRaws.isEmpty)
         #expect(app.recentOrders.isEmpty)
@@ -1185,6 +1187,7 @@ struct AppTests {
         try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
         try Data(repeating: 0x01, count: 64).write(to: other.appendingPathComponent("hello.raw"))
         app.setWorkDir(other)
+        app.refreshWorkDirListings()
         #expect(app.workDirExists == true)
         #expect(app.recentRaws.map(\.name) == ["hello.raw"])
     }

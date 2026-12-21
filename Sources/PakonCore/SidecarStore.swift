@@ -58,6 +58,14 @@ public final class SidecarStore: @unchecked Sendable {
         }
     }
 
+    /// Asynchronously enqueues a single string section write (e.g. `.film`, `.format`) on the serialized queue
+    /// so `readSnapshot`, `drain`, and `flushAndWait` serialize deterministically behind it.
+    public func enqueueSection(_ rawURL: URL, section: SidecarSection, value: String) {
+        queue.async {
+            try? Sidecar.set(rawURL, section: section, value: value)
+        }
+    }
+
     /// Schedules a debounced `.edits` write (replacing any previous pending edits payload).
     public func scheduleEdits(url: URL, payload: PersistedRollEdits, debounceSeconds: TimeInterval = 0.3) {
         lock.lock()

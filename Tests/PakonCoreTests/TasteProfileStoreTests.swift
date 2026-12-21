@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import PakonTestFixtures
 @testable import PakonCore
 import PakonImage
 import PakonProto
@@ -19,7 +20,7 @@ struct TasteProfileStoreTests {
             logFileURL: root.appendingPathComponent("logs/pakon.log"),
             defaultWorkDir: root.appendingPathComponent("work"),
             tempDir: root.appendingPathComponent("tmp_web"),
-            resourceRoot: URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            resourceRoot: TestFixtures.repoRoot
         )
         paths.ensureDirectories()
         return paths

@@ -1,7 +1,6 @@
 import Foundation
 
-/// Simple bounded LRU cache. Note: callers that share an instance across threads should
-/// synchronize externally or use `SynchronizedLRU`.
+/// Simple bounded LRU cache. Callers sharing an instance across threads must synchronize externally.
 public final class LruCache<Key: Hashable, Value> {
     private let capacity: Int
     private var dict: [Key: Value] = [:]
@@ -34,33 +33,5 @@ public final class LruCache<Key: Hashable, Value> {
     public func removeAll() {
         dict.removeAll()
         order.removeAll()
-    }
-}
-
-/// Thread-safe bounded LRU cache.
-public final class SynchronizedLRU<Key: Hashable, Value>: @unchecked Sendable {
-    private let lock = NSLock()
-    private let cache: LruCache<Key, Value>
-
-    public init(capacity: Int) {
-        self.cache = LruCache(capacity: capacity)
-    }
-
-    public func get(_ key: Key) -> Value? {
-        lock.lock()
-        defer { lock.unlock() }
-        return cache.get(key)
-    }
-
-    public func put(_ key: Key, _ value: Value) {
-        lock.lock()
-        cache.put(key, value)
-        lock.unlock()
-    }
-
-    public func removeAll() {
-        lock.lock()
-        cache.removeAll()
-        lock.unlock()
     }
 }

@@ -19,8 +19,9 @@ struct MetalParityTests {
         }
     }
 
-    @Test("MetalAutoBatch explicit backends never silently fall back to CPU")
+    @Test("MetalAutoBatch explicit backends never silently fall back to CPU and match CPU metrics")
     func metalAutoBatchBackends() async throws {
+        let metal = try #require(MetalEngine.shared)
         let images: [ImageU8] = (0..<4).map { idx in
             var img = ImageU8(rows: 32, cols: 32, channels: 3)
             let base = UInt8(60 + idx * 30)
@@ -32,16 +33,64 @@ struct MetalParityTests {
             return img
         }
 
-        let m3 = MetalAutoBatch(forceBackend: .metal3)
-        #expect(m3.activeBackendName.hasPrefix("Metal"), "Expected Metal backend for .metal3, got \(m3.activeBackendName)")
-
         let cpu = MetalAutoBatch(forceBackend: .cpu)
         #expect(cpu.activeBackendName.contains("CPU"))
-
-        let tensorOut = await m3.analyzeBatchWithMLTensor(images)
         let cpuOut = cpu.analyzeBatch(images)
-        #expect(tensorOut.count == images.count)
         #expect(cpuOut.count == images.count)
+        for m in cpuOut {
+            #expect(m.backendName.contains("CPU"), "Expected CPU backendName, got \(m.backendName)")
+        }
+
+        var backendsToTest: [MetalAutoBatch.ForcedBackend] = [.metal3]
+        if metal.device.supportsFamily(.metal4) {
+            backendsToTest.append(.metal4)
+        }
+        for backend in backendsToTest {
+            let gpu = MetalAutoBatch(forceBackend: backend)
+            #expect(gpu.activeBackendName.hasPrefix("Metal"), "Expected Metal backend for \(backend), got \(gpu.activeBackendName)")
+            let gpuOut = gpu.analyzeBatch(images)
+            let tensorOut = await gpu.analyzeBatchWithMLTensor(images)
+            #expect(gpuOut.count == images.count)
+            #expect(tensorOut.count == images.count)
+            for i in 0..<images.count {
+                #expect(gpuOut[i].backendName.hasPrefix("Metal"), "Runtime fallback detected for \(backend): \(gpuOut[i].backendName)")
+                #expect(tensorOut[i].backendName.hasPrefix("Metal"), "Runtime fallback in MLTensor path: \(tensorOut[i].backendName)")
+                let ref = cpuOut[i]
+                let cur = gpuOut[i]
+                #expect(abs(cur.meanLab.x - ref.meanLab.x) < 1.5)
+                #expect(abs(cur.meanLab.y - ref.meanLab.y) < 1.5)
+                #expect(abs(cur.meanLab.z - ref.meanLab.z) < 1.5)
+                #expect(abs(cur.chromaQ50 - ref.chromaQ50) < 0.02)
+                #expect(abs(cur.chromaQ85 - ref.chromaQ85) < 0.02)
+                #expect(abs(cur.satQ50 - ref.satQ50) < 0.02)
+                #expect(abs(cur.satQ85 - ref.satQ85) < 0.02)
+                #expect(abs(cur.clippedBlackRatio - ref.clippedBlackRatio) < 0.005)
+                #expect(abs(cur.clippedWhiteRatio - ref.clippedWhiteRatio) < 0.005)
+                #expect(abs(cur.normalizedMeanLuma - ref.normalizedMeanLuma) < 0.05)
+                #expect(abs(tensorOut[i].normalizedMeanLuma - ref.normalizedMeanLuma) < 0.05)
+            }
+        }
+    }
+
+    @Test("Swift and MSL uniform struct layouts stay synchronized")
+    func uniformLayoutParity() throws {
+        #expect(MemoryLayout<MetalEngine.UnsharpLutUniforms>.stride == 32)
+        let shadersURL = TestFixtures.repoRoot.appendingPathComponent("Sources/PakonImageMetal/MetalShaders.swift")
+        let src = try String(contentsOf: shadersURL, encoding: .utf8)
+        for structName in [
+            "RenderScpUniforms",
+            "UnsharpLutUniforms",
+            "SlideUniforms",
+            "NraUniforms",
+            "EbpUniforms",
+            "IceGateUniforms",
+            "IceConfUniforms",
+            "IceMaskUniforms",
+            "IceDimUniforms",
+            "IceRebuildUniforms",
+        ] {
+            #expect(src.contains("struct \(structName)"), "Missing MSL struct \(structName)")
+        }
     }
 
     @Test("Slide GPU renderSlideToF4Kernel (sharp > 0) + flare-band + zoneAdjust matches CPU")

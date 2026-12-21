@@ -109,10 +109,15 @@ PAKON_THEME_SNAPSHOT_DIR=/tmp/pakon-theme-snapshots \
   swift test --disable-xctest --enable-swift-testing --filter renderAllSixThemes
 ```
 
-### Regenerating Documentation Screenshots (`docs/images/*.jpg`)
-To regenerate the README and User Guide screenshots from the current UI build:
+### Optional UI Snapshot Captures (`UIScreenshotTests`)
+All snapshots are opt-in and only written to disk when the corresponding env var is set:
 
 ```bash
-PAKON_DOC_IMAGES_DIR=docs/images \
-  swift test -c release --disable-xctest --enable-swift-testing --filter regenerateDocScreenshots
+# Capture all 8 screen states across all 6 spaces (Dark Mode host)
+PAKON_UI_SNAPSHOT_DIR=/tmp/pakon-ui-snapshots \
+  swift test --disable-xctest --enable-swift-testing --filter renderAllScreensWithMockScanner
+
+# Capture Settings & Adjust across all 6 AppThemes
+PAKON_THEME_SNAPSHOT_DIR=/tmp/pakon-theme-snapshots \
+  swift test --disable-xctest --enable-swift-testing --filter renderAllSixThemes
 ```

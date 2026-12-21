@@ -983,77 +983,25 @@ public struct BrutalPill: View {
     @Environment(\.brutalPalette) private var palette
     public let text: String
     public let accent: Bool
+    public let fill: Color?
+    public let foreground: Color?
 
-    public init(_ text: String, accent: Bool = false) {
+    public init(_ text: String, accent: Bool = false, fill: Color? = nil, foreground: Color? = nil) {
         self.text = text
         self.accent = accent
+        self.fill = fill
+        self.foreground = foreground
     }
 
     public var body: some View {
         Text(text)
-            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-            .foregroundColor(accent ? palette.accentInk : palette.ink)
+            .font(.system(size: 10, weight: .bold, design: .monospaced))
+            .foregroundColor(foreground ?? (accent ? palette.accentInk : palette.ink))
             .lineLimit(1)
+            .truncationMode(.tail)
             .padding(.horizontal, 6)
             .padding(.vertical, 2)
-            .background(accent ? palette.accent : palette.surface2)
+            .background(fill ?? (accent ? palette.accent : palette.surface2))
             .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
-    }
-}
-
-public struct BrutalCompactButton: View {
-    @Environment(\.brutalPalette) private var palette
-    public let title: String
-    public let active: Bool
-    public let disabled: Bool
-    public let action: () -> Void
-
-    public init(_ title: String, active: Bool = false, disabled: Bool = false, action: @escaping () -> Void) {
-        self.title = title
-        self.active = active
-        self.disabled = disabled
-        self.action = action
-    }
-
-    public var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
-                .foregroundColor(disabled ? palette.muted : (active ? palette.accentInk : palette.ink))
-                .lineLimit(1)
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .background(disabled ? palette.surface2 : (active ? palette.accent : palette.surface))
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(disabled ? palette.tab : palette.border, lineWidth: 1.5))
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .disabled(disabled)
-        .transaction { $0.animation = nil }
-    }
-}
-
-public struct BrutalSectionCard<Content: View>: View {
-    @Environment(\.brutalPalette) private var palette
-    public let title: String
-    @ViewBuilder public let content: () -> Content
-
-    public init(_ title: String, @ViewBuilder content: @escaping () -> Content) {
-        self.title = title
-        self.content = content
-    }
-
-    public var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(title.uppercased())
-                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .tracking(0.8)
-                .foregroundColor(palette.muted)
-            content()
-        }
-        .padding(10)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface)
-        .overlay(RoundedRectangle(cornerRadius: BrutalTheme.radius).stroke(palette.border, lineWidth: 1.5))
     }
 }

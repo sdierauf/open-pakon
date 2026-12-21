@@ -169,6 +169,7 @@ public final class AppState: ObservableObject {
     public let scanner: ScannerManager
     public let roll: RollManager
     public let spaceBarState: SpaceBarState
+    public let commandMenu: CommandMenuStore
     public var didBootstrap: Bool = false
 
     private var cancellables: Set<AnyCancellable> = []
@@ -187,10 +188,10 @@ public final class AppState: ObservableObject {
         self.paths = paths
         self.paths.ensureDirectories()
         let store = SettingsStore(paths: paths)
-        let loaded = store.loadSettings()
         self.settingsStore = store
         let controller = SettingsController(store: store)
         self.settingsController = controller
+        let loaded = controller.settings
         self.settings = loaded
         self.activeTheme = loaded.appTheme
         self.configureSharedLogger = configureSharedLogger
@@ -203,6 +204,7 @@ public final class AppState: ObservableObject {
         self.scanner = ScannerManager(paths: paths, settingsController: controller, transport: transport, audioCuePlayer: audioCuePlayer)
         self.roll = RollManager(paths: paths, settingsStore: store, settingsController: controller)
         self.spaceBarState = SpaceBarState()
+        self.commandMenu = CommandMenuStore()
 
         controller.onSettingsSaved = { [weak self] saved in
             guard let self else { return }
@@ -294,6 +296,34 @@ public final class AppState: ObservableObject {
             .removeDuplicates()
             .sink { newSpace in
                 AppLogger.shared.info("space -> \(newSpace.rawValue)", category: "ui")
+            }
+            .store(in: &cancellables)
+
+        // Keep CommandMenuStore narrowly synchronized with only menu-bar-relevant booleans/enums
+        $space.removeDuplicates().sink { [weak self] v in self?.commandMenu.space = v }.store(in: &cancellables)
+        $activeTheme.removeDuplicates().sink { [weak self] v in self?.commandMenu.activeTheme = v }.store(in: &cancellables)
+        roll.$isBusy.removeDuplicates().sink { [weak self] v in self?.commandMenu.isBusy = v }.store(in: &cancellables)
+        roll.$canUndoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canUndoFrames = v }.store(in: &cancellables)
+        roll.$canRedoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canRedoFrames = v }.store(in: &cancellables)
+        roll.$canUndoAdjust.removeDuplicates().sink { [weak self] v in self?.commandMenu.canUndoAdjust = v }.store(in: &cancellables)
+        roll.$canRedoAdjust.removeDuplicates().sink { [weak self] v in self?.commandMenu.canRedoAdjust = v }.store(in: &cancellables)
+        roll.$boxes.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasBoxes = v }.store(in: &cancellables)
+        roll.$selectedFrameIndices.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasSelectedFrames = v }.store(in: &cancellables)
+        roll.$frameEdits.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasFrameEdits = v }.store(in: &cancellables)
+        roll.$copiedGrade.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasCopiedGrade = v }.store(in: &cancellables)
+        roll.autoGrade.$labDirectorBarVisible.removeDuplicates().sink { [weak self] v in self?.commandMenu.labDirectorBarVisible = v }.store(in: &cancellables)
+        roll.autoGrade.$flavor.removeDuplicates().sink { [weak self] v in self?.commandMenu.autoGradeFlavor = v }.store(in: &cancellables)
+        roll.autoGrade.$isAutoGrading.combineLatest(roll.$isBusy, roll.$hasPreviewer, roll.$boxes.map { !$0.isEmpty })
+            .map { isGrading, busy, hasPrev, hasBoxes in !isGrading && !busy && hasPrev && hasBoxes }
+            .removeDuplicates()
+            .sink { [weak self] v in self?.commandMenu.canAutoGradeRoll = v }
+            .store(in: &cancellables)
+        spaceBarState.$rollHasMeta.combineLatest(spaceBarState.$rollHasBoxes)
+            .map { $0 && $1 }
+            .removeDuplicates()
+            .sink { [weak self] hasRoll in
+                self?.commandMenu.canAccessAdjust = hasRoll
+                self?.commandMenu.canAccessExport = hasRoll
             }
             .store(in: &cancellables)
 
@@ -407,7 +437,7 @@ public final class AppState: ObservableObject {
     public func setWorkDir(_ url: URL) {
         settings.workDir = url.standardizedFileURL.path
         saveSettings(refreshWorkDir: false)
-        refreshWorkDirListings()
+        refreshWorkDirListingsAsync()
     }
 
     public func setExportDir(_ url: URL?) {
@@ -480,7 +510,7 @@ public final class AppState: ObservableObject {
 
     public func refreshWorkDirListings() {
         workDirListingGen &+= 1
-        let loadedSettings = settingsStore.loadSettings()
+        let loadedSettings = settingsController.settings
         let workDir = loadedSettings.resolvedWorkDir
         let exportDir = loadedSettings.resolvedExportDir
         lastListedWorkDir = workDir.standardizedFileURL
@@ -502,7 +532,7 @@ public final class AppState: ObservableObject {
     public func refreshWorkDirListingsAsync() {
         workDirListingGen &+= 1
         let gen = workDirListingGen
-        let loadedSettings = settingsStore.loadSettings()
+        let loadedSettings = settingsController.settings
         let workDir = loadedSettings.resolvedWorkDir
         let exportDir = loadedSettings.resolvedExportDir
         let calCacheDir = paths.calCacheDir
@@ -609,7 +639,7 @@ public final class AppState: ObservableObject {
     /// publishing `lastCompletedScanURL`, or immediately opens the scan in `.frames`.
     public func completeScan(_ url: URL) {
         refreshWorkDirListingsAsync()
-        if settingsStore.loadSettings().batchScanStayInScan {
+        if settingsController.settings.batchScanStayInScan {
             lastCompletedScanURL = url
             AppLogger.shared.info("scan complete (staying in scan): \(url.lastPathComponent)", category: "ui")
         } else {

@@ -614,6 +614,10 @@ public enum VisionSemanticsAnalyzer {
         return await analyze(cgImage: cgImage, sourceImage: image, maskSize: clampedMaskSize)
     }
 
+    private static let _installFeaturePrintProvider: Void = {
+        VisionFeaturePrintProvider.install()
+    }()
+
     /// Analyzes a `CGImage` (optionally reusing `sourceImage` for fast pixel heuristics)
     /// into `AutoGrade.VisionHints`.
     public static func analyze(
@@ -621,6 +625,7 @@ public enum VisionSemanticsAnalyzer {
         sourceImage: ImageU8? = nil,
         maskSize: Int = defaultMaskSize
     ) async -> AutoGrade.VisionHints {
+        _ = Self._installFeaturePrintProvider
         let clampedMaskSize = max(8, min(maskSize, 256))
         guard cgImage.width > 0, cgImage.height > 0 else {
             return AutoGrade.VisionHints()

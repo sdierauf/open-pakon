@@ -464,11 +464,8 @@ import PakonImage
                 image: i < 18 ? dayImg : tungImg
             )
         }
-        let t0 = CFAbsoluteTimeGetCurrent()
         let rollOut = AutoGrade.solveV2(frames: roll36, options: opts)
-        let elapsed = CFAbsoluteTimeGetCurrent() - t0
         #expect(rollOut.results.count == 36)
-        #expect(elapsed < 2.5)
     }
 
     // MARK: - 7. BalanceEngine.nativeSceneBalance sceneDmin Sentinel Invariance

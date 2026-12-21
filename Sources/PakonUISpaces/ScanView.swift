@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import PakonCore
 import PakonProto
 import PakonUITheme
@@ -328,25 +327,11 @@ public struct ScanView: View {
         }
         .background(palette.paper)
         .onAppear {
-            if scanner.scanFilm == .bwc41 && !scanner.scanIr {
-                scanner.scanIr = true
-            } else if scanner.scanFilm == .bw && scanner.scanIr {
-                scanner.scanIr = false
-            }
             scanner.refreshCalibrationStatus()
             refreshNextRawDestinationPreview()
         }
-        .onChange(of: scanner.scanFilm) { _, newFilm in
-            if newFilm == .bwc41 && !scanner.scanIr {
-                scanner.scanIr = true
-            } else if newFilm == .bw && scanner.scanIr {
-                scanner.scanIr = false
-            }
-            scanner.refreshCalibrationStatus()
+        .onChange(of: scanner.scanFilm) { _, _ in
             refreshNextRawDestinationPreview()
-        }
-        .onChange(of: scanner.scanIr) { _, _ in
-            scanner.refreshCalibrationStatus()
         }
         .onChange(of: app.settings.workDir) { _, _ in
             refreshNextRawDestinationPreview()

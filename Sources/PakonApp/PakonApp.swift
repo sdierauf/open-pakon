@@ -3,6 +3,7 @@ import AppKit
 import PakonCore
 import PakonImage
 import PakonUI
+import PakonUISpaces
 
 @MainActor
 final class PakonAppDelegate: NSObject, NSApplicationDelegate {
@@ -84,36 +85,25 @@ struct PakonApp: App {
         }
         .windowStyle(.titleBar)
         .commands {
-            PakonCommands(app: app, roll: app.roll, autoGrade: app.roll.autoGrade)
+            PakonCommands(app: app, menu: app.commandMenu)
         }
     }
 }
 
 @MainActor
 private struct PakonCommands: Commands {
-    @ObservedObject var app: AppState
-    @ObservedObject var roll: RollManager
-    @ObservedObject var autoGrade: AutoGradeStore
+    let app: AppState
+    @ObservedObject var menu: CommandMenuStore
+
+    private var roll: RollManager { app.roll }
+    private var autoGrade: AutoGradeStore { app.roll.autoGrade }
 
     private var isEditingText: Bool {
         NSApp.keyWindow?.firstResponder is NSTextView
     }
 
     private var menuState: CommandMenuState {
-        CommandMenuState(
-            space: app.space,
-            isEditingText: isEditingText,
-            isBusy: roll.isBusy,
-            canUndoFrames: roll.canUndoFrames,
-            canRedoFrames: roll.canRedoFrames,
-            canUndoAdjust: roll.canUndoAdjust,
-            canRedoAdjust: roll.canRedoAdjust,
-            canAutoGradeRoll: roll.canAutoGrade,
-            hasBoxes: !roll.boxes.isEmpty,
-            hasSelectedFrames: !roll.selectedFrameIndices.isEmpty,
-            hasFrameEdits: !roll.frameEdits.isEmpty,
-            hasCopiedGrade: roll.hasCopiedGrade
-        )
+        menu.state(isEditingText: isEditingText)
     }
 
     private var canUndo: Bool { menuState.canUndo }
@@ -145,13 +135,8 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("o", modifiers: .command)
 
             Button("Open Planar Folder...") {
-                let panel = NSOpenPanel()
-                panel.canChooseFiles = false
-                panel.canChooseDirectories = true
-                if app.workDirExists {
-                    panel.directoryURL = app.settings.resolvedWorkDir
-                }
-                if panel.runModal() == .OK, let u = panel.url {
+                let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
+                if let u = MacPlatformServices.pickDirectory(initialDirectory: initial) {
                     app.openPlanarAndProcess(u)
                 }
             }
@@ -168,22 +153,18 @@ private struct PakonCommands: Commands {
         CommandMenu("View") {
             Button("Home") { switchSpace(.home) }
                 .keyboardShortcut("1", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.home))
             Button("Scan") { switchSpace(.scan) }
                 .keyboardShortcut("2", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.scan))
             Button("Frames") { switchSpace(.frames) }
                 .keyboardShortcut("3", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.frames))
             Button("Adjust") { switchSpace(.adjust) }
                 .keyboardShortcut("4", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.adjust))
+                .disabled(!menu.canAccessAdjust)
             Button("Export") { switchSpace(.export) }
                 .keyboardShortcut("5", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.export))
+                .disabled(!menu.canAccessExport)
             Button("Settings") { switchSpace(.settings) }
                 .keyboardShortcut("6", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.settings))
 
             Divider()
 
@@ -192,7 +173,7 @@ private struct PakonCommands: Commands {
                     Toggle(
                         theme.displayName,
                         isOn: Binding(
-                            get: { app.activeTheme == theme },
+                            get: { menu.activeTheme == theme },
                             set: { isOn in
                                 if isOn {
                                     app.setTheme(theme)
@@ -206,7 +187,7 @@ private struct PakonCommands: Commands {
             Divider()
 
             Button("Refresh Work Folder") {
-                app.refreshWorkDirListings()
+                app.refreshWorkDirListingsAsync()
             }
             .keyboardShortcut("r", modifiers: .command)
             .disabled(!menuState.canRefreshWorkFolder)
@@ -266,7 +247,7 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("a", modifiers: .option)
             .disabled(!canOpenRingAround)
 
-            Button(autoGrade.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
+            Button(menu.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
                 if app.space == .adjust {
                     roll.toggleLabDirectorBar()
                 }
@@ -279,7 +260,7 @@ private struct PakonCommands: Commands {
                     Toggle(
                         flavor.menuDisplayName,
                         isOn: Binding(
-                            get: { autoGrade.flavor == flavor },
+                            get: { menu.autoGradeFlavor == flavor },
                             set: { isOn in
                                 guard isOn else { return }
                                 autoGrade.flavor = flavor

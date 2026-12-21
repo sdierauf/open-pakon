@@ -511,12 +511,10 @@ public final class RollManager: ObservableObject {
     public var tasteProfileStore: TasteProfileStore { autoGrade.tasteStore }
     public var workDirProvider: (() -> URL)?
     public var onExportComplete: (() -> Void)?
-    public var preferBigSinglePreview: Bool = true
     public var boxesDirty: Bool = false
 
     struct FocusedPreviewRequest {
         var indices: [Int]
-        var preferBig: Bool
     }
 
     var rollSessionGen: UInt64 = 0
@@ -564,7 +562,6 @@ public final class RollManager: ObservableObject {
     var focusedPreviewRequest: FocusedPreviewRequest?
     let previewQueue = DispatchQueue(label: "pakon.roll.preview", qos: .userInitiated, attributes: .concurrent)
     let rollJobQueue = DispatchQueue(label: "pakon.roll.jobs", qos: .userInitiated)
-    let sidecarQueue = DispatchQueue(label: "pakon.roll.sidecar", qos: .utility)
 
     public init(
         paths: AppPaths,
@@ -599,19 +596,19 @@ public final class RollManager: ObservableObject {
     }
 
     var resolvedWorkDir: URL {
-        workDirProvider?() ?? settingsStore.loadSettings().resolvedWorkDir
+        workDirProvider?() ?? settingsController.settings.resolvedWorkDir
     }
 
     public var rollContainerFolder: URL? {
         guard let url = openedURL else { return nil }
         let workDir = resolvedWorkDir
         if isPlanarRoll {
-            return AppState.nestedRollFolder(for: url.appendingPathComponent("placeholder.raw"), in: workDir)
+            return WorkDirPaths.nestedRollFolder(for: url.appendingPathComponent("placeholder.raw"), in: workDir)
         }
-        return AppState.nestedRollFolder(for: url, in: workDir)
+        return WorkDirPaths.nestedRollFolder(for: url, in: workDir)
     }
 
-    static func sanitizeOrderSlug(_ rawName: String) -> String {
+    nonisolated static func sanitizeOrderSlug(_ rawName: String) -> String {
         let sanitizedScalars = rawName.unicodeScalars.map { scalar -> UnicodeScalar in
             if CharacterSet.alphanumerics.contains(scalar) || scalar == " " || scalar == "-" || scalar == "_" || scalar == "." {
                 return scalar
@@ -630,7 +627,7 @@ public final class RollManager: ObservableObject {
         let rawName: String
         if isPlanar {
             rawName = url.lastPathComponent
-        } else if let workDir, let folder = AppState.nestedRollFolder(for: url, in: workDir) {
+        } else if let workDir, let folder = WorkDirPaths.nestedRollFolder(for: url, in: workDir) {
             rawName = folder.lastPathComponent
         } else {
             rawName = url.deletingPathExtension().lastPathComponent
@@ -785,7 +782,7 @@ public final class RollManager: ObservableObject {
                     } else if resolvedFilm == .bwc41 {
                         self.useICE = true
                     } else {
-                        self.useICE = self.settingsStore.loadSettings().lastIce
+                        self.useICE = self.settingsController.settings.lastIce
                     }
                 }
                 if !self.userModifiedFormat, let sideFmt {
@@ -871,6 +868,14 @@ public final class RollManager: ObservableObject {
         return RollEnv(repoRoot: paths.resourceRoot, tempDir: paths.tempDir, eepromDir: eepDir)
     }
 
+    nonisolated static func loadPersistedEdits(from snapshot: SidecarSnapshot) -> PersistedRollEdits? {
+        guard let dict = snapshot.dict(for: .edits),
+              let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
+            return nil
+        }
+        return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
+    }
+
     nonisolated static func loadPersistedEdits(for rawURL: URL) -> PersistedRollEdits? {
         guard let dict = Sidecar.getDict(rawURL, section: .edits),
               let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
@@ -896,15 +901,16 @@ public final class RollManager: ObservableObject {
 
     nonisolated static func restoreSavedBoxes(
         url: URL,
-        meta m: RollMeta
+        meta m: RollMeta,
+        snapshot: SidecarSnapshot? = nil
     ) -> [FrameBox]? {
-        guard let saved = Sidecar.getDict(url, section: .crops),
+        guard let saved = snapshot?.dict(for: .crops) ?? Sidecar.getDict(url, section: .crops),
               let savedRows = saved["rows"] as? Int else {
             return nil
         }
 
         let rowSamples = Flat.flatRowLayout(url)?.0
-            ?? (Sidecar.getDict(url, section: .strips)?["row_samples"] as? Int)
+            ?? ((snapshot?.dict(for: .strips) ?? Sidecar.getDict(url, section: .strips))?["row_samples"] as? Int)
             ?? (m.ir ? m.cols * 4 : m.cols * 3)
         let fileRows: Int = {
             if rowSamples > 0,

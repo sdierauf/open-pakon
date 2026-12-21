@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import PakonCore
 import PakonProto
 import PakonImage
@@ -670,11 +669,10 @@ extension AdjustView {
                     } else {
                         roll.commitContinuousEdit()
                     }
-                    roll.preferBigSinglePreview = true
                     if !editing {
                         canvasFocused = true
                         if roll.adjustViewMode == .one {
-                            roll.refreshSelectedPreviews(preferBig: true)
+                            roll.refreshSelectedPreviews(focused: true)
                             if local.isLoupeMode {
                                 refreshLoupeImage()
                             }
@@ -691,25 +689,7 @@ extension AdjustView {
 
     private static func applyFieldValue(_ value: Int32, for field: AdjustField, on roll: RollManager) {
         roll.applyEditToSelection { edit in
-            switch field {
-            case .cyan: edit.adjust.red = min(max(value, -500), 500)
-            case .magenta: edit.adjust.green = min(max(value, -500), 500)
-            case .yellow: edit.adjust.blue = min(max(value, -500), 500)
-            case .highlightCyan: edit.adjust.highlightRed = min(max(value, -500), 500)
-            case .highlightMagenta: edit.adjust.highlightGreen = min(max(value, -500), 500)
-            case .highlightYellow: edit.adjust.highlightBlue = min(max(value, -500), 500)
-            case .shadowCyan: edit.adjust.shadowRed = min(max(value, -500), 500)
-            case .shadowMagenta: edit.adjust.shadowGreen = min(max(value, -500), 500)
-            case .shadowYellow: edit.adjust.shadowBlue = min(max(value, -500), 500)
-            case .density: edit.adjust.brightness = min(max(value, -500), 500)
-            case .lights: edit.adjust.lights = min(max(value, -500), 500)
-            case .darks: edit.adjust.darks = min(max(value, -500), 500)
-            case .whites: edit.adjust.whites = min(max(value, -500), 500)
-            case .blacks: edit.adjust.blacks = min(max(value, -500), 500)
-            case .contrast: edit.adjust.contrast = min(max(value, -500), 500)
-            case .saturation: edit.adjust.saturation = min(max(value, -5), 5)
-            case .sharpness: edit.adjust.sharpness = min(max(value, 0), 200)
-            }
+            AdjustFieldOps.setValue(value, for: field, in: &edit)
         }
     }
 

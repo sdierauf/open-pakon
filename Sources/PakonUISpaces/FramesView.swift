@@ -371,17 +371,23 @@ public struct FramesView: View {
     }
 
     func installKeyMonitor() {
-        local.keyMonitor.start(matching: .keyDown) { [weak local] event in
-            guard local != nil else { return event }
-            return handleKeyDown(event)
+        let appRef = app
+        let rollRef = roll
+        let localRef = local
+        local.keyMonitor.start(matching: .keyDown) { [weak appRef, weak rollRef, weak localRef] event in
+            guard let appRef, let rollRef, let localRef else { return event }
+            return FramesKeyRouter.handle(event, app: appRef, roll: rollRef, local: localRef)
         }
     }
 
     func removeKeyMonitor() {
         local.keyMonitor.stop()
     }
+}
 
-    func handleKeyDown(_ event: NSEvent) -> NSEvent? {
+private enum FramesKeyRouter {
+    @MainActor
+    static func handle(_ event: NSEvent, app: AppState, roll: RollManager, local: FramesLocalState) -> NSEvent? {
         guard app.space == .frames else { return event }
         guard NSApp.modalWindow == nil else { return event }
         if NSApp.keyWindow?.firstResponder is NSTextView {
@@ -391,7 +397,6 @@ public struct FramesView: View {
         let mods = event.modifierFlags.intersection([.shift, .option, .command, .control])
         let chars = event.charactersIgnoringModifiers?.lowercased() ?? ""
 
-        // Undo / Redo fallback if not already handled by menu
         if chars == "z" && mods == [.command] {
             if !roll.isBusy && roll.canUndoFrames {
                 roll.undoFrames()
@@ -406,6 +411,47 @@ public struct FramesView: View {
         }
 
         guard !roll.isBusy else { return event }
+
+        let boxes = roll.boxes
+        let selectedIndex = roll.selectedBoxID.flatMap { id in boxes.firstIndex(where: { $0.id == id }) }
+
+        func selectAdjacent(delta: Int) {
+            guard !boxes.isEmpty else { return }
+            let cur = selectedIndex ?? 0
+            let next = min(max(0, cur + delta), boxes.count - 1)
+            roll.selectedBoxID = boxes[next].id
+        }
+
+        func nudgeSelectedBox(deltaRow: Int) {
+            guard let m = roll.meta,
+                  let idx = selectedIndex,
+                  roll.boxes.indices.contains(idx) else { return }
+            let cur = roll.boxes[idx]
+            let len = cur.r1 - cur.r0
+            let maxR0 = max(0, m.rows - len)
+            let newR0 = min(max(0, cur.r0 + deltaRow), maxR0)
+            let newR1 = min(m.rows, newR0 + len)
+            guard newR0 != cur.r0 || newR1 != cur.r1 else { return }
+            roll.recordFrameUndoSnapshot()
+            var updated = cur
+            updated.r0 = newR0
+            updated.r1 = newR1
+            roll.boxes[idx] = updated
+            roll.boxesDirty = true
+            roll.persistBoxes()
+        }
+
+        func proceedToAdjust() {
+            guard !boxes.isEmpty else { return }
+            if roll.boxesDirty {
+                roll.persistBoxes()
+            }
+            roll.preparePreviewer {
+                if app.space == .frames {
+                    app.space = .adjust
+                }
+            }
+        }
 
         switch event.keyCode {
         case 123: // Left Arrow

@@ -379,6 +379,7 @@ public final class MetalEngine {
     /// Releases both scratch buffer pools AND all cached LUT/table/sigma GPU buffers.
     public func purgeAllCaches() {
         purgeScratchPool()
+        MetalAutoBatch.shared.purgeBuffers()
         cacheLock.lock()
         lutCache.removeAll()
         tableCache.removeAll()

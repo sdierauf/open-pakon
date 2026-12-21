@@ -3,6 +3,62 @@ import Testing
 import PakonUSB
 import PakonProto
 
+private final class MockAsyncBulkPipe: AsyncBulkPipe, @unchecked Sendable {
+    let maxPacketSize: Int = 512
+    private let lock = NSLock()
+    private var stopFlag = false
+    private var pending: [(Int, UnsafeMutablePointer<UInt8>, Int, (AsyncReadCompletion) -> Void)] = []
+    private let queue = DispatchQueue(label: "pakon.test.mock-pipe", qos: .userInitiated)
+    private var counter = 0
+
+    func startAsync() throws {}
+
+    func stopAsync() {
+        lock.lock()
+        stopFlag = true
+        let copy = pending
+        pending.removeAll()
+        lock.unlock()
+        for item in copy {
+            item.3(AsyncReadCompletion(bufferIndex: item.0, status: .timeout, actualLength: 0, cancelledWithPartial: false))
+        }
+    }
+
+    func abortPipe() { stopAsync() }
+    func clearHalt() {}
+
+    func submitRead(
+        bufferIndex: Int,
+        pointer: UnsafeMutablePointer<UInt8>,
+        length: Int,
+        timeoutMs: UInt32,
+        onComplete: @escaping (AsyncReadCompletion) -> Void
+    ) -> USBError? {
+        lock.lock()
+        if stopFlag {
+            lock.unlock()
+            return .timeout
+        }
+        let seq = counter
+        counter += 1
+        pending.append((bufferIndex, pointer, length, onComplete))
+        lock.unlock()
+
+        queue.async { [weak self] in
+            guard let self else { return }
+            self.lock.lock()
+            let stopped = self.stopFlag
+            self.pending.removeAll { $0.0 == bufferIndex }
+            self.lock.unlock()
+            guard !stopped else { return }
+            let fill = UInt8(seq & 0xFF)
+            pointer.update(repeating: fill, count: length)
+            onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: nil, actualLength: length, cancelledWithPartial: false))
+        }
+        return nil
+    }
+}
+
 @Suite("USB Types & Policy")
 struct USBTests {
     @Test("USBPolicy classifies Pakon cold/warm IDs, forbids 0xA2, and aligns chunk sizes")
@@ -22,5 +78,21 @@ struct USBTests {
         let cold = DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, bus: "0x1", address: 2, devClass: 0, version: 1)
         #expect(cold.isCold)
         #expect(!cold.isWarm)
+    }
+
+    @Test("RingStream(depth: 4) handles concurrent multi-URB burst and lock-free stop()")
+    func ringStreamDepth4BurstAndStop() throws {
+        let pipe = MockAsyncBulkPipe()
+        let stream = try RingStream(pipe: pipe, chunkSize: 1024, depth: 4)
+        var buf = [UInt8](repeating: 0, count: 1024)
+        var totalBytes = 0
+        for _ in 0..<16 {
+            let n = try buf.withUnsafeMutableBytes { try stream.read(into: $0, timeoutMs: 2000) }
+            #expect(n == 1024)
+            totalBytes += n
+        }
+        #expect(totalBytes == 16 * 1024)
+        stream.stop()
+        stream.stop() // idempotent
     }
 }

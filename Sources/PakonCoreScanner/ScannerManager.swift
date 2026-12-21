@@ -332,8 +332,10 @@ public final class ScannerManager: ObservableObject {
     @Published public var scanFilm: FilmKind = .c41 {
         didSet {
             if oldValue != scanFilm {
-                if (scanFilm == .bw || scanFilm == .bwc41) && scanIr {
+                if scanFilm == .bw && scanIr {
                     scanIr = false
+                } else if scanFilm == .bwc41 && !scanIr {
+                    scanIr = true
                 } else {
                     refreshCalibrationStatus()
                 }
@@ -342,8 +344,12 @@ public final class ScannerManager: ObservableObject {
     }
     @Published public var scanIr: Bool = true {
         didSet {
-            if (scanFilm == .bw || scanFilm == .bwc41) && scanIr {
+            if scanFilm == .bw && scanIr {
                 scanIr = false
+                return
+            }
+            if scanFilm == .bwc41 && !scanIr {
+                scanFilm = .bw
                 return
             }
             if oldValue != scanIr {
@@ -502,7 +508,7 @@ public final class ScannerManager: ObservableObject {
         self.workDirProvider = workDirProvider
         self.onFirmwareLoadRecorded = onFirmwareLoadRecorded
         self.scanFilm = initialFilm
-        self.scanIr = initialIr
+        self.scanIr = (initialFilm == .bw) ? false : ((initialFilm == .bwc41) ? true : initialIr)
         reloadArchives()
     }
 
@@ -617,6 +623,8 @@ public final class ScannerManager: ObservableObject {
         logLines.removeAll()
     }
 
+    private var refreshGen: UInt64 = 0
+
     public func refreshDevices(verbose: Bool = false) {
         guard operation == .idle else {
             if verbose {
@@ -624,10 +632,9 @@ public final class ScannerManager: ObservableObject {
             }
             return
         }
+        refreshGen &+= 1
+        let gen = refreshGen
         let eepromRoot = paths.eepromDir
-        let prevSig = lastDeviceSig
-        let prevPresence = presence
-        let prevCheckedWarmKeys = checkedWarmKeys
         let transport = self.transport
         usbQueue.async { [weak self] in
             let devs: [DevInfo]
@@ -636,28 +643,35 @@ public final class ScannerManager: ObservableObject {
             } catch {
                 AppLogger.shared.error("USBDevice.list() failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.setStatusText("USB enumeration error: \(error.localizedDescription)")
+                    guard let self, self.refreshGen == gen, self.operation == .idle else { return }
+                    self.setStatusText("USB enumeration error: \(error.localizedDescription)")
                 }
                 return
             }
 
             let sig = devs.map { String(format: "%04x:%04x@%@:%u", $0.vid, $0.pid, $0.bus, $0.address) }.joined(separator: ",")
-            let unchanged = (sig == prevSig)
-            if unchanged && !verbose {
-                if devs.isEmpty && prevPresence == .disconnected {
-                    return
-                }
-                if let first = devs.first, first.isWarm,
-                   case .warm(let prevBus, let prevAddr, _, _, _) = prevPresence,
-                   prevBus == first.bus && prevAddr == first.address,
-                   prevCheckedWarmKeys.contains("\(first.bus):\(first.address)") {
-                    return
-                }
-            }
+            let eepInfo: (dir: URL?, eep: Eeprom?) = {
+                guard let first = devs.first, first.isWarm else { return (nil, nil) }
+                let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
+                return (dir, dir.flatMap { SessionOps.loadEepromArchive($0) })
+            }()
 
             Task { @MainActor [weak self] in
-                guard let self, self.operation == .idle else { return }
-                let changed = sig != self.lastDeviceSig
+                guard let self, self.refreshGen == gen, self.operation == .idle else { return }
+                let unchanged = (sig == self.lastDeviceSig)
+                if unchanged && !verbose {
+                    if devs.isEmpty && self.presence == .disconnected {
+                        return
+                    }
+                    if let first = devs.first, first.isWarm,
+                       case .warm(let prevBus, let prevAddr, _, _, _) = self.presence,
+                       prevBus == first.bus && prevAddr == first.address,
+                       self.checkedWarmKeys.contains("\(first.bus):\(first.address)") {
+                        return
+                    }
+                }
+
+                let changed = !unchanged
                 self.lastDeviceSig = sig
                 if changed || verbose {
                     if devs.isEmpty {
@@ -666,45 +680,35 @@ public final class ScannerManager: ObservableObject {
                         AppLogger.shared.info("usb enumerate: \(devs.count) device(s) [\(sig)]", category: "usb")
                     }
                 }
-            }
 
-            guard let first = devs.first else {
-                Task { @MainActor [weak self] in
-                    guard let self, self.operation == .idle else { return }
+                guard let first = devs.first else {
                     if self.presence != .disconnected {
                         self.presence = .disconnected
                         self.setStatusText("No Pakon scanner connected")
                     }
                     self.checkedWarmKeys.removeAll()
+                    return
                 }
-                return
-            }
 
-            if first.isCold {
-                Task { @MainActor [weak self] in
-                    guard let self, self.operation == .idle else { return }
+                if first.isCold {
                     self.checkedWarmKeys.removeAll()
                     let next: ScannerPresence = .cold(bus: first.bus, address: first.address)
                     if self.presence != next {
                         self.presence = next
                         self.setStatusText("Bootloader detected — load firmware")
                     }
-                }
-                return
-            }
-
-            if first.isWarm {
-                let key = "\(first.bus):\(first.address)"
-                if unchanged,
-                   case .warm(let prevBus, let prevAddr, _, _, _) = prevPresence,
-                   prevBus == first.bus && prevAddr == first.address,
-                   prevCheckedWarmKeys.contains(key) {
                     return
                 }
-                let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
-                let eep = dir.flatMap { SessionOps.loadEepromArchive($0) }
-                Task { @MainActor [weak self] in
-                    guard let self, self.operation == .idle else { return }
+
+                if first.isWarm {
+                    let key = "\(first.bus):\(first.address)"
+                    if unchanged,
+                       case .warm(let prevBus, let prevAddr, _, _, _) = self.presence,
+                       prevBus == first.bus && prevAddr == first.address,
+                       self.checkedWarmKeys.contains(key) {
+                        return
+                    }
+                    let eep = eepInfo.eep
                     let model = eep?.scannerType == EepromLayout.typeF135 ? ScannerModel.f135 : (eep != nil ? .f135Plus : nil)
                     let prevForeign: Bool
                     if case .warm(let b, let a, _, _, let f) = self.presence, b == first.bus, a == first.address {

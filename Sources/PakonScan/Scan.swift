@@ -101,16 +101,6 @@ public struct ScanTelemetry: Sendable {
     }
 }
 
-public struct ReplayStats: Equatable, Sendable {
-    public var cmds: UInt64 = 0
-    public var reads: UInt64 = 0
-    public var bytes: UInt64 = 0
-    public var errors: UInt64 = 0
-    public var stoppedEarly: Bool = false
-    public var interrupted: Bool = false
-    public var teardownSent: Bool = false
-}
-
 public enum Scanner {
     public static let whiteThresh: UInt16 = 40000
     public static let whiteFracPct = 60

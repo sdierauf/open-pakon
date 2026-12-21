@@ -1,4 +1,5 @@
 import Foundation
+import PakonImage
 
 /// Pure, unit-testable menu-bar command enablement rules.
 /// Keeps text-field focus suppression and space/busy guards out of SwiftUI `Commands`.
@@ -84,5 +85,46 @@ public struct CommandMenuState: Equatable, Sendable {
 
     public var canRefreshWorkFolder: Bool {
         space == .home
+    }
+}
+
+/// Narrow `@MainActor` store backing `PakonCommands` so the macOS menu bar only rebuilds when
+/// menu-relevant booleans/enums actually change — never on preview decode or slider drag ticks.
+@MainActor
+public final class CommandMenuStore: ObservableObject {
+    @Published public var space: AppSpace = .home
+    @Published public var activeTheme: AppTheme = .kodak
+    @Published public var isBusy: Bool = false
+    @Published public var canUndoFrames: Bool = false
+    @Published public var canRedoFrames: Bool = false
+    @Published public var canUndoAdjust: Bool = false
+    @Published public var canRedoAdjust: Bool = false
+    @Published public var canAutoGradeRoll: Bool = false
+    @Published public var hasBoxes: Bool = false
+    @Published public var hasSelectedFrames: Bool = false
+    @Published public var hasFrameEdits: Bool = false
+    @Published public var hasCopiedGrade: Bool = false
+    @Published public var labDirectorBarVisible: Bool = false
+    @Published public var autoGradeFlavor: AutoGrade.Flavor = .pakon
+    @Published public var canAccessAdjust: Bool = false
+    @Published public var canAccessExport: Bool = false
+
+    public init() {}
+
+    public func state(isEditingText: Bool) -> CommandMenuState {
+        CommandMenuState(
+            space: space,
+            isEditingText: isEditingText,
+            isBusy: isBusy,
+            canUndoFrames: canUndoFrames,
+            canRedoFrames: canRedoFrames,
+            canUndoAdjust: canUndoAdjust,
+            canRedoAdjust: canRedoAdjust,
+            canAutoGradeRoll: canAutoGradeRoll,
+            hasBoxes: hasBoxes,
+            hasSelectedFrames: hasSelectedFrames,
+            hasFrameEdits: hasFrameEdits,
+            hasCopiedGrade: hasCopiedGrade
+        )
     }
 }

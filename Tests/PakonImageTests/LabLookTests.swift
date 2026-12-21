@@ -13,13 +13,6 @@ struct LabLookTests {
 
     private static let dummyProfilesURL = URL(fileURLWithPath: "/nonexistent-profiles-dir")
 
-    private static func repoRoot() -> URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
-
     private static func makeGradientRGB(rows: Int, cols: Int, tint: (Int, Int, Int) = (0, 0, 0)) -> ImageU8 {
         var data = [UInt8](repeating: 0, count: rows * cols * 3)
         for y in 0..<rows {
@@ -95,7 +88,7 @@ struct LabLookTests {
         }
 
         let base = tbl
-        let rpdURL = Self.repoRoot().appendingPathComponent("profiles/rpd.pf")
+        let rpdURL = TestFixtures.repoRoot.appendingPathComponent("profiles/rpd.pf")
         let returned = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none, labLook: .none)
         #expect(returned == base)
     }
@@ -391,6 +384,38 @@ struct LabLookTests {
         for i in 0..<4 {
             #expect(mlResults[i].normalizedMeanLuma.isFinite)
             #expect(abs(mlResults[i].normalizedMeanLuma - accelResults[i].normalizedMeanLuma) < 1e-2)
+        }
+    }
+
+    @Test("ICE.irPlane skips zero-duty ratio scaling cleanly (no NaN/Inf when duties[3] == 0)")
+    func iceIrPlaneZeroDutyGuard() throws {
+        let width = 4
+        let rows = 2
+        let rowSamples = width * 4
+        var samples = [UInt16](repeating: 0, count: rows * rowSamples)
+        for y in 0..<rows {
+            for x in 0..<width {
+                samples[y * rowSamples + 3 * width + x] = 32768
+            }
+        }
+        let zero = [Double](repeating: 0, count: width)
+        let bright = [Double](repeating: 50000, count: width)
+        let flat = FlatJson(
+            line_px: width,
+            px0: 0,
+            black_px: 0,
+            dark: [zero, zero, zero, zero],
+            bright: [bright, bright, bright, bright],
+            duties: [100, 100, 100, 0],
+            scan_duties: [100, 100, 100, 100]
+        )
+        let plane = try samples.withUnsafeBufferPointer {
+            try ICE.irPlane(samples: $0, lines: rows, rowSamples: rowSamples, marker: 0, flat: flat, rows: rows, metering: 0.985)
+        }
+        #expect(plane.rows == rows && plane.cols == width)
+        for v in plane.data {
+            #expect(v.isFinite)
+            #expect(v > 0)
         }
     }
 }

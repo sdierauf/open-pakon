@@ -22,12 +22,14 @@ public enum MacPlatformServices {
 
     public static func pickDirectory(
         initialDirectory: URL? = nil,
+        canCreateDirectories: Bool = false,
         prompt: String = "Choose",
         message: String? = nil
     ) -> URL? {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
+        panel.canCreateDirectories = canCreateDirectories
         panel.allowsMultipleSelection = false
         panel.directoryURL = initialDirectory
         panel.prompt = prompt
@@ -44,6 +46,25 @@ public enum MacPlatformServices {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = initialDirectory
+        if !allowedContentTypes.isEmpty {
+            panel.allowedContentTypes = allowedContentTypes
+        }
+        panel.prompt = prompt
+        if let message { panel.message = message }
+        return panel.runModal() == .OK ? panel.url : nil
+    }
+
+    public static func pickOpenURL(
+        initialDirectory: URL? = nil,
+        allowedContentTypes: [UTType] = [],
+        prompt: String = "Open",
+        message: String? = nil
+    ) -> URL? {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
         panel.allowsMultipleSelection = false
         panel.directoryURL = initialDirectory
         if !allowedContentTypes.isEmpty {

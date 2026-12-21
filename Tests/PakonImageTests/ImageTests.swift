@@ -10,16 +10,7 @@ import PakonImageLive
 
 @Suite("Imaging Pipeline")
 struct ImageTests {
-    private func repoRoot() -> URL {
-        var dir = URL(fileURLWithPath: #filePath).deletingLastPathComponent()
-        for _ in 0..<8 {
-            if FileManager.default.fileExists(atPath: dir.appendingPathComponent("Package.swift").path) {
-                return dir
-            }
-            dir = dir.deletingLastPathComponent()
-        }
-        return dir
-    }
+    private func repoRoot() -> URL { TestFixtures.repoRoot }
 
     @Test func statsPercentileAndMedian() {
         var a: [Float] = [3, 1, 2]
@@ -238,15 +229,14 @@ struct ImageTests {
         let ped = Pfd.defaultConfig.pedestal(nPlane)
         #expect(ped.d.allSatisfy { abs(Int($0) - 1800) <= 1 })
 
-        // Nra load from repo
-        let ansel = repoRoot().appendingPathComponent("oem/ansel")
-        if FileManager.default.fileExists(atPath: ansel.appendingPathComponent("noiseTable/negative35-0100.tbl").path) {
-            let nra = try Nra.load(anselDir: ansel)
-            #expect(nra.sigmaAt(0, 2000) == 20)
-            #expect(nra.sigmaAt(1, 2000) == 17)
-            #expect(nra.sigmaAt(2, 2000) == 23)
-            #expect(nra.sigmaAt(0, 0) == 0)
-        }
+        // Nra load from tracked repo fixture
+        _ = try TestFixtures.oemNoiseTable()
+        let ansel = TestFixtures.repoRoot.appendingPathComponent("oem/ansel")
+        let nra = try Nra.load(anselDir: ansel)
+        #expect(nra.sigmaAt(0, 2000) == 20)
+        #expect(nra.sigmaAt(1, 2000) == 17)
+        #expect(nra.sigmaAt(2, 2000) == 23)
+        #expect(nra.sigmaAt(0, 0) == 0)
     }
 
     @Test func psi24AndEbpAndMetal() throws {
@@ -836,8 +826,9 @@ struct ImageTests {
         #expect(blurred.d.allSatisfy { $0 >= 100 && $0 <= 400 })
     }
 
-    @Test func cleanICEU16AndApplyNraGpuCpuParity() throws {
-        guard let metal = MetalEngine.shared else { return }
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func cleanICEU16AndApplyNraGpuCpuParity() throws {
+        let metal = try #require(MetalEngine.shared)
 
         // cleanICEU16 GPU vs CPU parity
         let (h, w) = (40, 40)
@@ -865,10 +856,9 @@ struct ImageTests {
         #expect(gpuNoMask.isEmpty)
         #expect(gpuNoMaskImg == gpuImg)
 
-        // applyNra GPU vs CPU parity
-        let ansel = repoRoot().appendingPathComponent("oem/ansel")
-        if FileManager.default.fileExists(atPath: ansel.appendingPathComponent("noiseTable/negative35-0100.tbl").path) {
-            let text = try String(contentsOf: ansel.appendingPathComponent("noiseTable/negative35-0100.tbl"), encoding: .utf8)
+        // applyNra GPU vs CPU parity (tracked fixture)
+        let noiseURL = try TestFixtures.oemNoiseTable()
+        let text = try String(contentsOf: noiseURL, encoding: .utf8)
             var tbl = try Nra.readTable(text)
             Nra.applyNoiseFalloff(&tbl)
             var sigma = [[Int16]](repeating: [Int16](repeating: 0, count: Nra.codes), count: 3)
@@ -892,7 +882,6 @@ struct ImageTests {
                 nraMaxDiff = max(nraMaxDiff, abs(Int(cv) - Int(gv)))
             }
             #expect(nraMaxDiff == 0, "applyNra GPU/CPU maxDiff=\(nraMaxDiff)")
-        }
     }
 
     private func makeTestImageU16(width w: Int, height h: Int) -> ImageU16 {
@@ -912,16 +901,13 @@ struct ImageTests {
     }
 
     private func makeTestNra() throws -> Nra {
-        let ansel = repoRoot().appendingPathComponent("oem/ansel")
-        if FileManager.default.fileExists(atPath: ansel.appendingPathComponent("noiseTable/negative35-0100.tbl").path) {
-            return try Nra.load(anselDir: ansel)
-        }
-        let tbl = [[Float]](repeating: [Float](repeating: 24.0, count: Nra.codes), count: 3)
-        return Nra(table: tbl, falloff: true, scale: 1.0)
+        _ = try TestFixtures.oemNoiseTable()
+        return try Nra.load(anselDir: TestFixtures.repoRoot.appendingPathComponent("oem/ansel"))
     }
 
-    @Test func metalRenderOemFullParity() throws {
-        guard let metal = MetalEngine.shared else { return }
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func metalRenderOemFullParity() throws {
+        let metal = try #require(MetalEngine.shared)
         let (w, h) = (128, 128)
         let raw = makeTestImageU16(width: w, height: h)
         let m = Colour.psi24NegMatrixDefault()
@@ -955,8 +941,9 @@ struct ImageTests {
         }
     }
 
-    @Test func metalHybridDeferToneParity() throws {
-        guard let metal = MetalEngine.shared else { return }
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func metalHybridDeferToneParity() throws {
+        let metal = try #require(MetalEngine.shared)
         let (w, h) = (128, 128)
         let raw = makeTestImageU16(width: w, height: h)
         let m = Colour.psi24NegMatrixDefault()
@@ -995,8 +982,9 @@ struct ImageTests {
         #expect(maxDiff <= 4, "hybrid deferTone GPU/CPU maxDiff=\(maxDiff)")
     }
 
-    @Test func metalRenderSlideParity() throws {
-        guard let metal = MetalEngine.shared else { return }
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func metalRenderSlideParity() throws {
+        let metal = try #require(MetalEngine.shared)
         let (w, h) = (128, 128)
         let raw = makeTestImageU16(width: w, height: h)
         _ = try TestFixtures.profile("ColRevLut1.pf")
@@ -1030,8 +1018,9 @@ struct ImageTests {
         #expect(maxDiffAdj <= 5, "renderSlide(adj) GPU/CPU maxDiff=\(maxDiffAdj)")
     }
 
-    @Test func metalApplyTable3DU16Parity() throws {
-        guard let metal = MetalEngine.shared else { return }
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func metalApplyTable3DU16Parity() throws {
+        let metal = try #require(MetalEngine.shared)
         let (w, h) = (128, 128)
         let table = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
         var cpuImg = makeTestImageU16(width: w, height: h)
@@ -2155,8 +2144,9 @@ struct ImageTests {
         #expect(smallU8.rows == 400 && smallU8.cols == 600)
     }
 
-    @Test func renderFromPostNraBaseGpuCpuParity() throws {
-        guard MetalEngine.shared != nil else { return }
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func renderFromPostNraBaseGpuCpuParity() throws {
+        _ = try #require(MetalEngine.shared)
         let w = 800
         let h = 640
         let count = w * h
@@ -2597,8 +2587,9 @@ struct ImageTests {
         #expect((upperMidOut.0 - upperMidOut.1) > (nearClipOut.0 - nearClipOut.1))
     }
 
-    @Test func zoneAdjustCpuGpuParity() throws {
-        guard MetalEngine.shared != nil else { return }
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func zoneAdjustCpuGpuParity() throws {
+        _ = try #require(MetalEngine.shared)
         let w = 800, h = 640 // >= 500_000 px to engage full-frame Metal paths
         var data = [UInt16](repeating: 0, count: w * h * 3)
         for y in 0..<h {

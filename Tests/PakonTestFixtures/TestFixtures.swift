@@ -55,6 +55,14 @@ public enum TestFixtures {
         try requireExists(repoRoot.appendingPathComponent("test/fixtures/calibration-c.bin"))
     }
 
+    public static func oemNoiseTable() throws -> URL {
+        try requireExists(repoRoot.appendingPathComponent("oem/ansel/noiseTable/negative35-0100.tbl"))
+    }
+
+    public static func prodCodeTable() throws -> URL {
+        try requireExists(repoRoot.appendingPathComponent("oem/ansel/common/common-ProdCodeTable.dpi"))
+    }
+
     public static func makeTempDir(prefix: String = "pakon-test") throws -> URL {
         let dir = FileManager.default.temporaryDirectory
             .appendingPathComponent("\(prefix)-\(UUID().uuidString)")

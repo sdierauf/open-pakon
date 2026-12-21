@@ -30,41 +30,54 @@ public enum ImageVisuals {
         }
     }
 
-    /// Computes 64-bin RGB/luma histograms and shadow/highlight clip percentages from `img`.
-    public static func computeHistogram(from img: ImageU8, bins: Int = 64) -> HistogramStats? {
+    /// Computes 64-bin RGB/luma histograms and exact `0`/`255` shadow/highlight clip percentages from `img`.
+    public static func computeHistogram(from img: ImageU8, stride: Int = 1) -> HistogramStats? {
         let w = img.cols, h = img.rows, ch = img.channels
-        guard w > 0, h > 0, ch >= 1, bins > 0, img.data.count >= w * h * ch else { return nil }
-        var hr = [Int](repeating: 0, count: bins)
-        var hg = [Int](repeating: 0, count: bins)
-        var hb = [Int](repeating: 0, count: bins)
-        var hy = [Int](repeating: 0, count: bins)
+        guard w > 0, h > 0, ch >= 1, img.data.count >= w * h * ch else { return nil }
+        let step = max(1, stride)
+        var hr = [Int](repeating: 0, count: 64)
+        var hg = [Int](repeating: 0, count: 64)
+        var hb = [Int](repeating: 0, count: 64)
+        var hy = [Int](repeating: 0, count: 64)
         var loClip = 0
         var hiClip = 0
-        let total = w * h
-        let binScale = Double(bins - 1) / 255.0
+        var samples = 0
 
         img.data.withUnsafeBufferPointer { buf in
-            for i in 0..<total {
-                let off = i * ch
-                if ch == 1 {
-                    let y = buf[off]
-                    let by = Int((Double(y) * binScale).rounded())
-                    hy[by] += 1
-                    if y <= 2 { loClip += 1 }
-                    if y >= 253 { hiClip += 1 }
-                } else {
-                    let r = buf[off], g = buf[off + 1], b = buf[off + 2]
-                    hr[Int((Double(r) * binScale).rounded())] += 1
-                    hg[Int((Double(g) * binScale).rounded())] += 1
-                    hb[Int((Double(b) * binScale).rounded())] += 1
-                    let y = Int((0.2126 * Double(r) + 0.7152 * Double(g) + 0.0722 * Double(b)).rounded())
-                    hy[Int((Double(y) * binScale).rounded())] += 1
-                    if r <= 2 && g <= 2 && b <= 2 { loClip += 1 }
-                    if r >= 253 || g >= 253 || b >= 253 { hiClip += 1 }
+            guard let ptr = buf.baseAddress else { return }
+            var y = 0
+            while y < h {
+                let rowOff = y * w * ch
+                var x = 0
+                while x < w {
+                    let off = rowOff + x * ch
+                    let r: Int
+                    let g: Int
+                    let b: Int
+                    let luma: Int
+                    if ch >= 3 {
+                        r = Int(ptr[off])
+                        g = Int(ptr[off + 1])
+                        b = Int(ptr[off + 2])
+                        luma = min(255, (54 * r + 183 * g + 19 * b) >> 8)
+                    } else {
+                        let v = Int(ptr[off])
+                        r = v; g = v; b = v; luma = v
+                    }
+                    hr[r >> 2] += 1
+                    hg[g >> 2] += 1
+                    hb[b >> 2] += 1
+                    hy[luma >> 2] += 1
+                    if r == 0 && g == 0 && b == 0 { loClip += 1 }
+                    if r == 255 && g == 255 && b == 255 { hiClip += 1 }
+                    samples += 1
+                    x += step
                 }
+                y += step
             }
         }
-        let inv = 100.0 / Double(total)
+        guard samples > 0 else { return nil }
+        let inv = 100.0 / Double(samples)
         return HistogramStats(
             r: hr, g: hg, b: hb, luma: hy,
             isGrey: ch == 1,

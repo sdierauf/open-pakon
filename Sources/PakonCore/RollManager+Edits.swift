@@ -119,8 +119,15 @@ extension RollManager {
         previewerSignature = nil
         adjustImages = [:]
         originalAdjustImages = [:]
+        dirtyPreviewIndices.removeAll()
+        inFlightDirtyIndices.removeAll()
+        focusedPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
+        _ = visualsGen.next()
+        _ = loupeGen.next()
+        _ = eyedropperGen.next()
+        resetAutoGradeSessionState()
         persistBoxes()
         scheduleSidecarEditsSave()
     }
@@ -255,68 +262,23 @@ extension RollManager {
 
     nonisolated public static func computeHistogram(from img: ImageU8) -> HistogramData {
         let totalPx = img.rows * img.cols
-        guard totalPx > 0, img.channels > 0, img.data.count >= totalPx * img.channels else {
+        guard totalPx > 0 else { return HistogramData() }
+        let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
+        guard let stats = ImageVisuals.computeHistogram(from: img, stride: strideStep) else {
             return HistogramData()
         }
-        let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
-        var rBins = [Int](repeating: 0, count: 64)
-        var gBins = [Int](repeating: 0, count: 64)
-        var bBins = [Int](repeating: 0, count: 64)
-        var yBins = [Int](repeating: 0, count: 64)
-        var lowClip = 0
-        var highClip = 0
-        var samples = 0
-
-        let ch = img.channels
-        let cols = img.cols
-        let rows = img.rows
-        img.data.withUnsafeBufferPointer { buf in
-            guard let ptr = buf.baseAddress else { return }
-            var y = 0
-            while y < rows {
-                let rowOff = y * cols * ch
-                var x = 0
-                while x < cols {
-                    let off = rowOff + x * ch
-                    let r: Int
-                    let g: Int
-                    let b: Int
-                    let luma: Int
-                    if ch >= 3 {
-                        r = Int(ptr[off])
-                        g = Int(ptr[off + 1])
-                        b = Int(ptr[off + 2])
-                        luma = min(255, (54 * r + 183 * g + 19 * b) >> 8)
-                    } else {
-                        let v = Int(ptr[off])
-                        r = v; g = v; b = v; luma = v
-                    }
-                    rBins[r >> 2] += 1
-                    gBins[g >> 2] += 1
-                    bBins[b >> 2] += 1
-                    yBins[luma >> 2] += 1
-                    if r == 0 && g == 0 && b == 0 { lowClip += 1 }
-                    if r == 255 && g == 255 && b == 255 { highClip += 1 }
-                    samples += 1
-                    x += strideStep
-                }
-                y += strideStep
-            }
-        }
-
-        guard samples > 0 else { return HistogramData() }
         var peak = 1
         for i in 0..<64 {
-            peak = max(peak, rBins[i], gBins[i], bBins[i], yBins[i])
+            peak = max(peak, stats.r[i], stats.g[i], stats.b[i], stats.luma[i])
         }
         let invPeak = 1.0 / Float(peak)
         return HistogramData(
-            r: rBins.map { Float($0) * invPeak },
-            g: gBins.map { Float($0) * invPeak },
-            b: bBins.map { Float($0) * invPeak },
-            luma: yBins.map { Float($0) * invPeak },
-            clippedLowPct: Double(lowClip) * 100.0 / Double(samples),
-            clippedHighPct: Double(highClip) * 100.0 / Double(samples)
+            r: stats.r.map { Float($0) * invPeak },
+            g: stats.g.map { Float($0) * invPeak },
+            b: stats.b.map { Float($0) * invPeak },
+            luma: stats.luma.map { Float($0) * invPeak },
+            clippedLowPct: stats.shadowClipPct,
+            clippedHighPct: stats.highlightClipPct
         )
     }
 

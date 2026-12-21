@@ -8,9 +8,14 @@ private final class IOKitAsyncPipe: AsyncBulkPipe {
     let maxPacketSize: Int
 
     init(handle: OpaquePointer, ep: UInt8, maxPacketSize: Int) {
+        pakon_usb_retain(handle)
         self.handle = handle
         self.ep = ep
         self.maxPacketSize = maxPacketSize
+    }
+
+    deinit {
+        pakon_usb_release(handle)
     }
 
     func startAsync() throws {

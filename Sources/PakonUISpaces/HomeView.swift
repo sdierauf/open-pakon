@@ -119,7 +119,7 @@ public struct HomeView: View {
                                         pickWorkDir()
                                     }
                                     BrutalButton("Refresh", kind: .normal) {
-                                        app.refreshWorkDirListings()
+                                        app.refreshWorkDirListingsAsync()
                                     }
                                 }
                             }
@@ -213,7 +213,7 @@ public struct HomeView: View {
                     MacPlatformServices.revealInFinder(app.settings.resolvedWorkDir)
                 }
                 BrutalButton("Refresh", kind: .ghost) {
-                    app.refreshWorkDirListings()
+                    app.refreshWorkDirListingsAsync()
                 }
             }
         }
@@ -257,7 +257,7 @@ public struct HomeView: View {
                     pickWorkDir()
                 }
                 BrutalButton("Refresh", kind: .normal) {
-                    app.refreshWorkDirListings()
+                    app.refreshWorkDirListingsAsync()
                 }
             }
         }
@@ -398,28 +398,15 @@ public struct HomeView: View {
     }
 
     private func pickWorkDir() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = false
-        if app.workDirExists {
-            panel.directoryURL = app.settings.resolvedWorkDir
-        }
-        if panel.runModal() == .OK, let u = panel.url {
+        let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
+        if let u = MacPlatformServices.pickDirectory(initialDirectory: initial, canCreateDirectories: true) {
             app.setWorkDir(u)
         }
     }
 
     private func pickPlanarFolder() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        if app.workDirExists {
-            panel.directoryURL = app.settings.resolvedWorkDir
-        }
-        if panel.runModal() == .OK, let u = panel.url {
+        let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
+        if let u = MacPlatformServices.pickDirectory(initialDirectory: initial) {
             app.openPlanarAndProcess(u)
         }
     }
@@ -428,15 +415,9 @@ public struct HomeView: View {
 public enum OpenRollPanel {
     @MainActor
     public static func openRollOrFolder(app: AppState) {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = true
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data, .folder]
-        if app.workDirExists {
-            panel.directoryURL = app.settings.resolvedWorkDir
-        }
-        if panel.runModal() == .OK, let url = panel.url {
+        let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
+        let rawType = UTType(filenameExtension: "raw") ?? .data
+        if let url = MacPlatformServices.pickOpenURL(initialDirectory: initial, allowedContentTypes: [rawType, .folder]) {
             handleOpenURL(url, app: app)
         }
     }
@@ -447,15 +428,13 @@ public enum OpenRollPanel {
         case .openedRaw, .openedPlanar:
             break
         case .needsChoice(let folder, let raws):
-            let picker = NSOpenPanel()
-            picker.canChooseFiles = true
-            picker.canChooseDirectories = false
-            picker.allowsMultipleSelection = false
-            picker.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-            picker.directoryURL = folder
-            picker.prompt = "Open Roll"
-            picker.message = "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
-            if picker.runModal() == .OK, let chosen = picker.url {
+            let rawType = UTType(filenameExtension: "raw") ?? .data
+            if let chosen = MacPlatformServices.pickFile(
+                initialDirectory: folder,
+                allowedContentTypes: [rawType],
+                prompt: "Open Roll",
+                message: "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
+            ) {
                 if case .unsupported(let bad) = app.openRollOrFolder(chosen) {
                     showUnsupportedAlert(for: bad)
                 }
@@ -520,34 +499,6 @@ private struct BrutalListRow<Content: View>: View {
         .buttonStyle(.plain)
         .onHover { hover.isHovered = $0 }
         .transaction { $0.animation = nil }
-    }
-}
-
-private struct BrutalPill: View {
-    @Environment(\.brutalPalette) private var palette
-    let text: String
-    let fill: Color?
-    let foreground: Color?
-
-    init(_ text: String, fill: Color? = nil, foreground: Color? = nil) {
-        self.text = text
-        self.fill = fill
-        self.foreground = foreground
-    }
-
-    var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .bold, design: .monospaced))
-            .foregroundColor(foreground ?? palette.ink)
-            .lineLimit(1)
-            .truncationMode(.tail)
-            .padding(.horizontal, 5)
-            .padding(.vertical, 2)
-            .background(fill ?? palette.surface2)
-            .overlay(
-                RoundedRectangle(cornerRadius: 2)
-                    .stroke(palette.border, lineWidth: 1)
-            )
     }
 }
 

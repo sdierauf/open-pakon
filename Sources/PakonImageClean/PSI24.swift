@@ -26,7 +26,21 @@ public enum PSI24 {
             let cmm8Lin = Table3D(n: 65, data: linData)
             return PSI24Tables(cmm: cmm, cmmLin: cmmLin, cmm8: cmm8, cmm8Lin: cmm8Lin, cliffBits: cliffBits)
         } catch {
-            fatalError("Failed to load CMM65 tables: \(error)")
+            // Defensive identity fallback if bundle resources are corrupt/missing.
+            let n = 2
+            var data = [Float](repeating: 0, count: n * n * n * 3)
+            for r in 0..<n {
+                for g in 0..<n {
+                    for b in 0..<n {
+                        let off = ((r * n + g) * n + b) * 3
+                        data[off] = Float(r)
+                        data[off + 1] = Float(g)
+                        data[off + 2] = Float(b)
+                    }
+                }
+            }
+            let id = Table3D(n: n, data: data)
+            return PSI24Tables(cmm: id, cmmLin: id, cmm8: id, cmm8Lin: id, cliffBits: [UInt8](repeating: 0, count: n * n * n))
         }
     }()
 

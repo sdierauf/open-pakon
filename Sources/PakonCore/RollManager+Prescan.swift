@@ -86,13 +86,14 @@ extension RollManager {
                     }
                 }
 
+                let sidecarSnap: SidecarSnapshot? = isPlanar ? nil : scStore.readSnapshot(for: url)
                 var initialBoxes = m.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
-                if !isPlanar, let restored = Self.restoreSavedBoxes(url: url, meta: m) {
+                if !isPlanar, let restored = Self.restoreSavedBoxes(url: url, meta: m, snapshot: sidecarSnap) {
                     initialBoxes = restored
                 }
                 initialBoxes.sort { ($0.r0, $0.r1) < ($1.r0, $1.r1) }
 
-                let savedEdits: PersistedRollEdits? = isPlanar ? nil : Self.loadPersistedEdits(for: url)
+                let savedEdits: PersistedRollEdits? = sidecarSnap.flatMap { Self.loadPersistedEdits(from: $0) }
                 let stripCG = Self.loadCGImageUncached(from: m.preview)
 
                 let dt = Date().timeIntervalSince(t0)
@@ -144,9 +145,7 @@ extension RollManager {
 
         let rawURL = isPlanarRoll ? nil : openedURL
         if let rawURL {
-            sidecarQueue.async {
-                try? Sidecar.set(rawURL, section: .format, value: newFormat.rawValue)
-            }
+            sidecarStore.enqueueSection(rawURL, section: .format, value: newFormat.rawValue)
         }
         guard let m = meta, !isBusy, !export.isExporting else { return }
 
@@ -199,6 +198,7 @@ extension RollManager {
                     _ = self.visualsGen.next()
                     _ = self.loupeGen.next()
                     _ = self.eyedropperGen.next()
+                    self.resetAutoGradeSessionState()
                     self.persistBoxes()
                     self.scheduleSidecarEditsSave()
                     self.isBusy = false
@@ -231,14 +231,12 @@ extension RollManager {
         } else if newFilm == .bwc41 {
             useICE = true
         } else if oldFilm.isGrey {
-            useICE = settingsStore.loadSettings().lastIce
+            useICE = settingsController.settings.lastIce
         }
 
         let rawURL = isPlanarRoll ? nil : openedURL
         if let rawURL {
-            sidecarQueue.async {
-                try? Sidecar.set(rawURL, section: .film, value: newFilm.name)
-            }
+            sidecarStore.enqueueSection(rawURL, section: .film, value: newFilm.name)
         }
 
         previewer = nil
@@ -253,6 +251,7 @@ extension RollManager {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
+        resetAutoGradeSessionState()
 
         guard oldFilm != newFilm, let m = meta, !isBusy, !export.isExporting else { return }
 
@@ -304,6 +303,7 @@ extension RollManager {
                         self.selectedBoxID = newBoxes.first?.id
                         self.selectedFrameIndices = newBoxes.isEmpty ? [] : [0]
                         self.primarySelectedFrameIndex = newBoxes.isEmpty ? nil : 0
+                        self.resetAutoGradeSessionState()
                         self.persistBoxes()
                         self.scheduleSidecarEditsSave()
                     }

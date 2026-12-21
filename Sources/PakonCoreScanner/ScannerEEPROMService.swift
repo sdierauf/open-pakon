@@ -78,7 +78,7 @@ extension ScannerManager {
                 do {
                     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                     for (name, bytes) in sections.data {
-                        try Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), options: .atomic)
+                        try AtomicFileWriter.write(Data(bytes), to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), createParentDirectory: false, sync: true)
                     }
                     AppLogger.shared.info("archived EEPROM \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
                     Task { @MainActor [weak self] in
@@ -111,7 +111,6 @@ extension ScannerManager {
         let tracker = opTracker
         tracker.enter()
         let eepromRoot = paths.eepromDir
-        let curPresence = presence
         let transport = self.transport
         AppLogger.shared.info("manual readEEPROM started", category: "usb")
 
@@ -147,7 +146,7 @@ extension ScannerManager {
                 let dir = eepromRoot.appendingPathComponent("\(tag)-\(decoded.serial)-\(Self.makeStampFormatter().string(from: Date()))")
                 try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
                 for (name, bytes) in sections.data {
-                    try Data(bytes).write(to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), options: .atomic)
+                    try AtomicFileWriter.write(Data(bytes), to: dir.appendingPathComponent(EEPROMReader.filename(for: name)), createParentDirectory: false, sync: true)
                 }
                 AppLogger.shared.info("readEEPROM archived \(tag) serial=\(decoded.serial) -> \(dir.lastPathComponent)", category: "usb")
                 Task { @MainActor [weak self] in
@@ -157,14 +156,6 @@ extension ScannerManager {
                     self.flushPendingLogs()
                     self.setStatusText("EEPROM archived (\(tag) #\(decoded.serial))")
                     if case .warm(let bus, let addr, _, _, let foreign) = self.presence {
-                        self.presence = .warm(
-                            bus: bus,
-                            address: addr,
-                            model: decoded.scannerType == EepromLayout.typeF135 ? .f135 : .f135Plus,
-                            serial: decoded.serial,
-                            foreignFirmware: foreign
-                        )
-                    } else if case .warm(let bus, let addr, _, _, let foreign) = curPresence {
                         self.presence = .warm(
                             bus: bus,
                             address: addr,

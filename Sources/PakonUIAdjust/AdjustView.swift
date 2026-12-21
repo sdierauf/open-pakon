@@ -19,63 +19,34 @@ public enum AdjustShortcut {
 
     @discardableResult
     public static func applyKey(_ key: String, to edit: inout FrameEdit, colorZone: ColorBalanceZone = .global) -> Bool {
+        func zoneField(global: AdjustField, hi: AdjustField, sh: AdjustField) -> AdjustField {
+            switch colorZone {
+            case .global: return global
+            case .highlights: return hi
+            case .shadows: return sh
+            }
+        }
         switch key.lowercased() {
-        case "q":
-            switch colorZone {
-            case .global: edit.adjust.red = min(edit.adjust.red + 25, 500)
-            case .highlights: edit.adjust.highlightRed = min(edit.adjust.highlightRed + 25, 500)
-            case .shadows: edit.adjust.shadowRed = min(edit.adjust.shadowRed + 25, 500)
-            }
-            return true
-        case "a":
-            switch colorZone {
-            case .global: edit.adjust.red = max(edit.adjust.red - 25, -500)
-            case .highlights: edit.adjust.highlightRed = max(edit.adjust.highlightRed - 25, -500)
-            case .shadows: edit.adjust.shadowRed = max(edit.adjust.shadowRed - 25, -500)
-            }
-            return true
-        case "w":
-            switch colorZone {
-            case .global: edit.adjust.green = min(edit.adjust.green + 25, 500)
-            case .highlights: edit.adjust.highlightGreen = min(edit.adjust.highlightGreen + 25, 500)
-            case .shadows: edit.adjust.shadowGreen = min(edit.adjust.shadowGreen + 25, 500)
-            }
-            return true
-        case "s":
-            switch colorZone {
-            case .global: edit.adjust.green = max(edit.adjust.green - 25, -500)
-            case .highlights: edit.adjust.highlightGreen = max(edit.adjust.highlightGreen - 25, -500)
-            case .shadows: edit.adjust.shadowGreen = max(edit.adjust.shadowGreen - 25, -500)
-            }
-            return true
-        case "e":
-            switch colorZone {
-            case .global: edit.adjust.blue = min(edit.adjust.blue + 25, 500)
-            case .highlights: edit.adjust.highlightBlue = min(edit.adjust.highlightBlue + 25, 500)
-            case .shadows: edit.adjust.shadowBlue = min(edit.adjust.shadowBlue + 25, 500)
-            }
-            return true
-        case "d":
-            switch colorZone {
-            case .global: edit.adjust.blue = max(edit.adjust.blue - 25, -500)
-            case .highlights: edit.adjust.highlightBlue = max(edit.adjust.highlightBlue - 25, -500)
-            case .shadows: edit.adjust.shadowBlue = max(edit.adjust.shadowBlue - 25, -500)
-            }
-            return true
-        case "r": edit.adjust.brightness = min(edit.adjust.brightness + 25, 500); return true
-        case "f": edit.adjust.brightness = max(edit.adjust.brightness - 25, -500); return true
-        case "o": edit.adjust.lights = min(edit.adjust.lights + 25, 500); return true
-        case "l": edit.adjust.lights = max(edit.adjust.lights - 25, -500); return true
-        case "p": edit.adjust.darks = min(edit.adjust.darks + 25, 500); return true
-        case ";": edit.adjust.darks = max(edit.adjust.darks - 25, -500); return true
-        case "=": edit.adjust.whites = min(edit.adjust.whites + 25, 500); return true
-        case "-": edit.adjust.whites = max(edit.adjust.whites - 25, -500); return true
-        case ".": edit.adjust.blacks = min(edit.adjust.blacks + 25, 500); return true
-        case ",": edit.adjust.blacks = max(edit.adjust.blacks - 25, -500); return true
-        case "t": edit.adjust.contrast = min(edit.adjust.contrast + 25, 500); return true
-        case "g": edit.adjust.contrast = max(edit.adjust.contrast - 25, -500); return true
-        case "y": edit.adjust.saturation = min(edit.adjust.saturation + 1, 5); return true
-        case "h": edit.adjust.saturation = max(edit.adjust.saturation - 1, -5); return true
+        case "q": AdjustFieldOps.nudge(zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), by: 25, in: &edit); return true
+        case "a": AdjustFieldOps.nudge(zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), by: -25, in: &edit); return true
+        case "w": AdjustFieldOps.nudge(zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), by: 25, in: &edit); return true
+        case "s": AdjustFieldOps.nudge(zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), by: -25, in: &edit); return true
+        case "e": AdjustFieldOps.nudge(zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), by: 25, in: &edit); return true
+        case "d": AdjustFieldOps.nudge(zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), by: -25, in: &edit); return true
+        case "r": AdjustFieldOps.nudge(.density, by: 25, in: &edit); return true
+        case "f": AdjustFieldOps.nudge(.density, by: -25, in: &edit); return true
+        case "o": AdjustFieldOps.nudge(.lights, by: 25, in: &edit); return true
+        case "l": AdjustFieldOps.nudge(.lights, by: -25, in: &edit); return true
+        case "p": AdjustFieldOps.nudge(.darks, by: 25, in: &edit); return true
+        case ";": AdjustFieldOps.nudge(.darks, by: -25, in: &edit); return true
+        case "=": AdjustFieldOps.nudge(.whites, by: 25, in: &edit); return true
+        case "-": AdjustFieldOps.nudge(.whites, by: -25, in: &edit); return true
+        case ".": AdjustFieldOps.nudge(.blacks, by: 25, in: &edit); return true
+        case ",": AdjustFieldOps.nudge(.blacks, by: -25, in: &edit); return true
+        case "t": AdjustFieldOps.nudge(.contrast, by: 25, in: &edit); return true
+        case "g": AdjustFieldOps.nudge(.contrast, by: -25, in: &edit); return true
+        case "y": AdjustFieldOps.nudge(.saturation, by: 1, in: &edit); return true
+        case "h": AdjustFieldOps.nudge(.saturation, by: -1, in: &edit); return true
         case "[": edit.orient.rotate = (edit.orient.rotate + 270) % 360; return true
         case "]": edit.orient.rotate = (edit.orient.rotate + 90) % 360; return true
         case "m": edit.orient.flipH.toggle(); return true
@@ -349,7 +320,6 @@ public struct AdjustView: View {
     func handleOnAppear() {
         canvasFocused = true
         snapPageStart(to: roll.primarySelectedFrameIndex)
-        roll.preferBigSinglePreview = true
         roll.ensurePreviewerReady()
         syncActiveFrameVisuals()
     }
@@ -364,7 +334,6 @@ public struct AdjustView: View {
         local.shiftSelectionAnchor = nil
         exitLoupeMode()
         NSCursor.arrow.set()
-        roll.preferBigSinglePreview = true
         if roll.showOriginal {
             roll.setShowOriginal(false)
         }
@@ -379,9 +348,8 @@ public struct AdjustView: View {
             NSCursor.arrow.set()
         }
         snapPageStart(to: roll.primarySelectedFrameIndex)
-        roll.preferBigSinglePreview = true
         if newMode == .one {
-            roll.refreshSelectedPreviews(preferBig: true)
+            roll.refreshSelectedPreviews(focused: true)
         } else {
             roll.reprioritizeVisiblePreviewsIfDirty()
         }
@@ -391,8 +359,7 @@ public struct AdjustView: View {
     func handlePrimaryChange(_ newIdx: Int?) {
         snapPageStart(to: newIdx)
         if roll.adjustViewMode == .one {
-            roll.preferBigSinglePreview = true
-            roll.refreshSelectedPreviews(preferBig: true)
+            roll.refreshSelectedPreviews(focused: true)
         }
         syncActiveFrameVisuals()
     }
@@ -749,31 +716,18 @@ private struct AdjustObserversModifier: ViewModifier {
             .onChange(of: roll.blackPoint) { _, _ in
                 roll.ensurePreviewerReady()
             }
-            .onChange(of: local.isEyedropperMode) { _, on in
-                if on {
-                    local.isTapToBalanceArmed = false
-                    local.isLoupeMode = false
+            .onChange(of: local.toolMode) { _, mode in
+                switch mode {
+                case .eyedropper, .tapBalance:
                     local.isLoupeLoading = false
                     local.loupeImage = nil
                     local.loupeFrameIndex = nil
                     local.loupePanOffset = .zero
                     local.loupeDragStartOffset = .zero
                     roll.cancelLoupeRequests()
-                } else if !local.isTapToBalanceArmed {
-                    NSCursor.arrow.set()
-                }
-            }
-            .onChange(of: local.isTapToBalanceArmed) { _, on in
-                if on {
-                    local.isEyedropperMode = false
-                    local.isLoupeMode = false
-                    local.isLoupeLoading = false
-                    local.loupeImage = nil
-                    local.loupeFrameIndex = nil
-                    local.loupePanOffset = .zero
-                    local.loupeDragStartOffset = .zero
-                    roll.cancelLoupeRequests()
-                } else if !local.isEyedropperMode {
+                case .loupe:
+                    break
+                case .none:
                     NSCursor.arrow.set()
                 }
             }

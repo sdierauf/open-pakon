@@ -351,20 +351,17 @@ extension RollManager {
         dirtyPreviewIndices = Set(0..<boxes.count)
         let focus = priorityVisibleIndices()
         if !focus.isEmpty {
-            focusedPreviewRequest = FocusedPreviewRequest(
-                indices: focus,
-                preferBig: (adjustViewMode == .one && preferBigSinglePreview)
-            )
+            focusedPreviewRequest = FocusedPreviewRequest(indices: focus)
         } else {
             focusedPreviewRequest = nil
         }
         drainPendingPreviewRender()
     }
 
-    public func refreshSelectedPreviews(preferBig: Bool? = nil) {
+    public func refreshSelectedPreviews(focused: Bool = false) {
         guard previewer != nil else { return }
         let validSelected = selectedFrameIndices.filter { boxes.indices.contains($0) }.sorted()
-        if let explicitBig = preferBig {
+        if focused {
             // Navigation / focus request: last-wins replacement, never union aborted frames or pollute dirtyPreviewIndices.
             let targetIndices: [Int]
             if adjustViewMode == .one {
@@ -375,7 +372,7 @@ extension RollManager {
             }
             guard !targetIndices.isEmpty else { return }
             _ = previewGen.next()
-            focusedPreviewRequest = FocusedPreviewRequest(indices: targetIndices, preferBig: explicitBig)
+            focusedPreviewRequest = FocusedPreviewRequest(indices: targetIndices)
             drainPendingPreviewRender()
         } else {
             guard !validSelected.isEmpty else { return }
@@ -391,10 +388,7 @@ extension RollManager {
         let dirtyPool = dirtyPreviewIndices.union(inFlightDirtyIndices)
         guard vis.contains(where: { dirtyPool.contains($0) }) else { return }
         _ = previewGen.next()
-        focusedPreviewRequest = FocusedPreviewRequest(
-            indices: vis,
-            preferBig: (adjustViewMode == .one && preferBigSinglePreview)
-        )
+        focusedPreviewRequest = FocusedPreviewRequest(indices: vis)
         drainPendingPreviewRender()
     }
 
@@ -407,12 +401,12 @@ extension RollManager {
         if adjustViewMode == .one {
             let idx = min(max(0, primarySelectedFrameIndex ?? adjustPageStart), max(0, boxes.count - 1))
             if boxes.indices.contains(idx) && dirtyPreviewIndices.contains(idx) {
-                focusedPreviewRequest = FocusedPreviewRequest(indices: [idx], preferBig: preferBigSinglePreview)
+                focusedPreviewRequest = FocusedPreviewRequest(indices: [idx])
             }
         } else {
             let vis = priorityVisibleIndices().filter { dirtyPreviewIndices.contains($0) }
             if !vis.isEmpty {
-                focusedPreviewRequest = FocusedPreviewRequest(indices: vis, preferBig: false)
+                focusedPreviewRequest = FocusedPreviewRequest(indices: vis)
             }
         }
         drainPendingPreviewRender()
@@ -433,21 +427,17 @@ extension RollManager {
         let dirty = dirtyPreviewIndices.filter { boxes.indices.contains($0) }
         dirtyPreviewIndices.removeAll()
 
-        var bigSet = Set<Int>()
         var priorityOrder: [Int] = []
         var seenPriority = Set<Int>()
 
         if let focused {
             let validFocused = focused.indices.filter { boxes.indices.contains($0) }
-            if focused.preferBig, let primaryBig = validFocused.first {
-                bigSet.insert(primaryBig)
-            }
             for i in validFocused where seenPriority.insert(i).inserted {
                 priorityOrder.append(i)
             }
         }
 
-        for i in priorityVisibleIndices() where (dirty.contains(i) || bigSet.contains(i)) && seenPriority.insert(i).inserted {
+        for i in priorityVisibleIndices() where dirty.contains(i) && seenPriority.insert(i).inserted {
             priorityOrder.append(i)
         }
 

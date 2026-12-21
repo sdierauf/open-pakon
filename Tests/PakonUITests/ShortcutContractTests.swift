@@ -4,6 +4,7 @@ import Testing
 import PakonCore
 import PakonUI
 import PakonUIAdjust
+import PakonTestFixtures
 
 @Suite("Shortcut Contracts & Layout")
 struct ShortcutContractTests {
@@ -91,11 +92,16 @@ struct ShortcutContractTests {
         #expect(pano.cols * pano.rows >= count)
     }
 
-    @Test("UI shortcut labels match safe contract")
-    func uiShortcutLabels() {
+    @Test("UI shortcut labels match safe contract (local Adjust ⇧A separated from CommandMenu ⌥⌘A)")
+    func uiShortcutLabels() throws {
         #expect(AutoGradeUIHelpers.ringAroundShortcutLabel == "⌥A")
         #expect(AutoGradeUIHelpers.labDirectorShortcutLabel == "⌘L")
         #expect(AutoGradeUIHelpers.autoGradeShortcutLabel == "⇧A")
         #expect(AutoGradeUIHelpers.debugLogShortcutLabel == "⌥⌘L")
+
+        let pakonAppSrc = try String(contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonApp/PakonApp.swift"), encoding: .utf8)
+        #expect(pakonAppSrc.contains("keyboardShortcut(\"a\", modifiers: [.command, .option])"))
+        #expect(!pakonAppSrc.contains("keyboardShortcut(\"a\", modifiers: .shift)"))
+        #expect(!pakonAppSrc.contains("keyboardShortcut(\"A\""))
     }
 }
