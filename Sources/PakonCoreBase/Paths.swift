@@ -1,4 +1,5 @@
 import Foundation
+import PakonImageCore
 
 public struct AppPaths: Equatable, Sendable {
     public let appSupportDir: URL
@@ -161,19 +162,86 @@ public enum OrderManager {
         return workDir.appendingPathComponent(next)
     }
 
-    public static func resolveOrderDirectory(in workDir: URL, requestedName: String?, fileManager fm: FileManager = .default) throws -> URL {
+    private static let orderedFormats: [ExportFormat] = [.jpeg, .tiff, .raw, .contact, .nlp, .rawTiff, .planar]
+
+    public static func subdirName(for format: ExportFormat) -> String? {
+        switch format {
+        case .jpeg: return "jpeg"
+        case .tiff: return "tiff"
+        case .raw: return "raw"
+        case .nlp: return "nlp"
+        case .rawTiff: return "raw_tiff"
+        case .planar: return "planar"
+        case .contact: return nil
+        }
+    }
+
+    public static func displayName(for format: ExportFormat) -> String {
+        switch format {
+        case .jpeg: return "JPEG"
+        case .tiff: return "TIFF"
+        case .raw: return "Raw DNG"
+        case .nlp: return "NLP TIFF"
+        case .rawTiff: return "Raw TIFF"
+        case .planar: return "Planar RAW"
+        case .contact: return "Contact Sheet"
+        }
+    }
+
+    public static func formatListDescription(_ formats: Set<ExportFormat>) -> String {
+        orderedFormats
+            .filter { formats.contains($0) }
+            .map(displayName(for:))
+            .joined(separator: ", ")
+    }
+
+    public static func existingExportFormats(in outDir: URL, fileManager fm: FileManager = .default) -> Set<ExportFormat> {
+        var isDir: ObjCBool = false
+        guard fm.fileExists(atPath: outDir.path, isDirectory: &isDir), isDir.boolValue else {
+            return []
+        }
+        var found: Set<ExportFormat> = []
+        for format in orderedFormats {
+            guard let sub = subdirName(for: format) else { continue }
+            let dir = outDir.appendingPathComponent(sub)
+            guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
+            if items.contains(where: { $0.lastPathComponent.hasPrefix("frame_") }) {
+                found.insert(format)
+            }
+        }
+        let cs = outDir.appendingPathComponent("contact_sheet.jpg")
+        var csIsDir: ObjCBool = false
+        if fm.fileExists(atPath: cs.path, isDirectory: &csIsDir), !csIsDir.boolValue {
+            found.insert(.contact)
+        }
+        return found
+    }
+
+    public static func resolveOrderDirectory(
+        in workDir: URL,
+        requestedName: String?,
+        overwriteExisting: Bool = true,
+        fileManager fm: FileManager = .default
+    ) throws -> URL {
         try fm.createDirectory(at: workDir, withIntermediateDirectories: true)
         guard let raw = requestedName?.trimmingCharacters(in: .whitespacesAndNewlines), !raw.isEmpty else {
             return nextSequentialOrderURL(in: workDir, fileManager: fm)
         }
         let baseName = try validateCustomName(raw)
-        var candidate = workDir.appendingPathComponent(baseName)
-        if !fm.fileExists(atPath: candidate.path) {
-            return candidate
+        let direct = workDir.appendingPathComponent(baseName)
+        if overwriteExisting {
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: direct.path, isDirectory: &isDir), !isDir.boolValue {
+                throw OrderError.invalidName("A file named '\(baseName)' already exists in the export folder.")
+            }
+            return direct
+        }
+        if !fm.fileExists(atPath: direct.path) {
+            return direct
         }
         var suffix = 2
         while true {
-            candidate = workDir.appendingPathComponent("\(baseName)-\(suffix)")
+            let candidate = workDir.appendingPathComponent("\(baseName)-\(suffix)")
             if !fm.fileExists(atPath: candidate.path) {
                 return candidate
             }
@@ -181,18 +249,25 @@ public enum OrderManager {
         }
     }
 
-    public static func cleanupStaleFrames(in outDir: URL, fileManager fm: FileManager = .default) {
-        let subDirs = ["jpeg", "tiff", "raw", "nlp", "raw_tiff", "planar"]
-        for sub in subDirs {
+    public static func cleanupStaleFrames(
+        in outDir: URL,
+        formats: Set<ExportFormat>? = nil,
+        fileManager fm: FileManager = .default
+    ) {
+        let targetFormats = formats ?? Set(orderedFormats)
+        for format in orderedFormats where targetFormats.contains(format) {
+            guard let sub = subdirName(for: format) else { continue }
             let dir = outDir.appendingPathComponent(sub)
             guard let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) else { continue }
             for item in items where item.lastPathComponent.hasPrefix("frame_") {
                 try? fm.removeItem(at: item)
             }
         }
-        let cs = outDir.appendingPathComponent("contact_sheet.jpg")
-        if fm.fileExists(atPath: cs.path) {
-            try? fm.removeItem(at: cs)
+        if targetFormats.contains(.contact) {
+            let cs = outDir.appendingPathComponent("contact_sheet.jpg")
+            if fm.fileExists(atPath: cs.path) {
+                try? fm.removeItem(at: cs)
+            }
         }
     }
 }

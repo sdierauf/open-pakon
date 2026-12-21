@@ -25,7 +25,7 @@ struct AppTests {
         return (root, paths)
     }
 
-    @Test("OrderManager validates custom names, sequential numbering, and collision suffixes")
+    @Test("OrderManager validates custom names, sequential numbering, overwrite resolution, and optional collision suffixes")
     func orderManagerValidationAndResolution() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -42,11 +42,23 @@ struct AppTests {
         #expect(custom.lastPathComponent == "Portra 400_Roll-1")
         try FileManager.default.createDirectory(at: custom, withIntermediateDirectories: true)
 
-        let dup = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "Portra 400_Roll-1")
+        // Default overwriteExisting: true reuses the existing folder directly
+        let overwrite = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "Portra 400_Roll-1")
+        #expect(overwrite.lastPathComponent == "Portra 400_Roll-1")
+
+        // Regular file colliding with order name fails validation
+        let fileCollision = workDir.appendingPathComponent("file_roll")
+        try Data("x".utf8).write(to: fileCollision)
+        #expect(throws: OrderError.self) {
+            _ = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "file_roll")
+        }
+
+        // Explicit overwriteExisting: false still appends -2, -3 suffixes
+        let dup = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "Portra 400_Roll-1", overwriteExisting: false)
         #expect(dup.lastPathComponent == "Portra 400_Roll-1-2")
         try FileManager.default.createDirectory(at: dup, withIntermediateDirectories: true)
 
-        let dup2 = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "Portra 400_Roll-1")
+        let dup2 = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "Portra 400_Roll-1", overwriteExisting: false)
         #expect(dup2.lastPathComponent == "Portra 400_Roll-1-3")
 
         #expect(throws: OrderError.self) {
@@ -60,22 +72,34 @@ struct AppTests {
         }
     }
 
-    @Test("OrderManager cleans stale frame files while keeping unrelated files")
+    @Test("OrderManager cleans stale frame files scoped by format while keeping other formats and unrelated files")
     func cleanupStaleFrames() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
         let outDir = paths.defaultWorkDir.appendingPathComponent("000001")
         let jpegDir = outDir.appendingPathComponent("jpeg")
+        let rawDir = outDir.appendingPathComponent("raw")
         try FileManager.default.createDirectory(at: jpegDir, withIntermediateDirectories: true)
-        let staleFrame = jpegDir.appendingPathComponent("frame_01.jpg")
+        try FileManager.default.createDirectory(at: rawDir, withIntermediateDirectories: true)
+        let staleJpeg = jpegDir.appendingPathComponent("frame_01.jpg")
+        let staleRaw = rawDir.appendingPathComponent("frame_01.dng")
         let noteFile = jpegDir.appendingPathComponent("notes.txt")
         let sheetFile = outDir.appendingPathComponent("contact_sheet.jpg")
-        try Data("a".utf8).write(to: staleFrame)
+        try Data("a".utf8).write(to: staleJpeg)
+        try Data("r".utf8).write(to: staleRaw)
         try Data("keep".utf8).write(to: noteFile)
         try Data("cs".utf8).write(to: sheetFile)
 
-        OrderManager.cleanupStaleFrames(in: outDir)
-        #expect(!FileManager.default.fileExists(atPath: staleFrame.path))
+        // Format-scoped cleanup only removes selected format outputs
+        OrderManager.cleanupStaleFrames(in: outDir, formats: [.jpeg])
+        #expect(!FileManager.default.fileExists(atPath: staleJpeg.path))
+        #expect(FileManager.default.fileExists(atPath: staleRaw.path))
+        #expect(FileManager.default.fileExists(atPath: sheetFile.path))
+        #expect(FileManager.default.fileExists(atPath: noteFile.path))
+
+        // Full cleanup (formats: nil) removes all format outputs and contact_sheet.jpg
+        OrderManager.cleanupStaleFrames(in: outDir, formats: nil)
+        #expect(!FileManager.default.fileExists(atPath: staleRaw.path))
         #expect(!FileManager.default.fileExists(atPath: sheetFile.path))
         #expect(FileManager.default.fileExists(atPath: noteFile.path))
     }
@@ -477,6 +501,41 @@ struct AppTests {
         #expect(edit.adjust.saturation == 1)
         #expect(AdjustShortcut.applyKey("h", to: &edit))
         #expect(edit.adjust.saturation == 0)
+        #expect(AdjustShortcut.applyKey("o", to: &edit))
+        #expect(edit.adjust.lights == 25)
+        #expect(AdjustShortcut.applyKey("l", to: &edit))
+        #expect(edit.adjust.lights == 0)
+        #expect(AdjustShortcut.applyKey("p", to: &edit))
+        #expect(edit.adjust.darks == 25)
+        #expect(AdjustShortcut.applyKey(";", to: &edit))
+        #expect(edit.adjust.darks == 0)
+
+        // Color zone routing for RGB shortcuts
+        #expect(AdjustShortcut.applyKey("q", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightRed == 25 && edit.adjust.red == 0)
+        #expect(AdjustShortcut.applyKey("a", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightRed == 0)
+        #expect(AdjustShortcut.applyKey("w", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightGreen == 25)
+        #expect(AdjustShortcut.applyKey("s", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightGreen == 0)
+        #expect(AdjustShortcut.applyKey("e", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightBlue == 25)
+        #expect(AdjustShortcut.applyKey("d", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightBlue == 0)
+
+        #expect(AdjustShortcut.applyKey("q", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowRed == 25 && edit.adjust.red == 0)
+        #expect(AdjustShortcut.applyKey("a", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowRed == 0)
+        #expect(AdjustShortcut.applyKey("w", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowGreen == 25)
+        #expect(AdjustShortcut.applyKey("s", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowGreen == 0)
+        #expect(AdjustShortcut.applyKey("e", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowBlue == 25)
+        #expect(AdjustShortcut.applyKey("d", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowBlue == 0)
 
         #expect(AdjustShortcut.applyKey("[", to: &edit))
         #expect(edit.orient.rotate == 270)
@@ -494,6 +553,18 @@ struct AppTests {
         edit.adjust.red = -500
         #expect(AdjustShortcut.applyKey("A", to: &edit))
         #expect(edit.adjust.red == -500)
+        edit.adjust.lights = 500
+        #expect(AdjustShortcut.applyKey("O", to: &edit))
+        #expect(edit.adjust.lights == 500)
+        edit.adjust.lights = -500
+        #expect(AdjustShortcut.applyKey("L", to: &edit))
+        #expect(edit.adjust.lights == -500)
+        edit.adjust.darks = 500
+        #expect(AdjustShortcut.applyKey("P", to: &edit))
+        #expect(edit.adjust.darks == 500)
+        edit.adjust.darks = -500
+        #expect(AdjustShortcut.applyKey(";", to: &edit))
+        #expect(edit.adjust.darks == -500)
         edit.adjust.saturation = -5
         #expect(AdjustShortcut.applyKey("H", to: &edit))
         #expect(edit.adjust.saturation == -5)
@@ -1328,7 +1399,7 @@ struct AppTests {
     }
 
     @MainActor
-    @Test("previewExportDestination, defaultOrderSlug, and exportIntoRollFolder auto-enable match rules")
+    @Test("previewExportDestination, defaultOrderSlug, and setExportDir follow unified overwrite rules")
     func exportDestinationPreviewAndNestedRollDefaults() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1336,62 +1407,97 @@ struct AppTests {
         let workDir = paths.defaultWorkDir
         let app = AppState(paths: paths, configureSharedLogger: false)
 
-        // Clean folder
-        let fresh = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: false)
+        // Brand-new folder
+        let fresh = app.roll.previewExportDestination(
+            baseDir: workDir,
+            customName: "myroll",
+            selectedFormats: [.jpeg, .contact]
+        )
         #expect(fresh.directory.lastPathComponent == "myroll")
-        #expect(!fresh.willReplaceExisting)
-        #expect(!fresh.hasCollisionSuffix)
+        #expect(!fresh.directoryExists)
+        #expect(fresh.existingFormats.isEmpty)
+        #expect(fresh.overwrittenFormats.isEmpty)
+        #expect(!fresh.willOverwriteExisting)
 
-        // Existing folder without overwrite -> -2 suffix (then -3 when -2 exists)
-        try fm.createDirectory(at: workDir.appendingPathComponent("myroll"), withIntermediateDirectories: true)
-        let dup2 = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: false)
-        #expect(dup2.directory.lastPathComponent == "myroll-2")
-        #expect(!dup2.willReplaceExisting)
-        #expect(dup2.hasCollisionSuffix)
+        // Existing folder with jpeg/frame_01.jpg and contact_sheet.jpg
+        let existingDir = workDir.appendingPathComponent("myroll")
+        try fm.createDirectory(at: existingDir.appendingPathComponent("jpeg"), withIntermediateDirectories: true)
+        try Data("jpg".utf8).write(to: existingDir.appendingPathComponent("jpeg/frame_01.jpg"))
+        try Data("cs".utf8).write(to: existingDir.appendingPathComponent("contact_sheet.jpg"))
 
-        try fm.createDirectory(at: workDir.appendingPathComponent("myroll-2"), withIntermediateDirectories: true)
-        let dup3 = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: false)
-        #expect(dup3.directory.lastPathComponent == "myroll-3")
-        #expect(!dup3.willReplaceExisting)
-        #expect(dup3.hasCollisionSuffix)
+        // Selecting [.jpeg, .contact] reuses the folder directly and warns on overwrite
+        let overwrite = app.roll.previewExportDestination(
+            baseDir: workDir,
+            customName: "myroll",
+            selectedFormats: [.jpeg, .contact]
+        )
+        #expect(overwrite.directory.lastPathComponent == "myroll")
+        #expect(overwrite.directoryExists)
+        #expect(overwrite.existingFormats == [.jpeg, .contact])
+        #expect(overwrite.overwrittenFormats == [.jpeg, .contact])
+        #expect(overwrite.willOverwriteExisting)
+        #expect(overwrite.label.contains("JPEG, Contact Sheet"))
 
-        // Existing folder with overwrite -> replaces in place
-        let replace = app.roll.previewExportDestination(baseDir: workDir, customName: "myroll", overwriteExisting: true)
-        #expect(replace.directory.lastPathComponent == "myroll")
-        #expect(replace.willReplaceExisting)
-        #expect(!replace.hasCollisionSuffix)
+        // Selecting [.raw] reuses the folder directly with no overwrite warning
+        let additive = app.roll.previewExportDestination(
+            baseDir: workDir,
+            customName: "myroll",
+            selectedFormats: [.raw]
+        )
+        #expect(additive.directory.lastPathComponent == "myroll")
+        #expect(additive.directoryExists)
+        #expect(additive.existingFormats == [.jpeg, .contact])
+        #expect(additive.overwrittenFormats.isEmpty)
+        #expect(!additive.willOverwriteExisting)
+        #expect(additive.label.contains("added alongside"))
 
-        // Blank name -> sequential
-        let seq = app.roll.previewExportDestination(baseDir: workDir, customName: "   ", overwriteExisting: false)
+        // Blank name -> next sequential
+        let seq = app.roll.previewExportDestination(baseDir: workDir, customName: "   ")
         #expect(seq.directory.lastPathComponent == "000001")
-        #expect(!seq.willReplaceExisting)
-        #expect(!seq.hasCollisionSuffix)
+        #expect(!seq.directoryExists)
+        #expect(!seq.willOverwriteExisting)
 
-        // Nested roll inside workDir without custom exportDir -> uses folder slug & auto-enables exportIntoRollFolder
+        // Fresh nested roll folder (with .raw only, no exports) -> resolves directly with no overwrite warning
         let nestedDir = workDir.appendingPathComponent("ektar engadine")
         try fm.createDirectory(at: nestedDir, withIntermediateDirectories: true)
         let nestedRaw = nestedDir.appendingPathComponent("2026-12-15-16-23-scan.raw")
         try Data(repeating: 0x01, count: 64).write(to: nestedRaw)
         app.roll.openRaw(nestedRaw)
         #expect(app.roll.exportOrderName == "ektar engadine")
-        #expect(app.roll.exportIntoRollFolder == true)
         #expect(app.roll.rollContainerFolder?.standardizedFileURL == nestedDir.standardizedFileURL)
+        let nestedPreview = app.roll.previewExportDestination(
+            baseDir: app.settings.resolvedExportDir,
+            customName: app.roll.exportOrderName,
+            selectedFormats: [.jpeg, .contact]
+        )
+        #expect(nestedPreview.directory.standardizedFileURL == nestedDir.standardizedFileURL)
+        #expect(nestedPreview.directoryExists)
+        #expect(nestedPreview.existingFormats.isEmpty)
+        #expect(!nestedPreview.willOverwriteExisting)
 
-        // Depth-0 raw -> exportIntoRollFolder disabled
+        // Depth-0 raw -> slug matches file stem and has no container folder
         let depth0Raw = workDir.appendingPathComponent("top-scan.raw")
         try Data(repeating: 0x02, count: 64).write(to: depth0Raw)
         app.roll.openRaw(depth0Raw)
         #expect(app.roll.exportOrderName == "top-scan")
-        #expect(app.roll.exportIntoRollFolder == false)
         #expect(app.roll.rollContainerFolder == nil)
 
-        // With global custom exportDir -> exportIntoRollFolder stays false even for nested roll
+        // setExportDir normalizes workDir to nil and custom directory to override
+        app.setExportDir(workDir)
+        #expect(app.settings.exportDir == nil)
+        #expect(!app.settings.hasCustomExportDir)
+
         let customExport = root.appendingPathComponent("custom_exports")
-        app.settings.exportDir = customExport.path
-        app.saveSettings()
+        app.setExportDir(customExport)
+        #expect(app.settings.hasCustomExportDir)
         app.roll.openRaw(nestedRaw)
         #expect(app.roll.exportOrderName == "ektar engadine")
-        #expect(app.roll.exportIntoRollFolder == false)
+        let customPreview = app.roll.previewExportDestination(
+            baseDir: app.settings.resolvedExportDir,
+            customName: app.roll.exportOrderName,
+            selectedFormats: [.jpeg, .contact]
+        )
+        #expect(customPreview.directory.standardizedFileURL == customExport.appendingPathComponent("ektar engadine").standardizedFileURL)
     }
 
     @MainActor

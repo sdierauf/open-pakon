@@ -287,19 +287,19 @@ Custom order names (e.g. lab order stickers) are trimmed and validated for cross
   - Rejects `CON`, `PRN`, `AUX`, `NUL`, `COM1`–`COM9`, `LPT1`–`LPT9`.
   - *Minor parity note*: Rust also rejects `COM0`/`LPT0` and trims trailing spaces before the first `'.'` (`stem.trim_end()`).
 
-### 4.4 Collision Suffixing
-When a validated custom order name `<baseName>` already exists under the destination root:
-- Probes `<baseName>-2`, `<baseName>-3`, ... monotonically until an unused directory name is found.
-- Rust creates the folder atomically via a `create_dir` loop retrying on `AlreadyExists`; Swift checks `!FileManager.fileExists`.
+### 4.4 Existing Destination Handling
+- **Swift (`OrderManager.resolveOrderDirectory`)**: Defaults to `overwriteExisting: true`, reusing `<destRoot>/<baseName>` directly (and throwing `OrderError.invalidName` if a regular file occupies that path). Callers may still pass `overwriteExisting: false` to probe `<baseName>-2`, `<baseName>-3`, ... monotonically.
+- **Rust (`orders.rs`)**: Creates the folder atomically via a `create_dir` loop retrying on `AlreadyExists`.
 
 ### 4.5 Stale `frame_*` Cleanup (`cleanupStaleFrames`)
 Before writing exports into an order directory (e.g. re-exporting a roll with fewer frames):
-- **Swift (`OrderManager.cleanupStaleFrames`)**: Iterates all six format subdirectories (`jpeg`, `tiff`, `raw`, `nlp`, `raw_tiff`, `planar`) and deletes every entry whose filename starts with `"frame_"`, plus deletes `contact_sheet.jpg` in the order root. Non-`frame_*` files (e.g. `notes.txt`, `Pakon_F135_NegativeLabPro.dcp`) are preserved.
+- **Swift (`OrderManager.cleanupStaleFrames(in:formats:)`)**: When `formats` is provided (default during app export), removes `frame_*` entries only inside the selected format subdirectories (`jpeg`, `tiff`, `raw`, `nlp`, `raw_tiff`, `planar`) and removes `contact_sheet.jpg` only when `.contact` is selected—preserving other previously exported formats and non-`frame_*` files (e.g. `notes.txt`, `Pakon_F135_NegativeLabPro.dcp`). Passing `formats: nil` cleans all six subdirectories and `contact_sheet.jpg`.
 - **Rust (`pakon-web/src/jobs.rs::save_frames`)**: Deletes `frame_*.<ext>` only within the specific format subfolder being saved.
 
 ### 4.6 Export Destination Root Override
-- **Swift (`AppSettings` + `RollManager.runExport`)**:
-  - `AppSettings.exportDir: String?` allows configuring a persistent export root separate from `workDir` (`resolvedExportDir` falls back to `resolvedWorkDir` when nil/blank; `hasCustomExportDir` compares standardized URLs).
-  - `RollManager.runExport(requestedOrderName:formats:destinationRoot:)` additionally accepts a per-export `destinationRoot` override before resolving the order directory via `OrderManager.resolveOrderDirectory`.
+- **Swift (`AppSettings` + `AppState.setExportDir` + `RollManager.runExport`)**:
+  - `AppSettings.exportDir: String?` allows configuring a persistent export root separate from `workDir` (`resolvedExportDir` falls back to `resolvedWorkDir` when nil/blank; `hasCustomExportDir` compares standardized URLs). Both `ExportView` and `SettingsView` mutate it via `AppState.setExportDir(_:)`, which normalizes selecting `resolvedWorkDir` back to `nil`.
+  - Every export resolves uniformly to `<Export Directory>/<Order Name>` (or `<Export Directory>/<000001>` when blank) via `OrderManager.resolveOrderDirectory(..., overwriteExisting: true)`.
+  - `RollManager.runExport(requestedOrderName:formats:destinationRoot:)` additionally accepts a per-export `destinationRoot` override.
 - **Rust (`Settings::export_dir`)**:
   - Single `work_dir` setting: if the `.raw` file lives inside a subdirectory of `work_dir` (its scan order folder), exports save directly into that order folder; otherwise exports save into `<work_dir>/<raw_stem>`.

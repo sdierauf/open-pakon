@@ -6,11 +6,11 @@ import PakonImage
 import PakonUITheme
 
 public enum AdjustShortcut {
-    public static let handledCharacters = CharacterSet(charactersIn: "qQwWeErRtTyYaAsSdDfFgGhH[]mMvV")
+    public static let handledCharacters = CharacterSet(charactersIn: "qQwWeErRtTyYoOpPaAsSdDfFgGhHlL;[]mMvV")
 
     public static func handles(_ key: String) -> Bool {
         switch key.lowercased() {
-        case "q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "[", "]", "m", "v":
+        case "q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "o", "l", "p", ";", "[", "]", "m", "v":
             return true
         default:
             return false
@@ -18,16 +18,56 @@ public enum AdjustShortcut {
     }
 
     @discardableResult
-    public static func applyKey(_ key: String, to edit: inout FrameEdit) -> Bool {
+    public static func applyKey(_ key: String, to edit: inout FrameEdit, colorZone: ColorBalanceZone = .global) -> Bool {
         switch key.lowercased() {
-        case "q": edit.adjust.red = min(edit.adjust.red + 25, 500); return true
-        case "a": edit.adjust.red = max(edit.adjust.red - 25, -500); return true
-        case "w": edit.adjust.green = min(edit.adjust.green + 25, 500); return true
-        case "s": edit.adjust.green = max(edit.adjust.green - 25, -500); return true
-        case "e": edit.adjust.blue = min(edit.adjust.blue + 25, 500); return true
-        case "d": edit.adjust.blue = max(edit.adjust.blue - 25, -500); return true
+        case "q":
+            switch colorZone {
+            case .global: edit.adjust.red = min(edit.adjust.red + 25, 500)
+            case .highlights: edit.adjust.highlightRed = min(edit.adjust.highlightRed + 25, 500)
+            case .shadows: edit.adjust.shadowRed = min(edit.adjust.shadowRed + 25, 500)
+            }
+            return true
+        case "a":
+            switch colorZone {
+            case .global: edit.adjust.red = max(edit.adjust.red - 25, -500)
+            case .highlights: edit.adjust.highlightRed = max(edit.adjust.highlightRed - 25, -500)
+            case .shadows: edit.adjust.shadowRed = max(edit.adjust.shadowRed - 25, -500)
+            }
+            return true
+        case "w":
+            switch colorZone {
+            case .global: edit.adjust.green = min(edit.adjust.green + 25, 500)
+            case .highlights: edit.adjust.highlightGreen = min(edit.adjust.highlightGreen + 25, 500)
+            case .shadows: edit.adjust.shadowGreen = min(edit.adjust.shadowGreen + 25, 500)
+            }
+            return true
+        case "s":
+            switch colorZone {
+            case .global: edit.adjust.green = max(edit.adjust.green - 25, -500)
+            case .highlights: edit.adjust.highlightGreen = max(edit.adjust.highlightGreen - 25, -500)
+            case .shadows: edit.adjust.shadowGreen = max(edit.adjust.shadowGreen - 25, -500)
+            }
+            return true
+        case "e":
+            switch colorZone {
+            case .global: edit.adjust.blue = min(edit.adjust.blue + 25, 500)
+            case .highlights: edit.adjust.highlightBlue = min(edit.adjust.highlightBlue + 25, 500)
+            case .shadows: edit.adjust.shadowBlue = min(edit.adjust.shadowBlue + 25, 500)
+            }
+            return true
+        case "d":
+            switch colorZone {
+            case .global: edit.adjust.blue = max(edit.adjust.blue - 25, -500)
+            case .highlights: edit.adjust.highlightBlue = max(edit.adjust.highlightBlue - 25, -500)
+            case .shadows: edit.adjust.shadowBlue = max(edit.adjust.shadowBlue - 25, -500)
+            }
+            return true
         case "r": edit.adjust.brightness = min(edit.adjust.brightness + 25, 500); return true
         case "f": edit.adjust.brightness = max(edit.adjust.brightness - 25, -500); return true
+        case "o": edit.adjust.lights = min(edit.adjust.lights + 25, 500); return true
+        case "l": edit.adjust.lights = max(edit.adjust.lights - 25, -500); return true
+        case "p": edit.adjust.darks = min(edit.adjust.darks + 25, 500); return true
+        case ";": edit.adjust.darks = max(edit.adjust.darks - 25, -500); return true
         case "t": edit.adjust.contrast = min(edit.adjust.contrast + 25, 500); return true
         case "g": edit.adjust.contrast = max(edit.adjust.contrast - 25, -500); return true
         case "y": edit.adjust.saturation = min(edit.adjust.saturation + 1, 5); return true
@@ -528,8 +568,9 @@ public struct AdjustView: View {
             guard !roll.selectedFrameIndices.isEmpty, AdjustShortcut.handles(ch) else {
                 return .ignored
             }
+            let activeZone = local.colorZone
             roll.applyEditToSelection { edit in
-                _ = AdjustShortcut.applyKey(ch, to: &edit)
+                _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
             }
             return .handled
         }
@@ -1187,84 +1228,125 @@ public struct AdjustView: View {
                             : "Auto-grade selected frame with \(roll.autoGradeFlavor.displayName) look (⇧A — change profile in Settings)")
                     }) {
                         VStack(alignment: .leading, spacing: 2) {
-                            HStack(spacing: 3) {
-                                ForEach(ColorBalanceZone.allCases) { zone in
-                                    let isSelected = local.colorZone == zone
-                                    let hasActive = roll.selectionHasActiveColor(in: zone)
-                                    Button {
-                                        local.colorZone = zone
-                                        canvasFocused = true
-                                    } label: {
-                                        HStack(spacing: 3) {
-                                            Text(zone.displayName)
-                                                .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
-                                                .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
-                                                .lineLimit(1)
-                                            if hasActive {
-                                                Circle()
-                                                    .fill(isSelected ? BrutalTheme.accentInk : BrutalTheme.accent)
-                                                    .frame(width: 5, height: 5)
-                                            }
-                                        }
-                                        .frame(maxWidth: .infinity)
-                                        .padding(.horizontal, 2)
-                                        .padding(.vertical, 2.5)
-                                        .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface2)
-                                        .overlay(
-                                            RoundedRectangle(cornerRadius: 2.5)
-                                                .stroke(isSelected ? BrutalTheme.border : BrutalTheme.tab, lineWidth: isSelected ? 1.5 : 1)
-                                        )
-                                        .contentShape(Rectangle())
-                                    }
-                                    .buttonStyle(.plain)
-                                    .highPriorityGesture(TapGesture(count: 2).onEnded {
-                                        roll.resetSelectedColorZone(zone)
-                                        canvasFocused = true
-                                    })
-                                    .transaction { $0.animation = nil }
-                                    .help("\(zone.displayName) color balance (double-click to reset)")
-                                }
-                            }
-                            .padding(.bottom, 3)
-
                             let zoneFields = local.colorZone.fields
-                            let isGlobalZone = local.colorZone == .global
-                            bipolarFieldSlider(
-                                title: "CYAN – RED",
-                                shortcut: isGlobalZone ? "a/q" : nil,
-                                field: zoneFields.cyan,
-                                range: -50...50,
-                                step: 0.5,
-                                scaleToInternal: 10,
-                                nudgeInternalDelta: 10,
-                                isBipolar: true,
-                                tint: Color(red: 0.86, green: 0.22, blue: 0.18),
-                                negativeTint: Color(red: 0.00, green: 0.66, blue: 0.78)
+                            let isZoneScoped = local.colorZone != .global
+                            VStack(alignment: .leading, spacing: 3) {
+                                HStack(spacing: 4) {
+                                    Text("COLOR BALANCE")
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .tracking(0.7)
+                                        .foregroundColor(BrutalTheme.muted)
+                                    Spacer(minLength: 4)
+                                    if isZoneScoped {
+                                        Text(local.colorZone.displayName.uppercased())
+                                            .font(.system(size: 8, weight: .black, design: .monospaced))
+                                            .foregroundColor(BrutalTheme.accentInk)
+                                            .padding(.horizontal, 4)
+                                            .padding(.vertical, 1)
+                                            .background(BrutalTheme.accent)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 2)
+                                                    .stroke(BrutalTheme.border, lineWidth: 1)
+                                            )
+                                    }
+                                }
+
+                                HStack(spacing: 3) {
+                                    ForEach(ColorBalanceZone.allCases) { zone in
+                                        let isSelected = local.colorZone == zone
+                                        let hasActive = roll.selectionHasActiveColor(in: zone)
+                                        Button {
+                                            local.colorZone = zone
+                                            canvasFocused = true
+                                        } label: {
+                                            HStack(spacing: 3) {
+                                                Text(zone.displayName)
+                                                    .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
+                                                    .foregroundColor(isSelected ? BrutalTheme.accentInk : BrutalTheme.ink)
+                                                    .lineLimit(1)
+                                                if hasActive {
+                                                    Circle()
+                                                        .fill(isSelected ? BrutalTheme.accentInk : BrutalTheme.accent)
+                                                        .frame(width: 5, height: 5)
+                                                }
+                                            }
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.horizontal, 2)
+                                            .padding(.vertical, 2.5)
+                                            .background(isSelected ? BrutalTheme.accent : BrutalTheme.surface)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 2.5)
+                                                    .stroke(isSelected ? BrutalTheme.border : BrutalTheme.tab, lineWidth: isSelected ? 1.5 : 1)
+                                            )
+                                            .contentShape(Rectangle())
+                                        }
+                                        .buttonStyle(.plain)
+                                        .highPriorityGesture(TapGesture(count: 2).onEnded {
+                                            roll.resetSelectedColorZone(zone)
+                                            canvasFocused = true
+                                        })
+                                        .transaction { $0.animation = nil }
+                                        .help("\(zone.displayName) color balance (double-click to reset)")
+                                    }
+                                }
+                                .padding(.bottom, 1)
+
+                                bipolarFieldSlider(
+                                    title: "CYAN – RED",
+                                    shortcut: "a/q",
+                                    field: zoneFields.cyan,
+                                    range: -50...50,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: true,
+                                    tint: Color(red: 0.86, green: 0.22, blue: 0.18),
+                                    negativeTint: Color(red: 0.00, green: 0.66, blue: 0.78)
+                                )
+                                bipolarFieldSlider(
+                                    title: "MAGENTA – GREEN",
+                                    shortcut: "s/w",
+                                    field: zoneFields.magenta,
+                                    range: -50...50,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: true,
+                                    tint: Color(red: 0.16, green: 0.68, blue: 0.32),
+                                    negativeTint: Color(red: 0.80, green: 0.18, blue: 0.64)
+                                )
+                                bipolarFieldSlider(
+                                    title: "YELLOW – BLUE",
+                                    shortcut: "d/e",
+                                    field: zoneFields.yellow,
+                                    range: -50...50,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: true,
+                                    tint: Color(red: 0.20, green: 0.44, blue: 0.88),
+                                    negativeTint: Color(red: 0.88, green: 0.68, blue: 0.06)
+                                )
+                            }
+                            .padding(6)
+                            .background(BrutalTheme.surface2)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                                    .stroke(isZoneScoped ? BrutalTheme.border : BrutalTheme.tab, lineWidth: isZoneScoped ? 1.5 : 1)
                             )
-                            bipolarFieldSlider(
-                                title: "MAGENTA – GREEN",
-                                shortcut: isGlobalZone ? "s/w" : nil,
-                                field: zoneFields.magenta,
-                                range: -50...50,
-                                step: 0.5,
-                                scaleToInternal: 10,
-                                nudgeInternalDelta: 10,
-                                isBipolar: true,
-                                tint: Color(red: 0.16, green: 0.68, blue: 0.32),
-                                negativeTint: Color(red: 0.80, green: 0.18, blue: 0.64)
-                            )
-                            bipolarFieldSlider(
-                                title: "YELLOW – BLUE",
-                                shortcut: isGlobalZone ? "d/e" : nil,
-                                field: zoneFields.yellow,
-                                range: -50...50,
-                                step: 0.5,
-                                scaleToInternal: 10,
-                                nudgeInternalDelta: 10,
-                                isBipolar: true,
-                                tint: Color(red: 0.20, green: 0.44, blue: 0.88),
-                                negativeTint: Color(red: 0.88, green: 0.68, blue: 0.06)
-                            )
+
+                            HStack(spacing: 6) {
+                                Text("TONE & DETAIL")
+                                    .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                    .tracking(0.7)
+                                    .foregroundColor(BrutalTheme.muted)
+                                Rectangle()
+                                    .fill(BrutalTheme.tab.opacity(0.65))
+                                    .frame(height: 1)
+                            }
+                            .padding(.top, 5)
+                            .padding(.bottom, 1)
+
                             bipolarFieldSlider(
                                 title: "DENSITY",
                                 shortcut: "f/r",
@@ -1283,7 +1365,7 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "LIGHTS",
-                                shortcut: nil,
+                                shortcut: "l/o",
                                 field: .lights,
                                 range: -50...50,
                                 step: 0.5,
@@ -1297,7 +1379,7 @@ public struct AdjustView: View {
                             )
                             bipolarFieldSlider(
                                 title: "DARKS",
-                                shortcut: nil,
+                                shortcut: ";/p",
                                 field: .darks,
                                 range: -50...50,
                                 step: 0.5,

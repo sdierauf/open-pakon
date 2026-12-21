@@ -102,9 +102,9 @@ public enum AutoGrade {
                 targetWhite: 236.0,
                 hiCeiling: 248.0,
                 brightGain: 475.0,
-                warmBias: (r: 11.0, g: 7.0, b: -18.0),
-                highlightBias: (r: 8.0, g: 5.0, b: -13.0),
-                shadowBias: (r: -4.0, g: 4.0, b: 0.0),
+                warmBias: (r: 10.0, g: 2.0, b: -12.0),
+                highlightBias: (r: 0.0, g: 0.0, b: 0.0),
+                shadowBias: (r: -2.0, g: 2.0, b: 0.0),
                 lightsBias: -12.0,
                 darksBias: -10.0,
                 targetSpan: 240.0,
@@ -120,9 +120,9 @@ public enum AutoGrade {
                 targetWhite: 238.0,
                 hiCeiling: 250.0,
                 brightGain: 470.0,
-                warmBias: (r: 9.0, g: 11.0, b: -20.0),
-                highlightBias: (r: 11.0, g: 6.0, b: -17.0),
-                shadowBias: (r: -6.0, g: 8.0, b: -2.0),
+                warmBias: (r: 8.0, g: 5.0, b: -13.0),
+                highlightBias: (r: 2.0, g: 0.0, b: -2.0),
+                shadowBias: (r: -5.0, g: 6.0, b: -1.0),
                 lightsBias: -18.0,
                 darksBias: -18.0,
                 targetSpan: 246.0,
@@ -138,9 +138,9 @@ public enum AutoGrade {
                 targetWhite: 235.0,
                 hiCeiling: 247.0,
                 brightGain: 485.0,
-                warmBias: (r: 10.0, g: 6.0, b: -16.0),
-                highlightBias: (r: 6.0, g: 4.0, b: -10.0),
-                shadowBias: (r: 2.0, g: 3.0, b: -5.0),
+                warmBias: (r: 9.0, g: 1.0, b: -10.0),
+                highlightBias: (r: 0.0, g: 0.0, b: 0.0),
+                shadowBias: (r: 2.0, g: 1.0, b: -3.0),
                 lightsBias: -15.0,
                 darksBias: 14.0,
                 targetSpan: 232.0,
@@ -156,9 +156,9 @@ public enum AutoGrade {
                 targetWhite: 236.0,
                 hiCeiling: 248.0,
                 brightGain: 475.0,
-                warmBias: (r: 10.0, g: 6.0, b: -16.0),
-                highlightBias: (r: 8.0, g: 4.0, b: -12.0),
-                shadowBias: (r: -3.0, g: 4.0, b: -1.0),
+                warmBias: (r: 9.0, g: 2.0, b: -11.0),
+                highlightBias: (r: 0.0, g: 0.0, b: 0.0),
+                shadowBias: (r: -2.0, g: 2.0, b: 0.0),
                 lightsBias: -14.0,
                 darksBias: -12.0,
                 targetSpan: 242.0,
@@ -174,9 +174,9 @@ public enum AutoGrade {
                 targetWhite: 237.0,
                 hiCeiling: 249.0,
                 brightGain: 495.0,
-                warmBias: (r: 14.0, g: 8.0, b: -22.0),
-                highlightBias: (r: 11.0, g: 6.0, b: -17.0),
-                shadowBias: (r: 0.0, g: 4.0, b: -4.0),
+                warmBias: (r: 13.0, g: 2.0, b: -15.0),
+                highlightBias: (r: 4.0, g: 0.0, b: -4.0),
+                shadowBias: (r: 0.0, g: 2.0, b: -2.0),
                 lightsBias: -10.0,
                 darksBias: 6.0,
                 targetSpan: 238.0,
@@ -901,7 +901,7 @@ public enum AutoGrade {
         let p = profile(for: flavor)
         let scenes = frames.map { understandScene($0.stats) }
 
-        // Pooled White Balance (color only)
+        // Pooled White Balance & Highlight Crossover (color only)
         let pooledCastR: Double
         let pooledCastG: Double
         let pooledCastB: Double
@@ -917,6 +917,65 @@ public enum AutoGrade {
             pooledCastR = 0
             pooledCastG = 0
             pooledCastB = 0
+        }
+
+        // Precompute per-frame effective global cast and pooled residual highlight crossover
+        var effCasts = [(r: Double, g: Double, b: Double)](repeating: (0, 0, 0), count: n)
+        var hiResRaw = [(r: Double, g: Double, b: Double, w: Double)](repeating: (0, 0, 0, 0), count: n)
+        if !isGrey {
+            for i in 0..<n {
+                let s = frames[i].stats
+                let ecR: Double
+                let ecG: Double
+                let ecB: Double
+                if n == 1 {
+                    let damping = 0.80 * (0.45 + 0.55 * s.wbConfidence)
+                    ecR = s.castR * damping
+                    ecG = s.castG * damping
+                    ecB = s.castB * damping
+                } else {
+                    let basePool = min(0.76, 0.48 + 0.056 * Double(min(n - 1, 5)))
+                    let diff = max(
+                        abs(s.castR - pooledCastR),
+                        max(abs(s.castG - pooledCastG), abs(s.castB - pooledCastB))
+                    )
+                    let lightingShiftRelax = min(0.32, max(0.0, (diff - 0.035) * 2.6))
+                    let poolWeight = min(
+                        0.92,
+                        max(0.38, basePool + (1.0 - s.wbConfidence) * 0.22 - lightingShiftRelax * s.wbConfidence)
+                    )
+                    let bR = poolWeight * pooledCastR + (1.0 - poolWeight) * s.castR
+                    let bG = poolWeight * pooledCastG + (1.0 - poolWeight) * s.castG
+                    let bB = poolWeight * pooledCastB + (1.0 - poolWeight) * s.castB
+                    ecR = bR * 0.80
+                    ecG = bG * 0.80
+                    ecB = bB * 0.80
+                }
+                effCasts[i] = (ecR, ecG, ecB)
+                hiResRaw[i] = (
+                    s.highlightCastR - ecR,
+                    s.highlightCastG - ecG,
+                    s.highlightCastB - ecB,
+                    s.highlightWbConfidence
+                )
+            }
+        }
+        let hasPooledHiRes = !isGrey && n > 1 && hiResRaw.contains { $0.w > 0.05 }
+        let pooledHiResR: Double
+        let pooledHiResG: Double
+        let pooledHiResB: Double
+        if hasPooledHiRes {
+            let phr = weightedMedian(hiResRaw.map { ($0.r, $0.w) })
+            let phg = weightedMedian(hiResRaw.map { ($0.g, $0.w) })
+            let phb = weightedMedian(hiResRaw.map { ($0.b, $0.w) })
+            let phm = (phr + phg + phb) / 3.0
+            pooledHiResR = phr - phm
+            pooledHiResG = phg - phm
+            pooledHiResB = phb - phm
+        } else {
+            pooledHiResR = 0
+            pooledHiResG = 0
+            pooledHiResB = 0
         }
 
         // Scene-guided Contrast
@@ -1096,59 +1155,47 @@ public enum AutoGrade {
                 hiRGB = (0, 0, 0)
                 shRGB = (0, 0, 0)
             } else {
-                let effCastR: Double
-                let effCastG: Double
-                let effCastB: Double
-                if n == 1 {
-                    let damping = 0.80 * (0.45 + 0.55 * s.wbConfidence)
-                    effCastR = s.castR * damping
-                    effCastG = s.castG * damping
-                    effCastB = s.castB * damping
-                } else {
-                    let basePool = min(0.76, 0.48 + 0.056 * Double(min(n - 1, 5)))
-                    let diff = max(
-                        abs(s.castR - pooledCastR),
-                        max(abs(s.castG - pooledCastG), abs(s.castB - pooledCastB))
-                    )
-                    let lightingShiftRelax = min(0.32, max(0.0, (diff - 0.035) * 2.6))
-                    let poolWeight = min(
-                        0.92,
-                        max(0.38, basePool + (1.0 - s.wbConfidence) * 0.22 - lightingShiftRelax * s.wbConfidence)
-                    )
-                    let bR = poolWeight * pooledCastR + (1.0 - poolWeight) * s.castR
-                    let bG = poolWeight * pooledCastG + (1.0 - poolWeight) * s.castG
-                    let bB = poolWeight * pooledCastB + (1.0 - poolWeight) * s.castB
-                    effCastR = bR * 0.80
-                    effCastG = bG * 0.80
-                    effCastB = bB * 0.80
-                }
+                let ec = effCasts[i]
                 let rgb = snapZeroCenteredRGB(
-                    -effCastR * 1100.0 + p.warmBias.r,
-                    -effCastG * 1100.0 + p.warmBias.g,
-                    -effCastB * 1100.0 + p.warmBias.b,
+                    -ec.r * 1100.0 + p.warmBias.r,
+                    -ec.g * 1100.0 + p.warmBias.g,
+                    -ec.b * 1100.0 + p.warmBias.b,
                     limit: 200
                 )
                 red = rgb.0
                 green = rgb.1
                 blue = rgb.2
 
-                // Split highlight/shadow color balance (residual relative to global WB + flavor bias)
+                // Split highlight/shadow color balance (residual relative to applied global WB + roll-pooled highlight crossover)
                 let hiW = s.highlightWbConfidence
-                let hiResR = (s.highlightCastR - s.castR) * hiW * 0.65
-                let hiResG = (s.highlightCastG - s.castG) * hiW * 0.65
-                let hiResB = (s.highlightCastB - s.castB) * hiW * 0.65
+                let hiRaw = hiResRaw[i]
+                let effHiR: Double
+                let effHiG: Double
+                let effHiB: Double
+                if hasPooledHiRes {
+                    let poolHiW = 0.55 + (1.0 - hiW) * 0.35
+                    let hiScale = 0.50 + 0.50 * hiW
+                    effHiR = (poolHiW * pooledHiResR + (1.0 - poolHiW) * hiRaw.r) * hiScale
+                    effHiG = (poolHiW * pooledHiResG + (1.0 - poolHiW) * hiRaw.g) * hiScale
+                    effHiB = (poolHiW * pooledHiResB + (1.0 - poolHiW) * hiRaw.b) * hiScale
+                } else {
+                    let hiScale = 0.85 * hiW
+                    effHiR = hiRaw.r * hiScale
+                    effHiG = hiRaw.g * hiScale
+                    effHiB = hiRaw.b * hiScale
+                }
                 hiRGB = snapZeroCenteredRGB(
-                    -hiResR * 750.0 + p.highlightBias.r,
-                    -hiResG * 750.0 + p.highlightBias.g,
-                    -hiResB * 750.0 + p.highlightBias.b,
+                    -effHiR * 2800.0 + p.highlightBias.r,
+                    -effHiG * 2800.0 + p.highlightBias.g,
+                    -effHiB * 2800.0 + p.highlightBias.b,
                     limit: 120,
                     deadzone: 6.0
                 )
 
                 let shW = s.shadowWbConfidence
-                let shResR = (s.shadowCastR - s.castR) * shW * 0.55
-                let shResG = (s.shadowCastG - s.castG) * shW * 0.55
-                let shResB = (s.shadowCastB - s.castB) * shW * 0.55
+                let shResR = (s.shadowCastR - ec.r) * shW * 0.55
+                let shResG = (s.shadowCastG - ec.g) * shW * 0.55
+                let shResB = (s.shadowCastB - ec.b) * shW * 0.55
                 shRGB = snapZeroCenteredRGB(
                     -shResR * 650.0 + p.shadowBias.r,
                     -shResG * 650.0 + p.shadowBias.g,

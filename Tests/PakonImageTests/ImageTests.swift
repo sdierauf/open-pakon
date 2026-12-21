@@ -2783,6 +2783,22 @@ struct ImageTests {
         #expect(foliageRes.darks < 0)
         #expect(foliageRes.contrast >= 60)
         #expect(foliageRes.saturation >= 2)
+
+        // 7. Cyan-green highlight crossover (neutral midtones, green-cyan highlights) cancels green in highlights
+        let crossoverImg = Self.makeAutoGradeImage(width: 120, height: 120) { _, y in
+            if y < 48 {
+                return (206, 224, 218) // cyan-green highlight fog/clouds
+            } else if y < 96 {
+                return (122, 122, 122) // neutral midtones
+            } else {
+                return (34, 34, 34) // neutral dark foreground
+            }
+        }
+        let crossStats = AutoGrade.analyze(image: crossoverImg)
+        let crossRes = AutoGrade.solve(frames: [(index: 0, stats: crossStats)], isGrey: false, flavor: .pakon)[0]!
+        #expect(crossRes.highlightRed > 0)
+        #expect(crossRes.highlightGreen < 0)
+        #expect(crossRes.highlightRed + crossRes.highlightGreen + crossRes.highlightBlue == 0)
     }
 
     @Test func labColorPunchVibranceNeutralProtectionAndDyeDensity() {
@@ -2808,6 +2824,13 @@ struct ImageTests {
         #expect(abs(greyOut.0 - greyOut.1) < 0.005)
         #expect(abs(greyOut.1 - greyOut.2) < 0.005)
         #expect(abs(greyOut.0 - grey.0) < 0.005)
+
+        // Near-white highlights with faint tint are protected from chroma amplification at sat=+3
+        let paleMist: (Float, Float, Float) = (0.85, 0.88, 0.86)
+        let mistInM = labMetrics(paleMist)
+        let mistOut = ICC.labToSrgb(ICC.applyLabColorPunch(ICC.srgbToLab(paleMist), saturation: 3))
+        let mistOutM = labMetrics(mistOut)
+        #expect(mistOutM.C <= mistInM.C * 1.15)
 
         // Saturated sky blue deepens slightly via RA-4 dye density (L <= input L)
         let skyBlue: (Float, Float, Float) = (0.20, 0.48, 0.85)

@@ -185,9 +185,11 @@ public enum ICC {
 
         if s > 0 {
             let step = Float(s)
-            let neutralGate = 0.30 + 0.70 * smoothstepRange(1.5, 8.0, C)
+            // Keep near-neutral greys and bright paper-white highlights clean while giving full vibrance to real colors.
+            let neutralGate = 0.12 + 0.88 * smoothstepRange(2.5, 10.0, C)
+            let hiRoll = 1.0 - smoothstepRange(74.0, 94.0, L) * (1.0 - smoothstepRange(8.0, 24.0, C))
             let vibWeight = 1.0 / (1.0 + (C / 44.0) * (C / 44.0))
-            let boost = step * (0.105 + 0.085 * vibWeight) * neutralGate
+            let boost = step * (0.105 + 0.085 * vibWeight) * neutralGate * hiRoll
 
             // Skin-tone protection around hue ~50 deg (cos 50 = 0.6427876, sin 50 = 0.7660444)
             let skinW: Float
@@ -226,7 +228,7 @@ public enum ICC {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v2|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "srgb_v3|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -306,7 +308,7 @@ public enum ICC {
         if let tp = tone.profileFilename { steps.append(tp) }
         if s == 0 && steps.isEmpty { return base }
 
-        let cacheKey = "adj_v2|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "adj_v3|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()

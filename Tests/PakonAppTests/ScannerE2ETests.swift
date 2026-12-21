@@ -850,7 +850,6 @@ struct ScannerE2ETests {
         try await captureDoc("adjust", settleSeconds: 0.3)
 
         // 4. export.jpg — JPEG + contact sheet exported into roll folder
-        app.roll.exportIntoRollFolder = true
         app.roll.exportOrderName = "opticolor-saastal"
         app.settings.lastExportFormats = ["jpeg", "contact"]
         app.saveSettings()

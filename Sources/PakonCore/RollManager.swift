@@ -123,19 +123,24 @@ public struct GradeClipboard: Equatable, Sendable {
 
 public struct ExportDestinationPreview: Equatable, Sendable {
     public let directory: URL
-    public let willReplaceExisting: Bool
-    public let hasCollisionSuffix: Bool
+    public let directoryExists: Bool
+    public let existingFormats: Set<ExportFormat>
+    public let overwrittenFormats: Set<ExportFormat>
+    public let willOverwriteExisting: Bool
     public let label: String
 
     public init(
         directory: URL,
-        willReplaceExisting: Bool,
-        hasCollisionSuffix: Bool,
+        directoryExists: Bool,
+        existingFormats: Set<ExportFormat> = [],
+        overwrittenFormats: Set<ExportFormat> = [],
         label: String
     ) {
         self.directory = directory
-        self.willReplaceExisting = willReplaceExisting
-        self.hasCollisionSuffix = hasCollisionSuffix
+        self.directoryExists = directoryExists
+        self.existingFormats = existingFormats
+        self.overwrittenFormats = overwrittenFormats
+        self.willOverwriteExisting = !overwrittenFormats.isEmpty
         self.label = label
     }
 }
@@ -372,7 +377,6 @@ public final class RollManager: ObservableObject {
     @Published public var adjustViewMode: AdjustViewMode = .roll
     @Published public var adjustPageStart: Int = 0
     @Published public var exportOrderName: String = ""
-    @Published public var exportIntoRollFolder: Bool = false
     @Published public var jpegQuality: Int = 95
     @Published public var autoGradeFlavor: AutoGrade.Flavor = .pakon
 
@@ -466,7 +470,6 @@ public final class RollManager: ObservableObject {
     public let paths: AppPaths
     public let settingsStore: SettingsStore
     public var workDirProvider: (() -> URL)?
-    public var hasCustomExportDirProvider: (() -> Bool)?
     public var onExportComplete: (() -> Void)?
     public var preferBigSinglePreview: Bool = true
     public var boxesDirty: Bool = false
@@ -554,10 +557,6 @@ public final class RollManager: ObservableObject {
         workDirProvider?() ?? settingsStore.loadSettings().resolvedWorkDir
     }
 
-    private var hasCustomExportDir: Bool {
-        hasCustomExportDirProvider?() ?? settingsStore.loadSettings().hasCustomExportDir
-    }
-
     public var rollContainerFolder: URL? {
         guard let url = openedURL else { return nil }
         let workDir = resolvedWorkDir
@@ -601,7 +600,7 @@ public final class RollManager: ObservableObject {
     public func previewExportDestination(
         baseDir: URL,
         customName: String,
-        overwriteExisting: Bool = false
+        selectedFormats: Set<ExportFormat> = Set(ExportFormat.allCases)
     ) -> ExportDestinationPreview {
         let fm = FileManager.default
         let trimmed = customName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -609,8 +608,9 @@ public final class RollManager: ObservableObject {
             let seq = OrderManager.nextSequentialOrderURL(in: baseDir, fileManager: fm)
             return ExportDestinationPreview(
                 directory: seq,
-                willReplaceExisting: false,
-                hasCollisionSuffix: false,
+                directoryExists: false,
+                existingFormats: [],
+                overwrittenFormats: [],
                 label: "New folder: \(seq.lastPathComponent)"
             )
         }
@@ -624,35 +624,34 @@ public final class RollManager: ObservableObject {
                 : fallback
         }
         let direct = baseDir.appendingPathComponent(baseName)
-        if !fm.fileExists(atPath: direct.path) {
+        var isDir: ObjCBool = false
+        let exists = fm.fileExists(atPath: direct.path, isDirectory: &isDir)
+        if !exists {
             return ExportDestinationPreview(
                 directory: direct,
-                willReplaceExisting: false,
-                hasCollisionSuffix: false,
+                directoryExists: false,
+                existingFormats: [],
+                overwrittenFormats: [],
                 label: "New folder: \(direct.lastPathComponent)"
             )
         }
-        if overwriteExisting {
-            return ExportDestinationPreview(
-                directory: direct,
-                willReplaceExisting: true,
-                hasCollisionSuffix: false,
-                label: "Replace existing in \(direct.lastPathComponent)"
-            )
+        let existing = isDir.boolValue ? OrderManager.existingExportFormats(in: direct, fileManager: fm) : []
+        let overwritten = existing.intersection(selectedFormats)
+        let label: String
+        if !overwritten.isEmpty {
+            label = "Existing \(OrderManager.formatListDescription(overwritten)) in \(direct.lastPathComponent) will be overwritten."
+        } else if !existing.isEmpty {
+            label = "\(direct.lastPathComponent) already contains \(OrderManager.formatListDescription(existing)) — new exports will be added alongside them."
+        } else {
+            label = "Exporting into existing folder: \(direct.lastPathComponent)"
         }
-        var suffix = 2
-        while true {
-            let candidate = baseDir.appendingPathComponent("\(baseName)-\(suffix)")
-            if !fm.fileExists(atPath: candidate.path) {
-                return ExportDestinationPreview(
-                    directory: candidate,
-                    willReplaceExisting: false,
-                    hasCollisionSuffix: true,
-                    label: "Name exists — will export to \(candidate.lastPathComponent)"
-                )
-            }
-            suffix += 1
-        }
+        return ExportDestinationPreview(
+            directory: direct,
+            directoryExists: true,
+            existingFormats: existing,
+            overwrittenFormats: overwritten,
+            label: label
+        )
     }
 
     private func resetUndoHistory() {
@@ -744,7 +743,6 @@ public final class RollManager: ObservableObject {
         dxFilmOverride = ""
         dxIsoOverride = ""
         let workDir = resolvedWorkDir
-        exportIntoRollFolder = (AppState.nestedRollFolder(for: url, in: workDir) != nil) && !hasCustomExportDir
         exportOrderName = Self.defaultOrderSlug(for: url, isPlanar: false, workDir: workDir)
         previewer = nil
         previewerSignature = nil
@@ -854,8 +852,6 @@ public final class RollManager: ObservableObject {
         dxFilmOverride = ""
         dxIsoOverride = ""
         let workDir = resolvedWorkDir
-        let isDirectChild = AppState.nestedRollFolder(for: dir.appendingPathComponent("placeholder.raw"), in: workDir) != nil
-        exportIntoRollFolder = isDirectChild && !hasCustomExportDir
         exportOrderName = Self.defaultOrderSlug(for: dir, isPlanar: true, workDir: workDir)
         previewer = nil
         previewerSignature = nil
@@ -3124,22 +3120,14 @@ public final class RollManager: ObservableObject {
         lastError = nil
         let outDir: URL
         do {
-            if destinationRoot == nil, exportIntoRollFolder, let folder = rollContainerFolder {
-                let preview = previewExportDestination(
-                    baseDir: folder.deletingLastPathComponent(),
-                    customName: folder.lastPathComponent,
-                    overwriteExisting: true
-                )
-                let target = preview.directory.standardizedFileURL == folder.standardizedFileURL
-                    ? preview.directory
-                    : folder
-                try FileManager.default.createDirectory(at: target, withIntermediateDirectories: true)
-                outDir = target
-            } else {
-                let destRoot = destinationRoot ?? settingsStore.loadSettings().resolvedExportDir
-                outDir = try OrderManager.resolveOrderDirectory(in: destRoot, requestedName: requestedOrderName)
-            }
-            OrderManager.cleanupStaleFrames(in: outDir)
+            let destRoot = destinationRoot ?? settingsStore.loadSettings().resolvedExportDir
+            outDir = try OrderManager.resolveOrderDirectory(
+                in: destRoot,
+                requestedName: requestedOrderName,
+                overwriteExisting: true
+            )
+            try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+            OrderManager.cleanupStaleFrames(in: outDir, formats: formats)
         } catch {
             lastError = error.localizedDescription
             return
