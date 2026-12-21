@@ -557,12 +557,23 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
+    public var connectedWarmSerial: UInt64? {
+        if case .warm(_, _, _, let serial?, _) = presence {
+            return UInt64(serial)
+        }
+        return nil
+    }
+
     public func refreshCalibrationStatus(film: FilmKind? = nil, base: UInt32 = 16, ir: Bool? = nil) {
         let effectiveBase: UInt32 = 16
         _ = base
         let f = film ?? scanFilm
         let useIr = ir ?? scanIr
-        guard let dir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir),
+        if presence.isWarm && connectedWarmSerial == nil {
+            setCalibrationStatus(.unavailable)
+            return
+        }
+        guard let dir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: connectedWarmSerial),
               let eep = SessionOps.loadEepromArchive(dir) else {
             setCalibrationStatus(.unavailable)
             return
@@ -646,6 +657,7 @@ public final class ScannerManager: ObservableObject {
         refreshGen &+= 1
         let gen = refreshGen
         let eepromRoot = paths.eepromDir
+        let prevPresence = self.presence
         let transport = self.transport
         usbQueue.async { [weak self] in
             let devs: [DevInfo]
@@ -663,8 +675,12 @@ public final class ScannerManager: ObservableObject {
             let sig = devs.map { String(format: "%04x:%04x@%@:%u", $0.vid, $0.pid, $0.bus, $0.address) }.joined(separator: ",")
             let eepInfo: (dir: URL?, eep: Eeprom?) = {
                 guard let first = devs.first, first.isWarm else { return (nil, nil) }
-                let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
-                return (dir, dir.flatMap { SessionOps.loadEepromArchive($0) })
+                if case .warm(let prevBus, let prevAddr, _, let prevSerial?, _) = prevPresence,
+                   prevBus == first.bus && prevAddr == first.address {
+                    let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot, connectedSerial: UInt64(prevSerial))
+                    return (dir, dir.flatMap { SessionOps.loadEepromArchive($0) })
+                }
+                return (nil, nil)
             }()
 
             Task { @MainActor [weak self] in

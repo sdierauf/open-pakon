@@ -202,4 +202,210 @@ struct ScannerE2ETests {
         app.scanner.refreshDevices(verbose: true)
         #expect(await waitUntil(timeout: 15.0) { app.scanner.presence != .disconnected })
     }
+
+    @Test("Partial copy 2 or truncated copy 4 EEPROM read does not crash and writes no archive")
+    func partialAndTruncatedEepromReadsDoNotArchive() async throws {
+        final class FaultyEepromLink: PakonLink {
+            let rom: [UInt8]
+            var selected = false
+            let failAt: UInt16?
+            let shortAt: UInt16?
+
+            init(sections: [(String, [UInt8])], failAt: UInt16? = nil, shortAt: UInt16? = nil) {
+                var buf = [UInt8](repeating: 0xFF, count: 0xC00)
+                for (name, data) in sections {
+                    if let spec = EEPROMReader.sections.first(where: { $0.0 == name }) {
+                        let off = Int(spec.1)
+                        buf.replaceSubrange(off..<(off + data.count), with: data)
+                    }
+                }
+                self.rom = buf
+                self.failAt = failAt
+                self.shortAt = shortAt
+            }
+
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int { wire.count }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data { Data() }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ x: ControlXfer, timeoutMs: UInt32) throws -> Data {
+                if x.requestType == 0x40 && x.request == 0xA4 {
+                    selected = true
+                    return Data()
+                }
+                if x.requestType == 0xC0 && x.request == 0xA9 {
+                    precondition(selected)
+                    selected = false
+                    if failAt == x.value { throw ScanError.timeout }
+                    let a = Int(x.value)
+                    let len = (shortAt == x.value) ? max(1, Int(x.length) - 2) : Int(x.length)
+                    return Data(rom[a..<(a + len)])
+                }
+                return Data()
+            }
+        }
+
+        final class SingleLinkHandle: ScannerLinkHandle, @unchecked Sendable {
+            let link: PakonLink
+            init(link: PakonLink) { self.link = link }
+            func close() {}
+        }
+
+        final class SingleLinkTransport: ScannerTransport, @unchecked Sendable {
+            let link: PakonLink
+            init(link: PakonLink) { self.link = link }
+            func listDevices() throws -> [DevInfo] {
+                [DevInfo(vid: 0x0F05, pid: 0xF135, bus: "1", address: 1, devClass: 0, version: 0)]
+            }
+            func openWarm() throws -> ScannerLinkHandle {
+                SingleLinkHandle(link: link)
+            }
+            func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws {}
+            func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws {}
+            func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
+        }
+
+        let fixtureSections = VirtualScannerConfig.loadEepromSections(from: try TestFixtures.eepromDir("F135-2233"))
+
+        // Case 1: fail on copy 2 (sectionA_backup + 8)
+        let (root1, paths1) = try makeTempPaths(prefix: "pakon-eeprom-partial")
+        defer { try? FileManager.default.removeItem(at: root1) }
+        let manager1 = ScannerManager(
+            paths: paths1,
+            transport: SingleLinkTransport(link: FaultyEepromLink(sections: fixtureSections, failAt: 0x408))
+        )
+        manager1.readEEPROM()
+        #expect(await waitUntil { manager1.operation == .idle && manager1.statusText.contains("incomplete") })
+        #expect(manager1.eepromArchives.isEmpty)
+        let entries1 = (try? FileManager.default.contentsOfDirectory(atPath: paths1.eepromDir.path)) ?? []
+        #expect(entries1.isEmpty)
+
+        // Case 2: short/truncated copy 4 (sectionB_backup + 8)
+        let (root2, paths2) = try makeTempPaths(prefix: "pakon-eeprom-trunc")
+        defer { try? FileManager.default.removeItem(at: root2) }
+        let manager2 = ScannerManager(
+            paths: paths2,
+            transport: SingleLinkTransport(link: FaultyEepromLink(sections: fixtureSections, shortAt: 0xA08))
+        )
+        manager2.readEEPROM()
+        #expect(await waitUntil { manager2.operation == .idle && manager2.statusText.contains("incomplete") })
+        #expect(manager2.eepromArchives.isEmpty)
+        let entries2 = (try? FileManager.default.contentsOfDirectory(atPath: paths2.eepromDir.path)) ?? []
+        #expect(entries2.isEmpty)
+    }
+
+    @Test("Multi-scanner swap archives second scanner separately and selects archive per serial")
+    func multiScannerSwapSelectsArchivePerSerial() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-eeprom-swap")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Pre-seed archive for F135plus-16402
+        let existing16402 = paths.eepromDir.appendingPathComponent("F135plus-16402-20261201-000000")
+        try FileManager.default.copyItem(at: try TestFixtures.eepromDir("F135plus-16402"), to: existing16402)
+
+        // Connect virtual F135-2233
+        let sections2233 = VirtualScannerConfig.loadEepromSections(from: try TestFixtures.eepromDir("F135-2233"))
+        let cfg = VirtualScannerConfig(
+            model: .f135,
+            eepromSections: sections2233,
+            filmRawData: Data(),
+            leadWhiteChunks: 1,
+            trailWhiteChunks: 1,
+            dxBlocks: [],
+            paceChunkDelayMs: 0,
+            paceChunkLimit: 0
+        )
+        let transport = VirtualScannerTransport(config: cfg, startCold: false)
+        let manager = ScannerManager(paths: paths, transport: transport)
+        #expect(manager.eepromArchives.count == 1)
+
+        manager.refreshDevices(verbose: true)
+        #expect(await waitUntil(timeout: 15.0) {
+            if case .warm(_, _, let model, let serial, _) = manager.presence {
+                return manager.operation == .idle && serial == 2233 && model == .f135
+            }
+            return false
+        })
+
+        // Both archives exist separately; selected archive for connected serial 2233 is F135-2233
+        #expect(manager.eepromArchives.count == 2)
+        let selected = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: manager.connectedWarmSerial)
+        #expect(selected?.lastPathComponent.hasPrefix("F135-2233-") == true)
+        let other = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: 16402)
+        #expect(other?.lastPathComponent == "F135plus-16402-20261201-000000")
+    }
+
+    @Test("Warm scanner with unknown serial never falls back to another unit's EEPROM archive or calibration cache")
+    func warmScannerWithUnknownSerialRefusesFallbackArchive() async throws {
+        final class CountingTransport: ScannerTransport, @unchecked Sendable {
+            let lock = NSLock()
+            private var _openWarmCalls = 0
+            var openWarmCalls: Int {
+                lock.lock()
+                defer { lock.unlock() }
+                return _openWarmCalls
+            }
+
+            func listDevices() throws -> [DevInfo] {
+                [DevInfo(vid: 0x0F05, pid: 0xF135, bus: "1", address: 2, devClass: 0, version: 0)]
+            }
+            func openWarm() throws -> ScannerLinkHandle {
+                lock.lock()
+                _openWarmCalls += 1
+                lock.unlock()
+                throw ScanError.noDevice
+            }
+            func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws {}
+            func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws {}
+            func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
+        }
+
+        let (root, paths) = try makeTempPaths(prefix: "pakon-warm-unknown-serial")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // Seed a valid archive + calibration for another unit (16402)
+        let archive16402 = paths.eepromDir.appendingPathComponent("F135plus-16402-20261201-000000")
+        let fixture16402 = try TestFixtures.eepromDir("F135plus-16402")
+        try FileManager.default.copyItem(at: fixture16402, to: archive16402)
+        let eep16402 = try #require(SessionOps.loadEepromArchive(archive16402))
+        let calRec = try SyntheticRawFactory.makeBase16CalRecord(eeprom: eep16402, film: .c41, ir: true)
+        let calURL = try #require(CalCache.path(dir: archive16402, film: .c41, base: 16, ir: true))
+        try CalCache.save(calRec, to: calURL)
+
+        let transport = CountingTransport()
+        let manager = ScannerManager(paths: paths, transport: transport)
+
+        // When disconnected (offline), refreshCalibrationStatus still sees the cached archive
+        manager.refreshCalibrationStatus(film: .c41, base: 16, ir: true)
+        if case .cached = manager.calibrationStatus {
+            // expected offline behavior
+        } else {
+            Issue.record("expected .cached when disconnected, got \(manager.calibrationStatus)")
+        }
+
+        // Now mark scanner as warm with serial == nil (e.g., before EEPROM read succeeds or after failure)
+        manager.applyMockState(presence: .warm(bus: "1", address: 2, model: .f135, serial: nil, foreignFirmware: false))
+        manager.refreshCalibrationStatus(film: .c41, base: 16, ir: true)
+        #expect(manager.calibrationStatus == .unavailable)
+
+        // startScan must refuse without opening the device
+        manager.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false,
+            outputURL: paths.defaultWorkDir.appendingPathComponent("refused.raw")
+        )
+        #expect(await waitUntil { manager.operation == .idle && manager.statusText.contains("Scanner serial unknown") })
+        #expect(transport.openWarmCalls == 0)
+
+        // calibrate must refuse without opening the device
+        manager.calibrate(film: .c41, base: 16, ir: true)
+        #expect(await waitUntil { manager.operation == .idle && manager.statusText.contains("Scanner serial unknown") })
+        #expect(transport.openWarmCalls == 0)
+
+        // ejectFilm must refuse without opening the device
+        manager.ejectFilm()
+        #expect(await waitUntil { manager.operation == .idle && manager.statusText.contains("Scanner serial unknown") })
+        #expect(transport.openWarmCalls == 0)
+    }
 }

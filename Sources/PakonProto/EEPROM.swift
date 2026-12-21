@@ -151,10 +151,20 @@ public enum EepromLayout {
     }
 
     public static func decode(_ data: [[UInt8]?]) -> Eeprom {
-        precondition(data.count == 4)
         var e = Eeprom()
+        let normalized: [[UInt8]?]
+        if data.count == 4 {
+            normalized = data
+        } else {
+            e.warnings.append("expected 4 EEPROM sections, got \(data.count)")
+            var buf = Array<[UInt8]?>(repeating: nil, count: 4)
+            for i in 0..<min(data.count, 4) {
+                buf[i] = data[i]
+            }
+            normalized = buf
+        }
         for c in EepromCopyId.allCases {
-            e.valid[c.rawValue] = data[c.rawValue].map { copyValid(c, data: $0) } ?? false
+            e.valid[c.rawValue] = normalized[c.rawValue].map { copyValid(c, data: $0) } ?? false
         }
 
         for s in 0..<2 {
@@ -162,7 +172,7 @@ public enum EepromLayout {
             let bak = EepromCopyId.allCases[2 * s + 1]
             let n = pri.size
             let sName = s == 0 ? "A" : "B"
-            if let p = data[pri.rawValue], let b = data[bak.rawValue], p.count == n, b.count == n {
+            if let p = normalized[pri.rawValue], let b = normalized[bak.rawValue], p.count == n, b.count == n {
                 e.copiesEqual[s] = (p == b)
             } else {
                 e.copiesEqual[s] = nil
@@ -183,7 +193,7 @@ public enum EepromLayout {
 
         var ok = e.selected[0] != nil && e.selected[1] != nil
 
-        if let c = e.selected[0], let a = data[c.rawValue] {
+        if let c = e.selected[0], let a = normalized[c.rawValue] {
             e.hardwareVersion = le32(a, 0x08)
             e.scannerType = le32(a, 0x0C)
             e.serial = le32(a, 0x10)
@@ -207,7 +217,7 @@ public enum EepromLayout {
             }
         }
 
-        if let c = e.selected[1], let b = data[c.rawValue] {
+        if let c = e.selected[1], let b = normalized[c.rawValue] {
             for (i, at) in bAdjustAt.enumerated() {
                 e.adjust[i] = EepromMotorAdjust(
                     normal: le16(b, at),

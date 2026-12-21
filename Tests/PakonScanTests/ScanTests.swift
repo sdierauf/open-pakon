@@ -1355,4 +1355,110 @@ struct ScanTests {
         #expect(link.sendCalls == 1)
         #expect(link.recvCalls == 1) // no retry and no drain
     }
+
+    @Test func eepromLayoutDecodeNormalizesPartialAndOversizedArrays() {
+        for count in [0, 1, 2, 3, 5] {
+            let input = Array<[UInt8]?>(repeating: nil, count: count)
+            let decoded = EepromLayout.decode(input)
+            #expect(!decoded.decodable)
+            #expect(decoded.warnings.contains { $0.contains("expected 4 EEPROM sections, got \(count)") })
+            #expect(decoded.valid.count == 4)
+            #expect(decoded.selected.count == 2)
+        }
+    }
+
+    @Test func eepromSectionsIsCompleteAndReadSerialAndTypeFallback() throws {
+        let dir16402 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135plus-16402")
+        let loaded = EepromLayout.loadDir(dir16402)
+        let copyBytes: [[UInt8]] = try loaded.map { try #require($0) }
+
+        final class FixtureRomLink: PakonLink {
+            var rom: [UInt8]
+            var selected = false
+            var failAt: UInt16? = nil
+            var shortAt: UInt16? = nil
+            var noDeviceAt: UInt16? = nil
+
+            init(sections: [[UInt8]]) {
+                var buf = [UInt8](repeating: 0xFF, count: 0xC00)
+                for (idx, data) in sections.enumerated() {
+                    let off = Int(EEPROMReader.sections[idx].1)
+                    buf.replaceSubrange(off..<(off + data.count), with: data)
+                }
+                self.rom = buf
+            }
+
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int { 0 }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data { Data() }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ x: ControlXfer, timeoutMs: UInt32) throws -> Data {
+                if x.requestType == 0x40 && x.request == 0xA4 {
+                    selected = true
+                    return Data()
+                }
+                if x.requestType == 0xC0 && x.request == 0xA9 {
+                    precondition(selected)
+                    selected = false
+                    if noDeviceAt == x.value { throw ScanError.noDevice }
+                    if failAt == x.value { throw ScanError.timeout }
+                    let a = Int(x.value)
+                    let len = (shortAt == x.value) ? max(1, Int(x.length) - 2) : Int(x.length)
+                    return Data(rom[a..<(a + len)])
+                }
+                fatalError("unexpected control")
+            }
+        }
+
+        // Complete read succeeds
+        let fullLink = FixtureRomLink(sections: copyBytes)
+        let full = EEPROMReader.readSections(fullLink)
+        #expect(full.isComplete)
+        #expect(full.error == nil)
+        #expect(!full.sawNoDevice)
+
+        // Failure on copy 2 (index 1) yields isComplete == false and decode never traps
+        let failCopy2 = FixtureRomLink(sections: copyBytes)
+        failCopy2.failAt = 0x408
+        let gotCopy2 = EEPROMReader.readSections(failCopy2)
+        #expect(!gotCopy2.isComplete)
+        #expect(gotCopy2.data.count == 2)
+        let decodedCopy2 = EepromLayout.decode(gotCopy2.data.map { Optional($0.1) })
+        #expect(!decodedCopy2.decodable)
+        #expect(decodedCopy2.warnings.contains { $0.contains("expected 4 EEPROM sections, got 2") })
+
+        // Failure/truncation on copy 4 yields isComplete == false
+        let truncCopy4 = FixtureRomLink(sections: copyBytes)
+        truncCopy4.shortAt = 0xA08
+        let gotCopy4 = EEPROMReader.readSections(truncCopy4)
+        #expect(!gotCopy4.isComplete)
+        #expect(gotCopy4.data.count == 4)
+        #expect(gotCopy4.error?.hasPrefix("sectionB_backup:") == true)
+
+        // readSerialAndType uses primary when valid (F135-2233 has valid primary)
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let bytes2233: [[UInt8]] = try EepromLayout.loadDir(dir2233).map { try #require($0) }
+        let primaryLink = FixtureRomLink(sections: bytes2233)
+        let probedPrimary = try EEPROMReader.readSerialAndType(primaryLink)
+        #expect(probedPrimary?.serial == 2233)
+        #expect(probedPrimary?.scannerType == UInt16(EepromLayout.typeF135))
+
+        // readSerialAndType falls back to backup when primary fails
+        let backupLink = FixtureRomLink(sections: bytes2233)
+        backupLink.failAt = 0x008
+        let probedBackup = try EEPROMReader.readSerialAndType(backupLink)
+        #expect(probedBackup?.serial == 2233)
+        #expect(probedBackup?.scannerType == UInt16(EepromLayout.typeF135))
+
+        // F135plus-16402 fixture has corrupt primary, valid backup -> falls back to backup
+        let probed16402 = try EEPROMReader.readSerialAndType(fullLink)
+        #expect(probed16402?.serial == 16402)
+        #expect(probed16402?.scannerType == UInt16(EepromLayout.typeF135Plus))
+
+        // readSerialAndType propagates ScanError.noDevice
+        let goneLink = FixtureRomLink(sections: bytes2233)
+        goneLink.noDeviceAt = 0x000
+        #expect(throws: ScanError.noDevice) {
+            _ = try EEPROMReader.readSerialAndType(goneLink)
+        }
+    }
 }

@@ -40,7 +40,11 @@ extension ScannerManager {
         let effectivePrefix = rollNamePrefix ?? scanRollPrefix
         let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase, prefix: effectivePrefix)
         self.activeScanURL = targetURL
-        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let isWarmWithUnknownSerial = presence.isWarm && connectedWarmSerial == nil
+        let warmSerial = connectedWarmSerial
+        let eepromDir: URL? = isWarmWithUnknownSerial
+            ? nil
+            : RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: warmSerial)
         let resourceRoot = paths.resourceRoot
         let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
         let flag = self.stopFlag
@@ -94,9 +98,17 @@ extension ScannerManager {
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
-                AppLogger.shared.error("scan aborted: no EEPROM archive found in \(self?.paths.eepromDir.path ?? "")", category: "scan")
+                let message: String
+                if isWarmWithUnknownSerial {
+                    message = "Scanner serial unknown; click Read EEPROM or reconnect scanner"
+                } else if let serial = warmSerial {
+                    message = "No EEPROM archive found for scanner #\(serial); click Read EEPROM or reconnect scanner"
+                } else {
+                    message = "No EEPROM archive found; click Read EEPROM or reconnect scanner"
+                }
+                AppLogger.shared.error("scan aborted: \(message) (dir=\(self?.paths.eepromDir.path ?? ""))", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.setStatusText("No EEPROM archive found; click Read EEPROM or reconnect scanner")
+                    self?.setStatusText(message)
                 }
                 return
             }
@@ -220,7 +232,11 @@ extension ScannerManager {
         let tracker = opTracker
         tracker.enter()
 
-        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let isWarmWithUnknownSerial = presence.isWarm && connectedWarmSerial == nil
+        let warmSerial = connectedWarmSerial
+        let eepromDir: URL? = isWarmWithUnknownSerial
+            ? nil
+            : RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: warmSerial)
         let flag = self.stopFlag
         let transport = self.transport
         let t0 = Date()
@@ -240,9 +256,17 @@ extension ScannerManager {
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
-                AppLogger.shared.error("calibration aborted: no EEPROM archive found", category: "scan")
+                let message: String
+                if isWarmWithUnknownSerial {
+                    message = "Scanner serial unknown; click Read EEPROM or reconnect scanner"
+                } else if let serial = warmSerial {
+                    message = "No EEPROM archive found for scanner #\(serial); click Read EEPROM or reconnect scanner"
+                } else {
+                    message = "No EEPROM archive found; click Read EEPROM first"
+                }
+                AppLogger.shared.error("calibration aborted: \(message)", category: "scan")
                 Task { @MainActor [weak self] in
-                    self?.setStatusText("No EEPROM archive found; click Read EEPROM first")
+                    self?.setStatusText(message)
                 }
                 return
             }
@@ -314,7 +338,11 @@ extension ScannerManager {
         let tracker = opTracker
         tracker.enter()
 
-        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let isWarmWithUnknownSerial = presence.isWarm && connectedWarmSerial == nil
+        let warmSerial = connectedWarmSerial
+        let eepromDir: URL? = isWarmWithUnknownSerial
+            ? nil
+            : RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: warmSerial)
         let flag = self.stopFlag
         let transport = self.transport
         let t0 = Date()
@@ -332,9 +360,17 @@ extension ScannerManager {
                 }
             }
             guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
-                AppLogger.shared.error("ejectFilm aborted: no EEPROM archive", category: "usb")
+                let message: String
+                if isWarmWithUnknownSerial {
+                    message = "Scanner serial unknown; click Read EEPROM or reconnect scanner"
+                } else if let serial = warmSerial {
+                    message = "No EEPROM archive found for scanner #\(serial); click Read EEPROM or reconnect scanner"
+                } else {
+                    message = "No EEPROM archive available for eject"
+                }
+                AppLogger.shared.error("ejectFilm aborted: \(message)", category: "usb")
                 Task { @MainActor [weak self] in
-                    self?.setStatusText("No EEPROM archive available for eject")
+                    self?.setStatusText(message)
                 }
                 return
             }

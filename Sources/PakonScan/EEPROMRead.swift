@@ -1,18 +1,29 @@
 import Foundation
 import CryptoKit
 import PakonProto
+import PakonUSB
 
 public struct EepromSections: Equatable, Sendable {
     public var data: [(String, [UInt8])] = []
     public var error: String? = nil
+    public var sawNoDevice: Bool = false
 
-    public init(data: [(String, [UInt8])] = [], error: String? = nil) {
+    public init(data: [(String, [UInt8])] = [], error: String? = nil, sawNoDevice: Bool = false) {
         self.data = data
         self.error = error
+        self.sawNoDevice = sawNoDevice
+    }
+
+    public var isComplete: Bool {
+        guard error == nil, data.count == EEPROMReader.sections.count else { return false }
+        return zip(data, EEPROMReader.sections).allSatisfy { actual, expected in
+            actual.0 == expected.0 && actual.1.count == expected.2
+        }
     }
 
     public static func == (lhs: EepromSections, rhs: EepromSections) -> Bool {
         lhs.error == rhs.error &&
+        lhs.sawNoDevice == rhs.sawNoDevice &&
         lhs.data.count == rhs.data.count &&
         zip(lhs.data, rhs.data).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
     }
@@ -30,12 +41,19 @@ public enum EEPROMReader {
         "eeprom_0x52_\(name).bin"
     }
 
+    private static func isNoDevice(_ error: Error) -> Bool {
+        if case ScanError.noDevice = error { return true }
+        if case USBError.noDevice = error { return true }
+        return false
+    }
+
     private static func readSection(
         _ link: PakonLink,
         offset: UInt16,
         length: Int,
         timeoutMs: UInt32,
-        received: inout [UInt8]
+        received: inout [UInt8],
+        sawNoDevice: inout Bool
     ) -> String? {
         while received.count < length {
             let size = min(received.isEmpty ? 8 : 32, length - received.count)
@@ -43,6 +61,7 @@ public enum EEPROMReader {
             do {
                 _ = try link.control(select, timeoutMs: timeoutMs)
             } catch {
+                if isNoDevice(error) { sawNoDevice = true }
                 return "EEPROM select: \(error.localizedDescription)"
             }
             let read = ControlXfer(
@@ -60,7 +79,41 @@ public enum EEPROMReader {
                     return "short/oversized EEPROM read: expected \(size), got \(d.count)"
                 }
             } catch {
+                if isNoDevice(error) { sawNoDevice = true }
                 return "EEPROM read: \(error.localizedDescription)"
+            }
+        }
+        return nil
+    }
+
+    public static func readSerialAndType(
+        _ link: PakonLink,
+        timeoutMs: UInt32 = 2000
+    ) throws -> (serial: UInt32, scannerType: UInt16)? {
+        for index in 0..<2 {
+            let (_, offset, length) = sections[index]
+            var received = [UInt8]()
+            received.reserveCapacity(length)
+            var sawNoDevice = false
+            let err = readSection(
+                link,
+                offset: offset,
+                length: length,
+                timeoutMs: timeoutMs,
+                received: &received,
+                sawNoDevice: &sawNoDevice
+            )
+            if sawNoDevice {
+                throw ScanError.noDevice
+            }
+            guard err == nil, received.count == length else { continue }
+            var copies: [[UInt8]?] = [nil, nil, nil, nil]
+            copies[index] = received
+            let decoded = EepromLayout.decode(copies)
+            if decoded.selected[0] != nil,
+               decoded.scannerType == EepromLayout.typeF135 || decoded.scannerType == EepromLayout.typeF135Plus,
+               let st = UInt16(exactly: decoded.scannerType) {
+                return (serial: decoded.serial, scannerType: st)
             }
         }
         return nil
@@ -71,8 +124,19 @@ public enum EEPROMReader {
         for (name, offset, length) in sections {
             var received = [UInt8]()
             received.reserveCapacity(length)
-            let err = readSection(link, offset: offset, length: length, timeoutMs: timeoutMs, received: &received)
+            var sawNoDevice = false
+            let err = readSection(
+                link,
+                offset: offset,
+                length: length,
+                timeoutMs: timeoutMs,
+                received: &received,
+                sawNoDevice: &sawNoDevice
+            )
             out.data.append((name, received))
+            if sawNoDevice {
+                out.sawNoDevice = true
+            }
             if let err = err {
                 out.error = "\(name): \(err)"
                 break
