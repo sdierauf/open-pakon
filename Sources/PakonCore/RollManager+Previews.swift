@@ -519,9 +519,12 @@ extension RollManager {
         guard i >= 0 && i < boxes.count else { return }
         if command {
             if selectedFrameIndices.contains(i) {
-                selectedFrameIndices.remove(i)
-                if primarySelectedFrameIndex == i {
-                    primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+                // Keep at least one frame selected so Histogram/Inspector never show phantom Frame #1.
+                if selectedFrameIndices.count > 1 {
+                    selectedFrameIndices.remove(i)
+                    if primarySelectedFrameIndex == i {
+                        primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+                    }
                 }
             } else {
                 selectedFrameIndices.insert(i)
@@ -530,6 +533,7 @@ extension RollManager {
         } else if shift, let anchor = primarySelectedFrameIndex {
             let lo = min(anchor, i), hi = max(anchor, i)
             selectedFrameIndices = Set(lo...hi)
+            primarySelectedFrameIndex = i
         } else {
             selectedFrameIndices = [i]
             primarySelectedFrameIndex = i
@@ -591,6 +595,9 @@ extension RollManager {
             }
         }
         if editsChanged {
+            if showOriginal {
+                setShowOriginal(false)
+            }
             if let preSnapshot {
                 pushAdjustUndo(preSnapshot)
             }

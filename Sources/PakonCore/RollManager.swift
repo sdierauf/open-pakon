@@ -542,6 +542,8 @@ public final class RollManager: ObservableObject {
     var adjustRedoStack: [AdjustUndoSnapshot] = []
     var continuousEditDepth: Int = 0
     var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
+    var lastNudgeUndoField: AdjustField?
+    var lastNudgeUndoTime: Date?
 
     var prescanCancelFlag: AtomicFlag?
     var exportCancelFlag: AtomicFlag?

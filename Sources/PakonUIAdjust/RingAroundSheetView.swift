@@ -3,16 +3,32 @@ import PakonCore
 import PakonImage
 import PakonUITheme
 
+@MainActor
+private final class RingAroundLocalState: ObservableObject {
+    @Published var focusedIndex: Int = 0
+}
+
 public struct RingAroundSheetView: View {
     @Environment(\.brutalPalette) private var palette
     @ObservedObject private var roll: RollManager
     @ObservedObject private var autoGrade: AutoGradeStore
     private let frameIndex: Int?
+    @StateObject private var local = RingAroundLocalState()
+    @FocusState private var sheetFocused: Bool
 
     public init(roll: RollManager, frameIndex: Int? = nil) {
         self._roll = ObservedObject(wrappedValue: roll)
         self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
         self.frameIndex = frameIndex
+    }
+
+    private var tileAspect: CGFloat {
+        guard let idx = frameIndex,
+              let cg = roll.displayImage(for: idx),
+              cg.width > 0, cg.height > 0 else {
+            return 3.0 / 2.0
+        }
+        return min(max(CGFloat(cg.width) / CGFloat(cg.height), 1.0), 2.4)
     }
 
     private var selectionCount: Int {
@@ -26,7 +42,7 @@ public struct RingAroundSheetView: View {
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
-            Divider().background(palette.border)
+            BrutalDivider(thickness: 1.5)
 
             Group {
                 if autoGrade.isGeneratingRingAround && autoGrade.ringAroundCandidates.isEmpty {
@@ -40,12 +56,52 @@ public struct RingAroundSheetView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(palette.paper)
 
-            Divider().background(palette.border)
+            BrutalDivider(thickness: 1.5)
             footerBar
         }
         .frame(minWidth: 760, idealWidth: 920, minHeight: 520, idealHeight: 640)
         .background(palette.paper)
         .preferredColorScheme(palette.isDark ? .dark : .light)
+        .focusable()
+        .focused($sheetFocused)
+        .focusEffectDisabled()
+        .onAppear { sheetFocused = true }
+        .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .return]) { press in
+            let count = autoGrade.ringAroundCandidates.count
+            guard count > 0 else { return .ignored }
+            switch press.key {
+            case .leftArrow, .upArrow:
+                local.focusedIndex = max(0, local.focusedIndex - 1)
+                return .handled
+            case .rightArrow, .downArrow:
+                local.focusedIndex = min(count - 1, local.focusedIndex + 1)
+                return .handled
+            case .return:
+                let cand = autoGrade.ringAroundCandidates[min(max(0, local.focusedIndex), count - 1)]
+                if cand.isCurrentBaseline {
+                    roll.dismissRingAroundSheet()
+                } else {
+                    roll.applyRingAroundCandidate(cand, applyToSelection: press.modifiers.contains(.shift) && canApplyToSelection)
+                }
+                return .handled
+            default:
+                return .ignored
+            }
+        }
+        .onKeyPress(characters: CharacterSet(charactersIn: "123456789")) { press in
+            guard let digit = Int(press.characters),
+                  digit >= 1,
+                  digit <= autoGrade.ringAroundCandidates.count else { return .ignored }
+            let idx = digit - 1
+            local.focusedIndex = idx
+            let cand = autoGrade.ringAroundCandidates[idx]
+            if cand.isCurrentBaseline {
+                roll.dismissRingAroundSheet()
+            } else {
+                roll.applyRingAroundCandidate(cand, applyToSelection: press.modifiers.contains(.shift) && canApplyToSelection)
+            }
+            return .handled
+        }
     }
 
     private var headerBar: some View {
@@ -123,16 +179,17 @@ public struct RingAroundSheetView: View {
                 columns: [GridItem(.adaptive(minimum: 240, maximum: 320), spacing: 14)],
                 spacing: 14
             ) {
-                ForEach(autoGrade.ringAroundCandidates) { candidate in
-                    candidateCard(candidate)
+                ForEach(Array(autoGrade.ringAroundCandidates.enumerated()), id: \.element.id) { idx, candidate in
+                    candidateCard(candidate, position: idx)
                 }
             }
             .padding(16)
         }
     }
 
-    private func candidateCard(_ candidate: AutoGrade.RingAroundCandidate) -> some View {
+    private func candidateCard(_ candidate: AutoGrade.RingAroundCandidate, position: Int) -> some View {
         let isBaseline = candidate.isCurrentBaseline
+        let isFocusedCard = (position == local.focusedIndex)
         return VStack(alignment: .leading, spacing: 8) {
             // Proof preview well
             ZStack(alignment: .topLeading) {
@@ -168,14 +225,18 @@ public struct RingAroundSheetView: View {
                         .padding(6)
                 }
             }
-            .aspectRatio(3.0 / 2.0, contentMode: .fit)
+            .aspectRatio(tileAspect, contentMode: .fit)
             .overlay(
                 Rectangle()
-                    .stroke(isBaseline ? palette.accent : palette.border, lineWidth: isBaseline ? 2 : 1.5)
+                    .stroke((isBaseline || isFocusedCard) ? palette.accent : palette.border, lineWidth: (isBaseline || isFocusedCard) ? 2 : 1.5)
             )
             .contentShape(Rectangle())
             .onTapGesture {
-                roll.applyRingAroundCandidate(candidate, applyToSelection: false)
+                if isBaseline {
+                    roll.dismissRingAroundSheet()
+                } else {
+                    roll.applyRingAroundCandidate(candidate, applyToSelection: false)
+                }
             }
 
             VStack(alignment: .leading, spacing: 3) {
@@ -209,7 +270,11 @@ public struct RingAroundSheetView: View {
 
             HStack(spacing: 6) {
                 Button {
-                    roll.applyRingAroundCandidate(candidate, applyToSelection: false)
+                    if isBaseline {
+                        roll.dismissRingAroundSheet()
+                    } else {
+                        roll.applyRingAroundCandidate(candidate, applyToSelection: false)
+                    }
                 } label: {
                     Text(isBaseline ? "Keep Baseline" : "Apply")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -261,7 +326,7 @@ public struct RingAroundSheetView: View {
 
     private var footerBar: some View {
         HStack {
-            Text("\(autoGrade.ringAroundCandidates.count) candidate\(autoGrade.ringAroundCandidates.count == 1 ? "" : "s")")
+            Text("\(autoGrade.ringAroundCandidates.count) candidate\(autoGrade.ringAroundCandidates.count == 1 ? "" : "s") · Keys: 1–9, ←→, ↩ Apply, ⇧↩ Selection, Esc Close")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
                 .foregroundColor(palette.muted)
             Spacer()

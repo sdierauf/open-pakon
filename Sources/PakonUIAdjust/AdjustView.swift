@@ -118,7 +118,7 @@ public struct AdjustView: View {
     @Environment(\.brutalPalette) var palette
     static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
     static let viewShortcutCharacters = AdjustShortcut.handledCharacters
-        .union(CharacterSet(charactersIn: "\\1240xXjJzZiIåÅ"))
+        .union(CharacterSet(charactersIn: "\\1240xXjJzZiIbBåÅ"))
     static let defaultEdit = FrameEdit()
 
     let app: AppState
@@ -285,10 +285,16 @@ public struct AdjustView: View {
             }
             .sheet(isPresented: $autoGrade.showRingAroundSheet, onDismiss: {
                 roll.dismissRingAroundSheet()
+                canvasFocused = true
             }) {
                 RingAroundSheetView(roll: roll, frameIndex: activeFrameIndex)
                     .environment(\.brutalPalette, palette)
                     .preferredColorScheme(palette.isDark ? .dark : .light)
+            }
+            .onChange(of: autoGrade.labDirectorBarVisible) { _, visible in
+                if !visible {
+                    canvasFocused = true
+                }
             }
     }
 
@@ -296,19 +302,19 @@ public struct AdjustView: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 topBar
-                Divider().background(palette.border)
+                BrutalDivider(thickness: 1.5)
                 if autoGrade.labDirectorBarVisible {
                     LabDirectorBarView(roll: roll, onDismissFocus: { canvasFocused = true })
-                    Divider().background(palette.border)
+                    BrutalDivider(thickness: 1.5)
                 }
                 stageArea
                     .background(Self.stageNeutralBackdrop)
-                Divider().background(palette.border)
+                BrutalDivider(thickness: 1.5)
                 bottomHintBar
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
 
-            Divider().background(palette.border)
+            BrutalDivider(axis: .vertical, thickness: 1.5)
 
             inspectorSidebar
                 .frame(width: 320)
@@ -357,6 +363,7 @@ public struct AdjustView: View {
     }
 
     func handlePrimaryChange(_ newIdx: Int?) {
+        autoGrade.tapBalanceOverlayText = nil
         snapPageStart(to: newIdx)
         if roll.adjustViewMode == .one {
             roll.refreshSelectedPreviews(focused: true)
@@ -403,6 +410,9 @@ public struct AdjustView: View {
 
     func handleEscapeKey() -> KeyPress.Result {
         guard !isEditingText else { return .ignored }
+        if autoGrade.tapBalanceOverlayText != nil {
+            autoGrade.tapBalanceOverlayText = nil
+        }
         if local.isEyedropperMode {
             local.isEyedropperMode = false
             return .handled
@@ -413,6 +423,11 @@ public struct AdjustView: View {
         }
         if local.isLoupeMode {
             exitLoupeMode()
+            return .handled
+        }
+        if autoGrade.labDirectorBarVisible {
+            roll.toggleLabDirectorBar()
+            canvasFocused = true
             return .handled
         }
         if roll.adjustViewMode != .roll {
@@ -502,8 +517,18 @@ public struct AdjustView: View {
             toggleLoupeMode()
             return .handled
         case "i":
-            guard roll.adjustViewMode == .one, frameCount > 0 else { return .ignored }
+            guard roll.adjustViewMode == .one, frameCount > 0, !roll.film.isGrey else { return .ignored }
+            if !local.isEyedropperMode && roll.showOriginal {
+                roll.setShowOriginal(false)
+            }
             local.isEyedropperMode.toggle()
+            return .handled
+        case "b":
+            guard roll.adjustViewMode == .one, frameCount > 0, !roll.isBusy, !roll.film.isGrey else { return .ignored }
+            if !local.isTapToBalanceArmed && roll.showOriginal {
+                roll.setShowOriginal(false)
+            }
+            toggleTapToBalance()
             return .handled
         default:
             guard !roll.selectedFrameIndices.isEmpty, AdjustShortcut.handles(ch) else {
@@ -578,12 +603,19 @@ public struct AdjustView: View {
             return
         }
 
-        if roll.adjustViewMode == .one, local.isLoupeMode, !roll.showOriginal,
-           let existing = roll.displayImage(for: idx),
-           (local.loupeImage !== existing || local.loupeFrameIndex != idx || local.isLoupeLoading) {
-            local.loupeImage = existing
-            local.loupeFrameIndex = idx
-            local.isLoupeLoading = false
+        if roll.adjustViewMode == .one, local.isLoupeMode {
+            if local.loupeFrameIndex != idx {
+                local.loupePanOffset = .zero
+                local.loupeDragStartOffset = .zero
+                local.loupeImage = nil
+                local.loupeFrameIndex = idx
+            }
+            if !roll.showOriginal,
+               let existing = roll.displayImage(for: idx),
+               (local.loupeImage !== existing || local.isLoupeLoading) {
+                local.loupeImage = existing
+                local.isLoupeLoading = false
+            }
         }
 
         if local.lastVisualFrameIndex != idx {

@@ -33,6 +33,13 @@ public struct LabDirectorBarView: View {
         return palette.ok
     }
 
+    private var targetScopeLabel: String {
+        let sel = roll.selectedFrameIndices.count
+        if sel > 1 { return "\(sel) SELECTED" }
+        if let p = roll.primarySelectedFrameIndex { return "FRAME #\(p + 1)" }
+        return "ROLL"
+    }
+
     public var body: some View {
         VStack(alignment: .leading, spacing: 6) {
             // Header row: title, shortcut badge, availability, spinner, dismiss
@@ -53,6 +60,8 @@ public struct LabDirectorBarView: View {
                                 .stroke(palette.border.opacity(0.65), lineWidth: 1)
                         )
                 }
+
+                BrutalPill(targetScopeLabel, fill: palette.surface, foreground: palette.ink)
 
                 HStack(spacing: 4) {
                     Circle()
@@ -94,6 +103,7 @@ public struct LabDirectorBarView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("Hide Lab Director")
                 .help("Hide Lab Director (\(AutoGradeUIHelpers.labDirectorShortcutLabel))")
             }
 
@@ -115,6 +125,11 @@ public struct LabDirectorBarView: View {
                     .onSubmit {
                         submitCurrentPrompt()
                     }
+                    .onExitCommand {
+                        promptFocused = false
+                        roll.toggleLabDirectorBar()
+                        onDismissFocus?()
+                    }
 
                 BrutalButton(
                     autoGrade.isRunningLabDirector ? "Running…" : "Submit",
@@ -132,6 +147,8 @@ public struct LabDirectorBarView: View {
                         Button {
                             autoGrade.labDirectorPrompt = preset
                             roll.submitLabDirectorPrompt(preset)
+                            promptFocused = false
+                            onDismissFocus?()
                         } label: {
                             Text(preset)
                                 .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
@@ -180,6 +197,21 @@ public struct LabDirectorBarView: View {
                             .foregroundColor(palette.muted)
                             .lineLimit(1)
                             .truncationMode(.tail)
+
+                        if roll.canUndoAdjust {
+                            Button("Undo") {
+                                roll.undoAdjust()
+                                onDismissFocus?()
+                            }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.ink)
+                            .padding(.horizontal, 5)
+                            .padding(.vertical, 2)
+                            .background(palette.surface2)
+                            .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
+                            .help("Undo last Lab Director grade")
+                        }
                     }
 
                     if !note.rationale.isEmpty {
@@ -221,5 +253,7 @@ public struct LabDirectorBarView: View {
     private func submitCurrentPrompt() {
         guard !autoGrade.isRunningLabDirector, !trimmedPrompt.isEmpty else { return }
         roll.submitLabDirectorPrompt(trimmedPrompt)
+        promptFocused = false
+        onDismissFocus?()
     }
 }

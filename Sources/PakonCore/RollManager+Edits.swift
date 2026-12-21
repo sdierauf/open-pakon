@@ -235,8 +235,21 @@ extension RollManager {
 
     public func nudgeSelectedFrames(field: AdjustField, delta: Int) {
         guard delta != 0 else { return }
-        applyEditToSelection { edit in
-            AdjustFieldOps.nudge(field, by: delta, in: &edit)
+        let now = Date()
+        let shouldCoalesce = (lastNudgeUndoField == field)
+            && (lastNudgeUndoTime.map { now.timeIntervalSince($0) < 0.6 } ?? false)
+        lastNudgeUndoField = field
+        lastNudgeUndoTime = now
+        if shouldCoalesce {
+            continuousEditDepth += 1
+            defer { continuousEditDepth -= 1 }
+            applyEditToSelection { edit in
+                AdjustFieldOps.nudge(field, by: delta, in: &edit)
+            }
+        } else {
+            applyEditToSelection { edit in
+                AdjustFieldOps.nudge(field, by: delta, in: &edit)
+            }
         }
     }
 
@@ -413,6 +426,9 @@ extension RollManager {
                     if !self.selectedFrameIndices.contains(index) {
                         self.selectedFrameIndices = [index]
                         self.primarySelectedFrameIndex = index
+                    }
+                    if self.showOriginal {
+                        self.setShowOriginal(false)
                     }
                     self.applyEditToSelection { edit in
                         edit.adjust.red = min(max(edit.adjust.red + dR, -500), 500)
