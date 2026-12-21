@@ -3,6 +3,7 @@ import AppKit
 import PakonCore
 import PakonImage
 import PakonUI
+import PakonUISpaces
 
 @MainActor
 final class PakonAppDelegate: NSObject, NSApplicationDelegate {
@@ -23,10 +24,15 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         }
         app.scanner.stopMonitoring()
         let tempDir = app.paths.tempDir
+        let sidecarStore = app.roll.sidecarStore
+        let tasteStore = app.roll.tasteProfileStore
         if let group = app.scanner.beginTeardownWait() {
             AppLogger.shared.warn("waiting up to 120s for hardware teardown on quit", category: "app")
+            app.roll.prepareSidecarFlushOnQuit()
             let queue = DispatchQueue(label: "pakon.quit.teardown")
             queue.async {
+                _ = sidecarStore.flushAndWait(timeout: 2.0)
+                tasteStore.flushPersistence()
                 _ = group.wait(timeout: .now() + 120.0)
                 AppPaths.clearTempDir(tempDir, full: true)
                 AppLogger.shared.info("hardware teardown finished; terminating", category: "app")
@@ -37,6 +43,8 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
             }
             return .terminateLater
         }
+        _ = app.roll.flushPendingSidecarWritesAndWait(timeout: 2.0)
+        tasteStore.flushPersistence()
         AppPaths.clearTempDir(tempDir, full: true)
         AppLogger.shared.info("terminating cleanly", category: "app")
         AppLogger.shared.flush()
@@ -44,10 +52,19 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
+private struct AppKitAudioCuePlayer: AudioCuePlaying {
+    func playCue(named name: String) {
+        DispatchQueue.main.async {
+            guard NSApp != nil else { return }
+            NSSound(named: NSSound.Name(name))?.play()
+        }
+    }
+}
+
 @main
 struct PakonApp: App {
     @NSApplicationDelegateAdaptor(PakonAppDelegate.self) private var delegate
-    @StateObject private var app = AppState()
+    @StateObject private var app = AppState(audioCuePlayer: AppKitAudioCuePlayer())
 
     var body: some Scene {
         Window("Pakon", id: "main") {
@@ -68,57 +85,34 @@ struct PakonApp: App {
         }
         .windowStyle(.titleBar)
         .commands {
-            PakonCommands(app: app, roll: app.roll)
+            PakonCommands(app: app, menu: app.commandMenu)
         }
     }
 }
 
 @MainActor
 private struct PakonCommands: Commands {
-    @ObservedObject var app: AppState
-    @ObservedObject var roll: RollManager
+    let app: AppState
+    @ObservedObject var menu: CommandMenuStore
+
+    private var roll: RollManager { app.roll }
+    private var autoGrade: AutoGradeStore { app.roll.autoGrade }
 
     private var isEditingText: Bool {
         NSApp.keyWindow?.firstResponder is NSTextView
     }
 
-    private var canUndo: Bool {
-        if isEditingText { return true }
-        switch app.space {
-        case .frames: return !roll.isBusy && roll.canUndoFrames
-        case .adjust: return !roll.isBusy && roll.canUndoAdjust
-        default: return false
-        }
+    private var menuState: CommandMenuState {
+        menu.state(isEditingText: isEditingText)
     }
 
-    private var canRedo: Bool {
-        if isEditingText { return true }
-        switch app.space {
-        case .frames: return !roll.isBusy && roll.canRedoFrames
-        case .adjust: return !roll.isBusy && roll.canRedoAdjust
-        default: return false
-        }
-    }
-
-    private var canAutoGrade: Bool {
-        !isEditingText && app.space == .adjust && roll.canAutoGrade
-    }
-
-    private var canOpenRingAround: Bool {
-        !isEditingText && app.space == .adjust && !roll.boxes.isEmpty && !roll.isBusy
-    }
-
-    private var canToggleLabDirector: Bool {
-        app.space == .adjust
-    }
-
-    private var canCopyGrade: Bool {
-        !isEditingText && app.space == .adjust && !roll.selectedFrameIndices.isEmpty && !roll.frameEdits.isEmpty
-    }
-
-    private var canPasteGrade: Bool {
-        !isEditingText && app.space == .adjust && roll.hasCopiedGrade && !roll.selectedFrameIndices.isEmpty
-    }
+    private var canUndo: Bool { menuState.canUndo }
+    private var canRedo: Bool { menuState.canRedo }
+    private var canAutoGrade: Bool { menuState.canAutoGrade }
+    private var canOpenRingAround: Bool { menuState.canOpenRingAround }
+    private var canToggleLabDirector: Bool { menuState.canToggleLabDirector }
+    private var canCopyGrade: Bool { menuState.canCopyGrade }
+    private var canPasteGrade: Bool { menuState.canPasteGrade }
 
     private func switchSpace(_ space: AppSpace) {
         if app.isSpaceAvailable(space) {
@@ -141,13 +135,8 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("o", modifiers: .command)
 
             Button("Open Planar Folder...") {
-                let panel = NSOpenPanel()
-                panel.canChooseFiles = false
-                panel.canChooseDirectories = true
-                if app.workDirExists {
-                    panel.directoryURL = app.settings.resolvedWorkDir
-                }
-                if panel.runModal() == .OK, let u = panel.url {
+                let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
+                if let u = MacPlatformServices.pickDirectory(initialDirectory: initial) {
                     app.openPlanarAndProcess(u)
                 }
             }
@@ -156,7 +145,7 @@ private struct PakonCommands: Commands {
             Divider()
 
             Button("Reveal Debug Log in Finder") {
-                NSWorkspace.shared.activateFileViewerSelecting([app.paths.logFileURL])
+                MacPlatformServices.revealInFinder(app.paths.logFileURL)
             }
             .keyboardShortcut("l", modifiers: [.command, .option])
         }
@@ -164,22 +153,18 @@ private struct PakonCommands: Commands {
         CommandMenu("View") {
             Button("Home") { switchSpace(.home) }
                 .keyboardShortcut("1", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.home))
             Button("Scan") { switchSpace(.scan) }
                 .keyboardShortcut("2", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.scan))
             Button("Frames") { switchSpace(.frames) }
                 .keyboardShortcut("3", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.frames))
             Button("Adjust") { switchSpace(.adjust) }
                 .keyboardShortcut("4", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.adjust))
+                .disabled(!menu.canAccessAdjust)
             Button("Export") { switchSpace(.export) }
                 .keyboardShortcut("5", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.export))
+                .disabled(!menu.canAccessExport)
             Button("Settings") { switchSpace(.settings) }
                 .keyboardShortcut("6", modifiers: .command)
-                .disabled(!app.isSpaceAvailable(.settings))
 
             Divider()
 
@@ -188,7 +173,7 @@ private struct PakonCommands: Commands {
                     Toggle(
                         theme.displayName,
                         isOn: Binding(
-                            get: { app.activeTheme == theme },
+                            get: { menu.activeTheme == theme },
                             set: { isOn in
                                 if isOn {
                                     app.setTheme(theme)
@@ -202,10 +187,10 @@ private struct PakonCommands: Commands {
             Divider()
 
             Button("Refresh Work Folder") {
-                app.refreshWorkDirListings()
+                app.refreshWorkDirListingsAsync()
             }
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(app.space != .home)
+            .disabled(!menuState.canRefreshWorkFolder)
         }
 
         CommandGroup(replacing: .undoRedo) {
@@ -243,10 +228,10 @@ private struct PakonCommands: Commands {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
                 if app.space == .adjust {
                     roll.autoGradeSelectedFrames(
-                        flavor: roll.autoGradeFlavor,
-                        scope: roll.autoGradeScope,
-                        moodMode: roll.autoGradeMoodMode,
-                        bwGrade: roll.autoGradeBWGrade
+                        flavor: autoGrade.flavor,
+                        scope: autoGrade.scope,
+                        moodMode: autoGrade.moodMode,
+                        bwGrade: autoGrade.bwGrade
                     )
                 }
             }
@@ -262,7 +247,7 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("a", modifiers: .option)
             .disabled(!canOpenRingAround)
 
-            Button(roll.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
+            Button(menu.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
                 if app.space == .adjust {
                     roll.toggleLabDirectorBar()
                 }
@@ -275,18 +260,18 @@ private struct PakonCommands: Commands {
                     Toggle(
                         flavor.menuDisplayName,
                         isOn: Binding(
-                            get: { roll.autoGradeFlavor == flavor },
+                            get: { menu.autoGradeFlavor == flavor },
                             set: { isOn in
                                 guard isOn else { return }
-                                roll.autoGradeFlavor = flavor
+                                autoGrade.flavor = flavor
                                 app.settings.autoGradeFlavor = flavor.rawValue
                                 app.saveSettings()
                                 if app.space == .adjust && roll.canAutoGrade {
                                     roll.autoGradeSelectedFrames(
                                         flavor: flavor,
-                                        scope: roll.autoGradeScope,
-                                        moodMode: roll.autoGradeMoodMode,
-                                        bwGrade: roll.autoGradeBWGrade
+                                        scope: autoGrade.scope,
+                                        moodMode: autoGrade.moodMode,
+                                        bwGrade: autoGrade.bwGrade
                                     )
                                 }
                             }

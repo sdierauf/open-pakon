@@ -1,8 +1,8 @@
 import SwiftUI
+import PakonUITheme
 import AppKit
 import UniformTypeIdentifiers
 import PakonCore
-import PakonImage
 
 @MainActor
 private final class ContentRootLocalState: ObservableObject {
@@ -35,7 +35,7 @@ public struct ContentRootView: View {
     }
 
     public var body: some View {
-        let _ = BrutalTheme.apply(app.activeTheme)
+        let palette = BrutalTheme.palette(for: app.activeTheme)
         VStack(spacing: 0) {
             ZStack {
                 switch app.space {
@@ -59,10 +59,10 @@ public struct ContentRootView: View {
                         HStack(spacing: 10) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 12, weight: .bold))
-                                .foregroundColor(BrutalTheme.warn)
+                                .foregroundColor(palette.warn)
                             Text(notice)
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
-                                .foregroundColor(BrutalTheme.ink)
+                                .foregroundColor(palette.ink)
                                 .lineLimit(2)
                                 .truncationMode(.tail)
                             Spacer(minLength: 6)
@@ -71,24 +71,24 @@ public struct ContentRootView: View {
                             } label: {
                                 Image(systemName: "xmark")
                                     .font(.system(size: 10, weight: .black))
-                                    .foregroundColor(BrutalTheme.ink)
+                                    .foregroundColor(palette.ink)
                                     .padding(4)
-                                    .background(BrutalTheme.surface2)
-                                    .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
+                                    .background(palette.surface2)
+                                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                             }
                             .buttonStyle(.plain)
                         }
                         .padding(.horizontal, 12)
                         .padding(.vertical, 9)
                         .frame(maxWidth: 640)
-                        .background(BrutalTheme.surface)
+                        .background(palette.surface)
                         .overlay(
                             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                .stroke(BrutalTheme.warn, lineWidth: BrutalTheme.borderWidth)
+                                .stroke(palette.warn, lineWidth: BrutalTheme.borderWidth)
                         )
                         .background(
                             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                .fill(BrutalTheme.shadow)
+                                .fill(palette.shadow)
                                 .offset(x: 2, y: 2)
                         )
                         .padding(14)
@@ -98,26 +98,26 @@ public struct ContentRootView: View {
                 if local.isDropTargeted {
                     ZStack {
                         Rectangle()
-                            .fill(BrutalTheme.accent.opacity(0.08))
+                            .fill(palette.accent.opacity(0.08))
                         Rectangle()
-                            .strokeBorder(BrutalTheme.accent, lineWidth: 4)
+                            .strokeBorder(palette.accent, lineWidth: 4)
                         Rectangle()
                             .inset(by: 4)
-                            .strokeBorder(BrutalTheme.border, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
+                            .strokeBorder(palette.border, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
                         Text("DROP .RAW, ROLL FOLDER, OR PLANAR FOLDER")
                             .font(.system(size: 12, weight: .black, design: .monospaced))
                             .tracking(0.8)
-                            .foregroundColor(BrutalTheme.accentInk)
+                            .foregroundColor(palette.accentInk)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
-                            .background(BrutalTheme.accent)
+                            .background(palette.accent)
                             .overlay(
                                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                    .stroke(BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
+                                    .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
                             )
                             .background(
                                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                    .fill(BrutalTheme.shadow)
+                                    .fill(palette.shadow)
                                     .offset(x: 3, y: 3)
                             )
                     }
@@ -129,10 +129,10 @@ public struct ContentRootView: View {
 
             SpaceBarView(app: app)
         }
-        .id(app.activeTheme)
-        .background(BrutalTheme.paper)
-        .foregroundColor(BrutalTheme.ink)
-        .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
+        .background(palette.paper)
+        .foregroundColor(palette.ink)
+        .environment(\.brutalPalette, palette)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
         .onDrop(of: [.fileURL], isTargeted: $local.isDropTargeted) { providers in
             guard let first = providers.first else { return false }
             _ = first.loadObject(ofClass: URL.self) { url, _ in
@@ -152,15 +152,13 @@ public struct ContentRootView: View {
             local.dismissNotice()
         case .needsChoice(let folder, let raws):
             local.dismissNotice()
-            let panel = NSOpenPanel()
-            panel.canChooseFiles = true
-            panel.canChooseDirectories = false
-            panel.allowsMultipleSelection = false
-            panel.allowedContentTypes = [UTType(filenameExtension: "raw") ?? .data]
-            panel.directoryURL = folder
-            panel.prompt = "Open Roll"
-            panel.message = "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
-            if panel.runModal() == .OK, let chosen = panel.url {
+            let rawType = UTType(filenameExtension: "raw") ?? .data
+            if let chosen = MacPlatformServices.pickFile(
+                initialDirectory: folder,
+                allowedContentTypes: [rawType],
+                prompt: "Open Roll",
+                message: "Found \(raws.count) .raw files in \(folder.lastPathComponent). Choose one to open."
+            ) {
                 if case .unsupported(let bad) = app.openRollOrFolder(chosen) {
                     local.showNotice("Unsupported file: \(bad.lastPathComponent).")
                 }

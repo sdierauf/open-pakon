@@ -2,7 +2,7 @@ VERSION ?= 0.1.0
 CONFIG  ?= fast
 APP     := dist/macos/Pakon.app
 
-.PHONY: build release debug run install test test-release clean help
+.PHONY: build release debug run install test test-unit test-ui test-e2e test-release clean help
 
 ## Build optimized Pakon.app bundle (default: fast incremental -O)
 build:
@@ -26,9 +26,21 @@ install: build
 	@cp -R "$(APP)" /Applications/Pakon.app
 	@echo "Installed /Applications/Pakon.app"
 
-## Run Swift test suite (debug)
+## Run Swift test suite (all 8 targets, debug)
 test:
 	@swift test --disable-xctest --enable-swift-testing
+
+## Run fast headless unit tests (skips UI and E2E targets)
+test-unit:
+	@swift test --disable-xctest --enable-swift-testing --skip PakonUITests --skip PakonE2ETests
+
+## Run UI rendering & shortcut contract tests
+test-ui:
+	@swift test --disable-xctest --enable-swift-testing --filter PakonUITests
+
+## Run headless virtual-scanner end-to-end tests
+test-e2e:
+	@swift test --disable-xctest --enable-swift-testing --filter PakonE2ETests
 
 ## Run Swift test suite (release)
 test-release:
@@ -45,6 +57,9 @@ help:
 	@echo "  make debug         Build unoptimized debug dist/macos/Pakon.app"
 	@echo "  make run           Build and launch Pakon.app"
 	@echo "  make install       Build and copy Pakon.app to /Applications"
-	@echo "  make test          Run Swift test suite (debug)"
-	@echo "  make test-release  Run Swift test suite (release)"
+	@echo "  make test          Run all 8 Swift test targets (debug)"
+	@echo "  make test-unit     Run fast headless unit tests (skips UI & E2E)"
+	@echo "  make test-ui       Run offscreen UI & shortcut contract tests"
+	@echo "  make test-e2e      Run headless virtual-scanner E2E tests"
+	@echo "  make test-release  Run all 8 Swift test targets (release)"
 	@echo "  make clean         Remove build output and caches"

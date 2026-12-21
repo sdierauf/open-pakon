@@ -226,6 +226,25 @@ public final class AppLogger: @unchecked Sendable {
         }
     }
 
+    public func readFileTailAsync(maxBytes: Int = 65536, completion: @escaping @Sendable (String) -> Void) {
+        ioQueue.async { [weak self] in
+            guard let self, let url = self.ioFileURL, let fh = try? FileHandle(forReadingFrom: url) else {
+                completion("")
+                return
+            }
+            defer { try? fh.close() }
+            let end = (try? fh.seekToEnd()) ?? 0
+            let take = UInt64(max(0, maxBytes))
+            if end > take {
+                try? fh.seek(toOffset: end - take)
+            } else {
+                try? fh.seek(toOffset: 0)
+            }
+            let data = (try? fh.readToEnd()) ?? Data()
+            completion(String(decoding: data, as: UTF8.self))
+        }
+    }
+
     public func readFileTail(maxBytes: Int = 65536) -> String {
         ioQueue.sync {
             guard let url = self.ioFileURL else { return "" }

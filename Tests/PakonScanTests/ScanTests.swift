@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import PakonTestFixtures
 @testable import PakonProto
 @testable import PakonUSB
 @testable import PakonScan
@@ -180,12 +181,7 @@ final class CaptureTap: LiveTap {
 
 @Suite("Scan and USB")
 struct ScanTests {
-    private var repoRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
+    private var repoRoot: URL { TestFixtures.repoRoot }
 
     @Test func usbPolicyAndChunkAlignment() throws {
         #expect(USBPolicy.alignChunkSize(513, maxPacketSize: 512) == 1024)

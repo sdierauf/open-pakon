@@ -9,6 +9,7 @@ private final class SpaceBarLocalState: ObservableObject {
 }
 
 public struct SpaceBarView: View {
+    @Environment(\.brutalPalette) private var palette
     private let app: AppState
     @ObservedObject private var state: SpaceBarState
     @StateObject private var local = SpaceBarLocalState()
@@ -20,9 +21,9 @@ public struct SpaceBarView: View {
 
     private var scannerDotColor: Color {
         switch state.scannerPresence {
-        case .disconnected: return BrutalTheme.tab
-        case .cold: return BrutalTheme.warn
-        case .warm(_, _, _, _, let foreign): return foreign ? BrutalTheme.warn : BrutalTheme.ok
+        case .disconnected: return palette.tab
+        case .cold: return palette.warn
+        case .warm(_, _, _, _, let foreign): return foreign ? palette.warn : palette.ok
         }
     }
 
@@ -51,18 +52,20 @@ public struct SpaceBarView: View {
                     StatusDot(color: scannerDotColor, pulsing: state.scannerBusy)
                     Text(state.scannerPresence.label)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(local.showScannerPopover ? BrutalTheme.accentInk : BrutalTheme.ink)
+                        .foregroundColor(local.showScannerPopover ? palette.accentInk : palette.ink)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(local.showScannerPopover ? BrutalTheme.accent : BrutalTheme.surface)
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
+                .background(local.showScannerPopover ? palette.accent : palette.surface)
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .popover(isPresented: $local.showScannerPopover, arrowEdge: .top) {
                 ScannerPopoverContent(app: app)
+                    .environment(\.brutalPalette, palette)
+                    .preferredColorScheme(palette.isDark ? .dark : .light)
             }
 
             Spacer(minLength: 8)
@@ -77,29 +80,30 @@ public struct SpaceBarView: View {
                     } label: {
                         HStack(spacing: 5) {
                             if busy {
-                                StatusDot(color: active ? BrutalTheme.accentInk : BrutalTheme.accent, pulsing: true)
+                                StatusDot(color: active ? palette.accentInk : palette.accent, pulsing: true)
                             }
                             Text(sp.title)
                                 .font(.system(size: 12, weight: .semibold))
                                 .lineLimit(1)
                         }
-                        .foregroundColor(active ? BrutalTheme.accentInk : (enabled ? BrutalTheme.ink : BrutalTheme.muted))
+                        .foregroundColor(active ? palette.accentInk : (enabled ? palette.ink : palette.muted))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(active ? BrutalTheme.accent : (enabled ? BrutalTheme.surface : BrutalTheme.paper))
+                        .background(active ? palette.accent : (enabled ? palette.surface : palette.paper))
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
-                                .stroke(enabled ? BrutalTheme.border : BrutalTheme.tab, lineWidth: 2)
+                                .stroke(enabled ? palette.border : palette.tab, lineWidth: 2)
                         )
                         .background(
                             RoundedRectangle(cornerRadius: 3)
-                                .fill(active ? BrutalTheme.shadow : Color.clear)
+                                .fill(active ? palette.shadow : Color.clear)
                                 .offset(x: 2, y: 2)
                         )
                         .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .transaction { $0.animation = nil }
+                    .accessibilityIdentifier("space-tab-\(sp.rawValue)")
 
                     if let tip = disabledTooltip(for: sp) {
                         tabButton
@@ -114,23 +118,24 @@ public struct SpaceBarView: View {
 
             Spacer(minLength: 8)
 
-            if state.rollHasOpenedURL {
-                ActiveRollPill(app: app)
+            if state.activeRollURL != nil {
+                ActiveRollPill(app: app, state: state)
             }
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
         .overlay(
             Rectangle()
                 .frame(height: 2)
-                .foregroundColor(BrutalTheme.border),
+                .foregroundColor(palette.border),
             alignment: .top
         )
     }
 }
 
 private struct ScannerPopoverContent: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject var app: AppState
     @ObservedObject private var scanner: ScannerManager
 
@@ -141,9 +146,9 @@ private struct ScannerPopoverContent: View {
 
     private var dotColor: Color {
         switch scanner.presence {
-        case .disconnected: return BrutalTheme.tab
-        case .cold: return BrutalTheme.warn
-        case .warm(_, _, _, _, let foreign): return foreign ? BrutalTheme.warn : BrutalTheme.ok
+        case .disconnected: return palette.tab
+        case .cold: return palette.warn
+        case .warm(_, _, _, _, let foreign): return foreign ? palette.warn : palette.ok
         }
     }
 
@@ -173,15 +178,15 @@ private struct ScannerPopoverContent: View {
     private var eepromStatus: (text: String, color: Color) {
         if case .warm(_, _, _, let serial?, _) = scanner.presence {
             if app.eepromSummaries.contains(where: { $0.decodable && $0.serial == serial }) {
-                return ("Archived (#\(serial))", BrutalTheme.ok)
+                return ("Archived (#\(serial))", palette.ok)
             }
-            return ("Not archived", BrutalTheme.warn)
+            return ("Not archived", palette.warn)
         }
         if app.eepromSummaries.isEmpty {
-            return ("None archived", BrutalTheme.muted)
+            return ("None archived", palette.muted)
         }
         let count = app.eepromSummaries.count
-        return ("\(count) archive\(count == 1 ? "" : "s") saved", BrutalTheme.ok)
+        return ("\(count) archive\(count == 1 ? "" : "s") saved", palette.ok)
     }
 
     var body: some View {
@@ -190,22 +195,22 @@ private struct ScannerPopoverContent: View {
                 StatusDot(color: dotColor, pulsing: scanner.hasActiveHardwareOperation)
                 Text(scanner.presence.label)
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                 Spacer()
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                popoverRow("MODEL", value: modelText, valueColor: BrutalTheme.ink)
-                popoverRow("SERIAL", value: serialText, valueColor: BrutalTheme.ink)
+                popoverRow("MODEL", value: modelText, valueColor: palette.ink)
+                popoverRow("SERIAL", value: serialText, valueColor: palette.ink)
                 popoverRow("EEPROM", value: eepromStatus.text, valueColor: eepromStatus.color)
             }
             .padding(8)
-            .background(BrutalTheme.surface)
-            .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
+            .background(palette.surface)
+            .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
 
             Text(scanner.statusText)
                 .font(.system(size: 10, design: .monospaced))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
                 .lineLimit(2)
 
             HStack {
@@ -217,16 +222,16 @@ private struct ScannerPopoverContent: View {
         }
         .padding(12)
         .frame(width: 270)
-        .background(BrutalTheme.paper)
-        .foregroundColor(BrutalTheme.ink)
-        .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
+        .background(palette.paper)
+        .foregroundColor(palette.ink)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
     }
 
     private func popoverRow(_ key: String, value: String, valueColor: Color) -> some View {
         HStack(spacing: 8) {
             Text(key)
                 .font(.system(size: 10, weight: .bold, design: .monospaced))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
                 .frame(width: 52, alignment: .leading)
             Text(value)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -239,41 +244,22 @@ private struct ScannerPopoverContent: View {
 }
 
 private struct ActiveRollPill: View {
+    @Environment(\.brutalPalette) private var palette
     private let app: AppState
-    @ObservedObject private var roll: RollManager
+    @ObservedObject private var state: SpaceBarState
 
-    init(app: AppState) {
+    init(app: AppState, state: SpaceBarState) {
         self.app = app
-        self._roll = ObservedObject(wrappedValue: app.roll)
-    }
-
-    private var filmLabel: String {
-        switch roll.film {
-        case .c41: return "C-41"
-        case .bw, .bwc41: return "B&W"
-        case .slide: return "Slide"
-        }
-    }
-
-    private var badgeText: String {
-        let ovrFilm = roll.dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        let dxName = !ovrFilm.isEmpty
-            ? ovrFilm
-            : (roll.meta?.dx?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
-        if !dxName.isEmpty {
-            return "\(filmLabel) · \(dxName)"
-        }
-        return filmLabel
+        self._state = ObservedObject(wrappedValue: state)
     }
 
     var body: some View {
-        if let url = roll.openedURL {
-            let displayName = app.rollDisplayName(for: url, isPlanar: roll.isPlanarRoll)
+        if let displayName = state.activeRollName {
             Button {
-                if app.space == .adjust {
+                if state.space == .adjust {
                     return
                 }
-                if app.isSpaceAvailable(.adjust) {
+                if state.isSpaceAvailable(.adjust) {
                     app.space = .adjust
                 } else {
                     app.space = .frames
@@ -282,29 +268,29 @@ private struct ActiveRollPill: View {
                 HStack(spacing: 6) {
                     Text(displayName)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: 150, alignment: .leading)
-                    Text(badgeText)
+                    Text(state.activeRollBadge)
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.accentInk)
+                        .foregroundColor(palette.accentInk)
                         .lineLimit(1)
                         .truncationMode(.tail)
                         .frame(maxWidth: 120)
                         .padding(.horizontal, 5)
                         .padding(.vertical, 2)
-                        .background(BrutalTheme.accent)
-                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
+                        .background(palette.accent)
+                        .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
                 }
                 .padding(.horizontal, 8)
                 .padding(.vertical, 4)
-                .background(BrutalTheme.surface)
-                .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
+                .background(palette.surface)
+                .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(app.space == .adjust ? "\(displayName) (current)" : "Jump to \(displayName)")
+            .help(state.space == .adjust ? "\(displayName) (current)" : "Jump to \(displayName)")
         }
     }
 }

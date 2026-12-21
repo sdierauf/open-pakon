@@ -1,4 +1,5 @@
 import Foundation
+import PakonFoundation
 
 public enum SidecarSection: String, CaseIterable, Sendable {
     case film
@@ -53,6 +54,26 @@ public enum Sidecar {
 
     public static func legacyPath(for raw: URL, section: SidecarSection) -> URL {
         URL(fileURLWithPath: raw.path + section.legacySuffix)
+    }
+
+    /// Reads the entire sidecar (and any missing legacy section files) in a single locked pass.
+    public static func readAll(_ raw: URL) -> [SidecarSection: Any] {
+        lock.lock()
+        defer { lock.unlock() }
+        let dict: [String: Any]?
+        do {
+            dict = try load(raw)
+        } catch {
+            fputs("sidecar not read: \(error.localizedDescription)\n", stderr)
+            dict = nil
+        }
+        var out: [SidecarSection: Any] = [:]
+        for section in SidecarSection.allCases {
+            if let val = dict?[section.key] ?? readLegacy(raw, section: section) {
+                out[section] = val
+            }
+        }
+        return out
     }
 
     public static func get(_ raw: URL, section: SidecarSection) -> Any? {
@@ -170,23 +191,14 @@ public enum Sidecar {
 
     private static func store(_ raw: URL, map: [String: Any]) throws {
         let p = path(for: raw)
-        let tmp = URL(fileURLWithPath: "\(raw.path).json.tmp.\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString)")
         let rendered = try render(map)
         guard let data = rendered.data(using: .utf8) else {
-            throw SidecarError.io("\(tmp.path): utf8 encoding failed")
+            throw SidecarError.io("\(p.path): utf8 encoding failed")
         }
         do {
-            try data.write(to: tmp, options: [])
-            if rename(tmp.path, p.path) != 0 {
-                let err = String(cString: strerror(errno))
-                try? FileManager.default.removeItem(at: tmp)
-                throw SidecarError.io("\(p.path): \(err)")
-            }
-        } catch let e as SidecarError {
-            throw e
+            try AtomicFileWriter.write(data, to: p, createParentDirectory: false)
         } catch {
-            try? FileManager.default.removeItem(at: tmp)
-            throw SidecarError.io("\(tmp.path): \(error.localizedDescription)")
+            throw SidecarError.io(error.localizedDescription)
         }
     }
 

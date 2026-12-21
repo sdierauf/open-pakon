@@ -1,0 +1,420 @@
+import Foundation
+import CoreGraphics
+import ImageIO
+import Combine
+import PakonProto
+@preconcurrency import PakonImage
+import PakonImageVision
+import PakonImageLabDirector
+import PakonScan
+import PakonSidecar
+
+
+@MainActor
+extension RollManager {
+    // MARK: - Undo / Redo
+
+    func currentFrameSnapshot() -> FrameUndoSnapshot {
+        FrameUndoSnapshot(boxes: boxes, frameEdits: frameEdits, selectedBoxIndex: selectedBoxIndex)
+    }
+
+    func currentAdjustSnapshot() -> AdjustUndoSnapshot {
+        AdjustUndoSnapshot(frameEdits: frameEdits, colourLock: colourLock, colorEngine: engine, anchorBlackPoint: blackPoint)
+    }
+
+    public func recordFrameUndoSnapshot() {
+        pushFrameUndoSnapshot()
+    }
+
+    func pushFrameUndoSnapshot() {
+        let snap = currentFrameSnapshot()
+        if frameUndoStack.count >= Self.maxUndoDepth {
+            frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        frameUndoStack.append(snap)
+        frameRedoStack.removeAll()
+        syncUndoAvailability()
+    }
+
+    func pushAdjustUndo(_ snap: AdjustUndoSnapshot) {
+        if adjustUndoStack.count >= Self.maxUndoDepth {
+            adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        adjustUndoStack.append(snap)
+        adjustRedoStack.removeAll()
+        syncUndoAvailability()
+    }
+
+    public func beginContinuousEdit() {
+        if continuousEditDepth == 0 {
+            pendingContinuousAdjustSnapshot = currentAdjustSnapshot()
+        }
+        continuousEditDepth += 1
+    }
+
+    public func commitContinuousEdit() {
+        guard continuousEditDepth > 0 else { return }
+        continuousEditDepth -= 1
+        if continuousEditDepth == 0, let pre = pendingContinuousAdjustSnapshot {
+            pendingContinuousAdjustSnapshot = nil
+            if pre != currentAdjustSnapshot() {
+                pushAdjustUndo(pre)
+            }
+        }
+    }
+
+    public func undoFrames() {
+        guard let snap = frameUndoStack.popLast() else { return }
+        let redoSnap = currentFrameSnapshot()
+        if frameRedoStack.count >= Self.maxUndoDepth {
+            frameRedoStack.removeFirst(frameRedoStack.count - Self.maxUndoDepth + 1)
+        }
+        frameRedoStack.append(redoSnap)
+        applyFrameSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    public func redoFrames() {
+        guard let snap = frameRedoStack.popLast() else { return }
+        let undoSnap = currentFrameSnapshot()
+        if frameUndoStack.count >= Self.maxUndoDepth {
+            frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        frameUndoStack.append(undoSnap)
+        applyFrameSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    func applyFrameSnapshot(_ snap: FrameUndoSnapshot) {
+        isRestoringEdits = true
+        boxes = snap.boxes
+        frameEdits = Self.resizedEdits(snap.frameEdits, toCount: snap.boxes.count)
+        isRestoringEdits = false
+
+        isSyncingBoxSelection = true
+        if let idx = snap.selectedBoxIndex, boxes.indices.contains(idx) {
+            selectedBoxIndex = idx
+            selectedBoxID = boxes[idx].id
+        } else if !boxes.isEmpty {
+            selectedBoxIndex = 0
+            selectedBoxID = boxes[0].id
+        } else {
+            selectedBoxIndex = nil
+            selectedBoxID = nil
+        }
+        isSyncingBoxSelection = false
+
+        let validSel = Set(selectedFrameIndices.filter { boxes.indices.contains($0) })
+        if validSel.isEmpty {
+            selectedFrameIndices = boxes.isEmpty ? [] : [selectedBoxIndex ?? 0]
+        } else {
+            selectedFrameIndices = validSel
+        }
+        if let p = primarySelectedFrameIndex, !boxes.indices.contains(p) {
+            primarySelectedFrameIndex = selectedFrameIndices.sorted().first
+        }
+
+        boxesDirty = true
+        previewer = nil
+        previewerSignature = nil
+        adjustImages = [:]
+        originalAdjustImages = [:]
+        dirtyPreviewIndices.removeAll()
+        inFlightDirtyIndices.removeAll()
+        focusedPreviewRequest = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
+        _ = visualsGen.next()
+        _ = loupeGen.next()
+        _ = eyedropperGen.next()
+        resetAutoGradeSessionState()
+        persistBoxes()
+        scheduleSidecarEditsSave()
+    }
+
+    public func undoAdjust() {
+        guard let snap = adjustUndoStack.popLast() else { return }
+        let redoSnap = currentAdjustSnapshot()
+        if adjustRedoStack.count >= Self.maxUndoDepth {
+            adjustRedoStack.removeFirst(adjustRedoStack.count - Self.maxUndoDepth + 1)
+        }
+        adjustRedoStack.append(redoSnap)
+        applyAdjustSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    public func redoAdjust() {
+        guard let snap = adjustRedoStack.popLast() else { return }
+        let undoSnap = currentAdjustSnapshot()
+        if adjustUndoStack.count >= Self.maxUndoDepth {
+            adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
+        }
+        adjustUndoStack.append(undoSnap)
+        applyAdjustSnapshot(snap)
+        syncUndoAvailability()
+    }
+
+    func applyAdjustSnapshot(_ snap: AdjustUndoSnapshot) {
+        let needsRebuild = (engine != snap.colorEngine || blackPoint != snap.anchorBlackPoint)
+        let lockChanged = (colourLock != snap.colourLock)
+
+        isApplyingUndoRedo = true
+        isApplyingInferredSelection = true
+        isRestoringEdits = true
+        frameEdits = Self.resizedEdits(snap.frameEdits, toCount: boxes.count)
+        colourLock = snap.colourLock
+        engine = snap.colorEngine
+        blackPoint = snap.anchorBlackPoint
+        isRestoringEdits = false
+        isApplyingInferredSelection = false
+        isApplyingUndoRedo = false
+
+        originalAdjustImages = [:]
+        _ = originalGen.next()
+        scheduleSidecarEditsSave()
+
+        if needsRebuild {
+            previewer = nil
+            previewerSignature = nil
+            adjustImages = [:]
+            dirtyPreviewIndices.removeAll()
+            inFlightDirtyIndices.removeAll()
+            focusedPreviewRequest = nil
+            _ = previewGen.next()
+        } else {
+            if lockChanged {
+                previewer?.setColourLock(colourLock)
+            }
+            if previewer != nil {
+                refreshAllPreviews()
+                if showOriginal {
+                    ensureOriginalPreviewsLoaded()
+                }
+            }
+        }
+    }
+
+    // MARK: - Copy / Paste Grade & Multi-Selection Adjust Helpers
+
+    public func copyGradeFromSelection() {
+        let valid = selectedFrameIndices.filter { $0 >= 0 && $0 < frameEdits.count }.sorted()
+        guard let idx = (primarySelectedFrameIndex.flatMap { valid.contains($0) ? $0 : nil }) ?? valid.first else { return }
+        let edit = frameEdits[idx]
+        copiedGrade = GradeClipboard(adjust: edit.adjust, orient: edit.orient, skip: edit.skip)
+    }
+
+    public func pasteGradeToSelection(colourOnly: Bool = false) {
+        guard let clip = copiedGrade, !selectedFrameIndices.isEmpty else { return }
+        applyEditToSelection { edit in
+            edit.adjust = clip.adjust
+            if !colourOnly {
+                edit.orient = clip.orient
+                edit.skip = clip.skip
+            }
+        }
+    }
+
+    public func selectionFieldState(for field: AdjustField) -> SelectionValueState {
+        let valid = selectedFrameIndices.filter { $0 >= 0 && $0 < frameEdits.count }.sorted()
+        guard !valid.isEmpty else {
+            return .uniform(AdjustFieldOps.defaultValue(for: field))
+        }
+        let primary = (primarySelectedFrameIndex.flatMap { valid.contains($0) ? $0 : nil }) ?? valid[0]
+        let primaryVal = AdjustFieldOps.value(for: field, in: frameEdits[primary])
+        let allSame = valid.allSatisfy { AdjustFieldOps.value(for: field, in: frameEdits[$0]) == primaryVal }
+        return allSame ? .uniform(primaryVal) : .mixed(primary: primaryVal)
+    }
+
+    public func nudgeSelectedFrames(field: AdjustField, delta: Int) {
+        guard delta != 0 else { return }
+        applyEditToSelection { edit in
+            AdjustFieldOps.nudge(field, by: delta, in: &edit)
+        }
+    }
+
+    public func resetSelectedField(_ field: AdjustField) {
+        applyEditToSelection { edit in
+            AdjustFieldOps.reset(field, in: &edit)
+        }
+    }
+
+    public func selectionHasActiveColor(in zone: ColorBalanceZone) -> Bool {
+        let f = zone.fields
+        let valid = selectedFrameIndices.filter { $0 >= 0 && $0 < frameEdits.count }
+        return valid.contains { idx in
+            let edit = frameEdits[idx]
+            return AdjustFieldOps.value(for: f.cyan, in: edit) != 0
+                || AdjustFieldOps.value(for: f.magenta, in: edit) != 0
+                || AdjustFieldOps.value(for: f.yellow, in: edit) != 0
+        }
+    }
+
+    public func resetSelectedColorZone(_ zone: ColorBalanceZone) {
+        let f = zone.fields
+        applyEditToSelection { edit in
+            AdjustFieldOps.setValue(0, for: f.cyan, in: &edit)
+            AdjustFieldOps.setValue(0, for: f.magenta, in: &edit)
+            AdjustFieldOps.setValue(0, for: f.yellow, in: &edit)
+        }
+    }
+
+    // MARK: - Histogram & Neutral WB Eyedropper
+
+    nonisolated public static func computeHistogram(from img: ImageU8) -> HistogramData {
+        let totalPx = img.rows * img.cols
+        guard totalPx > 0 else { return HistogramData() }
+        let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
+        guard let stats = ImageVisuals.computeHistogram(from: img, stride: strideStep) else {
+            return HistogramData()
+        }
+        var peak = 1
+        for i in 0..<64 {
+            peak = max(peak, stats.r[i], stats.g[i], stats.b[i], stats.luma[i])
+        }
+        let invPeak = 1.0 / Float(peak)
+        return HistogramData(
+            r: stats.r.map { Float($0) * invPeak },
+            g: stats.g.map { Float($0) * invPeak },
+            b: stats.b.map { Float($0) * invPeak },
+            luma: stats.luma.map { Float($0) * invPeak },
+            clippedLowPct: stats.shadowClipPct,
+            clippedHighPct: stats.highlightClipPct
+        )
+    }
+
+    nonisolated public static func makeClippingOverlay(from img: ImageU8) -> CGImage? {
+        guard let overlay = ImageVisuals.makeClippingOverlayRGBA(from: img) else { return nil }
+        let data = Data(overlay.data) as CFData
+        guard let provider = CGDataProvider(data: data) else { return nil }
+        return CGImage(
+            width: overlay.cols,
+            height: overlay.rows,
+            bitsPerComponent: 8,
+            bitsPerPixel: 32,
+            bytesPerRow: overlay.cols * 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider: provider,
+            decode: nil,
+            shouldInterpolate: false,
+            intent: .defaultIntent
+        )
+    }
+
+    public func cancelActiveVisuals() {
+        _ = visualsGen.next()
+    }
+
+    public func requestActiveVisuals(
+        image cg: CGImage?,
+        computeHistogram needHistogram: Bool,
+        computeClipping needClipping: Bool,
+        completion: @escaping @MainActor (HistogramData?, CGImage?) -> Void
+    ) {
+        let counter = visualsGen
+        let gen = counter.next()
+        let sessionGen = rollSessionGen
+        guard let cg, needHistogram || needClipping else { return }
+
+        previewQueue.async { [weak self] in
+            guard counter.current() == gen else { return }
+            guard let u8 = Self.imageU8(from: cg, maxSide: needClipping ? 1200 : 640) else {
+                DispatchQueue.main.async {
+                    MainActor.assumeIsolated {
+                        guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                        completion(needHistogram ? HistogramData() : nil, nil)
+                    }
+                }
+                return
+            }
+            guard counter.current() == gen else { return }
+            let hist = needHistogram ? Self.computeHistogram(from: u8) : nil
+            guard counter.current() == gen else { return }
+            let clip = needClipping ? Self.makeClippingOverlay(from: u8) : nil
+            guard counter.current() == gen else { return }
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                    completion(hist, clip)
+                }
+            }
+        }
+    }
+
+    public func applyNeutralEyedropper(normalizedPoint: CGPoint, for index: Int) {
+        guard let prev = previewer, boxes.indices.contains(index) else { return }
+        let sessionGen = rollSessionGen
+        let counter = eyedropperGen
+        let gen = counter.next()
+        let expectedBox = boxes[index]
+        let crop = makeFrameCrop(at: index)
+        let useIce = effectivePreviewICE
+        let nx = min(max(Double(normalizedPoint.x), 0.0), 1.0)
+        let ny = min(max(Double(normalizedPoint.y), 0.0), 1.0)
+
+        previewQueue.async { [weak self] in
+            guard counter.current() == gen else { return }
+            guard let img = try? prev.frameImageU8(index: index, size: "big", crop: crop, original: false, icePreview: useIce),
+                  img.rows > 0, img.cols > 0, img.channels >= 3 else {
+                return
+            }
+            guard counter.current() == gen else { return }
+
+            let cx = min(max(Int((nx * Double(img.cols)).rounded(.down)), 0), img.cols - 1)
+            let cy = min(max(Int((ny * Double(img.rows)).rounded(.down)), 0), img.rows - 1)
+
+            let y0 = max(0, cy - 2), y1 = min(img.rows - 1, cy + 2)
+            let x0 = max(0, cx - 2), x1 = min(img.cols - 1, cx + 2)
+            var sumR = 0.0, sumG = 0.0, sumB = 0.0
+            var count = 0
+            for y in y0...y1 {
+                for x in x0...x1 {
+                    sumR += Double(img[y, x, 0])
+                    sumG += Double(img[y, x, 1])
+                    sumB += Double(img[y, x, 2])
+                    count += 1
+                }
+            }
+            guard count > 0 else { return }
+
+            let mr = max(sumR / Double(count), 1.0)
+            let mg = max(sumG / Double(count), 1.0)
+            let mb = max(sumB / Double(count), 1.0)
+
+            let lr = 2.2 * log10(mr / 255.0)
+            let lg = 2.2 * log10(mg / 255.0)
+            let lb = 2.2 * log10(mb / 255.0)
+            let lMean = (lr + lg + lb) / 3.0
+
+            let scale = 500.0
+            let dR = Int32(((lMean - lr) * scale).rounded())
+            let dG = Int32(((lMean - lg) * scale).rounded())
+            let dB = Int32(((lMean - lb) * scale).rounded())
+            guard dR != 0 || dG != 0 || dB != 0 else { return }
+
+            DispatchQueue.main.async {
+                MainActor.assumeIsolated {
+                    guard let self,
+                          self.rollSessionGen == sessionGen,
+                          counter.current() == gen,
+                          self.previewer === prev,
+                          self.boxes.indices.contains(index),
+                          self.boxes[index] == expectedBox else {
+                        return
+                    }
+                    if !self.selectedFrameIndices.contains(index) {
+                        self.selectedFrameIndices = [index]
+                        self.primarySelectedFrameIndex = index
+                    }
+                    self.applyEditToSelection { edit in
+                        edit.adjust.red = min(max(edit.adjust.red + dR, -500), 500)
+                        edit.adjust.green = min(max(edit.adjust.green + dG, -500), 500)
+                        edit.adjust.blue = min(max(edit.adjust.blue + dB, -500), 500)
+                    }
+                }
+            }
+        }
+    }
+
+
+}

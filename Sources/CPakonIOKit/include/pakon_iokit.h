@@ -51,6 +51,8 @@ pakon_usb_status_t pakon_usb_open(
 );
 
 void pakon_usb_close(pakon_usb_handle_t *h);
+void pakon_usb_retain(pakon_usb_handle_t *h);
+void pakon_usb_release(pakon_usb_handle_t *h);
 
 bool pakon_usb_has_image_pipe(const pakon_usb_handle_t *h);
 uint16_t pakon_usb_max_packet_size(const pakon_usb_handle_t *h, uint8_t ep);

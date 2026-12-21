@@ -1,7 +1,7 @@
 import Foundation
 import simd
-import Vision
 import PakonImageCore
+import PakonImageContracts
 
 /// Clusters roll frames into lighting sessions using illuminant vector, exposure EV shift,
 /// and optional Vision `VNFeaturePrintObservation` distance or cosine embedding fallback.
@@ -41,25 +41,36 @@ public enum RollSessionGraph {
         public var medianCCTBySession: [Int: Double]
     }
 
-    /// Computes normalized visual feature distance if both nodes carry compatible Vision feature prints or embeddings.
-    private static func visualDistance(_ a: AutoGrade.SemanticFrameContext?, _ b: AutoGrade.SemanticFrameContext?) -> Double? {
+    /// Optional injected visual feature-print distance provider (installed by `PakonImageVision`
+    /// so `PakonImageAutoGrade` remains completely free of `Vision`).
+    public typealias FeatureDistanceProvider = @Sendable (Data, Data) -> Double?
+    private static let providerLock = NSLock()
+    private static var _featureDistanceProvider: FeatureDistanceProvider?
+    public static var featureDistanceProvider: FeatureDistanceProvider? {
+        get {
+            providerLock.lock()
+            defer { providerLock.unlock() }
+            return _featureDistanceProvider
+        }
+        set {
+            providerLock.lock()
+            _featureDistanceProvider = newValue
+            providerLock.unlock()
+        }
+    }
+
+    /// Computes normalized visual feature distance if both nodes carry compatible feature prints or embeddings.
+    private static func visualDistance(
+        _ a: AutoGrade.SemanticFrameContext?,
+        _ b: AutoGrade.SemanticFrameContext?,
+        provider: FeatureDistanceProvider?
+    ) -> Double? {
         guard let sa = a, let sb = b else { return nil }
-        if let da = sa.featurePrintData, let db = sb.featurePrintData, !da.isEmpty, !db.isEmpty {
-            if let visionDist = VisionSemanticsAnalyzer.featurePrintDistance(between: da, and: db),
-               visionDist.isFinite {
-                return max(visionDist, 0.0)
-            }
-            if let oa = decodeFeaturePrint(da), let ob = decodeFeaturePrint(db) {
-                var dist: Float = 0
-                do {
-                    try oa.computeDistance(&dist, to: ob)
-                    if dist.isFinite {
-                        return Double(max(dist, 0.0))
-                    }
-                } catch {
-                    // Fall through to embedding cosine distance
-                }
-            }
+        if let da = sa.featurePrintData, let db = sb.featurePrintData, !da.isEmpty, !db.isEmpty,
+           let provider = provider ?? featureDistanceProvider,
+           let visionDist = provider(da, db),
+           visionDist.isFinite {
+            return max(visionDist, 0.0)
         }
         if let ea = sa.sessionEmbedding, let eb = sb.sessionEmbedding, !ea.isEmpty, ea.count == eb.count {
             var dot = 0.0, na = 0.0, nb = 0.0
@@ -78,21 +89,14 @@ public enum RollSessionGraph {
         return nil
     }
 
-    private static func decodeFeaturePrint(_ data: Data) -> VNFeaturePrintObservation? {
-        do {
-            return try NSKeyedUnarchiver.unarchivedObject(ofClass: VNFeaturePrintObservation.self, from: data)
-        } catch {
-            return nil
-        }
-    }
-
     private static func nodeDistance(
         _ a: FrameNode,
         _ b: FrameNode,
-        isGrey: Bool
+        isGrey: Bool,
+        provider: FeatureDistanceProvider?
     ) -> (distance: Double, hardSplit: Bool) {
         let evDist = abs(a.evShift - b.evShift)
-        let visDist = visualDistance(a.semantic, b.semantic)
+        let visDist = visualDistance(a.semantic, b.semantic, provider: provider)
 
         if isGrey {
             var d = evDist / 1.35
@@ -155,7 +159,8 @@ public enum RollSessionGraph {
         nodes: [FrameNode],
         isGrey: Bool = false,
         enabled: Bool = true,
-        anchorFrameIndices: [Int] = []
+        anchorFrameIndices: [Int] = [],
+        featureDistance: FeatureDistanceProvider? = nil
     ) -> GraphResult {
         guard !nodes.isEmpty else {
             return GraphResult(
@@ -186,7 +191,7 @@ public enum RollSessionGraph {
                 var bestDist = Double.infinity
                 for (ci, cluster) in rawClusters.enumerated() {
                     let rep = cluster[repIndices[ci]]
-                    let (d, hard) = nodeDistance(node, rep, isGrey: isGrey)
+                    let (d, hard) = nodeDistance(node, rep, isGrey: isGrey, provider: featureDistance)
                     if hard || d > threshold { continue }
                     // Also guard against drifting away from cluster average illuminant
                     if !isGrey {
@@ -234,7 +239,7 @@ public enum RollSessionGraph {
                     var bestCi = -1
                     var bestD = Double.infinity
                     for (ci, cNode) in centers.enumerated() {
-                        let (d, hard) = nodeDistance(node, cNode, isGrey: isGrey)
+                        let (d, hard) = nodeDistance(node, cNode, isGrey: isGrey, provider: featureDistance)
                         if hard { continue }
                         if d < bestD {
                             bestD = d

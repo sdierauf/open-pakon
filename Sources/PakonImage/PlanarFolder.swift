@@ -207,14 +207,14 @@ public enum PlanarFolder {
         if film.isGrey {
             let greyLut = Colour.cachedC41Lut
             let m = Colour.psi24NegMatrixDefault()
-            let t = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+            let t = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
             let pos = Colour.renderOem(rgb: small, matrix: m, lut: greyLut, table: t, grey: true)
             previewRGB = Output.toU8(.rgb(pos))
         } else if film == .slide {
             previewRGB = Output.toU8(.rgb(small))
         } else {
             let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
-            let rpd = try Table3D.fromU8(n: 52, bytes: PakonImageResources.loadData("rpd.srgb52.u8"))
+            let rpd = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
             previewRGB = Fallback.renderJpeg(rgb: inv, rpdTable: rpd)
         }
         try Output.writeJpeg(url: previewFile, img: Output.previewStrip(previewRGB), quality: 85, film: nil)

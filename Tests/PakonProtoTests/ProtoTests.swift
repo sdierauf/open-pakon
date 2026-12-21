@@ -1,15 +1,11 @@
 import Foundation
 import Testing
+import PakonTestFixtures
 @testable import PakonProto
 
 @Suite("Proto")
 struct ProtoTests {
-    private var repoRoot: URL {
-        URL(fileURLWithPath: #filePath)
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-            .deletingLastPathComponent()
-    }
+    private var repoRoot: URL { TestFixtures.repoRoot }
 
     private func unhex(_ s: String) -> [UInt8] {
         let chars = Array(s.utf8)

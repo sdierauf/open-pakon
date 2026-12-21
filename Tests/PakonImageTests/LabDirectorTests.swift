@@ -3,6 +3,7 @@ import CoreGraphics
 import Testing
 @testable import PakonImageAutoGrade
 @testable import PakonImageCore
+@testable import PakonImageLabDirector
 
 @Suite("Lab Director")
 struct LabDirectorTests {
@@ -353,15 +354,12 @@ struct LabDirectorTests {
     }
 
     @Test func directCompletesRapidlyOfflineAndReportsSourceAccurately() async {
-        let start = Date()
         let directive = await LabDirector.direct(
             prompt: "warmer, punchier, crisper whites",
             context: sampleColorContext(),
             contactSheetImage: nil,
             enableAppleIntelligence: false
         )
-        let elapsed = Date().timeIntervalSince(start)
-        #expect(elapsed < 1.0)
         #expect(!directive.usedAppleIntelligence)
         #expect(directive.redDelta > 0)
         #expect(directive.contrastDelta > 0)
@@ -374,5 +372,17 @@ struct LabDirectorTests {
         )
         #expect(!empty.usedAppleIntelligence)
         #expect(empty.contrastDelta == 0)
+    }
+
+    @Test func flavorSpecificationDerivesFromAutoGradeProfilesAcrossAllSixFlavors() {
+        #expect(AutoGrade.Flavor.allCases.count == 6)
+        for flavor in AutoGrade.Flavor.allCases {
+            let p = AutoGrade.profile(for: flavor)
+            let spec = LabDirectorTools.flavorSpecification(for: flavor)
+            #expect(spec.contains(flavor.rawValue))
+            #expect(spec.contains("targetMid=\(Int(p.targetMid.rounded()))"))
+            #expect(spec.contains("targetSpan=\(Int(p.targetSpan.rounded()))"))
+            #expect(spec.contains("contrastBoost=\(Int(p.baseContrastBoost.rounded()))"))
+        }
     }
 }

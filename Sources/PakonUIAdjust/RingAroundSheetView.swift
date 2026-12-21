@@ -4,11 +4,14 @@ import PakonImage
 import PakonUITheme
 
 public struct RingAroundSheetView: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var autoGrade: AutoGradeStore
     private let frameIndex: Int?
 
     public init(roll: RollManager, frameIndex: Int? = nil) {
         self._roll = ObservedObject(wrappedValue: roll)
+        self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
         self.frameIndex = frameIndex
     }
 
@@ -23,26 +26,26 @@ public struct RingAroundSheetView: View {
     public var body: some View {
         VStack(spacing: 0) {
             headerBar
-            Divider().background(BrutalTheme.border)
+            Divider().background(palette.border)
 
             Group {
-                if roll.isGeneratingRingAround && roll.ringAroundCandidates.isEmpty {
+                if autoGrade.isGeneratingRingAround && autoGrade.ringAroundCandidates.isEmpty {
                     loadingState
-                } else if roll.ringAroundCandidates.isEmpty {
+                } else if autoGrade.ringAroundCandidates.isEmpty {
                     emptyState
                 } else {
                     candidateGrid
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(BrutalTheme.paper)
+            .background(palette.paper)
 
-            Divider().background(BrutalTheme.border)
+            Divider().background(palette.border)
             footerBar
         }
         .frame(minWidth: 760, idealWidth: 920, minHeight: 520, idealHeight: 640)
-        .background(BrutalTheme.paper)
-        .preferredColorScheme(BrutalTheme.isDark ? .dark : .light)
+        .background(palette.paper)
+        .preferredColorScheme(palette.isDark ? .dark : .light)
     }
 
     private var headerBar: some View {
@@ -52,26 +55,26 @@ public struct RingAroundSheetView: View {
                     Text("RING-AROUND CONTACT PROOF")
                         .font(.system(size: 13, weight: .black, design: .monospaced))
                         .tracking(0.8)
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                     if let frameIndex {
-                        badge("FRAME #\(frameIndex + 1)", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
+                        badge("FRAME #\(frameIndex + 1)", bg: palette.accent, fg: palette.accentInk)
                     }
-                    badge(AutoGradeUIHelpers.ringAroundShortcutLabel, bg: BrutalTheme.surface2, fg: BrutalTheme.muted)
+                    badge(AutoGradeUIHelpers.ringAroundShortcutLabel, bg: palette.surface2, fg: palette.muted)
                 }
                 Text("Compare candidate looks side-by-side. Click a proof to apply to the current frame, or apply across your selection.")
                     .font(.system(size: 11))
-                    .foregroundColor(BrutalTheme.muted)
+                    .foregroundColor(palette.muted)
             }
 
             Spacer()
 
-            if roll.isGeneratingRingAround && !roll.ringAroundCandidates.isEmpty {
+            if autoGrade.isGeneratingRingAround && !autoGrade.ringAroundCandidates.isEmpty {
                 HStack(spacing: 6) {
                     ProgressView()
                         .controlSize(.small)
                     Text("Rendering…")
                         .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                 }
             }
 
@@ -82,7 +85,7 @@ public struct RingAroundSheetView: View {
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
     }
 
     private var loadingState: some View {
@@ -91,7 +94,7 @@ public struct RingAroundSheetView: View {
                 .controlSize(.regular)
             Text("Generating Ring-Around proofs…")
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -100,13 +103,13 @@ public struct RingAroundSheetView: View {
         VStack(spacing: 12) {
             Image(systemName: "square.grid.3x2")
                 .font(.system(size: 28, weight: .semibold))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
             Text("No Ring-Around candidates available yet.")
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
             Text("Select a graded frame with an active previewer to compare lab flavors, Lab Look DNA, and B&W grades.")
                 .font(.system(size: 11))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
                 .multilineTextAlignment(.center)
                 .frame(maxWidth: 420)
         }
@@ -120,7 +123,7 @@ public struct RingAroundSheetView: View {
                 columns: [GridItem(.adaptive(minimum: 240, maximum: 320), spacing: 14)],
                 spacing: 14
             ) {
-                ForEach(roll.ringAroundCandidates) { candidate in
+                ForEach(autoGrade.ringAroundCandidates) { candidate in
                     candidateCard(candidate)
                 }
             }
@@ -144,7 +147,7 @@ public struct RingAroundSheetView: View {
                         .padding(6)
                 } else {
                     VStack(spacing: 6) {
-                        if roll.isGeneratingRingAround {
+                        if autoGrade.isGeneratingRingAround {
                             ProgressView()
                                 .colorScheme(.dark)
                                 .controlSize(.small)
@@ -153,7 +156,7 @@ public struct RingAroundSheetView: View {
                                 .font(.system(size: 20, weight: .medium))
                                 .foregroundColor(Color(white: 0.58))
                         }
-                        Text(roll.isGeneratingRingAround ? "RENDERING" : "PREVIEW UNAVAILABLE")
+                        Text(autoGrade.isGeneratingRingAround ? "RENDERING" : "PREVIEW UNAVAILABLE")
                             .font(.system(size: 9, weight: .bold, design: .monospaced))
                             .foregroundColor(Color(white: 0.68))
                     }
@@ -161,14 +164,14 @@ public struct RingAroundSheetView: View {
                 }
 
                 if isBaseline {
-                    badge("CURRENT", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
+                    badge("CURRENT", bg: palette.accent, fg: palette.accentInk)
                         .padding(6)
                 }
             }
             .aspectRatio(3.0 / 2.0, contentMode: .fit)
             .overlay(
                 Rectangle()
-                    .stroke(isBaseline ? BrutalTheme.accent : BrutalTheme.border, lineWidth: isBaseline ? 2 : 1.5)
+                    .stroke(isBaseline ? palette.accent : palette.border, lineWidth: isBaseline ? 2 : 1.5)
             )
             .contentShape(Rectangle())
             .onTapGesture {
@@ -178,13 +181,13 @@ public struct RingAroundSheetView: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(candidate.title)
                     .font(.system(size: 11.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                     .lineLimit(1)
 
                 if !candidate.subtitle.isEmpty {
                     Text(candidate.subtitle)
                         .font(.system(size: 10))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -193,13 +196,13 @@ public struct RingAroundSheetView: View {
             // Metadata badges
             HStack(spacing: 4) {
                 if let flavor = candidate.flavor {
-                    badge(flavor.menuDisplayName, bg: BrutalTheme.surface2, fg: BrutalTheme.ink)
+                    badge(flavor.menuDisplayName, bg: palette.surface2, fg: palette.ink)
                 }
                 if let labLook = candidate.labLook, labLook != .none {
-                    badge(labLook.displayName, bg: BrutalTheme.surface2, fg: BrutalTheme.ink)
+                    badge(labLook.displayName, bg: palette.surface2, fg: palette.ink)
                 }
                 if let bwGrade = candidate.bwGrade {
-                    badge(bwGrade.displayName, bg: BrutalTheme.surface2, fg: BrutalTheme.ink)
+                    badge(bwGrade.displayName, bg: palette.surface2, fg: palette.ink)
                 }
                 Spacer(minLength: 0)
             }
@@ -210,13 +213,13 @@ public struct RingAroundSheetView: View {
                 } label: {
                     Text(isBaseline ? "Keep Baseline" : "Apply")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(isBaseline ? BrutalTheme.ink : BrutalTheme.accentInk)
+                        .foregroundColor(isBaseline ? palette.ink : palette.accentInk)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 5)
-                        .background(isBaseline ? BrutalTheme.surface2 : BrutalTheme.accent)
+                        .background(isBaseline ? palette.surface2 : palette.accent)
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
-                                .stroke(BrutalTheme.border, lineWidth: 1.5)
+                                .stroke(palette.border, lineWidth: 1.5)
                         )
                         .contentShape(Rectangle())
                 }
@@ -227,15 +230,15 @@ public struct RingAroundSheetView: View {
                 } label: {
                     Text(canApplyToSelection ? "Apply to Selection (\(selectionCount))" : "Apply to Selection")
                         .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
-                        .foregroundColor(canApplyToSelection ? BrutalTheme.ink : BrutalTheme.muted)
+                        .foregroundColor(canApplyToSelection ? palette.ink : palette.muted)
                         .lineLimit(1)
                         .minimumScaleFactor(0.8)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 5)
-                        .background(BrutalTheme.surface2)
+                        .background(palette.surface2)
                         .overlay(
                             RoundedRectangle(cornerRadius: 3)
-                                .stroke(canApplyToSelection ? BrutalTheme.border : BrutalTheme.tab, lineWidth: 1)
+                                .stroke(canApplyToSelection ? palette.border : palette.tab, lineWidth: 1)
                         )
                         .contentShape(Rectangle())
                 }
@@ -244,33 +247,33 @@ public struct RingAroundSheetView: View {
             }
         }
         .padding(10)
-        .background(BrutalTheme.surface)
+        .background(palette.surface)
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(isBaseline ? BrutalTheme.accent : BrutalTheme.border, lineWidth: isBaseline ? 2.5 : BrutalTheme.borderWidth)
+                .stroke(isBaseline ? palette.accent : palette.border, lineWidth: isBaseline ? 2.5 : BrutalTheme.borderWidth)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(BrutalTheme.shadow)
+                .fill(palette.shadow)
                 .offset(x: isBaseline ? 3 : 2, y: isBaseline ? 3 : 2)
         )
     }
 
     private var footerBar: some View {
         HStack {
-            Text("\(roll.ringAroundCandidates.count) candidate\(roll.ringAroundCandidates.count == 1 ? "" : "s")")
+            Text("\(autoGrade.ringAroundCandidates.count) candidate\(autoGrade.ringAroundCandidates.count == 1 ? "" : "s")")
                 .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
             Spacer()
             if selectionCount > 1 {
                 Text("\(selectionCount) frames selected")
                     .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
             }
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
     }
 
     private func badge(_ text: String, bg: Color, fg: Color) -> some View {
@@ -283,7 +286,7 @@ public struct RingAroundSheetView: View {
             .background(bg)
             .overlay(
                 RoundedRectangle(cornerRadius: 2)
-                    .stroke(BrutalTheme.border, lineWidth: 1)
+                    .stroke(palette.border, lineWidth: 1)
             )
     }
 }

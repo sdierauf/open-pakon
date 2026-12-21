@@ -1,106 +1,14 @@
 import Foundation
 import CoreGraphics
 @preconcurrency import PakonImage
+import PakonImageVision
+import PakonImageLabDirector
 import PakonCoreBase
-
-private final class AutoGradeAuxCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: UInt64 = 0
-
-    func next() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        value &+= 1
-        return value
-    }
-
-    func current() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
-    }
-}
-
-private enum TasteStoreRegistry {
-    private static let lock = NSLock()
-    private static var stores: [URL: TasteProfileStore] = [:]
-
-    static func store(for paths: AppPaths) -> TasteProfileStore {
-        let key = paths.appSupportDir.standardizedFileURL
-        lock.lock()
-        defer { lock.unlock() }
-        if let existing = stores[key] {
-            return existing
-        }
-        let created = TasteProfileStore(paths: paths)
-        stores[key] = created
-        return created
-    }
-}
-
-private enum RingAroundCoordinator {
-    static let counter = AutoGradeAuxCounter()
-    private static let lock = NSLock()
-    private static var targetIndices: [ObjectIdentifier: Int] = [:]
-
-    static func setTargetIndex(_ index: Int?, for owner: AnyObject) {
-        lock.lock()
-        defer { lock.unlock() }
-        let key = ObjectIdentifier(owner)
-        if let index {
-            targetIndices[key] = index
-        } else {
-            targetIndices.removeValue(forKey: key)
-        }
-    }
-
-    static func targetIndex(for owner: AnyObject) -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        return targetIndices[ObjectIdentifier(owner)]
-    }
-}
-
-private enum LabDirectorCoordinator {
-    struct CachedMetrics: Sendable {
-        var sessionGen: UInt64
-        var statsByFrame: [Int: AutoGrade.FrameStats]
-        var aestheticsByFrame: [Int: Double]
-        var faceFrameCount: Int
-    }
-
-    static let counter = AutoGradeAuxCounter()
-    private static let lock = NSLock()
-    private static var cache: [ObjectIdentifier: CachedMetrics] = [:]
-
-    static func store(_ metrics: CachedMetrics, for owner: AnyObject) {
-        lock.lock()
-        defer { lock.unlock() }
-        cache[ObjectIdentifier(owner)] = metrics
-    }
-
-    static func metrics(for owner: AnyObject, sessionGen: UInt64) -> CachedMetrics? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let found = cache[ObjectIdentifier(owner)], found.sessionGen == sessionGen else {
-            return nil
-        }
-        return found
-    }
-}
-
-private enum TapSegmentCoordinator {
-    static let counter = AutoGradeAuxCounter()
-}
-
-private enum AutoOrientCoordinator {
-    static let counter = AutoGradeAuxCounter()
-}
 
 @MainActor
 extension RollManager {
     private var tasteStore: TasteProfileStore {
-        TasteStoreRegistry.store(for: paths)
+        autoGrade.tasteStore
     }
 
     public func autoGradeSelectedFrames(
@@ -110,7 +18,7 @@ extension RollManager {
         bwGrade: BWGrade? = nil,
         onComplete: (() -> Void)? = nil
     ) {
-        guard !isAutoGrading, !isBusy, let prev = previewer, !boxes.isEmpty else {
+        guard !autoGrade.isAutoGrading, !isBusy, let prev = previewer, !boxes.isEmpty else {
             return
         }
         let indices = selectedFrameIndices
@@ -118,18 +26,18 @@ extension RollManager {
             .sorted()
         guard !indices.isEmpty else { return }
 
-        let activeFlavor = flavor ?? autoGradeFlavor
-        let activeScope = scope ?? autoGradeScope
-        let activeMood = moodMode ?? autoGradeMoodMode
-        let activeBWGrade = bwGrade ?? autoGradeBWGrade
-        if autoGradeFlavor != activeFlavor { autoGradeFlavor = activeFlavor }
-        if autoGradeScope != activeScope { autoGradeScope = activeScope }
-        if autoGradeMoodMode != activeMood { autoGradeMoodMode = activeMood }
-        if autoGradeBWGrade != activeBWGrade { autoGradeBWGrade = activeBWGrade }
+        let activeFlavor = flavor ?? autoGrade.flavor
+        let activeScope = scope ?? autoGrade.scope
+        let activeMood = moodMode ?? autoGrade.moodMode
+        let activeBWGrade = bwGrade ?? autoGrade.bwGrade
+        if autoGrade.flavor != activeFlavor { autoGrade.flavor = activeFlavor }
+        if autoGrade.scope != activeScope { autoGrade.scope = activeScope }
+        if autoGrade.moodMode != activeMood { autoGrade.moodMode = activeMood }
+        if autoGrade.bwGrade != activeBWGrade { autoGrade.bwGrade = activeBWGrade }
 
-        let useVision = autoGradeUseVision
-        let enableLabLookDNA = autoGradeEnableLabLookDNA
-        let personalTasteEnabled = autoGradePersonalTasteEnabled
+        let useVision = autoGrade.useVision
+        let enableLabLookDNA = autoGrade.enableLabLookDNA
+        let personalTasteEnabled = autoGrade.personalTasteEnabled
         let isGrey = film.isGrey
         let isSlide = (film == .slide)
         let stock = resolvedStockIdentity()
@@ -141,7 +49,7 @@ extension RollManager {
             || stock.displayName.localizedCaseInsensitiveContains("cinestill")
         let nominalISO: UInt32? = UInt32(dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)) ?? meta?.dx?.iso
         let dminFloats: [Float]? = meta?.dmin.map(Float.init)
-        let activeAnchors = autoGradeAnchorFrames.filter { indices.contains($0) }.sorted()
+        let activeAnchors = autoGrade.anchorFrames.filter { indices.contains($0) }.sorted()
         let tasteBias: AutoGrade.TasteBias = personalTasteEnabled
             ? tasteStore.tasteBias(for: stock.key)
             : .zero
@@ -170,7 +78,7 @@ extension RollManager {
         )
 
         let sessionGen = rollSessionGen
-        let counter = autoGradeGen
+        let counter = autoGrade.generation
         let gen = counter.next()
         let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox)] = indices.map { idx in
             let b = boxes[idx]
@@ -182,14 +90,15 @@ extension RollManager {
             )
         }
 
-        isAutoGrading = true
-        autoGradeStatusText = "Analyzing \(items.count) frame\(items.count == 1 ? "" : "s")…"
+        autoGrade.isAutoGrading = true
+        autoGrade.statusText = "Analyzing \(items.count) frame\(items.count == 1 ? "" : "s")…"
         let t0 = Date()
         AppLogger.shared.info(
             "autoGradeV2 start count=\(items.count) grey=\(isGrey) slide=\(isSlide) vision=\(useVision) flavor=\(activeFlavor.rawValue) scope=\(activeScope.rawValue) mood=\(activeMood.rawValue) bw=\(activeBWGrade.rawValue)",
             category: "image"
         )
 
+        let visionService = autoGrade.services.vision
         previewQueue.async { [weak self] in
             var statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: items.count)
             var imagesByPos = [ImageU8?](repeating: nil, count: items.count)
@@ -249,8 +158,8 @@ extension RollManager {
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
                         guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
-                        self.isAutoGrading = false
-                        self.autoGradeStatusText = "Auto Grade could not analyze selected frames"
+                        self.autoGrade.isAutoGrading = false
+                        self.autoGrade.statusText = "Auto Grade could not analyze selected frames"
                     }
                 }
                 return
@@ -273,7 +182,7 @@ extension RollManager {
                             let entry = analyzedEntries[nextPos]
                             nextPos += 1
                             group.addTask {
-                                let hints = await VisionSemanticsAnalyzer.analyze(image: entry.image)
+                                let hints = await visionService.analyze(image: entry.image)
                                 return (entry.index, AutoGrade.SemanticFrameContext.from(visionHints: hints))
                             }
                         }
@@ -289,7 +198,7 @@ extension RollManager {
                                 let entry = analyzedEntries[nextPos]
                                 nextPos += 1
                                 group.addTask {
-                                    let hints = await VisionSemanticsAnalyzer.analyze(image: entry.image)
+                                    let hints = await visionService.analyze(image: entry.image)
                                     return (entry.index, AutoGrade.SemanticFrameContext.from(visionHints: hints))
                                 }
                             }
@@ -299,20 +208,9 @@ extension RollManager {
 
                 guard counter.current() == gen else { return }
 
-                // WS-4: Metal 4 / Metal 3 / Accelerate batch metrics for rolls of 4+ frames
-                var metalBackendNote: String? = nil
-                if analyzedEntries.count >= 4 {
-                    let batchMetrics = MetalAutoBatch.shared.analyzeBatch(analyzedEntries.map(\.image))
-                    if let firstBackend = batchMetrics.first?.backendName {
-                        metalBackendNote = firstBackend
-                        let avgClipW = batchMetrics.reduce(0.0) { $0 + Double($1.clippedWhiteRatio) } / Double(max(1, batchMetrics.count))
-                        let avgClipB = batchMetrics.reduce(0.0) { $0 + Double($1.clippedBlackRatio) } / Double(max(1, batchMetrics.count))
-                        AppLogger.shared.info(
-                            String(format: "MetalAutoBatch backend=%@ frames=%d avgClipW=%.3f avgClipB=%.3f", firstBackend, batchMetrics.count, avgClipW, avgClipB),
-                            category: "image"
-                        )
-                    }
-                }
+                // Skip wasted discard-all GPU upload in MetalAutoBatch during auto-grade;
+                // batch metrics are reserved for explicit benchmark/telemetry paths.
+                let metalBackendNote: String? = nil
 
                 let frameInputs: [AutoGrade.FrameInputV2] = analyzedEntries.map { entry in
                     AutoGrade.FrameInputV2(
@@ -378,7 +276,7 @@ extension RollManager {
                 for entry in analyzedEntries {
                     statsByFrame[entry.index] = entry.stats
                 }
-                let cachedMetrics = LabDirectorCoordinator.CachedMetrics(
+                let cachedMetrics = AutoGradeRuntimeState.CachedMetrics(
                     sessionGen: sessionGen,
                     statsByFrame: statsByFrame,
                     aestheticsByFrame: aestheticsByFrame,
@@ -391,7 +289,7 @@ extension RollManager {
 
                 await MainActor.run { [weak self] in
                     guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
-                    self.isAutoGrading = false
+                    self.autoGrade.isAutoGrading = false
                     guard self.previewer === prev else { return }
                     for item in items {
                         guard self.boxes.indices.contains(item.index),
@@ -400,27 +298,27 @@ extension RollManager {
                         }
                     }
 
-                    LabDirectorCoordinator.store(cachedMetrics, for: self)
+                    self.autoGrade.runtime.storeLabDirectorMetrics(cachedMetrics)
 
                     var rawResults: [Int: AutoGrade.Result] = [:]
-                    var newDiagnoses = self.autoGradeDiagnoses
+                    var newDiagnoses = self.autoGrade.diagnoses
                     for (idx, v2) in finalResults {
                         rawResults[idx] = v2.result
                         newDiagnoses[idx] = v2.diagnosis
                     }
 
-                    self.autoGradeDiagnoses = newDiagnoses
-                    self.autoGradeSessionSummary = sessionSummary
-                    if self.recordedTasteSessionGen != self.rollSessionGen {
-                        self.recordedTasteAdjusts.removeAll()
-                        self.recordedTasteSessionGen = self.rollSessionGen
+                    self.autoGrade.diagnoses = newDiagnoses
+                    self.autoGrade.sessionSummary = sessionSummary
+                    if self.autoGrade.recordedTasteSessionGen != self.rollSessionGen {
+                        self.autoGrade.recordedTasteAdjusts.removeAll()
+                        self.autoGrade.recordedTasteSessionGen = self.rollSessionGen
                     }
-                    var mergedLast = self.lastAutoGradeResults
+                    var mergedLast = self.autoGrade.lastResults
                     for (idx, res) in rawResults {
                         mergedLast[idx] = res
-                        self.recordedTasteAdjusts.removeValue(forKey: idx)
+                        self.autoGrade.recordedTasteAdjusts.removeValue(forKey: idx)
                     }
-                    self.lastAutoGradeResults = mergedLast
+                    self.autoGrade.lastResults = mergedLast
 
                     self.applyAutoGradeOutputV2(
                         finalResults,
@@ -433,7 +331,7 @@ extension RollManager {
                     let lookLabel = (enableLabLookDNA && !isGrey && !isSlide) ? " · \(activeFlavor.displayName) DNA" : ""
                     let scopeLabel = activeScope == .all ? "" : " · \(activeScope.displayName)"
                     let sessionLabel = sessionSummary.sessions.count > 1 ? " · \(sessionSummary.sessions.count) sessions" : ""
-                    self.autoGradeStatusText = "Graded \(rawResults.count) frame\(rawResults.count == 1 ? "" : "s")\(scopeLabel)\(lookLabel)\(sessionLabel) in \(elapsedStr)"
+                    self.autoGrade.statusText = "Graded \(rawResults.count) frame\(rawResults.count == 1 ? "" : "s")\(scopeLabel)\(lookLabel)\(sessionLabel) in \(elapsedStr)"
                     AppLogger.shared.info(
                         String(
                             format: "autoGradeV2 solved %d frames in %.3fs (sessions=%d, vision=%@, batch=%@)",
@@ -452,38 +350,38 @@ extension RollManager {
     }
 
     public func toggleAnchorFrame(_ index: Int) {
-        if autoGradeAnchorFrames.contains(index) {
-            autoGradeAnchorFrames.remove(index)
+        if autoGrade.anchorFrames.contains(index) {
+            autoGrade.anchorFrames.remove(index)
         } else if boxes.indices.contains(index) {
-            autoGradeAnchorFrames.insert(index)
+            autoGrade.anchorFrames.insert(index)
         } else {
             return
         }
 
-        if var summary = autoGradeSessionSummary {
+        if var summary = autoGrade.sessionSummary {
             for i in summary.sessions.indices {
                 if summary.sessions[i].frameIndices.contains(index) {
-                    if autoGradeAnchorFrames.contains(index) {
+                    if autoGrade.anchorFrames.contains(index) {
                         summary.sessions[i].anchorFrameIndex = index
                     } else if summary.sessions[i].anchorFrameIndex == index {
                         summary.sessions[i].anchorFrameIndex = summary.sessions[i].frameIndices
-                            .first(where: { autoGradeAnchorFrames.contains($0) })
+                            .first(where: { autoGrade.anchorFrames.contains($0) })
                     }
                 }
             }
-            autoGradeSessionSummary = summary
+            autoGrade.sessionSummary = summary
         }
     }
 
     public func propagateAnchorToSession(_ index: Int) {
         guard boxes.indices.contains(index), frameEdits.indices.contains(index) else { return }
 
-        if !autoGradeAnchorFrames.contains(index) {
+        if !autoGrade.anchorFrames.contains(index) {
             toggleAnchorFrame(index)
         }
 
         let targetIndices: [Int] = {
-            if let summary = autoGradeSessionSummary,
+            if let summary = autoGrade.sessionSummary,
                let cluster = summary.sessions.first(where: { $0.frameIndices.contains(index) }) {
                 return cluster.frameIndices.filter { $0 != index && frameEdits.indices.contains($0) }
             }
@@ -494,14 +392,14 @@ extension RollManager {
         }()
 
         guard !targetIndices.isEmpty else {
-            autoGradeStatusText = "No other frames in session to propagate anchor #\(index + 1)"
+            autoGrade.statusText = "No other frames in session to propagate anchor #\(index + 1)"
             return
         }
 
         let anchorAdj = frameEdits[index].adjust
-        let baseAuto = lastAutoGradeResults[index]
+        let baseAuto = autoGrade.lastResults[index]
         let isGrey = film.isGrey
-        let applyLook = autoGradeEnableLabLookDNA && !isGrey
+        let applyLook = autoGrade.enableLabLookDNA && !isGrey
 
         var edits = frameEdits
         var editsChanged = false
@@ -593,22 +491,23 @@ extension RollManager {
             }
             frameEdits = edits
             refreshEditedPreviews(editedIndices: dirtyIndices)
-            autoGradeStatusText = "Propagated anchor #\(index + 1) balance to \(dirtyIndices.count) frame\(dirtyIndices.count == 1 ? "" : "s")"
+            autoGrade.statusText = "Propagated anchor #\(index + 1) balance to \(dirtyIndices.count) frame\(dirtyIndices.count == 1 ? "" : "s")"
         } else {
-            autoGradeStatusText = "Session frames already match anchor #\(index + 1)"
+            autoGrade.statusText = "Session frames already match anchor #\(index + 1)"
         }
     }
 
     public func openRingAroundSheet(for index: Int? = nil) {
         let fallbackIdx = primarySelectedFrameIndex ?? selectedFrameIndices.sorted().first ?? 0
         let targetIdx = index ?? fallbackIdx
-        showRingAroundSheet = true
-        RingAroundCoordinator.setTargetIndex(targetIdx, for: self)
-        let gen = RingAroundCoordinator.counter.next()
+        autoGrade.showRingAroundSheet = true
+        let runtime = autoGrade.runtime
+        runtime.setRingAroundTargetIndex(targetIdx)
+        let gen = runtime.ringAroundGen.next()
 
         guard boxes.indices.contains(targetIdx), frameEdits.indices.contains(targetIdx) else {
-            ringAroundCandidates = []
-            isGeneratingRingAround = false
+            autoGrade.ringAroundCandidates = []
+            autoGrade.isGeneratingRingAround = false
             return
         }
 
@@ -616,29 +515,29 @@ extension RollManager {
         let box = boxes[targetIdx]
         let isGrey = film.isGrey
         let isSlide = (film == .slide)
-        let activeFlavor = autoGradeFlavor
-        let activeMood = autoGradeMoodMode
-        let enableLabLookDNA = autoGradeEnableLabLookDNA
+        let activeFlavor = autoGrade.flavor
+        let activeMood = autoGrade.moodMode
+        let enableLabLookDNA = autoGrade.enableLabLookDNA
         let sessionGen = rollSessionGen
         let stock = resolvedStockIdentity()
-        let tasteBias: AutoGrade.TasteBias? = autoGradePersonalTasteEnabled
+        let tasteBias: AutoGrade.TasteBias? = autoGrade.personalTasteEnabled
             ? tasteStore.tasteBias(for: stock.key)
             : nil
 
         guard let prev = previewer else {
             // No previewer loaded: provide instant metadata-only candidates without hanging.
-            ringAroundCandidates = Self.buildStaticRingAroundCandidates(
+            autoGrade.ringAroundCandidates = Self.buildStaticRingAroundCandidates(
                 baseAdjust: baseEdit.adjust,
                 isGrey: isGrey,
                 activeFlavor: activeFlavor,
                 enableLabLookDNA: enableLabLookDNA
             )
-            isGeneratingRingAround = false
+            autoGrade.isGeneratingRingAround = false
             return
         }
 
-        ringAroundCandidates = []
-        isGeneratingRingAround = true
+        autoGrade.ringAroundCandidates = []
+        autoGrade.isGeneratingRingAround = true
 
         previewQueue.async { [weak self] in
             let unadjCrop = FrameCrop(r0: box.r0, c0: box.c0, r1: box.r1, c1: box.c1, orient: baseEdit.orient, adj: nil)
@@ -651,7 +550,7 @@ extension RollManager {
             )
             let stats = img.map(AutoGrade.analyze(image:))
 
-            guard RingAroundCoordinator.counter.current() == gen else { return }
+            guard runtime.ringAroundGen.current() == gen else { return }
 
             let specs = Self.buildRingAroundSpecs(
                 baseAdjust: baseEdit.adjust,
@@ -668,7 +567,7 @@ extension RollManager {
             var renderedCandidates: [AutoGrade.RingAroundCandidate] = []
             renderedCandidates.reserveCapacity(specs.count)
             for spec in specs {
-                guard RingAroundCoordinator.counter.current() == gen else { return }
+                guard runtime.ringAroundGen.current() == gen else { return }
                 let crop = FrameCrop(
                     r0: box.r0,
                     c0: box.c0,
@@ -693,26 +592,26 @@ extension RollManager {
                 MainActor.assumeIsolated {
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          RingAroundCoordinator.counter.current() == gen,
+                          runtime.ringAroundGen.current() == gen,
                           self.previewer === prev else { return }
-                    self.ringAroundCandidates = renderedCandidates
-                    self.isGeneratingRingAround = false
+                    self.autoGrade.ringAroundCandidates = renderedCandidates
+                    self.autoGrade.isGeneratingRingAround = false
                 }
             }
         }
     }
 
     public func dismissRingAroundSheet() {
-        _ = RingAroundCoordinator.counter.next()
-        showRingAroundSheet = false
-        isGeneratingRingAround = false
+        _ = autoGrade.runtime.ringAroundGen.next()
+        autoGrade.showRingAroundSheet = false
+        autoGrade.isGeneratingRingAround = false
     }
 
     public func applyRingAroundCandidate(_ candidate: AutoGrade.RingAroundCandidate, applyToSelection: Bool = false) {
         let targets: [Int]
         if applyToSelection {
             targets = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
-        } else if let target = RingAroundCoordinator.targetIndex(for: self), frameEdits.indices.contains(target) {
+        } else if let target = autoGrade.runtime.ringAroundTargetIndex(), frameEdits.indices.contains(target) {
             targets = [target]
         } else {
             targets = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
@@ -724,10 +623,10 @@ extension RollManager {
         }
 
         if let flavor = candidate.flavor {
-            autoGradeFlavor = flavor
+            autoGrade.flavor = flavor
         }
         if let bwGrade = candidate.bwGrade {
-            autoGradeBWGrade = bwGrade
+            autoGrade.bwGrade = bwGrade
         }
 
         var edits = frameEdits
@@ -755,7 +654,7 @@ extension RollManager {
             next.adjust.shadowRed = Self.clamp500(candidate.adjust.shadowRed)
             next.adjust.shadowGreen = Self.clamp500(candidate.adjust.shadowGreen)
             next.adjust.shadowBlue = Self.clamp500(candidate.adjust.shadowBlue)
-            next.adjust.labLook = (autoGradeEnableLabLookDNA && !isGrey) ? candidate.adjust.labLook : .none
+            next.adjust.labLook = (autoGrade.enableLabLookDNA && !isGrey) ? candidate.adjust.labLook : .none
             if next != old {
                 edits[idx] = next
                 editsChanged = true
@@ -773,47 +672,49 @@ extension RollManager {
             frameEdits = edits
             refreshEditedPreviews(editedIndices: dirtyIndices)
         }
-        autoGradeStatusText = "Applied \(candidate.title)"
+        autoGrade.statusText = "Applied \(candidate.title)"
         dismissRingAroundSheet()
     }
 
     public func submitLabDirectorPrompt(_ prompt: String? = nil) {
-        let trimmed = (prompt ?? labDirectorPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = (prompt ?? autoGrade.labDirectorPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
-        labDirectorPrompt = trimmed
+        autoGrade.labDirectorPrompt = trimmed
 
-        let avail = LabDirector.availability()
-        let useAppleIntelligence = autoGradeUseLabDirector && avail.isAvailable
-        labDirectorAvailabilityText = Self.formatLabDirectorAvailability(
+        let labDirectorService = autoGrade.services.labDirector
+        let avail = labDirectorService.availability()
+        let useAppleIntelligence = autoGrade.useLabDirector && avail.isAvailable
+        autoGrade.labDirectorAvailabilityText = Self.formatLabDirectorAvailability(
             avail,
-            enabled: autoGradeUseLabDirector
+            enabled: autoGrade.useLabDirector
         )
         let packet = buildRollContextPacket()
         let sessionGen = rollSessionGen
-        let gen = LabDirectorCoordinator.counter.next()
+        let runtime = autoGrade.runtime
+        let gen = runtime.labDirectorGen.next()
 
         if !useAppleIntelligence {
-            isRunningLabDirector = true
-            let directive = LabDirector.parseDeterministicDirective(prompt: trimmed, context: packet)
+            autoGrade.isRunningLabDirector = true
+            let directive = labDirectorService.parseDeterministicDirective(prompt: trimmed, context: packet)
             applyLabDirectorDirective(directive, prompt: trimmed)
-            isRunningLabDirector = false
+            autoGrade.isRunningLabDirector = false
             return
         }
 
         // Apple Intelligence path: run multimodal FoundationModels off the main thread.
-        isRunningLabDirector = true
-        lastLabDirectorNote = AutoGrade.LabDirectorNote(
+        autoGrade.isRunningLabDirector = true
+        autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
             prompt: trimmed,
             summary: "Consulting Apple Intelligence Lab Director…",
             rationale: [],
             usedAppleIntelligence: true
         )
-        let existingContactSheet = contactSheetImage
+        let existingContactSheet = export.contactSheetImage
         let sampleImages = snapshotAdjustImagesForContactSheet(maxFrames: 6)
 
         Task.detached(priority: .userInitiated) { [weak self] in
             let sheet = existingContactSheet ?? Self.composeContactSheet(from: sampleImages)
-            let directive = await LabDirector.direct(
+            let directive = await labDirectorService.direct(
                 prompt: trimmed,
                 context: packet,
                 contactSheetImage: sheet,
@@ -823,19 +724,19 @@ extension RollManager {
             await MainActor.run { [weak self] in
                 guard let self,
                       self.rollSessionGen == sessionGen,
-                      LabDirectorCoordinator.counter.current() == gen else { return }
+                      runtime.labDirectorGen.current() == gen else { return }
                 self.applyLabDirectorDirective(directive, prompt: trimmed)
-                self.isRunningLabDirector = false
+                self.autoGrade.isRunningLabDirector = false
             }
         }
     }
 
     public func toggleLabDirectorBar() {
-        labDirectorBarVisible.toggle()
-        if labDirectorBarVisible {
-            labDirectorAvailabilityText = Self.formatLabDirectorAvailability(
-                LabDirector.availability(),
-                enabled: autoGradeUseLabDirector
+        autoGrade.labDirectorBarVisible.toggle()
+        if autoGrade.labDirectorBarVisible {
+            autoGrade.labDirectorAvailabilityText = Self.formatLabDirectorAvailability(
+                autoGrade.services.labDirector.availability(),
+                enabled: autoGrade.useLabDirector
             )
         }
     }
@@ -845,11 +746,11 @@ extension RollManager {
             return
         }
         guard !film.isGrey else {
-            tapBalanceOverlayText = "Tap-to-balance disabled for B&W film"
+            autoGrade.tapBalanceOverlayText = "Tap-to-balance disabled for B&W film"
             return
         }
         guard let prev = previewer else {
-            tapBalanceOverlayText = "Load a frame preview before tap-to-balance"
+            autoGrade.tapBalanceOverlayText = "Load a frame preview before tap-to-balance"
             return
         }
 
@@ -861,11 +762,13 @@ extension RollManager {
         let currentEdit = frameEdits[frameIndex]
         let sessionGen = rollSessionGen
         let useIce = effectivePreviewICE
-        let useVision = autoGradeUseVision
-        let gen = TapSegmentCoordinator.counter.next()
+        let useVision = autoGrade.useVision
+        let runtime = autoGrade.runtime
+        let gen = runtime.tapSegmentGen.next()
 
-        isSegmentingTapTarget = true
-        tapBalanceOverlayText = "Segmenting neutral region…"
+        let tapSegmenter = autoGrade.services.tapSegmenter
+        autoGrade.isSegmentingTapTarget = true
+        autoGrade.tapBalanceOverlayText = "Segmenting neutral region…"
 
         previewQueue.async { [weak self] in
             let crop = FrameCrop(
@@ -887,18 +790,18 @@ extension RollManager {
                     MainActor.assumeIsolated {
                         guard let self,
                               self.rollSessionGen == sessionGen,
-                              TapSegmentCoordinator.counter.current() == gen else { return }
-                        self.isSegmentingTapTarget = false
-                        self.tapBalanceOverlayText = "Could not sample frame image"
+                              runtime.tapSegmentGen.current() == gen else { return }
+                        self.autoGrade.isSegmentingTapTarget = false
+                        self.autoGrade.tapBalanceOverlayText = "Could not sample frame image"
                     }
                 }
                 return
             }
 
             Task.detached(priority: .userInitiated) { [weak self] in
-                guard TapSegmentCoordinator.counter.current() == gen else { return }
+                guard runtime.tapSegmentGen.current() == gen else { return }
 
-                let seg = await VisionTapSegmenter.segment(
+                let seg = await tapSegmenter.segment(
                     image: img,
                     normalizedPoint: clampedPoint,
                     allowVision: useVision
@@ -907,19 +810,19 @@ extension RollManager {
                 await MainActor.run { [weak self] in
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          TapSegmentCoordinator.counter.current() == gen,
+                          runtime.tapSegmentGen.current() == gen,
                           self.previewer === prev,
                           self.frameEdits.indices.contains(frameIndex) else { return }
-                    self.isSegmentingTapTarget = false
+                    self.autoGrade.isSegmentingTapTarget = false
 
                     guard seg.coverageFraction > 0.0, seg.meanLuma >= 0.04 else {
-                        self.tapBalanceOverlayText = "Selected region too dark or empty"
+                        self.autoGrade.tapBalanceOverlayText = "Selected region too dark or empty"
                         return
                     }
 
                     let delta = (seg.redOffset, seg.greenOffset, seg.blueOffset)
                     if delta.0 == 0 && delta.1 == 0 && delta.2 == 0 {
-                        self.tapBalanceOverlayText = "Region already neutral · \(seg.exposureNote)"
+                        self.autoGrade.tapBalanceOverlayText = "Region already neutral · \(seg.exposureNote)"
                         return
                     }
 
@@ -941,7 +844,7 @@ extension RollManager {
                         self.frameEdits = edits
                         self.refreshEditedPreviews(editedIndices: [frameIndex])
                     }
-                    self.tapBalanceOverlayText = String(
+                    self.autoGrade.tapBalanceOverlayText = String(
                         format: "Balanced region (%+dR / %+dG / %+dB) · %@",
                         delta.0, delta.1, delta.2, seg.exposureNote
                     )
@@ -958,7 +861,8 @@ extension RollManager {
         guard !indices.isEmpty else { return }
 
         let sessionGen = rollSessionGen
-        let gen = AutoOrientCoordinator.counter.next()
+        let runtime = autoGrade.runtime
+        let gen = runtime.autoOrientGen.next()
         let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox, baseOrient: Orient)] = indices.map { idx in
             let b = boxes[idx]
             let orient = frameEdits[idx].orient
@@ -970,12 +874,13 @@ extension RollManager {
             )
         }
 
-        autoGradeStatusText = "Checking orientation on \(items.count) frame\(items.count == 1 ? "" : "s")…"
+        autoGrade.statusText = "Checking orientation on \(items.count) frame\(items.count == 1 ? "" : "s")…"
+        let autoOrienter = autoGrade.services.autoOrienter
 
         previewQueue.async { [weak self] in
             var imagesByPos = [ImageU8?](repeating: nil, count: items.count)
             for (pos, item) in items.enumerated() {
-                guard AutoOrientCoordinator.counter.current() == gen else { return }
+                guard runtime.autoOrientGen.current() == gen else { return }
                 imagesByPos[pos] = try? prev.frameImageU8(
                     index: item.index,
                     size: "small",
@@ -995,8 +900,8 @@ extension RollManager {
                     MainActor.assumeIsolated {
                         guard let self,
                               self.rollSessionGen == sessionGen,
-                              AutoOrientCoordinator.counter.current() == gen else { return }
-                        self.autoGradeStatusText = "Auto-orient could not read selected frames"
+                              runtime.autoOrientGen.current() == gen else { return }
+                        self.autoGrade.statusText = "Auto-orient could not read selected frames"
                     }
                 }
                 return
@@ -1012,7 +917,7 @@ extension RollManager {
                         let entry = fetched[nextPos]
                         nextPos += 1
                         group.addTask {
-                            let suggestion = await AutoOrientDetector.detect(image: entry.image)
+                            let suggestion = await autoOrienter.detect(image: entry.image)
                             return (entry.index, entry.baseOrient, suggestion)
                         }
                     }
@@ -1026,11 +931,11 @@ extension RollManager {
                             nextOrient.rotate = Int32(posMod(Int(baseOrient.rotate) + turnsCW * 90, 360))
                             updates[frameIdx] = nextOrient
                         }
-                        if AutoOrientCoordinator.counter.current() == gen, nextPos < fetched.count {
+                        if runtime.autoOrientGen.current() == gen, nextPos < fetched.count {
                             let entry = fetched[nextPos]
                             nextPos += 1
                             group.addTask {
-                                let suggestion = await AutoOrientDetector.detect(image: entry.image)
+                                let suggestion = await autoOrienter.detect(image: entry.image)
                                 return (entry.index, entry.baseOrient, suggestion)
                             }
                         }
@@ -1042,7 +947,7 @@ extension RollManager {
                 await MainActor.run { [weak self] in
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          AutoOrientCoordinator.counter.current() == gen,
+                          runtime.autoOrientGen.current() == gen,
                           self.previewer === prev else { return }
                     for item in items {
                         guard self.boxes.indices.contains(item.index),
@@ -1053,9 +958,9 @@ extension RollManager {
 
                     let rotatedCount = self.applyOrientations(finalUpdates)
                     if rotatedCount > 0 {
-                        self.autoGradeStatusText = "Auto-oriented \(rotatedCount) frame\(rotatedCount == 1 ? "" : "s")"
+                        self.autoGrade.statusText = "Auto-oriented \(rotatedCount) frame\(rotatedCount == 1 ? "" : "s")"
                     } else {
-                        self.autoGradeStatusText = "Selected frames already upright"
+                        self.autoGrade.statusText = "Selected frames already upright"
                     }
                 }
             }
@@ -1063,72 +968,65 @@ extension RollManager {
     }
 
     public func refreshLearnedTasteSummary() {
-        learnedTasteSummary = tasteStore.summary()
+        autoGrade.learnedTasteSummary = tasteStore.summary()
     }
 
     public func resetLearnedTasteProfile() {
         tasteStore.reset()
-        recordedTasteAdjusts.removeAll()
-        learnedTasteSummary = .empty
-        autoGradeStatusText = "Cleared Personal Lab Tech taste profile"
+        autoGrade.recordedTasteAdjusts.removeAll()
+        autoGrade.learnedTasteSummary = .empty
+        autoGrade.statusText = "Cleared Personal Lab Tech taste profile"
     }
 
     public func recordTasteFeedbackForSelectedFrames() {
-        if recordedTasteSessionGen != rollSessionGen {
-            recordedTasteAdjusts.removeAll()
-            recordedTasteSessionGen = rollSessionGen
+        if autoGrade.recordedTasteSessionGen != rollSessionGen {
+            autoGrade.recordedTasteAdjusts.removeAll()
+            autoGrade.recordedTasteSessionGen = rollSessionGen
         }
         let stock = resolvedStockIdentity()
-        var recorded = 0
+        var batch: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)] = []
         for idx in selectedFrameIndices.sorted() where frameEdits.indices.contains(idx) {
             guard !frameEdits[idx].skip else { continue }
-            guard let base = lastAutoGradeResults[idx] else { continue }
+            guard let base = autoGrade.lastResults[idx] else { continue }
             let finalAdj = frameEdits[idx].adjust
             guard Self.adjustDiffersFromAutoGrade(finalAdj, base: base) else { continue }
-            guard recordedTasteAdjusts[idx] != finalAdj else { continue }
-            tasteStore.recordFeedback(
-                stockKey: stock.key,
-                displayName: stock.displayName,
-                autoGrade: base,
-                finalAdjust: finalAdj
-            )
-            recordedTasteAdjusts[idx] = finalAdj
-            recorded += 1
+            guard autoGrade.recordedTasteAdjusts[idx] != finalAdj else { continue }
+            batch.append((stockKey: stock.key, displayName: stock.displayName, autoGrade: base, finalAdjust: finalAdj))
+            autoGrade.recordedTasteAdjusts[idx] = finalAdj
         }
-        learnedTasteSummary = tasteStore.summary()
+        let recorded = batch.count
+        if !batch.isEmpty {
+            tasteStore.recordFeedbackBatch(batch)
+        }
+        autoGrade.learnedTasteSummary = tasteStore.summary()
         if recorded > 0 {
-            autoGradeStatusText = "Learned taste from \(recorded) frame\(recorded == 1 ? "" : "s") (\(stock.displayName))"
+            autoGrade.statusText = "Learned taste from \(recorded) frame\(recorded == 1 ? "" : "s") (\(stock.displayName))"
         } else {
-            autoGradeStatusText = "Adjust an auto-graded frame first to teach Personal Lab Tech"
+            autoGrade.statusText = "Adjust an auto-graded frame first to teach Personal Lab Tech"
         }
     }
 
     /// Silently records Personal Lab Tech taste feedback for any user-tweaked, non-skipped auto-graded frames
     /// in the current roll, deduplicating repeated exports of unchanged adjustments.
     public func recordTasteFeedbackForAutoGradedRoll() {
-        guard autoGradePersonalTasteEnabled else { return }
-        if recordedTasteSessionGen != rollSessionGen {
-            recordedTasteAdjusts.removeAll()
-            recordedTasteSessionGen = rollSessionGen
+        guard autoGrade.personalTasteEnabled else { return }
+        if autoGrade.recordedTasteSessionGen != rollSessionGen {
+            autoGrade.recordedTasteAdjusts.removeAll()
+            autoGrade.recordedTasteSessionGen = rollSessionGen
         }
         let stock = resolvedStockIdentity()
-        var recorded = 0
-        for (idx, base) in lastAutoGradeResults where frameEdits.indices.contains(idx) {
+        var batch: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)] = []
+        for (idx, base) in autoGrade.lastResults where frameEdits.indices.contains(idx) {
             guard !frameEdits[idx].skip else { continue }
             let finalAdj = frameEdits[idx].adjust
             guard Self.adjustDiffersFromAutoGrade(finalAdj, base: base) else { continue }
-            guard recordedTasteAdjusts[idx] != finalAdj else { continue }
-            tasteStore.recordFeedback(
-                stockKey: stock.key,
-                displayName: stock.displayName,
-                autoGrade: base,
-                finalAdjust: finalAdj
-            )
-            recordedTasteAdjusts[idx] = finalAdj
-            recorded += 1
+            guard autoGrade.recordedTasteAdjusts[idx] != finalAdj else { continue }
+            batch.append((stockKey: stock.key, displayName: stock.displayName, autoGrade: base, finalAdjust: finalAdj))
+            autoGrade.recordedTasteAdjusts[idx] = finalAdj
         }
-        if recorded > 0 {
-            learnedTasteSummary = tasteStore.summary()
+        if !batch.isEmpty {
+            tasteStore.recordFeedbackBatch(batch)
+            autoGrade.learnedTasteSummary = tasteStore.summary()
         }
     }
 
@@ -1141,36 +1039,32 @@ extension RollManager {
         personalTasteEnabled: Bool? = nil,
         persist: Bool = true
     ) {
-        if let moodMode { autoGradeMoodMode = moodMode }
-        if let bwGrade { autoGradeBWGrade = bwGrade }
-        if let useVision { autoGradeUseVision = useVision }
-        if let useLabDirector { autoGradeUseLabDirector = useLabDirector }
-        if let enableLabLookDNA { autoGradeEnableLabLookDNA = enableLabLookDNA }
-        if let personalTasteEnabled { autoGradePersonalTasteEnabled = personalTasteEnabled }
+        if let moodMode { autoGrade.moodMode = moodMode }
+        if let bwGrade { autoGrade.bwGrade = bwGrade }
+        if let useVision { autoGrade.useVision = useVision }
+        if let useLabDirector { autoGrade.useLabDirector = useLabDirector }
+        if let enableLabLookDNA { autoGrade.enableLabLookDNA = enableLabLookDNA }
+        if let personalTasteEnabled { autoGrade.personalTasteEnabled = personalTasteEnabled }
 
         if persist {
-            var s = settingsStore.loadSettings()
-            s.autoGradeFlavor = autoGradeFlavor.rawValue
-            s.autoGradeMoodMode = autoGradeMoodMode.rawValue
-            s.autoGradeBWGrade = autoGradeBWGrade.rawValue
-            s.autoGradeUseVision = autoGradeUseVision
-            s.autoGradeUseLabDirector = autoGradeUseLabDirector
-            s.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
-            s.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
-            do {
-                try settingsStore.saveSettings(s)
-            } catch {
-                AppLogger.shared.error("Failed to save Auto Grade settings: \(error.localizedDescription)", category: "image")
+            settingsController.update(persist: true) { s in
+                s.autoGradeFlavor = autoGrade.flavor.rawValue
+                s.autoGradeMoodMode = autoGrade.moodMode.rawValue
+                s.autoGradeBWGrade = autoGrade.bwGrade.rawValue
+                s.autoGradeUseVision = autoGrade.useVision
+                s.autoGradeUseLabDirector = autoGrade.useLabDirector
+                s.autoGradeEnableLabLookDNA = autoGrade.enableLabLookDNA
+                s.autoGradePersonalTasteEnabled = autoGrade.personalTasteEnabled
             }
         }
 
         if personalTasteEnabled == true {
             refreshLearnedTasteSummary()
         }
-        if useLabDirector != nil && labDirectorBarVisible {
-            labDirectorAvailabilityText = Self.formatLabDirectorAvailability(
-                LabDirector.availability(),
-                enabled: autoGradeUseLabDirector
+        if useLabDirector != nil && autoGrade.labDirectorBarVisible {
+            autoGrade.labDirectorAvailabilityText = Self.formatLabDirectorAvailability(
+                autoGrade.services.labDirector.availability(),
+                enabled: autoGrade.useLabDirector
             )
         }
     }
@@ -1186,7 +1080,7 @@ extension RollManager {
     private func buildRollContextPacket() -> AutoGrade.RollContextPacket {
         let stock = resolvedStockIdentity()
         let nominalISO: UInt32? = UInt32(dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)) ?? meta?.dx?.iso
-        let cached = LabDirectorCoordinator.metrics(for: self, sessionGen: rollSessionGen)
+        let cached = autoGrade.runtime.labDirectorMetrics(forSessionGen: rollSessionGen)
 
         let statsList = cached.map { Array($0.statsByFrame.values) } ?? []
         let medY50 = statsList.isEmpty ? 128.0 : Self.median(statsList.map(\.y50))
@@ -1200,10 +1094,10 @@ extension RollManager {
             ? nil
             : aesValues.reduce(0.0, +) / Double(aesValues.count)
 
-        let diagFaces = autoGradeDiagnoses.values.filter(\.skinProtected).count
+        let diagFaces = autoGrade.diagnoses.values.filter(\.skinProtected).count
         let faceCount = max(cached?.faceFrameCount ?? 0, diagFaces)
-        let sessionCount = max(1, autoGradeSessionSummary?.sessions.count ?? 1)
-        let sceneSummaries = autoGradeDiagnoses
+        let sessionCount = max(1, autoGrade.sessionSummary?.sessions.count ?? 1)
+        let sceneSummaries = autoGrade.diagnoses
             .sorted { $0.key < $1.key }
             .prefix(8)
             .map(\.value.summary)
@@ -1215,8 +1109,8 @@ extension RollManager {
             iso: nominalISO,
             isGrey: film.isGrey,
             isSlide: film == .slide,
-            currentFlavor: autoGradeFlavor,
-            currentMoodMode: autoGradeMoodMode,
+            currentFlavor: autoGrade.flavor,
+            currentMoodMode: autoGrade.moodMode,
             medianY50: medY50,
             medianSpan: medSpan,
             medianCastR: medCastR,
@@ -1231,13 +1125,13 @@ extension RollManager {
 
     private func applyLabDirectorDirective(_ directive: AutoGrade.DirectorRollDirective, prompt: String) {
         if let flavor = directive.suggestedFlavor {
-            autoGradeFlavor = flavor
+            autoGrade.flavor = flavor
         }
         if let mood = directive.suggestedMoodMode {
-            autoGradeMoodMode = mood
+            autoGrade.moodMode = mood
         }
         if let bw = directive.suggestedBWGrade {
-            autoGradeBWGrade = bw
+            autoGrade.bwGrade = bw
         }
 
         let targetIndices: [Int]
@@ -1260,7 +1154,7 @@ extension RollManager {
             var next = old
             next.adjust = LabDirector.applyDirective(directive, to: old.adjust, isGrey: isGrey)
             if !isGrey {
-                if let flavor = directive.suggestedFlavor, autoGradeEnableLabLookDNA {
+                if let flavor = directive.suggestedFlavor, autoGrade.enableLabLookDNA {
                     next.adjust.labLook = flavor.labLookKind
                 }
             } else {
@@ -1285,16 +1179,16 @@ extension RollManager {
             refreshEditedPreviews(editedIndices: dirtyIndices)
         }
 
-        labDirectorAvailabilityText = directive.usedAppleIntelligence
+        autoGrade.labDirectorAvailabilityText = directive.usedAppleIntelligence
             ? "Apple Intelligence"
-            : Self.formatLabDirectorAvailability(LabDirector.availability(), enabled: autoGradeUseLabDirector)
-        lastLabDirectorNote = AutoGrade.LabDirectorNote(
+            : Self.formatLabDirectorAvailability(autoGrade.services.labDirector.availability(), enabled: autoGrade.useLabDirector)
+        autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
             prompt: prompt,
             summary: directive.summary,
             rationale: directive.rationale,
             usedAppleIntelligence: directive.usedAppleIntelligence
         )
-        autoGradeStatusText = directive.summary
+        autoGrade.statusText = directive.summary
     }
 
     private func snapshotAdjustImagesForContactSheet(maxFrames: Int) -> [CGImage] {

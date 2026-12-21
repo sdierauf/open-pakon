@@ -1,0 +1,317 @@
+import Foundation
+import CoreGraphics
+import Combine
+import PakonProto
+import PakonUSB
+import PakonScan
+import PakonImageCore
+import PakonImageLive
+import PakonCoreBase
+
+
+extension ScannerManager {
+    public func startScan(
+        film: FilmKind,
+        base: UInt32 = 16,
+        ir: Bool,
+        strips: Bool,
+        recalibrate: Bool = false,
+        ignoreLamp: Bool = false,
+        rollNamePrefix: String? = nil,
+        outputURL: URL? = nil,
+        onComplete: ((URL) -> Void)? = nil
+    ) {
+        guard operation == .idle else { return }
+        let effectiveBase: UInt32 = 16
+        _ = base
+        operation = .scanning
+        stopFlag = AtomicFlag(false)
+        scanSessionID &+= 1
+        let sessionID = scanSessionID
+        activeLivePump?.cancel()
+        activeLivePump = nil
+        livePreview.reset()
+        telemetry.reset()
+        playedWaitingCue = false
+        setStatusText("Preparing scan...")
+        let tracker = opTracker
+        tracker.enter()
+
+        let effectivePrefix = rollNamePrefix ?? scanRollPrefix
+        let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase, prefix: effectivePrefix)
+        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let resourceRoot = paths.resourceRoot
+        let tap = LiveStrip.auto(isNegative: film.isNegative, grey: film.isGrey)
+        let flag = self.stopFlag
+        let transport = self.transport
+        let t0 = Date()
+        AppLogger.shared.info(
+            "scan start film=\(film.name) base=\(effectiveBase) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
+            category: "scan"
+        )
+
+        let pump = LivePreviewPump(renderQueue: liveRenderQueue, minFrameIntervalNs: 16_000_000) { [weak self, weak tap] ack in
+            guard let tap, let snap = tap.renderCGImage() else {
+                ack(0)
+                return
+            }
+            Task { @MainActor [weak self] in
+                defer { ack(snap.seq) }
+                guard let self,
+                      self.scanSessionID == sessionID,
+                      self.operation == .scanning else {
+                    return
+                }
+                self.livePreview.update(image: snap.image, seq: snap.seq)
+            }
+        }
+        self.activeLivePump = pump
+        tap.setOnUpdate { [weak pump] seq in
+            pump?.notify(seq: seq)
+        }
+
+        usbQueue.async { [weak self, tracker] in
+            defer {
+                tap.setOnUpdate(nil)
+                pump.cancel()
+                tracker.leave()
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.flushPendingLogs()
+                    if self.scanSessionID == sessionID {
+                        self.activeLivePump = nil
+                        self.telemetry.setScanPhase(.idle)
+                        self.operation = .idle
+                        self.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
+                    }
+                }
+            }
+            guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
+                AppLogger.shared.error("scan aborted: no EEPROM archive found in \(self?.paths.eepromDir.path ?? "")", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("No EEPROM archive found; click Read EEPROM or reconnect scanner")
+                }
+                return
+            }
+            tap.setNegMatrix(eep.negMatrix)
+            let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: resourceRoot))
+            do {
+                let dev = try transport.openWarm()
+                defer { dev.close() }
+                let link = dev.link
+                let opt = ScanOptions(
+                    base: effectiveBase,
+                    ir: ir,
+                    film: film,
+                    recalibrate: recalibrate,
+                    maxBytes: 0,
+                    strips: strips,
+                    ignoreLamp: ignoreLamp,
+                    timeoutMs: 2000
+                )
+                try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+                let stats = try Scanner.scanCodeWithTap(
+                    link,
+                    eeprom: eep,
+                    eepromDir: dir,
+                    image: targetURL,
+                    opt: opt,
+                    stop: flag,
+                    tap: tap,
+                    telemetry: { t in
+                        let nextPhase = Self.mapTelemetryPhase(t.phase)
+                        let stripCount = (t.phase == .stripComplete) ? (t.stripIndex + 1) : t.stripIndex
+                        let dxLabel: String? = t.dxFilm.map { (prod, gen) in
+                            if let info = prodTable.lookup(product: Int32(prod), generation: Int32(gen)),
+                               let name = info.name, !name.isEmpty {
+                                return name
+                            }
+                            return "DX \(prod)/\(gen)"
+                        }
+                        let bytes = t.bytesWritten
+                        let rows = t.rowsApprox
+                        Task { @MainActor [weak self] in
+                            guard let self,
+                                  self.scanSessionID == sessionID,
+                                  self.operation == .scanning else { return }
+                            self.telemetry.applyProgress(
+                                phase: nextPhase,
+                                bytesWritten: bytes,
+                                rowsApprox: rows,
+                                stripCount: stripCount,
+                                dxLabel: dxLabel
+                            )
+                            if nextPhase == .waitingForFilm && !self.playedWaitingCue {
+                                self.playedWaitingCue = true
+                                self.playCueIfEnabled("Tink")
+                            }
+                        }
+                    }
+                ) { line in
+                    self?.appendLog(line)
+                }
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(
+                    String(format: "scan finished in %.2fs written=%llu reads=%llu cmds=%llu errors=%llu strips=%d",
+                           dt, stats.written, stats.reads, stats.cmds, stats.errors, stats.strips.count),
+                    category: "scan"
+                )
+                Task { @MainActor [weak self] in
+                    guard let self else { return }
+                    self.flushPendingLogs()
+                    if self.scanSessionID == sessionID {
+                        self.activeLivePump = nil
+                        self.telemetry.setScanPhase(.idle)
+                        self.operation = .idle
+                    }
+                    self.lastScanURL = targetURL
+                    if stats.written > self.telemetry.scanBytesWritten {
+                        self.telemetry.setScanBytesWritten(stats.written)
+                    }
+                    if stats.strips.count > self.telemetry.scanStripCount {
+                        self.telemetry.setScanStripCount(stats.strips.count)
+                    }
+                    self.setStatusText("Scan complete (\(stats.written) bytes)")
+                    self.playCueIfEnabled("Glass")
+                    onComplete?(targetURL)
+                }
+            } catch {
+                AppLogger.shared.error("scan failed: \(error.localizedDescription)", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Scan failed: \(error.localizedDescription)")
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            }
+        }
+    }
+
+    public func calibrate(film: FilmKind, base: UInt32 = 16, ir: Bool, ignoreLamp: Bool = false) {
+        guard operation == .idle else { return }
+        let effectiveBase: UInt32 = 16
+        _ = base
+        operation = .calibrating
+        stopFlag = AtomicFlag(false)
+        setStatusText("Calibrating (\(film.name), base \(effectiveBase)\(ir ? "+IR" : ""))...")
+        let tracker = opTracker
+        tracker.enter()
+
+        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let flag = self.stopFlag
+        let transport = self.transport
+        let t0 = Date()
+        AppLogger.shared.info("calibration start film=\(film.name) base=\(effectiveBase) ir=\(ir) ignoreLamp=\(ignoreLamp)", category: "scan")
+
+        usbQueue.async { [weak self, tracker] in
+            defer {
+                tracker.leave()
+                Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
+                    self?.operation = .idle
+                    self?.refreshCalibrationStatus(film: film, base: effectiveBase, ir: ir)
+                }
+            }
+            guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
+                AppLogger.shared.error("calibration aborted: no EEPROM archive found", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("No EEPROM archive found; click Read EEPROM first")
+                }
+                return
+            }
+            do {
+                let dev = try transport.openWarm()
+                defer { dev.close() }
+                let link = dev.link
+                let logOut: ScanOut = { msg in
+                    self?.appendLog(msg)
+                }
+                let session = try SessionOps.setupSession(link, eeprom: eep, base: effectiveBase, ir: ir, timeoutMs: 2000, out: logOut)
+                let td = TeardownGuard(link: link, st: session.st, timeoutMs: 2000)
+                defer {
+                    _ = try? td.finish()
+                    SessionOps.panel(link, st: session.st, word: PakonConstants.panelIdle, timeoutMs: 2000, out: logOut)
+                }
+                try Calib.lampWaitWithStop(link, st: session.st, timeoutMs: 2000, ignoreFault: ignoreLamp, who: "calibrate", stop: flag, out: logOut)
+                let cal = try Calib.scanCalibrateWithStop(link, session: session, timeoutMs: 2000, eepromDir: dir, film: film, force: true, stop: flag, out: logOut)
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(
+                    String(format: "calibration succeeded in %.2fs gains=%@ offsets=%@ cur=%@ duty=%@",
+                           dt, "\(cal.gain)", "\(cal.off)", "\(cal.cur)", "\(cal.duty)"),
+                    category: "scan"
+                )
+                Task { @MainActor [weak self] in
+                    self?.appendLog("Calibration saved (\(film.name) base \(effectiveBase)\(ir ? "+IR" : ""))")
+                    self?.flushPendingLogs()
+                    self?.setStatusText("Calibration saved")
+                }
+            } catch {
+                AppLogger.shared.error("calibration failed: \(error.localizedDescription)", category: "scan")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Calibration failed: \(error.localizedDescription)")
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            }
+        }
+    }
+
+    public func stopActiveOperation() {
+        stopFlag.value = true
+        setStatusText("Stopping scanner...")
+        AppLogger.shared.warn("stop requested for operation \(operation.rawValue)", category: "usb")
+    }
+
+    public func ejectFilm() {
+        guard operation == .idle else { return }
+        operation = .ejecting
+        stopFlag = AtomicFlag(false)
+        setStatusText("Ejecting film...")
+        let tracker = opTracker
+        tracker.enter()
+
+        let eepromDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
+        let flag = self.stopFlag
+        let transport = self.transport
+        let t0 = Date()
+        AppLogger.shared.info("ejectFilm start", category: "usb")
+        usbQueue.async { [weak self, tracker] in
+            defer {
+                tracker.leave()
+                Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
+                    self?.operation = .idle
+                }
+            }
+            guard let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) else {
+                AppLogger.shared.error("ejectFilm aborted: no EEPROM archive", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("No EEPROM archive available for eject")
+                }
+                return
+            }
+            do {
+                let dev = try transport.openWarm()
+                defer { dev.close() }
+                let link = dev.link
+                let end = try Transport.transport(link, eeprom: eep, eject: true, limitSeconds: 60.0, timeoutMs: 2000, stop: flag) { msg in
+                    self?.appendLog(msg)
+                }
+                let dt = Date().timeIntervalSince(t0)
+                AppLogger.shared.info(String(format: "ejectFilm finished in %.2fs: %@", dt, end.text), category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.flushPendingLogs()
+                    self?.setStatusText("Eject: \(end.text)")
+                }
+            } catch {
+                AppLogger.shared.error("ejectFilm failed: \(error.localizedDescription)", category: "usb")
+                Task { @MainActor [weak self] in
+                    self?.setStatusText("Eject failed: \(error.localizedDescription)")
+                    self?.appendLog("ERROR: \(error.localizedDescription)")
+                    self?.flushPendingLogs()
+                }
+            }
+        }
+    }
+
+
+}

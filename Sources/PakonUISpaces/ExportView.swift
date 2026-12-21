@@ -13,13 +13,16 @@ private final class ExportLocalState: ObservableObject {
 }
 
 public struct ExportView: View {
+    @Environment(\.brutalPalette) private var palette
     @ObservedObject var app: AppState
     @ObservedObject private var roll: RollManager
+    @ObservedObject private var export: RollExportStore
     @StateObject private var local = ExportLocalState()
 
     public init(app: AppState) {
         self.app = app
         self._roll = ObservedObject(wrappedValue: app.roll)
+        self._export = ObservedObject(wrappedValue: app.roll.export)
     }
 
     private var activeFrameCount: Int {
@@ -36,7 +39,7 @@ public struct ExportView: View {
     }
 
     private var exportCTATitle: String {
-        if roll.isExporting { return "Exporting..." }
+        if export.isExporting { return "Exporting..." }
         return activeFrameCount == 1 ? "Export 1 Frame" : "Export \(activeFrameCount) Frames"
     }
 
@@ -55,7 +58,7 @@ public struct ExportView: View {
     }
 
     private var orderNameValidationError: String? {
-        let trimmed = roll.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let trimmed = export.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         do {
             _ = try OrderManager.validateCustomName(trimmed)
@@ -66,11 +69,32 @@ public struct ExportView: View {
     }
 
     private var destinationPreview: ExportDestinationPreview {
-        roll.previewExportDestination(
-            baseDir: app.settings.resolvedExportDir,
-            customName: roll.exportOrderName,
-            selectedFormats: local.selectedFormats
+        if let cached = export.destinationPreview {
+            return cached
+        }
+        let trimmed = export.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let fallbackName = trimmed.isEmpty ? "000001" : trimmed
+        return ExportDestinationPreview(
+            directory: app.settings.resolvedExportDir.appendingPathComponent(fallbackName),
+            directoryExists: false,
+            existingFormats: [],
+            overwrittenFormats: [],
+            label: "New folder: \(fallbackName)"
         )
+    }
+
+    private func scheduleDestinationPreviewRefresh(debounceSeconds: TimeInterval = 0.15) {
+        let baseDir = app.settings.resolvedExportDir
+        let customName = export.exportOrderName
+        let formats = local.selectedFormats
+        export.refreshDestinationPreviewAsync(
+            baseDir: baseDir,
+            customName: customName,
+            selectedFormats: formats,
+            debounceSeconds: debounceSeconds
+        ) { base, name, fmts in
+            RollManager.computeExportDestinationPreview(baseDir: base, customName: name, selectedFormats: fmts)
+        }
     }
 
     private var advancedFormatsBadge: String? {
@@ -104,7 +128,7 @@ public struct ExportView: View {
     }
 
     private var contactHeaderSummary: String {
-        if let outDir = roll.exportedOrderDir, roll.contactSheetImage != nil {
+        if let outDir = export.exportedOrderDir, export.contactSheetImage != nil {
             return "\(outDir.lastPathComponent) · \(resolvedFilmLine) · \(activeFrameCount) \(activeFrameCount == 1 ? "frame" : "frames")"
         }
         guard roll.meta != nil else { return "No roll loaded" }
@@ -115,7 +139,7 @@ public struct ExportView: View {
         if roll.meta == nil {
             return "Open a .raw scan or planar folder to export a contact sheet."
         }
-        if roll.isExporting && local.selectedFormats.contains(.contact) {
+        if export.isExporting && local.selectedFormats.contains(.contact) {
             return "Generating contact_sheet.jpg..."
         }
         if !local.selectedFormats.contains(.contact) {
@@ -128,13 +152,13 @@ public struct ExportView: View {
         Binding(
             get: {
                 let presets = [85, 92, 95, 98]
-                if presets.contains(roll.jpegQuality) {
-                    return roll.jpegQuality
+                if presets.contains(export.jpegQuality) {
+                    return export.jpegQuality
                 }
-                return presets.min(by: { abs($0 - roll.jpegQuality) < abs($1 - roll.jpegQuality) }) ?? 95
+                return presets.min(by: { abs($0 - export.jpegQuality) < abs($1 - export.jpegQuality) }) ?? 95
             },
             set: { newValue in
-                roll.jpegQuality = newValue
+                export.jpegQuality = newValue
                 app.settings.jpegQuality = newValue
                 app.saveSettings()
             }
@@ -143,9 +167,9 @@ public struct ExportView: View {
 
     private var rawBordersBinding: Binding<Bool> {
         Binding(
-            get: { roll.rawBorders },
+            get: { export.rawBorders },
             set: { newValue in
-                roll.rawBorders = newValue
+                export.rawBorders = newValue
                 app.settings.rawBorders = newValue
                 app.saveSettings()
             }
@@ -188,7 +212,7 @@ public struct ExportView: View {
 
                     contactSheetCard(previewHeight: contactPreviewHeight)
 
-                    if !roll.exportedFrames.isEmpty, let outDir = roll.exportedOrderDir {
+                    if !export.exportedFrames.isEmpty, let outDir = export.exportedOrderDir {
                         exportedFramesCard(outDir: outDir)
                     }
                 }
@@ -196,14 +220,33 @@ public struct ExportView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(BrutalTheme.paper)
+            .background(palette.paper)
         }
-        .background(BrutalTheme.paper)
+        .background(palette.paper)
         .onAppear {
             if !local.didInitFormats {
                 local.selectedFormats = app.settings.exportFormatSet
                 local.didInitFormats = true
             }
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: export.exportOrderName) { _, _ in
+            scheduleDestinationPreviewRefresh()
+        }
+        .onChange(of: local.selectedFormats) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: app.settings.exportDir) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: app.settings.workDir) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: export.exportedOrderDir) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
+        .onChange(of: roll.openedURL) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
         }
     }
 
@@ -213,13 +256,13 @@ public struct ExportView: View {
             VStack(alignment: .leading, spacing: 10) {
                 VStack(alignment: .leading, spacing: 4) {
                     fieldLabel("ORDER NAME")
-                    BrutalTextField("Blank for sequential (e.g. 000001)", text: $roll.exportOrderName)
-                        .disabled(roll.isExporting)
-                        .opacity(roll.isExporting ? 0.55 : 1.0)
+                    BrutalTextField("Blank for sequential (e.g. 000001)", text: $export.exportOrderName)
+                        .disabled(export.isExporting)
+                        .opacity(export.isExporting ? 0.55 : 1.0)
                     if let err = orderNameValidationError {
                         Text(err)
                             .font(.system(size: 10, design: .monospaced))
-                            .foregroundColor(BrutalTheme.danger)
+                            .foregroundColor(palette.danger)
                             .lineLimit(2)
                     }
                 }
@@ -232,12 +275,12 @@ public struct ExportView: View {
                             revealDestination(preview.directory)
                         }
                         .help(preview.directoryExists ? "Reveal destination folder in Finder" : "Reveal parent folder in Finder")
-                        compactActionButton("Folder...", disabled: roll.isExporting) {
+                        compactActionButton("Folder...", disabled: export.isExporting) {
                             chooseExportDirectory()
                         }
                         .help("Choose base export folder (shared with Settings)")
                         if app.settings.hasCustomExportDir {
-                            compactActionButton("Reset", disabled: roll.isExporting) {
+                            compactActionButton("Reset", disabled: export.isExporting) {
                                 app.setExportDir(nil)
                             }
                             .help("Reset export folder to Work Directory")
@@ -245,14 +288,14 @@ public struct ExportView: View {
                     }
                     Text(preview.directory.path)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(BrutalTheme.ink)
+                        .foregroundColor(palette.ink)
                         .lineLimit(1)
                         .truncationMode(.middle)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 6)
-                        .background(BrutalTheme.surface2)
-                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(BrutalTheme.border, lineWidth: 1.5))
+                        .background(palette.surface2)
+                        .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
                     if preview.willOverwriteExisting {
                         destinationNotice(preview.label, isWarning: true)
                     } else if !preview.existingFormats.isEmpty {
@@ -277,16 +320,16 @@ public struct ExportView: View {
                 Spacer(minLength: 0)
 
                 Rectangle()
-                    .fill(BrutalTheme.ink.opacity(0.15))
+                    .fill(palette.ink.opacity(0.15))
                     .frame(height: 1)
 
-                if roll.isExporting {
+                if export.isExporting {
                     VStack(alignment: .leading, spacing: 8) {
-                        BrutalProgressBar(fraction: roll.exportProgressFraction, label: roll.exportProgressStep)
+                        BrutalProgressBar(fraction: export.exportProgressFraction, label: export.exportProgressStep)
                         HStack(spacing: 8) {
                             Text(frameSummaryText)
                                 .font(.system(size: 11, weight: .medium, design: .monospaced))
-                                .foregroundColor(BrutalTheme.muted)
+                                .foregroundColor(palette.muted)
                                 .lineLimit(1)
                             Spacer(minLength: 8)
                             BrutalButton("Cancel", kind: .danger) {
@@ -298,34 +341,34 @@ public struct ExportView: View {
                     if let err = roll.lastError {
                         Text(err)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.danger)
+                            .foregroundColor(palette.danger)
                             .lineLimit(2)
                     }
 
                     HStack(spacing: 8) {
                         Text(frameSummaryText)
                             .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                             .lineLimit(1)
 
                         Spacer(minLength: 6)
 
-                        if let outDir = roll.exportedOrderDir {
+                        if let outDir = export.exportedOrderDir {
                             BrutalButton("Open Folder") {
-                                NSWorkspace.shared.activateFileViewerSelecting([outDir])
+                                MacPlatformServices.revealInFinder(outDir)
                             }
                         }
 
                         BrutalButton(
                             exportCTATitle,
                             kind: .primary,
-                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || roll.isExporting || roll.isBusy || orderNameValidationError != nil
+                            disabled: roll.meta == nil || local.selectedFormats.isEmpty || activeFrameCount == 0 || export.isExporting || roll.isBusy || orderNameValidationError != nil
                         ) {
-                            app.settings.rawBorders = roll.rawBorders
-                            app.settings.jpegQuality = roll.jpegQuality
+                            app.settings.rawBorders = export.rawBorders
+                            app.settings.jpegQuality = export.jpegQuality
                             app.saveSettings()
                             roll.runExport(
-                                requestedOrderName: roll.exportOrderName,
+                                requestedOrderName: export.exportOrderName,
                                 formats: local.selectedFormats,
                                 destinationRoot: app.settings.resolvedExportDir
                             )
@@ -353,7 +396,7 @@ public struct ExportView: View {
                     HStack(spacing: 6) {
                         Text("Quality")
                             .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                            .foregroundColor(jpegSelected ? BrutalTheme.muted : BrutalTheme.tab)
+                            .foregroundColor(jpegSelected ? palette.muted : palette.tab)
                             .lineLimit(1)
                             .fixedSize()
                         BrutalSegmentedControl(
@@ -392,7 +435,7 @@ public struct ExportView: View {
                     if let reason = iceUnavailable {
                         Text(reason)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(BrutalTheme.muted)
+                            .foregroundColor(palette.muted)
                             .lineLimit(1)
                     }
                 }
@@ -405,7 +448,7 @@ public struct ExportView: View {
                     "Advanced Formats",
                     badge: advancedFormatsBadge,
                     padding: 10,
-                    isExpanded: $roll.advancedFormatsExpanded
+                    isExpanded: $export.advancedFormatsExpanded
                 ) {
                     VStack(alignment: .leading, spacing: 8) {
                         BrutalCheckbox("NLP ProPhoto 16-bit TIFF", isOn: formatBinding(.nlp))
@@ -425,18 +468,18 @@ public struct ExportView: View {
                 HStack(spacing: 8) {
                     Text(contactHeaderSummary)
                         .font(.system(size: 11, design: .monospaced))
-                        .foregroundColor(BrutalTheme.muted)
+                        .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .truncationMode(.middle)
                     Spacer(minLength: 8)
-                    if let csURL = roll.contactSheetURL, roll.contactSheetImage != nil {
+                    if let csURL = export.contactSheetURL, export.contactSheetImage != nil {
                         compactActionButton("Reveal JPEG") {
-                            NSWorkspace.shared.activateFileViewerSelecting([csURL])
+                            MacPlatformServices.revealInFinder(csURL)
                         }
                     }
                 }
 
-                if let cg = roll.contactSheetImage {
+                if let cg = export.contactSheetImage {
                     Image(decorative: cg, scale: 1.0)
                         .resizable()
                         .scaledToFit()
@@ -445,7 +488,7 @@ public struct ExportView: View {
                         .background(Color(red: 0.13, green: 0.13, blue: 0.13))
                         .overlay(
                             Rectangle()
-                                .stroke(BrutalTheme.border, lineWidth: 2)
+                                .stroke(palette.border, lineWidth: 2)
                         )
                 } else {
                     contactSheetPlaceholder(height: min(previewHeight, 280))
@@ -462,47 +505,47 @@ public struct ExportView: View {
             Text("CONTACT SHEET PREVIEW")
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .tracking(0.8)
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
 
             HStack(spacing: 10) {
                 Text(countText)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(BrutalTheme.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
+                    .background(palette.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
 
                 Text(filmText)
                     .font(.system(size: 12, weight: .semibold, design: .monospaced))
-                    .foregroundColor(BrutalTheme.ink)
+                    .foregroundColor(palette.ink)
                     .padding(.horizontal, 8)
                     .padding(.vertical, 3)
-                    .background(BrutalTheme.surface)
-                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: 1))
+                    .background(palette.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
             }
 
             Text(contactPlaceholderSubtitle)
                 .font(.system(size: 11, design: .monospaced))
-                .foregroundColor(BrutalTheme.muted)
+                .foregroundColor(palette.muted)
         }
         .frame(maxWidth: .infinity)
         .frame(height: height)
-        .background(BrutalTheme.surface2)
+        .background(palette.surface2)
         .overlay(
             RoundedRectangle(cornerRadius: 3)
-                .stroke(BrutalTheme.tab, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
+                .stroke(palette.tab, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4]))
         )
     }
 
     private func exportedFramesCard(outDir: URL) -> some View {
         BrutalCard("Exported Files: \(outDir.lastPathComponent)", padding: 12) {
             VStack(alignment: .leading, spacing: 6) {
-                ForEach(roll.exportedFrames, id: \.index) { ff in
+                ForEach(export.exportedFrames, id: \.index) { ff in
                     HStack(spacing: 8) {
                         Text(String(format: "Frame %02d", ff.index))
                             .font(.system(size: 11, weight: .bold, design: .monospaced))
-                            .foregroundColor(BrutalTheme.ink)
+                            .foregroundColor(palette.ink)
                         if let j = ff.jpegURL { fileChip(j) }
                         if let t = ff.tiffURL { fileChip(t) }
                         if let r = ff.rawURL { fileChip(r) }
@@ -519,20 +562,20 @@ public struct ExportView: View {
         Text(title)
             .font(.system(size: 10, weight: .bold, design: .monospaced))
             .tracking(0.6)
-            .foregroundColor(BrutalTheme.muted)
+            .foregroundColor(palette.muted)
     }
 
     private func compactActionButton(_ title: String, disabled: Bool = false, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title)
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(disabled ? BrutalTheme.muted : BrutalTheme.ink)
+                .foregroundColor(disabled ? palette.muted : palette.ink)
                 .padding(.horizontal, 7)
                 .padding(.vertical, 3)
-                .background(BrutalTheme.surface2)
+                .background(palette.surface2)
                 .overlay(
                     RoundedRectangle(cornerRadius: 3)
-                        .stroke(disabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: 1.5)
+                        .stroke(disabled ? palette.tab : palette.border, lineWidth: 1.5)
                 )
         }
         .buttonStyle(.plain)
@@ -542,19 +585,19 @@ public struct ExportView: View {
 
     private func destinationNotice(_ text: String, isWarning: Bool) -> some View {
         let badgeText = isWarning ? "!" : "i"
-        let badgeFill = isWarning ? BrutalTheme.warn : BrutalTheme.muted
-        let bgFill = isWarning ? BrutalTheme.warn.opacity(0.14) : BrutalTheme.surface2
-        let strokeColor = isWarning ? BrutalTheme.warn : BrutalTheme.border
+        let badgeFill = isWarning ? palette.warn : palette.muted
+        let bgFill = isWarning ? palette.warn.opacity(0.14) : palette.surface2
+        let strokeColor = isWarning ? palette.warn : palette.border
         return HStack(spacing: 6) {
             Text(badgeText)
                 .font(.system(size: 10, weight: .black, design: .monospaced))
-                .foregroundColor(BrutalTheme.surface)
+                .foregroundColor(palette.surface)
                 .frame(width: 14, height: 14)
                 .background(badgeFill)
-                .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1))
+                .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
             Text(text)
                 .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.horizontal, 7)
@@ -567,7 +610,7 @@ public struct ExportView: View {
     private func revealDestination(_ url: URL) {
         let fm = FileManager.default
         if fm.fileExists(atPath: url.path) {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            MacPlatformServices.revealInFinder(url)
             return
         }
         var parent = url.deletingLastPathComponent()
@@ -576,18 +619,16 @@ public struct ExportView: View {
             if next == parent { break }
             parent = next
         }
-        NSWorkspace.shared.activateFileViewerSelecting([parent])
+        MacPlatformServices.revealInFinder(parent)
     }
 
     private func chooseExportDirectory() {
-        let panel = NSOpenPanel()
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.directoryURL = app.settings.resolvedExportDir
-        panel.prompt = "Choose Export Folder"
-        panel.message = "Exports are saved in a folder named after Order Name inside this directory."
-        if panel.runModal() == .OK, let u = panel.url {
+        if let u = MacPlatformServices.pickDirectory(
+            initialDirectory: app.settings.resolvedExportDir,
+            canCreateDirectories: true,
+            prompt: "Choose Export Folder",
+            message: "Exports are saved in a folder named after Order Name inside this directory."
+        ) {
             app.setExportDir(u)
         }
     }
@@ -595,16 +636,16 @@ public struct ExportView: View {
     private func fileChip(_ url: URL) -> some View {
         let isHovered = local.hoveredFileURL == url
         return Button {
-            NSWorkspace.shared.activateFileViewerSelecting([url])
+            MacPlatformServices.revealInFinder(url)
         } label: {
             Text(url.lastPathComponent)
                 .font(.system(size: 10, design: .monospaced))
                 .underline(isHovered)
-                .foregroundColor(BrutalTheme.ink)
+                .foregroundColor(palette.ink)
                 .padding(.horizontal, 6)
                 .padding(.vertical, 2)
-                .background(isHovered ? BrutalTheme.accent.opacity(0.35) : BrutalTheme.surface2)
-                .overlay(RoundedRectangle(cornerRadius: 2).stroke(BrutalTheme.border, lineWidth: isHovered ? 1.5 : 1))
+                .background(isHovered ? palette.accent.opacity(0.35) : palette.surface2)
+                .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: isHovered ? 1.5 : 1))
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)

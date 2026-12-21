@@ -29,6 +29,7 @@ struct pakon_usb_handle {
     // Async event loop state
     pthread_t async_thread;
     bool async_running;
+    bool async_stopping;
     pthread_mutex_t async_mu;
     pthread_cond_t async_cv;
     CFRunLoopRef async_rl;
@@ -37,7 +38,49 @@ struct pakon_usb_handle {
     bool async_stop_requested;
     IOReturn async_init_ret;
     size_t async_inflight;
+    int refcount;
 };
+
+static void handle_release(pakon_usb_handle_t *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->async_mu);
+    int remaining = --h->refcount;
+    pthread_mutex_unlock(&h->async_mu);
+    if (remaining > 0) return;
+
+    if (h->intf) {
+        if (h->intf_open) {
+            (*h->intf)->USBInterfaceClose(h->intf);
+            h->intf_open = false;
+        }
+        (*h->intf)->Release(h->intf);
+        h->intf = NULL;
+    }
+    if (h->dev) {
+        if (h->dev_open) {
+            (*h->dev)->USBDeviceClose(h->dev);
+            h->dev_open = false;
+        }
+        (*h->dev)->Release(h->dev);
+        h->dev = NULL;
+    }
+    pthread_mutex_destroy(&h->async_mu);
+    pthread_cond_destroy(&h->async_cv);
+    free(h);
+}
+
+void pakon_usb_retain(pakon_usb_handle_t *h) {
+    if (!h) return;
+    pthread_mutex_lock(&h->async_mu);
+    if (h->refcount > 0) {
+        h->refcount++;
+    }
+    pthread_mutex_unlock(&h->async_mu);
+}
+
+void pakon_usb_release(pakon_usb_handle_t *h) {
+    handle_release(h);
+}
 
 typedef struct pakon_async_req {
     pakon_usb_handle_t *h;
@@ -229,6 +272,7 @@ pakon_usb_status_t pakon_usb_open(
     }
     pthread_mutex_init(&h->async_mu, NULL);
     pthread_cond_init(&h->async_cv, NULL);
+    h->refcount = 1;
     h->dev = matched_dev;
 
     IOReturn ret = (*h->dev)->USBDeviceOpen(h->dev);
@@ -306,25 +350,7 @@ pakon_usb_status_t pakon_usb_open(
 void pakon_usb_close(pakon_usb_handle_t *h) {
     if (!h) return;
     pakon_usb_async_stop(h);
-    if (h->intf) {
-        if (h->intf_open) {
-            (*h->intf)->USBInterfaceClose(h->intf);
-            h->intf_open = false;
-        }
-        (*h->intf)->Release(h->intf);
-        h->intf = NULL;
-    }
-    if (h->dev) {
-        if (h->dev_open) {
-            (*h->dev)->USBDeviceClose(h->dev);
-            h->dev_open = false;
-        }
-        (*h->dev)->Release(h->dev);
-        h->dev = NULL;
-    }
-    pthread_mutex_destroy(&h->async_mu);
-    pthread_cond_destroy(&h->async_cv);
-    free(h);
+    handle_release(h);
 }
 
 bool pakon_usb_has_image_pipe(const pakon_usb_handle_t *h) {
@@ -499,6 +525,7 @@ static void *async_thread_main(void *arg) {
         h->async_ready = true;
         pthread_cond_broadcast(&h->async_cv);
         pthread_mutex_unlock(&h->async_mu);
+        handle_release(h);
         return NULL;
     }
 
@@ -547,12 +574,16 @@ static void *async_thread_main(void *arg) {
     pthread_mutex_unlock(&h->async_mu);
 
     CFRelease(src);
+    handle_release(h);
     return NULL;
 }
 
 pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, size_t err_len) {
     if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
     pthread_mutex_lock(&h->async_mu);
+    while (h->async_stopping) {
+        pthread_cond_wait(&h->async_cv, &h->async_mu);
+    }
     if (h->async_running) {
         pthread_mutex_unlock(&h->async_mu);
         return PAKON_USB_OK;
@@ -563,9 +594,11 @@ pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, s
     h->async_init_ret = kIOReturnSuccess;
     h->async_src = NULL;
     h->async_inflight = 0;
+    h->refcount++; // owned by async_thread_main
     pthread_mutex_unlock(&h->async_mu);
 
     if (pthread_create(&h->async_thread, NULL, async_thread_main, h) != 0) {
+        handle_release(h);
         set_err(err_buf, err_len, "pthread_create failed");
         return PAKON_USB_ERROR;
     }
@@ -596,10 +629,18 @@ pakon_usb_status_t pakon_usb_async_start(pakon_usb_handle_t *h, char *err_buf, s
 void pakon_usb_async_stop(pakon_usb_handle_t *h) {
     if (!h) return;
     pthread_mutex_lock(&h->async_mu);
+    while (h->async_stopping) {
+        pthread_cond_wait(&h->async_cv, &h->async_mu);
+    }
     if (!h->async_running) {
+        h->async_stop_requested = true;
         pthread_mutex_unlock(&h->async_mu);
         return;
     }
+    // Set stop/stopping flags BEFORE unlocking and AbortPipe so concurrent stoppers wait
+    // instead of double-joining async_thread, and racing async_read calls cannot slip past abort.
+    h->async_stopping = true;
+    h->async_stop_requested = true;
     bool has_pipe = (h->pipe_img_in != 0 && h->intf != NULL);
     uint8_t pipe = h->pipe_img_in;
     IOUSBInterfaceInterface650 **intf = h->intf;
@@ -623,7 +664,6 @@ void pakon_usb_async_stop(pakon_usb_handle_t *h) {
             break;
         }
     }
-    h->async_stop_requested = true;
     CFRunLoopRef rl = h->async_rl;
     if (rl) CFRetain(rl);
     pthread_mutex_unlock(&h->async_mu);
@@ -637,6 +677,8 @@ void pakon_usb_async_stop(pakon_usb_handle_t *h) {
 
     pthread_mutex_lock(&h->async_mu);
     h->async_running = false;
+    h->async_stopping = false;
+    pthread_cond_broadcast(&h->async_cv);
     pthread_mutex_unlock(&h->async_mu);
 }
 
@@ -662,6 +704,7 @@ static void async_read_trampoline(void *refcon, IOReturn result, void *arg0) {
                 pthread_cond_broadcast(&h->async_cv);
             }
             pthread_mutex_unlock(&h->async_mu);
+            handle_release(h);
         }
     }
 }
@@ -676,7 +719,7 @@ pakon_usb_status_t pakon_usb_async_read(
     void *ctx,
     void *buf_ctx
 ) {
-    if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
+    if (!h) return PAKON_USB_NO_DEVICE;
     uint8_t pipe = pipe_for_ep(h, ep);
     if (pipe == 0) return PAKON_USB_ERROR;
 
@@ -688,11 +731,19 @@ pakon_usb_status_t pakon_usb_async_read(
     req->buf_ctx = buf_ctx;
 
     pthread_mutex_lock(&h->async_mu);
+    if (!h->intf || !h->async_running || h->async_stop_requested) {
+        bool has_intf = (h->intf != NULL);
+        pthread_mutex_unlock(&h->async_mu);
+        free(req);
+        return has_intf ? PAKON_USB_CANCELLED : PAKON_USB_NO_DEVICE;
+    }
+    IOUSBInterfaceInterface650 **intf = h->intf;
     h->async_inflight++;
+    h->refcount++; // owned by in-flight async request (released in trampoline or on error)
     pthread_mutex_unlock(&h->async_mu);
 
-    IOReturn ret = (*h->intf)->ReadPipeAsyncTO(
-        h->intf, pipe, buf, length, timeout_ms, timeout_ms, async_read_trampoline, req);
+    IOReturn ret = (*intf)->ReadPipeAsyncTO(
+        intf, pipe, buf, length, timeout_ms, timeout_ms, async_read_trampoline, req);
     if (ret != kIOReturnSuccess) {
         pthread_mutex_lock(&h->async_mu);
         if (h->async_inflight > 0) {
@@ -703,6 +754,7 @@ pakon_usb_status_t pakon_usb_async_read(
         }
         pthread_mutex_unlock(&h->async_mu);
         free(req);
+        handle_release(h);
         return map_ioreturn(ret);
     }
     return PAKON_USB_OK;

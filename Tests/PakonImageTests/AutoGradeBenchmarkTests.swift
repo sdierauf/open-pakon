@@ -1,6 +1,7 @@
 import Foundation
 import Testing
 @testable import PakonImage
+import PakonImageVision
 @testable import PakonImageAutoGrade
 @testable import PakonImageCore
 @testable import PakonProto
@@ -448,26 +449,11 @@ struct AutoGradeBenchmarkTests {
             scope: .all,
             useClosedLoop: true,
             useSessionGraph: true,
-            useLabLookDNA: !isGrey && !isSlide
+            useLabLookDNA: true
         )
 
-        let results: [Int: AutoGrade.AutoGradeResultV2]
-        if isGrey {
-            var map: [Int: AutoGrade.AutoGradeResultV2] = [:]
-            for (i, f) in frames.enumerated() {
-                map[i] = BWZoneSystem.solve(image: f.image, grade: .classic25, moodMode: moodMode)
-            }
-            results = map
-        } else if isSlide {
-            var map: [Int: AutoGrade.AutoGradeResultV2] = [:]
-            for (i, f) in frames.enumerated() {
-                map[i] = SlideAutoGrade.solve(image: f.image, moodMode: moodMode)
-            }
-            results = map
-        } else {
-            let inputTuples = frames.enumerated().map { (index: $0.offset, image: $0.element.image, semantic: AutoGrade.SemanticFrameContext?.none) }
-            results = AutoGrade.solveV2(images: inputTuples, options: options).results
-        }
+        let inputTuples = frames.enumerated().map { (index: $0.offset, image: $0.element.image, semantic: AutoGrade.SemanticFrameContext?.none) }
+        let results = AutoGrade.solveV2(images: inputTuples, options: options).results
 
         var preCasts: [Double] = []
         var postCasts: [Double] = []

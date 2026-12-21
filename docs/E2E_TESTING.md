@@ -1,8 +1,8 @@
 # End-to-End Scanner Testing & Live USB Recording
 
-OpenPakon separates all hardware access behind `ScannerTransport` ([ScannerTransport.swift](../Sources/PakonCore/ScannerTransport.swift)) and `PakonLink` ([Link.swift](../Sources/PakonScan/Link.swift)), so the **real app stack** (`AppState` → `ScannerManager` → `RollManager` → SwiftUI views) can be driven end-to-end against:
+OpenPakon separates all hardware access behind `ScannerTransport` ([ScannerTransport.swift](../Sources/PakonCoreScanner/ScannerTransport.swift)) and `PakonLink` ([Link.swift](../Sources/PakonScan/Link.swift)), so the **real headless app stack** (`AppState` → `ScannerManager` → `RollManager`) and SwiftUI views can be driven end-to-end against:
 
-1. A **virtual F-135+ simulator** (`VirtualScannerTransport` / `VirtualPakonLink`)
+1. A **virtual F-135+ simulator** (`VirtualScannerTransport` / `VirtualPakonLink` in `PakonTestSupport`)
 2. A **recorded real USB wire session** (`ReplayScannerTransport` / `ReplayingPakonLink`)
 3. A **live physical scanner with recording enabled** (`LiveUSBTransport` + `RecordingPakonLink`)
 
@@ -67,47 +67,57 @@ PAKON_REPLAY_DIR="$HOME/pakon-captures/f135plus-live" \
 
 ---
 
-## Running the E2E Tests & Capturing Screenshots
+## Test Targets & Makefile Shortcuts
 
-Run the full E2E suite (saving Dark Mode PNG screenshots of every step):
+The test suite is split into 8 focused targets (`PakonSidecarTests`, `PakonProtoTests`, `PakonUSBTests`, `PakonScanTests`, `PakonImageTests`, `PakonCoreTests`, `PakonUITests`, `PakonE2ETests`) backed by `PakonTestFixtures` and headless `PakonTestSupport`:
+
+- `make test` — run all 8 targets (debug)
+- `make test-unit` — fast headless unit tests (skips `PakonUITests` and `PakonE2ETests`)
+- `make test-ui` — offscreen UI rendering, theme matrix, and shortcut contract tests (`PakonUITests`)
+- `make test-e2e` — headless virtual-scanner end-to-end tests (`PakonE2ETests`)
+- `make test-release` — full suite in release (`-O`) mode
+
+## Running the Headless E2E Tests
 
 ```bash
-PAKON_E2E_SNAPSHOT_DIR=/tmp/pakon-e2e-snapshots \
-  swift test --filter ScannerE2ETests
+make test-e2e
+# or:
+swift test --disable-xctest --enable-swift-testing --filter PakonE2ETests
 ```
 
-`ScannerE2ETests` includes three tests:
+`ScannerE2ETests` (`Tests/PakonE2ETests/ScannerE2ETests.swift`) is strictly headless (no SwiftUI/AppKit screenshots, no Desktop paths) and contains:
 
-1. **`fullAppLifecycleVirtualScannerE2EWithScreenshots`** (always runs in CI)
-   - Uses the real `test/fixtures/eeprom/F135plus-16402` archive, `test/fixtures/dx/pakon_scan.hex` DX blocks, and a synthetic 2-frame Base-16+IR stream.
-   - Records the full virtual session to `wire.jsonl` + `image.bin`, drives Cold → Firmware → Warm → Scan (live strip) → Process → Frames → Adjust → Export, saves `01_scan_cold.png` through `07_export_complete.png`, and then **replays** the exact recorded trace strictly through `ReplayScannerTransport` to verify byte-identical output.
-2. **`realDesktopRollE2EWithScreenshots`** (runs locally when present; skips cleanly in CI)
-   - Streams a compact 2–3 frame excerpt from `/Users/sdierauf/Desktop/pakon/ektar engadine/2026-12-15-16-23-scan.raw` or `/Users/sdierauf/Desktop/pakon/opticolor saastal/2026-12-15-16-45-scan.raw` (override with `PAKON_E2E_REAL_RAW=...`) using its real `.raw.json` flat-field calibration and real EEPROM archive, saving `real_01_scan_live.png` through `real_04_export.png`.
-   - Reads excerpt row bounds from sidecar `crops.centres`/`crops.widths`, falling back to **`crops.boxes`** (`[r0, c0, r1, c1]` entries) when `centres`/`widths` are absent (and a fixed row window if neither is present).
-3. **`realRecordedScannerSessionE2E`** (placeholder for your next live capture)
-   - Looks for `PAKON_REAL_CAPTURE_DIR` or `test/fixtures/captures/f135plus-live/manifest.json`.
-   - When present, replays the real USB capture through the full app stack and saves `captured_01_initial.png` through `captured_07_export.png`.
+1. **`fullAppLifecycleVirtualScannerE2E`** (always runs in CI)
+   - Uses the real `test/fixtures/eeprom/F135plus-16402` archive, `test/fixtures/dx/pakon_scan.hex` DX blocks, and a fast synthetic 2-frame Base-16+IR stream (`paceChunkDelayMs: 0`).
+   - Records the full virtual session to `wire.jsonl` + `image.bin`, drives Cold → Firmware → Warm → Scan → Process → Export, and then **replays** the exact recorded trace strictly through `ReplayScannerTransport` to verify byte-identical output.
+2. **`realRecordedScannerSessionE2E`** (opt-in via env var)
+   - Looks for `PAKON_REAL_CAPTURE_DIR` pointing at a recorded capture directory with `manifest.json`.
+   - When set, replays the real USB capture through the headless app stack.
    - Example:
      ```bash
      PAKON_REAL_CAPTURE_DIR="$HOME/pakon-captures/f135plus-live" \
-     PAKON_E2E_SNAPSHOT_DIR=/tmp/pakon-captured-snapshots \
-       swift test --filter realRecordedScannerSessionE2E
+       swift test --disable-xctest --enable-swift-testing --filter realRecordedScannerSessionE2E
      ```
 
 ## Theme Matrix & Documentation Screenshots
 
 ### All 6 Themes (`UIScreenshotTests.renderAllSixThemes`)
-Renders both **Settings** and **Adjust** across every `AppTheme` (`Kodak`, `Fuji`, `Noritsu`, `Windows XP`, `Ilford`, `CineStill`), matching each theme's light/dark host appearance and asserting ink-contrast ratios:
+Lives in `Tests/PakonUITests/UIScreenshotTests.swift`. Renders both **Settings** and **Adjust** across every `AppTheme` (`Kodak`, `Fuji`, `Noritsu`, `Windows XP`, `Ilford`, `CineStill`), matching each theme's light/dark appearance and asserting palette-relative luminance/stddev contrast checks. PNG snapshots are only written when `PAKON_THEME_SNAPSHOT_DIR` is set:
 
 ```bash
 PAKON_THEME_SNAPSHOT_DIR=/tmp/pakon-theme-snapshots \
-  swift test --filter renderAllSixThemes
+  swift test --disable-xctest --enable-swift-testing --filter renderAllSixThemes
 ```
 
-### Regenerating Documentation Screenshots (`docs/images/*.jpg`)
-To regenerate the README and User Guide screenshots from the current UI build:
+### Optional UI Snapshot Captures (`UIScreenshotTests`)
+All snapshots are opt-in and only written to disk when the corresponding env var is set:
 
 ```bash
-PAKON_DOC_IMAGES_DIR=docs/images \
-  swift test -c release --filter regenerateDocScreenshots
+# Capture all 8 screen states across all 6 spaces (Dark Mode host)
+PAKON_UI_SNAPSHOT_DIR=/tmp/pakon-ui-snapshots \
+  swift test --disable-xctest --enable-swift-testing --filter renderAllScreensWithMockScanner
+
+# Capture Settings & Adjust across all 6 AppThemes
+PAKON_THEME_SNAPSHOT_DIR=/tmp/pakon-theme-snapshots \
+  swift test --disable-xctest --enable-swift-testing --filter renderAllSixThemes
 ```

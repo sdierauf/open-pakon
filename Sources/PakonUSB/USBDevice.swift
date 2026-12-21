@@ -8,9 +8,14 @@ private final class IOKitAsyncPipe: AsyncBulkPipe {
     let maxPacketSize: Int
 
     init(handle: OpaquePointer, ep: UInt8, maxPacketSize: Int) {
+        pakon_usb_retain(handle)
         self.handle = handle
         self.ep = ep
         self.maxPacketSize = maxPacketSize
+    }
+
+    deinit {
+        pakon_usb_release(handle)
     }
 
     func startAsync() throws {
@@ -97,11 +102,12 @@ public final class USBDevice: @unchecked Sendable {
         ringStream = nil
         let h = handle
         handle = nil
+        stateLock.unlock()
+
         stream?.stop()
         if let h = h {
             pakon_usb_close(h)
         }
-        stateLock.unlock()
     }
 
     static func mapStatus(_ st: pakon_usb_status_t, errBuf: [CChar]) -> USBError {
@@ -265,8 +271,9 @@ public final class USBDevice: @unchecked Sendable {
         stateLock.lock()
         let stream = ringStream
         ringStream = nil
-        stream?.stop()
         stateLock.unlock()
+
+        stream?.stop()
     }
 
     public func recvImage(into dst: UnsafeMutableRawBufferPointer, timeoutMs: UInt32 = 5000) throws -> Int {

@@ -1,0 +1,394 @@
+import Foundation
+import CoreGraphics
+import Testing
+import PakonCore
+import PakonCoreBase
+import PakonCoreScanner
+import PakonImage
+import PakonImageVision
+import PakonSidecar
+import PakonProto
+import PakonTestFixtures
+import PakonTestSupport
+
+@Suite("Core Modernization & Concurrency")
+struct CoreModernizationTests {
+    @Test("CommandMenuState suppresses adjust/roll shortcuts when editing text while keeping text Undo/Redo")
+    func commandMenuStateMatrix() {
+        let editing = CommandMenuState(
+            space: .adjust,
+            isEditingText: true,
+            isBusy: false,
+            canUndoFrames: false,
+            canRedoFrames: false,
+            canUndoAdjust: false,
+            canRedoAdjust: false,
+            canAutoGradeRoll: true,
+            hasBoxes: true,
+            hasSelectedFrames: true,
+            hasFrameEdits: true,
+            hasCopiedGrade: true
+        )
+        #expect(editing.canUndo)
+        #expect(editing.canRedo)
+        #expect(!editing.canAutoGrade)
+        #expect(!editing.canOpenRingAround)
+        #expect(!editing.canCopyGrade)
+        #expect(!editing.canPasteGrade)
+        #expect(editing.canToggleLabDirector)
+        #expect(!editing.canRefreshWorkFolder)
+
+        let adjustReady = CommandMenuState(
+            space: .adjust,
+            isEditingText: false,
+            isBusy: false,
+            canUndoFrames: false,
+            canRedoFrames: false,
+            canUndoAdjust: true,
+            canRedoAdjust: false,
+            canAutoGradeRoll: true,
+            hasBoxes: true,
+            hasSelectedFrames: true,
+            hasFrameEdits: true,
+            hasCopiedGrade: true
+        )
+        #expect(adjustReady.canUndo)
+        #expect(!adjustReady.canRedo)
+        #expect(adjustReady.canAutoGrade)
+        #expect(adjustReady.canOpenRingAround)
+        #expect(adjustReady.canCopyGrade)
+        #expect(adjustReady.canPasteGrade)
+
+        let home = CommandMenuState(
+            space: .home,
+            isEditingText: false,
+            isBusy: false,
+            canUndoFrames: true,
+            canRedoFrames: true,
+            canUndoAdjust: true,
+            canRedoAdjust: true,
+            canAutoGradeRoll: true,
+            hasBoxes: true,
+            hasSelectedFrames: true,
+            hasFrameEdits: true,
+            hasCopiedGrade: true
+        )
+        #expect(home.canRefreshWorkFolder)
+        #expect(!home.canUndo)
+        #expect(!home.canAutoGrade)
+
+        let noSelection = CommandMenuState(
+            space: .adjust,
+            isEditingText: false,
+            isBusy: false,
+            canUndoFrames: false,
+            canRedoFrames: false,
+            canUndoAdjust: false,
+            canRedoAdjust: false,
+            canAutoGradeRoll: true,
+            hasBoxes: true,
+            hasSelectedFrames: false,
+            hasFrameEdits: true,
+            hasCopiedGrade: false
+        )
+        #expect(!noSelection.canAutoGrade)
+    }
+
+    @Test("AdjustFieldOps clamps, defaults, nudges, resets, and reports diffs accurately")
+    func adjustFieldOpsRoundTrip() {
+        var a = FrameEdit()
+        var b = FrameEdit()
+        #expect(AdjustFieldOps.changedFields(from: a, to: b).isEmpty)
+        AdjustFieldOps.nudge(.saturation, by: 99, in: &b)
+        #expect(b.adjust.saturation == 5)
+        AdjustFieldOps.nudge(.whites, by: -999, in: &b)
+        #expect(b.adjust.whites == -500)
+        AdjustFieldOps.nudge(.sharpness, by: -999, in: &b)
+        #expect(b.adjust.sharpness == 0)
+        let diffs = AdjustFieldOps.changedFields(from: a, to: b)
+        #expect(Set(diffs) == Set([.saturation, .whites, .sharpness]))
+        AdjustFieldOps.reset(.sharpness, in: &b)
+        #expect(b.adjust.sharpness == FrameEdit.defaultSharpness)
+        AdjustFieldOps.reset(.saturation, in: &a)
+        #expect(a.adjust.saturation == 0)
+    }
+
+    @Test("SidecarStore.flushAndWait cancels debounce timer and persists edits atomically")
+    func sidecarStoreQuitFlushAtomicity() throws {
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-sidecar-flush")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rawURL = dir.appendingPathComponent("test.raw")
+        try Data([1, 2, 3, 4]).write(to: rawURL)
+
+        let store = SidecarStore()
+        let payload = PersistedRollEdits(
+            colorEngine: ColorEngineKind.psi3.rawValue,
+            colourLock: true,
+            anchorBlackPoint: true,
+            dxFilmOverride: "Portra 400",
+            dxIsoOverride: "400",
+            frames: [FrameEdit(adjust: Adjust(red: 15, brightness: -20))]
+        )
+        store.scheduleEdits(url: rawURL, payload: payload, debounceSeconds: 60.0)
+        #expect(store.flushAndWait(timeout: 2.0))
+
+        let snap = store.readSnapshot(for: rawURL)
+        let edits = try #require(snap.dict(for: .edits))
+        #expect(edits["colourLock"] as? Bool == true)
+        #expect(edits["dxFilmOverride"] as? String == "Portra 400")
+    }
+
+    @MainActor
+    @Test("AppState(configureSharedLogger: false) never mutates global AppLogger.shared.level")
+    func loggerIsolation() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-logger-iso")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let origLevel = AppLogger.shared.level
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.settings.logLevel = LogLevel.debug.name
+        app.saveSettings()
+        #expect(AppLogger.shared.level == origLevel)
+    }
+
+    @MainActor
+    @Test("Cross-roll async cancellation drops stale AutoGrade results from Roll A after switching to Roll B")
+    func crossRollAsyncCancellation() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-cross-roll")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let gate = AsyncGate()
+        let rollA = paths.defaultWorkDir.appendingPathComponent("rollA.raw")
+        let rollB = paths.defaultWorkDir.appendingPathComponent("rollB.raw")
+        try Data(repeating: 0, count: 64).write(to: rollA)
+        try Data(repeating: 0, count: 64).write(to: rollB)
+
+        let settingsStore = SettingsStore(paths: paths)
+        let roll = RollManager(
+            paths: paths,
+            settingsStore: settingsStore,
+            autoGradeServices: AutoGradeServices(
+                vision: MockVisionSemanticsProvider(),
+                labDirector: MockLabDirectorClient()
+            )
+        )
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)]
+        roll.frameEdits = [FrameEdit()]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.previewer = FakeRollPreviewer(gate: { _ in gate.wait() })
+
+        // Start Auto Grade on Roll A (blocks on gate)
+        roll.autoGradeSelectedFrames(flavor: .pakon)
+        #expect(roll.autoGrade.isAutoGrading)
+        #expect(gate.waitUntilEntered(timeout: 3.0))
+
+        // Switch to Roll B while Roll A is still running
+        roll.openRaw(rollB)
+        #expect(!roll.autoGrade.isAutoGrading)
+        #expect(roll.autoGrade.diagnoses.isEmpty)
+
+        // Release Roll A's suspended previewer and wait deterministically for exit
+        gate.release()
+        #expect(gate.waitUntilExited(timeout: 3.0))
+        await Task.yield()
+
+        // Roll B must be completely untouched by stale Roll A completion
+        #expect(roll.autoGrade.diagnoses.isEmpty)
+        #expect(roll.autoGrade.lastResults.isEmpty)
+        #expect(roll.frameEdits.isEmpty)
+    }
+
+    @MainActor
+    @Test("ScannerManager enforces .bw -> scanIr = false, .bwc41 -> scanIr = true (flipping off returns to .bw), and .c41/.slide allow both")
+    func scannerManagerBWEnforcesNoIR() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-scanner-bw")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.scanner.scanIr = true
+        app.scanner.scanFilm = .bw
+        #expect(!app.scanner.scanIr)
+        app.scanner.scanIr = true
+        #expect(!app.scanner.scanIr)
+
+        // Chromogenic C-41 B&W (.bwc41) enables IR scratch removal
+        app.scanner.scanFilm = .bwc41
+        #expect(app.scanner.scanIr)
+        // Turning IR off on .bwc41 transitions cleanly to silver .bw
+        app.scanner.scanIr = false
+        #expect(app.scanner.scanFilm == .bw)
+        #expect(!app.scanner.scanIr)
+
+        // .c41 and .slide support both IR on and IR off
+        app.scanner.scanFilm = .c41
+        app.scanner.scanIr = true
+        #expect(app.scanner.scanIr)
+        app.scanner.scanIr = false
+        #expect(!app.scanner.scanIr)
+        app.scanner.scanFilm = .slide
+        app.scanner.scanIr = true
+        #expect(app.scanner.scanIr)
+    }
+
+    @MainActor
+    @Test("SettingsController isolates global defaults from active roll and persists atomically")
+    func settingsControllerSeparation() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-settings-ctrl")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let store = SettingsStore(paths: paths)
+        let ctrl = SettingsController(store: store)
+        var savedCount = 0
+        ctrl.onSettingsSaved = { _ in savedCount += 1 }
+        ctrl.update { s in
+            s.lastFilm = "slide"
+            s.lastFormat = "full"
+            s.lastEngine = ColorEngineKind.psi3.rawValue
+            s.lastIce = false
+            s.audioCuesEnabled = false
+        }
+        #expect(savedCount == 1)
+        #expect(ctrl.settings.filmKind == .slide)
+        #expect(ctrl.settings.frameFormat == .full)
+        #expect(ctrl.settings.colorEngine == .psi3)
+        #expect(ctrl.settings.lastIce == false)
+
+        // Attach a RollManager and mutate per-roll state; global defaults & disk must stay untouched.
+        let roll = RollManager(paths: paths, settingsStore: store, settingsController: ctrl)
+        roll.film = .bw
+        roll.format = .half
+        roll.engine = .psi24
+        roll.colourLock = true
+        roll.useICE = true
+
+        #expect(savedCount == 1)
+        #expect(ctrl.settings.filmKind == .slide)
+        #expect(ctrl.settings.frameFormat == .full)
+        #expect(ctrl.settings.colorEngine == .psi3)
+        #expect(ctrl.settings.lastIce == false)
+        let reloaded = store.loadSettings()
+        #expect(reloaded.filmKind == .slide)
+        #expect(reloaded.frameFormat == .full)
+        #expect(reloaded.colorEngine == .psi3)
+        #expect(reloaded.lastIce == false)
+        #expect(reloaded.audioCuesEnabled == false)
+    }
+
+    @MainActor
+    @Test("RollManager remaps autoGrade anchorFrames/diagnoses/lastResults when deleting a frame box and syncs CommandMenuStore")
+    func rollManagerAutoGradeRemapAndCommandMenuStore() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-ag-remap")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+        let b0 = FrameBox(r0: 0, c0: 0, r1: 100, c1: 100)
+        let b1 = FrameBox(r0: 120, c0: 0, r1: 220, c1: 100)
+        let b2 = FrameBox(r0: 240, c0: 0, r1: 340, c1: 100)
+        roll.boxes = [b0, b1, b2]
+        roll.frameEdits = [FrameEdit(), FrameEdit(), FrameEdit()]
+        roll.selectedBoxID = b1.id
+        roll.selectedFrameIndices = [1]
+        roll.primarySelectedFrameIndex = 1
+        roll.autoGrade.anchorFrames = [0, 2]
+        roll.autoGrade.diagnoses = [
+            0: AutoGrade.AutoGradeDiagnosis(summary: "f0"),
+            1: AutoGrade.AutoGradeDiagnosis(summary: "f1"),
+            2: AutoGrade.AutoGradeDiagnosis(summary: "f2"),
+        ]
+
+        // Delete middle box (index 1): old index 2 must shift down to index 1
+        roll.deleteSelectedBox()
+        #expect(roll.boxes.count == 2)
+        #expect(roll.autoGrade.anchorFrames == Set([0, 1]))
+        #expect(roll.autoGrade.diagnoses[0]?.summary == "f0")
+        #expect(roll.autoGrade.diagnoses[1]?.summary == "f2")
+        #expect(roll.autoGrade.diagnoses[2] == nil)
+
+        // CommandMenuStore reflects live AppState/RollManager state without observing heavy updates
+        app.space = .adjust
+        #expect(app.commandMenu.space == .adjust)
+        #expect(app.commandMenu.hasBoxes == true)
+        #expect(app.commandMenu.hasSelectedFrames == true)
+        #expect(app.commandMenu.hasFrameEdits == true)
+    }
+
+    @MainActor
+    @Test("Headless AutoGradeServices doubles drive RollManager auto-grade, tap-balance, auto-orient, and Lab Director end-to-end")
+    func headlessServiceDoublesIntegration() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-doubles")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        @MainActor
+        func waitUntil(timeout: TimeInterval = 5.0, _ condition: () -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return condition()
+        }
+
+        let services = AutoGradeServices(
+            vision: MockVisionSemanticsProvider(),
+            tapSegmenter: MockTapSegmenter(result: TapSegmentResult(
+                mask: [Float](repeating: 1, count: 16),
+                maskWidth: 4,
+                maskHeight: 4,
+                coverageFraction: 0.5,
+                meanRGB: [0.5, 0.5, 0.5],
+                redOffset: 12,
+                greenOffset: 0,
+                blueOffset: -12,
+                meanLuma: 0.5,
+                exposureNote: "Mock",
+                backend: .bilateralOklabFallback
+            )),
+            autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(
+                quarterTurnsCW: 1,
+                confidence: 0.95,
+                reason: "Mock"
+            )),
+            labDirector: MockLabDirectorClient(
+                directive: AutoGrade.DirectorRollDirective(
+                    summary: "Mock directive",
+                    redDelta: 15,
+                    contrastDelta: 10,
+                    usedAppleIntelligence: true,
+                    confidence: 0.9
+                )
+            )
+        )
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(paths: paths, settingsStore: store, autoGradeServices: services)
+        roll.film = .c41
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)]
+        roll.frameEdits = [FrameEdit()]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.previewer = FakeRollPreviewer()
+
+        // 1. Auto-grade selected frame end-to-end
+        roll.autoGradeSelectedFrames(flavor: .pakon)
+        #expect(await waitUntil { !roll.autoGrade.isAutoGrading && roll.autoGrade.diagnoses[0] != nil })
+        #expect(roll.autoGrade.lastResults[0] != nil)
+
+        // 2. Tap-to-balance drives MockTapSegmenter and shifts frame adjust
+        let beforeRed = roll.frameEdits[0].adjust.red
+        let beforeBlue = roll.frameEdits[0].adjust.blue
+        roll.tapToBalanceRegion(at: CGPoint(x: 0.5, y: 0.5), frameIndex: 0)
+        #expect(await waitUntil { !roll.autoGrade.isSegmentingTapTarget })
+        #expect(roll.frameEdits[0].adjust.red == beforeRed + 12)
+        #expect(roll.frameEdits[0].adjust.blue == beforeBlue - 12)
+
+        // 3. Auto-orient drives MockAutoOrienter and rotates frame +90°
+        roll.autoOrientSelectedFrames()
+        #expect(await waitUntil { roll.frameEdits[0].orient.rotate == 90 })
+
+        // 4. Lab Director drives MockLabDirectorClient off-main and applies directive deltas
+        let redBeforeLD = roll.frameEdits[0].adjust.red
+        let contrastBeforeLD = roll.frameEdits[0].adjust.contrast
+        roll.submitLabDirectorPrompt("Warm shadows")
+        #expect(await waitUntil { !roll.autoGrade.isRunningLabDirector })
+        #expect(roll.autoGrade.lastLabDirectorNote?.summary == "Mock directive")
+        #expect(roll.frameEdits[0].adjust.red == redBeforeLD + 15)
+        #expect(roll.frameEdits[0].adjust.contrast == contrastBeforeLD + 10)
+    }
+}

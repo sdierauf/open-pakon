@@ -3,6 +3,7 @@ import CoreGraphics
 import Testing
 @testable import PakonImageAutoGrade
 @testable import PakonImageCore
+@testable import PakonImageVision
 
 @Suite("VisionSemanticsTests")
 struct VisionSemanticsTests {
