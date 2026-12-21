@@ -4,7 +4,7 @@ import PackageDescription
 let package = Package(
     name: "OpenPakon",
     platforms: [
-        .macOS(.v14)
+        .macOS("27.0")
     ],
     products: [
         .library(name: "PakonProto", targets: ["PakonProto"]),
@@ -57,12 +57,25 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Metal"),
+                .linkedFramework("CoreML"),
+                .linkedFramework("Accelerate"),
             ]
         ),
         .target(
             name: "PakonImageAutoGrade",
-            dependencies: ["PakonImageCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            dependencies: ["PakonImageCore", "PakonProto", "PakonImageMetal"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("Accelerate"),
+                .linkedFramework("CoreGraphics"),
+                .linkedFramework("CoreML"),
+                .linkedFramework("CoreVideo"),
+                .linkedFramework("FoundationModels"),
+                .linkedFramework("ImageIO"),
+                .linkedFramework("Metal"),
+                .linkedFramework("UniformTypeIdentifiers"),
+                .linkedFramework("Vision"),
+            ]
         ),
         .target(
             name: "PakonImageDecode",
@@ -224,7 +237,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PakonImageTests",
-            dependencies: ["PakonImage", "PakonProto", "PakonSidecar", "PakonScan"],
+            dependencies: ["PakonImage", "PakonImageAutoGrade", "PakonImageMetal", "PakonProto", "PakonSidecar", "PakonScan"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

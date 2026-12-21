@@ -525,6 +525,7 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var sharpness: Int32
     public var saturation: Int32
     public var tone: Tone
+    public var labLook: LabLookKind
     public var lights: Int32
     public var darks: Int32
     public var whites: Int32
@@ -545,6 +546,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         sharpness: Int32 = 0,
         saturation: Int32 = 0,
         tone: Tone = .none,
+        labLook: LabLookKind = .none,
         lights: Int32 = 0,
         darks: Int32 = 0,
         whites: Int32 = 0,
@@ -564,6 +566,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.sharpness = sharpness
         self.saturation = saturation
         self.tone = tone
+        self.labLook = labLook
         self.lights = lights
         self.darks = darks
         self.whites = whites
@@ -577,7 +580,7 @@ public struct Adjust: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case red, green, blue, brightness, contrast, sharpness, saturation, tone
+        case red, green, blue, brightness, contrast, sharpness, saturation, tone, labLook
         case lights, darks, whites, blacks
         case highlightRed, highlightGreen, highlightBlue
         case shadowRed, shadowGreen, shadowBlue
@@ -593,6 +596,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.sharpness = try c.decodeIfPresent(Int32.self, forKey: .sharpness) ?? 0
         self.saturation = try c.decodeIfPresent(Int32.self, forKey: .saturation) ?? 0
         self.tone = try c.decodeIfPresent(Tone.self, forKey: .tone) ?? .none
+        self.labLook = try c.decodeIfPresent(LabLookKind.self, forKey: .labLook) ?? .none
         self.lights = try c.decodeIfPresent(Int32.self, forKey: .lights) ?? 0
         self.darks = try c.decodeIfPresent(Int32.self, forKey: .darks) ?? 0
         self.whites = try c.decodeIfPresent(Int32.self, forKey: .whites) ?? 0
@@ -616,6 +620,7 @@ public struct Adjust: Codable, Hashable, Sendable {
             sharpness: c(sharpness),
             saturation: min(max(saturation, -5), 5),
             tone: tone,
+            labLook: labLook,
             lights: c(lights),
             darks: c(darks),
             whites: c(whites),
@@ -675,7 +680,7 @@ public struct Balance: Equatable, Sendable {
     }
 }
 
-public struct Table3D: Equatable {
+public struct Table3D: Equatable, Sendable {
     public let n: Int
     public let data: [Float]
     public let data4: [SIMD4<Float>]

@@ -8,6 +8,7 @@ public enum AutoGrade {
         case noritsu
         case nlp
         case carmencita
+        case ecn2
 
         public var id: String { rawValue }
 
@@ -18,6 +19,22 @@ public enum AutoGrade {
             case .noritsu: return "Noritsu"
             case .nlp: return "NLP"
             case .carmencita: return "Carmencita"
+            case .ecn2: return "ECN-2 Cinema"
+            }
+        }
+
+        public var menuDisplayName: String {
+            displayName
+        }
+
+        public var labLookKind: LabLookKind {
+            switch self {
+            case .pakon: return .pakon
+            case .frontier: return .frontier
+            case .noritsu: return .noritsu
+            case .nlp: return .nlp
+            case .carmencita: return .carmencita
+            case .ecn2: return .ecn2Cinema
             }
         }
 
@@ -28,6 +45,7 @@ public enum AutoGrade {
             case .noritsu: return "Noritsu HS-1800 airy open shadows & clean peach"
             case .nlp: return "Negative Lab Pro crisp stretch & Auto-Warm"
             case .carmencita: return "Carmencita Film Lab luminous warm editorial"
+            case .ecn2: return "Motion picture ECN-2 soft shoulder & balanced teal-warm shadows"
             }
         }
 
@@ -203,6 +221,27 @@ public enum AutoGrade {
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.46,
                 mutedSaturationThreshold: 0.26
+            )
+        case .ecn2:
+            return FlavorProfile(
+                targetMid: 134.0,
+                targetWhite: 232.0,
+                targetBlack: 10.0,
+                hiCeiling: 245.0,
+                brightGain: 465.0,
+                warmBias: (r: 8.0, g: 1.0, b: -9.0),
+                highlightBias: (r: 4.0, g: 0.0, b: -4.0),
+                shadowBias: (r: -4.0, g: 2.0, b: 2.0),
+                lightsBias: -16.0,
+                darksBias: 8.0,
+                whitesBias: -8.0,
+                blacksBias: 6.0,
+                targetSpan: 230.0,
+                baseContrastBoost: 42.0,
+                maxContrast: 165.0,
+                baseSaturation: 1,
+                vividSaturationThreshold: 0.44,
+                mutedSaturationThreshold: 0.25
             )
         }
     }

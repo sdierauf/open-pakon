@@ -1848,7 +1848,7 @@ struct AppTests {
         #expect(app.roll.useICE == true)
     }
 
-    @Test("AppSettings autoGradeFlavor defaults to .pakon and round-trips all 5 flavors")
+    @Test("AppSettings autoGradeFlavor defaults to .pakon and round-trips all 6 flavors")
     func autoGradeFlavorSettingsRoundTrip() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1865,7 +1865,7 @@ struct AppTests {
         let decodedInvalid = try JSONDecoder().decode(AppSettings.self, from: invalid)
         #expect(decodedInvalid.resolvedAutoGradeFlavor == .pakon)
 
-        #expect(AutoGrade.Flavor.allCases.count == 5)
+        #expect(AutoGrade.Flavor.allCases.count == 6)
         for flavor in AutoGrade.Flavor.allCases {
             var s = store.loadSettings()
             s.autoGradeFlavor = flavor.rawValue

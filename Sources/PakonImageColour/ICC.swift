@@ -223,12 +223,12 @@ public enum ICC {
         )
     }
 
-    public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
+    public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33, labLook: LabLookKind = .none) throws -> Table3D {
         guard n >= 2 else {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v3|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "srgb_v3|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -302,13 +302,13 @@ public enum ICC {
     private static let tableCacheLock = NSLock()
     private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
 
-    public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone) throws -> Table3D {
+    public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone, labLook: LabLookKind = .none) throws -> Table3D {
         let s = min(max(saturation, -5), 5)
         var steps: [String] = []
         if let tp = tone.profileFilename { steps.append(tp) }
-        if s == 0 && steps.isEmpty { return base }
+        if s == 0 && steps.isEmpty && labLook == .none { return base }
 
-        let cacheKey = "adj_v3|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "adj_v3|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
