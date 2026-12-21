@@ -255,9 +255,37 @@ public enum ColorConstancy {
         var hiLogR = 0.0, hiLogG = 0.0, hiLogB = 0.0, hiW = 0.0
         var hiAllLogR = 0.0, hiAllLogG = 0.0, hiAllLogB = 0.0, hiAllW = 0.0
 
+        // Collect zone-cast candidate pixels so neutral gating can be evaluated relative to the estimated global illuminant.
+        // (Under heavy tungsten, blue sky shifts to raw-grey while real neutral highlights have high raw relChroma.)
+        var hiCandidates: [(lr: Double, lg: Double, lb: Double, isSky: Bool)] = []
+        var shCandidates: [(lr: Double, lg: Double, lb: Double)] = []
+        let estCap = min(4096, max(64, (roiW / step) * (roiH / step) / 3))
+        hiCandidates.reserveCapacity(estCap)
+        shCandidates.reserveCapacity(estCap)
+
         var skinExcluded = 0
         var totalSamples = 0
         var neutralMidCount = 0
+
+        @inline(__always)
+        func pixelIsSkyOrSkin(
+            r ri: Int,
+            g gi: Int,
+            b bi: Int,
+            x: Int,
+            y: Int
+        ) -> (isSkin: Bool, isSky: Bool) {
+            let luma = (54 * ri + 183 * gi + 19 * bi) >> 8
+            let lr = Double(lut[ri])
+            let lg = Double(lut[gi])
+            let lb = Double(lut[bi])
+            let lab = Oklab.linearToOklab(SIMD3<Float>(Float(lr), Float(lg), Float(lb)))
+            let extSkin = sampleMask(skinMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
+            let extSky = sampleMask(skyMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
+            let isSkin = extSkin > 0.35 || Oklab.skinLocusWeight(lab) > 0.45
+            let isSky = extSky > 0.35 || (bi > ri + 20 && gi > ri + 10 && luma >= 60)
+            return (isSkin, isSky)
+        }
 
         image.data.withUnsafeBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return }
@@ -281,7 +309,7 @@ public enum ColorConstancy {
                     let mn = min(ri, min(gi, bi))
                     let luma = (54 * ri + 183 * gi + 19 * bi) >> 8
 
-                    if mx >= 252 || mx < 8 {
+                    if mx >= 254 || mx < 8 {
                         x += step
                         continue
                     }
@@ -291,11 +319,9 @@ public enum ColorConstancy {
                     let lb = Double(lut[bi])
                     let relChroma = Double(mx - mn) / Double(max(mx, 24))
 
-                    let lab = Oklab.linearToOklab(SIMD3<Float>(Float(lr), Float(lg), Float(lb)))
-                    let extSkin = sampleMask(skinMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
-                    let extSky = sampleMask(skyMask, maskWidth: maskW, maskHeight: maskH, x: x, y: y, cols: cols, rows: rows)
-                    let isSkin = extSkin > 0.35 || Oklab.skinLocusWeight(lab) > 0.45
-                    let isSky = extSky > 0.35 || (bi > ri + 20 && gi > ri + 10 && luma >= 60)
+                    let flags = pixelIsSkyOrSkin(r: ri, g: gi, b: bi, x: x, y: y)
+                    let isSkin = flags.isSkin
+                    let isSky = flags.isSky
 
                     if isSkin { skinExcluded += 1 }
                     if relChroma < 0.18 && luma >= 45 && luma <= 215 && !isSky && !isSkin {
@@ -311,12 +337,12 @@ public enum ColorConstancy {
                         sogR += pr; sogG += pg; sogB += pb; sogCount += 1
                     }
 
-                    // 2. Grey Edge (finite-difference gradient magnitude in linear RGB)
+                    // 2. Grey Edge (finite-difference gradient magnitude in linear RGB, excluding sky/skin boundaries)
                     let xNext = min(x + step, cols - 1)
                     let offX = rowOff + xNext * ch
                     let offY = rowOffY + x * ch
-                    if ptr[offX] < 252 && ptr[offX + 1] < 252 && ptr[offX + 2] < 252
-                        && ptr[offY] < 252 && ptr[offY + 1] < 252 && ptr[offY + 2] < 252 {
+                    if ptr[offX] < 254 && ptr[offX + 1] < 254 && ptr[offX + 2] < 254
+                        && ptr[offY] < 254 && ptr[offY + 1] < 254 && ptr[offY + 2] < 254 {
                         let gxR = Double(lut[Int(ptr[offX])]) - lr
                         let gxG = Double(lut[Int(ptr[offX + 1])]) - lg
                         let gxB = Double(lut[Int(ptr[offX + 2])]) - lb
@@ -333,7 +359,11 @@ public enum ColorConstancy {
                             let ebp = pow(eB, greyEdgeP)
                             geAllR += erp; geAllG += egp; geAllB += ebp; geAllCount += 1
                             if !isSkin && !isSky {
-                                geR += erp; geG += egp; geB += ebp; geCount += 1
+                                let fx = pixelIsSkyOrSkin(r: Int(ptr[offX]), g: Int(ptr[offX + 1]), b: Int(ptr[offX + 2]), x: xNext, y: y)
+                                let fy = pixelIsSkyOrSkin(r: Int(ptr[offY]), g: Int(ptr[offY + 1]), b: Int(ptr[offY + 2]), x: x, y: yNext)
+                                if !fx.isSkin && !fx.isSky && !fy.isSkin && !fy.isSky {
+                                    geR += erp; geG += egp; geB += ebp; geCount += 1
+                                }
                             }
                         }
                     }
@@ -348,26 +378,19 @@ public enum ColorConstancy {
                         specW += w
                     }
 
-                    // 4. Zone casts (shadow & highlight, matching log10 scale used by AutoGrade)
+                    // 4. Collect highlight/shadow candidates for illuminant-relative zone crossover estimation
                     let inSh = (luma >= 18 && luma <= 95)
                     let inHi = (luma >= 160 && luma <= 248)
-                    if inSh || inHi {
+                    if (inSh || inHi) && !isSkin {
                         let inv255 = 1.0 / 255.0
                         let lgR = log10(max(Double(ri), 2.0) * inv255)
                         let lgG = log10(max(Double(gi), 2.0) * inv255)
                         let lgB = log10(max(Double(bi), 2.0) * inv255)
-                        if inSh && !isSkin {
-                            let ts = relChroma / 0.20
-                            let ws = exp(-(ts * ts))
-                            shLogR += ws * lgR; shLogG += ws * lgG; shLogB += ws * lgB; shW += ws
+                        if inSh {
+                            shCandidates.append((lgR, lgG, lgB))
                         }
-                        if inHi && !isSkin {
-                            let th = relChroma / 0.22
-                            let wh = exp(-(th * th))
-                            hiAllLogR += wh * lgR; hiAllLogG += wh * lgG; hiAllLogB += wh * lgB; hiAllW += wh
-                            if !isSky {
-                                hiLogR += wh * lgR; hiLogG += wh * lgG; hiLogB += wh * lgB; hiW += wh
-                            }
+                        if inHi {
+                            hiCandidates.append((lgR, lgG, lgB, isSky))
                         }
                     }
 
@@ -419,14 +442,17 @@ public enum ColorConstancy {
             : .zero
 
         // Adaptive estimator fusion
-        var wSOG = sogValid ? 0.50 : 0.0
-        var wGE = geValid ? 0.30 : 0.0
-        var wSpec = specValid ? 0.20 : 0.0
-        if specValid && neutralMidCount == 0 {
-            wSpec = 0.45
+        var wSOG = sogValid ? 0.62 : 0.0
+        var wGE = geValid ? 0.20 : 0.0
+        // Only trust the raw-low-chroma specular anchor when it doesn't strongly contradict Shades of Grey
+        // (under heavy tungsten, a blue sky can appear raw-grey while Shades of Grey captures the true warm cast).
+        let specDisagree = (sogValid && specValid) ? simd_length(specVec - sogVec) : 0.0
+        var wSpec = (specValid && specDisagree < 0.22) ? 0.18 : 0.0
+        if wSpec > 0 && neutralMidCount == 0 {
+            wSpec = 0.40
         }
         let wSum = wSOG + wGE + wSpec
-        let fusedLog: SIMD3<Double>
+        var fusedLog: SIMD3<Double>
         if wSum > 1e-6 {
             wSOG /= wSum
             wGE /= wSum
@@ -441,8 +467,24 @@ public enum ColorConstancy {
             return estimate(from: stats ?? AutoGrade.FrameStats())
         }
 
-        // For CCT/Duv, reconstruct linear illuminant RGB from linear-domain fused log10.
-        let linLog = sogVec * wSOG + geVec * wGE + specVec * wSpec
+        // When strong genuine low-chroma neutral pixels exist in `stats` AND agree with Shades of Grey
+        // (i.e. not starved/fooled by a chromatic object shifted into neutral under heavy cast),
+        // fuse them cleanly so isolated object borders cannot pull neutral scenes off balance.
+        if let st = stats, st.wbConfidence >= 0.40 {
+            let stCast = SIMD3<Double>(st.castR, st.castG, st.castB)
+            let sogLog = sogValid ? (sogVec * (1.0 / 2.2)) : fusedLog
+            let dist = simd_length(sogLog - stCast)
+            let agree = max(0.0, 1.0 - max(0.0, dist - 0.025) / 0.045)
+            let stWeight = min(0.75, max(0.0, (st.wbConfidence - 0.35) * 1.15)) * agree
+            if stWeight > 1e-4 {
+                let blended = fusedLog * (1.0 - stWeight) + stCast * stWeight
+                let bm = (blended.x + blended.y + blended.z) / 3.0
+                fusedLog = SIMD3<Double>(blended.x - bm, blended.y - bm, blended.z - bm)
+            }
+        }
+
+        // For CCT/Duv, reconstruct linear illuminant RGB from fused log10.
+        let linLog = fusedLog * 2.2
         let linIllum = normalizeIlluminant(SIMD3<Double>(
             pow(10.0, linLog.x),
             pow(10.0, linLog.y),
@@ -450,6 +492,32 @@ public enum ColorConstancy {
         )).rgb
         let cct = estimateCCTKelvin(fromLinearRGB: linIllum)
         let duv = estimateDuv(fromLinearRGB: linIllum)
+
+        // Zone casts evaluated relative to the estimated global illuminant so heavy casts
+        // (e.g. tungsten) measure true highlight/shadow neutral surfaces instead of blue sky shifted to grey.
+        for c in shCandidates {
+            let m = (c.lr + c.lg + c.lb) / 3.0
+            let dr = (c.lr - m) - fusedLog.x
+            let dg = (c.lg - m) - fusedLog.y
+            let db = (c.lb - m) - fusedLog.z
+            let relDist = max(abs(dr), max(abs(dg), abs(db)))
+            let ts = relDist / 0.055
+            let ws = exp(-(ts * ts))
+            shLogR += ws * c.lr; shLogG += ws * c.lg; shLogB += ws * c.lb; shW += ws
+        }
+        for c in hiCandidates {
+            let m = (c.lr + c.lg + c.lb) / 3.0
+            let dr = (c.lr - m) - fusedLog.x
+            let dg = (c.lg - m) - fusedLog.y
+            let db = (c.lb - m) - fusedLog.z
+            let relDist = max(abs(dr), max(abs(dg), abs(db)))
+            let th = relDist / 0.060
+            let wh = exp(-(th * th))
+            hiAllLogR += wh * c.lr; hiAllLogG += wh * c.lg; hiAllLogB += wh * c.lb; hiAllW += wh
+            if !c.isSky {
+                hiLogR += wh * c.lr; hiLogG += wh * c.lg; hiLogB += wh * c.lb; hiW += wh
+            }
+        }
 
         // Zone casts (prefer non-sky highlight pool when populated)
         let useNonSkyHi = (hiW * invTotal) >= 0.015

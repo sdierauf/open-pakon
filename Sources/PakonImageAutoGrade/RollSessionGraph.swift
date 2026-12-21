@@ -44,6 +44,10 @@ public enum RollSessionGraph {
     private static func visualDistance(_ a: AutoGrade.SemanticFrameContext?, _ b: AutoGrade.SemanticFrameContext?) -> Double? {
         guard let sa = a, let sb = b else { return nil }
         if let da = sa.featurePrintData, let db = sb.featurePrintData, !da.isEmpty, !db.isEmpty {
+            if let visionDist = VisionSemanticsAnalyzer.featurePrintDistance(between: da, and: db),
+               visionDist.isFinite {
+                return max(visionDist, 0.0)
+            }
             if let oa = decodeFeaturePrint(da), let ob = decodeFeaturePrint(db) {
                 var dist: Float = 0
                 do {
@@ -277,7 +281,7 @@ public enum RollSessionGraph {
 
                 let hiPairs = cluster.compactMap { n -> (r: Double, g: Double, b: Double, w: Double)? in
                     guard n.illuminant.highlightConfidence > 0.05 else { return nil }
-                    let res = n.illuminant.highlightCast - pCast * 0.80
+                    let res = n.illuminant.highlightCast - pCast
                     return (res.x, res.y, res.z, n.illuminant.highlightConfidence)
                 }
                 if !hiPairs.isEmpty {

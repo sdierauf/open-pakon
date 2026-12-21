@@ -1613,7 +1613,9 @@ public enum AutoGrade {
                 warmStart.blue = wbRGB.2
 
                 let moodCross = mood.tintAdaptationFactor
-                let hiMix = (sessionSize > 1 ? (0.55 * sessionHiRes + 0.45 * (illum.highlightCast - adaptedCast)) : (illum.highlightCast - adaptedCast))
+                let frameHiRes = (illum.highlightCast - blendedRawCast) * (0.75 * illum.highlightConfidence)
+                let hasSessionHi = max(abs(sessionHiRes.x), max(abs(sessionHiRes.y), abs(sessionHiRes.z))) > 1e-6
+                let hiMix = (sessionSize > 1 && hasSessionHi ? (0.55 * sessionHiRes + 0.45 * frameHiRes) : frameHiRes)
                     + framePhysics.highlightCrossoverPrior
                 let hiRGB = snapZeroCenteredRGB(
                     (-hiMix.x * 2400.0 + p.highlightBias.r) * moodCross,
@@ -1622,7 +1624,7 @@ public enum AutoGrade {
                     limit: 130,
                     deadzone: 6.0
                 )
-                let shMix = (illum.shadowCast - adaptedCast) * (0.55 * illum.shadowConfidence)
+                let shMix = (illum.shadowCast - blendedRawCast) * (0.55 * illum.shadowConfidence)
                     + framePhysics.shadowCrossoverPrior
                 let shRGB = snapZeroCenteredRGB(
                     (-shMix.x * 650.0 + p.shadowBias.r) * moodCross,
@@ -1670,7 +1672,20 @@ public enum AutoGrade {
                 }
 
                 // Build perceptual Oklab targets honoring scene understanding, flavor, BWGrade, and film physics
-                let midSrgb = min(max((p.targetMid + sc.targetMidOffset + bwGradeMod.midOffset) / 255.0, 0.25), 0.85)
+                let rawMidTarget: Double
+                switch sc.kind {
+                case .brightCloudOrSnow:
+                    // Keep snow/bright clouds luminous (~185–205) rather than pulling them down to mid-grey.
+                    rawMidTarget = max(p.targetMid + 48.0, min(208.0, s.y50 + 6.0))
+                case .backlitSilhouette:
+                    // Gentle shadow lift without blowing out the bright sky behind the silhouette.
+                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, max(s.y50 + 36.0, 74.0))
+                case .lowKeyShadow:
+                    rawMidTarget = max(s.y50 + 16.0, p.targetMid + sc.targetMidOffset)
+                case .flatHazy, .standard:
+                    rawMidTarget = p.targetMid + sc.targetMidOffset
+                }
+                let midSrgb = min(max((rawMidTarget + bwGradeMod.midOffset) / 255.0, 0.25), 0.85)
                 let whtSrgb = min(max((p.targetWhite + (sc.kind == .brightCloudOrSnow ? 6.0 : 0.0) + bwGradeMod.whiteOffset) / 255.0, 0.78), 0.98)
                 let blkSrgb = min(max((p.targetBlack + bwGradeMod.blackOffset) / 255.0, 0.015), 0.20)
                 let hiSrgb = min(max((min(p.targetWhite, p.hiCeiling - 8.0) - 6.0) / 255.0, 0.72), 0.95)
@@ -1690,9 +1705,11 @@ public enum AutoGrade {
                         -adaptedCast.z + warmRGB.2 / 1100.0
                     )
                 )
-                let hiGoal = (illum.highlightCast - adaptedCast) * mood.tintAdaptationFactor
+                let frameHiGoal = (illum.highlightCast - blendedRawCast) * (0.75 * illum.highlightConfidence)
+                let hasSessionHiGoal = sessionSize > 1 && max(abs(sessionHiRes.x), max(abs(sessionHiRes.y), abs(sessionHiRes.z))) > 1e-6
+                let hiGoal = (hasSessionHiGoal ? (0.55 * sessionHiRes + 0.45 * frameHiGoal) : frameHiGoal) * mood.tintAdaptationFactor
                     + framePhysics.highlightCrossoverPrior * mood.tintAdaptationFactor
-                let shGoal = (illum.shadowCast - adaptedCast) * (0.55 * illum.shadowConfidence * mood.tintAdaptationFactor)
+                let shGoal = (illum.shadowCast - blendedRawCast) * (0.55 * illum.shadowConfidence * mood.tintAdaptationFactor)
                     + framePhysics.shadowCrossoverPrior * mood.tintAdaptationFactor
                 let targetHiAB = logCastToOklabShift(-hiGoal)
                 let targetShAB = logCastToOklabShift(-shGoal)

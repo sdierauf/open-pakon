@@ -336,6 +336,14 @@ public enum ClosedLoopSolver {
     /// and `Colour.applyZoneAdjust` math.
     @inline(__always)
     public static func predictOklab(_ sample: SamplePixel, adjust: Adjust) -> OklabColor {
+        predictOklabDetailed(sample, adjust: adjust).lab
+    }
+
+    @inline(__always)
+    private static func predictOklabDetailed(
+        _ sample: SamplePixel,
+        adjust: Adjust
+    ) -> (lab: OklabColor, linOverflow: Float, linUnderflow: Float) {
         let contrastSlope = adjust.contrastSlope
         let offsets = adjust.offsets
         let zone = adjust.zoneAdjust
@@ -349,6 +357,13 @@ public enum ClosedLoopSolver {
         let linG = sample.linear.y > 1e-6 ? (rpdOut.1 <= 0.5 ? 0.0 : sample.linear.y * exp2f(dG * invRpdPerStop)) : 0.0
         let linB = sample.linear.z > 1e-6 ? (rpdOut.2 <= 0.5 ? 0.0 : sample.linear.z * exp2f(dB * invRpdPerStop)) : 0.0
 
+        let origMax = max(sample.linear.x, max(sample.linear.y, sample.linear.z))
+        let origMin = min(sample.linear.x, min(sample.linear.y, sample.linear.z))
+        let predMax = max(linR, max(linG, linB))
+        let predMin = min(linR, min(linG, linB))
+        let linOverflow: Float = (predMax > 0.96 && origMax < 0.96) ? (predMax - 0.96) : 0.0
+        let linUnderflow: Float = (predMin < 0.004 && origMin > 0.010) ? (0.004 - predMin) : 0.0
+
         let clampedLin = SIMD3<Float>(
             min(max(linR, 0.0), 1.0),
             min(max(linG, 0.0), 1.0),
@@ -356,10 +371,18 @@ public enum ClosedLoopSolver {
         )
         let lab = Oklab.linearToOklab(clampedLin)
         if adjust.saturation != 0 {
-            return Oklab.applyVibrancePunch(lab, saturation: adjust.saturation, externalSkinWeight: sample.skinWeight)
+            return (
+                Oklab.applyVibrancePunch(lab, saturation: adjust.saturation, externalSkinWeight: sample.skinWeight),
+                linOverflow,
+                linUnderflow
+            )
         }
-        return lab
+        return (lab, linOverflow, linUnderflow)
     }
+
+    private static let neutralMidProbe = SamplePixel(srgb: SIMD3<Float>(0.465, 0.465, 0.465), weight: 1.0, skinWeight: 0.0, skyWeight: 0.0)
+    private static let neutralHighProbe = SamplePixel(srgb: SIMD3<Float>(0.80, 0.80, 0.80), weight: 1.0, skinWeight: 0.0, skyWeight: 0.0)
+    private static let neutralShadowProbe = SamplePixel(srgb: SIMD3<Float>(0.24, 0.24, 0.24), weight: 1.0, skinWeight: 0.0, skyWeight: 0.0)
 
     // MARK: - Loss Evaluation
 
@@ -447,17 +470,19 @@ public enum ClosedLoopSolver {
         var skinHueErrSum: Double = 0, skinWSum: Double = 0
         var clipPenalty: Double = 0
         var crushPenalty: Double = 0
+        let strongGlobalShift = simd_length(target.targetNeutralShiftAB) > 0.025
 
         for px in samples {
-            let pred = predictOklab(px, adjust: adjust)
+            let detailed = predictOklabDetailed(px, adjust: adjust)
+            let pred = detailed.lab
             lumas.append(pred.L)
-            if pred.L > 0.985 && px.oklab.L < 0.985 {
-                let ov = Double(pred.L - 0.985)
-                clipPenalty += ov * ov * 18.0
+            if detailed.linOverflow > 0.0 {
+                let ov = Double(detailed.linOverflow)
+                clipPenalty += (ov * ov * 24.0) + (ov > 0.04 ? 0.85 : 0.0)
             }
-            if pred.L < 0.030 && px.oklab.L > 0.045 {
-                let un = Double(0.030 - pred.L)
-                crushPenalty += un * un * 12.0
+            if detailed.linUnderflow > 0.0 || (pred.L < 0.030 && px.oklab.L > 0.050) {
+                let un = Double(max(detailed.linUnderflow * 10.0, max(0.0, 0.030 - pred.L)))
+                crushPenalty += un * un * 16.0
             }
             if optimizeSat && px.skyWeight < 0.5 && px.skinWeight < 0.4 {
                 chromas.append(pred.chroma)
@@ -473,10 +498,16 @@ public enum ClosedLoopSolver {
             }
             if target.protectSkin && !target.isGrey && px.skinWeight > 0.25 && pred.chroma > 0.02 {
                 let dHue = abs(Double(Oklab.hueAngleDiffRadians(pred.hueRadians, target.preferredSkinHueRadians)))
-                // Tolerance band of ~4° (0.07 rad) before strongly penalizing skin hue drift
-                let excess = max(0.0, dHue - 0.07)
-                let origHueDiff = abs(Double(Oklab.hueAngleDiffRadians(pred.hueRadians, px.oklab.hueRadians)))
-                let driftExcess = max(0.0, origHueDiff - 0.07)
+                // Tolerance band of ~6° (0.10 rad) before penalizing skin hue drift
+                let excess = max(0.0, dHue - 0.10)
+                // Only lock to original raw hue when there isn't a strong illuminant cast being corrected
+                let driftExcess: Double
+                if strongGlobalShift {
+                    driftExcess = 0.0
+                } else {
+                    let origHueDiff = abs(Double(Oklab.hueAngleDiffRadians(pred.hueRadians, px.oklab.hueRadians)))
+                    driftExcess = max(0.0, origHueDiff - 0.09)
+                }
                 let clipSkin = (pred.L > 0.90 && px.oklab.L < 0.86) ? Double(pred.L - 0.90) : 0.0
                 skinHueErrSum += Double(px.skinWeight) * (excess * excess + driftExcess * driftExcess + clipSkin * clipSkin * 4.0)
                 skinWSum += Double(px.skinWeight)
@@ -514,16 +545,36 @@ public enum ClosedLoopSolver {
         }
 
         var colorErr = 0.0
+        // Evaluate neutral WB and crossover probes with pure color-balance sliders (no contrast/saturation distortion)
+        // so saturation boost never double-counts the WB shift and contrast never clips the highlight probe.
+        let wbOnlyAdjust = Adjust(red: adjust.red, green: adjust.green, blue: adjust.blue)
+        let colorOnlyAdjust = Adjust(
+            red: adjust.red, green: adjust.green, blue: adjust.blue,
+            highlightRed: adjust.highlightRed, highlightGreen: adjust.highlightGreen, highlightBlue: adjust.highlightBlue,
+            shadowRed: adjust.shadowRed, shadowGreen: adjust.shadowGreen, shadowBlue: adjust.shadowBlue
+        )
+        let midProbePred: OklabColor? = (optimizeWB || optimizeCrossover)
+            ? predictOklab(Self.neutralMidProbe, adjust: wbOnlyAdjust)
+            : nil
+        let midProbeAB = midProbePred.map { SIMD2<Float>($0.a, $0.b) } ?? .zero
+
         if optimizeWB {
-            let curAB = mW > 0 ? SIMD2<Float>(mA / mW, mB / mW) : .zero
-            let goalAB = ref.neutralMidAB + target.targetNeutralShiftAB
-            if ref.hasNeutralMid {
-                let dAB = Double(simd_length(curAB - goalAB))
-                let w = 2.8 * (0.45 + 0.55 * Double(target.wbConfidence))
-                colorErr += w * dAB * dAB
-                deltaETerms += dAB
-                deltaECount += 1.0
+            let dAB: Double
+            let probeDiff = Double(simd_length(midProbeAB - target.targetNeutralShiftAB))
+            if ref.hasNeutralMid && mW >= 4.0 && !strongGlobalShift {
+                let curAB = SIMD2<Float>(mA / mW, mB / mW)
+                let goalAB = ref.neutralMidAB + target.targetNeutralShiftAB
+                let sampleDiff = Double(simd_length(curAB - goalAB))
+                dAB = 0.50 * sampleDiff + 0.50 * probeDiff
+            } else {
+                // Under strong casts (e.g. heavy tungsten/fluorescent) or missing neutral midtones,
+                // anchor WB directly to ColorConstancy's target shift via the pure mid-grey probe.
+                dAB = probeDiff
             }
+            let w = 48.0 * (0.45 + 0.55 * Double(target.wbConfidence))
+            colorErr += w * dAB * dAB
+            deltaETerms += dAB
+            deltaECount += 1.0
         }
 
         if optimizeSat && !chromas.isEmpty {
@@ -537,22 +588,39 @@ public enum ClosedLoopSolver {
 
         var crossoverErr = 0.0
         if optimizeCrossover {
-            if ref.hasNeutralHigh && hW > 0 {
+            let hiProbeLab = predictOklab(Self.neutralHighProbe, adjust: colorOnlyAdjust)
+            let hiBaseLab = predictOklab(Self.neutralHighProbe, adjust: wbOnlyAdjust)
+            let hiProbeRel = SIMD2<Float>(hiProbeLab.a - hiBaseLab.a, hiProbeLab.b - hiBaseLab.b)
+            let probeHi = Double(simd_length(hiProbeRel - target.targetHighlightShiftAB))
+            let dHi: Double
+            if ref.hasNeutralHigh && hW >= 3.0 && !strongGlobalShift {
                 let curHi = SIMD2<Float>(hA / hW, hB / hW)
-                let goalHi = ref.neutralHighAB + target.targetHighlightShiftAB
-                let dHi = Double(simd_length(curHi - goalHi))
-                crossoverErr += 2.2 * (0.4 + 0.6 * Double(target.highlightConfidence)) * dHi * dHi
-                deltaETerms += 0.8 * dHi
-                deltaECount += 0.8
+                let goalHi = ref.neutralHighAB + target.targetNeutralShiftAB + target.targetHighlightShiftAB
+                let sampleHi = Double(simd_length(curHi - goalHi))
+                dHi = 0.45 * sampleHi + 0.55 * probeHi
+            } else {
+                dHi = probeHi
             }
-            if ref.hasNeutralShadow && sW > 0 {
+            crossoverErr += 30.0 * (0.4 + 0.6 * Double(target.highlightConfidence)) * dHi * dHi
+            deltaETerms += 0.8 * dHi
+            deltaECount += 0.8
+
+            let shProbeLab = predictOklab(Self.neutralShadowProbe, adjust: colorOnlyAdjust)
+            let shBaseLab = predictOklab(Self.neutralShadowProbe, adjust: wbOnlyAdjust)
+            let shProbeRel = SIMD2<Float>(shProbeLab.a - shBaseLab.a, shProbeLab.b - shBaseLab.b)
+            let probeSh = Double(simd_length(shProbeRel - target.targetShadowShiftAB))
+            let dSh: Double
+            if ref.hasNeutralShadow && sW >= 3.0 && !strongGlobalShift {
                 let curSh = SIMD2<Float>(sA / sW, sB / sW)
-                let goalSh = ref.neutralShadowAB + target.targetShadowShiftAB
-                let dSh = Double(simd_length(curSh - goalSh))
-                crossoverErr += 1.8 * (0.4 + 0.6 * Double(target.shadowConfidence)) * dSh * dSh
-                deltaETerms += 0.7 * dSh
-                deltaECount += 0.7
+                let goalSh = ref.neutralShadowAB + target.targetNeutralShiftAB + target.targetShadowShiftAB
+                let sampleSh = Double(simd_length(curSh - goalSh))
+                dSh = 0.45 * sampleSh + 0.55 * probeSh
+            } else {
+                dSh = probeSh
             }
+            crossoverErr += 26.0 * (0.4 + 0.6 * Double(target.shadowConfidence)) * dSh * dSh
+            deltaETerms += 0.7 * dSh
+            deltaECount += 0.7
         }
 
         let skinErr = skinWSum > 0 ? 12.0 * (skinHueErrSum / skinWSum) : 0.0
@@ -560,14 +628,15 @@ public enum ClosedLoopSolver {
         // Gentle L2 regularization preventing opposing sliders from canceling at large magnitudes.
         let regScale = 0.000018 * Double(target.contrastRegularization)
         let reg = regScale * (
-            Double(adjust.lights * adjust.lights) * 0.012
+            Double(adjust.red * adjust.red + adjust.green * adjust.green + adjust.blue * adjust.blue) * 0.004
+            + Double(adjust.lights * adjust.lights) * 0.012
             + Double(adjust.darks * adjust.darks) * 0.012
             + Double(adjust.whites * adjust.whites) * 0.010
             + Double(adjust.blacks * adjust.blacks) * 0.010
             + Double(adjust.contrast * adjust.contrast) * 0.008
             + Double(adjust.brightness * adjust.brightness) * 0.005
-            + Double(adjust.highlightRed * adjust.highlightRed + adjust.highlightGreen * adjust.highlightGreen + adjust.highlightBlue * adjust.highlightBlue) * 0.004
-            + Double(adjust.shadowRed * adjust.shadowRed + adjust.shadowGreen * adjust.shadowGreen + adjust.shadowBlue * adjust.shadowBlue) * 0.004
+            + Double(adjust.highlightRed * adjust.highlightRed + adjust.highlightGreen * adjust.highlightGreen + adjust.highlightBlue * adjust.highlightBlue) * 0.006
+            + Double(adjust.shadowRed * adjust.shadowRed + adjust.shadowGreen * adjust.shadowGreen + adjust.shadowBlue * adjust.shadowBlue) * 0.006
         )
 
         let total = toneErr + colorErr + crossoverErr + skinErr + reg

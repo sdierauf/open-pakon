@@ -87,6 +87,26 @@ public enum VisionTapSegmenter {
         }
     }
 
+    /// Segments the region around normalized top-left point `normalizedPoint` in `[0, 1]^2`.
+    public static func segment(
+        image: ImageU8,
+        normalizedPoint: CGPoint,
+        includedPoints: [CGPoint] = [],
+        excludedPoints: [CGPoint] = [],
+        maskSize: Int = defaultMaskSize,
+        allowVision: Bool = true
+    ) async -> TapSegmentResult {
+        await segment(
+            image: image,
+            atX: Double(normalizedPoint.x),
+            y: Double(normalizedPoint.y),
+            includedPoints: includedPoints.map { (x: Double($0.x), y: Double($0.y)) },
+            excludedPoints: excludedPoints.map { (x: Double($0.x), y: Double($0.y)) },
+            maskSize: maskSize,
+            allowVision: allowVision
+        )
+    }
+
     /// Segments the region around normalized top-left point `(x, y)` in `[0, 1]^2`.
     public static func segment(
         image: ImageU8,

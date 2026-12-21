@@ -430,4 +430,223 @@ struct AutoGradeBenchmarkTests {
         #expect(decodedStock.blacksDelta == -4.0)
         #expect(decodedStock.sampleCount == 0)
     }
+
+    private static func evaluateScenarioV2(
+        name: String,
+        frames: [SyntheticFrame],
+        isGrey: Bool,
+        isSlide: Bool = false,
+        flavor: AutoGrade.Flavor = .pakon,
+        moodMode: AutoGrade.MoodMode = .natural
+    ) -> (metrics: ScenarioMetrics, results: [Int: AutoGrade.AutoGradeResultV2]) {
+        let options = AutoGrade.SolveOptions(
+            flavor: flavor,
+            isGrey: isGrey,
+            isSlide: isSlide,
+            moodMode: moodMode,
+            bwGrade: .classic25,
+            scope: .all,
+            useClosedLoop: true,
+            useSessionGraph: true,
+            useLabLookDNA: !isGrey && !isSlide
+        )
+
+        let results: [Int: AutoGrade.AutoGradeResultV2]
+        if isGrey {
+            var map: [Int: AutoGrade.AutoGradeResultV2] = [:]
+            for (i, f) in frames.enumerated() {
+                map[i] = BWZoneSystem.solve(image: f.image, grade: .classic25, moodMode: moodMode)
+            }
+            results = map
+        } else if isSlide {
+            var map: [Int: AutoGrade.AutoGradeResultV2] = [:]
+            for (i, f) in frames.enumerated() {
+                map[i] = SlideAutoGrade.solve(image: f.image, moodMode: moodMode)
+            }
+            results = map
+        } else {
+            let inputTuples = frames.enumerated().map { (index: $0.offset, image: $0.element.image, semantic: AutoGrade.SemanticFrameContext?.none) }
+            results = AutoGrade.solveV2(images: inputTuples, options: options).results
+        }
+
+        var preCasts: [Double] = []
+        var postCasts: [Double] = []
+        var midErrors: [Double] = []
+        var postMids: [Double] = []
+        var hiClips: [Double] = []
+        var loCrushes: [Double] = []
+
+        for (i, frame) in frames.enumerated() {
+            let grade = results[i]?.result ?? AutoGrade.Result()
+            let post = simulateAdjust(frame.image, grade: grade)
+            preCasts.append(neutralCastResidual(frame.image, mask: frame.neutralMask))
+            postCasts.append(neutralCastResidual(post, mask: frame.neutralMask))
+            let fm = frameMetrics(post)
+            postMids.append(fm.y50)
+            midErrors.append(abs(fm.y50 - frame.targetMid))
+            hiClips.append(fm.clipHighPct)
+            loCrushes.append(fm.crushLowPct)
+        }
+
+        let n = Double(max(1, frames.count))
+        let metrics = ScenarioMetrics(
+            name: name,
+            preCastResidual: preCasts.reduce(0, +) / n,
+            postCastResidual: postCasts.reduce(0, +) / n,
+            lumaMidError: midErrors.reduce(0, +) / n,
+            highlightClipPct: hiClips.reduce(0, +) / n,
+            shadowCrushPct: loCrushes.reduce(0, +) / n,
+            interFrameCastStd: stddev(postCasts),
+            interFrameMidStd: stddev(postMids)
+        )
+        return (metrics, results)
+    }
+
+    @Test func syntheticRollBenchmarkSuiteV2() {
+        let scenarios: [(name: String, frames: [SyntheticFrame], isGrey: Bool, isSlide: Bool)] = [
+            ("Standard Daylight", (0..<6).map { Self.makeStandardFrame(seed: $0) }, false, false),
+            ("Warm Tungsten", (0..<6).map { Self.makeStandardFrame(castR: 1.16, castG: 1.03, castB: 0.84, seed: $0) }, false, false),
+            ("Heavy Tungsten", (0..<6).map { Self.makeStandardFrame(castR: 1.32, castG: 1.06, castB: 0.68, seed: $0) }, false, false),
+            ("Green Fluorescent", (0..<6).map { Self.makeStandardFrame(castR: 0.88, castG: 1.24, castB: 0.90, seed: $0) }, false, false),
+            ("Backlit Silhouette", (0..<4).map { Self.makeBacklitFrame(seed: $0) }, false, false),
+            ("Snow / Cloud", (0..<4).map { Self.makeSnowFrame(seed: $0) }, false, false),
+            ("Flat Hazy", (0..<6).map { Self.makeFlatHazyFrame(seed: $0) }, false, false),
+            ("Black & White", (0..<6).map { Self.makeBWFrame(seed: $0) }, true, false),
+            ("Slide Reversal", (0..<4).map { Self.makeStandardFrame(castR: 0.92, castG: 1.02, castB: 1.10, seed: $0) }, false, true),
+            ("Outlier Frame Roll", [
+                Self.makeStandardFrame(seed: 0),
+                Self.makeStandardFrame(seed: 1),
+                Self.makeStandardFrame(seed: 2),
+                Self.makeStandardFrame(seed: 3),
+                Self.makeStandardFrame(seed: 4),
+                Self.makeStandardFrame(castR: 0.72, castG: 1.02, castB: 1.34, seed: 5),
+            ], false, false),
+        ]
+
+        print("\n=== OpenPakon Auto Grade V2 Benchmark (Pakon · Natural Mood) ===")
+        print("Scenario             | PreCast | PostCast | MidErr | HiClip% | ShCrush% | CastStd | MidStd | RGB (R/G/B)      | HiRGB")
+        print("---------------------+---------+----------+--------+---------+----------+---------+--------+------------------+-------------")
+
+        var byName: [String: (ScenarioMetrics, [Int: AutoGrade.AutoGradeResultV2])] = [:]
+        for scenario in scenarios {
+            let eval = Self.evaluateScenarioV2(
+                name: scenario.name,
+                frames: scenario.frames,
+                isGrey: scenario.isGrey,
+                isSlide: scenario.isSlide,
+                flavor: .pakon,
+                moodMode: .natural
+            )
+            byName[scenario.name] = eval
+            let m = eval.metrics
+            let g0 = eval.results[0]?.result ?? AutoGrade.Result()
+            let padded = m.name.padding(toLength: 20, withPad: " ", startingAt: 0)
+            let rgbStr = String(format: "%+4d/%+4d/%+4d", g0.red, g0.green, g0.blue).padding(toLength: 16, withPad: " ", startingAt: 0)
+            let hiStr = String(format: "%+3d/%+3d/%+3d", g0.highlightRed, g0.highlightGreen, g0.highlightBlue)
+            print(String(
+                format: "%@ | %7.4f | %8.4f | %6.1f | %7.2f | %8.2f | %7.4f | %6.2f | %@ | %@",
+                padded,
+                m.preCastResidual,
+                m.postCastResidual,
+                m.lumaMidError,
+                m.highlightClipPct,
+                m.shadowCrushPct,
+                m.interFrameCastStd,
+                m.interFrameMidStd,
+                rgbStr,
+                hiStr
+            ))
+
+            #expect(m.postCastResidual.isFinite)
+            #expect(m.lumaMidError.isFinite)
+            #expect(m.highlightClipPct < 15.0)
+            #expect(m.shadowCrushPct < 18.0)
+
+            for (_, v2) in eval.results {
+                let g = v2.result
+                #expect(g.red + g.green + g.blue == 0)
+                #expect(g.highlightRed + g.highlightGreen + g.highlightBlue == 0)
+                #expect(g.shadowRed + g.shadowGreen + g.shadowBlue == 0)
+                #expect(!v2.diagnosis.summary.isEmpty)
+            }
+        }
+        print("================================================================\n")
+
+        // V2 Shades of Grey + Grey Edge + Oklab solver must strongly reduce Heavy Tungsten cast (unlike V1 which regressed to 0.1675).
+        let warmTungsten = byName["Warm Tungsten"]!.0
+        #expect(warmTungsten.postCastResidual < warmTungsten.preCastResidual)
+
+        let heavyTungsten = byName["Heavy Tungsten"]!.0
+        #expect(heavyTungsten.postCastResidual < heavyTungsten.preCastResidual * 0.72)
+
+        // MoodMode ordering on Heavy Tungsten: Neutral removes >50% of cast; Natural sits between Neutral and Preserve Mood.
+        let heavyNeutral = Self.evaluateScenarioV2(
+            name: "Heavy Tungsten (Neutral)",
+            frames: scenarios[2].frames,
+            isGrey: false,
+            flavor: .pakon,
+            moodMode: .neutral
+        ).metrics
+        let heavyPreserve = Self.evaluateScenarioV2(
+            name: "Heavy Tungsten (Preserve)",
+            frames: scenarios[2].frames,
+            isGrey: false,
+            flavor: .pakon,
+            moodMode: .preserveMood
+        ).metrics
+        #expect(heavyNeutral.postCastResidual < heavyTungsten.preCastResidual * 0.50)
+        #expect(heavyNeutral.postCastResidual < heavyTungsten.postCastResidual)
+        #expect(heavyTungsten.postCastResidual < heavyPreserve.postCastResidual)
+
+        let fluorescent = byName["Green Fluorescent"]!.0
+        #expect(fluorescent.postCastResidual < fluorescent.preCastResidual)
+
+        // B&W Zone System keeps zero color and .none labLook.
+        let bw = byName["Black & White"]!
+        #expect(bw.0.postCastResidual < 1e-12)
+        for (_, v2) in bw.1 {
+            #expect(v2.labLook == .none)
+            #expect(v2.result.red == 0 && v2.result.green == 0 && v2.result.blue == 0)
+            #expect(v2.result.saturation == 0)
+        }
+
+        // Slide CP solver preserves reversal .none labLook and reduces UV/cool cast.
+        let slide = byName["Slide Reversal"]!
+        #expect(slide.0.postCastResidual < slide.0.preCastResidual)
+        for (_, v2) in slide.1 {
+            #expect(v2.labLook == .none)
+        }
+    }
+
+    @Test func rollSessionGraphUsesVisionFeaturePrintAndAlignsZeroBasedSessionIDs() async {
+        let dayA = Self.makeStandardFrame(castR: 1.0, castG: 1.0, castB: 1.0, seed: 1).image
+        let dayB = Self.makeStandardFrame(castR: 1.0, castG: 1.0, castB: 1.0, seed: 2).image
+        let tungA = Self.makeStandardFrame(castR: 1.30, castG: 1.05, castB: 0.70, seed: 3).image
+        let tungB = Self.makeStandardFrame(castR: 1.30, castG: 1.05, castB: 0.70, seed: 4).image
+
+        let hints = [
+            await VisionSemanticsAnalyzer.analyze(image: dayA),
+            await VisionSemanticsAnalyzer.analyze(image: dayB),
+            await VisionSemanticsAnalyzer.analyze(image: tungA),
+            await VisionSemanticsAnalyzer.analyze(image: tungB),
+        ]
+        let images = [dayA, dayB, tungA, tungB]
+        let inputs: [AutoGrade.FrameInputV2] = (0..<4).map { i in
+            AutoGrade.FrameInputV2(
+                index: i,
+                stats: AutoGrade.analyze(image: images[i]),
+                image: images[i],
+                semantic: AutoGrade.SemanticFrameContext.from(visionHints: hints[i])
+            )
+        }
+
+        let summary = AutoGrade.buildSessionSummary(frames: inputs, options: AutoGrade.SolveOptions())
+        #expect(summary.sessions.count == 2)
+        #expect(summary.sessions[0].sessionID == 0)
+        #expect(summary.sessions[1].sessionID == 1)
+        #expect(summary.sessions[0].label.hasPrefix("S1"))
+        #expect(summary.sessions[1].label.hasPrefix("S2"))
+        #expect(Set(summary.sessions[0].frameIndices) == Set([0, 1]))
+        #expect(Set(summary.sessions[1].frameIndices) == Set([2, 3]))
+    }
 }

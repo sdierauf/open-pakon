@@ -63,8 +63,10 @@ public struct OklchColor: Equatable, Hashable, Sendable {
 /// plus exact zone-adjustment weights matching `Colour.applyZoneAdjust`.
 public enum Oklab {
     /// Approximate pseudo-RPD codes per linear stop for modeling `Adjust` on rendered sRGB frames.
-    /// Derived from `Colour.makeC41Lut` (`3500 * log10(2) / 4 ≈ 263`) scaled by film contrast (~1.14).
-    public static let rpdPerStop: Float = 300.0
+    /// Derived from C-41 print density slope (`3500 * log10(2) / 4 ≈ 263` × C-41 film gamma `~0.59` ≈ `155` RPD/stop),
+    /// matching `AutoGrade`'s empirically calibrated slider gains (`~1100` WB / `~1045` density) and
+    /// `Colour.applyZoneAdjust` RPD zone thresholds (`750...2300`).
+    public static let rpdPerStop: Float = 155.0
     /// Linear sRGB value anchored at `Colour.contrastPivot` (1550 RPD ≈ middle grey sRGB ~119/255).
     public static let pivotLinear: Float = 0.184
     /// Typical human skin hue angle in Oklab (degrees).
@@ -455,7 +457,7 @@ public enum Oklab {
         let c = hypotf(lab.a, lab.b)
         guard c > 0.018 && c < 0.24 else { return 0.0 }
         let cosSim = (lab.a * 0.6427876 + lab.b * 0.7660444) / c
-        let wHue = smoothstepRange(0.84, 0.97, cosSim)
+        let wHue = smoothstepRange(0.91, 0.98, cosSim)
         let wC = smoothstepRange(0.018, 0.045, c) * (1.0 - smoothstepRange(0.16, 0.24, c))
         let wL = smoothstepRange(0.26, 0.44, lab.L) * (1.0 - smoothstepRange(0.80, 0.92, lab.L))
         return wHue * wC * wL
