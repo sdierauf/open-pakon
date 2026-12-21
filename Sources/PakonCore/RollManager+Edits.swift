@@ -15,7 +15,13 @@ extension RollManager {
     // MARK: - Undo / Redo
 
     func currentFrameSnapshot() -> FrameUndoSnapshot {
-        FrameUndoSnapshot(boxes: boxes, frameEdits: frameEdits, selectedBoxIndex: selectedBoxIndex)
+        FrameUndoSnapshot(
+            boxes: boxes,
+            frameEdits: frameEdits,
+            selectedBoxIndex: selectedBoxIndex,
+            format: format,
+            rollEdgeInset: rollEdgeInset
+        )
     }
 
     func currentAdjustSnapshot() -> AdjustUndoSnapshot {
@@ -89,6 +95,8 @@ extension RollManager {
         isRestoringEdits = true
         boxes = snap.boxes
         frameEdits = Self.resizedEdits(snap.frameEdits, toCount: snap.boxes.count)
+        if let f = snap.format { format = f }
+        if let inset = snap.rollEdgeInset { rollEdgeInset = inset }
         isRestoringEdits = false
 
         isSyncingBoxSelection = true

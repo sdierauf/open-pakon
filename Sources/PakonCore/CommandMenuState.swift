@@ -16,6 +16,8 @@ public struct CommandMenuState: Equatable, Sendable {
     public let hasSelectedFrames: Bool
     public let hasFrameEdits: Bool
     public let hasCopiedGrade: Bool
+    public let showRingAroundSheet: Bool
+    public let hasOpenedRoll: Bool
 
     public init(
         space: AppSpace,
@@ -29,7 +31,9 @@ public struct CommandMenuState: Equatable, Sendable {
         hasBoxes: Bool,
         hasSelectedFrames: Bool,
         hasFrameEdits: Bool,
-        hasCopiedGrade: Bool
+        hasCopiedGrade: Bool,
+        showRingAroundSheet: Bool = false,
+        hasOpenedRoll: Bool = false
     ) {
         self.space = space
         self.isEditingText = isEditingText
@@ -43,6 +47,8 @@ public struct CommandMenuState: Equatable, Sendable {
         self.hasSelectedFrames = hasSelectedFrames
         self.hasFrameEdits = hasFrameEdits
         self.hasCopiedGrade = hasCopiedGrade
+        self.showRingAroundSheet = showRingAroundSheet
+        self.hasOpenedRoll = hasOpenedRoll
     }
 
     public var canUndo: Bool {
@@ -68,7 +74,7 @@ public struct CommandMenuState: Equatable, Sendable {
     }
 
     public var canOpenRingAround: Bool {
-        !isEditingText && space == .adjust && hasBoxes && !isBusy
+        !isEditingText && !showRingAroundSheet && space == .adjust && hasBoxes && !isBusy
     }
 
     public var canToggleLabDirector: Bool {
@@ -104,12 +110,19 @@ public final class CommandMenuStore: ObservableObject {
     @Published public var hasSelectedFrames: Bool = false
     @Published public var hasFrameEdits: Bool = false
     @Published public var hasCopiedGrade: Bool = false
+    @Published public var isEditingText: Bool = false
+    @Published public var showRingAroundSheet: Bool = false
+    @Published public var hasOpenedRoll: Bool = false
     @Published public var labDirectorBarVisible: Bool = false
     @Published public var autoGradeFlavor: AutoGrade.Flavor = .pakon
     @Published public var canAccessAdjust: Bool = false
     @Published public var canAccessExport: Bool = false
 
     public init() {}
+
+    public func state() -> CommandMenuState {
+        state(isEditingText: isEditingText)
+    }
 
     public func state(isEditingText: Bool) -> CommandMenuState {
         CommandMenuState(
@@ -124,7 +137,9 @@ public final class CommandMenuStore: ObservableObject {
             hasBoxes: hasBoxes,
             hasSelectedFrames: hasSelectedFrames,
             hasFrameEdits: hasFrameEdits,
-            hasCopiedGrade: hasCopiedGrade
+            hasCopiedGrade: hasCopiedGrade,
+            showRingAroundSheet: showRingAroundSheet,
+            hasOpenedRoll: hasOpenedRoll
         )
     }
 }

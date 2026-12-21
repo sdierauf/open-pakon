@@ -146,23 +146,30 @@ extension RollManager {
         }
     }
 
-    public func runExport(requestedOrderName: String?, formats: Set<ExportFormat>, destinationRoot: URL? = nil) {
+    public func runExport(
+        requestedOrderName: String?,
+        formats: Set<ExportFormat>,
+        destinationRoot: URL? = nil,
+        overwriteExisting: Bool = true
+    ) {
         guard let m = meta, !export.isExporting, !isBusy else { return }
         flushPendingSidecarSave()
         let sessionGen = rollSessionGen
-        lastError = nil
+        export.clearExportError()
         let outDir: URL
         do {
             let destRoot = destinationRoot ?? settingsController.settings.resolvedExportDir
             outDir = try OrderManager.resolveOrderDirectory(
                 in: destRoot,
                 requestedName: requestedOrderName,
-                overwriteExisting: true
+                overwriteExisting: overwriteExisting
             )
             try FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
-            OrderManager.cleanupStaleFrames(in: outDir, formats: formats)
+            if overwriteExisting {
+                OrderManager.cleanupStaleFrames(in: outDir, formats: formats)
+            }
         } catch {
-            lastError = error.localizedDescription
+            export.lastExportError = error.localizedDescription
             return
         }
 
@@ -177,6 +184,7 @@ extension RollManager {
         let env = buildEnv()
         let t0 = Date()
         let dxOverride = parsedDxOverride(meta: m)
+        let exportSig = currentExportSignature()
         let header = buildContactSheetHeader(outDir: outDir, meta: m, dxOverride: dxOverride, frameCount: crops.count)
         let quality = min(max(export.jpegQuality, 1), 100)
         let matchedPreviewer = activePreviewerIfMatching
@@ -231,6 +239,7 @@ extension RollManager {
                     self.export.exportedOrderDir = outDir
                     self.export.contactSheetURL = cs
                     self.export.contactSheetImage = csCG
+                    self.export.exportedRollSignature = exportSig
                     self.export.isExporting = false
                     self.export.exportProgressStep = "Export complete"
                     self.export.exportProgressFraction = 1.0
@@ -245,7 +254,7 @@ extension RollManager {
                     self.export.isExporting = false
                     self.export.exportProgressStep = "Cancelled"
                     self.export.exportProgressFraction = 0.0
-                    self.lastError = nil
+                    self.export.clearExportError()
                 }
             } catch {
                 AppLogger.shared.error("export failed: \(error.localizedDescription)", category: "image")
@@ -253,7 +262,7 @@ extension RollManager {
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.exportCancelFlag = nil
                     self.export.isExporting = false
-                    self.lastError = error.localizedDescription
+                    self.export.lastExportError = error.localizedDescription
                 }
             }
         }

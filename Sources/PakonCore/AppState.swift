@@ -122,6 +122,8 @@ public final class SpaceBarState: ObservableObject {
     @Published public var rollHasOpenedURL: Bool = false
     @Published public var rollHasBoxes: Bool = false
     @Published public var rollBusy: Bool = false
+    @Published public var rollBusyTitle: String = ""
+    @Published public var rollAutoGrading: Bool = false
     @Published public var rollExporting: Bool = false
     @Published public var activeRollURL: URL? = nil
     @Published public var activeRollName: String? = nil
@@ -133,7 +135,8 @@ public final class SpaceBarState: ObservableObject {
     public func isSpaceBusy(_ s: AppSpace) -> Bool {
         switch s {
         case .scan: return scannerBusy
-        case .frames, .adjust: return rollBusy
+        case .frames: return rollBusy && !rollBusyTitle.localizedCaseInsensitiveContains("preview")
+        case .adjust: return (rollBusy && rollBusyTitle.localizedCaseInsensitiveContains("preview")) || rollAutoGrading
         case .export: return rollExporting
         default: return false
         }
@@ -159,6 +162,8 @@ public final class AppState: ObservableObject {
     @Published public var recentOrders: [RecentFileItem] = []
     @Published public var calCacheBytes: Int64 = 0
     @Published public var lastCompletedScanURL: URL? = nil
+    @Published public var completedScanNotice: URL? = nil
+    @Published public var isQuittingHardwareTeardown: Bool = false
     @Published public private(set) var eepromSummaries: [EepromArchiveSummary] = []
     @Published public private(set) var metalDeviceName: String = "Detecting..."
 
@@ -266,6 +271,18 @@ public final class AppState: ObservableObject {
                 self?.spaceBarState.rollBusy = busy
             }
             .store(in: &cancellables)
+        roll.$busyTitle
+            .removeDuplicates()
+            .sink { [weak self] title in
+                self?.spaceBarState.rollBusyTitle = title
+            }
+            .store(in: &cancellables)
+        roll.autoGrade.$isAutoGrading
+            .removeDuplicates()
+            .sink { [weak self] grading in
+                self?.spaceBarState.rollAutoGrading = grading
+            }
+            .store(in: &cancellables)
         roll.export.$isExporting
             .removeDuplicates()
             .sink { [weak self] exporting in
@@ -312,6 +329,8 @@ public final class AppState: ObservableObject {
         roll.$frameEdits.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasFrameEdits = v }.store(in: &cancellables)
         roll.$copiedGrade.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasCopiedGrade = v }.store(in: &cancellables)
         roll.autoGrade.$labDirectorBarVisible.removeDuplicates().sink { [weak self] v in self?.commandMenu.labDirectorBarVisible = v }.store(in: &cancellables)
+        roll.autoGrade.$showRingAroundSheet.removeDuplicates().sink { [weak self] v in self?.commandMenu.showRingAroundSheet = v }.store(in: &cancellables)
+        roll.$openedURL.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasOpenedRoll = v }.store(in: &cancellables)
         roll.autoGrade.$flavor.removeDuplicates().sink { [weak self] v in self?.commandMenu.autoGradeFlavor = v }.store(in: &cancellables)
         roll.autoGrade.$isAutoGrading.combineLatest(roll.$isBusy, roll.$hasPreviewer, roll.$boxes.map { !$0.isEmpty })
             .map { isGrading, busy, hasPrev, hasBoxes in !isGrading && !busy && hasPrev && hasBoxes }
@@ -581,7 +600,9 @@ public final class AppState: ObservableObject {
             let removed = WorkDirIndexStore.removeCalCacheFiles(calCacheDir: calCacheDir, eepromDir: eepromDir)
             AppLogger.shared.info("cleared calibration cache (\(removed) file(s))", category: "app")
             Task { @MainActor [weak self] in
-                self?.refreshWorkDirListingsAsync()
+                guard let self else { return }
+                self.scanner.refreshCalibrationStatus()
+                self.refreshWorkDirListingsAsync()
             }
         }
     }
@@ -635,26 +656,41 @@ public final class AppState: ObservableObject {
         }
     }
 
-    /// Handles post-scan routing based on `batchScanStayInScan`: either stays in `.scan`
-    /// publishing `lastCompletedScanURL`, or immediately opens the scan in `.frames`.
+    public func closeActiveRoll() {
+        guard !roll.export.isExporting, !roll.isBusy else { return }
+        roll.closeRoll()
+        if space == .adjust || space == .export || space == .frames {
+            space = .home
+        }
+    }
+
+    /// Handles post-scan routing without hijacking active work or aborting exports:
+    /// opens immediately only when actively waiting on `.scan` with `batchScanStayInScan == false`
+    /// and no loaded roll/export in flight.
     public func completeScan(_ url: URL) {
         refreshWorkDirListingsAsync()
-        if settingsController.settings.batchScanStayInScan {
+        let shouldStayNonInterrupting =
+            settingsController.settings.batchScanStayInScan
+            || space != .scan
+            || roll.export.isExporting
+            || roll.meta != nil
+        if shouldStayNonInterrupting {
             lastCompletedScanURL = url
-            AppLogger.shared.info("scan complete (staying in scan): \(url.lastPathComponent)", category: "ui")
+            completedScanNotice = url
+            AppLogger.shared.info("scan complete (non-interrupting): \(url.lastPathComponent)", category: "ui")
         } else {
             lastCompletedScanURL = nil
+            completedScanNotice = nil
             openRawAndProcess(url)
         }
     }
 
+    public func dismissCompletedScanNotice() {
+        completedScanNotice = nil
+    }
+
     public func isSpaceBusy(_ s: AppSpace) -> Bool {
-        switch s {
-        case .scan: return scanner.hasActiveHardwareOperation
-        case .frames, .adjust: return roll.isBusy
-        case .export: return roll.export.isExporting
-        default: return false
-        }
+        spaceBarState.isSpaceBusy(s)
     }
 
     public func isSpaceAvailable(_ s: AppSpace) -> Bool {

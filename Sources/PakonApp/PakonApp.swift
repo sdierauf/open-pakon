@@ -8,12 +8,43 @@ import PakonUISpaces
 @MainActor
 final class PakonAppDelegate: NSObject, NSApplicationDelegate {
     weak var appState: AppState?
+    private var focusObservers: [NSObjectProtocol] = []
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        NSApp.appearance = NSAppearance(named: .aqua)
+        if let isDark = appState?.activeTheme.isDark {
+            NSApp.appearance = NSAppearance(named: isDark ? .darkAqua : .aqua)
+        }
         NSApp.setActivationPolicy(.regular)
         NSApp.activate(ignoringOtherApps: true)
-        AppLogger.shared.info("applicationDidFinishLaunching (forced light aqua appearance)", category: "app")
+        installTextEditingObservers()
+        AppLogger.shared.info("applicationDidFinishLaunching", category: "app")
+    }
+
+    private func installTextEditingObservers() {
+        guard focusObservers.isEmpty else { return }
+        let nc = NotificationCenter.default
+        let names: [Notification.Name] = [
+            NSText.didBeginEditingNotification,
+            NSText.didEndEditingNotification,
+            NSWindow.didBecomeKeyNotification,
+            NSWindow.didResignKeyNotification
+        ]
+        for name in names {
+            let token = nc.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                Task { @MainActor [weak self] in
+                    self?.syncTextEditingState()
+                }
+            }
+            focusObservers.append(token)
+        }
+    }
+
+    func syncTextEditingState() {
+        guard let app = appState else { return }
+        let editing = NSApp.keyWindow?.firstResponder is NSTextView
+        if app.commandMenu.isEditingText != editing {
+            app.commandMenu.isEditingText = editing
+        }
     }
 
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
@@ -28,6 +59,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         let tasteStore = app.roll.tasteProfileStore
         if let group = app.scanner.beginTeardownWait() {
             AppLogger.shared.warn("waiting up to 120s for hardware teardown on quit", category: "app")
+            app.isQuittingHardwareTeardown = true
             app.roll.prepareSidecarFlushOnQuit()
             let queue = DispatchQueue(label: "pakon.quit.teardown")
             queue.async {
@@ -38,6 +70,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
                 AppLogger.shared.info("hardware teardown finished; terminating", category: "app")
                 AppLogger.shared.flush()
                 DispatchQueue.main.async {
+                    app.isQuittingHardwareTeardown = false
                     NSApp.reply(toApplicationShouldTerminate: true)
                 }
             }
@@ -71,8 +104,9 @@ struct PakonApp: App {
             ContentRootView(app: app)
                 .frame(minWidth: 1080, minHeight: 720)
                 .onAppear {
-                    NSApp.appearance = NSAppearance(named: app.activeTheme.isDark ? .darkAqua : .aqua)
                     delegate.appState = app
+                    NSApp.appearance = NSAppearance(named: app.activeTheme.isDark ? .darkAqua : .aqua)
+                    delegate.syncTextEditingState()
                     if !app.didBootstrap {
                         app.didBootstrap = true
                         app.roll.clearTempDirAsync(full: true)
@@ -99,7 +133,7 @@ private struct PakonCommands: Commands {
     private var autoGrade: AutoGradeStore { app.roll.autoGrade }
 
     private var isEditingText: Bool {
-        NSApp.keyWindow?.firstResponder is NSTextView
+        (NSApp.keyWindow?.firstResponder is NSTextView) || menu.isEditingText
     }
 
     private var menuState: CommandMenuState {
@@ -122,25 +156,32 @@ private struct PakonCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .appSettings) {
-            Button("Settings...") {
+            Button("Settings…") {
                 app.space = .settings
             }
             .keyboardShortcut(",", modifiers: .command)
         }
 
         CommandGroup(replacing: .newItem) {
-            Button("Open Roll or Folder...") {
+            Button("Open Roll or Folder…") {
+                guard confirmCancelExportIfNeeded(app: app, targetName: "another roll") else { return }
                 OpenRollPanel.openRollOrFolder(app: app)
             }
             .keyboardShortcut("o", modifiers: .command)
 
-            Button("Open Planar Folder...") {
+            Button("Open Planar Folder…") {
+                guard confirmCancelExportIfNeeded(app: app, targetName: "a planar folder") else { return }
                 let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
                 if let u = MacPlatformServices.pickDirectory(initialDirectory: initial) {
                     app.openPlanarAndProcess(u)
                 }
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
+
+            Button("Close Roll") {
+                app.closeActiveRoll()
+            }
+            .disabled(!menu.hasOpenedRoll || menu.isBusy || app.roll.export.isExporting)
 
             Divider()
 
@@ -238,9 +279,9 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("a", modifiers: [.command, .option])
             .disabled(!canAutoGrade)
 
-            Button("Ring-Around...") {
+            Button("Ring-Around…") {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
-                if app.space == .adjust && !roll.boxes.isEmpty {
+                if app.space == .adjust && !roll.boxes.isEmpty && !autoGrade.showRingAroundSheet {
                     roll.openRingAroundSheet(for: roll.primarySelectedFrameIndex)
                 }
             }
@@ -266,14 +307,6 @@ private struct PakonCommands: Commands {
                                 autoGrade.flavor = flavor
                                 app.settings.autoGradeFlavor = flavor.rawValue
                                 app.saveSettings()
-                                if app.space == .adjust && roll.canAutoGrade {
-                                    roll.autoGradeSelectedFrames(
-                                        flavor: flavor,
-                                        scope: autoGrade.scope,
-                                        moodMode: autoGrade.moodMode,
-                                        bwGrade: autoGrade.bwGrade
-                                    )
-                                }
                             }
                         )
                     )
@@ -283,37 +316,39 @@ private struct PakonCommands: Commands {
             Divider()
 
             Button("Copy Grade") {
-                if NSApp.keyWindow?.firstResponder is NSTextView {
-                    NSApp.sendAction(#selector(NSText.copy(_:)), to: nil, from: nil)
-                    return
-                }
                 if app.space == .adjust {
                     roll.copyGradeFromSelection()
                 }
             }
-            .keyboardShortcut("c", modifiers: .command)
+            .keyboardShortcut("c", modifiers: [.command, .shift])
             .disabled(!canCopyGrade)
 
             Button("Paste Grade") {
-                if NSApp.keyWindow?.firstResponder is NSTextView {
-                    NSApp.sendAction(#selector(NSText.paste(_:)), to: nil, from: nil)
-                    return
-                }
                 if app.space == .adjust {
                     roll.pasteGradeToSelection(colourOnly: false)
                 }
             }
-            .keyboardShortcut("v", modifiers: .command)
+            .keyboardShortcut("v", modifiers: [.command, .shift])
             .disabled(!canPasteGrade)
 
-            Button("Paste Colour Only") {
-                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+            Button("Paste Color Only") {
                 if app.space == .adjust {
                     roll.pasteGradeToSelection(colourOnly: true)
                 }
             }
-            .keyboardShortcut("v", modifiers: [.command, .option])
+            .keyboardShortcut("v", modifiers: [.command, .option, .shift])
             .disabled(!canPasteGrade)
         }
+    }
+
+    private func confirmCancelExportIfNeeded(app: AppState, targetName: String) -> Bool {
+        guard app.roll.export.isExporting else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Cancel Active Export?"
+        alert.informativeText = "An export is currently running. Opening \(targetName) will cancel it."
+        alert.addButton(withTitle: "Cancel Export & Open")
+        alert.addButton(withTitle: "Keep Exporting")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 }
