@@ -1,5 +1,5 @@
 #!/bin/bash
-# Build Pakon (macOS 14+) from the native Swift rewrite: one native binary
+# Build Pakon (macOS 27+) from the native Swift rewrite: one native binary
 # (PakonApp + PakonCore + PakonImage + PakonScan + PakonUSB + PakonProto + PakonSidecar)
 # linking only Apple system frameworks (no Rust, no Python, no libusb, no third-party deps).
 #
@@ -13,7 +13,7 @@ HERE="$(cd "$(dirname "$0")" && pwd)"
 REPO="$(cd "$HERE/../.." && pwd)"
 VERSION="${1:-0.1.0}"
 BUILD_CONFIG="${PAKON_BUILD_CONFIG:-release}"
-DEPLOY="14.0"
+DEPLOY="27.0"
 export MACOSX_DEPLOYMENT_TARGET="$DEPLOY"
 
 CACHE="$HERE/.cache"

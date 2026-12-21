@@ -219,7 +219,7 @@ public struct HistogramData: Equatable, Sendable {
     }
 }
 
-private final class PreviewGenCounter: @unchecked Sendable {
+final class PreviewGenCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var value: UInt64 = 0
 
@@ -237,7 +237,7 @@ private final class PreviewGenCounter: @unchecked Sendable {
     }
 }
 
-private final class WorkIndexCounter: @unchecked Sendable {
+final class WorkIndexCounter: @unchecked Sendable {
     private let lock = NSLock()
     private var nextIndex: Int = 0
     private let count: Int
@@ -381,6 +381,29 @@ public final class RollManager: ObservableObject {
     @Published public var exportOrderName: String = ""
     @Published public var jpegQuality: Int = 95
     @Published public var autoGradeFlavor: AutoGrade.Flavor = .pakon
+    @Published public var autoGradeMoodMode: AutoGrade.MoodMode = .natural
+    @Published public var autoGradeBWGrade: BWGrade = .classic25
+    @Published public var autoGradeScope: AutoGrade.AutoGradeScope = .all
+    @Published public var autoGradeUseVision: Bool = true
+    @Published public var autoGradeUseLabDirector: Bool = true
+    @Published public var autoGradeEnableLabLookDNA: Bool = true
+    @Published public var autoGradePersonalTasteEnabled: Bool = true
+    @Published public var autoGradeDiagnoses: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
+    @Published public var autoGradeAnchorFrames: Set<Int> = []
+    @Published public var autoGradeSessionSummary: AutoGrade.AutoGradeSessionSummary? = nil
+    @Published public var ringAroundCandidates: [AutoGrade.RingAroundCandidate] = []
+    @Published public var showRingAroundSheet: Bool = false
+    @Published public var isGeneratingRingAround: Bool = false
+    @Published public var labDirectorBarVisible: Bool = false
+    @Published public var labDirectorPrompt: String = ""
+    @Published public var isRunningLabDirector: Bool = false
+    @Published public var lastLabDirectorNote: AutoGrade.LabDirectorNote? = nil
+    @Published public var labDirectorAvailabilityText: String = ""
+    @Published public var isSegmentingTapTarget: Bool = false
+    @Published public var tapBalanceOverlayText: String? = nil
+    @Published public var learnedTasteSummary: AutoGrade.TasteProfileSummary = .empty
+    @Published public var autoGradeStatusText: String? = nil
+    @Published public var lastAutoGradeResults: [Int: AutoGrade.Result] = [:]
 
     public var effectivePreviewICE: Bool {
         useICE && (meta?.ir == true)
@@ -454,7 +477,7 @@ public final class RollManager: ObservableObject {
 
     public var hasCopiedGrade: Bool { copiedGrade != nil }
 
-    @Published public private(set) var isAutoGrading: Bool = false
+    @Published public internal(set) var isAutoGrading: Bool = false
     @Published public private(set) var hasPreviewer: Bool = false
 
     public var canAutoGrade: Bool {
@@ -481,7 +504,7 @@ public final class RollManager: ObservableObject {
         var preferBig: Bool
     }
 
-    private var rollSessionGen: UInt64 = 0
+    var rollSessionGen: UInt64 = 0
     private var userModifiedFilm: Bool = false
     private var userModifiedFormat: Bool = false
     private var userModifiedEngine: Bool = false
@@ -494,7 +517,7 @@ public final class RollManager: ObservableObject {
     private var frameRedoStack: [FrameUndoSnapshot] = []
     private var adjustUndoStack: [AdjustUndoSnapshot] = []
     private var adjustRedoStack: [AdjustUndoSnapshot] = []
-    private var continuousEditDepth: Int = 0
+    var continuousEditDepth: Int = 0
     private var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
 
     private var prescanCancelFlag: AtomicFlag?
@@ -503,7 +526,7 @@ public final class RollManager: ObservableObject {
     private var pendingSidecarSaveWorkItem: DispatchWorkItem?
     private var hasPendingSidecarSave: Bool = false
 
-    private var previewer: RollPreviewer? {
+    var previewer: RollPreviewer? {
         didSet {
             let available = previewer != nil
             if hasPreviewer != available {
@@ -523,16 +546,16 @@ public final class RollManager: ObservableObject {
     private let visualsGen = PreviewGenCounter()
     private let loupeGen = PreviewGenCounter()
     private let eyedropperGen = PreviewGenCounter()
-    private let autoGradeGen = PreviewGenCounter()
+    let autoGradeGen = PreviewGenCounter()
     private var previewRenderInFlight: Bool = false
     private var dirtyPreviewIndices: Set<Int> = []
     private var inFlightDirtyIndices: Set<Int> = []
     private var focusedPreviewRequest: FocusedPreviewRequest?
     private var persistBoxesInFlight: Bool = false
     private var pendingBoxesPersist: (url: URL, rows: Int, cols: Int, boxes: [[Int]])?
-    private let previewQueue = DispatchQueue(label: "pakon.roll.preview", qos: .userInitiated, attributes: .concurrent)
-    private let rollJobQueue = DispatchQueue(label: "pakon.roll.jobs", qos: .userInitiated)
-    private let sidecarQueue = DispatchQueue(label: "pakon.roll.sidecar", qos: .utility)
+    let previewQueue = DispatchQueue(label: "pakon.roll.preview", qos: .userInitiated, attributes: .concurrent)
+    let rollJobQueue = DispatchQueue(label: "pakon.roll.jobs", qos: .userInitiated)
+    let sidecarQueue = DispatchQueue(label: "pakon.roll.sidecar", qos: .utility)
 
     public init(paths: AppPaths, settingsStore: SettingsStore) {
         self.paths = paths
@@ -546,6 +569,12 @@ public final class RollManager: ObservableObject {
         self.colourLock = s.colourLock
         self.jpegQuality = s.jpegQuality
         self.autoGradeFlavor = s.resolvedAutoGradeFlavor
+        self.autoGradeMoodMode = s.resolvedAutoGradeMoodMode
+        self.autoGradeBWGrade = s.resolvedAutoGradeBWGrade
+        self.autoGradeUseVision = s.autoGradeUseVision
+        self.autoGradeUseLabDirector = s.autoGradeUseLabDirector
+        self.autoGradeEnableLabLookDNA = s.autoGradeEnableLabLookDNA
+        self.autoGradePersonalTasteEnabled = s.autoGradePersonalTasteEnabled
     }
 
     public func clearTempDirAsync(full: Bool = true) {
@@ -673,7 +702,7 @@ public final class RollManager: ObservableObject {
         canRedoAdjust = !adjustRedoStack.isEmpty
     }
 
-    private func scheduleSidecarEditsSave() {
+    func scheduleSidecarEditsSave() {
         guard !isRestoringEdits, !isPlanarRoll, meta != nil, openedURL != nil else { return }
         pendingSidecarSaveWorkItem?.cancel()
         hasPendingSidecarSave = true
@@ -1692,7 +1721,7 @@ public final class RollManager: ObservableObject {
         FrameUndoSnapshot(boxes: boxes, frameEdits: frameEdits, selectedBoxIndex: selectedBoxIndex)
     }
 
-    private func currentAdjustSnapshot() -> AdjustUndoSnapshot {
+    func currentAdjustSnapshot() -> AdjustUndoSnapshot {
         AdjustUndoSnapshot(frameEdits: frameEdits, colourLock: colourLock, colorEngine: engine, anchorBlackPoint: blackPoint)
     }
 
@@ -1710,7 +1739,7 @@ public final class RollManager: ObservableObject {
         syncUndoAvailability()
     }
 
-    private func pushAdjustUndo(_ snap: AdjustUndoSnapshot) {
+    func pushAdjustUndo(_ snap: AdjustUndoSnapshot) {
         if adjustUndoStack.count >= Self.maxUndoDepth {
             adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
         }
@@ -2671,7 +2700,7 @@ public final class RollManager: ObservableObject {
         drainPendingPreviewRender()
     }
 
-    private func refreshEditedPreviews(editedIndices: Set<Int>) {
+    func refreshEditedPreviews(editedIndices: Set<Int>) {
         guard previewer != nil else { return }
         let validEdited = editedIndices.filter { boxes.indices.contains($0) }
         guard !validEdited.isEmpty else { return }
@@ -2897,114 +2926,45 @@ public final class RollManager: ObservableObject {
         }
     }
 
-    // MARK: - Auto Grade (NLP-Style Pooled Analysis)
+    internal func applyOrientations(_ updates: [Int: Orient]) -> Int {
+        guard !updates.isEmpty else { return 0 }
+        var edits = frameEdits
+        var origImages = originalAdjustImages
+        var dirtyIndices: Set<Int> = []
+        let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
+
+        for (i, newOrient) in updates where edits.indices.contains(i) {
+            if edits[i].orient != newOrient {
+                edits[i].orient = newOrient
+                origImages.removeValue(forKey: i)
+                dirtyIndices.insert(i)
+            }
+        }
+
+        guard !dirtyIndices.isEmpty else { return 0 }
+        if let preSnapshot {
+            pushAdjustUndo(preSnapshot)
+        }
+        frameEdits = edits
+        originalAdjustImages = origImages
+        _ = originalGen.next()
+        refreshEditedPreviews(editedIndices: dirtyIndices)
+        if showOriginal {
+            ensureOriginalPreviewsLoaded()
+        }
+        return dirtyIndices.count
+    }
+
+    // MARK: - Auto Grade (V2 Pooled + Closed-Loop Analysis)
 
     public func autoGradeSelectedFrames(flavor: AutoGrade.Flavor? = nil, onComplete: (() -> Void)? = nil) {
-        guard !isAutoGrading, !isBusy, let prev = previewer, !boxes.isEmpty else {
-            return
-        }
-        let indices = selectedFrameIndices
-            .filter { boxes.indices.contains($0) && $0 < frameEdits.count }
-            .sorted()
-        guard !indices.isEmpty else { return }
-
-        let activeFlavor = flavor ?? autoGradeFlavor
-        if autoGradeFlavor != activeFlavor {
-            autoGradeFlavor = activeFlavor
-        }
-        let sessionGen = rollSessionGen
-        let counter = autoGradeGen
-        let gen = counter.next()
-        let isGrey = film.isGrey
-        let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox)] = indices.map { idx in
-            let b = boxes[idx]
-            let orient = frameEdits[idx].orient
-            return (
-                index: idx,
-                crop: FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: orient, adj: nil),
-                expectedBox: b
-            )
-        }
-
-        isAutoGrading = true
-        let t0 = Date()
-        AppLogger.shared.info("autoGrade start count=\(items.count) grey=\(isGrey) flavor=\(activeFlavor.rawValue)", category: "image")
-
-        previewQueue.async { [weak self] in
-            var statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: items.count)
-            let statsLock = NSLock()
-            let maxWorkers = min(items.count, min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6))
-
-            if items.count == 1 {
-                if counter.current() == gen {
-                    let item = items[0]
-                    if let img = try? prev.frameImageU8(
-                        index: item.index,
-                        size: "small",
-                        crop: item.crop,
-                        original: false,
-                        icePreview: false
-                    ) {
-                        statsByPos[0] = AutoGrade.analyze(image: img)
-                    }
-                }
-            } else {
-                let nextIdx = WorkIndexCounter(count: items.count)
-                ParallelContext.withOuterParallelism {
-                    DispatchQueue.concurrentPerform(iterations: maxWorkers) { _ in
-                        ParallelContext.withOuterParallelism {
-                            while counter.current() == gen, let pos = nextIdx.next() {
-                                let item = items[pos]
-                                guard let img = try? prev.frameImageU8(
-                                    index: item.index,
-                                    size: "small",
-                                    crop: item.crop,
-                                    original: false,
-                                    icePreview: false
-                                ) else { continue }
-                                let st = AutoGrade.analyze(image: img)
-                                statsLock.lock()
-                                statsByPos[pos] = st
-                                statsLock.unlock()
-                            }
-                        }
-                    }
-                }
-            }
-
-            guard counter.current() == gen else { return }
-
-            var analyzed: [(index: Int, stats: AutoGrade.FrameStats)] = []
-            analyzed.reserveCapacity(items.count)
-            for (pos, st) in statsByPos.enumerated() {
-                if let st {
-                    analyzed.append((index: items[pos].index, stats: st))
-                }
-            }
-
-            let grades = AutoGrade.solve(frames: analyzed, isGrey: isGrey, flavor: activeFlavor)
-            let dt = Date().timeIntervalSince(t0)
-
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
-                    self.isAutoGrading = false
-                    guard self.previewer === prev else { return }
-                    for item in items {
-                        guard self.boxes.indices.contains(item.index),
-                              self.boxes[item.index] == item.expectedBox else {
-                            return
-                        }
-                    }
-                    AppLogger.shared.info(
-                        String(format: "autoGrade solved %d frames in %.3fs", grades.count, dt),
-                        category: "image"
-                    )
-                    self.applyAutoGradeResults(grades)
-                    onComplete?()
-                }
-            }
-        }
+        autoGradeSelectedFrames(
+            flavor: flavor,
+            scope: nil,
+            moodMode: nil,
+            bwGrade: nil,
+            onComplete: onComplete
+        )
     }
 
     public func applyAutoGradeResults(_ grades: [Int: AutoGrade.Result]) {

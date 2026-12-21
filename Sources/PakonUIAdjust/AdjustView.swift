@@ -88,6 +88,7 @@ public enum AdjustShortcut {
 @MainActor
 private final class AdjustLocalState: ObservableObject {
     @Published var isEyedropperMode: Bool = false
+    @Published var isTapToBalanceArmed: Bool = false
     @Published var isLoupeMode: Bool = false
     @Published var isLoupeLoading: Bool = false
     @Published var loupeImage: CGImage? = nil
@@ -206,7 +207,7 @@ private struct FrameTileView: View, Equatable {
 public struct AdjustView: View {
     private static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
     private static let viewShortcutCharacters = AdjustShortcut.handledCharacters
-        .union(CharacterSet(charactersIn: "\\1240xXjJzZiI"))
+        .union(CharacterSet(charactersIn: "\\1240xXjJzZiIåÅ"))
     private static let defaultEdit = FrameEdit()
 
     private let app: AppState
@@ -374,6 +375,9 @@ public struct AdjustView: View {
             .onKeyPress(characters: Self.viewShortcutCharacters) { press in
                 handleCharacterKey(press)
             }
+            .sheet(isPresented: $roll.showRingAroundSheet) {
+                RingAroundSheetView(roll: roll, frameIndex: activeFrameIndex)
+            }
     }
 
     private var mainLayout: some View {
@@ -381,6 +385,14 @@ public struct AdjustView: View {
             VStack(spacing: 0) {
                 topBar
                 Divider().background(BrutalTheme.border)
+                if roll.labDirectorBarVisible {
+                    LabDirectorBarView(roll: roll, onDismissFocus: { canvasFocused = true })
+                    Divider().background(BrutalTheme.border)
+                }
+                if let idx = activeFrameIndex, let diagnosis = roll.autoGradeDiagnoses[idx] {
+                    diagnosisStrip(diagnosis: diagnosis, frameIndex: idx)
+                    Divider().background(BrutalTheme.border)
+                }
                 stageArea
                     .background(Self.stageNeutralBackdrop)
                 Divider().background(BrutalTheme.border)
@@ -411,6 +423,7 @@ public struct AdjustView: View {
             roll.commitContinuousEdit()
         }
         local.isEyedropperMode = false
+        local.isTapToBalanceArmed = false
         local.shiftSelectionAnchor = nil
         exitLoupeMode()
         NSCursor.arrow.set()
@@ -424,6 +437,7 @@ public struct AdjustView: View {
         local.shiftSelectionAnchor = nil
         if newMode != .one {
             local.isEyedropperMode = false
+            local.isTapToBalanceArmed = false
             exitLoupeMode()
             NSCursor.arrow.set()
         }
@@ -489,6 +503,10 @@ public struct AdjustView: View {
             local.isEyedropperMode = false
             return .handled
         }
+        if local.isTapToBalanceArmed {
+            local.isTapToBalanceArmed = false
+            return .handled
+        }
         if local.isLoupeMode {
             exitLoupeMode()
             return .handled
@@ -513,6 +531,10 @@ public struct AdjustView: View {
                 roll.selectAllFrames()
                 return .handled
             }
+            if ch == "l" && !hasShift {
+                roll.toggleLabDirectorBar()
+                return .handled
+            }
             if ch == "z" && !hasShift {
                 if !roll.isBusy && roll.canUndoAdjust {
                     roll.undoAdjust()
@@ -528,11 +550,23 @@ public struct AdjustView: View {
             return .ignored
         }
         if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
+            if !press.modifiers.contains(.control),
+               press.modifiers.contains(.option),
+               (ch == "a" || ch == "å") {
+                guard frameCount > 0, !roll.isBusy else { return .ignored }
+                roll.openRingAroundSheet(for: activeFrameIndex)
+                return .handled
+            }
             return .ignored
         }
         if press.modifiers.contains(.shift) && ch == "a" {
             guard roll.canAutoGrade else { return .ignored }
-            roll.autoGradeSelectedFrames()
+            roll.autoGradeSelectedFrames(
+                flavor: roll.autoGradeFlavor,
+                scope: roll.autoGradeScope,
+                moodMode: roll.autoGradeMoodMode,
+                bwGrade: roll.autoGradeBWGrade
+            )
             return .handled
         }
         switch ch {
@@ -710,8 +744,13 @@ public struct AdjustView: View {
                         local.isEyedropperMode.toggle()
                     }
                     .help("Click a neutral area to balance colour (1-Up mode, I)")
+
+                    compactToolButton("Tap Bal", active: local.isTapToBalanceArmed, disabled: frameCount == 0 || roll.isBusy) {
+                        toggleTapToBalance()
+                    }
+                    .help("Click a subject or neutral region to segment and balance (1-Up mode)")
                 } else {
-                    Text("1-Up (↩): Clip (J) · Loupe (Z) · WB (I)")
+                    Text("1-Up (↩): Clip (J) · Loupe (Z) · WB (I) · Tap Bal")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(BrutalTheme.muted)
                         .lineLimit(1)
@@ -1020,11 +1059,14 @@ public struct AdjustView: View {
                     .frame(width: fitW, height: fitH)
                     .overlay(
                         Rectangle()
-                            .stroke(local.isEyedropperMode ? BrutalTheme.accent : BrutalTheme.border, lineWidth: local.isEyedropperMode ? 2 : 1.5)
+                            .stroke(
+                                (local.isEyedropperMode || local.isTapToBalanceArmed) ? BrutalTheme.accent : BrutalTheme.border,
+                                lineWidth: (local.isEyedropperMode || local.isTapToBalanceArmed) ? 2.5 : 1.5
+                            )
                     )
                     .contentShape(Rectangle())
                     .onContinuousHover { phase in
-                        guard local.isEyedropperMode else { return }
+                        guard local.isEyedropperMode || local.isTapToBalanceArmed else { return }
                         switch phase {
                         case .active:
                             NSCursor.crosshair.set()
@@ -1036,10 +1078,17 @@ public struct AdjustView: View {
                         SpatialTapGesture()
                             .onEnded { event in
                                 canvasFocused = true
+                                let pt = AutoGradeUIHelpers.normalizedTapPoint(
+                                    event.location,
+                                    in: CGSize(width: fitW, height: fitH)
+                                )
+                                if local.isTapToBalanceArmed {
+                                    roll.tapToBalanceRegion(at: pt, frameIndex: idx)
+                                    local.isTapToBalanceArmed = false
+                                    return
+                                }
                                 guard local.isEyedropperMode else { return }
-                                let nx = min(max(event.location.x / max(fitW, 1), 0), 1)
-                                let ny = min(max(event.location.y / max(fitH, 1), 0), 1)
-                                roll.applyNeutralEyedropper(normalizedPoint: CGPoint(x: nx, y: ny), for: idx)
+                                roll.applyNeutralEyedropper(normalizedPoint: pt, for: idx)
                                 local.isEyedropperMode = false
                             }
                     )
@@ -1103,12 +1152,64 @@ public struct AdjustView: View {
                     if local.isEyedropperMode {
                         stageBadge("CLICK NEUTRAL WB", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
                     }
+                    if roll.isSegmentingTapTarget {
+                        HStack(spacing: 4) {
+                            ProgressView()
+                                .controlSize(.mini)
+                            Text("SEGMENTING…")
+                                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                .foregroundColor(BrutalTheme.accentInk)
+                        }
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 3)
+                        .background(BrutalTheme.accent)
+                        .overlay(Rectangle().stroke(BrutalTheme.border, lineWidth: 1.5))
+                    } else if local.isTapToBalanceArmed {
+                        stageBadge("CLICK REGION TO BALANCE", bg: BrutalTheme.accent, fg: BrutalTheme.accentInk)
+                    }
+                    if let tapText = roll.tapBalanceOverlayText, !tapText.isEmpty, !roll.isSegmentingTapTarget {
+                        stageBadge(tapText, bg: BrutalTheme.surface, fg: BrutalTheme.ink)
+                    }
                 }
                 .padding(8)
             }
             .padding(pad)
             .frame(width: geo.size.width, height: geo.size.height)
         }
+    }
+
+    private func diagnosisStrip(diagnosis: AutoGrade.AutoGradeDiagnosis, frameIndex idx: Int) -> some View {
+        HStack(spacing: 8) {
+            AutoGradeDiagnosisPillView(
+                diagnosis: diagnosis,
+                isAnchored: roll.autoGradeAnchorFrames.contains(idx)
+            )
+            Spacer(minLength: 4)
+            if let summary = roll.autoGradeSessionSummary, !summary.sessions.isEmpty {
+                Text("\(summary.sessions.count) session\(summary.sessions.count == 1 ? "" : "s")")
+                    .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
+                    .foregroundColor(BrutalTheme.muted)
+            }
+        }
+        .padding(.horizontal, 14)
+        .padding(.vertical, 5)
+        .background(BrutalTheme.surface2)
+    }
+
+    private func toggleTapToBalance() {
+        guard frameCount > 0, !roll.isBusy else { return }
+        if local.isTapToBalanceArmed {
+            local.isTapToBalanceArmed = false
+            return
+        }
+        if roll.adjustViewMode != .one, let idx = activeFrameIndex {
+            roll.selectFrame(index: idx, shift: false, command: false)
+            roll.adjustViewMode = .one
+            roll.adjustPageStart = idx
+        }
+        local.isEyedropperMode = false
+        exitLoupeMode()
+        local.isTapToBalanceArmed = true
     }
 
     private func stageBadge(_ text: String, bg: Color, fg: Color) -> some View {
@@ -1193,40 +1294,21 @@ public struct AdjustView: View {
                         }
                     }
 
-                    let selCount = roll.selectedFrameIndices.count
-                    let autoDisabled = !roll.canAutoGrade
-                    let autoLabel = roll.isAutoGrading ? "Auto…" : (selCount > 1 ? "Auto (\(selCount))" : "Auto")
-                    compactInspectorCard("Adjustments", trailing: {
-                        Button {
-                            roll.autoGradeSelectedFrames()
-                            canvasFocused = true
-                        } label: {
-                            Text(autoLabel)
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(autoDisabled ? BrutalTheme.muted : BrutalTheme.accentInk)
-                                .lineLimit(1)
-                                .fixedSize()
-                                .padding(.horizontal, 8)
-                                .padding(.vertical, 3)
-                                .background(autoDisabled ? BrutalTheme.surface2 : BrutalTheme.accent)
-                                .overlay(
-                                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                        .stroke(autoDisabled ? BrutalTheme.tab : BrutalTheme.border, lineWidth: BrutalTheme.borderWidth)
-                                )
-                                .background(
-                                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                        .fill(autoDisabled ? Color.clear : BrutalTheme.shadow)
-                                        .offset(x: autoDisabled ? 0 : 1.5, y: autoDisabled ? 0 : 1.5)
-                                )
-                                .contentShape(Rectangle())
-                        }
-                        .buttonStyle(.plain)
-                        .disabled(autoDisabled)
-                        .transaction { $0.animation = nil }
-                        .help(selCount > 1
-                            ? "Auto-grade \(selCount) selected frames with \(roll.autoGradeFlavor.displayName) look (⇧A — change profile in Settings)"
-                            : "Auto-grade selected frame with \(roll.autoGradeFlavor.displayName) look (⇧A — change profile in Settings)")
-                    }) {
+                    compactInspectorCard("Auto Grade") {
+                        AutoGradeControlsView(
+                            roll: roll,
+                            activeFrameIndex: activeFrameIndex,
+                            isTapToBalanceArmed: $local.isTapToBalanceArmed,
+                            onFocusCanvas: { canvasFocused = true },
+                            onSaveFlavor: { flavor in
+                                app.settings.autoGradeFlavor = flavor.rawValue
+                                app.saveSettings()
+                            },
+                            onToggleTapToBalance: { toggleTapToBalance() }
+                        )
+                    }
+
+                    compactInspectorCard("Adjustments") {
                         VStack(alignment: .leading, spacing: 2) {
                             let zoneFields = local.colorZone.fields
                             let isZoneScoped = local.colorZone != .global
@@ -1855,6 +1937,8 @@ public struct AdjustView: View {
                 KeyHintChip("Esc", "Roll")
                 KeyHintChip("Space", "Orig")
                 KeyHintChip("⇧A", "Auto")
+                KeyHintChip("⌥A", "Ring")
+                KeyHintChip("⌘L", "Lab")
                 KeyHintChip("J", "Clip")
                 KeyHintChip("Z", "100%")
                 KeyHintChip("I", "WB")
@@ -1866,6 +1950,8 @@ public struct AdjustView: View {
                 KeyHintChip("↩", "1-Up")
                 KeyHintChip("Space", "Orig")
                 KeyHintChip("⇧A", "Auto")
+                KeyHintChip("⌥A", "Ring")
+                KeyHintChip("⌘L", "Lab")
                 KeyHintChip("X", "Skip")
                 KeyHintChip("1/2/4/0", "View")
                 KeyHintChip("⌘Z", "Undo")
@@ -2080,6 +2166,7 @@ private struct AdjustObserversModifier: ViewModifier {
             }
             .onChange(of: local.isEyedropperMode) { _, on in
                 if on {
+                    local.isTapToBalanceArmed = false
                     local.isLoupeMode = false
                     local.isLoupeLoading = false
                     local.loupeImage = nil
@@ -2087,7 +2174,21 @@ private struct AdjustObserversModifier: ViewModifier {
                     local.loupePanOffset = .zero
                     local.loupeDragStartOffset = .zero
                     roll.cancelLoupeRequests()
-                } else {
+                } else if !local.isTapToBalanceArmed {
+                    NSCursor.arrow.set()
+                }
+            }
+            .onChange(of: local.isTapToBalanceArmed) { _, on in
+                if on {
+                    local.isEyedropperMode = false
+                    local.isLoupeMode = false
+                    local.isLoupeLoading = false
+                    local.loupeImage = nil
+                    local.loupeFrameIndex = nil
+                    local.loupePanOffset = .zero
+                    local.loupeDragStartOffset = .zero
+                    roll.cancelLoupeRequests()
+                } else if !local.isEyedropperMode {
                     NSCursor.arrow.set()
                 }
             }

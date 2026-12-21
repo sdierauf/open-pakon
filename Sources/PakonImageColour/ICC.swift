@@ -223,12 +223,138 @@ public enum ICC {
         )
     }
 
-    public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
+    private struct LabLookDNA {
+        let contrast: Float
+        let toe: Float
+        let shoulder: Float
+        let midLift: Float
+        let shA: Float
+        let shB: Float
+        let midA: Float
+        let midB: Float
+        let hiA: Float
+        let hiB: Float
+        let chromaScale: Float
+        let skinPeachA: Float
+        let skinPeachB: Float
+        let greenTwist: Float
+    }
+
+    private static func labLookDNA(for kind: LabLookKind) -> LabLookDNA? {
+        switch kind {
+        case .none:
+            return nil
+        case .pakon:
+            return LabLookDNA(
+                contrast: 0.09, toe: 0.04, shoulder: 0.14, midLift: 0.025,
+                shA: -0.3, shB: 0.2, midA: 0.3, midB: 0.9, hiA: 0.5, hiB: 1.4,
+                chromaScale: 0.05, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0
+            )
+        case .frontier:
+            return LabLookDNA(
+                contrast: 0.22, toe: -0.06, shoulder: 0.10, midLift: -0.015,
+                shA: -2.8, shB: -1.8, midA: 0.8, midB: 2.8, hiA: 0.3, hiB: 1.0,
+                chromaScale: 0.10, skinPeachA: 0.5, skinPeachB: 0.8, greenTwist: 0.06
+            )
+        case .noritsu:
+            return LabLookDNA(
+                contrast: 0.04, toe: 0.20, shoulder: 0.10, midLift: 0.04,
+                shA: 0.4, shB: 0.7, midA: 0.9, midB: 1.2, hiA: 0.4, hiB: 0.5,
+                chromaScale: 0.03, skinPeachA: 1.3, skinPeachB: 1.1, greenTwist: -0.02
+            )
+        case .nlp:
+            return LabLookDNA(
+                contrast: 0.18, toe: -0.04, shoulder: 0.08, midLift: 0.01,
+                shA: -0.6, shB: -0.4, midA: 0.5, midB: 1.6, hiA: 0.0, hiB: 0.4,
+                chromaScale: 0.07, skinPeachA: 0.4, skinPeachB: 0.6, greenTwist: 0.02
+            )
+        case .carmencita:
+            return LabLookDNA(
+                contrast: 0.08, toe: 0.10, shoulder: 0.20, midLift: 0.045,
+                shA: 0.5, shB: 1.2, midA: 1.8, midB: 3.2, hiA: 1.2, hiB: 2.4,
+                chromaScale: 0.06, skinPeachA: 0.9, skinPeachB: 1.1, greenTwist: 0.01
+            )
+        case .ecn2Cinema:
+            return LabLookDNA(
+                contrast: 0.06, toe: 0.22, shoulder: 0.22, midLift: 0.015,
+                shA: -2.6, shB: -3.2, midA: 0.2, midB: 0.4, hiA: 1.6, hiB: 2.8,
+                chromaScale: -0.05, skinPeachA: 0.6, skinPeachB: 0.7, greenTwist: -0.04
+            )
+        }
+    }
+
+    public static func applyLabLookDNA(_ lab: (Float, Float, Float), kind: LabLookKind) -> (Float, Float, Float) {
+        guard let dna = labLookDNA(for: kind) else { return lab }
+        let rawL = lab.0 * (65535.0 / 65280.0 * 100.0)
+        let rawA = lab.1 * (65535.0 / 256.0) - 128.0
+        let rawB = lab.2 * (65535.0 / 256.0) - 128.0
+        guard rawL.isFinite && rawA.isFinite && rawB.isFinite else { return lab }
+
+        let t = min(max(rawL * 0.01, 0.0), 1.0)
+        let omT = 1.0 - t
+
+        // Strictly monotonic print-paper density curve pinning L=0 -> 0 and L=100 -> 100.
+        let sCurve = -dna.contrast * sinf(2.0 * Float.pi * t) / (2.0 * Float.pi)
+        let toeCurve = dna.toe * t * omT * omT
+        let shoulderCurve = -dna.shoulder * t * t * omT
+        let midCurve = dna.midLift * 4.0 * t * omT
+        let tOut = min(max(t + sCurve + toeCurve + shoulderCurve + midCurve, 0.0), 1.0)
+        let outL = tOut * 100.0
+
+        // Zoned dye-crossover masks that taper cleanly to zero at pure black and paper white.
+        let blackSafe = smoothstepRange(0.005, 0.06, t)
+        let paperSafe = smoothstepRange(0.995, 0.92, t)
+        let shMask = smoothstepRange(0.02, 0.16, t) * smoothstepRange(0.54, 0.18, t)
+        let midMask = smoothstepRange(0.08, 0.34, t) * smoothstepRange(0.92, 0.62, t)
+        let hiMask = smoothstepRange(0.46, 0.78, t) * smoothstepRange(0.99, 0.88, t)
+
+        let c = hypotf(rawA, rawB)
+        let vibWeight = 1.0 / (1.0 + (c / 48.0) * (c / 48.0))
+        let chromaEdge = blackSafe * paperSafe
+        let scale = 1.0 + dna.chromaScale * vibWeight * (0.35 + 0.65 * midMask) * chromaEdge
+
+        var outA = rawA * scale
+        var outB = rawB * scale
+
+        // Subtle dye crossover shifts (preserving pure black and pure paper white).
+        outA += (dna.shA * shMask + dna.midA * midMask + dna.hiA * hiMask) * chromaEdge
+        outB += (dna.shB * shMask + dna.midB * midMask + dna.hiB * hiMask) * chromaEdge
+
+        // Skin-hue refinement around ~50 degrees (cos 50 = 0.6427876, sin 50 = 0.7660444).
+        if c > 4.0 && rawA > 0.0 && rawB > 0.0 {
+            let cosSkin = (rawA * 0.6427876 + rawB * 0.7660444) / c
+            let skinW = smoothstepRange(0.84, 0.97, cosSkin)
+                * smoothstepRange(25.0, 48.0, rawL)
+                * smoothstepRange(88.0, 70.0, rawL)
+                * smoothstepRange(4.0, 14.0, c)
+                * smoothstepRange(62.0, 38.0, c)
+            outA += dna.skinPeachA * skinW
+            outB += dna.skinPeachB * skinW
+        }
+
+        // Subtle green-yellow print-paper dye twist (e.g., Frontier golden-green foliage).
+        if dna.greenTwist != 0.0 && c > 4.0 && rawA < 0.0 && rawB > 0.0 {
+            let gFrac = (-rawA / c) * (rawB / c) * 2.0
+            let gW = min(max(gFrac, 0.0), 1.0) * midMask * smoothstepRange(4.0, 18.0, c)
+            outB += c * dna.greenTwist * gW
+            outA -= c * (dna.greenTwist * 0.35) * gW
+        }
+
+        let clampedA = min(max(outA, -128.0), 127.0)
+        let clampedB = min(max(outB, -128.0), 127.0)
+        return (
+            min(max(outL / 100.0 * 65280.0 / 65535.0, 0.0), 1.0),
+            min(max((clampedA + 128.0) * 256.0 / 65535.0, 0.0), 1.0),
+            min(max((clampedB + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
+        )
+    }
+
+    public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33, labLook: LabLookKind = .none) throws -> Table3D {
         guard n >= 2 else {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v3|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "srgb_v3|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -249,6 +375,7 @@ public enum ICC {
                         let x2 = Float(bIdx) / denom
                         let lab = srgbToLab((x0, x1, x2))
                         var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
+                        if labLook != .none { cur = applyLabLookDNA(cur, kind: labLook) }
                         for l in links { cur = l.apply(cur) }
                         let a = labToSrgb(cur)
                         let b = labToSrgb(lab)
@@ -302,13 +429,13 @@ public enum ICC {
     private static let tableCacheLock = NSLock()
     private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
 
-    public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone) throws -> Table3D {
+    public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone, labLook: LabLookKind = .none) throws -> Table3D {
         let s = min(max(saturation, -5), 5)
         var steps: [String] = []
         if let tp = tone.profileFilename { steps.append(tp) }
-        if s == 0 && steps.isEmpty { return base }
+        if s == 0 && steps.isEmpty && labLook == .none { return base }
 
-        let cacheKey = "adj_v3|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "adj_v3|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -333,6 +460,7 @@ public enum ICC {
                         let x2 = node(bIdx)
                         let lab = src.toLab((x0, x1, x2))
                         var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
+                        if labLook != .none { cur = applyLabLookDNA(cur, kind: labLook) }
                         for l in links { cur = l.apply(cur) }
                         let a = labToSrgb(cur)
                         let b = labToSrgb(lab)

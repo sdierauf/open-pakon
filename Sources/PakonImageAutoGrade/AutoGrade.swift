@@ -8,6 +8,7 @@ public enum AutoGrade {
         case noritsu
         case nlp
         case carmencita
+        case ecn2
 
         public var id: String { rawValue }
 
@@ -18,6 +19,22 @@ public enum AutoGrade {
             case .noritsu: return "Noritsu"
             case .nlp: return "NLP"
             case .carmencita: return "Carmencita"
+            case .ecn2: return "ECN-2 Cinema"
+            }
+        }
+
+        public var menuDisplayName: String {
+            displayName
+        }
+
+        public var labLookKind: LabLookKind {
+            switch self {
+            case .pakon: return .pakon
+            case .frontier: return .frontier
+            case .noritsu: return .noritsu
+            case .nlp: return .nlp
+            case .carmencita: return .carmencita
+            case .ecn2: return .ecn2Cinema
             }
         }
 
@@ -28,6 +45,7 @@ public enum AutoGrade {
             case .noritsu: return "Noritsu HS-1800 airy open shadows & clean peach"
             case .nlp: return "Negative Lab Pro crisp stretch & Auto-Warm"
             case .carmencita: return "Carmencita Film Lab luminous warm editorial"
+            case .ecn2: return "Motion picture ECN-2 soft shoulder & balanced teal-warm shadows"
             }
         }
 
@@ -203,6 +221,27 @@ public enum AutoGrade {
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.46,
                 mutedSaturationThreshold: 0.26
+            )
+        case .ecn2:
+            return FlavorProfile(
+                targetMid: 134.0,
+                targetWhite: 232.0,
+                targetBlack: 10.0,
+                hiCeiling: 245.0,
+                brightGain: 465.0,
+                warmBias: (r: 8.0, g: 1.0, b: -9.0),
+                highlightBias: (r: 4.0, g: 0.0, b: -4.0),
+                shadowBias: (r: -4.0, g: 2.0, b: 2.0),
+                lightsBias: -16.0,
+                darksBias: 8.0,
+                whitesBias: -8.0,
+                blacksBias: 6.0,
+                targetSpan: 230.0,
+                baseContrastBoost: 42.0,
+                maxContrast: 165.0,
+                baseSaturation: 1,
+                vividSaturationThreshold: 0.44,
+                mutedSaturationThreshold: 0.25
             )
         }
     }
@@ -1344,5 +1383,610 @@ public enum AutoGrade {
             )
         }
         return results
+    }
+
+    // MARK: - V2 Engine (Physics + Color Constancy + Session Graph + Closed-Loop Oklab Solver)
+
+    /// Input frame descriptor for `AutoGrade.solveV2`.
+    public struct FrameInputV2: Sendable {
+        public var index: Int
+        public var stats: FrameStats
+        public var image: ImageU8?
+        public var semantic: SemanticFrameContext?
+
+        public init(
+            index: Int,
+            stats: FrameStats,
+            image: ImageU8? = nil,
+            semantic: SemanticFrameContext? = nil
+        ) {
+            self.index = index
+            self.stats = stats
+            self.image = image
+            self.semantic = semantic
+        }
+    }
+
+    /// Convenience overload analyzing thumbnail images (with optional Vision semantic hints).
+    /// // INTEGRATION_HOOK: WS-5 RollManager+AutoGrade can pass `frameImageU8` batches directly here.
+    public static func solveV2(
+        images: [(index: Int, image: ImageU8, semantic: SemanticFrameContext?)],
+        options: SolveOptions = SolveOptions()
+    ) -> SolveOutputV2 {
+        let inputs = images.map { item in
+            FrameInputV2(
+                index: item.index,
+                stats: analyze(image: item.image),
+                image: item.image,
+                semantic: item.semantic
+            )
+        }
+        return solveV2(frames: inputs, options: options)
+    }
+
+    /// Convenience overload accepting stats-only frames (matching legacy `solve` tuple shape).
+    public static func solveV2(
+        frames: [(index: Int, stats: FrameStats)],
+        options: SolveOptions = SolveOptions()
+    ) -> SolveOutputV2 {
+        let inputs = frames.map { FrameInputV2(index: $0.index, stats: $0.stats) }
+        return solveV2(frames: inputs, options: options)
+    }
+
+    /// Builds a lighting-session summary without re-running the closed-loop pixel solver.
+    /// // INTEGRATION_HOOK: WS-5 can use this to populate `RollManager.autoGradeSessionSummary`.
+    public static func buildSessionSummary(
+        frames: [FrameInputV2],
+        options: SolveOptions = SolveOptions()
+    ) -> AutoGradeSessionSummary {
+        guard !frames.isEmpty else { return AutoGradeSessionSummary(sessions: []) }
+        let p = profile(for: options.flavor)
+        let physics = FilmPhysics.analyze(
+            input: options.filmPhysics,
+            stats: frames.first?.stats,
+            fallbackFlavor: options.flavor,
+            isGrey: options.isGrey,
+            isSlide: options.isSlide
+        )
+        let effectiveGrey = options.isGrey || physics.emulsionClass == .bwNegative
+        let nodes: [RollSessionGraph.FrameNode] = frames.map { f in
+            let illum = f.image.map {
+                ColorConstancy.estimate(image: $0, stats: f.stats, semantic: f.semantic)
+            } ?? ColorConstancy.estimate(from: f.stats)
+            let ev = FilmPhysics.estimateEVShift(stats: f.stats, targetMidLuma: p.targetMid)
+            return RollSessionGraph.FrameNode(
+                index: f.index,
+                stats: f.stats,
+                illuminant: illum,
+                evShift: ev,
+                semantic: f.semantic
+            )
+        }
+        return RollSessionGraph.cluster(
+            nodes: nodes,
+            isGrey: effectiveGrey,
+            enabled: options.useSessionGraph,
+            anchorFrameIndices: options.anchorFrameIndices
+        ).summary
+    }
+
+    /// Full Auto Grade V2 pipeline:
+    /// 1. Multi-illuminant color constancy (Shades of Grey + Grey Edge + specular anchor + CCT/Duv + skin/sky exclusion)
+    /// 2. Film stock & aging physics (`dmin` orange-mask/base-fog score, ECN-2/C-41/B&W/Slide priors, EV shift)
+    /// 3. Lighting-session graph clustering & anchor selection (illuminant + EV + optional FeaturePrint/embedding)
+    /// 4. Analytical warm-start respecting `MoodMode` & `BWGrade`
+    /// 5. Closed-loop Oklab coordinate-descent optimizer matching `Colour.applyZoneAdjust` (including `whites`/`blacks`),
+    ///    skin-hue protection, `AutoGradeScope` masking, `TasteBias`, and `-500...500` / `-5...5` safety clamps.
+    public static func solveV2(
+        frames: [FrameInputV2],
+        options: SolveOptions = SolveOptions()
+    ) -> SolveOutputV2 {
+        guard !frames.isEmpty else { return SolveOutputV2() }
+
+        let n = frames.count
+        let p = profile(for: options.flavor)
+        let basePhysics = FilmPhysics.analyze(
+            input: options.filmPhysics,
+            stats: frames[0].stats,
+            fallbackFlavor: options.flavor,
+            isGrey: options.isGrey,
+            isSlide: options.isSlide
+        )
+        let effectiveGrey = options.isGrey || basePhysics.emulsionClass == .bwNegative
+        let mood = options.moodMode
+        let scope = options.scope
+
+        // 1. Per-frame illuminant estimation, EV shift, and scene classification
+        let illuminants: [ColorConstancy.IlluminantEstimate] = frames.map { f in
+            if effectiveGrey {
+                return ColorConstancy.IlluminantEstimate(
+                    cctKelvin: 5500, tintDuv: 0, confidence: 1.0
+                )
+            }
+            if let img = f.image {
+                return ColorConstancy.estimate(image: img, stats: f.stats, semantic: f.semantic)
+            }
+            return ColorConstancy.estimate(from: f.stats)
+        }
+        let evShifts: [Double] = frames.map { FilmPhysics.estimateEVShift(stats: $0.stats, targetMidLuma: p.targetMid) }
+        let scenes: [SceneProfile] = frames.map { understandScene($0.stats) }
+
+        // 2. Roll lighting-session graph clustering
+        let graphNodes: [RollSessionGraph.FrameNode] = (0..<n).map { i in
+            RollSessionGraph.FrameNode(
+                index: frames[i].index,
+                stats: frames[i].stats,
+                illuminant: illuminants[i],
+                evShift: evShifts[i],
+                semantic: frames[i].semantic
+            )
+        }
+        let graph = RollSessionGraph.cluster(
+            nodes: graphNodes,
+            isGrey: effectiveGrey,
+            enabled: options.useSessionGraph,
+            anchorFrameIndices: options.anchorFrameIndices
+        )
+
+        // 3. Analytical warm-start (legacy-compatible quality baseline per session + film physics)
+        let legacyBase = solve(
+            frames: frames.map { ($0.index, $0.stats) },
+            isGrey: effectiveGrey,
+            flavor: options.flavor
+        )
+
+        let bwGradeMod = bwGradeParameters(options.bwGrade, isGrey: effectiveGrey)
+        let selectedLabLook: LabLookKind = (options.useLabLookDNA && !effectiveGrey)
+            ? options.flavor.labLookKind
+            : .none
+
+        var outResults: [Int: AutoGradeResultV2] = [:]
+        outResults.reserveCapacity(n)
+
+        var allDeltaEs: [Double] = []
+        var allCCTs: [Double] = []
+        var maxAging = basePhysics.agingScore
+        var skinFrameCount = 0
+
+        for i in 0..<n {
+            let f = frames[i]
+            let s = f.stats
+            let sc = scenes[i]
+            let illum = illuminants[i]
+            let ev = evShifts[i]
+            let sid = graph.sessionAssignments[f.index] ?? 0
+            let sessionCast = graph.pooledCastBySession[sid] ?? illum.logCast
+            let sessionHiRes = graph.pooledHighlightResBySession[sid] ?? .zero
+            let sessionSize = graph.sessions.first(where: { $0.sessionID == sid })?.frameIndices.count ?? 1
+
+            let framePhysics = FilmPhysics.analyze(
+                input: options.filmPhysics,
+                stats: s,
+                fallbackFlavor: options.flavor,
+                isGrey: effectiveGrey,
+                isSlide: options.isSlide
+            )
+            if framePhysics.agingScore > maxAging { maxAging = framePhysics.agingScore }
+
+            let hasSkin = !effectiveGrey && (
+                (f.semantic?.hasFaces ?? false)
+                    || ((f.semantic?.skinFraction ?? 0.0) >= 0.02)
+                    || illum.skinExcludedFraction >= 0.04
+                    || s.warmSubjectFrac >= 0.14
+            )
+            if hasSkin { skinFrameCount += 1 }
+
+            // Compute mood-adapted illuminant cast (session-pooled when multi-frame session)
+            let blendedRawCast: SIMD3<Double>
+            if effectiveGrey {
+                blendedRawCast = .zero
+            } else if sessionSize > 1 {
+                let poolW = min(0.88, max(0.35, 0.56 + (1.0 - illum.confidence) * 0.22))
+                blendedRawCast = sessionCast * poolW + illum.logCast * (1.0 - poolW)
+            } else {
+                let damp = 0.85 * (0.45 + 0.55 * illum.confidence)
+                blendedRawCast = illum.logCast * damp
+            }
+            let adaptedCast = effectiveGrey
+                ? SIMD3<Double>.zero
+                : ColorConstancy.applyMoodAdaptation(logCast: blendedRawCast, moodMode: mood)
+
+            // Flavor warm bias scaled down on preserveMood/exactMatch so mood intent is respected
+            let warmScale: Double = effectiveGrey ? 0.0 : (mood == .exactMatch ? 0.0 : mood.cctAdaptationFactor)
+            let warmRGB = (
+                p.warmBias.r * warmScale,
+                p.warmBias.g * warmScale,
+                p.warmBias.b * warmScale
+            )
+
+            // Analytical warm-start starting from legacy solution refined by mood-adapted constancy & physics
+            var warmStart = legacyBase[f.index] ?? Result()
+            if !effectiveGrey {
+                let wbRGB = snapZeroCenteredRGB(
+                    -adaptedCast.x * 1100.0 + warmRGB.0,
+                    -adaptedCast.y * 1100.0 + warmRGB.1,
+                    -adaptedCast.z * 1100.0 + warmRGB.2,
+                    limit: 220
+                )
+                warmStart.red = wbRGB.0
+                warmStart.green = wbRGB.1
+                warmStart.blue = wbRGB.2
+
+                let moodCross = mood.tintAdaptationFactor
+                let frameHiRes = (illum.highlightCast - blendedRawCast) * (0.75 * illum.highlightConfidence)
+                let hasSessionHi = max(abs(sessionHiRes.x), max(abs(sessionHiRes.y), abs(sessionHiRes.z))) > 1e-6
+                let hiMix = (sessionSize > 1 && hasSessionHi ? (0.55 * sessionHiRes + 0.45 * frameHiRes) : frameHiRes)
+                    + framePhysics.highlightCrossoverPrior
+                let hiRGB = snapZeroCenteredRGB(
+                    (-hiMix.x * 2400.0 + p.highlightBias.r) * moodCross,
+                    (-hiMix.y * 2400.0 + p.highlightBias.g) * moodCross,
+                    (-hiMix.z * 2400.0 + p.highlightBias.b) * moodCross,
+                    limit: 130,
+                    deadzone: 6.0
+                )
+                let shMix = (illum.shadowCast - blendedRawCast) * (0.55 * illum.shadowConfidence)
+                    + framePhysics.shadowCrossoverPrior
+                let shRGB = snapZeroCenteredRGB(
+                    (-shMix.x * 650.0 + p.shadowBias.r) * moodCross,
+                    (-shMix.y * 650.0 + p.shadowBias.g) * moodCross,
+                    (-shMix.z * 650.0 + p.shadowBias.b) * moodCross,
+                    limit: 110,
+                    deadzone: 6.0
+                )
+                warmStart.highlightRed = hiRGB.0
+                warmStart.highlightGreen = hiRGB.1
+                warmStart.highlightBlue = hiRGB.2
+                warmStart.shadowRed = shRGB.0
+                warmStart.shadowGreen = shRGB.1
+                warmStart.shadowBlue = shRGB.2
+
+                if framePhysics.emulsionClass == .ecn2CinemaNegative {
+                    warmStart.contrast = snapTo5(Double(warmStart.contrast) * framePhysics.contrastPriorScale, deadzone: 8.0, range: -60...210)
+                }
+            } else {
+                warmStart.contrast = snapTo5(
+                    Double(warmStart.contrast) * bwGradeMod.contrastScale + bwGradeMod.contrastOffset,
+                    deadzone: 8.0,
+                    range: -80...260
+                )
+                warmStart.brightness = snapTo5(
+                    Double(warmStart.brightness) + bwGradeMod.brightnessOffset,
+                    deadzone: 8.0,
+                    range: -200...240
+                )
+                warmStart.whites = snapTo5(Double(warmStart.whites) + bwGradeMod.whitesOffset, deadzone: 6.0, range: -200...180)
+                warmStart.blacks = snapTo5(Double(warmStart.blacks) + bwGradeMod.blacksOffset, deadzone: 6.0, range: -200...160)
+            }
+
+            let finalResult: Result
+            let residualDeltaE: Double?
+            let skinProtected: Bool
+            let crossoverCorrected: Bool
+
+            if options.useClosedLoop {
+                let samples: [ClosedLoopSolver.SamplePixel]
+                if let img = f.image {
+                    samples = ClosedLoopSolver.samplePixels(from: img, semantic: f.semantic, maxSamples: 144)
+                } else {
+                    samples = ClosedLoopSolver.samplePixels(fromStats: s)
+                }
+
+                // Build perceptual Oklab targets honoring scene understanding, flavor, BWGrade, and film physics
+                let rawMidTarget: Double
+                switch sc.kind {
+                case .brightCloudOrSnow:
+                    // Keep snow/bright clouds luminous (~185–205) rather than pulling them down to mid-grey.
+                    rawMidTarget = max(p.targetMid + 48.0, min(208.0, s.y50 + 6.0))
+                case .backlitSilhouette:
+                    // Gentle shadow lift without blowing out the bright sky behind the silhouette.
+                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, max(s.y50 + 36.0, 74.0))
+                case .lowKeyShadow:
+                    rawMidTarget = max(s.y50 + 16.0, p.targetMid + sc.targetMidOffset)
+                case .flatHazy, .standard:
+                    rawMidTarget = p.targetMid + sc.targetMidOffset
+                }
+                let midSrgb = min(max((rawMidTarget + bwGradeMod.midOffset) / 255.0, 0.25), 0.85)
+                let whtSrgb = min(max((p.targetWhite + (sc.kind == .brightCloudOrSnow ? 6.0 : 0.0) + bwGradeMod.whiteOffset) / 255.0, 0.78), 0.98)
+                let blkSrgb = min(max((p.targetBlack + bwGradeMod.blackOffset) / 255.0, 0.015), 0.20)
+                let hiSrgb = min(max((min(p.targetWhite, p.hiCeiling - 8.0) - 6.0) / 255.0, 0.72), 0.95)
+                let shSrgb = min(max((58.0 + (sc.kind == .lowKeyShadow ? 12.0 : 0.0) + (sc.kind == .backlitSilhouette ? 16.0 : 0.0)) / 255.0, 0.14), 0.45)
+
+                let midL = Oklab.srgbToOklab(SIMD3<Float>(Float(midSrgb), Float(midSrgb), Float(midSrgb))).L
+                let whtL = Oklab.srgbToOklab(SIMD3<Float>(Float(whtSrgb), Float(whtSrgb), Float(whtSrgb))).L
+                let blkL = Oklab.srgbToOklab(SIMD3<Float>(Float(blkSrgb), Float(blkSrgb), Float(blkSrgb))).L
+                let hiL = Oklab.srgbToOklab(SIMD3<Float>(Float(hiSrgb), Float(hiSrgb), Float(hiSrgb))).L
+                let shL = Oklab.srgbToOklab(SIMD3<Float>(Float(shSrgb), Float(shSrgb), Float(shSrgb))).L
+
+                // Convert mood-adapted log10 correction + warmBias into target Oklab (da, db) shift
+                let targetGlobalAB = logCastToOklabShift(
+                    SIMD3<Double>(
+                        -adaptedCast.x + warmRGB.0 / 1100.0,
+                        -adaptedCast.y + warmRGB.1 / 1100.0,
+                        -adaptedCast.z + warmRGB.2 / 1100.0
+                    )
+                )
+                let frameHiGoal = (illum.highlightCast - blendedRawCast) * (0.75 * illum.highlightConfidence)
+                let hasSessionHiGoal = sessionSize > 1 && max(abs(sessionHiRes.x), max(abs(sessionHiRes.y), abs(sessionHiRes.z))) > 1e-6
+                let hiGoal = (hasSessionHiGoal ? (0.55 * sessionHiRes + 0.45 * frameHiGoal) : frameHiGoal) * mood.tintAdaptationFactor
+                    + framePhysics.highlightCrossoverPrior * mood.tintAdaptationFactor
+                let shGoal = (illum.shadowCast - blendedRawCast) * (0.55 * illum.shadowConfidence * mood.tintAdaptationFactor)
+                    + framePhysics.shadowCrossoverPrior * mood.tintAdaptationFactor
+                let targetHiAB = logCastToOklabShift(-hiGoal)
+                let targetShAB = logCastToOklabShift(-shGoal)
+
+                // Target 85th-percentile chroma scaled subtly by flavor & film stock
+                let baseC85: Float
+                if mood == .exactMatch {
+                    baseC85 = Float(max(0.03, s.c85 * 0.25))
+                } else {
+                    let desired = 0.088 + Float(Double(p.baseSaturation - 1) * 0.012 + framePhysics.saturationPriorOffset * 0.010)
+                    baseC85 = min(max(desired, 0.055), 0.135)
+                }
+
+                let target = ClosedLoopSolver.TargetSpec(
+                    targetMidL: midL,
+                    targetWhiteL: whtL,
+                    targetBlackL: blkL,
+                    targetHighL: hiL,
+                    targetShadowL: shL,
+                    targetNeutralShiftAB: effectiveGrey ? .zero : targetGlobalAB,
+                    targetHighlightShiftAB: effectiveGrey ? .zero : targetHiAB,
+                    targetShadowShiftAB: effectiveGrey ? .zero : targetShAB,
+                    targetChroma85: effectiveGrey ? 0.0 : baseC85,
+                    preferredSkinHueRadians: Oklab.preferredSkinHueRadians,
+                    protectSkin: hasSkin,
+                    isGrey: effectiveGrey,
+                    scope: scope,
+                    moodMode: mood,
+                    wbConfidence: Float(illum.confidence),
+                    highlightConfidence: Float(illum.highlightConfidence),
+                    shadowConfidence: Float(illum.shadowConfidence),
+                    contrastRegularization: Float(1.0 / max(framePhysics.contrastPriorScale, 0.7))
+                )
+
+                let sol = ClosedLoopSolver.solve(
+                    samples: samples,
+                    initial: warmStart,
+                    target: target,
+                    tasteBias: options.tasteBias
+                )
+                finalResult = sol.result
+                residualDeltaE = sol.residualDeltaE
+                skinProtected = sol.skinProtected
+                crossoverCorrected = sol.crossoverCorrected
+                allDeltaEs.append(sol.residualDeltaE)
+            } else {
+                let biased = ClosedLoopSolver.applyTasteBiasAndClamp(
+                    warmStart,
+                    bias: options.tasteBias,
+                    scope: scope,
+                    isGrey: effectiveGrey
+                )
+                finalResult = biased
+                residualDeltaE = nil
+                skinProtected = hasSkin
+                crossoverCorrected = biased.highlightRed != 0 || biased.highlightGreen != 0 || biased.highlightBlue != 0
+                    || biased.shadowRed != 0 || biased.shadowGreen != 0 || biased.shadowBlue != 0
+            }
+
+            if !effectiveGrey { allCCTs.append(illum.cctKelvin) }
+
+            let diagnosis = buildFrameDiagnosis(
+                result: finalResult,
+                scene: sc,
+                illuminant: illum,
+                physics: framePhysics,
+                evShift: ev,
+                sessionID: sid,
+                mood: mood,
+                scope: scope,
+                bwGrade: options.bwGrade,
+                isGrey: effectiveGrey,
+                skinProtected: skinProtected,
+                crossoverCorrected: crossoverCorrected,
+                residualDeltaE: residualDeltaE,
+                semantic: f.semantic
+            )
+            outResults[f.index] = AutoGradeResultV2(
+                result: finalResult,
+                labLook: selectedLabLook,
+                diagnosis: diagnosis
+            )
+        }
+
+        // 4. Roll-level diagnosis summary
+        let medEV = median(evShifts)
+        let medCCT: Double? = effectiveGrey || allCCTs.isEmpty ? nil : median(allCCTs)
+        let meanDE: Double? = allDeltaEs.isEmpty ? nil : allDeltaEs.reduce(0.0, +) / Double(allDeltaEs.count)
+        let sessionCount = graph.sessions.count
+        let rollSummaryText: String
+        if effectiveGrey {
+            rollSummaryText = "B&W \(options.bwGrade.shortName) · \(n) frames across \(sessionCount) \(sessionCount == 1 ? "session" : "sessions")"
+        } else {
+            let cctStr = medCCT.map { " · ~\(Int(($0 / 50.0).rounded()) * 50)K" } ?? ""
+            rollSummaryText = "\(options.flavor.displayName) (\(mood.displayName)) · \(n) frames, \(sessionCount) \(sessionCount == 1 ? "session" : "sessions")\(cctStr)"
+        }
+        var rollTags: [String] = [options.flavor.displayName, mood.displayName]
+        if maxAging >= 0.35 { rollTags.append("Aged Base") }
+        if skinFrameCount > 0 { rollTags.append("\(skinFrameCount) Portraits") }
+        if options.useClosedLoop { rollTags.append("Closed-Loop") }
+
+        let rollDiag = AutoGradeDiagnosis(
+            summary: rollSummaryText,
+            exposureNote: formatExposureNote(ev: medEV),
+            illuminantNote: medCCT.map { "Median CCT ~\(Int(($0 / 50.0).rounded()) * 50)K across \(sessionCount) lighting \(sessionCount == 1 ? "session" : "sessions")" },
+            crossoverNote: nil,
+            skinNote: skinFrameCount > 0 ? "Skin hue protection active on \(skinFrameCount)/\(n) frames" : nil,
+            stockNote: basePhysics.stockLabel + (basePhysics.baseFogNote.map { " · \($0)" } ?? ""),
+            detailLines: graph.sessions.map { "\($0.label) (\($0.frameIndices.count) frames)" },
+            tags: rollTags,
+            confidence: allCCTs.isEmpty ? 0.8 : illuminants.reduce(0.0) { $0 + $1.confidence } / Double(max(n, 1)),
+            sessionID: nil,
+            estimatedEVShift: medEV,
+            estimatedCCTKelvin: medCCT,
+            skinProtected: skinFrameCount > 0,
+            filmAgingScore: maxAging,
+            crossoverCorrected: outResults.values.contains { $0.diagnosis.crossoverCorrected },
+            closedLoopResidualDeltaE: meanDE
+        )
+
+        let directorNotes: String? = (sessionCount > 1)
+            ? "Detected \(sessionCount) lighting sessions: " + graph.sessions.map(\.label).joined(separator: ", ")
+            : nil
+
+        return SolveOutputV2(
+            results: outResults,
+            sessionAssignments: graph.sessionAssignments,
+            rollSummary: rollDiag,
+            labDirectorNotes: directorNotes
+        )
+    }
+
+    // MARK: - V2 Helpers
+
+    private struct BWGradeModifiers {
+        var contrastScale: Double = 1.0
+        var contrastOffset: Double = 0.0
+        var brightnessOffset: Double = 0.0
+        var midOffset: Double = 0.0
+        var whiteOffset: Double = 0.0
+        var blackOffset: Double = 0.0
+        var whitesOffset: Double = 0.0
+        var blacksOffset: Double = 0.0
+    }
+
+    private static func bwGradeParameters(_ grade: BWGrade, isGrey: Bool) -> BWGradeModifiers {
+        guard isGrey else { return BWGradeModifiers() }
+        switch grade {
+        case .soft15:
+            return BWGradeModifiers(contrastScale: 0.72, contrastOffset: -15, midOffset: 4, whiteOffset: -4, blackOffset: 4, whitesOffset: -10, blacksOffset: 15)
+        case .classic25:
+            return BWGradeModifiers()
+        case .punch35:
+            return BWGradeModifiers(contrastScale: 1.25, contrastOffset: 25, midOffset: -4, whiteOffset: 4, blackOffset: -3, whitesOffset: 15, blacksOffset: -15)
+        case .highKey:
+            return BWGradeModifiers(contrastScale: 0.90, brightnessOffset: 30, midOffset: 20, whiteOffset: 5, blackOffset: 6, whitesOffset: 15, blacksOffset: 20)
+        case .seleniumSplit:
+            return BWGradeModifiers(contrastScale: 1.12, contrastOffset: 12, blackOffset: -3, blacksOffset: -12)
+        }
+    }
+
+    /// Converts a small zero-centered log10 RGB shift into an approximate Oklab `(da, db)` shift around mid-grey.
+    private static func logCastToOklabShift(_ logShift: SIMD3<Double>) -> SIMD2<Float> {
+        let base: Double = 0.184 // linear mid-grey
+        let r = Float(min(max(base * pow(10.0, logShift.x * 2.2), 0.0), 1.0))
+        let g = Float(min(max(base * pow(10.0, logShift.y * 2.2), 0.0), 1.0))
+        let b = Float(min(max(base * pow(10.0, logShift.z * 2.2), 0.0), 1.0))
+        let lab = Oklab.linearToOklab(SIMD3<Float>(r, g, b))
+        return SIMD2<Float>(lab.a, lab.b)
+    }
+
+    private static func formatExposureNote(ev: Double) -> String {
+        let rounded = String(format: "%+.1f EV", ev)
+        if ev <= -0.6 {
+            return "\(rounded) (underexposed) — lifted midtones while protecting highlights"
+        } else if ev >= 0.6 {
+            return "\(rounded) (overexposed) — anchored highlights and shadow depth"
+        }
+        return "\(rounded) (balanced)"
+    }
+
+    private static func buildFrameDiagnosis(
+        result: Result,
+        scene: SceneProfile,
+        illuminant: ColorConstancy.IlluminantEstimate,
+        physics: FilmPhysics.FilmPhysicsProfile,
+        evShift: Double,
+        sessionID: Int,
+        mood: MoodMode,
+        scope: AutoGradeScope,
+        bwGrade: BWGrade,
+        isGrey: Bool,
+        skinProtected: Bool,
+        crossoverCorrected: Bool,
+        residualDeltaE: Double?,
+        semantic: SemanticFrameContext?
+    ) -> AutoGradeDiagnosis {
+        let exposureNote = formatExposureNote(ev: evShift)
+        let cctRounded = Int((illuminant.cctKelvin / 50.0).rounded()) * 50
+        let illumNote: String? = isGrey ? nil : String(
+            format: "~%dK (Duv %+.003f) · %@ (%.0f%% CCT / %.0f%% tint)",
+            cctRounded,
+            illuminant.tintDuv,
+            mood.displayName,
+            mood.cctAdaptationFactor * 100.0,
+            mood.tintAdaptationFactor * 100.0
+        )
+        let crossNote: String? = crossoverCorrected
+            ? "Corrected highlight/shadow crossover (Hi \(result.highlightRed)/\(result.highlightGreen)/\(result.highlightBlue), Sh \(result.shadowRed)/\(result.shadowGreen)/\(result.shadowBlue))"
+            : nil
+        let skinNote: String?
+        if let faces = semantic?.faceCount, faces > 0 {
+            skinNote = "Protected \(faces) \(faces == 1 ? "face" : "faces") from hue/chroma drift"
+        } else if skinProtected {
+            skinNote = "Protected skin-locus midtones"
+        } else {
+            skinNote = nil
+        }
+        let stockNote = physics.baseFogNote.map { "\(physics.stockLabel) · \($0)" } ?? physics.stockLabel
+
+        var tags: [String] = []
+        if scope != .all { tags.append(scope.displayName) }
+        if isGrey {
+            tags.append(bwGrade.shortName)
+        } else {
+            tags.append(cctRounded < 4000 ? "Tungsten" : (cctRounded > 6500 ? "Cool" : "Daylight"))
+        }
+        if skinProtected { tags.append("Skin Safe") }
+        if physics.agingScore >= 0.35 { tags.append("Aged Base") }
+        if crossoverCorrected { tags.append("X-Over") }
+        if residualDeltaE != nil { tags.append("Closed-Loop") }
+
+        var details: [String] = [
+            "Scene: \(scene.kind.rawValue) · Session S\(sessionID + 1)",
+            "Endpoints: W \(result.whites >= 0 ? "+" : "")\(result.whites) / B \(result.blacks >= 0 ? "+" : "")\(result.blacks)",
+        ]
+        if let de = residualDeltaE {
+            details.append(String(format: "Oklab residual ΔE OK: %.4f (%.1f ΔE×100)", de, de * 100.0))
+        }
+        if let fog = physics.baseFogNote {
+            details.append(fog)
+        }
+
+        let summary: String
+        if isGrey {
+            summary = "B&W \(bwGrade.shortName) · \(String(format: "%+.1f EV", evShift)) · C \(result.contrast)"
+        } else if scope == .wbOnly {
+            summary = "WB ~\(cctRounded)K · RGB \(result.red)/\(result.green)/\(result.blue)"
+        } else {
+            summary = "\(scene.kind == .standard ? "Balanced" : scene.kind.rawValue) · \(String(format: "%+.1f EV", evShift)), ~\(cctRounded)K\(skinProtected ? ", skin safe" : "")"
+        }
+
+        let confidence: Double
+        if let de = residualDeltaE {
+            let conv = max(0.0, min(1.0, 1.0 - de * 4.0))
+            confidence = min(1.0, max(0.15, 0.55 * illuminant.confidence + 0.45 * conv))
+        } else {
+            confidence = illuminant.confidence
+        }
+
+        return AutoGradeDiagnosis(
+            summary: summary,
+            exposureNote: exposureNote,
+            illuminantNote: illumNote,
+            crossoverNote: crossNote,
+            skinNote: skinNote,
+            stockNote: stockNote,
+            detailLines: details,
+            tags: tags,
+            confidence: confidence,
+            sessionID: sessionID,
+            estimatedEVShift: evShift,
+            estimatedCCTKelvin: isGrey ? nil : illuminant.cctKelvin,
+            skinProtected: skinProtected,
+            filmAgingScore: physics.agingScore,
+            crossoverCorrected: crossoverCorrected,
+            closedLoopResidualDeltaE: residualDeltaE
+        )
     }
 }

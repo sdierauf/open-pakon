@@ -49,7 +49,7 @@ public enum PakonImageResources {
     }
 }
 
-public struct ImageU16: Equatable {
+public struct ImageU16: Equatable, Sendable {
     public var rows: Int
     public var cols: Int
     public var channels: Int
@@ -130,7 +130,7 @@ public struct ImageU16: Equatable {
     }
 }
 
-public struct PlaneU16: Equatable {
+public struct PlaneU16: Equatable, Sendable {
     public var rows: Int
     public var cols: Int
     public var data: [UInt16]
@@ -162,7 +162,7 @@ public struct PlaneU16: Equatable {
     }
 }
 
-public struct PlaneF32: Equatable {
+public struct PlaneF32: Equatable, Sendable {
     public var rows: Int
     public var cols: Int
     public var data: [Float]
@@ -194,7 +194,7 @@ public struct PlaneF32: Equatable {
     }
 }
 
-public struct ImageF32: Equatable {
+public struct ImageF32: Equatable, Sendable {
     public var rows: Int
     public var cols: Int
     public var channels: Int
@@ -229,7 +229,7 @@ public struct ImageF32: Equatable {
     }
 }
 
-public struct ImageU8: Equatable {
+public struct ImageU8: Equatable, Sendable {
     public var rows: Int
     public var cols: Int
     public var channels: Int
