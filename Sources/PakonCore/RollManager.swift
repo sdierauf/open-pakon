@@ -545,6 +545,7 @@ public final class RollManager: ObservableObject {
     var lastNudgeUndoField: AdjustField?
     var lastNudgeUndoSelection: Set<Int> = []
     var lastNudgeUndoTime: Date?
+    var labDirectorBeforeImages: [Int: CGImage] = [:]
 
     var prescanCancelFlag: AtomicFlag?
     var exportCancelFlag: AtomicFlag?
@@ -703,6 +704,7 @@ public final class RollManager: ObservableObject {
     }
 
     func resetAutoGradeSessionState() {
+        labDirectorBeforeImages.removeAll()
         autoGrade.resetSessionState()
         autoGrade.recordedTasteSessionGen = rollSessionGen
     }
@@ -712,6 +714,7 @@ public final class RollManager: ObservableObject {
     }
 
     public func openRaw(_ url: URL) {
+        labDirectorBeforeImages.removeAll()
         flushPendingSidecarSave()
         prescanCancelFlag?.value = true
         prescanCancelFlag = nil
@@ -824,6 +827,7 @@ public final class RollManager: ObservableObject {
             return
         }
         flushPendingSidecarSave()
+        labDirectorBeforeImages.removeAll()
         lastError = nil
         prescanCancelFlag?.value = true
         prescanCancelFlag = nil
@@ -929,6 +933,7 @@ public final class RollManager: ObservableObject {
     }
 
     public func closeRoll() {
+        labDirectorBeforeImages.removeAll()
         guard !export.isExporting, !isBusy else { return }
         flushPendingSidecarSave()
         prescanCancelFlag?.value = true

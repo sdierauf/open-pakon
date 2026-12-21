@@ -320,6 +320,7 @@ extension RollManager {
                     }
                     self.autoGrade.lastResults = mergedLast
 
+                    self.clearLabDirectorCompare()
                     self.applyAutoGradeOutputV2(
                         finalResults,
                         scope: activeScope,
@@ -682,6 +683,7 @@ extension RollManager {
             setShowOriginal(false)
         }
         if editsChanged {
+            clearLabDirectorCompare()
             if let preSnapshot {
                 pushAdjustUndo(preSnapshot)
             }
@@ -692,10 +694,43 @@ extension RollManager {
         dismissRingAroundSheet()
     }
 
+    public func toggleLabDirectorBefore() {
+        setLabDirectorBefore(!autoGrade.isShowingLabDirectorBefore)
+    }
+
+    public func setLabDirectorBefore(_ on: Bool) {
+        if on {
+            guard autoGrade.hasLabDirectorCompare, !labDirectorBeforeImages.isEmpty else { return }
+            if showOriginal {
+                showOriginal = false
+            }
+            if !autoGrade.isShowingLabDirectorBefore {
+                autoGrade.isShowingLabDirectorBefore = true
+            }
+        } else if autoGrade.isShowingLabDirectorBefore {
+            autoGrade.isShowingLabDirectorBefore = false
+        }
+    }
+
+    public func clearLabDirectorCompare() {
+        if autoGrade.isShowingLabDirectorBefore {
+            autoGrade.isShowingLabDirectorBefore = false
+        }
+        if autoGrade.hasLabDirectorCompare {
+            autoGrade.hasLabDirectorCompare = false
+        }
+        if !labDirectorBeforeImages.isEmpty {
+            labDirectorBeforeImages.removeAll()
+        }
+    }
+
     public func submitLabDirectorPrompt(_ prompt: String? = nil) {
         let trimmed = (prompt ?? autoGrade.labDirectorPrompt).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         autoGrade.labDirectorPrompt = trimmed
+        if autoGrade.isShowingLabDirectorBefore {
+            autoGrade.isShowingLabDirectorBefore = false
+        }
 
         let labDirectorService = autoGrade.services.labDirector
         let avail = labDirectorService.availability()
@@ -704,32 +739,35 @@ extension RollManager {
             avail,
             enabled: autoGrade.useLabDirector
         )
-        let packet = buildRollContextPacket()
+        let targetIndices = labDirectorTargetIndices(for: trimmed)
+        let sampleImages = snapshotAdjustImagesForContactSheet(indices: targetIndices, maxFrames: 9)
+        let basePacket = buildRollContextPacket(targetIndices: targetIndices)
         let sessionGen = rollSessionGen
         let runtime = autoGrade.runtime
         let gen = runtime.labDirectorGen.next()
 
         if !useAppleIntelligence {
             autoGrade.isRunningLabDirector = true
+            let packet = Self.enrichContextWithLiveTelemetry(basePacket, from: sampleImages)
             let directive = labDirectorService.parseDeterministicDirective(prompt: trimmed, context: packet)
             applyLabDirectorDirective(directive, prompt: trimmed)
             autoGrade.isRunningLabDirector = false
             return
         }
 
-        // Apple Intelligence path: run multimodal FoundationModels off the main thread.
+        // Apple Intelligence path: compute live telemetry + fresh 3x3 contact sheet off the main thread.
         autoGrade.isRunningLabDirector = true
         autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
             prompt: trimmed,
             summary: "Consulting Apple Intelligence Lab Director…",
             rationale: [],
+            appliedDeltaBadges: [],
             usedAppleIntelligence: true
         )
-        let existingContactSheet = export.contactSheetImage
-        let sampleImages = snapshotAdjustImagesForContactSheet(maxFrames: 6)
 
         Task.detached(priority: .userInitiated) { [weak self] in
-            let sheet = existingContactSheet ?? Self.composeContactSheet(from: sampleImages)
+            let packet = Self.enrichContextWithLiveTelemetry(basePacket, from: sampleImages)
+            let sheet = Self.composeContactSheet(from: sampleImages)
             let directive = await labDirectorService.direct(
                 prompt: trimmed,
                 context: packet,
@@ -850,6 +888,7 @@ extension RollManager {
                     next.adjust.blue = Self.clamp500(next.adjust.blue + delta.2)
 
                     if next != old {
+                        self.clearLabDirectorCompare()
                         if self.continuousEditDepth == 0 {
                             self.pushAdjustUndo(self.currentAdjustSnapshot())
                         }
@@ -1093,7 +1132,42 @@ extension RollManager {
         return TasteProfileStore.resolveStockIdentity(dxName: dxName, filmKind: film.name)
     }
 
-    private func buildRollContextPacket() -> AutoGrade.RollContextPacket {
+    private func labDirectorTargetIndices(for prompt: String) -> [Int] {
+        let lower = prompt.lowercased()
+        let rollWidePhrases = ["adjust all", "all frames", "whole roll", "entire roll", "every frame", "apply to all", "all photos", "all shots"]
+        if rollWidePhrases.contains(where: { lower.contains($0) }) {
+            return Array(frameEdits.indices)
+        }
+        if !selectedFrameIndices.isEmpty {
+            return selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
+        }
+        return Array(frameEdits.indices)
+    }
+
+    private func summarizeCurrentAdjust(for indices: [Int]) -> String? {
+        guard !indices.isEmpty else { return nil }
+        let edits = indices.compactMap { frameEdits.indices.contains($0) ? frameEdits[$0].adjust : nil }
+        guard !edits.isEmpty else { return nil }
+        func med(_ values: [Int32]) -> Int {
+            Int(Self.median(values.map(Double.init)).rounded())
+        }
+        let r = med(edits.map(\.red))
+        let g = med(edits.map(\.green))
+        let b = med(edits.map(\.blue))
+        let d = med(edits.map(\.brightness))
+        let l = med(edits.map(\.lights))
+        let dk = med(edits.map(\.darks))
+        let w = med(edits.map(\.whites))
+        let bk = med(edits.map(\.blacks))
+        let c = med(edits.map(\.contrast))
+        let s = med(edits.map(\.saturation))
+        let hr = med(edits.map(\.highlightRed))
+        let hg = med(edits.map(\.highlightGreen))
+        let hb = med(edits.map(\.highlightBlue))
+        return String(format: "RGB(%+d,%+d,%+d) HI(%+d,%+d,%+d) D:%+d L:%+d Dk:%+d W:%+d Bk:%+d C:%+d S:%+d", r, g, b, hr, hg, hb, d, l, dk, w, bk, c, s)
+    }
+
+    private func buildRollContextPacket(targetIndices: [Int] = []) -> AutoGrade.RollContextPacket {
         let stock = resolvedStockIdentity()
         let nominalISO: UInt32? = UInt32(dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)) ?? meta?.dx?.iso
         let cached = autoGrade.runtime.labDirectorMetrics(forSessionGen: rollSessionGen)
@@ -1118,6 +1192,7 @@ extension RollManager {
             .prefix(8)
             .map(\.value.summary)
             .filter { !$0.isEmpty }
+        let adjIndices = targetIndices.isEmpty ? Array(frameEdits.indices) : targetIndices
 
         return AutoGrade.RollContextPacket(
             frameCount: max(boxes.count, frameEdits.count),
@@ -1132,11 +1207,140 @@ extension RollManager {
             medianCastR: medCastR,
             medianCastG: medCastG,
             medianCastB: medCastB,
+            currentAdjustSummary: summarizeCurrentAdjust(for: adjIndices),
             faceFrameCount: faceCount,
             sessionCount: sessionCount,
             sceneSummaries: sceneSummaries,
             aestheticsAverage: aesAvg
         )
+    }
+
+    public nonisolated static func measureLiveFrameTelemetry(from images: [CGImage]) -> (
+        y50: Double,
+        span: Double,
+        midCast: (r: Double, g: Double, b: Double),
+        hiCast: (r: Double, g: Double, b: Double),
+        shCast: (r: Double, g: Double, b: Double),
+        hiClipPct: Double,
+        shClipPct: Double
+    )? {
+        guard !images.isEmpty else { return nil }
+        let sampleW = 64
+        let sampleH = 48
+        let pixelCount = sampleW * sampleH
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
+        var buf = [UInt8](repeating: 0, count: pixelCount * 4)
+
+        var y50s: [Double] = []
+        var spans: [Double] = []
+        var mRs: [Double] = []; var mGs: [Double] = []; var mBs: [Double] = []
+        var hRs: [Double] = []; var hGs: [Double] = []; var hBs: [Double] = []
+        var sRs: [Double] = []; var sGs: [Double] = []; var sBs: [Double] = []
+        var hiClips: [Double] = []
+        var shClips: [Double] = []
+
+        for img in images {
+            let drew = buf.withUnsafeMutableBytes { ptr -> Bool in
+                guard let ctx = CGContext(
+                    data: ptr.baseAddress,
+                    width: sampleW,
+                    height: sampleH,
+                    bitsPerComponent: 8,
+                    bytesPerRow: sampleW * 4,
+                    space: cs,
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) else { return false }
+                ctx.interpolationQuality = .low
+                ctx.draw(img, in: CGRect(x: 0, y: 0, width: sampleW, height: sampleH))
+                return true
+            }
+            guard drew else { continue }
+
+            var lumas: [Double] = []
+            lumas.reserveCapacity(pixelCount)
+            var midR = 0.0, midG = 0.0, midB = 0.0; var midN = 0
+            var hiR = 0.0, hiG = 0.0, hiB = 0.0; var hiN = 0
+            var shR = 0.0, shG = 0.0, shB = 0.0; var shN = 0
+            var hiClip = 0, shClip = 0
+
+            for i in 0..<pixelCount {
+                let r = Double(buf[i * 4])
+                let g = Double(buf[i * 4 + 1])
+                let b = Double(buf[i * 4 + 2])
+                let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                lumas.append(y)
+                if r >= 250 || g >= 250 || b >= 250 { hiClip += 1 }
+                if r <= 5 && g <= 5 && b <= 5 { shClip += 1 }
+                if y >= 50 && y <= 200 {
+                    midR += r; midG += g; midB += b; midN += 1
+                }
+                if y > 175 && y < 248 {
+                    hiR += r; hiG += g; hiB += b; hiN += 1
+                }
+                if y >= 15 && y < 80 {
+                    shR += r; shG += g; shB += b; shN += 1
+                }
+            }
+            lumas.sort()
+            let y02 = lumas[min(lumas.count - 1, Int(Double(lumas.count) * 0.02))]
+            let y50 = lumas[lumas.count / 2]
+            let y98 = lumas[min(lumas.count - 1, Int(Double(lumas.count) * 0.98))]
+            y50s.append(y50)
+            spans.append(max(0.0, y98 - y02))
+            hiClips.append(Double(hiClip) * 100.0 / Double(pixelCount))
+            shClips.append(Double(shClip) * 100.0 / Double(pixelCount))
+
+            func logCast(_ sumR: Double, _ sumG: Double, _ sumB: Double, _ count: Int) -> (Double, Double, Double) {
+                guard count > 0 else { return (0, 0, 0) }
+                let lr = log10(max(sumR / Double(count), 1.0))
+                let lg = log10(max(sumG / Double(count), 1.0))
+                let lb = log10(max(sumB / Double(count), 1.0))
+                let mean = (lr + lg + lb) / 3.0
+                return (lr - mean, lg - mean, lb - mean)
+            }
+            let mc = logCast(midR, midG, midB, midN)
+            let hc = logCast(hiR, hiG, hiB, hiN)
+            let sc = logCast(shR, shG, shB, shN)
+            mRs.append(mc.0); mGs.append(mc.1); mBs.append(mc.2)
+            hRs.append(hc.0); hGs.append(hc.1); hBs.append(hc.2)
+            sRs.append(sc.0); sGs.append(sc.1); sBs.append(sc.2)
+        }
+
+        guard !y50s.isEmpty else { return nil }
+        return (
+            y50: Self.median(y50s),
+            span: Self.median(spans),
+            midCast: (Self.median(mRs), Self.median(mGs), Self.median(mBs)),
+            hiCast: (Self.median(hRs), Self.median(hGs), Self.median(hBs)),
+            shCast: (Self.median(sRs), Self.median(sGs), Self.median(sBs)),
+            hiClipPct: Self.median(hiClips),
+            shClipPct: Self.median(shClips)
+        )
+    }
+
+    private nonisolated static func enrichContextWithLiveTelemetry(
+        _ base: AutoGrade.RollContextPacket,
+        from images: [CGImage]
+    ) -> AutoGrade.RollContextPacket {
+        guard !base.isGrey, let m = measureLiveFrameTelemetry(from: images) else {
+            return base
+        }
+        var out = base
+        out.medianY50 = m.y50
+        out.medianSpan = m.span
+        out.medianCastR = m.midCast.r
+        out.medianCastG = m.midCast.g
+        out.medianCastB = m.midCast.b
+        out.highlightCastR = m.hiCast.r
+        out.highlightCastG = m.hiCast.g
+        out.highlightCastB = m.hiCast.b
+        out.shadowCastR = m.shCast.r
+        out.shadowCastG = m.shCast.g
+        out.shadowCastB = m.shCast.b
+        out.highlightClipPct = m.hiClipPct
+        out.shadowClipPct = m.shClipPct
+        out.hasLivePreviewTelemetry = true
+        return out
     }
 
     private func applyLabDirectorDirective(_ directive: AutoGrade.DirectorRollDirective, prompt: String) {
@@ -1157,6 +1361,14 @@ extension RollManager {
             targetIndices = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
         } else {
             targetIndices = Array(frameEdits.indices)
+        }
+
+        var beforeSnapshotImages: [Int: CGImage] = [:]
+        beforeSnapshotImages.reserveCapacity(targetIndices.count)
+        for idx in targetIndices {
+            if let img = adjustImages[idx] {
+                beforeSnapshotImages[idx] = img
+            }
         }
 
         var edits = frameEdits
@@ -1191,6 +1403,9 @@ extension RollManager {
             if let preSnapshot {
                 pushAdjustUndo(preSnapshot)
             }
+            labDirectorBeforeImages = beforeSnapshotImages
+            autoGrade.hasLabDirectorCompare = !beforeSnapshotImages.isEmpty
+            autoGrade.isShowingLabDirectorBefore = false
             frameEdits = edits
             refreshEditedPreviews(editedIndices: dirtyIndices)
         }
@@ -1202,35 +1417,37 @@ extension RollManager {
             prompt: prompt,
             summary: directive.summary,
             rationale: directive.rationale,
+            appliedDeltaBadges: LabDirectorTools.formatAppliedDeltaBadges(directive),
             usedAppleIntelligence: directive.usedAppleIntelligence
         )
         autoGrade.statusText = directive.summary
     }
 
-    private func snapshotAdjustImagesForContactSheet(maxFrames: Int) -> [CGImage] {
-        let candidateIndices = selectedFrameIndices.isEmpty
-            ? adjustImages.keys.sorted()
-            : selectedFrameIndices.sorted()
-        var out: [CGImage] = []
-        out.reserveCapacity(min(maxFrames, candidateIndices.count))
-        for idx in candidateIndices {
-            if let img = adjustImages[idx] {
-                out.append(img)
-                if out.count >= maxFrames { break }
+    private func snapshotAdjustImagesForContactSheet(indices: [Int], maxFrames: Int) -> [CGImage] {
+        let pool = (indices.isEmpty ? adjustImages.keys.sorted() : indices)
+            .filter { adjustImages[$0] != nil }
+        guard !pool.isEmpty else { return [] }
+        let selectedPool: [Int]
+        if pool.count <= maxFrames {
+            selectedPool = pool
+        } else {
+            selectedPool = (0..<maxFrames).map { i in
+                let pos = Int((Double(i) * Double(pool.count - 1) / Double(max(1, maxFrames - 1))).rounded())
+                return pool[min(max(0, pos), pool.count - 1)]
             }
         }
-        return out
+        return selectedPool.compactMap { adjustImages[$0] }
     }
 
     private nonisolated static func composeContactSheet(from images: [CGImage]) -> CGImage? {
         guard !images.isEmpty else { return nil }
         if images.count == 1 { return images[0] }
 
-        let count = min(images.count, 6)
+        let count = min(images.count, 9)
         let cols = count <= 4 ? 2 : 3
         let rows = (count + cols - 1) / cols
-        let cellW = 240
-        let cellH = 160
+        let cellW = 320
+        let cellH = 214
         let pad = 8
         let sheetW = cols * cellW + (cols + 1) * pad
         let sheetH = rows * cellH + (rows + 1) * pad
@@ -1250,7 +1467,7 @@ extension RollManager {
 
         ctx.setFillColor(red: 0.08, green: 0.08, blue: 0.08, alpha: 1.0)
         ctx.fill(CGRect(x: 0, y: 0, width: sheetW, height: sheetH))
-        ctx.interpolationQuality = .medium
+        ctx.interpolationQuality = .high
 
         for i in 0..<count {
             let img = images[i]

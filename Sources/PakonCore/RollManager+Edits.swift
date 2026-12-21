@@ -152,6 +152,7 @@ extension RollManager {
 
     public func undoAdjust() {
         guard let snap = adjustUndoStack.popLast() else { return }
+        clearLabDirectorCompare()
         lastNudgeUndoField = nil
         lastNudgeUndoSelection = []
         lastNudgeUndoTime = nil
@@ -166,6 +167,7 @@ extension RollManager {
 
     public func redoAdjust() {
         guard let snap = adjustRedoStack.popLast() else { return }
+        clearLabDirectorCompare()
         lastNudgeUndoField = nil
         lastNudgeUndoSelection = []
         lastNudgeUndoTime = nil

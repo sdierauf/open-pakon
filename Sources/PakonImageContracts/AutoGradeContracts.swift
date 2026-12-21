@@ -586,6 +586,16 @@ extension AutoGrade {
         public var medianCastR: Double
         public var medianCastG: Double
         public var medianCastB: Double
+        public var highlightCastR: Double
+        public var highlightCastG: Double
+        public var highlightCastB: Double
+        public var shadowCastR: Double
+        public var shadowCastG: Double
+        public var shadowCastB: Double
+        public var highlightClipPct: Double
+        public var shadowClipPct: Double
+        public var hasLivePreviewTelemetry: Bool
+        public var currentAdjustSummary: String?
         public var faceFrameCount: Int
         public var sessionCount: Int
         public var sceneSummaries: [String]
@@ -604,6 +614,16 @@ extension AutoGrade {
             medianCastR: Double = 0,
             medianCastG: Double = 0,
             medianCastB: Double = 0,
+            highlightCastR: Double = 0,
+            highlightCastG: Double = 0,
+            highlightCastB: Double = 0,
+            shadowCastR: Double = 0,
+            shadowCastG: Double = 0,
+            shadowCastB: Double = 0,
+            highlightClipPct: Double = 0,
+            shadowClipPct: Double = 0,
+            hasLivePreviewTelemetry: Bool = false,
+            currentAdjustSummary: String? = nil,
             faceFrameCount: Int = 0,
             sessionCount: Int = 1,
             sceneSummaries: [String] = [],
@@ -621,10 +641,50 @@ extension AutoGrade {
             self.medianCastR = medianCastR
             self.medianCastG = medianCastG
             self.medianCastB = medianCastB
+            self.highlightCastR = highlightCastR
+            self.highlightCastG = highlightCastG
+            self.highlightCastB = highlightCastB
+            self.shadowCastR = shadowCastR
+            self.shadowCastG = shadowCastG
+            self.shadowCastB = shadowCastB
+            self.highlightClipPct = highlightClipPct
+            self.shadowClipPct = shadowClipPct
+            self.hasLivePreviewTelemetry = hasLivePreviewTelemetry
+            self.currentAdjustSummary = currentAdjustSummary
             self.faceFrameCount = faceFrameCount
             self.sessionCount = sessionCount
             self.sceneSummaries = sceneSummaries
             self.aestheticsAverage = aestheticsAverage
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.frameCount = try c.decodeIfPresent(Int.self, forKey: .frameCount) ?? 0
+            self.filmStockName = try c.decodeIfPresent(String.self, forKey: .filmStockName)
+            self.iso = try c.decodeIfPresent(UInt32.self, forKey: .iso)
+            self.isGrey = try c.decodeIfPresent(Bool.self, forKey: .isGrey) ?? false
+            self.isSlide = try c.decodeIfPresent(Bool.self, forKey: .isSlide) ?? false
+            self.currentFlavor = try c.decodeIfPresent(Flavor.self, forKey: .currentFlavor) ?? .pakon
+            self.currentMoodMode = try c.decodeIfPresent(MoodMode.self, forKey: .currentMoodMode) ?? .natural
+            self.medianY50 = try c.decodeIfPresent(Double.self, forKey: .medianY50) ?? 128
+            self.medianSpan = try c.decodeIfPresent(Double.self, forKey: .medianSpan) ?? 200
+            self.medianCastR = try c.decodeIfPresent(Double.self, forKey: .medianCastR) ?? 0
+            self.medianCastG = try c.decodeIfPresent(Double.self, forKey: .medianCastG) ?? 0
+            self.medianCastB = try c.decodeIfPresent(Double.self, forKey: .medianCastB) ?? 0
+            self.highlightCastR = try c.decodeIfPresent(Double.self, forKey: .highlightCastR) ?? 0
+            self.highlightCastG = try c.decodeIfPresent(Double.self, forKey: .highlightCastG) ?? 0
+            self.highlightCastB = try c.decodeIfPresent(Double.self, forKey: .highlightCastB) ?? 0
+            self.shadowCastR = try c.decodeIfPresent(Double.self, forKey: .shadowCastR) ?? 0
+            self.shadowCastG = try c.decodeIfPresent(Double.self, forKey: .shadowCastG) ?? 0
+            self.shadowCastB = try c.decodeIfPresent(Double.self, forKey: .shadowCastB) ?? 0
+            self.highlightClipPct = try c.decodeIfPresent(Double.self, forKey: .highlightClipPct) ?? 0
+            self.shadowClipPct = try c.decodeIfPresent(Double.self, forKey: .shadowClipPct) ?? 0
+            self.hasLivePreviewTelemetry = try c.decodeIfPresent(Bool.self, forKey: .hasLivePreviewTelemetry) ?? false
+            self.currentAdjustSummary = try c.decodeIfPresent(String.self, forKey: .currentAdjustSummary)
+            self.faceFrameCount = try c.decodeIfPresent(Int.self, forKey: .faceFrameCount) ?? 0
+            self.sessionCount = try c.decodeIfPresent(Int.self, forKey: .sessionCount) ?? 1
+            self.sceneSummaries = try c.decodeIfPresent([String].self, forKey: .sceneSummaries) ?? []
+            self.aestheticsAverage = try c.decodeIfPresent(Double.self, forKey: .aestheticsAverage)
         }
     }
 
@@ -750,6 +810,7 @@ extension AutoGrade {
         public var prompt: String
         public var summary: String
         public var rationale: [String]
+        public var appliedDeltaBadges: [String]
         public var usedAppleIntelligence: Bool
         public var timestamp: Date
 
@@ -758,6 +819,7 @@ extension AutoGrade {
             prompt: String,
             summary: String,
             rationale: [String] = [],
+            appliedDeltaBadges: [String] = [],
             usedAppleIntelligence: Bool = false,
             timestamp: Date = Date()
         ) {
@@ -765,6 +827,7 @@ extension AutoGrade {
             self.prompt = prompt
             self.summary = summary
             self.rationale = rationale
+            self.appliedDeltaBadges = appliedDeltaBadges
             self.usedAppleIntelligence = usedAppleIntelligence
             self.timestamp = timestamp
         }

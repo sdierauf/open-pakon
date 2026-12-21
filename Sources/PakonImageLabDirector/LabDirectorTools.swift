@@ -60,22 +60,22 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
                 .init(name: "suggestedFlavor", description: "Optional lab flavor key: pakon, frontier, noritsu, nlp, carmencita, ecn2, or nil to keep current.", type: String?.self),
                 .init(name: "suggestedMoodMode", description: "Optional mood mode key: neutral, natural, preserveMood, exactMatch, or nil to keep current.", type: String?.self),
                 .init(name: "suggestedBWGrade", description: "Optional B&W paper grade key: soft15, classic25, punch35, highKey, seleniumSplit, or nil to keep current.", type: String?.self),
-                .init(name: "redDelta", description: "Global red balance delta (-200 to 200; positive warms/adds red). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
-                .init(name: "greenDelta", description: "Global green balance delta (-200 to 200; negative removes green cast/adds magenta). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
-                .init(name: "blueDelta", description: "Global blue balance delta (-200 to 200; negative warms/adds yellow, positive cools). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
-                .init(name: "brightnessDelta", description: "Exposure/brightness delta (-250 to 250; positive brighter).", type: Int.self, guides: [.range(DirectorDeltaLimits.brightness)]),
-                .init(name: "contrastDelta", description: "Contrast delta (-200 to 200; positive punchier, negative softer/flatter).", type: Int.self, guides: [.range(DirectorDeltaLimits.contrast)]),
-                .init(name: "saturationDelta", description: "Saturation delta (-3 to 3; positive more vivid). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.saturation)]),
-                .init(name: "lightsDelta", description: "Highlights/lights tonal delta (-250 to 250; negative protects/recovers highlights).", type: Int.self, guides: [.range(DirectorDeltaLimits.lights)]),
-                .init(name: "darksDelta", description: "Shadows/darks tonal delta (-250 to 250; positive opens shadows).", type: Int.self, guides: [.range(DirectorDeltaLimits.darks)]),
-                .init(name: "whitesDelta", description: "White-point endpoint delta (-250 to 250; positive crisper whites, negative softer roll-off).", type: Int.self, guides: [.range(DirectorDeltaLimits.whites)]),
-                .init(name: "blacksDelta", description: "Black-point endpoint delta (-250 to 250; negative deeper blacks, positive lifted/matte blacks).", type: Int.self, guides: [.range(DirectorDeltaLimits.blacks)]),
-                .init(name: "highlightRedDelta", description: "Highlight crossover red delta (-120 to 120). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
-                .init(name: "highlightGreenDelta", description: "Highlight crossover green delta (-120 to 120). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
-                .init(name: "highlightBlueDelta", description: "Highlight crossover blue delta (-120 to 120). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
-                .init(name: "shadowRedDelta", description: "Shadow crossover red delta (-120 to 120). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
-                .init(name: "shadowGreenDelta", description: "Shadow crossover green delta (-120 to 120). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
-                .init(name: "shadowBlueDelta", description: "Shadow crossover blue delta (-120 to 120). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "redDelta", description: "Global cyan-red balance delta (-200 to 200; POSITIVE adds red/warmer/less cyan; NEGATIVE adds cyan/cooler/less red). 10 units = 1 slider step. Zero if not requested or B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
+                .init(name: "greenDelta", description: "Global magenta-green balance delta (-200 to 200; POSITIVE adds green and REMOVES magenta/pink/purple cast; NEGATIVE adds magenta and removes green cast). 10 units = 1 slider step. Zero if not requested or B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
+                .init(name: "blueDelta", description: "Global yellow-blue balance delta (-200 to 200; POSITIVE adds blue/cooler/removes warm yellow cast; NEGATIVE adds yellow/warmer/less blue). 10 units = 1 slider step. Zero if not requested or B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
+                .init(name: "brightnessDelta", description: "Exposure/brightness delta (-250 to 250; POSITIVE brighter, NEGATIVE darker). 0 if exposure change not requested.", type: Int.self, guides: [.range(DirectorDeltaLimits.brightness)]),
+                .init(name: "contrastDelta", description: "Contrast delta (-200 to 200; POSITIVE punchier, NEGATIVE softer/flatter). 0 if contrast change not requested.", type: Int.self, guides: [.range(DirectorDeltaLimits.contrast)]),
+                .init(name: "saturationDelta", description: "Saturation delta (-3 to 3; POSITIVE more vivid, NEGATIVE more muted). Zero if not requested or B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.saturation)]),
+                .init(name: "lightsDelta", description: "Highlights/lights tonal delta (-250 to 250; NEGATIVE protects/recovers highlights, POSITIVE lifts highlights). 0 if not requested.", type: Int.self, guides: [.range(DirectorDeltaLimits.lights)]),
+                .init(name: "darksDelta", description: "Shadows/darks tonal delta (-250 to 250; POSITIVE opens shadows, NEGATIVE deepens shadows). 0 if not requested.", type: Int.self, guides: [.range(DirectorDeltaLimits.darks)]),
+                .init(name: "whitesDelta", description: "White-point endpoint delta (-250 to 250; POSITIVE crisper whites, NEGATIVE softer roll-off). 0 if not requested.", type: Int.self, guides: [.range(DirectorDeltaLimits.whites)]),
+                .init(name: "blacksDelta", description: "Black-point endpoint delta (-250 to 250; NEGATIVE deeper blacks, POSITIVE lifted/matte blacks). 0 if not requested.", type: Int.self, guides: [.range(DirectorDeltaLimits.blacks)]),
+                .init(name: "highlightRedDelta", description: "Highlight cyan-red crossover (-120 to 120; POSITIVE warms highlights/adds red; NEGATIVE cools highlights/adds cyan). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "highlightGreenDelta", description: "Highlight magenta-green crossover (-120 to 120; POSITIVE adds green and REMOVES magenta/pink highlights; NEGATIVE adds magenta). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "highlightBlueDelta", description: "Highlight yellow-blue crossover (-120 to 120; POSITIVE cools/adds blue to highlights; NEGATIVE warms/adds yellow). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "shadowRedDelta", description: "Shadow cyan-red crossover (-120 to 120; POSITIVE warms shadows/adds red; NEGATIVE cools shadows/adds cyan). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "shadowGreenDelta", description: "Shadow magenta-green crossover (-120 to 120; POSITIVE adds green and REMOVES magenta/pink shadows; NEGATIVE adds magenta). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
+                .init(name: "shadowBlueDelta", description: "Shadow yellow-blue crossover (-120 to 120; POSITIVE cools/adds blue to shadows; NEGATIVE warms/adds yellow). Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.crossoverRGB)]),
                 .init(name: "rationale", description: "Short darkroom rationale bullets (up to 5).", type: [String].self, guides: [.maximumCount(5)]),
                 .init(name: "confidence", description: "Confidence score between 0.0 and 1.0.", type: Double.self, guides: [.range(0.0...1.0)]),
             ]
@@ -231,34 +231,44 @@ public struct InspectRollStatsTool: Tool {
 
         switch aspect {
         case "exposure", "tone":
-            return String(
-                format: "Roll exposure: %d frames (%@), medianY50=%.1f/255, medianSpan=%.1f, currentFlavor=%@, currentMood=%@",
+            var line = String(
+                format: "Roll exposure (%@): %d frames (%@), medianY50=%.1f/255, medianSpan=%.1f, hiClip=%.1f%%, shClip=%.1f%%, currentFlavor=%@, currentMood=%@",
+                context.hasLivePreviewTelemetry ? "LIVE rendered frames" : "pre-edit stats",
                 context.frameCount,
                 filmKind,
                 context.medianY50,
                 context.medianSpan,
+                context.highlightClipPct,
+                context.shadowClipPct,
                 context.currentFlavor.rawValue,
                 context.currentMoodMode.rawValue
             )
+            if let adj = context.currentAdjustSummary, !adj.isEmpty {
+                line += ", currentAdjust=\(adj)"
+            }
+            return line
         case "color", "color_cast", "cast":
             if context.isGrey {
                 return "Roll color cast: monochrome B&W roll — keep all color and saturation deltas at zero."
             }
+            let castDiag = LabDirectorTools.describeLiveCast(context)
             return String(
-                format: "Roll median log10 cast (positive = excess): R=%.3f, G=%.3f, B=%.3f, currentFlavor=%@, currentMood=%@",
-                context.medianCastR,
-                context.medianCastG,
-                context.medianCastB,
-                context.currentFlavor.rawValue,
-                context.currentMoodMode.rawValue
+                format: "Roll median log10 cast (%@, positive = excess): global=(R %.3f, G %.3f, B %.3f), highlights=(R %.3f, G %.3f, B %.3f), shadows=(R %.3f, G %.3f, B %.3f). Diagnosis: %@",
+                context.hasLivePreviewTelemetry ? "LIVE rendered frames" : "pre-edit stats",
+                context.medianCastR, context.medianCastG, context.medianCastB,
+                context.highlightCastR, context.highlightCastG, context.highlightCastB,
+                context.shadowCastR, context.shadowCastG, context.shadowCastB,
+                castDiag
             )
         case "scenes", "scene", "faces":
             return "Roll scenes: \(context.frameCount) frames across \(context.sessionCount) session(s), faceFrames=\(context.faceFrameCount), aestheticsAvg=\(aestheticsLabel), tags=[\(scenesLabel)]"
         case "stock", "film":
             return "Roll stock: \(stockLabel), \(isoLabel), kind=\(filmKind), frames=\(context.frameCount)"
         default:
-            return String(
-                format: "Roll summary: %d frames, %@, %@, %@, flavor=%@, mood=%@, medianY50=%.1f, span=%.1f, cast=(R %.3f, G %.3f, B %.3f), faceFrames=%d, sessions=%d, aesthetics=%@, scenes=[%@]",
+            let castDiag = context.isGrey ? "monochrome" : LabDirectorTools.describeLiveCast(context)
+            var summary = String(
+                format: "Roll summary (%@): %d frames, %@, %@, %@, flavor=%@, mood=%@, medianY50=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, cast=(R %.3f, G %.3f, B %.3f), hiCast=(R %.3f, G %.3f, B %.3f), shCast=(R %.3f, G %.3f, B %.3f), diag=%@, faceFrames=%d, sessions=%d, aesthetics=%@, scenes=[%@]",
+                context.hasLivePreviewTelemetry ? "LIVE rendered frames" : "pre-edit stats",
                 context.frameCount,
                 stockLabel,
                 isoLabel,
@@ -267,14 +277,21 @@ public struct InspectRollStatsTool: Tool {
                 context.currentMoodMode.rawValue,
                 context.medianY50,
                 context.medianSpan,
-                context.medianCastR,
-                context.medianCastG,
-                context.medianCastB,
+                context.highlightClipPct,
+                context.shadowClipPct,
+                context.medianCastR, context.medianCastG, context.medianCastB,
+                context.highlightCastR, context.highlightCastG, context.highlightCastB,
+                context.shadowCastR, context.shadowCastG, context.shadowCastB,
+                castDiag,
                 context.faceFrameCount,
                 context.sessionCount,
                 aestheticsLabel,
                 scenesLabel
             )
+            if let adj = context.currentAdjustSummary, !adj.isEmpty {
+                summary += ", currentAdjust=\(adj)"
+            }
+            return summary
         }
     }
 }
@@ -386,6 +403,383 @@ public enum LabDirectorTools {
         default:
             return BWGrade(rawValue: normalized)
         }
+    }
+
+    public static func describeLiveCast(_ context: AutoGrade.RollContextPacket) -> String {
+        guard !context.isGrey else { return "monochrome B&W (keep color deltas 0)" }
+        func diagnoseZone(_ label: String, r: Double, g: Double, b: Double) -> String? {
+            let mean = (r + g + b) / 3.0
+            let dr = r - mean
+            let dg = g - mean
+            let db = b - mean
+            var notes: [String] = []
+            if dg < -0.015 {
+                notes.append("MAGENTA/PINK cast (counter with POSITIVE \(label == "midtones" ? "greenDelta" : "\(label)GreenDelta"))")
+            } else if dg > 0.015 {
+                notes.append("GREEN cast (counter with NEGATIVE \(label == "midtones" ? "greenDelta" : "\(label)GreenDelta"))")
+            }
+            if dr - db > 0.025 {
+                notes.append("WARM/ORANGE cast (counter with NEGATIVE \(label == "midtones" ? "redDelta" : "\(label)RedDelta") and POSITIVE \(label == "midtones" ? "blueDelta" : "\(label)BlueDelta"))")
+            } else if db - dr > 0.025 {
+                notes.append("COOL/BLUE cast (counter with POSITIVE \(label == "midtones" ? "redDelta" : "\(label)RedDelta") and NEGATIVE \(label == "midtones" ? "blueDelta" : "\(label)BlueDelta"))")
+            }
+            guard !notes.isEmpty else { return nil }
+            return "\(label): \(notes.joined(separator: ", "))"
+        }
+        var parts: [String] = []
+        if let m = diagnoseZone("midtones", r: context.medianCastR, g: context.medianCastG, b: context.medianCastB) {
+            parts.append(m)
+        }
+        if let h = diagnoseZone("highlight", r: context.highlightCastR, g: context.highlightCastG, b: context.highlightCastB) {
+            parts.append(h)
+        }
+        if let s = diagnoseZone("shadow", r: context.shadowCastR, g: context.shadowCastG, b: context.shadowCastB) {
+            parts.append(s)
+        }
+        return parts.isEmpty ? "balanced / near-neutral" : parts.joined(separator: "; ")
+    }
+
+    public static func formatAppliedDeltaBadges(_ directive: AutoGrade.DirectorRollDirective) -> [String] {
+        func fmtStep(_ raw: Int) -> String {
+            let v = Double(raw) / 10.0
+            if abs(v - v.rounded()) < 0.01 {
+                let i = Int(v.rounded())
+                return i >= 0 ? "+\(i)" : "\(i)"
+            }
+            return v >= 0 ? String(format: "+%.1f", v) : String(format: "%.1f", v)
+        }
+        var out: [String] = []
+        let items: [(String, Int)] = [
+            ("C/R", directive.redDelta),
+            ("M/G", directive.greenDelta),
+            ("Y/B", directive.blueDelta),
+            ("DENS", directive.brightnessDelta),
+            ("LIGHTS", directive.lightsDelta),
+            ("DARKS", directive.darksDelta),
+            ("WHITES", directive.whitesDelta),
+            ("BLACKS", directive.blacksDelta),
+            ("CONT", directive.contrastDelta),
+            ("HI C/R", directive.highlightRedDelta),
+            ("HI M/G", directive.highlightGreenDelta),
+            ("HI Y/B", directive.highlightBlueDelta),
+            ("SH C/R", directive.shadowRedDelta),
+            ("SH M/G", directive.shadowGreenDelta),
+            ("SH Y/B", directive.shadowBlueDelta),
+        ]
+        for (label, val) in items where val != 0 {
+            out.append("\(label) \(fmtStep(val))")
+        }
+        if directive.saturationDelta != 0 {
+            let s = directive.saturationDelta
+            out.append(s >= 0 ? "SAT +\(s)" : "SAT \(s)")
+        }
+        return out
+    }
+
+    static func asksRollWideScope(_ lower: String) -> Bool {
+        let phrases = ["adjust all", "all frames", "whole roll", "entire roll", "every frame", "apply to all", "all photos", "all shots"]
+        return phrases.contains { lower.contains($0) }
+    }
+
+    static func asksLessMagenta(_ lower: String) -> Bool {
+        let phrases = ["less magenta", "remove magenta", "cut magenta", "reduce magenta", "magenta cast", "magenta spill", "magenta tint", "too magenta", "too pink", "too purple", "pinkish", "purplish", "more green", "add green", "push green", "no magenta"]
+        return phrases.contains { lower.contains($0) }
+    }
+
+    static func asksLessGreen(_ lower: String) -> Bool {
+        let phrases = ["less green", "remove green", "no green", "de-green", "cut green", "reduce green", "green cast", "green tint", "too green", "greenish", "too lime", "more magenta", "add magenta", "push magenta"]
+        return phrases.contains { lower.contains($0) }
+    }
+
+    static func asksCooler(_ lower: String) -> Bool {
+        let phrases = ["cooler", "cool down", "bluer", "icier", "less warm", "too warm", "overly warm", "way too warm", "too orange", "too yellow", "less yellow", "more blue", "warm cast", "orange cast", "yellow cast"]
+        if phrases.contains(where: { lower.contains($0) }) { return true }
+        let tokens = lower.split { !$0.isLetter && !$0.isNumber && $0 != "-" }
+        guard let idx = tokens.firstIndex(of: "cool") else { return false }
+        let prev = idx > 0 ? String(tokens[idx - 1]) : ""
+        let next = idx + 1 < tokens.count ? String(tokens[idx + 1]) : ""
+        if ["less", "not", "too", "overly"].contains(prev) { return false }
+        if next.hasPrefix("highlight") || next.hasPrefix("shadow") { return false }
+        return true
+    }
+
+    static func asksWarmer(_ lower: String) -> Bool {
+        let phrases = ["warmer", "warm up", "golden", "amber", "less blue", "more warm", "too cool", "too blue", "too cold", "too icy", "cool cast", "blue cast"]
+        if phrases.contains(where: { lower.contains($0) }) { return true }
+        let tokens = lower.split { !$0.isLetter && !$0.isNumber && $0 != "-" }
+        guard let idx = tokens.firstIndex(of: "warm") else { return false }
+        let prev = idx > 0 ? String(tokens[idx - 1]) : ""
+        let next = idx + 1 < tokens.count ? String(tokens[idx + 1]) : ""
+        if ["less", "not", "too", "overly"].contains(prev) { return false }
+        if next.hasPrefix("highlight") || next.hasPrefix("shadow") { return false }
+        return true
+    }
+
+    static func asksNaturalRealLife(_ lower: String) -> Bool {
+        let phrases = ["real life", "true to life", "realistic", "look at the frames", "natural", "neutralize", "fix cast", "remove cast", "color cast"]
+        return phrases.contains { lower.contains($0) }
+    }
+
+    private static func centerZeroSum(_ r: inout Int, _ g: inout Int, _ b: inout Int, limit: ClosedRange<Int>) {
+        guard r != 0 || g != 0 || b != 0 else { return }
+        let mean = Int((Double(r + g + b) / 3.0).rounded())
+        if mean != 0 {
+            r -= mean
+            g -= mean
+            b -= mean
+        }
+        r = clamp(r, to: limit)
+        g = clamp(g, to: limit)
+        b = clamp(b, to: limit)
+    }
+
+    public static func refineDirectiveForPrompt(
+        _ directive: AutoGrade.DirectorRollDirective,
+        prompt: String,
+        context: AutoGrade.RollContextPacket
+    ) -> AutoGrade.DirectorRollDirective {
+        var out = directive
+        let lower = prompt.lowercased()
+            .replacingOccurrences(of: "’", with: "'")
+            .components(separatedBy: CharacterSet.whitespacesAndNewlines)
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+
+        // 1. Roll-wide scope detection
+        if asksRollWideScope(lower), context.frameCount > 0 {
+            out.targetFrameIndices = Array(0..<context.frameCount)
+        }
+
+        // 1b. Guard against 3B model mode-collapse (copying one constant across unrelated tone sliders when tone wasn't requested)
+        let toneKeywords = ["bright", "dark", "expos", "density", "light", "shadow", "highlight", "white", "black", "contrast", "punch", "flat", "soft", "matte", "faded", "airy", "overexpos", "underexpos", "clip", "crush", "shoulder", "toe", "lift", "recover", "deepen", "moody"]
+        let askedTone = toneKeywords.contains { lower.contains($0) }
+        let toneValues = [out.brightnessDelta, out.lightsDelta, out.darksDelta, out.whitesDelta, out.blacksDelta, out.contrastDelta]
+        let nonZeroTones = toneValues.filter { $0 != 0 }
+        if !askedTone && nonZeroTones.count >= 3 {
+            var counts: [Int: Int] = [:]
+            for v in nonZeroTones { counts[v, default: 0] += 1 }
+            if let mostCommonCount = counts.values.max(), mostCommonCount >= 3 {
+                out.brightnessDelta = 0
+                out.lightsDelta = 0
+                out.darksDelta = 0
+                out.whitesDelta = 0
+                out.blacksDelta = 0
+                out.contrastDelta = 0
+                out.rationale.append("Dropped unrequested uniform tone deltas so exposure stays balanced.")
+            }
+        }
+
+        if !context.isGrey {
+            // 2. Zero-sum center same-sign triplets so luminance doesn't jump
+            func centerIfSameSign(_ r: inout Int, _ g: inout Int, _ b: inout Int, limit: ClosedRange<Int>) {
+                let allPos = r > 0 && g > 0 && b > 0
+                let allNeg = r < 0 && g < 0 && b < 0
+                if allPos || allNeg {
+                    centerZeroSum(&r, &g, &b, limit: limit)
+                }
+            }
+            centerIfSameSign(&out.redDelta, &out.greenDelta, &out.blueDelta, limit: DirectorDeltaLimits.globalRGB)
+            centerIfSameSign(&out.highlightRedDelta, &out.highlightGreenDelta, &out.highlightBlueDelta, limit: DirectorDeltaLimits.crossoverRGB)
+            centerIfSameSign(&out.shadowRedDelta, &out.shadowGreenDelta, &out.shadowBlueDelta, limit: DirectorDeltaLimits.crossoverRGB)
+
+            // 3. Sign-flip guards (fixes 3B model inverting magenta/green or warm/cool signs)
+            let lessMag = asksLessMagenta(lower)
+            let lessGrn = asksLessGreen(lower)
+            if lessMag && !lessGrn {
+                if out.greenDelta < 0 {
+                    out.redDelta = -out.redDelta
+                    out.greenDelta = -out.greenDelta
+                    out.blueDelta = -out.blueDelta
+                    out.rationale.append("Corrected global magenta/green sign (+G removes magenta).")
+                }
+                if out.highlightGreenDelta < 0 {
+                    out.highlightRedDelta = -out.highlightRedDelta
+                    out.highlightGreenDelta = -out.highlightGreenDelta
+                    out.highlightBlueDelta = -out.highlightBlueDelta
+                }
+                if out.shadowGreenDelta < 0 {
+                    out.shadowRedDelta = -out.shadowRedDelta
+                    out.shadowGreenDelta = -out.shadowGreenDelta
+                    out.shadowBlueDelta = -out.shadowBlueDelta
+                }
+                if out.greenDelta == 0 {
+                    let gBoost = 50
+                    out.greenDelta += gBoost
+                    out.redDelta -= gBoost / 2
+                    out.blueDelta -= gBoost / 2
+                    centerZeroSum(&out.redDelta, &out.greenDelta, &out.blueDelta, limit: DirectorDeltaLimits.globalRGB)
+                }
+            } else if lessGrn && !lessMag {
+                if out.greenDelta > 0 {
+                    out.redDelta = -out.redDelta
+                    out.greenDelta = -out.greenDelta
+                    out.blueDelta = -out.blueDelta
+                    out.rationale.append("Corrected global green/magenta sign (-G removes green).")
+                }
+                if out.highlightGreenDelta > 0 {
+                    out.highlightRedDelta = -out.highlightRedDelta
+                    out.highlightGreenDelta = -out.highlightGreenDelta
+                    out.highlightBlueDelta = -out.highlightBlueDelta
+                }
+                if out.shadowGreenDelta > 0 {
+                    out.shadowRedDelta = -out.shadowRedDelta
+                    out.shadowGreenDelta = -out.shadowGreenDelta
+                    out.shadowBlueDelta = -out.shadowBlueDelta
+                }
+            }
+
+            let cooler = asksCooler(lower)
+            let warmer = asksWarmer(lower)
+            if cooler && !warmer {
+                if out.redDelta > 0 && out.blueDelta < 0 {
+                    let swapR = -out.redDelta
+                    let swapB = -out.blueDelta
+                    out.redDelta = swapR
+                    out.blueDelta = swapB
+                    out.rationale.append("Corrected warm/cool sign (-R/+B cools image).")
+                } else if out.blueDelta <= 0 {
+                    out.redDelta -= 45
+                    out.blueDelta += 45
+                    centerZeroSum(&out.redDelta, &out.greenDelta, &out.blueDelta, limit: DirectorDeltaLimits.globalRGB)
+                    out.rationale.append("Added cool shift (-R/+B) to counter excess warmth.")
+                }
+            } else if warmer && !cooler {
+                if out.redDelta < 0 && out.blueDelta > 0 {
+                    let swapR = -out.redDelta
+                    let swapB = -out.blueDelta
+                    out.redDelta = swapR
+                    out.blueDelta = swapB
+                    out.rationale.append("Corrected cool/warm sign (+R/-B warms image).")
+                } else if out.redDelta <= 0 {
+                    out.redDelta += 40
+                    out.blueDelta -= 40
+                    centerZeroSum(&out.redDelta, &out.greenDelta, &out.blueDelta, limit: DirectorDeltaLimits.globalRGB)
+                }
+            }
+
+            // 4. Live-cast neutralization assist when user asks for natural/real-life look
+            let maxColorAbs = max(
+                abs(out.redDelta), abs(out.greenDelta), abs(out.blueDelta),
+                max(abs(out.highlightRedDelta), max(abs(out.highlightGreenDelta), abs(out.highlightBlueDelta)))
+            )
+            let maxMeasuredCast = max(
+                abs(context.medianCastR), abs(context.medianCastG), abs(context.medianCastB),
+                max(abs(context.highlightCastR), max(abs(context.highlightCastG), abs(context.highlightCastB)))
+            )
+            if asksNaturalRealLife(lower) && maxColorAbs < 45 && maxMeasuredCast >= 0.02 {
+                let scale = 900.0
+                var mr = Int((-context.medianCastR * scale).rounded())
+                var mg = Int((-context.medianCastG * scale).rounded())
+                var mb = Int((-context.medianCastB * scale).rounded())
+                centerZeroSum(&mr, &mg, &mb, limit: DirectorDeltaLimits.globalRGB)
+                out.redDelta = clamp(out.redDelta + mr, to: DirectorDeltaLimits.globalRGB)
+                out.greenDelta = clamp(out.greenDelta + mg, to: DirectorDeltaLimits.globalRGB)
+                out.blueDelta = clamp(out.blueDelta + mb, to: DirectorDeltaLimits.globalRGB)
+
+                var hr = Int((-context.highlightCastR * 650.0).rounded())
+                var hg = Int((-context.highlightCastG * 650.0).rounded())
+                var hb = Int((-context.highlightCastB * 650.0).rounded())
+                centerZeroSum(&hr, &hg, &hb, limit: DirectorDeltaLimits.crossoverRGB)
+                out.highlightRedDelta = clamp(out.highlightRedDelta + hr, to: DirectorDeltaLimits.crossoverRGB)
+                out.highlightGreenDelta = clamp(out.highlightGreenDelta + hg, to: DirectorDeltaLimits.crossoverRGB)
+                out.highlightBlueDelta = clamp(out.highlightBlueDelta + hb, to: DirectorDeltaLimits.crossoverRGB)
+                out.rationale.append("Blended measured live-preview cast correction.")
+            }
+
+            if lessMag && !lessGrn && out.highlightGreenDelta == 0 && context.highlightCastG < -0.015 {
+                let hg = clamp(Int((-context.highlightCastG * 800.0).rounded()), to: 30...90)
+                var hr = -hg / 2
+                var hgv = hg
+                var hb = -hg / 2
+                centerZeroSum(&hr, &hgv, &hb, limit: DirectorDeltaLimits.crossoverRGB)
+                out.highlightRedDelta = hr
+                out.highlightGreenDelta = hgv
+                out.highlightBlueDelta = hb
+            }
+        }
+
+        // 5. Intensity floor for emphatic requests — measure color & tone independently
+        let intensity = LabDirector.detectIntensity(lower)
+        if intensity >= 1.5 {
+            let colorMags = [
+                abs(out.redDelta), abs(out.greenDelta), abs(out.blueDelta),
+                abs(out.highlightRedDelta), abs(out.highlightGreenDelta), abs(out.highlightBlueDelta),
+                abs(out.shadowRedDelta), abs(out.shadowGreenDelta), abs(out.shadowBlueDelta),
+            ]
+            let toneMags = [
+                abs(out.brightnessDelta), abs(out.contrastDelta),
+                abs(out.lightsDelta), abs(out.darksDelta),
+                abs(out.whitesDelta), abs(out.blacksDelta),
+            ]
+            let targetFloor = intensity >= 2.0 ? 125.0 : 95.0
+            let maxColorAbs = colorMags.max() ?? 0
+            if !context.isGrey && maxColorAbs > 0 && Double(maxColorAbs) < min(targetFloor, 85.0) {
+                let factor = min(8.0, targetFloor / Double(maxColorAbs))
+                func boost(_ v: Int, _ range: ClosedRange<Int>) -> Int {
+                    clamp(Int((Double(v) * factor).rounded()), to: range)
+                }
+                out.redDelta = boost(out.redDelta, DirectorDeltaLimits.globalRGB)
+                out.greenDelta = boost(out.greenDelta, DirectorDeltaLimits.globalRGB)
+                out.blueDelta = boost(out.blueDelta, DirectorDeltaLimits.globalRGB)
+                out.highlightRedDelta = boost(out.highlightRedDelta, DirectorDeltaLimits.crossoverRGB)
+                out.highlightGreenDelta = boost(out.highlightGreenDelta, DirectorDeltaLimits.crossoverRGB)
+                out.highlightBlueDelta = boost(out.highlightBlueDelta, DirectorDeltaLimits.crossoverRGB)
+                out.shadowRedDelta = boost(out.shadowRedDelta, DirectorDeltaLimits.crossoverRGB)
+                out.shadowGreenDelta = boost(out.shadowGreenDelta, DirectorDeltaLimits.crossoverRGB)
+                out.shadowBlueDelta = boost(out.shadowBlueDelta, DirectorDeltaLimits.crossoverRGB)
+                centerZeroSum(&out.redDelta, &out.greenDelta, &out.blueDelta, limit: DirectorDeltaLimits.globalRGB)
+                centerZeroSum(&out.highlightRedDelta, &out.highlightGreenDelta, &out.highlightBlueDelta, limit: DirectorDeltaLimits.crossoverRGB)
+                centerZeroSum(&out.shadowRedDelta, &out.shadowGreenDelta, &out.shadowBlueDelta, limit: DirectorDeltaLimits.crossoverRGB)
+                out.rationale.append("Boosted color correction strength to match instruction.")
+            }
+            let maxToneAbs = toneMags.max() ?? 0
+            if askedTone && maxToneAbs > 0 && Double(maxToneAbs) < min(targetFloor, 85.0) {
+                let factor = min(8.0, targetFloor / Double(maxToneAbs))
+                func boost(_ v: Int, _ range: ClosedRange<Int>) -> Int {
+                    clamp(Int((Double(v) * factor).rounded()), to: range)
+                }
+                out.brightnessDelta = boost(out.brightnessDelta, DirectorDeltaLimits.brightness)
+                out.contrastDelta = boost(out.contrastDelta, DirectorDeltaLimits.contrast)
+                out.lightsDelta = boost(out.lightsDelta, DirectorDeltaLimits.lights)
+                out.darksDelta = boost(out.darksDelta, DirectorDeltaLimits.darks)
+                out.whitesDelta = boost(out.whitesDelta, DirectorDeltaLimits.whites)
+                out.blacksDelta = boost(out.blacksDelta, DirectorDeltaLimits.blacks)
+                out.rationale.append("Boosted tone strength to match instruction.")
+            }
+        }
+
+        // Enforce B&W safety after all adjustments
+        if context.isGrey {
+            out.redDelta = 0
+            out.greenDelta = 0
+            out.blueDelta = 0
+            out.saturationDelta = 0
+            out.highlightRedDelta = 0
+            out.highlightGreenDelta = 0
+            out.highlightBlueDelta = 0
+            out.shadowRedDelta = 0
+            out.shadowGreenDelta = 0
+            out.shadowBlueDelta = 0
+        }
+
+        // Final clamp safety
+        out.redDelta = clamp(out.redDelta, to: DirectorDeltaLimits.globalRGB)
+        out.greenDelta = clamp(out.greenDelta, to: DirectorDeltaLimits.globalRGB)
+        out.blueDelta = clamp(out.blueDelta, to: DirectorDeltaLimits.globalRGB)
+        out.brightnessDelta = clamp(out.brightnessDelta, to: DirectorDeltaLimits.brightness)
+        out.contrastDelta = clamp(out.contrastDelta, to: DirectorDeltaLimits.contrast)
+        out.saturationDelta = clamp(out.saturationDelta, to: DirectorDeltaLimits.saturation)
+        out.lightsDelta = clamp(out.lightsDelta, to: DirectorDeltaLimits.lights)
+        out.darksDelta = clamp(out.darksDelta, to: DirectorDeltaLimits.darks)
+        out.whitesDelta = clamp(out.whitesDelta, to: DirectorDeltaLimits.whites)
+        out.blacksDelta = clamp(out.blacksDelta, to: DirectorDeltaLimits.blacks)
+        out.highlightRedDelta = clamp(out.highlightRedDelta, to: DirectorDeltaLimits.crossoverRGB)
+        out.highlightGreenDelta = clamp(out.highlightGreenDelta, to: DirectorDeltaLimits.crossoverRGB)
+        out.highlightBlueDelta = clamp(out.highlightBlueDelta, to: DirectorDeltaLimits.crossoverRGB)
+        out.shadowRedDelta = clamp(out.shadowRedDelta, to: DirectorDeltaLimits.crossoverRGB)
+        out.shadowGreenDelta = clamp(out.shadowGreenDelta, to: DirectorDeltaLimits.crossoverRGB)
+        out.shadowBlueDelta = clamp(out.shadowBlueDelta, to: DirectorDeltaLimits.crossoverRGB)
+        return out
     }
 
     public static func validateDirectiveOutput(

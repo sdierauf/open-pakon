@@ -227,6 +227,18 @@ extension AdjustView {
                         }
                         .padding(pad)
                         .frame(width: geo.size.width, height: geo.size.height)
+                        .overlay(alignment: .top) {
+                            if autoGrade.isShowingLabDirectorBefore {
+                                Button {
+                                    roll.toggleLabDirectorBefore()
+                                    canvasFocused = true
+                                } label: {
+                                    stageBadge("BEFORE LAB DIRECTOR  ·  PRESS \\ TO RETURN", bg: palette.accent, fg: palette.accentInk)
+                                }
+                                .buttonStyle(.plain)
+                                .padding(.top, 10)
+                            }
+                        }
                         .overlay(alignment: .topTrailing) {
                             if roll.showOriginal {
                                 stageBadge("ORIGINAL", bg: palette.accent, fg: palette.accentInk)
@@ -324,7 +336,7 @@ extension AdjustView {
         let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
         let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
         let activeLoupeCG: CGImage? = local.isLoupeMode
-            ? (roll.showOriginal ? (roll.originalAdjustImages[idx] ?? roll.displayImage(for: idx)) : (local.loupeImage ?? roll.displayImage(for: idx)))
+            ? ((roll.showOriginal || autoGrade.isShowingLabDirectorBefore) ? roll.displayImage(for: idx) : (local.loupeImage ?? roll.displayImage(for: idx)))
             : nil
 
         GeometryReader { geo in
@@ -491,6 +503,8 @@ extension AdjustView {
                 HStack(spacing: 6) {
                     if roll.showOriginal {
                         stageBadge("ORIGINAL", bg: palette.accent, fg: palette.accentInk)
+                    } else if autoGrade.isShowingLabDirectorBefore {
+                        stageBadge("BEFORE LAB", bg: palette.accent, fg: palette.accentInk)
                     }
                     if local.isLoupeMode {
                         if local.isLoupeLoading {
@@ -598,7 +612,7 @@ extension AdjustView {
             local.loupePanOffset = .zero
             local.loupeDragStartOffset = .zero
         }
-        if roll.showOriginal {
+        if roll.showOriginal || autoGrade.isShowingLabDirectorBefore {
             roll.cancelLoupeRequests()
             local.loupeFrameIndex = idx
             local.isLoupeLoading = false

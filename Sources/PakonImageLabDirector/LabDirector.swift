@@ -125,7 +125,13 @@ public enum LabDirector {
 
         User darkroom direction: "\(prompt)"
 
-        Return minimal, tasteful integer deltas across all 16 controls (including whitesDelta and blacksDelta).
+        Return integer deltas across the 16 controls (10 units = 1.0 slider step).
+        IMPORTANT: Set a control to 0 unless the user asked to change it OR the measured live cast/clipping clearly requires it. Do NOT repeat the same number across unrelated tone sliders.
+        SIGN RULES:
+        - "too magenta" / "less magenta" / "too pink" => POSITIVE greenDelta (and POSITIVE highlightGreenDelta for magenta skies).
+        - "too green" / "less green" => NEGATIVE greenDelta.
+        - "too warm" / "cooler" / "less orange" / "less yellow" => NEGATIVE redDelta and POSITIVE blueDelta.
+        - "too cool" / "warmer" / "less blue" => POSITIVE redDelta and NEGATIVE blueDelta.
         Use nil for flavor, moodMode, or bwGrade when the user did not ask to change them.
         """
 
@@ -155,10 +161,15 @@ public enum LabDirector {
                 options: generationOptions,
                 contextOptions: contextOptions
             )
-            return LabDirectorTools.validateDirectiveOutput(
+            let validated = LabDirectorTools.validateDirectiveOutput(
                 response.content,
                 isGrey: context.isGrey,
                 usedAppleIntelligence: true
+            )
+            return LabDirectorTools.refineDirectiveForPrompt(
+                validated,
+                prompt: prompt,
+                context: context
             )
         } catch let error as LanguageModelError {
             return fallbackWithNote(
@@ -177,9 +188,11 @@ public enum LabDirector {
 
     private static func masterPrinterInstructions(isGrey: Bool, hasVision: Bool) -> String {
         var lines = [
-            "You are a master film darkroom and minilab colorist translating natural-language direction into precise relative adjustments for OpenPakon.",
-            "Stay subtle and photographic: typical shifts are 15-60 for tone/color sliders, 1 for saturation, and 15-40 for highlight/shadow crossover.",
-            "Global RGB and crossover RGB deltas should stay near zero-sum so luminance does not unintentionally jump; use brightnessDelta, lightsDelta, darksDelta, whitesDelta, and blacksDelta for tonal control.",
+            "You are a master film darkroom and minilab colorist translating natural-language direction into precise, visible relative adjustments for OpenPakon.",
+            "Scale: 10 units = 1.0 UI slider step. Leave unrelated sliders at 0 instead of copying one number across multiple sliders.",
+            "Match the user's intensity literally: make subtle tweaks gentle, and make strong complaints ('way stronger', 'way too') clearly visible.",
+            "EXACT SIGN CONVENTIONS: redDelta (+ = red/warmer, - = cyan/cooler), greenDelta (+ = green / REMOVES MAGENTA/PINK, - = magenta / removes green), blueDelta (+ = blue/cooler / removes yellow/warmth, - = yellow/warmer). Same signs apply to highlightRed/Green/BlueDelta and shadowRed/Green/BlueDelta.",
+            "Keep RGB triplets near zero-sum so luminance does not jump unintentionally; only adjust brightnessDelta, lightsDelta, darksDelta, whitesDelta, blacksDelta, or contrastDelta when asked or when clipping/exposure clearly requires it.",
             "Valid suggestedFlavor values: pakon, frontier, noritsu, nlp, carmencita, ecn2.",
             "Valid suggestedMoodMode values: neutral, natural, preserveMood, exactMatch.",
             "Valid suggestedBWGrade values: soft15, classic25, punch35, highKey, seleniumSplit."
@@ -188,7 +201,7 @@ public enum LabDirector {
             lines.append("This roll is monochrome black-and-white. ALL color deltas (red, green, blue, saturation, highlightRed/Green/Blue, shadowRed/Green/Blue) MUST be 0.")
         }
         if hasVision {
-            lines.append("A contact sheet image of the roll is attached. Factor in visible overall contrast, highlight clipping, shadow density, and dominant color casts.")
+            lines.append("A fresh contact sheet of the LIVE currently-rendered frames is attached. Examine the actual visible color casts (magenta skies, orange/warm casts, muddy shadows, blown highlights) and correct what you see.")
         }
         return lines.joined(separator: " ")
     }
@@ -199,24 +212,43 @@ public enum LabDirector {
         let kind = context.isGrey ? "B&W monochrome" : (context.isSlide ? "slide" : "color negative")
         let scenes = context.sceneSummaries.isEmpty ? "none" : context.sceneSummaries.prefix(6).joined(separator: ", ")
         let aesthetics = context.aestheticsAverage.map { String(format: "%.2f", $0) } ?? "n/a"
-        return String(
-            format: "Roll context: %d frames | %@ (%@) | %@ | flavor=%@ | mood=%@ | medianY50=%.1f | span=%.1f | cast=(R %.3f, G %.3f, B %.3f) | faces=%d | sessions=%d | aesthetics=%@ | scenes=[%@]",
-            context.frameCount,
-            stock,
-            iso,
-            kind,
-            context.currentFlavor.rawValue,
-            context.currentMoodMode.rawValue,
-            context.medianY50,
-            context.medianSpan,
-            context.medianCastR,
-            context.medianCastG,
-            context.medianCastB,
-            context.faceFrameCount,
-            context.sessionCount,
-            aesthetics,
-            scenes
-        )
+        let sourceTag = context.hasLivePreviewTelemetry ? "Live rendered frames" : "Pre-edit stats"
+        let castDiag = context.isGrey ? "monochrome" : LabDirectorTools.describeLiveCast(context)
+        var lines: [String] = [
+            String(
+                format: "%@: %d frames | %@ (%@) | %@ | flavor=%@ | mood=%@ | medianY50=%.1f | span=%.1f | hiClip=%.1f%% | shClip=%.1f%% | faces=%d | sessions=%d | aesthetics=%@",
+                sourceTag,
+                context.frameCount,
+                stock,
+                iso,
+                kind,
+                context.currentFlavor.rawValue,
+                context.currentMoodMode.rawValue,
+                context.medianY50,
+                context.medianSpan,
+                context.highlightClipPct,
+                context.shadowClipPct,
+                context.faceFrameCount,
+                context.sessionCount,
+                aesthetics
+            )
+        ]
+        if !context.isGrey {
+            lines.append(
+                String(
+                    format: "Measured live log10 casts (+ = excess): mid=(R %.3f, G %.3f, B %.3f), hi=(R %.3f, G %.3f, B %.3f), sh=(R %.3f, G %.3f, B %.3f) | Cast diagnosis: %@",
+                    context.medianCastR, context.medianCastG, context.medianCastB,
+                    context.highlightCastR, context.highlightCastG, context.highlightCastB,
+                    context.shadowCastR, context.shadowCastG, context.shadowCastB,
+                    castDiag
+                )
+            )
+        }
+        if let adj = context.currentAdjustSummary, !adj.isEmpty {
+            lines.append("Current slider state: \(adj)")
+        }
+        lines.append("Scenes: [\(scenes)]")
+        return lines.joined(separator: "\n")
     }
 
     private static func describeLanguageModelError(_ error: LanguageModelError) -> String {
@@ -375,19 +407,20 @@ public enum LabDirector {
             record("Selenium Split grade", reason: "Selected Selenium Split monochrome toning profile.")
         }
 
-        // --- Global Color Balance --- (exact zero-sum at all intensities)
-        if containsAny(lower, ["warmer", "warm up", "golden", "amber", "less blue", "more warm"]) || (containsWord(lower, "warm") && !containsAny(lower, ["warm highlight", "warm shadow", "less warm", "not warm"])) {
+        // --- Global Color Balance --- (exact zero-sum at all intensities, handles "too <X>" complaints)
+        let wantsWarmer = LabDirectorTools.asksWarmer(lower)
+        let wantsCooler = LabDirectorTools.asksCooler(lower)
+        if wantsWarmer && !wantsCooler {
             requestedColorChange = true
-            let dr = scaled(24)
+            let dr = scaled(34)
             let dg = scaled(6)
             red += dr
             green += dg
             blue -= (dr + dg)
             record("warmer balance", reason: "Shifted global balance warmer (+R/-B).")
-        }
-        if containsAny(lower, ["cooler", "cool down", "bluer", "icier", "less warm", "less yellow", "more blue"]) || (containsWord(lower, "cool") && !containsAny(lower, ["cool highlight", "cool shadow", "less cool", "not cool"])) {
+        } else if wantsCooler && !wantsWarmer {
             requestedColorChange = true
-            let dr = scaled(-24)
+            let dr = scaled(-38)
             let dg = scaled(-4)
             red += dr
             green += dg
@@ -395,55 +428,91 @@ public enum LabDirector {
             record("cooler balance", reason: "Shifted global balance cooler (-R/+B).")
         }
 
-        let asksLessGreen = containsAny(lower, ["less green", "remove green", "no green", "de-green", "cut green", "reduce green", "green cast", "more magenta", "add magenta", "push magenta"])
-        let asksLessMagenta = containsAny(lower, ["less magenta", "remove magenta", "cut magenta", "reduce magenta", "magenta cast", "more green", "add green", "push green"])
-        if asksLessGreen {
+        let asksLessGreen = LabDirectorTools.asksLessGreen(lower)
+        let asksLessMagenta = LabDirectorTools.asksLessMagenta(lower)
+        if asksLessGreen && !asksLessMagenta {
             requestedColorChange = true
-            let dr = scaled(14)
+            let dr = scaled(22)
             red += dr
             green -= dr * 2
             blue += dr
             record("less green / more magenta", reason: "Countered green bias by pulling G negative and balancing R/B.")
-        }
-        if asksLessMagenta {
+        } else if asksLessMagenta && !asksLessGreen {
             requestedColorChange = true
-            let dr = scaled(-12)
+            let dr = scaled(-22)
             red += dr
             green -= dr * 2
             blue += dr
-            record("more green / less magenta", reason: "Countered magenta bias by lifting G relative to R/B.")
+            record("less magenta / more green", reason: "Countered magenta bias by lifting G positive relative to R/B.")
+            let mentionsHighlights = containsAny(lower, ["highlight", "sky", "skies", "cloud", "bright"])
+            if mentionsHighlights || context.highlightCastG < -0.01 || !context.hasLivePreviewTelemetry {
+                let hd = scaled(-14)
+                hiRed += hd
+                hiGreen -= hd * 2
+                hiBlue += hd
+                record("cleaner highlights", reason: "Added positive green crossover in highlights to clear magenta spill.")
+            }
         }
 
-        if containsAny(lower, ["less red", "reduce red", "more cyan", "add cyan"]) && !containsAny(lower, ["cyan shadow", "cyan highlight"]) {
+        if containsAny(lower, ["less red", "reduce red", "more cyan", "add cyan", "too red"]) && !containsAny(lower, ["cyan shadow", "cyan highlight"]) {
             requestedColorChange = true
-            let dg = scaled(12)
+            let dg = scaled(18)
             red -= dg * 2
             green += dg
             blue += dg
             record("less red / more cyan", reason: "Shifted global balance toward cyan (-R/+G/+B).")
-        } else if containsAny(lower, ["more red", "less cyan", "reduce cyan"]) {
+        } else if containsAny(lower, ["more red", "less cyan", "reduce cyan", "too cyan"]) {
             requestedColorChange = true
-            let dg = scaled(-12)
+            let dg = scaled(-18)
             red -= dg * 2
             green += dg
             blue += dg
             record("more red", reason: "Shifted global balance toward red (+R/-G/-B).")
         }
 
-        if containsAny(lower, ["more yellow", "add yellow", "less yellow"]) {
+        if containsAny(lower, ["more yellow", "add yellow", "less yellow", "too yellow"]) {
             requestedColorChange = true
-            if containsAny(lower, ["less yellow"]) {
-                let d = scaled(-14)
+            if containsAny(lower, ["less yellow", "too yellow"]) {
+                let d = scaled(-18)
                 red += d
                 green += d
                 blue -= d * 2
                 record("less yellow", reason: "Pulled global yellow back (-R/-G/+B).")
             } else {
-                let d = scaled(14)
+                let d = scaled(18)
                 red += d
                 green += d
                 blue -= d * 2
                 record("more yellow", reason: "Warmed global balance toward yellow (+R/+G/-B).")
+            }
+        }
+
+        // --- Live Cast Neutralization for "real life" / "natural" / "look at the frames" ---
+        if !context.isGrey && LabDirectorTools.asksNaturalRealLife(lower) {
+            let maxMeasuredCast = max(
+                abs(context.medianCastR), abs(context.medianCastG), abs(context.medianCastB),
+                max(abs(context.highlightCastR), max(abs(context.highlightCastG), abs(context.highlightCastB)))
+            )
+            if maxMeasuredCast >= 0.015 {
+                requestedColorChange = true
+                let castScale = 700.0 * min(intensity, 1.8)
+                let mr = Int((-context.medianCastR * castScale).rounded())
+                let mg = Int((-context.medianCastG * castScale).rounded())
+                let mb = Int((-context.medianCastB * castScale).rounded())
+                let mMean = Int((Double(mr + mg + mb) / 3.0).rounded())
+                red += mr - mMean
+                green += mg - mMean
+                blue += mb - mMean
+
+                let hScale = 500.0 * min(intensity, 1.6)
+                let hr = Int((-context.highlightCastR * hScale).rounded())
+                let hg = Int((-context.highlightCastG * hScale).rounded())
+                let hb = Int((-context.highlightCastB * hScale).rounded())
+                let hMean = Int((Double(hr + hg + hb) / 3.0).rounded())
+                hiRed += hr - hMean
+                hiGreen += hg - hMean
+                hiBlue += hb - hMean
+                record("neutralized live cast", reason: "Countered measured live-preview color cast for a truer-to-life balance.")
             }
         }
 
@@ -528,7 +597,7 @@ public enum LabDirector {
         }
 
         // --- Saturation ---
-        let asksDesat = containsAny(lower, ["less saturated", "desaturat", "lower saturation", "reduce saturation", "muted", "pastel", "softer color", "calm color", "less vivid", "less color"])
+        let asksDesat = containsAny(lower, ["less saturated", "desaturat", "lower saturation", "reduce saturation", "muted", "pastel", "softer color", "calm color", "less vivid", "less color", "too saturated", "too vivid"])
         let asksSat = containsAny(lower, ["more saturated", "boost saturation", "higher saturation", "more vivid", "vibrant", "richer color", "more color", "vivid"])
         if asksDesat {
             requestedColorChange = true
@@ -541,18 +610,18 @@ public enum LabDirector {
         }
 
         // --- Brightness / Exposure ---
-        if containsAny(lower, ["brighter", "lighter", "open up", "raise exposure", "lift exposure", "bump exposure", "more exposure", "airier", "airy", "overexpose"]) {
+        if containsAny(lower, ["brighter", "lighter", "open up", "raise exposure", "lift exposure", "bump exposure", "more exposure", "airier", "airy", "overexpose", "too dark", "too underexposed"]) {
             brightness += scaled(45)
             record("brighter exposure", reason: "Lifted overall brightness/exposure.")
         }
-        if containsAny(lower, ["darker", "dimmer", "lower exposure", "pull down", "drop exposure", "less exposure", "underexpose"]) {
+        if containsAny(lower, ["darker", "dimmer", "lower exposure", "pull down", "drop exposure", "less exposure", "underexpose", "too bright", "too overexposed"]) {
             brightness += scaled(-45)
             record("darker exposure", reason: "Lowered overall brightness/exposure.")
         }
 
         // --- Contrast ---
-        let asksSofter = containsAny(lower, ["less contrast", "lower contrast", "reduce contrast", "softer", "flatter", "gentler", "low contrast"]) || containsWord(lower, "flat") || containsWord(lower, "soft")
-        let asksPunchier = containsAny(lower, ["punchier", "more contrast", "higher contrast", "boost contrast", "raise contrast", "snappier", "contrastier", "dramatic", "crunchy"]) || containsWord(lower, "punchy")
+        let asksSofter = containsAny(lower, ["less contrast", "lower contrast", "reduce contrast", "softer", "flatter", "gentler", "low contrast", "too contrasty", "too harsh"]) || containsWord(lower, "flat") || containsWord(lower, "soft")
+        let asksPunchier = containsAny(lower, ["punchier", "more contrast", "higher contrast", "boost contrast", "raise contrast", "snappier", "contrastier", "dramatic", "crunchy", "too flat", "too washed out"]) || containsWord(lower, "punchy")
         if asksSofter && !asksPunchier {
             contrast += scaled(-45)
             record("softer contrast", reason: "Reduced contrast for a gentler tonal curve.")
@@ -640,11 +709,15 @@ public enum LabDirector {
             confidence: confidence
         )
 
-        return LabDirectorTools.validateDirectiveOutput(
+        var validated = LabDirectorTools.validateDirectiveOutput(
             rawOutput,
             isGrey: context.isGrey,
             usedAppleIntelligence: false
         )
+        if LabDirectorTools.asksRollWideScope(lower), context.frameCount > 0 {
+            validated.targetFrameIndices = Array(0..<context.frameCount)
+        }
+        return validated
     }
 
     // MARK: - Helpers
@@ -663,12 +736,15 @@ public enum LabDirector {
             .joined(separator: " ")
     }
 
-    private static func detectIntensity(_ lower: String) -> Double {
+    public static func detectIntensity(_ lower: String) -> Double {
         if containsAny(lower, ["slightly", "subtle", "subtly", "a bit", "a touch", "a little", "tiny bit", "mildly", "gently"]) {
             return 0.6
         }
-        if containsAny(lower, ["much ", "very ", "way ", "heavily", "strongly", "really ", "super ", "dramatically", "a lot"]) {
-            return 1.45
+        if containsAny(lower, ["way stronger", "much stronger", "way too", "way more", "go harder", "dramatically", "extremely", "heavily", "a lot"]) {
+            return 2.2
+        }
+        if containsAny(lower, ["much ", "very ", "way ", "stronger", "strongly", "really ", "super ", "harder", "more aggressive"]) {
+            return 1.6
         }
         return 1.0
     }

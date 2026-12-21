@@ -1,9 +1,9 @@
 import Foundation
 import CoreGraphics
 import Testing
-import PakonCore
-import PakonCoreBase
-import PakonCoreScanner
+@testable import PakonCore
+@testable import PakonCoreBase
+@testable import PakonCoreScanner
 import PakonImage
 import PakonImageVision
 import PakonSidecar
@@ -602,5 +602,123 @@ struct CoreModernizationTests {
         #expect(!r2.isBusy)
         #expect(r2.format == .full)
         #expect(r2.lastError != nil)
+    }
+
+    @MainActor
+    @Test("Lab Director live telemetry detects magenta/warm casts and Before/After toggle swaps displayImage cleanly")
+    func labDirectorBeforeAfterAndLiveTelemetry() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-ld-ba")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        func solidCGImage(r: UInt8, g: UInt8, b: UInt8, width: Int = 64, height: Int = 48) -> CGImage {
+            var bytes = [UInt8](repeating: 255, count: width * height * 4)
+            for i in 0..<(width * height) {
+                bytes[i * 4] = r
+                bytes[i * 4 + 1] = g
+                bytes[i * 4 + 2] = b
+                bytes[i * 4 + 3] = 255
+            }
+            let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+            let provider = CGDataProvider(data: Data(bytes) as CFData)!
+            return CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 8,
+                bitsPerPixel: 32,
+                bytesPerRow: width * 4,
+                space: cs,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: false,
+                intent: .defaultIntent
+            )!
+        }
+
+        // 1. Live telemetry detects magenta + warm cast in midtones & highlights
+        let magentaWarmMid = solidCGImage(r: 200, g: 120, b: 145)
+        let magentaWarmHi = solidCGImage(r: 235, g: 185, b: 205)
+        let tel = try #require(RollManager.measureLiveFrameTelemetry(from: [magentaWarmMid, magentaWarmHi]))
+        #expect(tel.midCast.g < -0.02)
+        #expect(tel.hiCast.g < -0.015)
+
+        // 2. Before / After compare lifecycle
+        let beforeImg = solidCGImage(r: 180, g: 110, b: 130)
+        let afterImg = solidCGImage(r: 140, g: 140, b: 140)
+        let services = AutoGradeServices(
+            vision: MockVisionSemanticsProvider(),
+            tapSegmenter: MockTapSegmenter(result: TapSegmentResult(
+                mask: [Float](repeating: 1, count: 16),
+                maskWidth: 4,
+                maskHeight: 4,
+                coverageFraction: 0.5,
+                meanRGB: [0.5, 0.5, 0.5],
+                redOffset: 0,
+                greenOffset: 0,
+                blueOffset: 0,
+                meanLuma: 0.5,
+                exposureNote: "Mock",
+                backend: .bilateralOklabFallback
+            )),
+            autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(
+                quarterTurnsCW: 0,
+                confidence: 0.5,
+                reason: "Mock"
+            )),
+            labDirector: MockLabDirectorClient(
+                directive: AutoGrade.DirectorRollDirective(
+                    summary: "Removed magenta cast",
+                    redDelta: -80,
+                    greenDelta: 110,
+                    blueDelta: 30,
+                    usedAppleIntelligence: false,
+                    confidence: 0.9
+                )
+            )
+        )
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(paths: paths, settingsStore: store, autoGradeServices: services)
+        roll.autoGrade.useLabDirector = false
+        roll.applyMockState(
+            openedURL: nil,
+            inferredFilm: .c41,
+            meta: nil,
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 0, c0: 0, r1: 100, c1: 100)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [0: beforeImg]
+        )
+
+        roll.submitLabDirectorPrompt("too magenta")
+        #expect(roll.autoGrade.hasLabDirectorCompare)
+        #expect(!roll.autoGrade.isShowingLabDirectorBefore)
+        #expect(roll.autoGrade.lastLabDirectorNote?.appliedDeltaBadges.contains("M/G +11") == true)
+
+        // Simulate refreshed after image and toggle Before / After
+        roll.adjustImages[0] = afterImg
+        #expect(roll.displayImage(for: 0) === afterImg)
+
+        roll.setShowOriginal(true)
+        roll.toggleLabDirectorBefore()
+        #expect(roll.autoGrade.isShowingLabDirectorBefore)
+        #expect(!roll.showOriginal)
+        #expect(roll.displayImage(for: 0) === beforeImg)
+
+        roll.toggleLabDirectorBefore()
+        #expect(!roll.autoGrade.isShowingLabDirectorBefore)
+        #expect(roll.displayImage(for: 0) === afterImg)
+
+        // Manual edit clears Lab Director compare state
+        roll.applyEditToSelection { $0.adjust.brightness += 10 }
+        #expect(!roll.autoGrade.hasLabDirectorCompare)
+        #expect(!roll.autoGrade.isShowingLabDirectorBefore)
+
+        // Re-run and verify Undo clears compare state
+        roll.adjustImages[0] = beforeImg
+        roll.submitLabDirectorPrompt("too magenta")
+        #expect(roll.autoGrade.hasLabDirectorCompare)
+        roll.undoAdjust()
+        #expect(!roll.autoGrade.hasLabDirectorCompare)
+        #expect(!roll.autoGrade.isShowingLabDirectorBefore)
     }
 }

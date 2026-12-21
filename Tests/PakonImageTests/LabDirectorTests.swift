@@ -385,4 +385,85 @@ struct LabDirectorTests {
             #expect(spec.contains("contrastBoost=\(Int(p.baseContrastBoost.rounded()))"))
         }
     }
+
+    @Test func userScreenshotPromptFixesMagentaWarmDirectionScopeAndStrength() {
+        var ctx = sampleColorContext()
+        ctx.frameCount = 21
+        ctx.hasLivePreviewTelemetry = true
+        ctx.highlightCastG = -0.04
+        ctx.medianCastR = 0.04
+        ctx.medianCastG = -0.03
+        ctx.medianCastB = -0.01
+
+        let prompt = "frames too magenta and too warm, adjust all. go way stronger. look at the frames. they should look more like real life"
+        let d = LabDirector.parseDeterministicDirective(prompt: prompt, context: ctx)
+        #expect(d.greenDelta > 50)
+        #expect(d.redDelta < -40)
+        #expect(d.blueDelta > 40)
+        #expect(d.highlightGreenDelta > 0)
+        #expect(d.targetFrameIndices == Array(0..<21))
+        let maxAbs = max(abs(d.redDelta), max(abs(d.greenDelta), abs(d.blueDelta)))
+        #expect(maxAbs >= 80)
+
+        let tooWarm = LabDirector.parseDeterministicDirective(prompt: "too warm", context: ctx)
+        #expect(tooWarm.redDelta < 0)
+        #expect(tooWarm.blueDelta > 0)
+    }
+
+    @Test func refineDirectiveFixesInvertedSignsBoostsStrongRequestsAndFormatsBadges() {
+        var ctx = sampleColorContext()
+        ctx.frameCount = 21
+        ctx.hasLivePreviewTelemetry = true
+        let invertedTimid = AutoGrade.DirectorRollDirective(
+            summary: "Trim magenta spill",
+            redDelta: 15,
+            greenDelta: -15,
+            blueDelta: -15,
+            brightnessDelta: 110,
+            contrastDelta: 110,
+            lightsDelta: 110,
+            darksDelta: 110,
+            whitesDelta: 110,
+            blacksDelta: 110,
+            highlightRedDelta: 10,
+            highlightGreenDelta: -15,
+            highlightBlueDelta: 5
+        )
+        let refined = LabDirectorTools.refineDirectiveForPrompt(
+            invertedTimid,
+            prompt: "frames too magenta and too warm, adjust all. go way stronger.",
+            context: ctx
+        )
+        #expect(refined.greenDelta > 0)
+        #expect(refined.highlightGreenDelta > 0)
+        #expect(refined.redDelta < 0)
+        #expect(refined.blueDelta > 0)
+        #expect(refined.brightnessDelta == 0)
+        #expect(refined.contrastDelta == 0)
+        #expect(refined.lightsDelta == 0)
+        #expect(refined.darksDelta == 0)
+        #expect(refined.whitesDelta == 0)
+        #expect(refined.blacksDelta == 0)
+        #expect(refined.targetFrameIndices == Array(0..<21))
+        let maxAbs = max(abs(refined.redDelta), max(abs(refined.greenDelta), abs(refined.blueDelta)))
+        #expect(maxAbs >= 95)
+
+        let badges = LabDirectorTools.formatAppliedDeltaBadges(
+            AutoGrade.DirectorRollDirective(
+                summary: "Test",
+                redDelta: -80,
+                greenDelta: 110,
+                blueDelta: 60,
+                saturationDelta: -1,
+                lightsDelta: -55,
+                highlightGreenDelta: 70
+            )
+        )
+        #expect(badges.contains("C/R -8"))
+        #expect(badges.contains("M/G +11"))
+        #expect(badges.contains("Y/B +6"))
+        #expect(badges.contains("SAT -1"))
+        #expect(badges.contains("LIGHTS -5.5"))
+        #expect(badges.contains("HI M/G +7"))
+    }
 }

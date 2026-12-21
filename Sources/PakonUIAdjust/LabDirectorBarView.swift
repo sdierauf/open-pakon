@@ -86,6 +86,27 @@ public struct LabDirectorBarView: View {
                     }
                 }
 
+                if autoGrade.hasLabDirectorCompare {
+                    let isBefore = autoGrade.isShowingLabDirectorBefore
+                    Button {
+                        roll.toggleLabDirectorBefore()
+                        onDismissFocus?()
+                    } label: {
+                        Text(isBefore ? "Showing Before (\\)" : "Before / After (\\)")
+                            .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                            .foregroundColor(isBefore ? palette.accentInk : palette.ink)
+                            .padding(.horizontal, 7)
+                            .padding(.vertical, 3)
+                            .background(isBefore ? palette.accent : palette.surface)
+                            .overlay(RoundedRectangle(cornerRadius: 2.5).stroke(palette.border, lineWidth: 1.5))
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel(isBefore ? "Showing before Lab Director grade" : "Toggle before and after Lab Director grade")
+                    .accessibilityAddTraits(isBefore ? .isSelected : [])
+                    .help("Toggle Before / After Lab Director (\\)")
+                }
+
                 Button {
                     promptFocused = false
                     roll.toggleLabDirectorBar()
@@ -214,9 +235,21 @@ public struct LabDirectorBarView: View {
                         }
                     }
 
-                    if !note.rationale.isEmpty {
+                    if !note.appliedDeltaBadges.isEmpty || !note.rationale.isEmpty {
                         ScrollView(.horizontal, showsIndicators: false) {
                             HStack(spacing: 4) {
+                                ForEach(note.appliedDeltaBadges, id: \.self) { badge in
+                                    Text(badge)
+                                        .font(.system(size: 9, weight: .black, design: .monospaced))
+                                        .foregroundColor(palette.ink)
+                                        .padding(.horizontal, 5)
+                                        .padding(.vertical, 1.5)
+                                        .background(palette.surface2)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 2)
+                                                .stroke(palette.border, lineWidth: 1)
+                                        )
+                                }
                                 ForEach(note.rationale, id: \.self) { item in
                                     Text(item)
                                         .font(.system(size: 9, weight: .semibold, design: .monospaced))

@@ -174,6 +174,7 @@ public struct AdjustView: View {
             "\(idx)",
             "\(roll.adjustViewMode.rawValue)",
             "\(roll.showOriginal)",
+            "\(autoGrade.isShowingLabDirectorBefore)",
             "\(roll.showClippingOverlay)",
             "rev:\(rev)"
         ].joined(separator: "|")
@@ -356,6 +357,9 @@ public struct AdjustView: View {
         if roll.showOriginal {
             roll.setShowOriginal(false)
         }
+        if autoGrade.isShowingLabDirectorBefore {
+            roll.setLabDirectorBefore(false)
+        }
     }
 
     func handleModeChange(_ newMode: AdjustViewMode) {
@@ -438,6 +442,11 @@ public struct AdjustView: View {
             exitLoupeMode()
             return .handled
         }
+        if autoGrade.isShowingLabDirectorBefore {
+            roll.setLabDirectorBefore(false)
+            canvasFocused = true
+            return .handled
+        }
         if autoGrade.labDirectorBarVisible {
             roll.toggleLabDirectorBar()
             canvasFocused = true
@@ -503,7 +512,11 @@ public struct AdjustView: View {
         }
         switch ch {
         case "\\":
-            roll.setShowOriginal(!roll.showOriginal)
+            if autoGrade.hasLabDirectorCompare {
+                roll.toggleLabDirectorBefore()
+            } else {
+                roll.setShowOriginal(!roll.showOriginal)
+            }
             return .handled
         case "1":
             roll.adjustViewMode = .one

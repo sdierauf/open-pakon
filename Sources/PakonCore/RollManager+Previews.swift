@@ -218,10 +218,16 @@ extension RollManager {
         if showOriginal, let orig = originalAdjustImages[index] {
             return orig
         }
+        if autoGrade.isShowingLabDirectorBefore, let before = labDirectorBeforeImages[index] {
+            return before
+        }
         return adjustImages[index]
     }
 
     public func setShowOriginal(_ on: Bool) {
+        if on && autoGrade.isShowingLabDirectorBefore {
+            autoGrade.isShowingLabDirectorBefore = false
+        }
         guard showOriginal != on else { return }
         showOriginal = on
         if on {
@@ -605,6 +611,7 @@ extension RollManager {
             }
         }
         if editsChanged {
+            clearLabDirectorCompare()
             if showOriginal {
                 setShowOriginal(false)
             }
