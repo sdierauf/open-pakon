@@ -1,0 +1,517 @@
+import Foundation
+import simd
+import Testing
+import PakonImageCore
+import PakonImageAutoGrade
+import PakonImageColour
+import PakonImage
+
+@Suite struct AutoGradeCoreV2Tests {
+    private static func makeImage(
+        width: Int = 96,
+        height: Int = 96,
+        pixel: (Int, Int) -> (UInt8, UInt8, UInt8)
+    ) -> ImageU8 {
+        var img = ImageU8(rows: height, cols: width, channels: 3)
+        for y in 0..<height {
+            for x in 0..<width {
+                let (r, g, b) = pixel(x, y)
+                let off = (y * width + x) * 3
+                img.data[off] = r
+                img.data[off + 1] = g
+                img.data[off + 2] = b
+            }
+        }
+        return img
+    }
+
+    // MARK: - 1. Oklab & Zone Weight Parity
+
+    @Test func oklabRoundTripBatchAndZoneWeightParity() {
+        var grid: [SIMD3<Float>] = []
+        for r in stride(from: 0, through: 10, by: 2) {
+            for g in stride(from: 0, through: 10, by: 2) {
+                for b in stride(from: 0, through: 10, by: 2) {
+                    let srgb = SIMD3<Float>(Float(r) / 10.0, Float(g) / 10.0, Float(b) / 10.0)
+                    grid.append(srgb)
+                    let lab = Oklab.srgbToOklab(srgb)
+                    let lch = Oklab.oklabToOklch(lab)
+                    let back = Oklab.oklchToSrgb(lch)
+                    #expect(abs(back.x - srgb.x) < 1e-3)
+                    #expect(abs(back.y - srgb.y) < 1e-3)
+                    #expect(abs(back.z - srgb.z) < 1e-3)
+                    #expect(Oklab.deltaE(lab, lab) == 0.0)
+                }
+            }
+        }
+
+        // Vectorized batch parity
+        let batch = Oklab.batchSrgbToOklab(grid)
+        #expect(batch.count == grid.count)
+        for i in 0..<grid.count {
+            let scalar = Oklab.srgbToOklab(grid[i])
+            #expect(Oklab.deltaE(batch[i], scalar) < 1e-5)
+        }
+
+        // Delta-E symmetry and positivity
+        let a = Oklab.srgbToOklab(SIMD3<Float>(0.2, 0.4, 0.8))
+        let b = Oklab.srgbToOklab(SIMD3<Float>(0.8, 0.5, 0.2))
+        #expect(Oklab.deltaE(a, b) > 0.1)
+        #expect(abs(Oklab.deltaE(a, b) - Oklab.deltaE(b, a)) < 1e-6)
+
+        // Soft-gamut mapping brings out-of-gamut linear RGB strictly into [0, 1]
+        let oog = Oklab.softGamutMapLinear(SIMD3<Float>(1.45, -0.15, 0.85))
+        #expect(oog.x >= 0.0 && oog.x <= 1.0)
+        #expect(oog.y >= 0.0 && oog.y <= 1.0)
+        #expect(oog.z >= 0.0 && oog.z <= 1.0)
+
+        // Exact parity between Oklab.applyZoneAdjustRPD and Colour.applyZoneAdjust (incl. whites/blacks)
+        let zones: [ZoneAdjust] = [
+            Adjust(lights: 120, darks: -80, whites: 110, blacks: -90, highlightRed: 35, highlightGreen: -20, highlightBlue: -15, shadowRed: -25, shadowGreen: 15, shadowBlue: 10).zoneAdjust,
+            Adjust(lights: -180, darks: 95, whites: -150, blacks: 100).zoneAdjust,
+        ]
+        for zone in zones {
+            for code in stride(from: 0, through: 4095, by: 63) {
+                let v = (Float(code), Float(min(4095, code + 120)), Float(max(0, code - 90)))
+                let lhs = Oklab.applyZoneAdjustRPD(v, zone: zone)
+                let rhs = Colour.applyZoneAdjust(v, zone: zone)
+                #expect(abs(lhs.0 - rhs.0) < 1e-4)
+                #expect(abs(lhs.1 - rhs.1) < 1e-4)
+                #expect(abs(lhs.2 - rhs.2) < 1e-4)
+            }
+        }
+    }
+
+    // MARK: - 2. Color Constancy & MoodMode Adaptation
+
+    @Test func colorConstancyEstimatorsAndMoodModeInvariance() {
+        // Warm tungsten scene (strong red, weak blue, with spatial gradients for Grey Edge)
+        let tungstenImg = Self.makeImage { x, y in
+            let checker = ((x / 12 + y / 12) % 2 == 0) ? 0.65 : 1.0
+            let t = 0.35 + 0.60 * Double(x + y) / 190.0
+            let s = checker * t
+            let r = UInt8(min(245, Int((225.0 * s).rounded())))
+            let g = UInt8(min(245, Int((165.0 * s).rounded())))
+            let b = UInt8(min(245, Int((95.0 * s).rounded())))
+            return (r, g, b)
+        }
+        let tEst = ColorConstancy.estimate(image: tungstenImg)
+        #expect(tEst.logCastR > 0.0)
+        #expect(tEst.logCastB < 0.0)
+        #expect(tEst.cctKelvin < 4200.0)
+        #expect(abs(tEst.logCastR + tEst.logCastG + tEst.logCastB) < 1e-6)
+        #expect(tEst.shadesOfGreyWeight > 0.0 && tEst.greyEdgeWeight > 0.0)
+
+        // Cool shade/daylight scene
+        let coolImg = Self.makeImage { x, y in
+            let checker = ((x / 12 + y / 12) % 2 == 0) ? 0.65 : 1.0
+            let t = 0.35 + 0.60 * Double(x + y) / 190.0
+            let s = checker * t
+            let r = UInt8(min(245, Int((115.0 * s).rounded())))
+            let g = UInt8(min(245, Int((165.0 * s).rounded())))
+            let b = UInt8(min(245, Int((230.0 * s).rounded())))
+            return (r, g, b)
+        }
+        let cEst = ColorConstancy.estimate(image: coolImg)
+        #expect(cEst.logCastR < 0.0)
+        #expect(cEst.logCastB > 0.0)
+        #expect(cEst.cctKelvin > 6500.0)
+
+        // Green fluorescent cast -> positive Duv
+        let greenImg = Self.makeImage { x, y in
+            let v = 0.35 + 0.55 * Double(x + y) / 190.0
+            return (
+                UInt8(min(245, Int((140.0 * v).rounded()))),
+                UInt8(min(245, Int((215.0 * v).rounded()))),
+                UInt8(min(245, Int((145.0 * v).rounded())))
+            )
+        }
+        let gEst = ColorConstancy.estimate(image: greenImg)
+        #expect(gEst.tintDuv > 0.0)
+        #expect(gEst.logCastG > gEst.logCastR && gEst.logCastG > gEst.logCastB)
+
+        // Skin-locus exclusion: neutral grey backdrop with a warm skin patch stays close to neutral
+        let portraitImg = Self.makeImage { x, y in
+            let inSkin = (x >= 32 && x < 64 && y >= 28 && y < 68)
+            if inSkin {
+                return (206, 158, 128) // human skin tone
+            }
+            let v = UInt8(90 + ((x + y) % 85))
+            return (v, v, v)
+        }
+        let pEst = ColorConstancy.estimate(image: portraitImg)
+        #expect(pEst.skinExcludedFraction > 0.05)
+        #expect(abs(pEst.logCastR - pEst.logCastB) < 0.04)
+
+        // MoodMode adaptation invariance
+        let neutral = ColorConstancy.applyMoodAdaptation(logCast: tEst.logCast, moodMode: .neutral)
+        let natural = ColorConstancy.applyMoodAdaptation(logCast: tEst.logCast, moodMode: .natural)
+        let preserve = ColorConstancy.applyMoodAdaptation(logCast: tEst.logCast, moodMode: .preserveMood)
+        let exact = ColorConstancy.applyMoodAdaptation(logCast: tEst.logCast, moodMode: .exactMatch)
+        #expect(simd_length(exact) < 1e-9)
+        #expect(simd_length(preserve) < simd_length(natural))
+        #expect(simd_length(natural) < simd_length(neutral))
+        #expect(simd_length(neutral - tEst.logCast) < 1e-6)
+        // ExactMatch returns zero cast correction
+        let greenPreserve = ColorConstancy.applyMoodAdaptation(logCast: gEst.logCast, moodMode: .preserveMood)
+        #expect(greenPreserve.y / gEst.logCast.y >= 0.55)
+    }
+
+    // MARK: - 3. Film Physics & Aging Detection
+
+    @Test func filmPhysicsDetectsAgingAndStockPriors() {
+        #expect(FilmPhysics.isSentinelDmin(nil))
+        #expect(FilmPhysics.isSentinelDmin([1.0, 1.0, 1.0]))
+        #expect(!FilmPhysics.isSentinelDmin([44000, 30000, 20000]))
+
+        let fresh = FilmPhysics.analyze(
+            input: AutoGrade.FilmPhysicsInput(
+                filmStockName: "Kodak Portra 400",
+                nominalISO: 400,
+                dmin: [46000, 31000, 22000]
+            )
+        )
+        #expect(fresh.emulsionClass == .c41ColorNegative)
+        #expect(fresh.agingScore < 0.20)
+        #expect(fresh.preferredLabLook == .noritsu)
+
+        let expired = FilmPhysics.analyze(
+            input: AutoGrade.FilmPhysicsInput(
+                filmStockName: "Kodak Gold 200",
+                nominalISO: 200,
+                dmin: [18500, 15500, 6800]
+            )
+        )
+        #expect(expired.agingScore > 0.55)
+        #expect(expired.baseFogNote != nil)
+        #expect(simd_length(expired.shadowCrossoverPrior) > 0.0)
+        #expect(simd_length(expired.highlightCrossoverPrior) > 0.0)
+
+        let ecn2 = FilmPhysics.analyze(
+            input: AutoGrade.FilmPhysicsInput(
+                filmStockName: "Kodak Vision3 500T",
+                nominalISO: 500,
+                dmin: [42000, 29000, 20000],
+                isECN2: true
+            )
+        )
+        #expect(ecn2.emulsionClass == .ecn2CinemaNegative)
+        #expect(ecn2.isTungstenBalanced)
+        #expect(ecn2.contrastPriorScale < 0.95)
+        #expect(ecn2.preferredLabLook == .ecn2Cinema)
+        #expect(ecn2.recommendedCCTKelvin == 3200.0)
+
+        let bw = FilmPhysics.analyze(
+            input: AutoGrade.FilmPhysicsInput(filmStockName: "Ilford HP5 Plus", nominalISO: 400)
+        )
+        #expect(bw.emulsionClass == .bwNegative)
+
+        let slide = FilmPhysics.analyze(
+            input: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Ektachrome E100", isSlide: true)
+        )
+        #expect(slide.emulsionClass == .reversalSlide)
+
+        // EV shift estimation
+        #expect(FilmPhysics.estimateEVShift(stats: AutoGrade.FrameStats(y50: 60)) < -1.0)
+        #expect(FilmPhysics.estimateEVShift(stats: AutoGrade.FrameStats(y50: 215)) > 1.0)
+        #expect(abs(FilmPhysics.estimateEVShift(stats: AutoGrade.FrameStats(y50: 136))) < 0.05)
+    }
+
+    // MARK: - 4. Roll Session Graph Clustering
+
+    @Test func rollSessionGraphClustersMultipleLightingSessionsAndAnchors() {
+        let dayIllum = ColorConstancy.IlluminantEstimate(
+            logCastR: -0.02, logCastG: 0.00, logCastB: 0.02,
+            cctKelvin: 5600, confidence: 0.85
+        )
+        let tungIllum = ColorConstancy.IlluminantEstimate(
+            logCastR: 0.14, logCastG: -0.02, logCastB: -0.12,
+            cctKelvin: 3200, confidence: 0.78
+        )
+        let baseStats = AutoGrade.FrameStats(y50: 128, brightNeutralFrac: 0.15)
+        let nodes: [RollSessionGraph.FrameNode] = [
+            .init(index: 0, stats: baseStats, illuminant: dayIllum, evShift: 0.0, semantic: .init(sessionEmbedding: [1, 0, 0])),
+            .init(index: 1, stats: baseStats, illuminant: dayIllum, evShift: 0.2, semantic: .init(sessionEmbedding: [0.98, 0.1, 0])),
+            .init(index: 2, stats: baseStats, illuminant: dayIllum, evShift: -0.1, semantic: .init(sessionEmbedding: [0.99, 0.05, 0])),
+            .init(index: 3, stats: baseStats, illuminant: tungIllum, evShift: -0.6, semantic: .init(sessionEmbedding: [0, 1, 0])),
+            .init(index: 4, stats: baseStats, illuminant: tungIllum, evShift: -0.4, semantic: .init(sessionEmbedding: [0.05, 0.99, 0])),
+            .init(index: 5, stats: baseStats, illuminant: tungIllum, evShift: -0.5, semantic: .init(sessionEmbedding: [0.02, 0.98, 0])),
+        ]
+
+        let graph = RollSessionGraph.cluster(nodes: nodes, isGrey: false, enabled: true, anchorFrameIndices: [2])
+        #expect(graph.sessions.count == 2)
+        #expect(graph.sessionAssignments[0] == graph.sessionAssignments[1])
+        #expect(graph.sessionAssignments[1] == graph.sessionAssignments[2])
+        #expect(graph.sessionAssignments[3] == graph.sessionAssignments[4])
+        #expect(graph.sessionAssignments[4] == graph.sessionAssignments[5])
+        #expect(graph.sessionAssignments[0] != graph.sessionAssignments[3])
+        #expect(graph.anchorBySession[graph.sessionAssignments[2]!] == 2)
+        #expect(graph.sessions[0].label.contains("Daylight"))
+        #expect(graph.sessions[1].label.contains("Tungsten"))
+
+        // Invalid FeaturePrint bytes must fall back gracefully to embedding cosine distance without throwing
+        let badFPNodes: [RollSessionGraph.FrameNode] = [
+            .init(index: 0, stats: baseStats, illuminant: dayIllum, evShift: 0.0,
+                  semantic: .init(sessionEmbedding: [1, 0], featurePrintData: Data([0xDE, 0xAD, 0xBE, 0xEF]))),
+            .init(index: 1, stats: baseStats, illuminant: dayIllum, evShift: 0.0,
+                  semantic: .init(sessionEmbedding: [0, 1], featurePrintData: Data([0xBA, 0xAD, 0xF0, 0x0D]))),
+        ]
+        let badFPGraph = RollSessionGraph.cluster(nodes: badFPNodes, isGrey: false, enabled: true)
+        #expect(badFPGraph.sessions.count >= 1)
+
+        // Disabled clustering collapses into one session
+        let single = RollSessionGraph.cluster(nodes: nodes, isGrey: false, enabled: false)
+        #expect(single.sessions.count == 1)
+        #expect(single.sessions[0].frameIndices.count == 6)
+    }
+
+    // MARK: - 5. Closed-Loop Solver Convergence, Scopes, Whites/Blacks, TasteBias & Skin Protection
+
+    @Test func closedLoopSolverConvergesAndHonorsScopesEndpointsTasteBiasAndSkin() {
+        // Flat, slightly underexposed, cyan-cast scene
+        let hazyCyan = Self.makeImage { x, y in
+            let t = Double(x + y) / 190.0
+            let r = UInt8(Int((58.0 + 95.0 * t).rounded()))
+            let g = UInt8(Int((72.0 + 110.0 * t).rounded()))
+            let b = UInt8(Int((92.0 + 120.0 * t).rounded()))
+            return (r, g, b)
+        }
+        let samples = ClosedLoopSolver.samplePixels(from: hazyCyan, maxSamples: 256)
+        let target = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56,
+            targetWhiteL: 0.94,
+            targetBlackL: 0.08,
+            targetHighL: 0.88,
+            targetShadowL: 0.34,
+            targetNeutralShiftAB: SIMD2<Float>(0.015, 0.025),
+            targetChroma85: 0.08,
+            scope: .all
+        )
+        let sol = ClosedLoopSolver.solve(samples: samples, target: target)
+        #expect(sol.finalLoss < sol.initialLoss)
+        #expect(sol.residualDeltaE < sol.initialDeltaE)
+        #expect(sol.result.red > 0)
+        #expect(sol.result.blue < 0)
+        #expect(sol.result.red + sol.result.green + sol.result.blue == 0)
+        // Endpoint controls actively participate
+        #expect(sol.result.whites != 0 || sol.result.blacks != 0)
+
+        // Verify all AutoGradeScope masks strictly zero excluded channels
+        let colorOnly = ClosedLoopSolver.solve(samples: samples, target: ClosedLoopSolver.TargetSpec(scope: .colorOnly)).result
+        #expect(colorOnly.brightness == 0 && colorOnly.contrast == 0 && colorOnly.lights == 0 && colorOnly.darks == 0)
+        #expect(colorOnly.whites == 0 && colorOnly.blacks == 0)
+        #expect(colorOnly.highlightRed == 0 && colorOnly.highlightGreen == 0 && colorOnly.highlightBlue == 0)
+        #expect(colorOnly.shadowRed == 0 && colorOnly.shadowGreen == 0 && colorOnly.shadowBlue == 0)
+
+        let toneOnly = ClosedLoopSolver.solve(samples: samples, target: ClosedLoopSolver.TargetSpec(scope: .toneOnly)).result
+        #expect(toneOnly.red == 0 && toneOnly.green == 0 && toneOnly.blue == 0 && toneOnly.saturation == 0)
+        #expect(toneOnly.highlightRed == 0 && toneOnly.shadowRed == 0)
+
+        let crossOnly = ClosedLoopSolver.solve(samples: samples, target: ClosedLoopSolver.TargetSpec(scope: .crossoverOnly)).result
+        #expect(crossOnly.red == 0 && crossOnly.green == 0 && crossOnly.blue == 0)
+        #expect(crossOnly.brightness == 0 && crossOnly.contrast == 0 && crossOnly.whites == 0 && crossOnly.blacks == 0)
+        #expect(crossOnly.saturation == 0)
+
+        let wbOnly = ClosedLoopSolver.solve(samples: samples, target: ClosedLoopSolver.TargetSpec(targetNeutralShiftAB: SIMD2<Float>(0.02, 0.02), scope: .wbOnly)).result
+        #expect(wbOnly.brightness == 0 && wbOnly.contrast == 0 && wbOnly.whites == 0 && wbOnly.blacks == 0)
+        #expect(wbOnly.highlightRed == 0 && wbOnly.shadowRed == 0 && wbOnly.saturation == 0)
+        #expect(wbOnly.red + wbOnly.green + wbOnly.blue == 0)
+
+        // TasteBias (all 16 fields incl. whitesOffset & blacksOffset) + hard clamps (-500...500, sat -5...5)
+        let bias = AutoGrade.TasteBias(
+            redOffset: 25, greenOffset: -10, blueOffset: -15,
+            brightnessOffset: 15, contrastOffset: 20, saturationOffset: 2,
+            lightsOffset: 10, darksOffset: -10, whitesOffset: 30, blacksOffset: -25,
+            highlightRedOffset: 12, highlightGreenOffset: -6, highlightBlueOffset: -6,
+            shadowRedOffset: -8, shadowGreenOffset: 4, shadowBlueOffset: 4
+        )
+        let biased = ClosedLoopSolver.solve(samples: samples, target: target, tasteBias: bias).result
+        #expect(biased.red > sol.result.red)
+        #expect(biased.whites > sol.result.whites)
+        #expect(biased.blacks < sol.result.blacks)
+        #expect(biased.brightness > sol.result.brightness)
+        #expect(biased.contrast > sol.result.contrast)
+        #expect(biased.highlightRed > sol.result.highlightRed)
+        #expect(biased.shadowRed < sol.result.shadowRed)
+        #expect(biased.red + biased.green + biased.blue == 0)
+        #expect(biased.highlightRed + biased.highlightGreen + biased.highlightBlue == 0)
+        #expect(biased.shadowRed + biased.shadowGreen + biased.shadowBlue == 0)
+
+        let extreme = ClosedLoopSolver.applyTasteBiasAndClamp(
+            AutoGrade.Result(brightness: 490, saturation: 5, whites: 490, blacks: -490),
+            bias: AutoGrade.TasteBias(brightnessOffset: 200, saturationOffset: 10, whitesOffset: 200, blacksOffset: -200),
+            scope: .all,
+            isGrey: false
+        )
+        #expect(extreme.brightness == 500 && extreme.whites == 500 && extreme.blacks == -500 && extreme.saturation == 5)
+
+        // Skin mask protection
+        let skinImg = Self.makeImage(width: 64, height: 64) { x, y in
+            if x >= 16 && x < 48 && y >= 16 && y < 48 { return (204, 152, 120) }
+            let v = UInt8(60 + ((x + y) * 2) % 140)
+            return (v, v, v)
+        }
+        var skinMask = [Float](repeating: 0.0, count: 16 * 16)
+        for my in 4..<12 {
+            for mx in 4..<12 { skinMask[my * 16 + mx] = 1.0 }
+        }
+        let sem = AutoGrade.SemanticFrameContext(
+            hasFaces: true, faceCount: 1, skinFraction: 0.25,
+            skinMask: skinMask, maskWidth: 16, maskHeight: 16
+        )
+        let skinSamples = ClosedLoopSolver.samplePixels(from: skinImg, semantic: sem, maxSamples: 256)
+        let skinSol = ClosedLoopSolver.solve(
+            samples: skinSamples,
+            target: ClosedLoopSolver.TargetSpec(protectSkin: true, scope: .all)
+        )
+        #expect(skinSol.skinProtected)
+        // Confirm skin hue drift stays small (< 18 deg)
+        let origSkin = Oklab.srgbToOklab(SIMD3<Float>(204.0 / 255.0, 152.0 / 255.0, 120.0 / 255.0))
+        let predSkin = ClosedLoopSolver.predictOklab(
+            ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(204.0 / 255.0, 152.0 / 255.0, 120.0 / 255.0), skinWeight: 1.0),
+            adjust: Adjust(
+                red: skinSol.result.red, green: skinSol.result.green, blue: skinSol.result.blue,
+                brightness: skinSol.result.brightness, contrast: skinSol.result.contrast,
+                saturation: skinSol.result.saturation,
+                lights: skinSol.result.lights, darks: skinSol.result.darks,
+                whites: skinSol.result.whites, blacks: skinSol.result.blacks
+            )
+        )
+        let hueDriftDeg = abs(Oklab.hueAngleDiffRadians(predSkin.hueRadians, origSkin.hueRadians)) * (180.0 / .pi)
+        #expect(hueDriftDeg < 18.0)
+    }
+
+    // MARK: - 6. AutoGrade.solveV2 End-to-End, BWGrades, Performance & Legacy Parity
+
+    @Test func autoGradeSolveV2EndToEndAndPerformance() {
+        let dayImg = Self.makeImage(width: 96, height: 96) { x, y in
+            let t = Double(x + y) / 190.0
+            return (
+                UInt8(Int((45.0 + 165.0 * t).rounded())),
+                UInt8(Int((52.0 + 168.0 * t).rounded())),
+                UInt8(Int((62.0 + 172.0 * t).rounded()))
+            )
+        }
+        let tungImg = Self.makeImage(width: 96, height: 96) { x, y in
+            let t = Double(x + y) / 190.0
+            return (
+                UInt8(min(245, Int((70.0 + 170.0 * t).rounded()))),
+                UInt8(min(245, Int((45.0 + 125.0 * t).rounded()))),
+                UInt8(min(245, Int((28.0 + 75.0 * t).rounded())))
+            )
+        }
+
+        let opts = AutoGrade.SolveOptions(
+            flavor: .frontier,
+            moodMode: .natural,
+            scope: .all,
+            useClosedLoop: true,
+            useSessionGraph: true,
+            useLabLookDNA: true,
+            filmPhysics: AutoGrade.FilmPhysicsInput(
+                filmStockName: "Kodak Gold 200",
+                nominalISO: 200,
+                dmin: [20000, 16000, 8000]
+            )
+        )
+        let out = AutoGrade.solveV2(
+            images: [
+                (0, dayImg, nil),
+                (1, tungImg, AutoGrade.SemanticFrameContext(hasFaces: true, faceCount: 1, skinFraction: 0.12)),
+            ],
+            options: opts
+        )
+        #expect(out.results.count == 2)
+        #expect(out.sessionAssignments.count == 2)
+        #expect(out.sessionAssignments[0] != out.sessionAssignments[1])
+        #expect(out.rollSummary != nil)
+        let r0 = out.results[0]!
+        let r1 = out.results[1]!
+        #expect(r0.labLook == .frontier)
+        #expect(r0.diagnosis.closedLoopResidualDeltaE != nil)
+        #expect(r0.diagnosis.estimatedCCTKelvin != nil)
+        #expect(r0.diagnosis.filmAgingScore > 0.45)
+        #expect(r0.diagnosis.sessionID == out.sessionAssignments[0])
+        #expect(r1.diagnosis.skinProtected)
+        #expect(r1.diagnosis.estimatedCCTKelvin! < r0.diagnosis.estimatedCCTKelvin!)
+
+        // Open-loop disables residualDeltaE
+        var openOpts = opts
+        openOpts.useClosedLoop = false
+        let openOut = AutoGrade.solveV2(images: [(0, dayImg, nil)], options: openOpts)
+        #expect(openOut.results[0]!.diagnosis.closedLoopResidualDeltaE == nil)
+
+        // B&W grades keep zero color and shift contrast appropriately
+        let softBW = AutoGrade.solveV2(
+            images: [(0, dayImg, nil)],
+            options: AutoGrade.SolveOptions(isGrey: true, bwGrade: .soft15)
+        ).results[0]!.result
+        let punchBW = AutoGrade.solveV2(
+            images: [(0, dayImg, nil)],
+            options: AutoGrade.SolveOptions(isGrey: true, bwGrade: .punch35)
+        ).results[0]!.result
+        #expect(softBW.red == 0 && softBW.green == 0 && softBW.blue == 0 && softBW.saturation == 0)
+        #expect(punchBW.red == 0 && punchBW.green == 0 && punchBW.blue == 0 && punchBW.saturation == 0)
+        #expect(punchBW.contrast > softBW.contrast)
+
+        // 36-frame roll performance assertion (< 2.5s even in unoptimized Debug builds)
+        let dayStats = AutoGrade.analyze(image: dayImg)
+        let tungStats = AutoGrade.analyze(image: tungImg)
+        let roll36: [AutoGrade.FrameInputV2] = (0..<36).map { i in
+            AutoGrade.FrameInputV2(
+                index: i,
+                stats: i < 18 ? dayStats : tungStats,
+                image: i < 18 ? dayImg : tungImg
+            )
+        }
+        let t0 = CFAbsoluteTimeGetCurrent()
+        let rollOut = AutoGrade.solveV2(frames: roll36, options: opts)
+        let elapsed = CFAbsoluteTimeGetCurrent() - t0
+        #expect(rollOut.results.count == 36)
+        #expect(elapsed < 2.5)
+    }
+
+    // MARK: - 7. BalanceEngine.nativeSceneBalance sceneDmin Sentinel Invariance
+
+    @Test func nativeSceneBalanceDminSentinelInvarianceAndMaskCompensation() {
+        let matrix = Colour.psi24NegMatrixDefault()
+        let lut = Colour.cachedC41Lut
+
+        func makeCrop() -> ImageU16 {
+            var im = ImageU16(rows: 64, cols: 96, channels: 3)
+            for y in 0..<64 {
+                for x in 0..<96 {
+                    let t = Float(x + y) / 158.0
+                    im[y, x, 0] = UInt16(3000 + 22000 * t)
+                    im[y, x, 1] = UInt16(2400 + 18000 * t)
+                    im[y, x, 2] = UInt16(2800 + 20000 * t)
+                }
+            }
+            return im
+        }
+        let crops = [makeCrop(), makeCrop()]
+
+        let base = BalanceEngine.nativeSceneBalance(crops: crops, matrix: matrix, lut: lut, sceneDmin: nil, premium: true)
+        let sentinel = BalanceEngine.nativeSceneBalance(crops: crops, matrix: matrix, lut: lut, sceneDmin: [1.0, 1.0, 1.0], premium: true)
+
+        #expect(base.scpLuts == sentinel.scpLuts)
+        #expect(base.shifts == sentinel.shifts)
+        #expect(base.tones == sentinel.tones)
+        #expect(base.aggr == sentinel.aggr)
+
+        // Skewed/fogged aged dmin gently compensates scpLuts without violating optical bounds
+        let aged = BalanceEngine.nativeSceneBalance(
+            crops: crops,
+            matrix: matrix,
+            lut: lut,
+            sceneDmin: [24000.0, 18000.0, 9500.0],
+            premium: true
+        )
+        #expect(aged.scpLuts != base.scpLuts)
+        #expect(aged.scpLuts![0][0] == 0 && aged.scpLuts![1][0] == 0 && aged.scpLuts![2][0] == 0)
+        // Lower blue transmittance pushes blue RPD base higher, so compensation lowers blue relative to red
+        let deltaR = Int(aged.scpLuts![0][2000]) - Int(base.scpLuts![0][2000])
+        let deltaB = Int(aged.scpLuts![2][2000]) - Int(base.scpLuts![2][2000])
+        #expect(deltaR >= deltaB)
+    }
+}
