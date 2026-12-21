@@ -25,7 +25,7 @@ extension AdjustView {
                     ),
                     compact: true
                 )
-                .frame(width: 152)
+                .frame(width: 180)
 
                 if roll.adjustViewMode != .roll && frameCount > perPageCount {
                     let curOneIdx = roll.primarySelectedFrameIndex ?? roll.adjustPageStart
@@ -120,7 +120,19 @@ extension AdjustView {
                 ) {
                     roll.setShowOriginal(!roll.showOriginal)
                 }
-                .help("Toggle before/after original preview (Space or \\)")
+                .help("Toggle before/after original preview (Space)")
+
+                if autoGrade.hasLabDirectorCompare {
+                    compactToolButton(
+                        autoGrade.isShowingLabDirectorBefore ? "BEFORE LAB (\\)" : "Before Lab (\\)",
+                        active: autoGrade.isShowingLabDirectorBefore,
+                        disabled: frameCount == 0
+                    ) {
+                        roll.toggleLabDirectorBefore()
+                        canvasFocused = true
+                    }
+                    .help("Toggle Before / After last Lab Director edit (\\)")
+                }
 
                 BrutalDivider(axis: .vertical, thickness: 1, subtle: true)
                     .frame(height: 18)
@@ -212,6 +224,9 @@ extension AdjustView {
                     KeyHintChip("⌥⌘A", "Auto")
                     KeyHintChip("⌥A", "Ring")
                     KeyHintChip("⌘L", "Lab")
+                    if autoGrade.hasLabDirectorCompare {
+                        KeyHintChip("\\", "Before/After")
+                    }
                     KeyHintChip("J", "Clip")
                     KeyHintChip("Z", "100%")
                     KeyHintChip("I", "WB")
@@ -226,6 +241,9 @@ extension AdjustView {
                     KeyHintChip("⌥⌘A", "Auto")
                     KeyHintChip("⌥A", "Ring")
                     KeyHintChip("⌘L", "Lab")
+                    if autoGrade.hasLabDirectorCompare {
+                        KeyHintChip("\\", "Before/After")
+                    }
                     KeyHintChip("X", "Skip")
                     KeyHintChip("1/2/4/0", "View")
                     KeyHintChip("⌘Z", "Undo")

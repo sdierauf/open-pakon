@@ -139,6 +139,8 @@ public final class AutoGradeStore: ObservableObject {
     @Published public var isRunningLabDirector: Bool = false
     @Published public var lastLabDirectorNote: AutoGrade.LabDirectorNote? = nil
     @Published public var labDirectorAvailabilityText: String = ""
+    @Published public var hasLabDirectorCompare: Bool = false
+    @Published public var isShowingLabDirectorBefore: Bool = false
     @Published public var isSegmentingTapTarget: Bool = false
     @Published public var tapBalanceOverlayText: String? = nil
     @Published public var learnedTasteSummary: AutoGrade.TasteProfileSummary = .empty
@@ -183,6 +185,8 @@ public final class AutoGradeStore: ObservableObject {
         isGeneratingRingAround = false
         isRunningLabDirector = false
         lastLabDirectorNote = nil
+        hasLabDirectorCompare = false
+        isShowingLabDirectorBefore = false
         isSegmentingTapTarget = false
         tapBalanceOverlayText = nil
         statusText = nil
