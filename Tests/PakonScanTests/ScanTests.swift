@@ -654,4 +654,99 @@ struct ScanTests {
         #expect(LightCal.columnAccum(sample, linePx: 100, ir: true, origin: -1, sum: &smallSum, lines: &lines) == 0)
         #expect(LightCal.columnAccum(sample, linePx: 100, ir: true, origin: 0, sum: &smallSum, lines: &lines) == 0)
     }
+
+    @Test func commandAllowlistAndDxSafety() throws {
+        let sim = SimLink()
+        // Reject unknown / EEPROM addresses, non-outbound packet types, and non-probe bootloader cmds
+        let badFrames: [Frame] = [
+            try Frame(type: .write, data: [0xA2, 0x01, 0x00, 0x00]),
+            try Frame(type: .write, data: [0xA4, 0x01, 0x00, 0x00]),
+            try Frame(type: .command, data: [0x55, 0x00, 0x01]),
+            try Frame.parse([0x00, 0x03, 0x20, 0x00, 0x8A]),
+            try Frame.parse([0x05, 0x03, 0x20, 0x00, 0x8A]),
+            try Frame(type: .response, data: [BusAddress.picL.rawValue, 0x00]),
+            try Frame(type: .command, data: [BusAddress.bootPicL.rawValue, 0x00, 0x0C]),
+        ]
+        for f in badFrames {
+            #expect(throws: ScanError.self) {
+                try ScanCommand.cmd(sim, frame: f, reply: true, timeoutMs: 100)
+            }
+        }
+        #expect(sim.sent.isEmpty)
+
+        // Bootloader presence probe is allowed in ScanCommand.cmd
+        let probe = try Frame(type: .command, data: [BusAddress.bootPicL.rawValue, 0x00, 0x00])
+        _ = try ScanCommand.cmd(sim, frame: probe, reply: true, timeoutMs: 100)
+        #expect(sim.sent.count == 1)
+
+        // runSeqDx rejects bootloader presence probes and unknown addresses
+        let simSeq = SimLink()
+        for f in [probe, try Frame(type: .write, data: [0xA2, 0x01, 0x00, 0x00]), try Frame(type: .write, data: [0x55, 0x01, 0x00, 0x00])] {
+            var seq = FrameSeq()
+            seq.push(f.packetType!, f.data)
+            var roll: DxRoll? = nil
+            #expect(throws: ScanError.self) {
+                try ScanCommand.runSeqDx(simSeq, seq: seq, timeoutMs: 100, low: BusAddress.picL.rawValue, roll: &roll)
+            }
+        }
+        #expect(simSeq.sent.isEmpty)
+    }
+
+    @Test func calibLedsRejectsOverflowWithoutTrapping() throws {
+        #expect(throws: ScanError.self) { _ = try Calib.leds([256, 0, 0, 0]) }
+        #expect(throws: ScanError.self) { _ = try Calib.leds([0, 300, 0, 0]) }
+        #expect(throws: ScanError.self) { _ = try Calib.leds([1, 2, 3]) }
+        let ok = try Calib.leds([1, 2, 3, 4])
+        #expect(ok == LedValues(r: 1, g: 2, b: 3, ir: 4))
+    }
+
+    @Test func calibReuseFallsBackOnParamError() throws {
+        let dir2233 = repoRoot.appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        let sim = SimLink()
+        let session = try SessionOps.setupSession(sim, eeprom: eeprom, base: 16, ir: true, timeoutMs: 100, out: { _ in })
+
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-cal-reuse-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: tmpDir) }
+        try FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+
+        let lp = Int(session.st.reg5 - session.st.reg4)
+        let now = Int64(Date().timeIntervalSince1970)
+        // cur[0] = 200 is valid for CalCache (<= 255) but exceeds F-135 LED ceiling so Setup.leds throws ScanError.param
+        let rec = CalRecord(
+            serial: eeprom.serial,
+            offset: UInt32(session.offset),
+            film: .c41,
+            when: now,
+            whenFull: now,
+            gain: [13, 13, 13],
+            off: [0, 0, 0],
+            cur: [200, 1, 1, 1],
+            duty: [100, 100, 100, 100],
+            linePx: lp,
+            linesDark: 128,
+            linesBright: 128,
+            dark: [Double](repeating: 300.0, count: LightCal.nch * lp),
+            bright: [Double](repeating: 60000.0, count: LightCal.nch * lp)
+        )
+        let path = try #require(CalCache.path(dir: tmpDir, film: .c41, base: session.base, ir: session.ir))
+        try CalCache.save(rec, to: path)
+
+        // Full calibration probeRead will hit noDevice instead of returning a reuse ScanError.param
+        sim.imageQueue = [.failure(ScanError.noDevice)]
+        var logs: [String] = []
+        #expect(throws: ScanError.noDevice) {
+            _ = try Calib.scanCalibrateWithStop(
+                sim,
+                session: session,
+                timeoutMs: 100,
+                eepromDir: tmpDir,
+                film: .c41,
+                force: false,
+                stop: AtomicFlag(false),
+                out: { logs.append($0) }
+            )
+        }
+        #expect(logs.contains { $0.contains("saved calibration rejected") })
+    }
 }

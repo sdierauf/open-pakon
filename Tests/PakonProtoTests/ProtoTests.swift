@@ -353,4 +353,171 @@ struct ProtoTests {
         #expect(LightCal.dutySettled(ch: LightCal.chR, duty: 800, peak: 63968, period: 1858))
         #expect(!LightCal.dutySettled(ch: LightCal.chR, duty: 800, peak: 65100, period: 1858))
     }
+
+    @Test func frameAllowlistAndSafetyRules() throws {
+        // Operational addresses
+        for a in [BusAddress.host, .picL, .picM, .picLPlus, .picMPlus] {
+            #expect(a.isOperational)
+            #expect(!a.isBootloader)
+        }
+        for a in [BusAddress.bootPicL, .bootPicM, .bootPicLPlus, .bootPicMPlus] {
+            #expect(!a.isOperational)
+            #expect(a.isBootloader)
+        }
+
+        // Outbound packet types
+        for t in [PacketType.read, .write, .readStatus, .command] {
+            #expect(t.isHostOutbound)
+        }
+        #expect(!PacketType.response.isHostOutbound)
+
+        // Frame.isSafeOutbound
+        let goodWrite = try Frame(type: .write, data: [BusAddress.picL.rawValue, 0x01, 0x80, 0x01])
+        #expect(goodWrite.isSafeOutbound(allowBootloaderProbe: false))
+        #expect(goodWrite.isSafeOutbound(allowBootloaderProbe: true))
+
+        let bootProbe = try Frame(type: .command, data: [BusAddress.bootPicL.rawValue, 0x00, 0x00])
+        #expect(!bootProbe.isSafeOutbound(allowBootloaderProbe: false))
+        #expect(bootProbe.isSafeOutbound(allowBootloaderProbe: true))
+
+        let bootCmd = try Frame(type: .command, data: [BusAddress.bootPicL.rawValue, 0x00, 0x0C])
+        #expect(!bootCmd.isSafeOutbound(allowBootloaderProbe: false))
+        #expect(!bootCmd.isSafeOutbound(allowBootloaderProbe: true))
+
+        for badAddr: UInt8 in [0xA2, 0xA4, 0x55, 0x28] {
+            let f = try Frame(type: .write, data: [badAddr, 0x01, 0x00, 0x00])
+            #expect(!f.isSafeOutbound(allowBootloaderProbe: false))
+            #expect(!f.isSafeOutbound(allowBootloaderProbe: true))
+        }
+
+        let resp = try Frame(type: .response, data: [BusAddress.picL.rawValue, 0x00])
+        #expect(!resp.isSafeOutbound(allowBootloaderProbe: false))
+        #expect(!resp.isSafeOutbound(allowBootloaderProbe: true))
+
+        let type0 = try Frame.parse([0x00, 0x03, 0x20, 0x00, 0x8A])
+        #expect(!type0.isSafeOutbound(allowBootloaderProbe: true))
+        let type5 = try Frame.parse([0x05, 0x03, 0x20, 0x00, 0x8A])
+        #expect(!type5.isSafeOutbound(allowBootloaderProbe: true))
+
+        // FrameSeq.checkSafe
+        for bad in [
+            try Frame(type: .write, data: [0xA2, 0x01, 0x00, 0x00]),
+            try Frame(type: .write, data: [0xA4, 0x01, 0x00, 0x00]),
+            try Frame(type: .command, data: [0x55, 0x00, 0x01]),
+            resp,
+            bootProbe,
+        ] {
+            var seq = FrameSeq()
+            if let pt = bad.packetType {
+                seq.push(pt, bad.data)
+                #expect(throws: SetupError.self) { try seq.checkSafe() }
+            }
+        }
+
+        // ScriptParser.isFrameSafe
+        #expect(!ScriptParser.isFrameSafe([0x02, 0x04, 0xA2, 0x01, 0x00, 0x00]))
+        #expect(!ScriptParser.isFrameSafe([0x02, 0x04, 0xA4, 0x01, 0x00, 0x00]))
+        #expect(!ScriptParser.isFrameSafe([0x02, 0x04, 0x55, 0x01, 0x00, 0x00]))
+        #expect(!ScriptParser.isFrameSafe([0x00, 0x03, 0x20, 0x00, 0x8A]))
+        #expect(!ScriptParser.isFrameSafe([0x05, 0x03, 0x20, 0x00, 0x8A]))
+        #expect(!ScriptParser.isFrameSafe([0x07, 0x02, 0x20, 0x00]))
+        // Reject service-only DX pot writes (0x94 / 0x96) on LOW
+        #expect(!ScriptParser.isFrameSafe([0x02, 0x04, 0x20, 0x01, 0x94, 0x00]))
+        #expect(!ScriptParser.isFrameSafe([0x02, 0x04, 0x20, 0x01, 0x96, 0x00]))
+        #expect(!ScriptParser.isFrameSafe([0x02, 0x04, 0x40, 0x01, 0x94, 0x00]))
+        #expect(!ScriptParser.isFrameSafe([0x02, 0x04, 0x40, 0x01, 0x96, 0x00]))
+        // Still allow normal LOW write and bootloader presence probe
+        #expect(ScriptParser.isFrameSafe([0x02, 0x04, 0x20, 0x01, 0x80, 0x01]))
+        #expect(ScriptParser.isFrameSafe([0x04, 0x03, 0x22, 0x00, 0x00]))
+    }
+
+    @Test func setupPixelWindowBounds() throws {
+        // Boundary valid offsets
+        _ = try Setup.scanMode(model: .f135, base: 4, ir: false, eepromOffset: 3)
+        _ = try Setup.scanMode(model: .f135, base: 4, ir: false, eepromOffset: 60)
+        _ = try Setup.scanMode(model: .f135, base: 16, ir: false, eepromOffset: 6)
+        _ = try Setup.scanMode(model: .f135, base: 16, ir: false, eepromOffset: 120)
+
+        // Out-of-bounds and overflow offsets
+        for bad: UInt16 in [0, 2, 61, 1000, UInt16.max] {
+            #expect(throws: SetupError.self) {
+                try Setup.scanMode(model: .f135, base: 4, ir: false, eepromOffset: bad)
+            }
+        }
+        for bad: UInt16 in [0, 5, 121, 2000, UInt16.max] {
+            #expect(throws: SetupError.self) {
+                try Setup.scanMode(model: .f135, base: 16, ir: false, eepromOffset: bad)
+            }
+        }
+
+        // pixelWindow saturates instead of wrapping UInt16
+        #expect(Setup.pixelWindow(eepromOffset: UInt16.max, dualTap: false) == (6, UInt16.max))
+        #expect(Setup.pixelWindow(eepromOffset: UInt16.max, dualTap: true) == (3, UInt16.max))
+
+        // Setup.configure validates pixelStart / pixelEnd
+        var seq = FrameSeq()
+        var st = Setup.buildInit(&seq, low: BusAddress.picL.rawValue, scn: BusAddress.picM.rawValue, ledPeriod: PakonConstants.ledPeriodF135)
+        let badModes = [
+            ScanMode(trigger: 24, ir: false, dualTap: false, integration: 0x0FF0, pixelStart: 5, pixelEnd: 2040, low89: 0),
+            ScanMode(trigger: 24, ir: false, dualTap: true, integration: 0x0913, pixelStart: 2, pixelEnd: 1020, low89: 0),
+            ScanMode(trigger: 24, ir: false, dualTap: false, integration: 0x0FF0, pixelStart: 10, pixelEnd: 10, low89: 0),
+            ScanMode(trigger: 24, ir: false, dualTap: false, integration: 0x0FF0, pixelStart: 6, pixelEnd: 0x0849, low89: 0),
+            ScanMode(trigger: 24, ir: false, dualTap: true, integration: 0x0913, pixelStart: 3, pixelEnd: 0x0425, low89: 0),
+        ]
+        for m in badModes {
+            #expect(throws: SetupError.self) {
+                try Setup.configure(&seq, state: &st, mode: m)
+            }
+        }
+    }
+
+    @Test func calCacheRejectsCorruptRecords() throws {
+        let fixture = repoRoot.appendingPathComponent("test/fixtures/calibration-c.bin")
+        let baseData = try Data(contentsOf: fixture)
+        let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-calcache-bad-\(UUID().uuidString).bin")
+        defer { try? FileManager.default.removeItem(at: tmp) }
+
+        func loadMutated(_ mutate: (inout Data) -> Void) throws -> CalRecord? {
+            var d = baseData
+            mutate(&d)
+            try d.write(to: tmp)
+            return CalCache.load(from: tmp, serial: 3054, offset: 43, film: .slide, linePx: 5)
+        }
+        func writeI32(_ d: inout Data, at off: Int, _ val: Int32) {
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { d.replaceSubrange(off..<(off + 4), with: $0) }
+        }
+        func writeU32(_ d: inout Data, at off: Int, _ val: UInt32) {
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { d.replaceSubrange(off..<(off + 4), with: $0) }
+        }
+        func writeI64(_ d: inout Data, at off: Int, _ val: Int64) {
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { d.replaceSubrange(off..<(off + 8), with: $0) }
+        }
+        func writeDouble(_ d: inout Data, at off: Int, _ val: Double) {
+            var le = val.bitPattern.littleEndian
+            withUnsafeBytes(of: &le) { d.replaceSubrange(off..<(off + 8), with: $0) }
+        }
+
+        // Field offsets in PKCAL001:
+        // 0..8 magic, 8..12 bom, 12..16 serial, 16..20 offset, 20..24 film,
+        // 24..32 when, 32..40 whenFull,
+        // 40..64 gain/off pairs (3 * 8 bytes),
+        // 64..96 cur/duty pairs (4 * 8 bytes),
+        // 96..104 linePx, 104..112 linesDark, 112..120 linesBright,
+        // 120.. dark (20 * 8 = 160 bytes), 280.. bright (160 bytes)
+        #expect(try loadMutated { writeI32(&$0, at: 40, 0x3F) } == nil)          // gain > 0x3E
+        #expect(try loadMutated { writeI32(&$0, at: 40, -1) } == nil)            // gain < 0
+        #expect(try loadMutated { writeI32(&$0, at: 44, -256) } == nil)          // off < -255
+        #expect(try loadMutated { writeI32(&$0, at: 44, 256) } == nil)           // off > 255
+        #expect(try loadMutated { writeU32(&$0, at: 64, 256) } == nil)           // cur > 255
+        #expect(try loadMutated { writeI32(&$0, at: 68, 0x10000) } == nil)       // duty > 0xFFFF
+        #expect(try loadMutated { writeI32(&$0, at: 68, -1) } == nil)            // duty < 0
+        #expect(try loadMutated { writeI64(&$0, at: 104, 0) } == nil)            // linesDark == 0
+        #expect(try loadMutated { writeI64(&$0, at: 112, 0) } == nil)            // linesBright == 0
+        #expect(try loadMutated { writeDouble(&$0, at: 120, .nan) } == nil)      // NaN in dark
+        #expect(try loadMutated { writeDouble(&$0, at: 280, .infinity) } == nil) // Inf in bright
+        #expect(try loadMutated { $0.append(0x00) } == nil)                      // trailing byte
+    }
 }
