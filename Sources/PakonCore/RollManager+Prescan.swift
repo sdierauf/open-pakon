@@ -26,8 +26,12 @@ extension RollManager {
 
         let tempDir = paths.tempDir
         let env = buildEnv()
-        let curFilm = film
-        let curFmt = format
+        let userSetFilm = userModifiedFilm
+        let userSetFmt = userModifiedFormat
+        let userSetEngine = userModifiedEngine
+        let fallbackFilm = film
+        let fallbackFmt = format
+        let defaultIce = settingsController.settings.lastIce
         let isPlanar = isPlanarRoll
         let t0 = Date()
         isRestoringEdits = true
@@ -56,20 +60,29 @@ extension RollManager {
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
         resetUndoHistory()
-        AppLogger.shared.info("prescan start url=\(url.lastPathComponent) planar=\(isPlanar) film=\(curFilm.name) format=\(curFmt.rawValue)", category: "image")
+        AppLogger.shared.info("prescan start url=\(url.lastPathComponent) planar=\(isPlanar) film=\(fallbackFilm.name) format=\(fallbackFmt.rawValue)", category: "image")
 
         let scStore = self.sidecarStore
         rollJobQueue.async { [weak self] in
             scStore.drain()
             AppPaths.clearTempDir(tempDir, full: true)
+            let resolved: ResolvedRawSidecarMetadata? = isPlanar
+                ? nil
+                : Self.resolveRawSidecarMetadata(url: url, sidecarStore: scStore)
+            let effectiveFilm = userSetFilm ? fallbackFilm : (resolved?.resolvedFilm ?? fallbackFilm)
+            let effectiveFmt = userSetFmt ? fallbackFmt : (resolved?.sideFmt ?? fallbackFmt)
             if !isPlanar {
-                scStore.writeSection(url, section: .film, value: curFilm.name)
-                scStore.writeSection(url, section: .format, value: curFmt.rawValue)
+                if userSetFilm || resolved?.sideFilm == nil {
+                    scStore.writeSection(url, section: .film, value: effectiveFilm.name)
+                }
+                if userSetFmt || resolved?.sideFmt == nil {
+                    scStore.writeSection(url, section: .format, value: effectiveFmt.rawValue)
+                }
             }
             do {
                 let m: RollMeta
                 if isPlanar {
-                    m = try PlanarFolder.assemblePlanarRoll(env: env, dir: url, film: curFilm, cancel: cancelFlag) { step, frac in
+                    m = try PlanarFolder.assemblePlanarRoll(env: env, dir: url, film: effectiveFilm, cancel: cancelFlag) { step, frac in
                         Task { @MainActor [weak self] in
                             guard let self, self.rollSessionGen == sessionGen else { return }
                             self.progressStep = step
@@ -77,7 +90,7 @@ extension RollManager {
                         }
                     }
                 } else {
-                    m = try RollEngine.prescan(env: env, rawURL: url, film: curFilm, format: curFmt, cancel: cancelFlag) { step, frac in
+                    m = try RollEngine.prescan(env: env, rawURL: url, film: effectiveFilm, format: effectiveFmt, cancel: cancelFlag) { step, frac in
                         Task { @MainActor [weak self] in
                             guard let self, self.rollSessionGen == sessionGen else { return }
                             self.progressStep = step
@@ -105,6 +118,17 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
+                    if let resolved {
+                        self.applyResolvedSidecarMetadata(
+                            resolved,
+                            respectCapturedFlags: true,
+                            userSetFilm: userSetFilm,
+                            userSetFormat: userSetFmt,
+                            userSetEngine: userSetEngine,
+                            defaultIce: defaultIce,
+                            applyEdits: savedEdits == nil
+                        )
+                    }
                     self.meta = m
                     self.previewStripImage = stripCG
                     self.boxes = initialBoxes

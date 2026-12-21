@@ -781,53 +781,91 @@ public final class RollManager: ObservableObject {
         let expectedURL = url
         let scStore = self.sidecarStore
         rollJobQueue.async { [weak self] in
-            _ = try? scStore.consolidate(url)
-            let snap = scStore.readSnapshot(for: url)
-            let sideFilm = snap.string(for: .film).flatMap(FilmKind.init(name:))
-            let flatFilm = (snap.dict(for: .flat)?["film"] as? String).flatMap(FilmKind.init(name:))
-            let classifiedFilm: FilmKind? = (sideFilm == nil && flatFilm == nil) ? FilmClassifier.inferFilmKindFromRaw(url) : nil
-            let resolvedFilm = sideFilm ?? flatFilm ?? classifiedFilm
-            let detectedFilm = flatFilm ?? classifiedFilm ?? sideFilm
-            let sideFmt = snap.string(for: .format).flatMap(FrameFormat.init(rawValue:))
-            let savedEdits: PersistedRollEdits? = snap.dict(for: .edits).flatMap { dict in
-                guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else { return nil }
-                return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
-            }
+            let resolved = Self.resolveRawSidecarMetadata(url: url, sidecarStore: scStore)
             Task { @MainActor [weak self] in
                 guard let self, self.rollSessionGen == sessionGen, self.openedURL == expectedURL else { return }
-                self.isApplyingInferredSelection = true
-                self.isRestoringEdits = true
-                defer {
-                    self.isApplyingInferredSelection = false
-                    self.isRestoringEdits = false
-                }
-                if let detectedFilm {
-                    self.inferredFilm = detectedFilm
-                }
-                if !self.userModifiedFilm, let resolvedFilm {
-                    self.film = resolvedFilm
-                    if resolvedFilm == .bw {
-                        self.useICE = false
-                    } else if resolvedFilm == .bwc41 {
-                        self.useICE = true
-                    } else {
-                        self.useICE = self.settingsController.settings.lastIce
-                    }
-                }
-                if !self.userModifiedFormat, let sideFmt {
-                    self.format = sideFmt
-                }
-                if let savedEdits {
-                    if !self.userModifiedEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
-                        self.engine = eng
-                    }
-                    self.colourLock = savedEdits.colourLock
-                    self.blackPoint = savedEdits.anchorBlackPoint
-                    self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
-                    self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
-                }
+                self.applyResolvedSidecarMetadata(resolved)
                 AppLogger.shared.info("openRaw \(url.lastPathComponent) film=\(self.film.name) inferred=\(self.inferredFilm?.name ?? "nil") format=\(self.format.rawValue)", category: "image")
             }
+        }
+    }
+
+    struct ResolvedRawSidecarMetadata: Sendable {
+        let sideFilm: FilmKind?
+        let flatFilm: FilmKind?
+        let classifiedFilm: FilmKind?
+        let resolvedFilm: FilmKind?
+        let detectedFilm: FilmKind?
+        let sideFmt: FrameFormat?
+        let savedEdits: PersistedRollEdits?
+    }
+
+    nonisolated static func resolveRawSidecarMetadata(
+        url: URL,
+        sidecarStore: SidecarStore
+    ) -> ResolvedRawSidecarMetadata {
+        _ = try? sidecarStore.consolidate(url)
+        let snap = sidecarStore.readSnapshot(for: url)
+        let sideFilm = snap.string(for: .film).flatMap(FilmKind.init(name:))
+        let flatFilm = (snap.dict(for: .flat)?["film"] as? String).flatMap(FilmKind.init(name:))
+        let classifiedFilm: FilmKind? = (sideFilm == nil && flatFilm == nil) ? FilmClassifier.inferFilmKindFromRaw(url) : nil
+        let resolvedFilm = sideFilm ?? flatFilm ?? classifiedFilm
+        let detectedFilm = flatFilm ?? classifiedFilm ?? sideFilm
+        let sideFmt = snap.string(for: .format).flatMap(FrameFormat.init(rawValue:))
+        let savedEdits = loadPersistedEdits(from: snap)
+        return ResolvedRawSidecarMetadata(
+            sideFilm: sideFilm,
+            flatFilm: flatFilm,
+            classifiedFilm: classifiedFilm,
+            resolvedFilm: resolvedFilm,
+            detectedFilm: detectedFilm,
+            sideFmt: sideFmt,
+            savedEdits: savedEdits
+        )
+    }
+
+    func applyResolvedSidecarMetadata(
+        _ resolved: ResolvedRawSidecarMetadata,
+        respectCapturedFlags: Bool = false,
+        userSetFilm: Bool = false,
+        userSetFormat: Bool = false,
+        userSetEngine: Bool = false,
+        defaultIce: Bool? = nil,
+        applyEdits: Bool = true
+    ) {
+        isApplyingInferredSelection = true
+        isRestoringEdits = true
+        defer {
+            isApplyingInferredSelection = false
+            isRestoringEdits = false
+        }
+        if let detectedFilm = resolved.detectedFilm {
+            self.inferredFilm = detectedFilm
+        }
+        let skipFilm = self.userModifiedFilm || (respectCapturedFlags && userSetFilm)
+        if !skipFilm, let resolvedFilm = resolved.resolvedFilm {
+            self.film = resolvedFilm
+            if resolvedFilm == .bw {
+                self.useICE = false
+            } else if resolvedFilm == .bwc41 {
+                self.useICE = true
+            } else {
+                self.useICE = defaultIce ?? self.settingsController.settings.lastIce
+            }
+        }
+        let skipFormat = self.userModifiedFormat || (respectCapturedFlags && userSetFormat)
+        if !skipFormat, let sideFmt = resolved.sideFmt {
+            self.format = sideFmt
+        }
+        if applyEdits, let savedEdits = resolved.savedEdits {
+            let skipEngine = self.userModifiedEngine || (respectCapturedFlags && userSetEngine)
+            if !skipEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
+                self.engine = eng
+            }
+            self.colourLock = savedEdits.colourLock
+            self.blackPoint = savedEdits.anchorBlackPoint
+            self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
+            self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
         }
     }
 
