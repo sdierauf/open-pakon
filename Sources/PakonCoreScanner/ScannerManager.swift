@@ -5,9 +5,7 @@ import Combine
 import PakonProto
 import PakonUSB
 import PakonScan
-import PakonSidecar
 import PakonImageCore
-import PakonImageOutput
 import PakonImageLive
 import PakonCoreBase
 

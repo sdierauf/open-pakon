@@ -3,6 +3,7 @@ import PakonProto
 import PakonSidecar
 import PakonImageCore
 import PakonImageDecode
+import PakonImageClean
 
 public enum FilmClassifier {
     private static func sampleRowIndices(_ total: Int) -> [Int] {

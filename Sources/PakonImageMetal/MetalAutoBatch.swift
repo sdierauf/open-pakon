@@ -1,11 +1,6 @@
 import Foundation
-import Accelerate
 import Metal
 import PakonImageCore
-
-#if canImport(CoreML)
-import CoreML
-#endif
 
 public struct MetalBatchFrameMetrics: Equatable, Sendable {
     public var rows: Int
@@ -222,23 +217,45 @@ public final class MetalAutoBatch: @unchecked Sendable {
     private var cachedHistBuf: MTLBuffer?
     private var cachedPartialBuf: MTLBuffer?
 
+    public enum ForcedBackend: Sendable {
+        case auto
+        case metal4
+        case metal3
+        case cpu
+    }
+
     public let activeBackendName: String
 
-    private init() {
-        if let device = MTLCreateSystemDefaultDevice() {
-            if #available(macOS 26.0, *), device.supportsFamily(.metal4), let m4 = Metal4Context(device: device) {
+    private convenience init() {
+        self.init(forceBackend: .auto)
+    }
+
+    public init(forceBackend: ForcedBackend = .auto) {
+        if forceBackend != .cpu, let device = MetalEngine.shared?.device ?? MTLCreateSystemDefaultDevice() {
+            if (forceBackend == .auto || forceBackend == .metal4),
+               #available(macOS 26.0, *), device.supportsFamily(.metal4), let m4 = Metal4Context(device: device) {
                 self.backend = .metal4(m4)
                 self.activeBackendName = "Metal 4 (\(device.name))"
                 return
             }
-            if let m3 = Metal3Context(device: device) {
+            if (forceBackend == .auto || forceBackend == .metal3),
+               let m3 = Metal3Context(device: device) {
                 self.backend = .metal3(m3)
                 self.activeBackendName = "Metal 3 (\(device.name))"
                 return
             }
         }
         self.backend = .cpu
-        self.activeBackendName = "Accelerate/CPU"
+        self.activeBackendName = "CPU"
+    }
+
+    public func purgeBuffers() {
+        dispatchLock.lock()
+        cachedPixelBuf = nil
+        cachedUniformBuf = nil
+        cachedHistBuf = nil
+        cachedPartialBuf = nil
+        dispatchLock.unlock()
     }
 
     /// Analyze a batch of frames using Tier 1 (Metal 4) -> Tier 2 (Metal 3) -> Tier 3 (Accelerate/CPU).
@@ -283,25 +300,9 @@ public final class MetalAutoBatch: @unchecked Sendable {
         return metrics
     }
 
-    /// Optional `MLTensor`-backed batch normalization helper with Accelerate fallback.
+    /// Pure-Swift batch z-score normalization helper (replaces CoreML/vDSP for ~36 floats).
     public static func batchNormalizeMeanLumaMLTensor(_ lumas: [Float]) async -> [Float] {
-        guard !lumas.isEmpty else { return [] }
-        guard lumas.count > 1 else { return [0.0] }
-        #if canImport(CoreML)
-        if #available(macOS 26.0, *) {
-            let tensor = MLTensor(shape: [lumas.count], scalars: lumas, scalarType: Float.self)
-            let mean = tensor.mean()
-            let centered = tensor - mean
-            let variance = (centered * centered).mean()
-            let std = (variance + Float(1e-6)).squareRoot()
-            let norm = centered / std
-            let out = await norm.shapedArray(of: Float.self).scalars
-            if out.count == lumas.count && out.allSatisfy(\.isFinite) {
-                return out
-            }
-        }
-        #endif
-        return batchNormalizeAccelerate(lumas)
+        batchNormalizePureSwift(lumas)
     }
 
     /// Deterministic Accelerate/CPU reference analyzer guaranteeing parity with GPU backends.
@@ -762,24 +763,22 @@ public final class MetalAutoBatch: @unchecked Sendable {
         for i in metrics.indices { metrics[i].normalizedMeanLuma = 0 }
         guard validIndices.count > 1 else { return }
         let lumas = validIndices.map { metrics[$0].meanLab.x * 0.01 }
-        let norm = Self.batchNormalizeAccelerate(lumas)
+        let norm = Self.batchNormalizePureSwift(lumas)
         for (k, idx) in validIndices.enumerated() {
             metrics[idx].normalizedMeanLuma = norm[k]
         }
     }
 
-    private static func batchNormalizeAccelerate(_ values: [Float]) -> [Float] {
+    private static func batchNormalizePureSwift(_ values: [Float]) -> [Float] {
         guard values.count > 1 else { return values.isEmpty ? [] : [0] }
-        var mean: Float = 0
-        var std: Float = 0
-        vDSP_normalize(values, 1, nil, 1, &mean, &std, vDSP_Length(values.count))
-        let denom = sqrtf(std * std + 1e-6)
-        var out = [Float](repeating: 0, count: values.count)
-        var negMean = -mean
-        var invDenom = 1.0 / denom
-        vDSP_vsadd(values, 1, &negMean, &out, 1, vDSP_Length(values.count))
-        vDSP_vsmul(out, 1, &invDenom, &out, 1, vDSP_Length(values.count))
-        return out
+        let n = Float(values.count)
+        let mean = values.reduce(0, +) / n
+        let variance = values.reduce(Float(0)) { acc, v in
+            let d = v - mean
+            return acc + d * d
+        } / n
+        let invDenom = 1.0 / (variance + 1e-6).squareRoot()
+        return values.map { ($0 - mean) * invDenom }
     }
 
     // MARK: - MSL Kernel (Shared across Metal 4 & Metal 3)

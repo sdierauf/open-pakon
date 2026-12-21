@@ -207,20 +207,9 @@ extension RollManager {
 
                 guard counter.current() == gen else { return }
 
-                // WS-4: Metal 4 / Metal 3 / Accelerate batch metrics for rolls of 4+ frames
-                var metalBackendNote: String? = nil
-                if analyzedEntries.count >= 4 {
-                    let batchMetrics = MetalAutoBatch.shared.analyzeBatch(analyzedEntries.map(\.image))
-                    if let firstBackend = batchMetrics.first?.backendName {
-                        metalBackendNote = firstBackend
-                        let avgClipW = batchMetrics.reduce(0.0) { $0 + Double($1.clippedWhiteRatio) } / Double(max(1, batchMetrics.count))
-                        let avgClipB = batchMetrics.reduce(0.0) { $0 + Double($1.clippedBlackRatio) } / Double(max(1, batchMetrics.count))
-                        AppLogger.shared.info(
-                            String(format: "MetalAutoBatch backend=%@ frames=%d avgClipW=%.3f avgClipB=%.3f", firstBackend, batchMetrics.count, avgClipW, avgClipB),
-                            category: "image"
-                        )
-                    }
-                }
+                // Skip wasted discard-all GPU upload in MetalAutoBatch during auto-grade;
+                // batch metrics are reserved for explicit benchmark/telemetry paths.
+                let metalBackendNote: String? = nil
 
                 let frameInputs: [AutoGrade.FrameInputV2] = analyzedEntries.map { entry in
                     AutoGrade.FrameInputV2(

@@ -67,8 +67,6 @@ let package = Package(
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Metal"),
-                .linkedFramework("CoreML"),
-                .linkedFramework("Accelerate"),
             ]
         ),
         .target(
@@ -128,7 +126,7 @@ let package = Package(
         ),
         .target(
             name: "PakonImageClean",
-            dependencies: ["PakonProto", "PakonSidecar", "PakonImageCore", "PakonImageMetal", "PakonImageDecode"],
+            dependencies: ["PakonImageCore", "PakonImageMetal"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
@@ -173,9 +171,7 @@ let package = Package(
                 "PakonProto",
                 "PakonUSB",
                 "PakonScan",
-                "PakonSidecar",
                 "PakonImageCore",
-                "PakonImageOutput",
                 "PakonImageLive",
                 "PakonCoreBase",
             ],
