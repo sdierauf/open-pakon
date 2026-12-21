@@ -7,7 +7,7 @@ on:
 
 jobs:
   test-and-bundle:
-    runs-on: macos-15
+    runs-on: xcode-27
     steps:
       - uses: actions/checkout@v7
       - name: Run Swift test suite
