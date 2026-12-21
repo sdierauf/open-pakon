@@ -501,6 +501,41 @@ struct AppTests {
         #expect(edit.adjust.saturation == 1)
         #expect(AdjustShortcut.applyKey("h", to: &edit))
         #expect(edit.adjust.saturation == 0)
+        #expect(AdjustShortcut.applyKey("o", to: &edit))
+        #expect(edit.adjust.lights == 25)
+        #expect(AdjustShortcut.applyKey("l", to: &edit))
+        #expect(edit.adjust.lights == 0)
+        #expect(AdjustShortcut.applyKey("p", to: &edit))
+        #expect(edit.adjust.darks == 25)
+        #expect(AdjustShortcut.applyKey(";", to: &edit))
+        #expect(edit.adjust.darks == 0)
+
+        // Color zone routing for RGB shortcuts
+        #expect(AdjustShortcut.applyKey("q", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightRed == 25 && edit.adjust.red == 0)
+        #expect(AdjustShortcut.applyKey("a", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightRed == 0)
+        #expect(AdjustShortcut.applyKey("w", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightGreen == 25)
+        #expect(AdjustShortcut.applyKey("s", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightGreen == 0)
+        #expect(AdjustShortcut.applyKey("e", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightBlue == 25)
+        #expect(AdjustShortcut.applyKey("d", to: &edit, colorZone: .highlights))
+        #expect(edit.adjust.highlightBlue == 0)
+
+        #expect(AdjustShortcut.applyKey("q", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowRed == 25 && edit.adjust.red == 0)
+        #expect(AdjustShortcut.applyKey("a", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowRed == 0)
+        #expect(AdjustShortcut.applyKey("w", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowGreen == 25)
+        #expect(AdjustShortcut.applyKey("s", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowGreen == 0)
+        #expect(AdjustShortcut.applyKey("e", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowBlue == 25)
+        #expect(AdjustShortcut.applyKey("d", to: &edit, colorZone: .shadows))
+        #expect(edit.adjust.shadowBlue == 0)
 
         #expect(AdjustShortcut.applyKey("[", to: &edit))
         #expect(edit.orient.rotate == 270)
@@ -518,6 +553,18 @@ struct AppTests {
         edit.adjust.red = -500
         #expect(AdjustShortcut.applyKey("A", to: &edit))
         #expect(edit.adjust.red == -500)
+        edit.adjust.lights = 500
+        #expect(AdjustShortcut.applyKey("O", to: &edit))
+        #expect(edit.adjust.lights == 500)
+        edit.adjust.lights = -500
+        #expect(AdjustShortcut.applyKey("L", to: &edit))
+        #expect(edit.adjust.lights == -500)
+        edit.adjust.darks = 500
+        #expect(AdjustShortcut.applyKey("P", to: &edit))
+        #expect(edit.adjust.darks == 500)
+        edit.adjust.darks = -500
+        #expect(AdjustShortcut.applyKey(";", to: &edit))
+        #expect(edit.adjust.darks == -500)
         edit.adjust.saturation = -5
         #expect(AdjustShortcut.applyKey("H", to: &edit))
         #expect(edit.adjust.saturation == -5)

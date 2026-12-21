@@ -145,19 +145,20 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
-- **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider. On a QWERTY keyboard, the **upper row (`Q W E R T Y`) always increases (`+`, slider right)** and the **lower row (`A S D F G H`) always decreases (`−`, slider left)**; every row displays `(lower/upper)` to match left-to-right labels:
+- **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider. On a QWERTY keyboard, the **upper row (`Q W E R T Y O P`) always increases (`+`, slider right)** and the **lower row (`A S D F G H L ;`) always decreases (`−`, slider left)**; every row displays `(lower/upper)` to match left-to-right labels:
   - **Auto (`⇧A` / `⌥⌘A`):** Click **Auto** in the **Adjustments** header to grade selected frames using the active lab profile configured in **Settings → Auto Grade** (or **Roll → Auto Grade Flavor**; defaults to **`Pakon`**, tuned as a clean, punchy modern lab standard alongside **`Frontier`**, **`Noritsu`**, **`NLP`**, and **`Carmencita`**). Auto Grade runs a **scene understanding** pass (distinguishing bright cloud/snow scenes, backlit silhouettes, low-key shadow frames, flat hazy frames, and standard scenes), protects bright neutral whites and sky hues from pulling midtones dark or magenta, solves **Lights**, **Darks**, and **Highlight/Shadow color balance** alongside global WB/density/contrast/saturation, remains idempotent on repeat clicks, preserves **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commits as a single `⌘Z` undo step.
-  - **Color Balance Zone Tabs (`Global` | `Highlights` | `Shadows`):** Switch between global, highlight, and shadow color balance on the 3 RGB sliders. A small indicator dot marks zones with active offsets; double-click a zone tab to reset that zone.
-  - **CYAN – RED** (`a` / `q` in `Global`)
-  - **MAGENTA – GREEN** (`s` / `w` in `Global`)
-  - **YELLOW – BLUE** (`d` / `e` in `Global`)
-  - **DENSITY** (`f` / `r`)
-  - **LIGHTS** (independent highlight density)
-  - **DARKS** (independent shadow density)
-  - **CONTRAST** (`g` / `t`)
-  - **SATURATION** (`h` / `y`)
-  - **SHARPNESS** (`0…100`)
-  - **B&W TONE** *(B&W rolls only)*: `None`, `Warm`, `Cold`, `Sepia`
+  - **Color Balance (`Global` | `Highlights` | `Shadows`):** Framed visually above **Tone & Detail** so it is clear that the zone tabs scope only the 3 RGB sliders inside it. A small indicator dot marks zones with active offsets; double-click a zone tab to reset that zone. Keyboard shortcuts `a/q`, `s/w`, `d/e` adjust whichever color zone is currently active:
+    - **CYAN – RED** (`a` / `q`)
+    - **MAGENTA – GREEN** (`s` / `w`)
+    - **YELLOW – BLUE** (`d` / `e`)
+  - **Tone & Detail:**
+    - **DENSITY** (`f` / `r`)
+    - **LIGHTS** (`l` / `o` — independent highlight density)
+    - **DARKS** (`;` / `p` — independent shadow density)
+    - **CONTRAST** (`g` / `t`)
+    - **SATURATION** (`h` / `y`)
+    - **SHARPNESS** (`0…100`)
+    - **B&W TONE** *(B&W rolls only)*: `None`, `Warm`, `Cold`, `Sepia`
 - **Orientation & Frame Options:** `↺ −90°` (`[`), `↻ +90°` (`]`), `Flip H` (`m`), `Flip V` (`v`), **Skip frame on export (`X`)**, and **Reset Selected Frame(s)**.
 - **Roll Settings (`ENTIRE ROLL`):**
   - **Colour Engine:** Switch between **PSI 3**, **PSI 3 Premium**, and **PSI 2.4** (65³ CMM + EBP).
@@ -269,10 +270,12 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | `Z` | Toggle 100% Loupe (1-Up) |
 | `I` | Toggle WB Dropper (1-Up) |
 | `X` | Toggle Skip frame on export |
-| `A` / `Q` | Cyan – Red (`a` −2.5 Cyan / `q` +2.5 Red UI; ±25 internal) |
-| `S` / `W` | Magenta – Green (`s` −2.5 Magenta / `w` +2.5 Green UI; ±25 internal) |
-| `D` / `E` | Yellow – Blue (`d` −2.5 Yellow / `e` +2.5 Blue UI; ±25 internal) |
+| `A` / `Q` | Cyan – Red for active Color Balance zone (`a` −2.5 Cyan / `q` +2.5 Red UI; ±25 internal) |
+| `S` / `W` | Magenta – Green for active Color Balance zone (`s` −2.5 Magenta / `w` +2.5 Green UI; ±25 internal) |
+| `D` / `E` | Yellow – Blue for active Color Balance zone (`d` −2.5 Yellow / `e` +2.5 Blue UI; ±25 internal) |
 | `F` / `R` | Density (`f` −2.5 / `r` +2.5 UI; ±25 internal) |
+| `L` / `O` | Lights (`l` −2.5 / `o` +2.5 UI; ±25 internal) |
+| `;` / `P` | Darks (`;` −2.5 / `p` +2.5 UI; ±25 internal) |
 | `G` / `T` | Contrast (`g` −2.5 / `t` +2.5 UI; ±25 internal) |
 | `H` / `Y` | Saturation (`h` −1 / `y` +1) |
 | `[` / `]` | Rotate −90° / +90° |
