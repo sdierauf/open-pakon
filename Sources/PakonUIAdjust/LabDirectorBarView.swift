@@ -77,13 +77,26 @@ public struct LabDirectorBarView: View {
                 Spacer(minLength: 8)
 
                 if autoGrade.isRunningLabDirector {
+                    let progressLabel: String = {
+                        if autoGrade.labDirectorTotalCount > 1 {
+                            if let active = autoGrade.labDirectorActiveFrameNumber {
+                                return "Directing #\(active) (\(autoGrade.labDirectorCompletedCount)/\(autoGrade.labDirectorTotalCount))…"
+                            }
+                            return "Frame \(autoGrade.labDirectorCompletedCount)/\(autoGrade.labDirectorTotalCount)"
+                        }
+                        return "Directing…"
+                    }()
                     HStack(spacing: 4) {
                         ProgressView()
                             .controlSize(.mini)
-                        Text("Directing…")
+                        Text(progressLabel)
                             .font(.system(size: 9.5, weight: .semibold, design: .monospaced))
                             .foregroundColor(palette.ink)
+                            .lineLimit(1)
                     }
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(progressLabel)
+                    .layoutPriority(1)
                 }
 
                 if autoGrade.hasLabDirectorCompare {
@@ -95,6 +108,8 @@ public struct LabDirectorBarView: View {
                         Text(isBefore ? "Showing Before (\\)" : "Before / After (\\)")
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                             .foregroundColor(isBefore ? palette.accentInk : palette.ink)
+                            .lineLimit(1)
+                            .fixedSize()
                             .padding(.horizontal, 7)
                             .padding(.vertical, 3)
                             .background(isBefore ? palette.accent : palette.surface)
@@ -102,6 +117,7 @@ public struct LabDirectorBarView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
+                    .layoutPriority(1)
                     .accessibilityLabel(isBefore ? "Showing before Lab Director grade" : "Toggle before and after Lab Director grade")
                     .accessibilityAddTraits(isBefore ? .isSelected : [])
                     .help("Toggle Before / After Lab Director (\\)")
@@ -152,12 +168,28 @@ public struct LabDirectorBarView: View {
                         onDismissFocus?()
                     }
 
-                BrutalButton(
-                    autoGrade.isRunningLabDirector ? "Running…" : "Submit",
-                    kind: .primary,
-                    disabled: autoGrade.isRunningLabDirector || trimmedPrompt.isEmpty
-                ) {
-                    submitCurrentPrompt()
+                if autoGrade.isRunningLabDirector {
+                    BrutalButton(
+                        "Cancel",
+                        kind: .danger,
+                        disabled: false
+                    ) {
+                        roll.cancelLabDirector()
+                        promptFocused = false
+                        onDismissFocus?()
+                    }
+                    .accessibilityLabel("Cancel Lab Director")
+                    .help("Cancel in-progress Lab Director run (keeps completed frames)")
+                    .layoutPriority(1)
+                } else {
+                    BrutalButton(
+                        "Submit",
+                        kind: .primary,
+                        disabled: trimmedPrompt.isEmpty
+                    ) {
+                        submitCurrentPrompt()
+                    }
+                    .accessibilityLabel("Submit Lab Director prompt")
                 }
             }
 
@@ -231,6 +263,8 @@ public struct LabDirectorBarView: View {
                             .padding(.vertical, 2)
                             .background(palette.surface2)
                             .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
+                            .opacity(autoGrade.isRunningLabDirector ? 0.5 : 1.0)
+                            .disabled(autoGrade.isRunningLabDirector)
                             .help("Undo last Lab Director grade")
                         }
                     }

@@ -35,6 +35,12 @@ public protocol LabDirectorSessionClient: Sendable {
         contactSheetImage: CGImage?,
         enableAppleIntelligence: Bool
     ) async -> AutoGrade.DirectorRollDirective
+    func directFrame(
+        prompt: String,
+        frameContext: AutoGrade.FrameDirectorContext,
+        frameImage: CGImage?,
+        enableAppleIntelligence: Bool
+    ) async -> AutoGrade.DirectorFrameResult
 }
 
 public struct LiveVisionSemanticsProvider: VisionSemanticsProviding {
@@ -90,6 +96,19 @@ public struct LiveLabDirectorClient: LabDirectorSessionClient {
             enableAppleIntelligence: enableAppleIntelligence
         )
     }
+    public func directFrame(
+        prompt: String,
+        frameContext: AutoGrade.FrameDirectorContext,
+        frameImage: CGImage?,
+        enableAppleIntelligence: Bool
+    ) async -> AutoGrade.DirectorFrameResult {
+        await LabDirector.directFrame(
+            prompt: prompt,
+            frameContext: frameContext,
+            frameImage: frameImage,
+            enableAppleIntelligence: enableAppleIntelligence
+        )
+    }
 }
 
 public struct AutoGradeServices: Sendable {
@@ -137,6 +156,9 @@ public final class AutoGradeStore: ObservableObject {
     @Published public var labDirectorBarVisible: Bool = false
     @Published public var labDirectorPrompt: String = ""
     @Published public var isRunningLabDirector: Bool = false
+    @Published public var labDirectorCompletedCount: Int = 0
+    @Published public var labDirectorTotalCount: Int = 0
+    @Published public var labDirectorActiveFrameNumber: Int? = nil
     @Published public var lastLabDirectorNote: AutoGrade.LabDirectorNote? = nil
     @Published public var labDirectorAvailabilityText: String = ""
     @Published public var hasLabDirectorCompare: Bool = false
@@ -184,6 +206,9 @@ public final class AutoGradeStore: ObservableObject {
         showRingAroundSheet = false
         isGeneratingRingAround = false
         isRunningLabDirector = false
+        labDirectorCompletedCount = 0
+        labDirectorTotalCount = 0
+        labDirectorActiveFrameNumber = nil
         lastLabDirectorNote = nil
         hasLabDirectorCompare = false
         isShowingLabDirectorBefore = false

@@ -52,6 +52,7 @@ extension RollManager {
             adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
         }
         adjustUndoStack.append(snap)
+        adjustUndoEpoch &+= 1
         adjustRedoStack.removeAll()
         syncUndoAvailability()
     }
@@ -151,6 +152,7 @@ extension RollManager {
     }
 
     public func undoAdjust() {
+        cancelLabDirector()
         guard let snap = adjustUndoStack.popLast() else { return }
         clearLabDirectorCompare()
         lastNudgeUndoField = nil
@@ -166,6 +168,7 @@ extension RollManager {
     }
 
     public func redoAdjust() {
+        cancelLabDirector()
         guard let snap = adjustRedoStack.popLast() else { return }
         clearLabDirectorCompare()
         lastNudgeUndoField = nil

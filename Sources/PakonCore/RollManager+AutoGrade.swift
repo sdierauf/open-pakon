@@ -722,6 +722,32 @@ extension RollManager {
         if !labDirectorBeforeImages.isEmpty {
             labDirectorBeforeImages.removeAll()
         }
+        labDirectorCompareEpoch &+= 1
+    }
+
+    public func cancelLabDirector() {
+        guard autoGrade.isRunningLabDirector else { return }
+        _ = autoGrade.runtime.labDirectorGen.next()
+        let done = autoGrade.labDirectorCompletedCount
+        let total = autoGrade.labDirectorTotalCount
+        let prompt = autoGrade.labDirectorPrompt
+        let existingBadges = autoGrade.lastLabDirectorNote?.appliedDeltaBadges ?? []
+        let existingUsedAI = autoGrade.lastLabDirectorNote?.usedAppleIntelligence ?? false
+        let summary = total > 0 ? "Cancelled after \(done) / \(total) frames" : "Cancelled"
+        var rationale = autoGrade.lastLabDirectorNote?.rationale ?? []
+        if !rationale.contains(summary) {
+            rationale.insert(summary, at: 0)
+        }
+        autoGrade.isRunningLabDirector = false
+        autoGrade.labDirectorActiveFrameNumber = nil
+        autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
+            prompt: prompt,
+            summary: summary,
+            rationale: Array(rationale.prefix(6)),
+            appliedDeltaBadges: existingBadges,
+            usedAppleIntelligence: existingUsedAI
+        )
+        autoGrade.statusText = summary
     }
 
     public func submitLabDirectorPrompt(_ prompt: String? = nil) {
@@ -739,48 +765,418 @@ extension RollManager {
             avail,
             enabled: autoGrade.useLabDirector
         )
-        let targetIndices = labDirectorTargetIndices(for: trimmed)
-        let sampleImages = snapshotAdjustImagesForContactSheet(indices: targetIndices, maxFrames: 9)
-        let basePacket = buildRollContextPacket(targetIndices: targetIndices)
-        let sessionGen = rollSessionGen
-        let runtime = autoGrade.runtime
-        let gen = runtime.labDirectorGen.next()
 
-        if !useAppleIntelligence {
-            autoGrade.isRunningLabDirector = true
-            let packet = Self.enrichContextWithLiveTelemetry(basePacket, from: sampleImages)
-            let directive = labDirectorService.parseDeterministicDirective(prompt: trimmed, context: packet)
-            applyLabDirectorDirective(directive, prompt: trimmed)
+        let targetIndices = labDirectorTargetIndices(for: trimmed)
+        guard !targetIndices.isEmpty else {
+            _ = autoGrade.runtime.labDirectorGen.next()
             autoGrade.isRunningLabDirector = false
+            autoGrade.labDirectorCompletedCount = 0
+            autoGrade.labDirectorTotalCount = 0
+            autoGrade.labDirectorActiveFrameNumber = nil
+            autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
+                prompt: trimmed,
+                summary: "No frames available to direct.",
+                rationale: [],
+                appliedDeltaBadges: [],
+                usedAppleIntelligence: false
+            )
+            autoGrade.statusText = "No frames available to direct."
             return
         }
 
-        // Apple Intelligence path: compute live telemetry + fresh 3x3 contact sheet off the main thread.
+        // Snapshot before-state for Undo, Before/After compare, box identity, and manual-edit conflict detection.
+        var beforeImgs: [Int: CGImage] = [:]
+        beforeImgs.reserveCapacity(targetIndices.count)
+        var initialEdits: [Int: FrameEdit] = [:]
+        initialEdits.reserveCapacity(targetIndices.count)
+        var expectedBoxIDs: [Int: UUID] = [:]
+        expectedBoxIDs.reserveCapacity(targetIndices.count)
+        var sessionIDs: [Int: Int?] = [:]
+        var sceneSummaries: [Int: String?] = [:]
+        for idx in targetIndices {
+            if let img = adjustImages[idx] {
+                beforeImgs[idx] = img
+            }
+            initialEdits[idx] = frameEdits[idx]
+            if boxes.indices.contains(idx) {
+                expectedBoxIDs[idx] = boxes[idx].id
+            }
+            let diag = autoGrade.diagnoses[idx]
+            sessionIDs[idx] = diag?.sessionID
+            sceneSummaries[idx] = diag?.summary
+        }
+
+        let sampleImages = Self.evenlySampleImages(from: beforeImgs, targetIndices: targetIndices, maxFrames: 9)
+        let basePacket = buildRollContextPacket(targetIndices: targetIndices)
+        let isGrey = film.isGrey
+        let enableLabLookDNA = autoGrade.enableLabLookDNA
+        let sessionGen = rollSessionGen
+        let runtime = autoGrade.runtime
+        let gen = runtime.labDirectorGen.next()
+        let total = targetIndices.count
+
+        // Offline / deterministic path stays synchronous on @MainActor.
+        if !useAppleIntelligence {
+            let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
+            autoGrade.isRunningLabDirector = true
+            autoGrade.labDirectorCompletedCount = 0
+            autoGrade.labDirectorTotalCount = total
+            autoGrade.labDirectorActiveFrameNumber = targetIndices.first.map { $0 + 1 }
+
+            let enrichedRoll = Self.enrichContextWithLiveTelemetry(basePacket, from: sampleImages)
+            var edits = frameEdits
+            var editsChanged = false
+            var dirtyIndices: Set<Int> = []
+            var updatedBeforeImages: [Int: CGImage] = [:]
+            var appliedDirectives: [AutoGrade.DirectorRollDirective] = []
+            var firstStyleApplied = false
+            var lastAnchorBySession: [Int: String] = [:]
+            var lastUnclusteredAnchor: String? = nil
+
+            for (pos, idx) in targetIndices.enumerated() {
+                let telemetry = beforeImgs[idx].flatMap { Self.measureLiveFrameTelemetry(from: [$0]) }
+                let sid = sessionIDs[idx] ?? nil
+                let anchor = sid.flatMap { lastAnchorBySession[$0] } ?? (sid == nil ? lastUnclusteredAnchor : nil)
+                let fCtx = Self.makeFrameDirectorContext(
+                    frameIndex: idx,
+                    positionInBatch: pos + 1,
+                    totalTargets: total,
+                    currentAdjust: initialEdits[idx]?.adjust ?? edits[idx].adjust,
+                    sessionID: sid,
+                    sceneSummary: sceneSummaries[idx] ?? nil,
+                    telemetry: telemetry,
+                    previousFrameAnchor: anchor,
+                    rollContext: enrichedRoll
+                )
+                let framePacket = Self.framePacketForDeterministic(from: fCtx)
+                let directive = labDirectorService.parseDeterministicDirective(prompt: trimmed, context: framePacket)
+                let updatedAdjust = LabDirector.applyDirective(directive, to: fCtx.currentAdjust, isGrey: isGrey)
+
+                let old = edits[idx]
+                var next = old
+                next.adjust = updatedAdjust
+                if !isGrey {
+                    if let flavor = directive.suggestedFlavor, enableLabLookDNA {
+                        next.adjust.labLook = flavor.labLookKind
+                    }
+                } else {
+                    next.adjust.labLook = .none
+                }
+
+                if next != old {
+                    if !firstStyleApplied {
+                        if let flavor = directive.suggestedFlavor { autoGrade.flavor = flavor }
+                        if let mood = directive.suggestedMoodMode { autoGrade.moodMode = mood }
+                        if let bw = directive.suggestedBWGrade { autoGrade.bwGrade = bw }
+                        firstStyleApplied = true
+                    }
+                    edits[idx] = next
+                    editsChanged = true
+                    dirtyIndices.insert(idx)
+                    if let before = beforeImgs[idx] {
+                        updatedBeforeImages[idx] = before
+                    }
+                }
+                appliedDirectives.append(directive)
+                let frameResult = AutoGrade.DirectorFrameResult(
+                    frameIndex: idx,
+                    updatedAdjust: next.adjust,
+                    appliedDelta: directive,
+                    summary: directive.summary,
+                    usedAppleIntelligence: false,
+                    confidence: directive.confidence
+                )
+                let newAnchor = Self.formatFrameAnchor(frameNumber: idx + 1, result: frameResult)
+                if let sid {
+                    lastAnchorBySession[sid] = newAnchor
+                } else {
+                    lastUnclusteredAnchor = newAnchor
+                }
+            }
+
+            if showOriginal && editsChanged {
+                setShowOriginal(false)
+            }
+            if editsChanged {
+                if let preSnapshot {
+                    pushAdjustUndo(preSnapshot)
+                }
+                labDirectorCompareEpoch &+= 1
+                labDirectorBeforeImages = updatedBeforeImages
+                autoGrade.hasLabDirectorCompare = !updatedBeforeImages.isEmpty
+                autoGrade.isShowingLabDirectorBefore = false
+                frameEdits = edits
+                refreshEditedPreviews(editedIndices: dirtyIndices)
+            }
+
+            let finalSummary: String
+            let aggregated: AutoGrade.DirectorRollDirective
+            if total == 1, let single = appliedDirectives.first {
+                finalSummary = single.summary
+                aggregated = single
+            } else {
+                let changedCount = dirtyIndices.count
+                let baseSummary = appliedDirectives.first(where: { !$0.summary.isEmpty })?.summary ?? "Directed \(changedCount) / \(total) frames."
+                finalSummary = changedCount == 0 ? baseSummary : "Directed \(changedCount) / \(total) frames · \(baseSummary)"
+                let rationales = Self.collectUniqueRationales(from: appliedDirectives)
+                aggregated = Self.aggregateDirective(
+                    appliedDirectives,
+                    summary: finalSummary,
+                    rationale: rationales,
+                    usedAppleIntelligence: false
+                )
+            }
+
+            autoGrade.labDirectorCompletedCount = total
+            autoGrade.labDirectorActiveFrameNumber = nil
+            autoGrade.isRunningLabDirector = false
+            autoGrade.labDirectorAvailabilityText = Self.formatLabDirectorAvailability(
+                avail,
+                enabled: autoGrade.useLabDirector
+            )
+            autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
+                prompt: trimmed,
+                summary: finalSummary,
+                rationale: aggregated.rationale,
+                appliedDeltaBadges: LabDirectorTools.formatAppliedDeltaBadges(aggregated),
+                usedAppleIntelligence: false
+            )
+            autoGrade.statusText = finalSummary
+            return
+        }
+
+        // Apple Intelligence progressive per-frame path.
         autoGrade.isRunningLabDirector = true
+        autoGrade.labDirectorCompletedCount = 0
+        autoGrade.labDirectorTotalCount = total
+        autoGrade.labDirectorActiveFrameNumber = targetIndices.first.map { $0 + 1 }
         autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
             prompt: trimmed,
-            summary: "Consulting Apple Intelligence Lab Director…",
+            summary: total > 1
+                ? "Directing frame #\(targetIndices[0] + 1) (0/\(total) done)…"
+                : "Consulting Apple Intelligence Lab Director…",
             rationale: [],
             appliedDeltaBadges: [],
             usedAppleIntelligence: true
         )
 
         Task.detached(priority: .userInitiated) { [weak self] in
-            let packet = Self.enrichContextWithLiveTelemetry(basePacket, from: sampleImages)
-            let sheet = Self.composeContactSheet(from: sampleImages)
-            let directive = await labDirectorService.direct(
-                prompt: trimmed,
-                context: packet,
-                contactSheetImage: sheet,
-                enableAppleIntelligence: true
-            )
+            let enrichedRoll = Self.enrichContextWithLiveTelemetry(basePacket, from: sampleImages)
+            var lastAnchorBySession: [Int: String] = [:]
+            var lastUnclusteredAnchor: String? = nil
+
+            var batchUndoEpoch: UInt64? = nil
+            var batchCompareEpoch: UInt64? = nil
+            var firstStyleApplied = false
+            var appliedDirectives: [AutoGrade.DirectorRollDirective] = []
+            var changedCount = 0
+            var skippedManualCount = 0
+            var anyUsedAI = false
+
+            for (pos, idx) in targetIndices.enumerated() {
+                guard runtime.labDirectorGen.current() == gen else { return }
+
+                let rawBefore = beforeImgs[idx]
+                let telemetry = rawBefore.flatMap { Self.measureLiveFrameTelemetry(from: [$0]) }
+                let visionImg = rawBefore.map { Self.resizeForVision($0, maxEdge: 512) }
+                let sid = sessionIDs[idx] ?? nil
+                let anchor = sid.flatMap { lastAnchorBySession[$0] } ?? (sid == nil ? lastUnclusteredAnchor : nil)
+                let initialAdj = initialEdits[idx]?.adjust ?? Adjust()
+                let fCtx = Self.makeFrameDirectorContext(
+                    frameIndex: idx,
+                    positionInBatch: pos + 1,
+                    totalTargets: total,
+                    currentAdjust: initialAdj,
+                    sessionID: sid,
+                    sceneSummary: sceneSummaries[idx] ?? nil,
+                    telemetry: telemetry,
+                    previousFrameAnchor: anchor,
+                    rollContext: enrichedRoll
+                )
+
+                let result = await labDirectorService.directFrame(
+                    prompt: trimmed,
+                    frameContext: fCtx,
+                    frameImage: visionImg,
+                    enableAppleIntelligence: true
+                )
+
+                guard runtime.labDirectorGen.current() == gen else { return }
+
+                let expectedUndoEpoch = batchUndoEpoch
+                let expectedCompareEpoch = batchCompareEpoch
+                let alreadyAppliedStyle = firstStyleApplied
+                let expectedBoxID = expectedBoxIDs[idx]
+                let outcome = await MainActor.run { [weak self] () -> (applied: Bool, changed: Bool, skippedManual: Bool, nextUndoEpoch: UInt64?, nextCompareEpoch: UInt64?, appliedStyle: Bool) in
+                    guard let self,
+                          self.rollSessionGen == sessionGen,
+                          runtime.labDirectorGen.current() == gen,
+                          self.frameEdits.indices.contains(idx) else {
+                        return (false, false, false, expectedUndoEpoch, expectedCompareEpoch, false)
+                    }
+
+                    if let expectedBoxID {
+                        guard self.boxes.indices.contains(idx), self.boxes[idx].id == expectedBoxID else {
+                            return (false, false, false, expectedUndoEpoch, expectedCompareEpoch, false)
+                        }
+                    }
+
+                    if let expectedInitial = initialEdits[idx], self.frameEdits[idx] != expectedInitial {
+                        return (false, false, true, expectedUndoEpoch, expectedCompareEpoch, false)
+                    }
+
+                    let old = self.frameEdits[idx]
+                    var next = old
+                    next.adjust = result.updatedAdjust
+                    if !isGrey {
+                        if let flavor = result.appliedDelta.suggestedFlavor, enableLabLookDNA {
+                            next.adjust.labLook = flavor.labLookKind
+                        }
+                    } else {
+                        next.adjust.labLook = .none
+                    }
+
+                    var didChange = false
+                    var nextUndoEpoch = expectedUndoEpoch
+                    var nextCompareEpoch = expectedCompareEpoch
+                    var didApplyStyle = false
+                    if next != old {
+                        didChange = true
+                        if expectedUndoEpoch == nil || self.adjustUndoEpoch != expectedUndoEpoch {
+                            if self.continuousEditDepth == 0 {
+                                self.pushAdjustUndo(self.currentAdjustSnapshot())
+                                nextUndoEpoch = self.adjustUndoEpoch
+                            }
+                        }
+                        if self.showOriginal {
+                            self.setShowOriginal(false)
+                        }
+                        if !alreadyAppliedStyle {
+                            if let flavor = result.appliedDelta.suggestedFlavor { self.autoGrade.flavor = flavor }
+                            if let mood = result.appliedDelta.suggestedMoodMode { self.autoGrade.moodMode = mood }
+                            if let bw = result.appliedDelta.suggestedBWGrade { self.autoGrade.bwGrade = bw }
+                            didApplyStyle = true
+                        }
+                        self.frameEdits[idx] = next
+                        if let before = beforeImgs[idx] {
+                            if expectedCompareEpoch == nil || self.labDirectorCompareEpoch != expectedCompareEpoch {
+                                self.labDirectorCompareEpoch &+= 1
+                                self.labDirectorBeforeImages = [idx: before]
+                                nextCompareEpoch = self.labDirectorCompareEpoch
+                            } else {
+                                self.labDirectorBeforeImages[idx] = before
+                            }
+                            self.autoGrade.hasLabDirectorCompare = true
+                            self.autoGrade.isShowingLabDirectorBefore = false
+                        }
+                        self.refreshEditedPreviews(editedIndices: [idx])
+                    }
+                    return (true, didChange, false, nextUndoEpoch, nextCompareEpoch, didApplyStyle)
+                }
+
+                guard runtime.labDirectorGen.current() == gen else { return }
+
+                batchUndoEpoch = outcome.nextUndoEpoch
+                batchCompareEpoch = outcome.nextCompareEpoch
+
+                if outcome.skippedManual {
+                    skippedManualCount += 1
+                } else if outcome.applied {
+                    appliedDirectives.append(result.appliedDelta)
+                    if result.usedAppleIntelligence {
+                        anyUsedAI = true
+                    }
+                    if outcome.changed {
+                        changedCount += 1
+                        if outcome.appliedStyle { firstStyleApplied = true }
+                        let newAnchor = Self.formatFrameAnchor(frameNumber: idx + 1, result: result)
+                        if let sid {
+                            lastAnchorBySession[sid] = newAnchor
+                        } else {
+                            lastUnclusteredAnchor = newAnchor
+                        }
+                    }
+                }
+
+                let done = pos + 1
+                let nextActive = done < total ? (targetIndices[done] + 1) : nil
+                let progAgg = Self.aggregateDirective(
+                    appliedDirectives,
+                    summary: result.summary,
+                    rationale: Self.collectUniqueRationales(from: appliedDirectives),
+                    usedAppleIntelligence: anyUsedAI
+                )
+                let progSummary: String
+                if let nextActive, total > 1 {
+                    progSummary = "Directed \(done)/\(total) · next #\(nextActive)…"
+                } else {
+                    progSummary = result.summary
+                }
+                let progNote = AutoGrade.LabDirectorNote(
+                    prompt: trimmed,
+                    summary: progSummary,
+                    rationale: progAgg.rationale,
+                    appliedDeltaBadges: LabDirectorTools.formatAppliedDeltaBadges(progAgg),
+                    usedAppleIntelligence: anyUsedAI
+                )
+                await MainActor.run { [weak self] in
+                    guard let self,
+                          self.rollSessionGen == sessionGen,
+                          runtime.labDirectorGen.current() == gen else { return }
+                    self.autoGrade.labDirectorCompletedCount = done
+                    self.autoGrade.labDirectorActiveFrameNumber = nextActive
+                    self.autoGrade.lastLabDirectorNote = progNote
+                }
+            }
+
+            let finalApplied = appliedDirectives
+            let finalChanged = changedCount
+            let finalSkipped = skippedManualCount
+            let finalUsedAI = anyUsedAI
 
             await MainActor.run { [weak self] in
                 guard let self,
                       self.rollSessionGen == sessionGen,
                       runtime.labDirectorGen.current() == gen else { return }
-                self.applyLabDirectorDirective(directive, prompt: trimmed)
+
                 self.autoGrade.isRunningLabDirector = false
+                self.autoGrade.labDirectorActiveFrameNumber = nil
+
+                var rationales = Self.collectUniqueRationales(from: finalApplied)
+                if finalSkipped > 0 {
+                    let msg = "Skipped \(finalSkipped) frame\(finalSkipped == 1 ? "" : "s") edited manually during batch."
+                    rationales.insert(msg, at: 0)
+                }
+
+                let finalSummary: String
+                if total == 1, let single = finalApplied.first {
+                    finalSummary = single.summary
+                } else if finalSkipped > 0 {
+                    finalSummary = "Directed \(finalChanged) / \(total) frames (\(finalSkipped) skipped — manual edit)."
+                } else if let firstNonEmpty = finalApplied.first(where: { !$0.summary.isEmpty })?.summary, finalChanged > 0 {
+                    finalSummary = "Directed \(finalChanged) / \(total) frames · \(firstNonEmpty)"
+                } else {
+                    finalSummary = "Directed \(finalChanged) / \(total) frames."
+                }
+
+                let aggregated = Self.aggregateDirective(
+                    finalApplied,
+                    summary: finalSummary,
+                    rationale: Array(rationales.prefix(8)),
+                    usedAppleIntelligence: finalUsedAI
+                )
+
+                self.autoGrade.labDirectorAvailabilityText = finalUsedAI
+                    ? "Apple Intelligence"
+                    : Self.formatLabDirectorAvailability(avail, enabled: self.autoGrade.useLabDirector)
+                self.autoGrade.lastLabDirectorNote = AutoGrade.LabDirectorNote(
+                    prompt: trimmed,
+                    summary: finalSummary,
+                    rationale: aggregated.rationale,
+                    appliedDeltaBadges: LabDirectorTools.formatAppliedDeltaBadges(aggregated),
+                    usedAppleIntelligence: finalUsedAI
+                )
+                self.autoGrade.statusText = finalSummary
             }
         }
     }
@@ -1343,6 +1739,222 @@ extension RollManager {
         return out
     }
 
+    public nonisolated static func resizeForVision(_ image: CGImage, maxEdge: Int = 512) -> CGImage {
+        let w = image.width
+        let h = image.height
+        let longest = max(w, h)
+        guard longest > maxEdge, maxEdge > 0 else { return image }
+        let scale = Double(maxEdge) / Double(longest)
+        let targetW = max(1, Int((Double(w) * scale).rounded()))
+        let targetH = max(1, Int((Double(h) * scale).rounded()))
+        guard let cs = CGColorSpace(name: CGColorSpace.sRGB),
+              let ctx = CGContext(
+                  data: nil,
+                  width: targetW,
+                  height: targetH,
+                  bitsPerComponent: 8,
+                  bytesPerRow: 0,
+                  space: cs,
+                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+              ) else {
+            return image
+        }
+        ctx.interpolationQuality = .high
+        ctx.draw(image, in: CGRect(x: 0, y: 0, width: targetW, height: targetH))
+        return ctx.makeImage() ?? image
+    }
+
+    private nonisolated static func evenlySampleImages(
+        from imagesByIndex: [Int: CGImage],
+        targetIndices: [Int],
+        maxFrames: Int
+    ) -> [CGImage] {
+        let pool = targetIndices.filter { imagesByIndex[$0] != nil }
+        guard !pool.isEmpty else { return [] }
+        let selectedPool: [Int]
+        if pool.count <= maxFrames {
+            selectedPool = pool
+        } else {
+            selectedPool = (0..<maxFrames).map { i in
+                let pos = Int((Double(i) * Double(pool.count - 1) / Double(max(1, maxFrames - 1))).rounded())
+                return pool[min(max(0, pos), pool.count - 1)]
+            }
+        }
+        return selectedPool.compactMap { imagesByIndex[$0] }
+    }
+
+    private typealias LiveFrameTelemetry = (
+        y50: Double,
+        span: Double,
+        midCast: (r: Double, g: Double, b: Double),
+        hiCast: (r: Double, g: Double, b: Double),
+        shCast: (r: Double, g: Double, b: Double),
+        hiClipPct: Double,
+        shClipPct: Double
+    )
+
+    private nonisolated static func makeFrameDirectorContext(
+        frameIndex: Int,
+        positionInBatch: Int,
+        totalTargets: Int,
+        currentAdjust: Adjust,
+        sessionID: Int?,
+        sceneSummary: String?,
+        telemetry: LiveFrameTelemetry?,
+        previousFrameAnchor: String?,
+        rollContext: AutoGrade.RollContextPacket
+    ) -> AutoGrade.FrameDirectorContext {
+        if let m = telemetry {
+            return AutoGrade.FrameDirectorContext(
+                frameIndex: frameIndex,
+                frameNumber: frameIndex + 1,
+                positionInBatch: positionInBatch,
+                totalTargets: totalTargets,
+                currentAdjust: currentAdjust,
+                sessionID: sessionID,
+                sceneSummary: sceneSummary,
+                y50: m.y50,
+                span: m.span,
+                hiClipPct: m.hiClipPct,
+                shClipPct: m.shClipPct,
+                midCastR: m.midCast.r,
+                midCastG: m.midCast.g,
+                midCastB: m.midCast.b,
+                hiCastR: m.hiCast.r,
+                hiCastG: m.hiCast.g,
+                hiCastB: m.hiCast.b,
+                shCastR: m.shCast.r,
+                shCastG: m.shCast.g,
+                shCastB: m.shCast.b,
+                hasLivePreviewTelemetry: true,
+                previousFrameAnchor: previousFrameAnchor,
+                rollContext: rollContext
+            )
+        }
+        return AutoGrade.FrameDirectorContext(
+            frameIndex: frameIndex,
+            frameNumber: frameIndex + 1,
+            positionInBatch: positionInBatch,
+            totalTargets: totalTargets,
+            currentAdjust: currentAdjust,
+            sessionID: sessionID,
+            sceneSummary: sceneSummary,
+            y50: rollContext.medianY50,
+            span: rollContext.medianSpan,
+            hiClipPct: rollContext.highlightClipPct,
+            shClipPct: rollContext.shadowClipPct,
+            midCastR: rollContext.medianCastR,
+            midCastG: rollContext.medianCastG,
+            midCastB: rollContext.medianCastB,
+            hiCastR: rollContext.highlightCastR,
+            hiCastG: rollContext.highlightCastG,
+            hiCastB: rollContext.highlightCastB,
+            shCastR: rollContext.shadowCastR,
+            shCastG: rollContext.shadowCastG,
+            shCastB: rollContext.shadowCastB,
+            hasLivePreviewTelemetry: false,
+            previousFrameAnchor: previousFrameAnchor,
+            rollContext: rollContext
+        )
+    }
+
+    private nonisolated static func framePacketForDeterministic(
+        from fc: AutoGrade.FrameDirectorContext
+    ) -> AutoGrade.RollContextPacket {
+        var packet = fc.rollContext
+        packet.medianY50 = fc.y50
+        packet.medianSpan = fc.span
+        packet.highlightClipPct = fc.hiClipPct
+        packet.shadowClipPct = fc.shClipPct
+        packet.medianCastR = fc.midCastR
+        packet.medianCastG = fc.midCastG
+        packet.medianCastB = fc.midCastB
+        packet.highlightCastR = fc.hiCastR
+        packet.highlightCastG = fc.hiCastG
+        packet.highlightCastB = fc.hiCastB
+        packet.shadowCastR = fc.shCastR
+        packet.shadowCastG = fc.shCastG
+        packet.shadowCastB = fc.shCastB
+        packet.hasLivePreviewTelemetry = fc.hasLivePreviewTelemetry
+        packet.currentAdjustSummary = LabDirectorTools.formatAdjustState(fc.currentAdjust)
+        return packet
+    }
+
+    private nonisolated static func formatFrameAnchor(
+        frameNumber: Int,
+        result: AutoGrade.DirectorFrameResult
+    ) -> String {
+        let badges = LabDirectorTools.formatAppliedDeltaBadges(result.appliedDelta)
+        if badges.isEmpty {
+            return "Frame #\(frameNumber): kept neutral"
+        }
+        let deltaSummary = badges.prefix(4).joined(separator: ", ")
+        return "Frame #\(frameNumber): \(deltaSummary)"
+    }
+
+    private nonisolated static func collectUniqueRationales(
+        from directives: [AutoGrade.DirectorRollDirective]
+    ) -> [String] {
+        var seen: Set<String> = []
+        var out: [String] = []
+        for d in directives {
+            for r in d.rationale {
+                let t = r.trimmingCharacters(in: .whitespacesAndNewlines)
+                if !t.isEmpty && seen.insert(t).inserted {
+                    out.append(t)
+                    if out.count >= 6 { return out }
+                }
+            }
+        }
+        return out
+    }
+
+    private nonisolated static func aggregateDirective(
+        _ directives: [AutoGrade.DirectorRollDirective],
+        summary: String,
+        rationale: [String],
+        usedAppleIntelligence: Bool
+    ) -> AutoGrade.DirectorRollDirective {
+        guard !directives.isEmpty else {
+            return AutoGrade.DirectorRollDirective(
+                summary: summary,
+                rationale: rationale,
+                usedAppleIntelligence: usedAppleIntelligence,
+                confidence: 0.0
+            )
+        }
+        let n = Double(directives.count)
+        func meanInt(_ kp: KeyPath<AutoGrade.DirectorRollDirective, Int>) -> Int {
+            Int((directives.reduce(0.0) { $0 + Double($1[keyPath: kp]) } / n).rounded())
+        }
+        let meanConf = directives.reduce(0.0) { $0 + $1.confidence } / n
+        return AutoGrade.DirectorRollDirective(
+            summary: summary,
+            suggestedFlavor: directives.compactMap(\.suggestedFlavor).first,
+            suggestedMoodMode: directives.compactMap(\.suggestedMoodMode).first,
+            suggestedBWGrade: directives.compactMap(\.suggestedBWGrade).first,
+            redDelta: meanInt(\.redDelta),
+            greenDelta: meanInt(\.greenDelta),
+            blueDelta: meanInt(\.blueDelta),
+            brightnessDelta: meanInt(\.brightnessDelta),
+            contrastDelta: meanInt(\.contrastDelta),
+            saturationDelta: meanInt(\.saturationDelta),
+            lightsDelta: meanInt(\.lightsDelta),
+            darksDelta: meanInt(\.darksDelta),
+            whitesDelta: meanInt(\.whitesDelta),
+            blacksDelta: meanInt(\.blacksDelta),
+            highlightRedDelta: meanInt(\.highlightRedDelta),
+            highlightGreenDelta: meanInt(\.highlightGreenDelta),
+            highlightBlueDelta: meanInt(\.highlightBlueDelta),
+            shadowRedDelta: meanInt(\.shadowRedDelta),
+            shadowGreenDelta: meanInt(\.shadowGreenDelta),
+            shadowBlueDelta: meanInt(\.shadowBlueDelta),
+            rationale: rationale,
+            usedAppleIntelligence: usedAppleIntelligence,
+            confidence: meanConf
+        )
+    }
+
     private func applyLabDirectorDirective(_ directive: AutoGrade.DirectorRollDirective, prompt: String) {
         if let flavor = directive.suggestedFlavor {
             autoGrade.flavor = flavor
@@ -1403,6 +2015,7 @@ extension RollManager {
             if let preSnapshot {
                 pushAdjustUndo(preSnapshot)
             }
+            labDirectorCompareEpoch &+= 1
             labDirectorBeforeImages = beforeSnapshotImages
             autoGrade.hasLabDirectorCompare = !beforeSnapshotImages.isEmpty
             autoGrade.isShowingLabDirectorBefore = false

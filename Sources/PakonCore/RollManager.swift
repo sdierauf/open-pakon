@@ -546,6 +546,8 @@ public final class RollManager: ObservableObject {
     var lastNudgeUndoSelection: Set<Int> = []
     var lastNudgeUndoTime: Date?
     var labDirectorBeforeImages: [Int: CGImage] = [:]
+    var labDirectorCompareEpoch: UInt64 = 0
+    var adjustUndoEpoch: UInt64 = 0
 
     var prescanCancelFlag: AtomicFlag?
     var exportCancelFlag: AtomicFlag?
@@ -705,12 +707,24 @@ public final class RollManager: ObservableObject {
 
     func resetAutoGradeSessionState() {
         labDirectorBeforeImages.removeAll()
+        labDirectorCompareEpoch &+= 1
         autoGrade.resetSessionState()
         autoGrade.recordedTasteSessionGen = rollSessionGen
     }
 
     func remapAutoGradeState(_ oldToNew: [Int: Int]) {
         autoGrade.remapIndices(oldToNew)
+        var newBefore: [Int: CGImage] = [:]
+        for (oldIdx, img) in labDirectorBeforeImages {
+            if let ni = oldToNew[oldIdx] {
+                newBefore[ni] = img
+            }
+        }
+        labDirectorBeforeImages = newBefore
+        if newBefore.isEmpty {
+            autoGrade.hasLabDirectorCompare = false
+            autoGrade.isShowingLabDirectorBefore = false
+        }
     }
 
     public func openRaw(_ url: URL) {
