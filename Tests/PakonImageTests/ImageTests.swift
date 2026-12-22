@@ -2842,7 +2842,8 @@ struct ImageTests {
         #expect(foliageRes.darks < 0)
         #expect(foliageRes.whites < 0)
         #expect(foliageRes.blacks < 0)
-        #expect(foliageRes.contrast >= 60)
+        // Already spanning 24...252 (span=228): avoid forcing >= +60 extra contrast on top of Kodak's RA-4 LUT so highlights stay protected.
+        #expect(foliageRes.contrast >= 0 && foliageRes.contrast <= 60)
         #expect(foliageRes.saturation >= 2)
 
         // 7. Cyan-green highlight crossover (neutral midtones, green-cyan highlights) cancels green in highlights

@@ -95,6 +95,8 @@ public enum ClosedLoopSolver {
         public var maxToneDeltaFromInitial: Int32?
         /// Optional gentle prior anchoring flavor contrast personality.
         public var preferredContrast: Int32?
+        /// Post-RPD `LabLookDNA` tone curve so the solver accounts for it instead of double-stacking contrast.
+        public var labLook: LabLookKind
 
         public init(
             targetMidL: Float = 0.57,
@@ -126,7 +128,8 @@ public enum ClosedLoopSolver {
             shadowCrossLimit: Int32 = 130,
             maxShadowGreen: Int32 = 130,
             maxToneDeltaFromInitial: Int32? = nil,
-            preferredContrast: Int32? = nil
+            preferredContrast: Int32? = nil,
+            labLook: LabLookKind = .none
         ) {
             self.targetMidL = targetMidL
             self.targetWhiteL = targetWhiteL
@@ -158,6 +161,7 @@ public enum ClosedLoopSolver {
             self.maxShadowGreen = maxShadowGreen
             self.maxToneDeltaFromInitial = maxToneDeltaFromInitial
             self.preferredContrast = preferredContrast
+            self.labLook = labLook
         }
     }
 
@@ -400,7 +404,8 @@ public enum ClosedLoopSolver {
     @inline(__always)
     private static func predictOklabDetailed(
         _ sample: SamplePixel,
-        adjust: Adjust
+        adjust: Adjust,
+        labLook: LabLookKind = .none
     ) -> (labBase: OklabColor, labSat: OklabColor, linOverflow: Float, linUnderflow: Float) {
         let contrastSlope = adjust.contrastSlope
         let offsets = adjust.offsets
@@ -419,11 +424,25 @@ public enum ClosedLoopSolver {
         let predMax = max(linR, max(linG, linB))
         let linOverflow: Float = (predMax > 0.96 && origMax < 0.96) ? (predMax - 0.96) : 0.0
 
-        let clampedLin = SIMD3<Float>(
+        var clampedLin = SIMD3<Float>(
             min(max(linR, 0.0), 1.0),
             min(max(linG, 0.0), 1.0),
             min(max(linB, 0.0), 1.0)
         )
+        if let dna = LabLookDNA.preset(for: labLook) {
+            let y = min(max(0.2126 * clampedLin.x + 0.7152 * clampedLin.y + 0.0722 * clampedLin.z, 0.0), 1.0)
+            let fyIn: Float = y > 0.00885645 ? cbrtf(y) : (y / 0.12841855 + 4.0 / 29.0)
+            let t = (116.0 * fyIn - 16.0) * 0.01
+            let tOut = dna.applyToneL(t)
+            let fyOut = (tOut * 100.0 + 16.0) / 116.0
+            let yOut: Float = fyOut > 0.20689655 ? (fyOut * fyOut * fyOut) : (0.12841855 * (fyOut - 4.0 / 29.0))
+            let scale = min(max(yOut / max(y, 1e-6), 0.0), 4.0)
+            clampedLin = SIMD3<Float>(
+                min(max(clampedLin.x * scale, 0.0), 1.0),
+                min(max(clampedLin.y * scale, 0.0), 1.0),
+                min(max(clampedLin.z * scale, 0.0), 1.0)
+            )
+        }
         let labBase = Oklab.linearToOklab(clampedLin)
         let labSat: OklabColor
         if adjust.saturation != 0 {
@@ -502,7 +521,7 @@ public enum ClosedLoopSolver {
 
         if optimizeTone || optimizeSat || evalSkin {
             for px in samples {
-                let detailed = predictOklabDetailed(px, adjust: adjust)
+                let detailed = predictOklabDetailed(px, adjust: adjust, labLook: target.labLook)
                 let pred = detailed.labBase
                 if optimizeTone {
                     lumas.append(pred.L)
@@ -796,7 +815,7 @@ public enum ClosedLoopSolver {
         var baseLabs: [(lab: OklabColor, skinWeight: Float, includeChroma: Bool)] = []
         baseLabs.reserveCapacity(samples.count)
         for px in samples {
-            let det = predictOklabDetailed(px, adjust: baseAdjust)
+            let det = predictOklabDetailed(px, adjust: baseAdjust, labLook: target.labLook)
             let base = det.labBase
             let inc = base.L >= 0.12 && base.L <= 0.95 && px.skinWeight < 0.6 && px.skyWeight < 0.5
             baseLabs.append((lab: base, skinWeight: px.skinWeight, includeChroma: inc))

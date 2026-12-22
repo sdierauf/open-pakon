@@ -749,7 +749,14 @@ extension AutoGrade {
             let sc = scenes[i]
             let span = max(24.0, s.y98 - s.y02)
             let targetSpan = targetSpanBase + sc.targetSpanOffset
-            let spanStretch = (span < targetSpan) ? ((targetSpan / span) - 1.0) * 580.0 : 0.0
+            let spanStretch: Double
+            if span < targetSpan {
+                spanStretch = ((targetSpan / span) - 1.0) * 580.0
+            } else if !isGrey {
+                spanStretch = -((span / targetSpan) - 1.0) * 420.0
+            } else {
+                spanStretch = 0.0
+            }
             var rawC: Double
             switch sc.kind {
             case .brightCloudOrSnow:
@@ -767,7 +774,7 @@ extension AutoGrade {
                 }
             }
             let cap = min(maxContrast, sc.maxContrastCap ?? maxContrast)
-            rawContrasts[i] = min(max(rawC, -60.0), cap)
+            rawContrasts[i] = min(max(rawC, -120.0), cap)
         }
         let pooledC = (n > 1) ? median(rawContrasts) : 0.0
 
@@ -777,7 +784,7 @@ extension AutoGrade {
             let cap = min(maxContrast, sc.maxContrastCap ?? maxContrast)
             let poolW = (sc.kind == .brightCloudOrSnow || sc.kind == .backlitSilhouette) ? 0.15 : 0.38
             let effC = (n > 1) ? (poolW * pooledC + (1.0 - poolW) * rawContrasts[i]) : rawContrasts[i]
-            solvedContrasts[i] = snapTo5(min(effC, cap), deadzone: 8.0, range: -60...Int32(cap))
+            solvedContrasts[i] = snapTo5(min(effC, cap), deadzone: 8.0, range: -120...Int32(cap))
         }
 
         // Scene-guided Density (brightness), Lights, Darks, Whites, and Blacks

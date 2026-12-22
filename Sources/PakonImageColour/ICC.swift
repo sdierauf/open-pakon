@@ -236,82 +236,15 @@ public enum ICC {
         )
     }
 
-    private struct LabLookDNA {
-        let contrast: Float
-        let toe: Float
-        let shoulder: Float
-        let midLift: Float
-        let shA: Float
-        let shB: Float
-        let midA: Float
-        let midB: Float
-        let hiA: Float
-        let hiB: Float
-        let chromaScale: Float
-        let skinPeachA: Float
-        let skinPeachB: Float
-        let greenTwist: Float
-    }
-
-    private static func labLookDNA(for kind: LabLookKind) -> LabLookDNA? {
-        switch kind {
-        case .none:
-            return nil
-        case .pakon:
-            return LabLookDNA(
-                contrast: 0.11, toe: 0.00, shoulder: 0.12, midLift: 0.010,
-                shA: -0.3, shB: 0.2, midA: 0.3, midB: 0.9, hiA: 0.5, hiB: 1.4,
-                chromaScale: 0.05, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0
-            )
-        case .frontier:
-            return LabLookDNA(
-                contrast: 0.24, toe: -0.07, shoulder: 0.10, midLift: -0.015,
-                shA: -0.8, shB: -0.9, midA: 0.8, midB: 2.8, hiA: 0.3, hiB: 1.0,
-                chromaScale: 0.10, skinPeachA: 0.5, skinPeachB: 0.8, greenTwist: 0.06
-            )
-        case .noritsu:
-            return LabLookDNA(
-                contrast: 0.07, toe: 0.06, shoulder: 0.10, midLift: 0.015,
-                shA: 0.4, shB: 0.7, midA: 0.9, midB: 1.2, hiA: 0.4, hiB: 0.5,
-                chromaScale: 0.03, skinPeachA: 1.3, skinPeachB: 1.1, greenTwist: -0.02
-            )
-        case .nlp:
-            return LabLookDNA(
-                contrast: 0.19, toe: -0.05, shoulder: 0.08, midLift: 0.005,
-                shA: -0.6, shB: -0.4, midA: 0.5, midB: 1.6, hiA: 0.0, hiB: 0.4,
-                chromaScale: 0.07, skinPeachA: 0.4, skinPeachB: 0.6, greenTwist: 0.02
-            )
-        case .carmencita:
-            return LabLookDNA(
-                contrast: 0.10, toe: 0.03, shoulder: 0.18, midLift: 0.020,
-                shA: 0.5, shB: 1.2, midA: 1.8, midB: 3.2, hiA: 1.2, hiB: 2.4,
-                chromaScale: 0.06, skinPeachA: 0.9, skinPeachB: 1.1, greenTwist: 0.01
-            )
-        case .ecn2Cinema:
-            return LabLookDNA(
-                contrast: 0.08, toe: 0.07, shoulder: 0.20, midLift: 0.005,
-                shA: -2.6, shB: -3.2, midA: 0.2, midB: 0.4, hiA: 1.6, hiB: 2.8,
-                chromaScale: -0.05, skinPeachA: 0.6, skinPeachB: 0.7, greenTwist: -0.04
-            )
-        }
-    }
-
     public static func applyLabLookDNA(_ lab: (Float, Float, Float), kind: LabLookKind) -> (Float, Float, Float) {
-        guard let dna = labLookDNA(for: kind) else { return lab }
+        guard let dna = LabLookDNA.preset(for: kind) else { return lab }
         let rawL = lab.0 * (65535.0 / 65280.0 * 100.0)
         let rawA = lab.1 * (65535.0 / 256.0) - 128.0
         let rawB = lab.2 * (65535.0 / 256.0) - 128.0
         guard rawL.isFinite && rawA.isFinite && rawB.isFinite else { return lab }
 
         let t = min(max(rawL * 0.01, 0.0), 1.0)
-        let omT = 1.0 - t
-
-        // Strictly monotonic print-paper density curve pinning L=0 -> 0 and L=100 -> 100.
-        let sCurve = -dna.contrast * sinf(2.0 * Float.pi * t) / (2.0 * Float.pi)
-        let toeCurve = dna.toe * t * omT * omT
-        let shoulderCurve = -dna.shoulder * t * t * omT
-        let midCurve = dna.midLift * 4.0 * t * omT
-        let tOut = min(max(t + sCurve + toeCurve + shoulderCurve + midCurve, 0.0), 1.0)
+        let tOut = dna.applyToneL(t)
         let outL = tOut * 100.0
 
         // Zoned dye-crossover masks that taper cleanly to zero at pure black and paper white.
@@ -367,7 +300,7 @@ public enum ICC {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v3|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        let cacheKey = "srgb_v4|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -448,7 +381,7 @@ public enum ICC {
         if let tp = tone.profileFilename { steps.append(tp) }
         if s == 0 && steps.isEmpty && labLook == .none { return base }
 
-        let cacheKey = "adj_v4|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        let cacheKey = "adj_v5|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()

@@ -1007,4 +1007,71 @@ import PakonImage
             #expect(BWZoneSystem.recommendedTone(for: grade) == .none)
         }
     }
+
+    // MARK: - 12. NLP Calibration & ClosedLoopSolver LabLookDNA Awareness
+
+    @Test func labLookDNAMonotonicitySolverAwarenessAndHighDRRelaxation() {
+        // 1. All active LabLookDNA presets are strictly monotonic on [0, 1] and pin 0 -> 0, 1 -> 1.
+        #expect(LabLookDNA.preset(for: .none) == nil)
+        for kind in LabLookKind.allCases where kind != .none {
+            guard let dna = LabLookDNA.preset(for: kind) else {
+                Issue.record("Missing LabLookDNA preset for \(kind.rawValue)")
+                continue
+            }
+            #expect(abs(dna.applyToneL(0.0) - 0.0) < 1e-6, "\(kind.rawValue) must pin 0 -> 0")
+            #expect(abs(dna.applyToneL(1.0) - 1.0) < 1e-6, "\(kind.rawValue) must pin 1 -> 1")
+            var prev: Float = -1.0
+            for step in 0...100 {
+                let t = Float(step) / 100.0
+                let out = dna.applyToneL(t)
+                #expect(out.isFinite && out >= 0.0 && out <= 1.0)
+                #expect(out > prev, "\(kind.rawValue) applyToneL non-monotonic at t=\(t): \(out) <= \(prev)")
+                prev = out
+            }
+        }
+
+        // 2. ClosedLoopSolver sees LabLookDNA.nlp and produces a meaningfully different tone solution vs .none.
+        var samples: [ClosedLoopSolver.SamplePixel] = []
+        for i in 0..<64 {
+            let v = Float(0.05 + 0.90 * Double(i) / 63.0)
+            samples.append(ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(v, v, v)))
+        }
+        let targetNone = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56, targetWhiteL: 0.92, targetBlackL: 0.09,
+            targetHighL: 0.87, targetShadowL: 0.36,
+            contrastRange: -140...120, lightsRange: -95...45,
+            darksRange: -60...35, whitesRange: -100...55, blacksRange: -85...0,
+            labLook: .none
+        )
+        var targetNLP = targetNone
+        targetNLP.labLook = .nlp
+        let solNone = ClosedLoopSolver.solve(samples: samples, initial: AutoGrade.Result(), target: targetNone).result
+        let solNLP = ClosedLoopSolver.solve(samples: samples, initial: AutoGrade.Result(), target: targetNLP).result
+        #expect(solNLP != solNone, "ClosedLoopSolver with labLook=.nlp must differ from labLook=.none")
+        #expect(
+            solNLP.contrast != solNone.contrast
+                || solNLP.lights != solNone.lights
+                || solNLP.darks != solNone.darks
+                || solNLP.whites != solNone.whites
+                || solNLP.blacks != solNone.blacks,
+            "Expected LabLookDNA.nlp awareness to shift tone parameters (none=\(solNone), nlp=\(solNLP))"
+        )
+
+        // 3. High-DR frame under .nlp allows relaxed contrast, keeps blacks grounded, and recovers highlights.
+        let highDR = AutoGrade.FrameStats(
+            y01: 6, y02: 10, y05: 18, y10: 28, y25: 50, y50: 125,
+            y75: 196, y90: 234, y95: 244, y98: 248, y99: 251,
+            brightNeutralFrac: 0.14, darkFrac: 0.18
+        )
+        let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
+        let nlpOut = AutoGrade.solveV2(
+            frames: [AutoGrade.FrameInputV2(index: 0, stats: highDR, semantic: noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .nlp, moodMode: .natural, useLabLookDNA: true)
+        ).results[0]!
+        #expect(nlpOut.labLook == .nlp)
+        #expect(nlpOut.result.contrast <= 15, "High-DR .nlp must allow relaxed contrast (got Ct=\(nlpOut.result.contrast))")
+        #expect(nlpOut.result.blacks <= 0, "High-DR .nlp must keep blacks grounded (got Bk=\(nlpOut.result.blacks))")
+        #expect(nlpOut.result.lights < 0 || nlpOut.result.whites < 0,
+                "High-DR .nlp must apply highlight recovery (got Li=\(nlpOut.result.lights), Wh=\(nlpOut.result.whites))")
+    }
 }
