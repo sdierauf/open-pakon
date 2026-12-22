@@ -185,13 +185,16 @@ extension AutoGrade {
             * smoothstep(48.0, 28.0, s.y25)
             * smoothstep(200.0, 225.0, s.y95)
 
-        // When Vision explicitly isolates a dark subject against a bright surround,
-        // damp high-key classification so a backlit portrait/silhouette is not treated as snow/cloud.
-        if wVision > 0.0 {
-            wHK *= (1.0 - 0.8 * wVision)
+        // Only let Vision subject-vs-surround override high-key classification when the frame
+        // does not show overwhelming snow/cloud dominance (e.g., skier in snow stays high-key,
+        // while a backlit portrait against a bright window/wall switches to backlitSilhouette).
+        let snowCloudDamp = smoothstep(0.35, 0.65, semantic?.snowOrCloudFraction ?? 0.0)
+        let wVisionOverride = wVision * (1.0 - snowCloudDamp)
+        if wVisionOverride > 0.0 {
+            wHK *= (1.0 - 0.8 * wVisionOverride)
         }
-        let nonVisionBL = max(wGrad, 0.85 * wBimodal) * (1.0 - 0.8 * wHK)
-        let wBL = min(max(max(wVision, nonVisionBL), 0.0), 1.0)
+        let nonOverrideBL = max(wVision, max(wGrad, 0.85 * wBimodal)) * (1.0 - 0.8 * wHK)
+        let wBL = min(max(max(wVisionOverride, nonOverrideBL), 0.0), 1.0)
 
         // 3. Low-key shadow
         var wLK = smoothstep(94.0, 68.0, s.y50)

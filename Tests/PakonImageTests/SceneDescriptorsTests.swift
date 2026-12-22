@@ -124,6 +124,44 @@ struct SceneDescriptorsTests {
         #expect(profile.subjectLumaGap > 100.0)
     }
 
+    @Test func highKeySnowWithDarkSubjectStaysBrightCloudOrSnow() {
+        let width = 100
+        let height = 100
+        let img = Self.makeImage(width: width, height: height) { x, y in
+            if x >= 35 && x < 65 && y >= 30 && y < 70 {
+                return (65, 65, 65) // dark-clothed skier
+            } else {
+                return (220, 220, 220) // bright snowfield
+            }
+        }
+        let maskW = 50
+        let maskH = 50
+        var subjectMask = [Float](repeating: 0.0, count: maskW * maskH)
+        for my in 0..<maskH {
+            for mx in 0..<maskW {
+                if mx >= 17 && mx < 33 && my >= 15 && my < 35 {
+                    subjectMask[my * maskW + mx] = 1.0
+                }
+            }
+        }
+        let semantic = AutoGrade.SemanticFrameContext(
+            hasFaces: true,
+            faceCount: 1,
+            subjectFraction: 0.12,
+            snowOrCloudFraction: 0.78,
+            subjectMask: subjectMask,
+            maskWidth: maskW,
+            maskHeight: maskH
+        )
+        let stats = AutoGrade.analyze(image: img)
+        #expect(stats.brightNeutralFrac >= 0.60)
+        #expect(stats.y50 >= 180.0)
+
+        let profile = AutoGrade.analyzeScene(stats, semantic: semantic, image: img)
+        #expect(profile.kind == .brightCloudOrSnow)
+        #expect(profile.highKeyWeight > profile.backlitWeight)
+    }
+
     @Test func sessionPoolingPullsOutlierTowardMedian() {
         let high0 = AutoGrade.analyzeScene(AutoGrade.FrameStats(
             y02: 12, y25: 110, y50: 180, y75: 205, y95: 228, y98: 234, y99: 240,
