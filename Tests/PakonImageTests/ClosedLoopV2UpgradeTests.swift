@@ -1,0 +1,332 @@
+import Foundation
+import simd
+import Testing
+@testable import PakonImageCore
+@testable import PakonImageContracts
+@testable import PakonImageColour
+@testable import PakonImageAutoGrade
+
+@Suite("ClosedLoop V2 Upgrade Tests")
+struct ClosedLoopV2UpgradeTests {
+
+    @Test("Forward model parity with real rpd.srgb52.u8 LUT and full LabLookDNA")
+    func forwardModelParityWithRealLutAndLabLookDNA() throws {
+        let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+
+        // Representative post-PFD RPD patches covering shadows, mids, highlights, skin, foliage, sky.
+        let rpdPatches: [(Float, Float, Float)] = [
+            (720, 720, 720),     // deep shadow
+            (1050, 1050, 1050),  // shadow neutral
+            (1380, 1380, 1380),  // mid neutral
+            (1720, 1720, 1720),  // upper mid
+            (2050, 2050, 2050),  // highlight
+            (2280, 2280, 2280),  // near-clip highlight
+            (1680, 1460, 1280),  // warm skin-like
+            (1260, 1520, 1180),  // foliage-like
+            (1320, 1560, 1860),  // sky-like
+            (1820, 1320, 1180),  // warm terracotta
+            (1200, 1240, 1580),  // cool slate
+            (1500, 1500, 1340),  // warm cream
+        ]
+
+        let cols = rpdPatches.count
+        let rows = 1
+        var postPfd: [Float] = []
+        postPfd.reserveCapacity(cols * 3)
+        for p in rpdPatches {
+            postPfd.append(p.0)
+            postPfd.append(p.1)
+            postPfd.append(p.2)
+        }
+
+        let adjust = Adjust(
+            red: 12, green: -6, blue: -6,
+            brightness: 15, contrast: 20, sharpness: 0,
+            saturation: 0, tone: .none, labLook: .none,
+            lights: -10, darks: 15, whites: -8, blacks: 6
+        )
+
+        // Render via the exact production RPD -> LUT path.
+        let renderedU16 = Colour.renderFromPostPfdBase(
+            postPfd: postPfd,
+            rows: rows,
+            cols: cols,
+            table: rpdTable,
+            adj: adjust,
+            grey: false,
+            preferGPU: false
+        )
+
+        // Verify raw LUT parity first (proves cachedRpdTable loaded non-nil inside ClosedLoopSolver).
+        var rawDeltaESum: Double = 0
+        for i in 0..<cols {
+            let p = rpdPatches[i]
+            let s0 = rpdTable.lookup(p.0 / 4095.0, p.1 / 4095.0, p.2 / 4095.0)
+            let sample = ClosedLoopSolver.SamplePixel(
+                rpd: p,
+                srgb: SIMD3<Float>(s0.0, s0.1, s0.2)
+            )
+            let pred = ClosedLoopSolver.predictOklab(sample, adjust: adjust, labLook: .none)
+
+            let off = i * 3
+            let gtSrgb = SIMD3<Float>(
+                Float(renderedU16.data[off]) / 65535.0,
+                Float(renderedU16.data[off + 1]) / 65535.0,
+                Float(renderedU16.data[off + 2]) / 65535.0
+            )
+            let gtLab = Oklab.linearToOklab(Oklab.srgbToLinear(gtSrgb))
+            rawDeltaESum += Double(Oklab.deltaE(pred, gtLab))
+        }
+        let rawMeanDE = rawDeltaESum / Double(cols)
+        #expect(rawMeanDE < 0.005, "Expected near-exact LUT parity for labLook=.none, got mean ΔE OK = \(rawMeanDE)")
+
+        // Now verify parity across full LabLookDNA presets using ICC.applyLabLookDNA.
+        let looks: [LabLookKind] = [.pakon, .nlp, .frontier, .ecn2Cinema]
+        for look in looks {
+            var deltaESum: Double = 0
+            for i in 0..<cols {
+                let p = rpdPatches[i]
+                let s0 = rpdTable.lookup(p.0 / 4095.0, p.1 / 4095.0, p.2 / 4095.0)
+                let sample = ClosedLoopSolver.SamplePixel(
+                    rpd: p,
+                    srgb: SIMD3<Float>(s0.0, s0.1, s0.2)
+                )
+                let pred = ClosedLoopSolver.predictOklab(sample, adjust: adjust, labLook: look)
+
+                let off = i * 3
+                let gtR = Float(renderedU16.data[off]) / 65535.0
+                let gtG = Float(renderedU16.data[off + 1]) / 65535.0
+                let gtB = Float(renderedU16.data[off + 2]) / 65535.0
+                let iccLabIn = ICC.srgbToLab((gtR, gtG, gtB))
+                let iccLabOut = ICC.applyLabLookDNA(iccLabIn, kind: look)
+                let gtSrgbTuple = ICC.labToSrgb(iccLabOut)
+                let gtLab = Oklab.linearToOklab(Oklab.srgbToLinear(
+                    SIMD3<Float>(gtSrgbTuple.0, gtSrgbTuple.1, gtSrgbTuple.2)
+                ))
+                deltaESum += Double(Oklab.deltaE(pred, gtLab))
+            }
+            let meanDE = deltaESum / Double(cols)
+            #expect(meanDE < 0.018, "Expected mean ΔE OK < 0.018 for \(look.rawValue), got \(meanDE)")
+        }
+    }
+
+    @Test("Highlight headroom recovery sees exact pre-LUT RPD difference on clipped sRGB pixels")
+    func highlightHeadroomRecoveryWithExactRpd() {
+        let rows = 32
+        let cols = 32
+        let pixelCount = rows * cols
+
+        // Identical sRGB image where highlights are clipped to 255 in both frames.
+        var u8Data = [UInt8](repeating: 0, count: pixelCount * 3)
+        var rpdLow = [Float](repeating: 0, count: pixelCount * 3)
+        var rpdHigh = [Float](repeating: 0, count: pixelCount * 3)
+
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                if x < cols / 2 {
+                    // Midtone anchor
+                    u8Data[off] = 128; u8Data[off + 1] = 128; u8Data[off + 2] = 128
+                    rpdLow[off] = 1400; rpdLow[off + 1] = 1400; rpdLow[off + 2] = 1400
+                    rpdHigh[off] = 1400; rpdHigh[off + 1] = 1400; rpdHigh[off + 2] = 1400
+                } else {
+                    // Clipped white in sRGB, different true RPD headroom
+                    u8Data[off] = 255; u8Data[off + 1] = 255; u8Data[off + 2] = 255
+                    rpdLow[off] = 2450; rpdLow[off + 1] = 2450; rpdLow[off + 2] = 2450
+                    rpdHigh[off] = 2900; rpdHigh[off + 1] = 2900; rpdHigh[off + 2] = 2900
+                }
+            }
+        }
+
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: u8Data)
+        let f32Low = ImageF32(rows: rows, cols: cols, channels: 3, data: rpdLow)
+        let f32High = ImageF32(rows: rows, cols: cols, channels: 3, data: rpdHigh)
+
+        let samplesLow = ClosedLoopSolver.samplePixels(from: img, postPfdRpd: f32Low)
+        let samplesHigh = ClosedLoopSolver.samplePixels(from: img, postPfdRpd: f32High)
+        #expect(!samplesLow.isEmpty)
+        #expect(samplesLow.allSatisfy { $0.hasExactRpd })
+        #expect(samplesHigh.allSatisfy { $0.hasExactRpd })
+
+        // Verify the solver sees higher highlight luminance on RPD=2900 when pulled down vs RPD=2450.
+        let sample2450 = ClosedLoopSolver.SamplePixel(rpd: (2450, 2450, 2450), srgb: SIMD3<Float>(1, 1, 1))
+        let sample2900 = ClosedLoopSolver.SamplePixel(rpd: (2900, 2900, 2900), srgb: SIMD3<Float>(1, 1, 1))
+        let pullDown = Adjust(brightness: -60, whites: -120)
+        let l2450 = ClosedLoopSolver.predictOklab(sample2450, adjust: pullDown).L
+        let l2900 = ClosedLoopSolver.predictOklab(sample2900, adjust: pullDown).L
+        #expect(l2900 > l2450, "Expected RPD=2900 to remain brighter than RPD=2450 under identical pull-down (got \(l2900) vs \(l2450))")
+
+        let target = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.54,
+            targetWhiteL: 0.92,
+            targetBlackL: 0.08,
+            targetHighL: 0.86,
+            targetShadowL: 0.36,
+            maxToneDeltaFromInitial: 120
+        )
+        // Start from a bounded warm-start highlight recovery (as in AutoGradeV2) so the LUT knee
+        // is within coordinate-descent reach on RPD=2900.
+        let warmStart = AutoGrade.Result(lights: -180, whites: -220)
+        let solLow = ClosedLoopSolver.solve(samples: samplesLow, initial: warmStart, target: target)
+        let solHigh = ClosedLoopSolver.solve(samples: samplesHigh, initial: warmStart, target: target)
+
+        let highlightPullLow = solLow.result.whites + solLow.result.lights
+        let highlightPullHigh = solHigh.result.whites + solHigh.result.lights
+        #expect(
+            solHigh.result != solLow.result,
+            "Expected solver to differentiate clipped sRGB=255 frames using exact pre-LUT RPD (both got \(solHigh.result))"
+        )
+        #expect(
+            solHigh.result.whites < 0 || solHigh.result.lights < 0,
+            "Expected highlight pull-down on RPD=2900 (got whites=\(solHigh.result.whites), lights=\(solHigh.result.lights))"
+        )
+        #expect(
+            highlightPullLow < 0 && highlightPullHigh < 0,
+            "Expected negative highlight pull on both frames (got low=\(highlightPullLow), high=\(highlightPullHigh))"
+        )
+    }
+
+    @Test("Backlit subject priority exposure lifts subject L when subjectMinL is active")
+    func backlitSubjectPriorityExposure() {
+        var samples: [ClosedLoopSolver.SamplePixel] = []
+        // Dark backlit subject (L ≈ 0.25)
+        let darkSubj = SIMD3<Float>(0.16, 0.16, 0.16)
+        for _ in 0..<20 {
+            samples.append(ClosedLoopSolver.SamplePixel(
+                srgb: darkSubj,
+                weight: 1.5,
+                skinWeight: 0.0,
+                subjectWeight: 1.0,
+                skyWeight: 0.0
+            ))
+        }
+        // Bright surround (L ≈ 0.90)
+        let brightBg = SIMD3<Float>(0.88, 0.88, 0.88)
+        for _ in 0..<40 {
+            samples.append(ClosedLoopSolver.SamplePixel(
+                srgb: brightBg,
+                weight: 1.0,
+                skinWeight: 0.0,
+                subjectWeight: 0.0,
+                skyWeight: 0.0
+            ))
+        }
+
+        let targetNoFloor = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56,
+            targetWhiteL: 0.92,
+            targetBlackL: 0.10,
+            targetHighL: 0.90,
+            targetShadowL: 0.26,
+            subjectMinL: 0.0,
+            subjectMaxL: 0.88
+        )
+        let targetWithFloor = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56,
+            targetWhiteL: 0.92,
+            targetBlackL: 0.10,
+            targetHighL: 0.90,
+            targetShadowL: 0.26,
+            subjectMinL: 0.44,
+            subjectMaxL: 0.88
+        )
+
+        let solNoFloor = ClosedLoopSolver.solve(samples: samples, target: targetNoFloor)
+        let solWithFloor = ClosedLoopSolver.solve(samples: samples, target: targetWithFloor)
+
+        let liftNoFloor = solNoFloor.result.brightness + solNoFloor.result.darks
+        let liftWithFloor = solWithFloor.result.brightness + solWithFloor.result.darks
+        #expect(
+            liftWithFloor > liftNoFloor,
+            "Expected subjectMinL=0.44 to lift brightness/darks more than 0.0 (got \(liftWithFloor) vs \(liftNoFloor))"
+        )
+    }
+
+    @Test("Oversaturated frame selects negative saturation when minSaturation allows it")
+    func oversaturatedFrameSelectsNegativeSaturation() {
+        var samples: [ClosedLoopSolver.SamplePixel] = []
+        // Strongly saturated midtones with preSatC85 > 0.21
+        let vividRed = SIMD3<Float>(0.92, 0.18, 0.12)
+        let vividGreen = SIMD3<Float>(0.15, 0.88, 0.22)
+        let vividOrange = SIMD3<Float>(0.95, 0.45, 0.08)
+        let midNeutral = SIMD3<Float>(0.50, 0.50, 0.50)
+
+        for _ in 0..<12 {
+            samples.append(ClosedLoopSolver.SamplePixel(srgb: vividRed, skinWeight: 0.0, skyWeight: 0.0))
+            samples.append(ClosedLoopSolver.SamplePixel(srgb: vividGreen, skinWeight: 0.0, skyWeight: 0.0))
+            samples.append(ClosedLoopSolver.SamplePixel(srgb: vividOrange, skinWeight: 0.0, skyWeight: 0.0))
+            samples.append(ClosedLoopSolver.SamplePixel(srgb: midNeutral, skinWeight: 0.0, skyWeight: 0.0))
+        }
+
+        let target = ClosedLoopSolver.TargetSpec(
+            targetChroma85: 0.14,
+            preferredSaturation: 0,
+            minSaturation: -1,
+            maxSaturation: 2
+        )
+        let sol = ClosedLoopSolver.solve(samples: samples, target: target)
+        #expect(
+            sol.result.saturation == -1,
+            "Expected oversaturated frame to select saturation == -1, got \(sol.result.saturation)"
+        )
+    }
+
+    @Test("Post-saturation tone polish compensates Helmholtz-Kohlrausch midtone darkening")
+    func postSatTonePolishCompensatesHKDarkening() {
+        var samples: [ClosedLoopSolver.SamplePixel] = []
+        // Rich midtone colors near targetMidL where +2 vibrance/saturation noticeably shifts perceived L.
+        let patches: [SIMD3<Float>] = [
+            SIMD3<Float>(0.76, 0.34, 0.22),
+            SIMD3<Float>(0.24, 0.58, 0.72),
+            SIMD3<Float>(0.36, 0.62, 0.28),
+            SIMD3<Float>(0.68, 0.54, 0.22),
+            SIMD3<Float>(0.54, 0.34, 0.62),
+            SIMD3<Float>(0.48, 0.48, 0.48),
+        ]
+        for _ in 0..<8 {
+            for p in patches {
+                samples.append(ClosedLoopSolver.SamplePixel(srgb: p, skinWeight: 0.0, skyWeight: 0.0))
+            }
+        }
+
+        let targetNoPolish = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56,
+            targetWhiteL: 0.85,
+            targetBlackL: 0.25,
+            targetHighL: 0.72,
+            targetShadowL: 0.48,
+            preferredSaturation: 2,
+            minSaturation: 2,
+            maxSaturation: 2,
+            allowPostSatTonePolish: false
+        )
+        let targetWithPolish = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56,
+            targetWhiteL: 0.85,
+            targetBlackL: 0.25,
+            targetHighL: 0.72,
+            targetShadowL: 0.48,
+            preferredSaturation: 2,
+            minSaturation: 2,
+            maxSaturation: 2,
+            allowPostSatTonePolish: true
+        )
+
+        let solNoPolish = ClosedLoopSolver.solve(samples: samples, target: targetNoPolish)
+        let solWithPolish = ClosedLoopSolver.solve(samples: samples, target: targetWithPolish)
+
+        #expect(solNoPolish.result.saturation == 2)
+        #expect(solWithPolish.result.saturation == 2)
+        #expect(
+            solWithPolish.result.brightness != solNoPolish.result.brightness
+                || solWithPolish.result.lights != solNoPolish.result.lights,
+            "Expected Stage 4 post-sat tone polish to adjust brightness or lights"
+        )
+        let liftedWithPolish = solWithPolish.result.brightness + solWithPolish.result.lights
+        let liftedNoPolish = solNoPolish.result.brightness + solNoPolish.result.lights
+        #expect(
+            liftedWithPolish > liftedNoPolish,
+            "Expected Stage 4 to lift brightness+lights on HK-darkened frame (got \(liftedWithPolish) vs \(liftedNoPolish))"
+        )
+    }
+}

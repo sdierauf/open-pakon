@@ -18,6 +18,7 @@ public enum ClosedLoopSolver {
         public var isNeutralMid: Bool
         public var isNeutralHigh: Bool
         public var isNeutralShadow: Bool
+        public var hasExactRpd: Bool
 
         public init(
             srgb: SIMD3<Float>,
@@ -49,6 +50,29 @@ public enum ClosedLoopSolver {
             self.isNeutralMid = notMasked && c < 0.075 && lab.L >= 0.25 && lab.L <= 0.85
             self.isNeutralHigh = notMasked && c < 0.085 && lab.L >= 0.70 && lab.L <= 0.985
             self.isNeutralShadow = (self.skinWeight < 0.35) && c < 0.080 && lab.L >= 0.14 && lab.L <= 0.48
+            self.hasExactRpd = false
+        }
+
+        public init(
+            rpd: (Float, Float, Float),
+            srgb: SIMD3<Float>,
+            weight: Float = 1.0,
+            skinWeight: Float? = nil,
+            subjectWeight: Float = 0.0,
+            skyWeight: Float? = nil
+        ) {
+            self.init(
+                srgb: srgb,
+                weight: weight,
+                skinWeight: skinWeight,
+                subjectWeight: subjectWeight,
+                skyWeight: skyWeight
+            )
+            let r0 = rpd.0.isFinite ? min(max(rpd.0, 0.0), 4095.0) : 0.0
+            let r1 = rpd.1.isFinite ? min(max(rpd.1, 0.0), 4095.0) : 0.0
+            let r2 = rpd.2.isFinite ? min(max(rpd.2, 0.0), 4095.0) : 0.0
+            self.rpd = (r0, r1, r2)
+            self.hasExactRpd = true
         }
     }
 
@@ -97,6 +121,12 @@ public enum ClosedLoopSolver {
         public var preferredContrast: Int32?
         /// Post-RPD `LabLookDNA` tone curve so the solver accounts for it instead of double-stacking contrast.
         public var labLook: LabLookKind
+        /// Optional soft floor for face/subject Oklab `L` (activated when `> 0`).
+        public var subjectMinL: Float = 0.0
+        /// Soft ceiling for face/subject Oklab `L`.
+        public var subjectMaxL: Float = 0.88
+        /// Enables Stage 4 post-saturation tone polish compensating Helmholtz-Kohlrausch darkening.
+        public var allowPostSatTonePolish: Bool = true
 
         public init(
             targetMidL: Float = 0.57,
@@ -129,7 +159,10 @@ public enum ClosedLoopSolver {
             maxShadowGreen: Int32 = 130,
             maxToneDeltaFromInitial: Int32? = nil,
             preferredContrast: Int32? = nil,
-            labLook: LabLookKind = .none
+            labLook: LabLookKind = .none,
+            subjectMinL: Float = 0.0,
+            subjectMaxL: Float = 0.88,
+            allowPostSatTonePolish: Bool = true
         ) {
             self.targetMidL = targetMidL
             self.targetWhiteL = targetWhiteL
@@ -162,6 +195,9 @@ public enum ClosedLoopSolver {
             self.maxToneDeltaFromInitial = maxToneDeltaFromInitial
             self.preferredContrast = preferredContrast
             self.labLook = labLook
+            self.subjectMinL = subjectMinL
+            self.subjectMaxL = subjectMaxL
+            self.allowPostSatTonePolish = allowPostSatTonePolish
         }
     }
 
@@ -258,11 +294,12 @@ public enum ClosedLoopSolver {
 
     // MARK: - Sampling
 
-    /// Deterministically extracts up to `maxSamples` pixels from `image`, attaching optional Vision masks.
+    /// Deterministically extracts up to `maxSamples` pixels from `image`, attaching optional pre-LUT RPD and Vision masks.
     public static func samplePixels(
         from image: ImageU8,
+        postPfdRpd: ImageF32? = nil,
         semantic: AutoGrade.SemanticFrameContext? = nil,
-        maxSamples: Int = 320
+        maxSamples: Int = 144
     ) -> [SamplePixel] {
         let rows = image.rows
         let cols = image.cols
@@ -271,14 +308,27 @@ public enum ClosedLoopSolver {
             return []
         }
 
-        let insetX = min(cols / 4, Int((Double(cols) * 0.06).rounded()))
-        let insetY = min(rows / 4, Int((Double(rows) * 0.06).rounded()))
-        let x0 = insetX, x1 = max(x0 + 1, cols - insetX)
-        let y0 = insetY, y1 = max(y0 + 1, rows - insetY)
+        let roi = AutoGrade.detectActiveROI(image: image)
+        let x0 = max(0, min(cols - 1, roi.x0))
+        let x1 = max(x0 + 1, min(cols, roi.x1))
+        let y0 = max(0, min(rows - 1, roi.y0))
+        let y1 = max(y0 + 1, min(rows, roi.y1))
         let roiW = x1 - x0
         let roiH = y1 - y0
         let totalROI = roiW * roiH
         let step = max(1, Int((Double(totalROI) / Double(max(maxSamples, 16))).squareRoot().rounded(.up)))
+
+        let validRpdImg: ImageF32? = {
+            guard let rpdImg = postPfdRpd,
+                  rpdImg.rows == image.rows,
+                  rpdImg.cols == image.cols,
+                  rpdImg.channels >= 3,
+                  rpdImg.data.count >= rpdImg.rows * rpdImg.cols * rpdImg.channels else {
+                return nil
+            }
+            return rpdImg
+        }()
+        let rpdCh = validRpdImg?.channels ?? 0
 
         let skinMask = semantic?.skinMask
         let subjMask = semantic?.subjectMask
@@ -301,9 +351,11 @@ public enum ClosedLoopSolver {
 
         image.data.withUnsafeBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return }
+            let rpdData = validRpdImg?.data
             var y = y0
             while y < y1 {
                 let rowOff = y * cols * ch
+                let rpdRowOff = y * cols * rpdCh
                 var x = x0
                 while x < x1 {
                     let off = rowOff + x * ch
@@ -337,13 +389,26 @@ public enum ClosedLoopSolver {
                     let extSubj = sampleMask(subjMask, x: x, y: y) ?? 0.0
                     let extSky = sampleMask(skyMask, x: x, y: y)
                     let weight: Float = 1.0 + 0.55 * min(max(extSubj, 0.0), 1.0)
-                    out.append(SamplePixel(
-                        srgb: srgb,
-                        weight: weight,
-                        skinWeight: extSkin,
-                        subjectWeight: extSubj,
-                        skyWeight: extSky
-                    ))
+                    if let rpdData {
+                        let rOff = rpdRowOff + x * rpdCh
+                        let rpdTriple = (rpdData[rOff], rpdData[rOff + 1], rpdData[rOff + 2])
+                        out.append(SamplePixel(
+                            rpd: rpdTriple,
+                            srgb: srgb,
+                            weight: weight,
+                            skinWeight: extSkin,
+                            subjectWeight: extSubj,
+                            skyWeight: extSky
+                        ))
+                    } else {
+                        out.append(SamplePixel(
+                            srgb: srgb,
+                            weight: weight,
+                            skinWeight: extSkin,
+                            subjectWeight: extSubj,
+                            skyWeight: extSky
+                        ))
+                    }
                     x += step
                 }
                 y += step
@@ -394,11 +459,13 @@ public enum ClosedLoopSolver {
 
     // MARK: - Forward Prediction
 
+    private static let cachedRpdTable: Table3D? = try? ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+
     /// Predicts the post-`Adjust` Oklab color of a sampled pixel using the exact `Colour.rpdUser`
-    /// and `Colour.applyZoneAdjust` math.
+    /// and `Colour.applyZoneAdjust` math (plus the real `rpd.srgb52.u8` LUT when `sample.hasExactRpd` is true).
     @inline(__always)
-    public static func predictOklab(_ sample: SamplePixel, adjust: Adjust) -> OklabColor {
-        predictOklabDetailed(sample, adjust: adjust).labSat
+    public static func predictOklab(_ sample: SamplePixel, adjust: Adjust, labLook: LabLookKind = .none) -> OklabColor {
+        predictOklabDetailed(sample, adjust: adjust, labLook: labLook).labSat
     }
 
     @inline(__always)
@@ -411,37 +478,42 @@ public enum ClosedLoopSolver {
         let offsets = adjust.offsets
         let zone = adjust.zoneAdjust
         let rpdOut = Oklab.applyRpdUser(sample.rpd, contrastSlope: contrastSlope, offsets: offsets, zone: zone)
-        let dR = rpdOut.0 - sample.rpd.0
-        let dG = rpdOut.1 - sample.rpd.1
-        let dB = rpdOut.2 - sample.rpd.2
 
-        let invRpdPerStop: Float = 1.0 / Oklab.rpdPerStop
-        let linR = sample.linear.x > 1e-6 ? (rpdOut.0 <= 0.5 ? 0.0 : sample.linear.x * exp2f(dR * invRpdPerStop)) : 0.0
-        let linG = sample.linear.y > 1e-6 ? (rpdOut.1 <= 0.5 ? 0.0 : sample.linear.y * exp2f(dG * invRpdPerStop)) : 0.0
-        let linB = sample.linear.z > 1e-6 ? (rpdOut.2 <= 0.5 ? 0.0 : sample.linear.z * exp2f(dB * invRpdPerStop)) : 0.0
+        var clampedLin: SIMD3<Float>
+        let linOverflow: Float
 
-        let origMax = max(sample.linear.x, max(sample.linear.y, sample.linear.z))
-        let predMax = max(linR, max(linG, linB))
-        let linOverflow: Float = (predMax > 0.96 && origMax < 0.96) ? (predMax - 0.96) : 0.0
+        if sample.hasExactRpd, let tbl = Self.cachedRpdTable {
+            let s = tbl.lookup(rpdOut.0 / 4095.0, rpdOut.1 / 4095.0, rpdOut.2 / 4095.0)
+            clampedLin = Oklab.srgbToLinear(SIMD3<Float>(
+                min(max(s.0, 0.0), 1.0),
+                min(max(s.1, 0.0), 1.0),
+                min(max(s.2, 0.0), 1.0)
+            ))
+            let origMaxRpd = max(sample.rpd.0, max(sample.rpd.1, sample.rpd.2))
+            let predMaxRpd = max(rpdOut.0, max(rpdOut.1, rpdOut.2))
+            linOverflow = (predMaxRpd > 2360.0 && origMaxRpd < 2360.0) ? ((predMaxRpd - 2360.0) / 400.0) : 0.0
+        } else {
+            let dR = rpdOut.0 - sample.rpd.0
+            let dG = rpdOut.1 - sample.rpd.1
+            let dB = rpdOut.2 - sample.rpd.2
 
-        var clampedLin = SIMD3<Float>(
-            min(max(linR, 0.0), 1.0),
-            min(max(linG, 0.0), 1.0),
-            min(max(linB, 0.0), 1.0)
-        )
-        if let dna = LabLookDNA.preset(for: labLook) {
-            let y = min(max(0.2126 * clampedLin.x + 0.7152 * clampedLin.y + 0.0722 * clampedLin.z, 0.0), 1.0)
-            let fyIn: Float = y > 0.00885645 ? cbrtf(y) : (y / 0.12841855 + 4.0 / 29.0)
-            let t = (116.0 * fyIn - 16.0) * 0.01
-            let tOut = dna.applyToneL(t)
-            let fyOut = (tOut * 100.0 + 16.0) / 116.0
-            let yOut: Float = fyOut > 0.20689655 ? (fyOut * fyOut * fyOut) : (0.12841855 * (fyOut - 4.0 / 29.0))
-            let scale = min(max(yOut / max(y, 1e-6), 0.0), 4.0)
+            let invRpdPerStop: Float = 1.0 / Oklab.rpdPerStop
+            let linR = sample.linear.x > 1e-6 ? (rpdOut.0 <= 0.5 ? 0.0 : sample.linear.x * exp2f(dR * invRpdPerStop)) : 0.0
+            let linG = sample.linear.y > 1e-6 ? (rpdOut.1 <= 0.5 ? 0.0 : sample.linear.y * exp2f(dG * invRpdPerStop)) : 0.0
+            let linB = sample.linear.z > 1e-6 ? (rpdOut.2 <= 0.5 ? 0.0 : sample.linear.z * exp2f(dB * invRpdPerStop)) : 0.0
+
+            let origMax = max(sample.linear.x, max(sample.linear.y, sample.linear.z))
+            let predMax = max(linR, max(linG, linB))
+            linOverflow = (predMax > 0.96 && origMax < 0.96) ? (predMax - 0.96) : 0.0
+
             clampedLin = SIMD3<Float>(
-                min(max(clampedLin.x * scale, 0.0), 1.0),
-                min(max(clampedLin.y * scale, 0.0), 1.0),
-                min(max(clampedLin.z * scale, 0.0), 1.0)
+                min(max(linR, 0.0), 1.0),
+                min(max(linG, 0.0), 1.0),
+                min(max(linB, 0.0), 1.0)
             )
+        }
+        if let dna = LabLookDNA.preset(for: labLook) {
+            clampedLin = dna.applyLinearSrgb(clampedLin)
         }
         let labBase = Oklab.linearToOklab(clampedLin)
         let labSat: OklabColor
@@ -517,9 +589,11 @@ public enum ClosedLoopSolver {
         var skinHueErrSum: Double = 0, skinWSum: Double = 0
         var clipPenalty: Double = 0
         var crushPenalty: Double = 0
+        var colorClipSum: Double = 0
+        var subjLSum: Double = 0, subjWSum: Double = 0
         let strongGlobalShift = simd_length(target.targetNeutralShiftAB) > 0.025
 
-        if optimizeTone || optimizeSat || evalSkin {
+        if optimizeTone || optimizeSat || evalSkin || optimizeWB || optimizeCrossover {
             for px in samples {
                 let detailed = predictOklabDetailed(px, adjust: adjust, labLook: target.labLook)
                 let pred = detailed.labBase
@@ -534,6 +608,17 @@ public enum ClosedLoopSolver {
                         let un = Double(0.016 - pred.L)
                         crushPenalty += un * un * 8.0
                     }
+                    if target.subjectMinL > 0.0 {
+                        let w = max(px.skinWeight, px.subjectWeight)
+                        if w > 0.35 {
+                            subjLSum += Double(w * pred.L)
+                            subjWSum += Double(w)
+                        }
+                    }
+                }
+                if (optimizeWB || optimizeCrossover) && detailed.linOverflow > 0.0 {
+                    let ov = Double(detailed.linOverflow)
+                    colorClipSum += ov * ov
                 }
                 if optimizeSat && px.skyWeight < 0.5 && px.skinWeight < 0.4 {
                     chromas.append(detailed.labSat.chroma)
@@ -581,11 +666,18 @@ public enum ClosedLoopSolver {
                 + 1.1 * eSh * eSh
                 + (clipPenalty + crushPenalty) * invN
 
+            if target.subjectMinL > 0.0 && subjWSum > 0.5 {
+                let subjL = Float(subjLSum / subjWSum)
+                let under = Double(max(0.0, target.subjectMinL - subjL))
+                let over = Double(max(0.0, subjL - target.subjectMaxL))
+                toneErr += 3.2 * (under * under + over * over)
+            }
+
             deltaETerms += (eMid + eWht + eBlk + eHi + eSh) / 5.0
             deltaECount += 1.0
         }
 
-        var colorErr = 0.0
+        var colorErr = (optimizeWB || optimizeCrossover) ? 2.5 * (colorClipSum * invN) : 0.0
         // Evaluate neutral WB and crossover probes with pure color-balance sliders (no contrast/saturation distortion)
         // so saturation boost never double-counts the WB shift and contrast never clips the highlight probe.
         let wbOnlyAdjust = Adjust(red: adjust.red, green: adjust.green, blue: adjust.blue)
@@ -829,10 +921,19 @@ public enum ClosedLoopSolver {
         }
         preSatChromas.sort()
         let preSatC85 = preSatChromas.isEmpty ? 0.0 : percentile(preSatChromas, pct: 85.0)
-        // Cap auto saturation conservatively at +2 max (never push fog/haze to +3).
-        let effectiveHi = min(hi, 2)
-        if preSatC85 > 0.175 && lo == 0 {
-            return 0
+        // Allow negative saturation on oversaturated frames when `lo < 0`,
+        // and allow `+3` only for genuinely faded/flat rolls with very low gamut clipping.
+        let effectiveHi: Int32
+        if preSatC85 > 0.175 {
+            if lo < 0 {
+                effectiveHi = 0
+            } else {
+                return 0
+            }
+        } else if preSatC85 < target.targetChroma85 - 0.045 {
+            effectiveHi = min(hi, 3)
+        } else {
+            effectiveHi = min(hi, 2)
         }
         let effPref = min(max(pref, lo), effectiveHi)
 
@@ -871,6 +972,9 @@ public enum ClosedLoopSolver {
             if gamutClipFrac > 0.05 && s > 0 {
                 continue
             }
+            if s == 3 && gamutClipFrac > 0.015 {
+                continue
+            }
             let reg = 0.0028 * Double((s - effPref) * (s - effPref))
             let score = 14.0 * eC * eC + 0.30 * gamutClipFrac + reg
             if score + 1e-9 < bestScore {
@@ -879,6 +983,86 @@ public enum ClosedLoopSolver {
             }
         }
         return bestSat ?? (lo <= 0 && 0 <= effectiveHi ? 0 : minClipSat)
+    }
+
+    /// Evaluates post-saturation tone loss using `detailed.labSat.L` so Stage 4 compensates
+    /// Helmholtz-Kohlrausch midtone darkening and post-saturation gamut overflow.
+    private static func evaluatePostSatToneLoss(
+        samples: [SamplePixel],
+        adjust: Adjust,
+        target: TargetSpec
+    ) -> Double {
+        guard !samples.isEmpty else { return 0.0 }
+        var lumas: [Float] = []
+        lumas.reserveCapacity(samples.count)
+        var clipPenalty: Double = 0
+        var crushPenalty: Double = 0
+        var outOfGamutCount = 0
+        var subjLSum: Double = 0, subjWSum: Double = 0
+
+        for px in samples {
+            let detailed = predictOklabDetailed(px, adjust: adjust, labLook: target.labLook)
+            let pred = detailed.labSat
+            lumas.append(pred.L)
+            if detailed.linOverflow > 0.0 {
+                let ov = Double(detailed.linOverflow)
+                clipPenalty += ov * ov * 10.0
+            }
+            if pred.L < 0.016 && px.oklab.L > 0.065 {
+                let un = Double(0.016 - pred.L)
+                crushPenalty += un * un * 8.0
+            }
+            if !Oklab.isInSrgbGamut(Oklab.oklabToLinear(pred), epsilon: 1e-3) {
+                outOfGamutCount += 1
+            }
+            if target.subjectMinL > 0.0 {
+                let w = max(px.skinWeight, px.subjectWeight)
+                if w > 0.35 {
+                    subjLSum += Double(w * pred.L)
+                    subjWSum += Double(w)
+                }
+            }
+        }
+
+        let invN = 1.0 / Double(samples.count)
+        lumas.sort()
+        let p02 = percentile(lumas, pct: 2.0)
+        let p25 = percentile(lumas, pct: 25.0)
+        let p50 = percentile(lumas, pct: 50.0)
+        let p95 = percentile(lumas, pct: 95.0)
+        let p98 = percentile(lumas, pct: 98.0)
+
+        let eMid = abs(Double(p50 - target.targetMidL))
+        let eWht = abs(Double(p98 - target.targetWhiteL))
+        let eBlk = abs(Double(p02 - target.targetBlackL))
+        let eHi  = abs(Double(p95 - target.targetHighL))
+        let eSh  = abs(Double(p25 - target.targetShadowL))
+
+        var toneErr = 2.6 * eMid * eMid
+            + 2.4 * eWht * eWht
+            + 2.0 * eBlk * eBlk
+            + 1.3 * eHi * eHi
+            + 1.1 * eSh * eSh
+            + (clipPenalty + crushPenalty) * invN
+            + 0.30 * (Double(outOfGamutCount) * invN)
+
+        if target.subjectMinL > 0.0 && subjWSum > 0.5 {
+            let subjL = Float(subjLSum / subjWSum)
+            let under = Double(max(0.0, target.subjectMinL - subjL))
+            let over = Double(max(0.0, subjL - target.subjectMaxL))
+            toneErr += 3.2 * (under * under + over * over)
+        }
+
+        let regScale = 0.000018 * Double(target.contrastRegularization)
+        let toneReg = regScale * (
+            Double(adjust.lights * adjust.lights) * 0.012
+            + Double(adjust.darks * adjust.darks) * 0.012
+            + Double(adjust.whites * adjust.whites) * 0.010
+            + Double(adjust.blacks * adjust.blacks) * 0.010
+            + Double(adjust.contrast * adjust.contrast) * 0.008
+            + Double(adjust.brightness * adjust.brightness) * 0.005
+        )
+        return toneErr + toneReg
     }
 
     /// Runs closed-loop multi-scale coordinate descent from `initial` (and guarantees improvement vs `Adjust()`).
@@ -1126,6 +1310,52 @@ public enum ClosedLoopSolver {
             bestEval = evaluateInternal(samples: samples, adjust: best.toAdjust(), target: target, ref: ref, includeSaturationTerm: true)
         } else {
             best.saturation = 0
+        }
+
+        // Stage 4: Post-saturation tone polish compensating Helmholtz-Kohlrausch midtone darkening
+        // and highlight saturation gamut overflow.
+        if allowTone && target.allowPostSatTonePolish && best.saturation != 0 {
+            var polishLoss = evaluatePostSatToneLoss(samples: samples, adjust: best.toAdjust(), target: target)
+            var polished = false
+            for step: Int32 in [10, 5] {
+                for _ in 0..<2 {
+                    var improvedPass = false
+                    for sign: Int32 in [-1, 1] {
+                        let nb = best.brightness + sign * step
+                        if brRange.contains(nb) {
+                            var c = best
+                            c.brightness = nb
+                            iterations += 1
+                            let loss = evaluatePostSatToneLoss(samples: samples, adjust: c.toAdjust(), target: target)
+                            if loss + 1e-7 < polishLoss {
+                                best = c
+                                polishLoss = loss
+                                improvedPass = true
+                                polished = true
+                            }
+                        }
+                    }
+                    for sign: Int32 in [-1, 1] {
+                        let nl = best.lights + sign * step
+                        if liRange.contains(nl) {
+                            var c = best
+                            c.lights = nl
+                            iterations += 1
+                            let loss = evaluatePostSatToneLoss(samples: samples, adjust: c.toAdjust(), target: target)
+                            if loss + 1e-7 < polishLoss {
+                                best = c
+                                polishLoss = loss
+                                improvedPass = true
+                                polished = true
+                            }
+                        }
+                    }
+                    if !improvedPass { break }
+                }
+            }
+            if polished {
+                bestEval = evaluateInternal(samples: samples, adjust: best.toAdjust(), target: target, ref: ref, includeSaturationTerm: true)
+            }
         }
 
         let solvedResult = applyTasteBiasAndClamp(
