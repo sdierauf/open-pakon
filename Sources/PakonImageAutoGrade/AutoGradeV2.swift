@@ -421,7 +421,7 @@ extension AutoGrade {
                     warmStart.contrast = snapTo5(Double(warmStart.contrast) * framePhysics.contrastPriorScale, deadzone: 8.0, range: 10...140)
                 }
                 if sc.backlitWeight >= 0.45 {
-                    let blT = min(max((sc.backlitWeight - 0.25) / 0.75, 0.0), 1.0)
+                    let blT = min(max((sc.backlitWeight - 0.45) / 0.55, 0.0), 1.0)
                     let minL = snapTo5(-40.0 + p.lightsBias * 0.5, deadzone: 0.0, range: -55...40)
                     let maxD = snapTo5(25.0 + p.darksBias * 0.5, deadzone: 0.0, range: -60...35)
                     let minW = snapTo5(-45.0 + p.whitesBias * 0.5, deadzone: 0.0, range: -60...60)
@@ -499,7 +499,7 @@ extension AutoGrade {
                 let lkMid = min(p.targetMid - 40.0, s.y50 + (s.y50 < 35.0 ? 8.0 : 12.0))
                 let rawMidTarget = bHK * hkMid + bBL * blMid + bLK * lkMid + (bStd + bFH) * baseMid
 
-                let midSrgb = min(max((rawMidTarget + bwGradeMod.midOffset) / 255.0, 0.25), 0.85)
+                let midSrgb = min(max((rawMidTarget + bwGradeMod.midOffset) / 255.0, 0.08), 0.85)
                 var whtSrgb = min(max((p.targetWhite + 6.0 * bHK + bwGradeMod.whiteOffset) / 255.0, 0.78), 0.98)
                 var blkSrgb = min(max((p.targetBlack + bwGradeMod.blackOffset) / 255.0, 0.012), 0.20)
                 // Relax endpoint targets smoothly for naturally high-DR frames (bright sky/sun or rich silhouettes)

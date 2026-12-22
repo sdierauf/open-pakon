@@ -657,7 +657,10 @@ struct AutoGradeRegressionHarnessTests {
             let formatRaw = Sidecar.getString(roll.rawURL, section: .format) ?? FrameFormat.full.rawValue
             let format = FrameFormat(rawValue: formatRaw) ?? .full
 
-            let env = RollEnv(repoRoot: repoRoot, tempDir: tempDir, eepromDir: nil, preferGPU: false)
+            let eepromRoot = URL(fileURLWithPath: NSHomeDirectory())
+                .appendingPathComponent("Library/Application Support/Pakon/eeprom")
+            let eepromDir = RollEnv.findEepromDir(eepromRoot: eepromRoot)
+            let env = RollEnv(repoRoot: repoRoot, tempDir: tempDir, eepromDir: eepromDir, preferGPU: false)
             let meta = try RollEngine.prescan(env: env, rawURL: roll.rawURL, film: film, format: format)
             let (boxes, orients) = Self.loadRollCropsAndOrients(rawURL: roll.rawURL, meta: meta)
             guard !boxes.isEmpty else {

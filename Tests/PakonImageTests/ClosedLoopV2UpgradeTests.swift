@@ -343,4 +343,89 @@ struct ClosedLoopV2UpgradeTests {
             "Expected Stage 4 to lift brightness+lights on HK-darkened frame (got \(liftedWithPolish) vs \(liftedNoPolish))"
         )
     }
+
+    @Test("Backlit silhouette protects exact-RPD highlights from deeper clipping")
+    func backlitSilhouetteProtectsExactRpdHighlights() throws {
+        let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+        var samples: [ClosedLoopSolver.SamplePixel] = []
+
+        // Dark silhouette pixels (RPD ≈ 900)
+        let darkRpd: (Float, Float, Float) = (900, 900, 900)
+        let darkS0 = rpdTable.lookup(darkRpd.0 / 4095.0, darkRpd.1 / 4095.0, darkRpd.2 / 4095.0)
+        for _ in 0..<24 {
+            samples.append(ClosedLoopSolver.SamplePixel(
+                rpd: darkRpd,
+                srgb: SIMD3<Float>(darkS0.0, darkS0.1, darkS0.2),
+                weight: 1.0,
+                skinWeight: 0.0,
+                subjectWeight: 0.0,
+                skyWeight: 0.0
+            ))
+        }
+
+        // Bright sky / highlight pixels spanning RPD 2280...2380
+        let brightRpds: [(Float, Float, Float)] = [
+            (2280, 2280, 2280),
+            (2310, 2310, 2310),
+            (2340, 2340, 2340),
+            (2380, 2380, 2380),
+        ]
+        for rpd in brightRpds {
+            let s0 = rpdTable.lookup(rpd.0 / 4095.0, rpd.1 / 4095.0, rpd.2 / 4095.0)
+            for _ in 0..<6 {
+                samples.append(ClosedLoopSolver.SamplePixel(
+                    rpd: rpd,
+                    srgb: SIMD3<Float>(s0.0, s0.1, s0.2),
+                    weight: 1.0,
+                    skinWeight: 0.0,
+                    subjectWeight: 0.0,
+                    skyWeight: 1.0
+                ))
+            }
+        }
+
+        #expect(samples.allSatisfy { $0.hasExactRpd })
+
+        let target = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.42,
+            targetWhiteL: 0.94,
+            targetBlackL: 0.08,
+            targetHighL: 0.90,
+            targetShadowL: 0.22
+        )
+        let sol = ClosedLoopSolver.solve(samples: samples, target: target)
+        #expect(
+            sol.result.brightness < 150,
+            "Expected highlight knee to prevent slamming brightness >= 150 (got \(sol.result.brightness))"
+        )
+
+        let hottest = brightRpds.last!
+        let origMaxRpd = max(hottest.0, max(hottest.1, hottest.2))
+        let adj = Adjust(
+            red: sol.result.red,
+            green: sol.result.green,
+            blue: sol.result.blue,
+            brightness: sol.result.brightness,
+            contrast: sol.result.contrast,
+            sharpness: 0,
+            saturation: sol.result.saturation,
+            tone: .none,
+            labLook: .none,
+            lights: sol.result.lights,
+            darks: sol.result.darks,
+            whites: sol.result.whites,
+            blacks: sol.result.blacks
+        )
+        let rpdOut = Oklab.applyRpdUser(
+            hottest,
+            contrastSlope: adj.contrastSlope,
+            offsets: adj.offsets,
+            zone: adj.zoneAdjust
+        )
+        let predMaxRpd = max(rpdOut.0, max(rpdOut.1, rpdOut.2))
+        #expect(
+            predMaxRpd <= origMaxRpd + 20.0,
+            "Expected hottest exact-RPD pixel not to clip deeper (orig=\(origMaxRpd), pred=\(predMaxRpd), result=\(sol.result))"
+        )
+    }
 }

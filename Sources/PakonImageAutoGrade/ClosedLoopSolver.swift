@@ -491,7 +491,18 @@ public enum ClosedLoopSolver {
             ))
             let origMaxRpd = max(sample.rpd.0, max(sample.rpd.1, sample.rpd.2))
             let predMaxRpd = max(rpdOut.0, max(rpdOut.1, rpdOut.2))
-            linOverflow = (predMaxRpd > 2360.0 && origMaxRpd < 2360.0) ? ((predMaxRpd - 2360.0) / 400.0) : 0.0
+            let clipKnee: Float = 2300.0
+            if predMaxRpd > clipKnee {
+                if origMaxRpd < clipKnee {
+                    linOverflow = (predMaxRpd - clipKnee) / 220.0
+                } else if predMaxRpd > origMaxRpd {
+                    linOverflow = (predMaxRpd - origMaxRpd) / 220.0
+                } else {
+                    linOverflow = 0.0
+                }
+            } else {
+                linOverflow = 0.0
+            }
         } else {
             let dR = rpdOut.0 - sample.rpd.0
             let dG = rpdOut.1 - sample.rpd.1
