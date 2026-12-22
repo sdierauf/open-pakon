@@ -7,6 +7,7 @@ import PakonImage
 @MainActor
 public final class RollExportStore: ObservableObject {
     @Published public var exportOrderName: String = ""
+    @Published public var exportDestinationRootOverride: URL? = nil
     @Published public var jpegQuality: Int = 95
     @Published public var rawBorders: Bool = false
     @Published public var advancedFormatsExpanded: Bool = false
@@ -40,6 +41,7 @@ public final class RollExportStore: ObservableObject {
         previewDebounceItem?.cancel()
         previewDebounceItem = nil
         exportOrderName = defaultOrderName
+        exportDestinationRootOverride = nil
         exportedFrames = []
         exportedOrderDir = nil
         contactSheetURL = nil

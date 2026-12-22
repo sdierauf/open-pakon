@@ -12,6 +12,40 @@ import PakonSidecar
 
 @MainActor
 extension RollManager {
+    public var resolvedExportBaseDir: URL {
+        if let custom = export.exportDestinationRootOverride {
+            return custom
+        }
+        let workDir = settingsController.settings.resolvedWorkDir
+        if settingsController.settings.hasCustomExportDir {
+            let savedExportDir = settingsController.settings.resolvedExportDir.resolvingSymlinksInPath().standardizedFileURL
+            let openedRollDir: URL? = openedURL.map { raw in
+                isPlanarRoll
+                    ? raw.resolvingSymlinksInPath().standardizedFileURL
+                    : raw.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
+            }
+            if savedExportDir != openedRollDir && Self.directoryContainsRollArtifacts(savedExportDir) {
+                return workDir
+            }
+            return savedExportDir
+        }
+        return workDir
+    }
+
+    nonisolated private static func directoryContainsRollArtifacts(_ dir: URL) -> Bool {
+        guard let entries = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]
+        ) else {
+            return false
+        }
+        return entries.contains { entry in
+            let lower = entry.lastPathComponent.lowercased()
+            return lower.hasSuffix(".raw") || lower.hasSuffix(".raw.json")
+        }
+    }
+
     public func previewExportDestination(
         baseDir: URL,
         customName: String,
@@ -194,7 +228,7 @@ extension RollManager {
         let cancelFlag = AtomicFlag(false)
         exportCancelFlag = cancelFlag
         let tempDir = paths.tempDir
-        let destRoot = destinationRoot ?? settingsController.settings.resolvedExportDir
+        let destRoot = destinationRoot ?? resolvedExportBaseDir
         export.isExporting = true
         export.exportProgressStep = "Preparing export..."
         export.exportProgressFraction = 0.0

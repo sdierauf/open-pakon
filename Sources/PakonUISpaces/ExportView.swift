@@ -104,7 +104,7 @@ public struct ExportView: View {
         let trimmed = export.exportOrderName.trimmingCharacters(in: .whitespacesAndNewlines)
         let fallbackName = trimmed.isEmpty ? "000001" : trimmed
         return ExportDestinationPreview(
-            directory: app.settings.resolvedExportDir.appendingPathComponent(fallbackName),
+            directory: roll.resolvedExportBaseDir.appendingPathComponent(fallbackName),
             directoryExists: false,
             existingFormats: [],
             overwrittenFormats: [],
@@ -113,7 +113,7 @@ public struct ExportView: View {
     }
 
     private func scheduleDestinationPreviewRefresh(debounceSeconds: TimeInterval = 0.15) {
-        let baseDir = app.settings.resolvedExportDir
+        let baseDir = roll.resolvedExportBaseDir
         let customName = export.exportOrderName
         let formats = local.selectedFormats
         export.refreshDestinationPreviewAsync(
@@ -272,6 +272,9 @@ public struct ExportView: View {
         .onChange(of: local.selectedFormats) { _, _ in
             scheduleDestinationPreviewRefresh(debounceSeconds: 0)
         }
+        .onChange(of: export.exportDestinationRootOverride) { _, _ in
+            scheduleDestinationPreviewRefresh(debounceSeconds: 0)
+        }
         .onChange(of: app.settings.exportDir) { _, _ in
             scheduleDestinationPreviewRefresh(debounceSeconds: 0)
         }
@@ -314,12 +317,16 @@ public struct ExportView: View {
                         compactActionButton("Folder…", disabled: export.isExporting) {
                             chooseExportDirectory()
                         }
-                        .help("Choose base export folder (shared with Settings)")
-                        if app.settings.hasCustomExportDir {
+                        .help("Choose export folder for this roll")
+                        if export.exportDestinationRootOverride != nil || app.settings.hasCustomExportDir {
                             compactActionButton("Reset", disabled: export.isExporting) {
-                                app.setExportDir(nil)
+                                if export.exportDestinationRootOverride != nil {
+                                    export.exportDestinationRootOverride = nil
+                                } else if app.settings.hasCustomExportDir {
+                                    app.setExportDir(nil)
+                                }
                             }
-                            .help("Reset export folder to Work Folder")
+                            .help(export.exportDestinationRootOverride != nil ? "Reset export folder override for this roll" : "Reset export folder to Work Folder")
                         }
                     }
                     Text(preview.directory.path)
@@ -641,7 +648,7 @@ public struct ExportView: View {
     private func triggerExport() {
         guard exportDisabledReason == nil else { return }
         let livePreview = roll.previewExportDestination(
-            baseDir: app.settings.resolvedExportDir,
+            baseDir: roll.resolvedExportBaseDir,
             customName: export.exportOrderName,
             selectedFormats: local.selectedFormats
         )
@@ -665,7 +672,7 @@ public struct ExportView: View {
         roll.runExport(
             requestedOrderName: export.exportOrderName,
             formats: local.selectedFormats,
-            destinationRoot: app.settings.resolvedExportDir,
+            destinationRoot: roll.resolvedExportBaseDir,
             overwriteExisting: overwrite
         )
     }
@@ -736,12 +743,12 @@ public struct ExportView: View {
 
     private func chooseExportDirectory() {
         if let u = MacPlatformServices.pickDirectory(
-            initialDirectory: app.settings.resolvedExportDir,
+            initialDirectory: roll.resolvedExportBaseDir,
             canCreateDirectories: true,
             prompt: "Choose Export Folder",
             message: "Exports are saved in a folder named after Order Name inside this directory."
         ) {
-            app.setExportDir(u)
+            export.exportDestinationRootOverride = u
         }
     }
 

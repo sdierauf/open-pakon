@@ -2195,4 +2195,66 @@ struct AppTests {
         try? await Task.sleep(nanoseconds: 150_000_000)
         #expect(asyncScanner.calibrationStatus == .unavailable)
     }
+
+    @MainActor
+    @Test("Export destination override is per-roll and stale roll-specific global exportDir is ignored")
+    func exportDestinationOverrideAndStaleRollExportDirGuard() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let workDir = app.settings.resolvedWorkDir.standardizedFileURL
+
+        // (a) Per-roll override is honored while set and cleared on resetForNewRoll.
+        let customPerRoll = root.appendingPathComponent("per-roll-export").standardizedFileURL
+        try fm.createDirectory(at: customPerRoll, withIntermediateDirectories: true)
+        app.roll.export.exportDestinationRootOverride = customPerRoll
+        #expect(app.roll.resolvedExportBaseDir.standardizedFileURL.path == customPerRoll.path)
+
+        app.roll.export.resetForNewRoll(defaultOrderName: "000002")
+        #expect(app.roll.export.exportDestinationRootOverride == nil)
+        #expect(app.roll.resolvedExportBaseDir.standardizedFileURL == workDir)
+
+        // (b) A stale global exportDir pointing to a previous roll's folder containing a .raw file
+        // must be ignored when another roll (000001) is open, resolving cleanly to workDir.
+        let previousRollDir = workDir.appendingPathComponent("ektar engadine").standardizedFileURL
+        let currentRollDir = workDir.appendingPathComponent("000001").standardizedFileURL
+        try fm.createDirectory(at: previousRollDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: currentRollDir, withIntermediateDirectories: true)
+        try Data([0x00]).write(to: previousRollDir.appendingPathComponent("ektar_engadine.raw"))
+        let currentRaw = currentRollDir.appendingPathComponent("000001.raw")
+        try Data([0x00]).write(to: currentRaw)
+
+        app.setExportDir(previousRollDir)
+        let dummyMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 1000,
+            cols: 2000,
+            previewRows: 250,
+            previewCols: 500,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [],
+            oem: false,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        app.roll.applyMockState(
+            openedURL: currentRaw,
+            meta: dummyMeta,
+            previewStripImage: nil,
+            boxes: [],
+            frameEdits: [],
+            adjustImages: [:]
+        )
+
+        #expect(app.roll.resolvedExportBaseDir.standardizedFileURL == workDir)
+        let preview = app.roll.previewExportDestination(
+            baseDir: app.roll.resolvedExportBaseDir,
+            customName: "000001",
+            selectedFormats: [.jpeg]
+        )
+        #expect(preview.directory.standardizedFileURL.path == currentRollDir.path)
+        #expect(preview.directory.standardizedFileURL != previousRollDir.appendingPathComponent("000001").standardizedFileURL)
+    }
 }
