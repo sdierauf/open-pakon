@@ -134,6 +134,7 @@ public struct ExportView: View {
 
     private var iceUnavailableReason: String? {
         guard let meta = roll.meta else { return "No roll loaded" }
+        if roll.film == .bw { return "Unavailable for silver-halide B&W (only C-41 chromogenic B&W supports ICE)" }
         if !meta.ir { return "No IR channel in scan" }
         return nil
     }

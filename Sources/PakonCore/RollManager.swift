@@ -463,7 +463,7 @@ public final class RollManager: ObservableObject {
 
 
     public var effectivePreviewICE: Bool {
-        useICE && (meta?.ir == true)
+        useICE && (meta?.ir == true) && film != .bw
     }
     @Published public var showClippingOverlay: Bool = false
     @Published public var dxFilmOverride: String = "" {

@@ -162,47 +162,82 @@ public enum PlanarFolder {
         }
         if targetWidth == 0 { targetWidth = 2000 }
 
-        var ribbon = ImageU16(uninitializedRows: totalRows, cols: targetWidth, channels: 3)
+        try FileManager.default.createDirectory(at: env.tempDir, withIntermediateDirectories: true)
+        let ribbonURL = env.tempDir.appendingPathComponent("ribbon.npy")
+        let tmpName = ".\(ribbonURL.lastPathComponent).\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString).tmp"
+        let ribbonTmpURL = env.tempDir.appendingPathComponent(tmpName)
+        let fm = FileManager.default
+
         var boxes: [[Int]] = []
         boxes.reserveCapacity(headers.count)
         var cursorRow = 0
+        var fh: FileHandle?
 
-        try ribbon.data.withUnsafeMutableBufferPointer { dst in
-            guard let dstBase = dst.baseAddress else { return }
-            let rowWords = targetWidth * 3
-            for (i, item) in headers.enumerated() {
-                if cancel?.value == true { throw PakonImageError.cancelled }
-                let data = try Data(contentsOf: item.url, options: .mappedIfSafe)
-                guard data.count == item.totalBytes else {
-                    throw PakonImageError.message("\(item.url.path): invalid planar raw size")
-                }
-                let y0 = cursorRow
-                let y1 = cursorRow + item.h
-                boxes.append([y0, 0, y1, targetWidth])
-                decodePlanarData(
-                    data,
-                    w: item.w,
-                    h: item.h,
-                    dstBase: dstBase.advanced(by: y0 * rowWords),
-                    dstCols: targetWidth
-                )
-                cursorRow = y1
-                progress?("Decoded \(i + 1)/\(headers.count)", 0.05 + 0.45 * Double(i + 1) / Double(headers.count))
+        do {
+            let headerBytes = Npy.header(descr: "<u2", shape: [totalRows, targetWidth, 3])
+            guard fm.createFile(atPath: ribbonTmpURL.path, contents: nil) else {
+                throw PakonImageError.message("cannot create \(ribbonTmpURL.path)")
             }
+            let handle = try FileHandle(forWritingTo: ribbonTmpURL)
+            fh = handle
+            try handle.write(contentsOf: headerBytes)
+
+            var frameBuf: [UInt16] = []
+            for (i, item) in headers.enumerated() {
+                try autoreleasepool {
+                    if cancel?.value == true { throw PakonImageError.cancelled }
+                    let data = try Data(contentsOf: item.url, options: .mappedIfSafe)
+                    guard data.count == item.totalBytes else {
+                        throw PakonImageError.message("\(item.url.path): invalid planar raw size")
+                    }
+                    let neededWords = item.h * targetWidth * 3
+                    if frameBuf.count < neededWords {
+                        frameBuf = [UInt16](unsafeUninitializedCapacity: neededWords) { _, initializedCount in
+                            initializedCount = neededWords
+                        }
+                    }
+                    let y0 = cursorRow
+                    let y1 = cursorRow + item.h
+                    boxes.append([y0, 0, y1, targetWidth])
+                    try frameBuf.withUnsafeMutableBufferPointer { dst in
+                        guard let dstBase = dst.baseAddress else { return }
+                        decodePlanarData(
+                            data,
+                            w: item.w,
+                            h: item.h,
+                            dstBase: dstBase,
+                            dstCols: targetWidth
+                        )
+                        let byteCount = neededWords * MemoryLayout<UInt16>.stride
+                        if byteCount > 0 {
+                            try handle.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(dstBase), count: byteCount, deallocator: .none))
+                        }
+                    }
+                    cursorRow = y1
+                    progress?("Decoded \(i + 1)/\(headers.count)", 0.05 + 0.45 * Double(i + 1) / Double(headers.count))
+                }
+            }
+
+            try handle.close()
+            fh = nil
+            if cancel?.value == true { throw PakonImageError.cancelled }
+            if rename(ribbonTmpURL.path, ribbonURL.path) != 0 {
+                throw PakonImageError.message("rename \(ribbonURL.path): errno \(errno)")
+            }
+        } catch {
+            try? fh?.close()
+            try? fm.removeItem(at: ribbonTmpURL)
+            throw error
         }
 
         if cancel?.value == true { throw PakonImageError.cancelled }
-        try FileManager.default.createDirectory(at: env.tempDir, withIntermediateDirectories: true)
-        let ribbonURL = env.tempDir.appendingPathComponent("ribbon.npy")
-        try Npy.writeImageU16(ribbonURL, ribbon)
-
-        if cancel?.value == true { throw PakonImageError.cancelled }
-        let dmin = BalanceEngine.dmin(rgb: ribbon)
+        let mapped = try Npy.mapRead(ribbonURL)
+        let dmin = RollEngine.dmin(mapped: mapped)
         progress?("Building preview", 0.70)
 
         let previewFile = env.tempDir.appendingPathComponent("preview.jpg")
-        let previewScale = max(ribbon.rows / 3000, ribbon.cols / 400, 1)
-        let small = RollEngine.downsampleBoxAvg(ribbon, step: previewScale)
+        let previewScale = max(totalRows / 3000, targetWidth / 400, 1)
+        let small = try RollEngine.downsampleBoxAvg(mapped: mapped, step: previewScale)
         let previewRGB: ImageU8
         if film.isGrey {
             let greyLut = Colour.cachedC41Lut
@@ -211,7 +246,7 @@ public enum PlanarFolder {
             let pos = Colour.renderOem(rgb: small, matrix: m, lut: greyLut, table: t, grey: true)
             previewRGB = Output.toU8(.rgb(pos))
         } else if film == .slide {
-            previewRGB = Output.toU8(.rgb(small))
+            previewRGB = try RollEngine.renderPreviewStripImage(env: env, small: small, dmin: dmin, film: .slide)
         } else {
             let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
             let rpd = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
@@ -225,8 +260,8 @@ public enum PlanarFolder {
             irRibbon: nil,
             irNoise: nil,
             ir: false,
-            rows: ribbon.rows,
-            cols: ribbon.cols,
+            rows: totalRows,
+            cols: targetWidth,
             previewScale: previewScale,
             previewRows: previewRGB.rows,
             previewCols: previewRGB.cols,

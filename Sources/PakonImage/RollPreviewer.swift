@@ -72,6 +72,19 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
 
     internal var cachedRenderer: RollRenderer { renderer }
 
+    internal func cachedCleanedCrop(index i: Int, crop: FrameCrop) -> ImageU16? {
+        let key = IceCacheKey(
+            index: i,
+            r0: crop.r0,
+            c0: crop.c0,
+            r1: crop.r1,
+            c1: crop.c1
+        )
+        lock.lock()
+        defer { lock.unlock() }
+        return iceCropCache.get(key)
+    }
+
     init(
         meta: RollMeta,
         film: FilmKind,

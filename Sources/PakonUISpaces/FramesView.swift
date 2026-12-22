@@ -173,7 +173,7 @@ public struct FramesView: View {
                         }
                     }
                     if let m = meta {
-                        let filmText = roll.film == .bwc41 ? "B&W (C-41)" : (roll.film.isGrey ? "B&W" : (roll.film == .c41 ? "C-41" : "Slide"))
+                        let filmText = roll.film == .bwc41 ? "B&W (C-41)" : (roll.film == .bw ? "Silver B&W" : (roll.film == .c41 ? "C-41" : "Slide"))
                         let fmtText = roll.format == .pano ? "Panorama" : (roll.format == .half ? "Half" : "Full")
                         Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(filmText) · \(fmtText)")
                             .font(.system(size: 11, design: .monospaced))
@@ -259,26 +259,24 @@ public struct FramesView: View {
                     BrutalSegmentedControl(
                         options: [
                             (FilmKind.c41, "C-41"),
-                            (FilmKind.bw, "B&W"),
+                            (FilmKind.bw, "Silver B&W"),
+                            (FilmKind.bwc41, "C-41 B&W"),
                             (FilmKind.slide, "Slide")
                         ],
                         selection: Binding(
-                            get: { roll.film.isGrey ? .bw : roll.film },
+                            get: { roll.film },
                             set: { newFilm in
-                                guard !roll.isBusy else { return }
-                                if newFilm == .bw && roll.film.isGrey { return }
-                                let resolvedTarget: FilmKind = (newFilm == .bw && (roll.meta?.ir == true) && roll.inferredFilm == .bwc41) ? .bwc41 : newFilm
-                                guard resolvedTarget != roll.film else { return }
-                                let polarityFlip = (roll.film == .slide) != (resolvedTarget == .slide)
+                                guard !roll.isBusy, newFilm != roll.film else { return }
+                                let polarityFlip = (roll.film == .slide) != (newFilm == .slide)
                                 if polarityFlip && hasNonDefaultGradesOrDirtyCrops {
                                     guard confirmDestructiveReframe(title: "Switch Film Type?", detail: "Switching between negative and slide re-renders the roll and may reset manual crops or grades.") else { return }
                                 }
-                                roll.changeFilmKind(resolvedTarget)
+                                roll.changeFilmKind(newFilm)
                             }
                         ),
                         compact: true
                     )
-                    .frame(width: 216)
+                    .frame(width: 320)
                     .disabled(roll.isBusy || export.isExporting || meta == nil)
                 }
                 .fixedSize()

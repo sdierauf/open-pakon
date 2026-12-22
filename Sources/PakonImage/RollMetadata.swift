@@ -179,6 +179,7 @@ public struct ExportRequest {
     public var useICE: Bool
     public var blackPoint: Bool
     public var rawBorders: Bool
+    public var sharpenRawExports: Bool
     public var measureInset: Float
     public var colourLock: [Float]?
     public var lockRollColour: Bool
@@ -202,6 +203,7 @@ public struct ExportRequest {
         useICE: Bool = true,
         blackPoint: Bool = false,
         rawBorders: Bool = false,
+        sharpenRawExports: Bool = false,
         measureInset: Float = 0.0,
         colourLock: [Float]? = nil,
         lockRollColour: Bool = false,
@@ -224,6 +226,7 @@ public struct ExportRequest {
         self.useICE = useICE
         self.blackPoint = blackPoint
         self.rawBorders = rawBorders
+        self.sharpenRawExports = sharpenRawExports
         self.measureInset = measureInset
         self.colourLock = colourLock
         self.lockRollColour = lockRollColour
