@@ -63,6 +63,154 @@ public struct LabLookDNA: Sendable, Equatable {
         return min(max(c + sCurve + toeCurve + shoulderCurve + midCurve, 0.0), 1.0)
     }
 
+    @inline(__always)
+    private static func smoothstepRange(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+        let t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)
+        return t * t * (3.0 - 2.0 * t)
+    }
+
+    /// Exact CIE L*a*b* (`L*` in `[0, 100]`, `a*/b*` in `[-128, 127]`) print-paper DNA transform
+    /// shared between `ICC.applyLabLookDNA` and `PakonImageAutoGrade`.
+    @inline(__always)
+    public func applyLab(_ lab: (L: Float, a: Float, b: Float)) -> (L: Float, a: Float, b: Float) {
+        let rawL = lab.L
+        let rawA = lab.a
+        let rawB = lab.b
+        guard rawL.isFinite && rawA.isFinite && rawB.isFinite else { return lab }
+
+        let t = min(max(rawL * 0.01, 0.0), 1.0)
+        let tOut = applyToneL(t)
+        let outL = min(max(tOut * 100.0, 0.0), 100.0)
+
+        // Zoned dye-crossover masks that taper cleanly to zero at pure black and paper white.
+        let blackSafe = Self.smoothstepRange(0.005, 0.06, t)
+        let paperSafe = Self.smoothstepRange(0.995, 0.92, t)
+        let shMask = Self.smoothstepRange(0.02, 0.16, t) * Self.smoothstepRange(0.54, 0.18, t)
+        let midMask = Self.smoothstepRange(0.08, 0.34, t) * Self.smoothstepRange(0.92, 0.62, t)
+        let hiMask = Self.smoothstepRange(0.46, 0.78, t) * Self.smoothstepRange(0.99, 0.88, t)
+
+        let c = hypotf(rawA, rawB)
+        let vibWeight = 1.0 / (1.0 + (c / 48.0) * (c / 48.0))
+        let chromaEdge = blackSafe * paperSafe
+        let scale = 1.0 + chromaScale * vibWeight * (0.35 + 0.65 * midMask) * chromaEdge
+
+        var outA = rawA * scale
+        var outB = rawB * scale
+
+        // Subtle dye crossover shifts (preserving pure black and pure paper white).
+        outA += (shA * shMask + midA * midMask + hiA * hiMask) * chromaEdge
+        outB += (shB * shMask + midB * midMask + hiB * hiMask) * chromaEdge
+
+        // Skin-hue refinement around ~50 degrees (cos 50 = 0.6427876, sin 50 = 0.7660444), Fitzpatrick I–VI.
+        if c > 4.0 && rawA > 0.0 && rawB > 0.0 {
+            let cosSkin = (rawA * 0.6427876 + rawB * 0.7660444) / c
+            let skinW = Self.smoothstepRange(0.84, 0.97, cosSkin)
+                * Self.smoothstepRange(15.0, 32.0, rawL)
+                * Self.smoothstepRange(95.0, 78.0, rawL)
+                * Self.smoothstepRange(4.0, 14.0, c)
+                * Self.smoothstepRange(62.0, 38.0, c)
+            outA += skinPeachA * skinW
+            outB += skinPeachB * skinW
+        }
+
+        // Subtle green-yellow print-paper dye twist (e.g., Frontier golden-green foliage).
+        if greenTwist != 0.0 && c > 4.0 && rawA < 0.0 && rawB > 0.0 {
+            let gFrac = (-rawA / c) * (rawB / c) * 2.0
+            let gW = min(max(gFrac, 0.0), 1.0) * midMask * Self.smoothstepRange(4.0, 18.0, c)
+            outB += c * greenTwist * gW
+            outA -= c * (greenTwist * 0.35) * gW
+        }
+
+        let clampedA = min(max(outA, -128.0), 127.0)
+        let clampedB = min(max(outB, -128.0), 127.0)
+        return (outL, clampedA, clampedB)
+    }
+
+    // Exact D50 XYZ <-> linear sRGB matrices matching `ICC.d50M` / `ICC.d50Inv`.
+    private static let d50M: [[Double]] = [
+        [3.1338561, -1.6168667, -0.4906146],
+        [-0.9787684, 1.9161415, 0.0334540],
+        [0.0719453, -0.2289914, 1.4052427],
+    ]
+    private static let d50MF: [[Float]] = d50M.map { $0.map { Float($0) } }
+    private static let d50Inv: (
+        Double, Double, Double,
+        Double, Double, Double,
+        Double, Double, Double
+    ) = {
+        let M = d50M
+        let det = M[0][0] * (M[1][1] * M[2][2] - M[1][2] * M[2][1])
+            - M[0][1] * (M[1][0] * M[2][2] - M[1][2] * M[2][0])
+            + M[0][2] * (M[1][0] * M[2][1] - M[1][1] * M[2][0])
+        func inv(_ r: Int, _ c: Int) -> Double {
+            let (r1, r2) = ((r + 1) % 3, (r + 2) % 3)
+            let (c1, c2) = ((c + 1) % 3, (c + 2) % 3)
+            return (M[c1][r1] * M[c2][r2] - M[c1][r2] * M[c2][r1]) / det
+        }
+        return (
+            inv(0, 0), inv(0, 1), inv(0, 2),
+            inv(1, 0), inv(1, 1), inv(1, 2),
+            inv(2, 0), inv(2, 1), inv(2, 2)
+        )
+    }()
+    private static let labKF: Float = Float(3.0 * (6.0 / 29.0) * (6.0 / 29.0))
+    private static let labThreshF: Float = Float(6.0 / 29.0)
+    private static let labOffF: Float = Float(4.0 / 29.0)
+    private static let xyzThreshD: Double = (6.0 / 29.0) * (6.0 / 29.0) * (6.0 / 29.0)
+    private static let xyzDenomD: Double = 3.0 * (6.0 / 29.0) * (6.0 / 29.0)
+
+    /// Applies the full `LabLookDNA` transform in linear sRGB space via D50 XYZ -> CIE L*a*b* -> D50 XYZ -> linear sRGB.
+    @inline(__always)
+    public func applyLinearSrgb(_ lin: SIMD3<Float>) -> SIMD3<Float> {
+        guard lin.x.isFinite && lin.y.isFinite && lin.z.isFinite else {
+            return SIMD3<Float>(
+                lin.x.isFinite ? min(max(lin.x, 0.0), 1.0) : 0.0,
+                lin.y.isFinite ? min(max(lin.y, 0.0), 1.0) : 0.0,
+                lin.z.isFinite ? min(max(lin.z, 0.0), 1.0) : 0.0
+            )
+        }
+        let l0 = Double(min(max(lin.x, 0.0), 1.0))
+        let l1 = Double(min(max(lin.y, 0.0), 1.0))
+        let l2 = Double(min(max(lin.z, 0.0), 1.0))
+
+        let inv = Self.d50Inv
+        let xIn = inv.0 * l0 + inv.1 * l1 + inv.2 * l2
+        let yIn = inv.3 * l0 + inv.4 * l1 + inv.5 * l2
+        let zIn = inv.6 * l0 + inv.7 * l1 + inv.8 * l2
+
+        @inline(__always) func fFwd(_ t: Double) -> Double {
+            t > Self.xyzThreshD ? cbrt(t) : t / Self.xyzDenomD + 4.0 / 29.0
+        }
+        let fxIn = fFwd(xIn / 0.9642)
+        let fyIn = fFwd(yIn)
+        let fzIn = fFwd(zIn / 0.8249)
+        let rawL = Float(116.0 * fyIn - 16.0)
+        let rawA = Float(500.0 * (fxIn - fyIn))
+        let rawB = Float(200.0 * (fyIn - fzIn))
+
+        let (outL, outA, outB) = applyLab((L: rawL, a: rawA, b: rawB))
+
+        let fyOut = (outL + 16.0) * (1.0 / 116.0)
+        let fxOut = fyOut + outA * (1.0 / 500.0)
+        let fzOut = fyOut - outB * (1.0 / 200.0)
+        @inline(__always) func fInv(_ t: Float) -> Float {
+            t > Self.labThreshF ? (t * t * t) : Self.labKF * (t - Self.labOffF)
+        }
+        let xOut = 0.9642 * fInv(fxOut)
+        let yOut = fInv(fyOut)
+        let zOut = 0.8249 * fInv(fzOut)
+
+        let m = Self.d50MF
+        let rOut = m[0][0] * xOut + m[0][1] * yOut + m[0][2] * zOut
+        let gOut = m[1][0] * xOut + m[1][1] * yOut + m[1][2] * zOut
+        let bOut = m[2][0] * xOut + m[2][1] * yOut + m[2][2] * zOut
+        return SIMD3<Float>(
+            min(max(rOut, 0.0), 1.0),
+            min(max(gOut, 0.0), 1.0),
+            min(max(bOut, 0.0), 1.0)
+        )
+    }
+
     public static func preset(for kind: LabLookKind) -> LabLookDNA? {
         switch kind {
         case .none:

@@ -357,6 +357,11 @@ public enum ImageTransform {
         return ImageU8(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
     }
 
+    public static func transformD4F32(_ a: ImageF32, code: Int) -> ImageF32 {
+        let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
+        return ImageF32(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
+    }
+
     public static func transformD4Plane(_ a: PlaneU16, code: Int) -> PlaneU16 {
         let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: 1, code: code)
         return PlaneU16(rows: r.rows, cols: r.cols, data: r.data)

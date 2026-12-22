@@ -319,6 +319,46 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         try frameImageU8(index: i, size: "big", crop: crop, original: false, icePreview: icePreview)
     }
 
+    public func framePostPfdRpd(index i: Int, size: String, crop: FrameCrop, icePreview: Bool) -> ImageF32? {
+        guard renderer.oem != nil && renderer.engine != .psi24 && film != .slide else {
+            return nil
+        }
+        let isBig = (size == "big" || size == "full")
+        let effectiveICE = icePreview && meta.ir && irRibbonURL != nil && film != .bw
+        let colourLocked = renderer.isColourLocked()
+        let pfdKey = PostPfdKey(
+            index: i,
+            r0: crop.r0,
+            c0: crop.c0,
+            r1: crop.r1,
+            c1: crop.c1,
+            useNra: renderer.nra != nil,
+            isBig: isBig,
+            useICE: effectiveICE,
+            colourLocked: colourLocked
+        )
+        lock.lock()
+        var entry = postPfdCache.get(pfdKey)
+        lock.unlock()
+
+        if entry == nil {
+            _ = try? frameImageU8(
+                index: i,
+                size: size,
+                crop: FrameCrop(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1, orient: Orient(), adj: nil),
+                original: false,
+                icePreview: icePreview
+            )
+            lock.lock()
+            entry = postPfdCache.get(pfdKey)
+            lock.unlock()
+        }
+
+        guard let pfdEntry = entry else { return nil }
+        let f32 = ImageF32(rows: pfdEntry.rows, cols: pfdEntry.cols, channels: 3, data: pfdEntry.rpd)
+        return crop.orient.applyF32(f32, baseK: baseK)
+    }
+
     private func getIrRibbon() throws -> NpyArray? {
         guard let url = irRibbonURL else { return nil }
         lock.lock()

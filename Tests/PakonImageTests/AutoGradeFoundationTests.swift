@@ -1,0 +1,221 @@
+import Foundation
+import Testing
+@testable import PakonImage
+@testable import PakonImageAutoGrade
+@testable import PakonImageColour
+@testable import PakonImageContracts
+@testable import PakonImageCore
+
+@Suite("AutoGrade Foundation: LabLookDNA, Orient.applyF32 & ActiveFrameROI")
+struct AutoGradeFoundationTests {
+    private static let allActiveLooks: [LabLookKind] = [
+        .pakon, .frontier, .noritsu, .nlp, .carmencita, .ecn2Cinema,
+    ]
+
+    // MARK: - LabLookDNA.applyLab vs ICC.applyLabLookDNA
+
+    @Test("LabLookDNA.applyLab matches ICC.applyLabLookDNA across all 6 looks on a 5x5x5 sRGB grid")
+    func labLookDNAParityWithICC() {
+        let n = 5
+        let denom = Float(n - 1)
+        for kind in Self.allActiveLooks {
+            let dna = LabLookDNA.preset(for: kind)!
+            var maxErr: Float = 0.0
+            for r in 0..<n {
+                for g in 0..<n {
+                    for b in 0..<n {
+                        let mft = ICC.srgbToLab((Float(r) / denom, Float(g) / denom, Float(b) / denom))
+                        let iccOut = ICC.applyLabLookDNA(mft, kind: kind)
+
+                        let rawL = mft.0 * (65535.0 / 65280.0 * 100.0)
+                        let rawA = mft.1 * (65535.0 / 256.0) - 128.0
+                        let rawB = mft.2 * (65535.0 / 256.0) - 128.0
+                        let dnaOut = dna.applyLab((L: rawL, a: rawA, b: rawB))
+
+                        let packed0 = min(max(dnaOut.L / 100.0 * 65280.0 / 65535.0, 0.0), 1.0)
+                        let packed1 = min(max((dnaOut.a + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
+                        let packed2 = min(max((dnaOut.b + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
+
+                        maxErr = max(maxErr, abs(iccOut.0 - packed0))
+                        maxErr = max(maxErr, abs(iccOut.1 - packed1))
+                        maxErr = max(maxErr, abs(iccOut.2 - packed2))
+                    }
+                }
+            }
+            #expect(maxErr < 1e-4, "Parity error for \(kind.rawValue): \(maxErr)")
+        }
+    }
+
+    // MARK: - LabLookDNA.applyLinearSrgb
+
+    @Test("LabLookDNA.applyLinearSrgb is identity when all parameters are zero and handles non-finite inputs")
+    func labLookDNAApplyLinearSrgbIdentityAndNonFinite() {
+        let zeroDNA = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0
+        )
+
+        let n = 5
+        let denom = Float(n - 1)
+        var maxErr: Float = 0.0
+        for r in 0..<n {
+            for g in 0..<n {
+                for b in 0..<n {
+                    let inp = SIMD3<Float>(Float(r) / denom, Float(g) / denom, Float(b) / denom)
+                    let out = zeroDNA.applyLinearSrgb(inp)
+                    maxErr = max(maxErr, abs(out.x - inp.x))
+                    maxErr = max(maxErr, abs(out.y - inp.y))
+                    maxErr = max(maxErr, abs(out.z - inp.z))
+                }
+            }
+        }
+        #expect(maxErr < 1e-4, "Zero DNA linear sRGB round-trip error: \(maxErr)")
+
+        // Active look monotonicity along neutral ramp
+        let frontier = LabLookDNA.preset(for: .frontier)!
+        var prevLuma: Float = -1.0
+        for i in 0...20 {
+            let v = Float(i) / 20.0
+            let out = frontier.applyLinearSrgb(SIMD3<Float>(v, v, v))
+            let luma = 0.2126 * out.x + 0.7152 * out.y + 0.0722 * out.z
+            #expect(luma.isFinite && luma >= 0.0 && luma <= 1.0)
+            #expect(luma >= prevLuma)
+            prevLuma = luma
+        }
+
+        // Non-finite inputs are handled gracefully without NaN/Inf propagation
+        let nonFiniteInputs: [SIMD3<Float>] = [
+            SIMD3<Float>(.nan, 0.5, -0.2),
+            SIMD3<Float>(.infinity, -.infinity, 1.5),
+        ]
+        for bad in nonFiniteInputs {
+            let out = frontier.applyLinearSrgb(bad)
+            #expect(out.x.isFinite && out.x >= 0.0 && out.x <= 1.0)
+            #expect(out.y.isFinite && out.y >= 0.0 && out.y <= 1.0)
+            #expect(out.z.isFinite && out.z >= 0.0 && out.z <= 1.0)
+        }
+
+        // applyLab returns non-finite input unchanged
+        let badLab = frontier.applyLab((L: .nan, a: 1.0, b: 2.0))
+        #expect(badLab.L.isNaN && badLab.a == 1.0 && badLab.b == 2.0)
+    }
+
+    // MARK: - Orient.applyF32 vs Orient.applyU8
+
+    @Test("Orient.applyF32 matches Orient.applyU8 across all 8 D4 orientations and multiple baseK values")
+    func orientApplyF32MatchesU8() {
+        let rows = 12
+        let cols = 17
+        var u8Data = [UInt8](repeating: 0, count: rows * cols * 3)
+        var f32Data = [Float](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                let r = UInt8((y * 19 + x * 7) % 256)
+                let g = UInt8((y * 11 + x * 13 + 40) % 256)
+                let b = UInt8((y * 3 + x * 29 + 90) % 256)
+                u8Data[off] = r
+                u8Data[off + 1] = g
+                u8Data[off + 2] = b
+                f32Data[off] = Float(r)
+                f32Data[off + 1] = Float(g)
+                f32Data[off + 2] = Float(b)
+            }
+        }
+        let imgU8 = ImageU8(rows: rows, cols: cols, channels: 3, data: u8Data)
+        let imgF32 = ImageF32(rows: rows, cols: cols, channels: 3, data: f32Data)
+
+        let rotates: [Int32] = [0, 90, 180, 270]
+        let flips: [(Bool, Bool)] = [(false, false), (true, false), (false, true), (true, true)]
+        let baseKs = [0, 1, 2, 3]
+
+        for baseK in baseKs {
+            for rot in rotates {
+                for (fh, fv) in flips {
+                    let orient = Orient(rotate: rot, flipH: fh, flipV: fv)
+                    let outU8 = orient.applyU8(imgU8, baseK: baseK)
+                    let outF32 = orient.applyF32(imgF32, baseK: baseK)
+                    #expect(outF32.rows == outU8.rows)
+                    #expect(outF32.cols == outU8.cols)
+                    #expect(outF32.channels == outU8.channels)
+                    #expect(outF32.data.count == outU8.data.count)
+                    for i in 0..<outU8.data.count {
+                        #expect(outF32.data[i] == Float(outU8.data[i]))
+                    }
+                }
+            }
+        }
+    }
+
+    // MARK: - ActiveFrameROI
+
+    private static func makeTexturedImage(rows: Int, cols: Int, base: Int = 128, amp: Int = 40) -> ImageU8 {
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let wave = ((x * 7 + y * 13) % max(1, amp * 2)) - amp
+                let v = UInt8(min(255, max(0, base + wave)))
+                let off = (y * cols + x) * 3
+                data[off] = v
+                data[off + 1] = UInt8(min(255, max(0, Int(v) + ((x % 5) - 2) * 3)))
+                data[off + 2] = UInt8(min(255, max(0, Int(v) + ((y % 5) - 2) * 3)))
+            }
+        }
+        return ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+    }
+
+    @Test("detectActiveROI handles borderless, black letterbox, white border, and moody dark night scenes")
+    func activeROIDetectionCases() {
+        let rows = 200
+        let cols = 300
+        let defX = Int((Double(cols) * 0.06).rounded())
+        let defY = Int((Double(rows) * 0.06).rounded())
+
+        // 1. Borderless textured photo stays at exact 6% inset
+        let borderless = Self.makeTexturedImage(rows: rows, cols: cols, base: 128, amp: 50)
+        let r1 = AutoGrade.detectActiveROI(image: borderless)
+        #expect(r1 == AutoGrade.ActiveROI(x0: defX, x1: cols - defX, y0: defY, y1: rows - defY))
+
+        // 2. Black-letterboxed pano (15% pure black bars top & bottom)
+        var letterbox = Self.makeTexturedImage(rows: rows, cols: cols, base: 130, amp: 45)
+        let barH = Int((Double(rows) * 0.15).rounded()) // 30 px
+        for y in 0..<rows {
+            if y < barH || y >= rows - barH {
+                for x in 0..<cols {
+                    let off = (y * cols + x) * 3
+                    letterbox.data[off] = 0
+                    letterbox.data[off + 1] = 0
+                    letterbox.data[off + 2] = 0
+                }
+            }
+        }
+        let r2 = AutoGrade.detectActiveROI(image: letterbox)
+        #expect(r2.y0 >= barH + 2 && r2.y0 <= barH + 4)
+        #expect(r2.y1 <= rows - barH - 2 && r2.y1 >= rows - barH - 4)
+        #expect(r2.x0 == defX && r2.x1 == cols - defX)
+
+        // 3. White-bordered scan (14% white border left & right)
+        var whiteBorder = Self.makeTexturedImage(rows: rows, cols: cols, base: 120, amp: 40)
+        let barW = Int((Double(cols) * 0.14).rounded()) // 42 px
+        for y in 0..<rows {
+            for x in 0..<cols {
+                if x < barW || x >= cols - barW {
+                    let off = (y * cols + x) * 3
+                    whiteBorder.data[off] = 252
+                    whiteBorder.data[off + 1] = 252
+                    whiteBorder.data[off + 2] = 252
+                }
+            }
+        }
+        let r3 = AutoGrade.detectActiveROI(image: whiteBorder)
+        #expect(r3.x0 >= barW + 2 && r3.x0 <= barW + 4)
+        #expect(r3.x1 <= cols - barW - 2 && r3.x1 >= cols - barW - 4)
+        #expect(r3.y0 == defY && r3.y1 == rows - defY)
+
+        // 4. Moody dark night scene with real texture (stdDev >= 10) is NOT over-trimmed past 6%
+        let moody = Self.makeTexturedImage(rows: rows, cols: cols, base: 18, amp: 18)
+        let r4 = AutoGrade.detectActiveROI(image: moody)
+        #expect(r4 == AutoGrade.ActiveROI(x0: defX, x1: cols - defX, y0: defY, y1: rows - defY))
+    }
+}

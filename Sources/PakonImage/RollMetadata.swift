@@ -143,6 +143,10 @@ public struct Orient: Codable, Equatable, Hashable, Sendable {
         RollEngine.transformD4U8(a, code: d4Code(baseK: baseK))
     }
 
+    public func applyF32(_ a: ImageF32, baseK: Int) -> ImageF32 {
+        ImageTransform.transformD4F32(a, code: d4Code(baseK: baseK))
+    }
+
     public func applyPlane(_ a: PlaneU16, baseK: Int) -> PlaneU16 {
         RollEngine.transformD4Plane(a, code: d4Code(baseK: baseK))
     }

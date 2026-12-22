@@ -20,4 +20,21 @@ public protocol RollPreviewing: AnyObject, Sendable {
         original: Bool,
         icePreview: Bool
     ) throws -> CGImage?
+    func framePostPfdRpd(
+        index: Int,
+        size: String,
+        crop: FrameCrop,
+        icePreview: Bool
+    ) -> ImageF32?
+}
+
+public extension RollPreviewing {
+    func framePostPfdRpd(
+        index: Int,
+        size: String,
+        crop: FrameCrop,
+        icePreview: Bool
+    ) -> ImageF32? {
+        nil
+    }
 }

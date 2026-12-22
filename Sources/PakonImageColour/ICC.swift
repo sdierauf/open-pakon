@@ -241,57 +241,11 @@ public enum ICC {
         let rawL = lab.0 * (65535.0 / 65280.0 * 100.0)
         let rawA = lab.1 * (65535.0 / 256.0) - 128.0
         let rawB = lab.2 * (65535.0 / 256.0) - 128.0
-        guard rawL.isFinite && rawA.isFinite && rawB.isFinite else { return lab }
-
-        let t = min(max(rawL * 0.01, 0.0), 1.0)
-        let tOut = dna.applyToneL(t)
-        let outL = tOut * 100.0
-
-        // Zoned dye-crossover masks that taper cleanly to zero at pure black and paper white.
-        let blackSafe = smoothstepRange(0.005, 0.06, t)
-        let paperSafe = smoothstepRange(0.995, 0.92, t)
-        let shMask = smoothstepRange(0.02, 0.16, t) * smoothstepRange(0.54, 0.18, t)
-        let midMask = smoothstepRange(0.08, 0.34, t) * smoothstepRange(0.92, 0.62, t)
-        let hiMask = smoothstepRange(0.46, 0.78, t) * smoothstepRange(0.99, 0.88, t)
-
-        let c = hypotf(rawA, rawB)
-        let vibWeight = 1.0 / (1.0 + (c / 48.0) * (c / 48.0))
-        let chromaEdge = blackSafe * paperSafe
-        let scale = 1.0 + dna.chromaScale * vibWeight * (0.35 + 0.65 * midMask) * chromaEdge
-
-        var outA = rawA * scale
-        var outB = rawB * scale
-
-        // Subtle dye crossover shifts (preserving pure black and pure paper white).
-        outA += (dna.shA * shMask + dna.midA * midMask + dna.hiA * hiMask) * chromaEdge
-        outB += (dna.shB * shMask + dna.midB * midMask + dna.hiB * hiMask) * chromaEdge
-
-        // Skin-hue refinement around ~50 degrees (cos 50 = 0.6427876, sin 50 = 0.7660444), Fitzpatrick I–VI.
-        if c > 4.0 && rawA > 0.0 && rawB > 0.0 {
-            let cosSkin = (rawA * 0.6427876 + rawB * 0.7660444) / c
-            let skinW = smoothstepRange(0.84, 0.97, cosSkin)
-                * smoothstepRange(15.0, 32.0, rawL)
-                * smoothstepRange(95.0, 78.0, rawL)
-                * smoothstepRange(4.0, 14.0, c)
-                * smoothstepRange(62.0, 38.0, c)
-            outA += dna.skinPeachA * skinW
-            outB += dna.skinPeachB * skinW
-        }
-
-        // Subtle green-yellow print-paper dye twist (e.g., Frontier golden-green foliage).
-        if dna.greenTwist != 0.0 && c > 4.0 && rawA < 0.0 && rawB > 0.0 {
-            let gFrac = (-rawA / c) * (rawB / c) * 2.0
-            let gW = min(max(gFrac, 0.0), 1.0) * midMask * smoothstepRange(4.0, 18.0, c)
-            outB += c * dna.greenTwist * gW
-            outA -= c * (dna.greenTwist * 0.35) * gW
-        }
-
-        let clampedA = min(max(outA, -128.0), 127.0)
-        let clampedB = min(max(outB, -128.0), 127.0)
+        let (outL, outA, outB) = dna.applyLab((L: rawL, a: rawA, b: rawB))
         return (
             min(max(outL / 100.0 * 65280.0 / 65535.0, 0.0), 1.0),
-            min(max((clampedA + 128.0) * 256.0 / 65535.0, 0.0), 1.0),
-            min(max((clampedB + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
+            min(max((outA + 128.0) * 256.0 / 65535.0, 0.0), 1.0),
+            min(max((outB + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
         )
     }
 
