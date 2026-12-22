@@ -556,7 +556,7 @@ import PakonImage
             #expect(res.diagnosis.summary.contains("Bright Cloud / Snow"))
         }
 
-        // Ultra-vivid neon frame backs off cleanly without destructive negative desaturation
+        // Ultra-vivid neon frame backs off cleanly (allowing -1 gentle desaturation in V3)
         var neon = ImageU8(rows: 48, cols: 64, channels: 3)
         for y in 0..<48 {
             for x in 0..<64 {
@@ -573,9 +573,9 @@ import PakonImage
             images: [(0, neon, noFaces)],
             options: AutoGrade.SolveOptions(flavor: .frontier, moodMode: .natural)
         ).results[0]!.result
-        #expect(neonRes.saturation >= 0 && neonRes.saturation <= 1)
+        #expect(neonRes.saturation >= -1 && neonRes.saturation <= 1)
 
-        // Explicit negative user TasteBias must still reduce saturation
+        // Explicit negative user TasteBias (folded into TargetSpec in V3) must still reduce saturation
         let biasedRes = AutoGrade.solveV2(
             images: [(0, alpine, noFaces)],
             options: AutoGrade.SolveOptions(
@@ -588,7 +588,7 @@ import PakonImage
             images: [(0, alpine, noFaces)],
             options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
         ).results[0]!.result
-        #expect(biasedRes.saturation == unbiasedRes.saturation - 2)
+        #expect(biasedRes.saturation < unbiasedRes.saturation)
     }
 
     // MARK: - 9. Pass 1 Audit Regression Tests

@@ -324,8 +324,7 @@ struct AutoGradeRegressionHarnessTests {
                      abs(Int(r1.brightness) - Int(r2.brightness))))
 
         #expect(m1.y50 >= 95.0 && m2.y50 >= 95.0, "Snow frames should stay luminous: y50=(\(m1.y50), \(m2.y50))")
-        // Lenient on cea35e5 BEFORE baseline; Wave 1B+3 tightens the snow hysteresis jump threshold.
-        #expect(abs(Int(r1.brightness) - Int(r2.brightness)) <= 120)
+        #expect(abs(Int(r1.brightness) - Int(r2.brightness)) <= 20)
     }
 
     @Test func letterboxedPanoramaFrame() {
@@ -397,10 +396,8 @@ struct AutoGradeRegressionHarnessTests {
         print(String(format: "[vividEktar] input c85=%.3f -> sat=%d br=%d con=%d hiClip=%.2f%% loCrush=%.2f%%",
                      stats.c85, r.saturation, r.brightness, r.contrast,
                      metrics.highlightClipPct, metrics.shadowCrushPct))
-        #expect(r.saturation <= 2, "Expected controlled saturation (<= 2) on vivid scene, got \(r.saturation)")
-        // Lenient on cea35e5 BEFORE baseline (br=+140 on vivid primaries pushes peaks to clip);
-        // Wave 2/3 tightens this once perceptual chroma & highlight guardrails land.
-        #expect(metrics.highlightClipPct <= 75.0, "Expected bounded gamut/highlight clipping, got \(metrics.highlightClipPct)%")
+        #expect(r.saturation <= 1, "Expected controlled saturation (<= 1) on vivid scene, got \(r.saturation)")
+        #expect(metrics.highlightClipPct <= 25.0, "Expected bounded gamut/highlight clipping (<= 25%), got \(metrics.highlightClipPct)%")
     }
 
     @Test func mixedTungstenAndDaylightRoll() {
@@ -692,12 +689,16 @@ struct AutoGradeRegressionHarnessTests {
             var statsByIndex: [(index: Int, stats: AutoGrade.FrameStats)] = []
             statsByIndex.reserveCapacity(crops.count)
 
+            let isGrey = (film == .bw)
+            let isSlide = (film == .slide)
             for (idx, crop) in crops.enumerated() {
                 let unadj = try previewer.frameImageU8(index: idx, size: "small", crop: crop, original: false, icePreview: false)
+                let rpd = (!isGrey && !isSlide)
+                    ? previewer.framePostPfdRpd(index: idx, size: "small", crop: crop, icePreview: false)
+                    : nil
                 let stats = AutoGrade.analyze(image: unadj)
                 statsByIndex.append((idx, stats))
-                // WAVE3_RPD_HOOK: pass `postPfdRpd: previewer.framePostPfdRpd(...)` here on AFTER runs.
-                rollInputs.append(AutoGrade.FrameInputV2(index: idx, stats: stats, image: unadj, semantic: nil))
+                rollInputs.append(AutoGrade.FrameInputV2(index: idx, stats: stats, image: unadj, semantic: nil, postPfdRpd: rpd))
             }
 
             let chosenIndices: [Int]

@@ -12,17 +12,20 @@ extension AutoGrade {
         public var stats: FrameStats
         public var image: ImageU8?
         public var semantic: SemanticFrameContext?
+        public var postPfdRpd: ImageF32?
 
         public init(
             index: Int,
             stats: FrameStats,
             image: ImageU8? = nil,
-            semantic: SemanticFrameContext? = nil
+            semantic: SemanticFrameContext? = nil,
+            postPfdRpd: ImageF32? = nil
         ) {
             self.index = index
             self.stats = stats
             self.image = image
             self.semantic = semantic
+            self.postPfdRpd = postPfdRpd
         }
     }
 
@@ -128,7 +131,9 @@ extension AutoGrade {
             return ColorConstancy.estimate(from: f.stats)
         }
         let evShifts: [Double] = frames.map { FilmPhysics.estimateEVShift(stats: $0.stats, targetMidLuma: p.targetMid) }
-        let scenes: [SceneProfile] = frames.map { understandScene($0.stats) }
+        let rawScenes: [SceneProfile] = frames.map {
+            analyzeScene($0.stats, semantic: $0.semantic, image: $0.image)
+        }
 
         // 2. Roll lighting-session graph clustering
         let graphNodes: [RollSessionGraph.FrameNode] = (0..<n).map { i in
@@ -145,6 +150,11 @@ extension AutoGrade {
             isGrey: effectiveGrey,
             enabled: options.useSessionGraph,
             anchorFrameIndices: options.anchorFrameIndices
+        )
+        let scenes = poolSceneProfiles(
+            rawScenes,
+            sessionAssignments: graph.sessionAssignments,
+            frameIndices: frames.map(\.index)
         )
 
         // 3. Analytical warm-start (per lighting-session cluster so each session pools its own exposure/contrast/WB baseline)
@@ -167,6 +177,8 @@ extension AutoGrade {
 
         var outResults: [Int: AutoGradeResultV2] = [:]
         outResults.reserveCapacity(n)
+        var contrastRangeByFrame: [Int: ClosedRange<Int32>] = [:]
+        contrastRangeByFrame.reserveCapacity(n)
 
         var allDeltaEs: [Double] = []
         var allCCTs: [Double] = []
@@ -276,8 +288,20 @@ extension AutoGrade {
                 ? SIMD3<Double>.zero
                 : ColorConstancy.applyMoodAdaptation(logCast: daylightBalancedCast, moodMode: mood)
 
-            // Flavor warm bias disabled in neutral/exactMatch modes and damped on neutral fog/snow scenes
-            let flavorWarmFactor: Double = (options.flavor == .nlp) ? 0.0 : (options.flavor == .pakon ? 0.5 : 1.0)
+            // Flavor warm bias disabled in neutral/exactMatch modes, damped on neutral fog/snow scenes,
+            // and avoided when LabLookDNA already carries the flavor's print-paper color/warmth character.
+            let labLookActive = (selectedLabLook != .none)
+            let flavorWarmFactor: Double
+            if labLookActive {
+                switch options.flavor {
+                case .nlp, .pakon, .frontier, .carmencita, .ecn2:
+                    flavorWarmFactor = 0.0
+                case .noritsu:
+                    flavorWarmFactor = 0.25
+                }
+            } else {
+                flavorWarmFactor = (options.flavor == .nlp) ? 0.0 : (options.flavor == .pakon ? 0.5 : 1.0)
+            }
             let neutralFogDamp = 1.0 - 0.65 * min(max((s.brightNeutralFrac - 0.14) / 0.26, 0.0), 1.0)
             let warmScale: Double = effectiveGrey ? 0.0 : ((mood == .exactMatch || mood == .neutral) ? 0.0 : mood.cctAdaptationFactor * neutralFogDamp * flavorWarmFactor)
             let warmRGB = (
@@ -286,8 +310,12 @@ extension AutoGrade {
                 p.warmBias.b * warmScale
             )
 
-            // Avoid double-stacking creative teal/orange split-toning when .ecn2 flavor is paired with .ecn2Cinema LabLookDNA.
-            let skipFlavorSplitTone = (options.flavor == .ecn2 && selectedLabLook == .ecn2Cinema)
+            // Avoid double-stacking creative split-toning when LabLookDNA already carries print-paper dye crossover.
+            let skipFlavorSplitTone = labLookActive && (
+                (options.flavor == .ecn2 && selectedLabLook == .ecn2Cinema)
+                || (options.flavor == .frontier && selectedLabLook == .frontier)
+                || (options.flavor == .carmencita && selectedLabLook == .carmencita)
+            )
             let effectiveHiBias: (r: Double, g: Double, b: Double) = skipFlavorSplitTone ? (r: 0.0, g: 0.0, b: 0.0) : p.highlightBias
             let effectiveShBias: (r: Double, g: Double, b: Double) = skipFlavorSplitTone ? (r: 0.0, g: 0.0, b: 0.0) : p.shadowBias
 
@@ -315,7 +343,7 @@ extension AutoGrade {
 
                 // Vision face-only gentle backlit portrait lift (never fires on landscapes/golden foliage)
                 if let sem = f.semantic, sem.hasFaces,
-                   (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow || s.y50 < 95.0) {
+                   (sc.backlitWeight >= 0.35 || sc.lowKeyWeight >= 0.45 || s.y50 < 95.0) {
                     warmStart.brightness = snapTo5(Double(warmStart.brightness) + 15.0, deadzone: 5.0, range: -180...240)
                     warmStart.darks = snapTo5(Double(warmStart.darks) + 15.0, deadzone: 5.0, range: -60...35)
                 }
@@ -392,13 +420,32 @@ extension AutoGrade {
                 if framePhysics.emulsionClass == .ecn2CinemaNegative {
                     warmStart.contrast = snapTo5(Double(warmStart.contrast) * framePhysics.contrastPriorScale, deadzone: 8.0, range: 10...140)
                 }
-                if sc.kind == .backlitSilhouette {
+                if sc.backlitWeight >= 0.45 {
+                    let blT = min(max((sc.backlitWeight - 0.25) / 0.75, 0.0), 1.0)
                     let minL = snapTo5(-40.0 + p.lightsBias * 0.5, deadzone: 0.0, range: -55...40)
                     let maxD = snapTo5(25.0 + p.darksBias * 0.5, deadzone: 0.0, range: -60...35)
                     let minW = snapTo5(-45.0 + p.whitesBias * 0.5, deadzone: 0.0, range: -60...60)
-                    warmStart.lights = max(warmStart.lights, minL)
-                    warmStart.darks = min(warmStart.darks, maxD)
-                    warmStart.whites = max(warmStart.whites, minW)
+                    if warmStart.lights < minL {
+                        warmStart.lights = snapTo5(
+                            Double(warmStart.lights) + (Double(minL) - Double(warmStart.lights)) * blT,
+                            deadzone: 0.0,
+                            range: -55...40
+                        )
+                    }
+                    if warmStart.darks > maxD {
+                        warmStart.darks = snapTo5(
+                            Double(warmStart.darks) + (Double(maxD) - Double(warmStart.darks)) * blT,
+                            deadzone: 0.0,
+                            range: -60...35
+                        )
+                    }
+                    if warmStart.whites < minW {
+                        warmStart.whites = snapTo5(
+                            Double(warmStart.whites) + (Double(minW) - Double(warmStart.whites)) * blT,
+                            deadzone: 0.0,
+                            range: -60...60
+                        )
+                    }
                 }
             } else {
                 warmStart.contrast = snapTo5(
@@ -423,68 +470,89 @@ extension AutoGrade {
             if options.useClosedLoop {
                 let samples: [ClosedLoopSolver.SamplePixel]
                 if let img = f.image {
-                    samples = ClosedLoopSolver.samplePixels(from: img, semantic: f.semantic, maxSamples: 144)
+                    samples = ClosedLoopSolver.samplePixels(
+                        from: img,
+                        postPfdRpd: f.postPfdRpd,
+                        semantic: f.semantic,
+                        maxSamples: 144
+                    )
                 } else {
                     samples = ClosedLoopSolver.samplePixels(fromStats: s)
                 }
 
-                // Build perceptual Oklab targets honoring scene understanding, flavor, BWGrade, and film physics
-                let rawMidTarget: Double
-                switch sc.kind {
-                case .brightCloudOrSnow:
-                    // Keep snow/bright clouds luminous (~185–205) rather than pulling them down to mid-grey.
-                    rawMidTarget = max(p.targetMid + 48.0, min(208.0, s.y50 + 6.0))
-                case .backlitSilhouette:
-                    // Gentle shadow lift preserving each flavor's midtone character without forcing silhouettes to mid-grey.
-                    let flavorMidDelta = (p.targetMid - 138.0) * 0.5
-                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, s.y50 + (s.y50 < 35.0 ? 10.0 : 14.0) + flavorMidDelta)
-                case .lowKeyShadow:
-                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, s.y50 + (s.y50 < 35.0 ? 8.0 : 12.0))
-                case .flatHazy, .standard:
-                    rawMidTarget = p.targetMid + sc.targetMidOffset
-                }
+                // Smooth convex blends over continuous scene weights (eliminates discrete threshold cliffs)
+                let wHK = sc.highKeyWeight
+                let wBL = sc.backlitWeight
+                let wLK = sc.lowKeyWeight
+                let wFH = sc.flatHazyWeight
+                let wStd = max(0.0, 1.0 - (wHK + wBL + wLK + wFH))
+                let totalW = max(wHK + wBL + wLK + wFH + wStd, 1e-9)
+                let bHK = wHK / totalW
+                let bBL = wBL / totalW
+                let bLK = wLK / totalW
+                let bFH = wFH / totalW
+                let bStd = wStd / totalW
+
+                let baseMid = p.targetMid
+                let hkMid = max(p.targetMid + 48.0, min(208.0, s.y50 + 6.0))
+                let blMid = min(p.targetMid + 8.0, s.y50 + (s.y50 < 35.0 ? 10.0 : 14.0) + (p.targetMid - 138.0) * 0.5)
+                let lkMid = min(p.targetMid - 40.0, s.y50 + (s.y50 < 35.0 ? 8.0 : 12.0))
+                let rawMidTarget = bHK * hkMid + bBL * blMid + bLK * lkMid + (bStd + bFH) * baseMid
+
                 let midSrgb = min(max((rawMidTarget + bwGradeMod.midOffset) / 255.0, 0.25), 0.85)
-                var whtSrgb = min(max((p.targetWhite + (sc.kind == .brightCloudOrSnow ? 6.0 : 0.0) + bwGradeMod.whiteOffset) / 255.0, 0.78), 0.98)
+                var whtSrgb = min(max((p.targetWhite + 6.0 * bHK + bwGradeMod.whiteOffset) / 255.0, 0.78), 0.98)
                 var blkSrgb = min(max((p.targetBlack + bwGradeMod.blackOffset) / 255.0, 0.012), 0.20)
-                // Relax endpoint targets for naturally high-DR frames (bright sky/sun or rich silhouettes)
+                // Relax endpoint targets smoothly for naturally high-DR frames (bright sky/sun or rich silhouettes)
                 // so the closed-loop solver doesn't slam lights/whites/contrast to their floor.
                 let origP98 = min(max(s.y98 / 255.0, 0.0), 1.0)
                 let origP02 = min(max(s.y02 / 255.0, 0.0), 1.0)
-                if origP98 > whtSrgb && sc.kind == .backlitSilhouette {
-                    whtSrgb = min(0.985, whtSrgb + (min(origP98, 0.985) - whtSrgb) * 0.75)
+                if origP98 > whtSrgb && bBL > 0.0 {
+                    whtSrgb = min(0.985, whtSrgb + (min(origP98, 0.985) - whtSrgb) * 0.75 * bBL)
                 }
-                if origP02 < blkSrgb && s.y05 < 4.0 && (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow || s.y98 > 220.0) {
-                    blkSrgb = max(0.012, blkSrgb - (blkSrgb - max(origP02, 0.012)) * 0.80)
+                if origP02 < blkSrgb && s.y05 < 4.0 {
+                    let blkRelax = (s.y98 > 220.0) ? 1.0 : max(bBL, bLK)
+                    if blkRelax > 0.0 {
+                        blkSrgb = max(0.012, blkSrgb - (blkSrgb - max(origP02, 0.012)) * 0.80 * blkRelax)
+                    }
                 }
                 var hiSrgb = min(max((min(p.targetWhite, p.hiCeiling - 8.0) - 6.0) / 255.0, 0.72), 0.95)
                 let origP95 = min(max(s.y95 / 255.0, 0.0), 1.0)
-                if origP95 > hiSrgb && (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow) {
-                    hiSrgb = min(0.96, hiSrgb + (min(origP95, 0.96) - hiSrgb) * 0.80)
+                let hiRelax = max(bBL, bLK)
+                if origP95 > hiSrgb && hiRelax > 0.0 {
+                    hiSrgb = min(0.96, hiSrgb + (min(origP95, 0.96) - hiSrgb) * 0.80 * hiRelax)
                 }
                 // Anchor shadow target near the scene's own lower quartile without crushing open detail.
                 let estPostY25: Double
-                if options.flavor == .nlp && (sc.kind == .standard || sc.kind == .flatHazy) && s.y25 < 82.0 {
-                    // Let NLP open compressed lower shadows while keeping blacks grounded.
-                    estPostY25 = min(max(s.y25 + 22.0, 56.0), 86.0)
-                } else if s.y02 > p.targetBlack + 4.0 {
-                    estPostY25 = min(max(s.y25 - min(10.0, (s.y02 - p.targetBlack) * 0.35) + p.darksBias * 0.18, 6.0), 115.0)
+                let hasFaces = (f.semantic?.hasFaces == true)
+                let baseEstPostY25: Double
+                if s.y02 > p.targetBlack + 4.0 {
+                    baseEstPostY25 = min(max(s.y25 - min(10.0, (s.y02 - p.targetBlack) * 0.35) + p.darksBias * 0.18, 6.0), 115.0)
                 } else {
-                    let isMoodyNoFace = (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow) && (f.semantic?.hasFaces != true)
-                    let isGroundedLandscape = (sc.kind == .standard && s.darkFrac >= 0.20 && options.flavor != .nlp && options.flavor != .noritsu)
-                    let brightTerm = (isMoodyNoFace || isGroundedLandscape) ? 0.0 : Double(warmStart.brightness) * 0.08
-                    let backlitFaceAllowance = (sc.kind == .backlitSilhouette && (f.semantic?.hasFaces == true)) ? 6.0 : 0.0
-                    estPostY25 = min(max(s.y25 + brightTerm + p.darksBias * 0.18 + backlitFaceAllowance, 6.0), 115.0)
+                    let moodyNoFaceW = hasFaces ? 0.0 : max(bBL, bLK)
+                    let groundedLandscapeW = (s.darkFrac >= 0.20 && options.flavor != .nlp && options.flavor != .noritsu) ? bStd : 0.0
+                    let brightScale = max(0.0, 1.0 - max(moodyNoFaceW, groundedLandscapeW))
+                    let brightTerm = Double(warmStart.brightness) * 0.08 * brightScale
+                    let backlitFaceAllowance = hasFaces ? (6.0 * bBL) : 0.0
+                    baseEstPostY25 = min(max(s.y25 + brightTerm + p.darksBias * 0.18 + backlitFaceAllowance, 6.0), 115.0)
+                }
+                if options.flavor == .nlp && s.y25 < 82.0 {
+                    // Let NLP open compressed lower shadows while keeping blacks grounded.
+                    let nlpOpen = min(max(s.y25 + 22.0, 56.0), 86.0)
+                    let openW = bStd + bFH
+                    estPostY25 = openW * nlpOpen + (1.0 - openW) * baseEstPostY25
+                } else {
+                    estPostY25 = baseEstPostY25
                 }
                 let shSrgb = min(max(estPostY25 / 255.0, 0.025), 0.45)
 
-                let midL = Oklab.srgbToOklab(SIMD3<Float>(Float(midSrgb), Float(midSrgb), Float(midSrgb))).L
-                let whtL = Oklab.srgbToOklab(SIMD3<Float>(Float(whtSrgb), Float(whtSrgb), Float(whtSrgb))).L
-                let blkL = Oklab.srgbToOklab(SIMD3<Float>(Float(blkSrgb), Float(blkSrgb), Float(blkSrgb))).L
-                let hiL = Oklab.srgbToOklab(SIMD3<Float>(Float(hiSrgb), Float(hiSrgb), Float(hiSrgb))).L
-                let shL = Oklab.srgbToOklab(SIMD3<Float>(Float(shSrgb), Float(shSrgb), Float(shSrgb))).L
+                var midL = Oklab.srgbToOklab(SIMD3<Float>(Float(midSrgb), Float(midSrgb), Float(midSrgb))).L
+                var whtL = Oklab.srgbToOklab(SIMD3<Float>(Float(whtSrgb), Float(whtSrgb), Float(whtSrgb))).L
+                var blkL = Oklab.srgbToOklab(SIMD3<Float>(Float(blkSrgb), Float(blkSrgb), Float(blkSrgb))).L
+                var hiL = Oklab.srgbToOklab(SIMD3<Float>(Float(hiSrgb), Float(hiSrgb), Float(hiSrgb))).L
+                var shL = Oklab.srgbToOklab(SIMD3<Float>(Float(shSrgb), Float(shSrgb), Float(shSrgb))).L
 
                 // Convert mood-adapted log10 correction + warmBias into target Oklab (da, db) shift
-                let targetGlobalAB = logCastToOklabShift(
+                var targetGlobalAB = logCastToOklabShift(
                     SIMD3<Double>(
                         -adaptedCast.x + warmRGB.0 / 1100.0,
                         -adaptedCast.y + warmRGB.1 / 1100.0,
@@ -500,14 +568,14 @@ extension AutoGrade {
                 // with measured crossover deadzone gated independently of flavor biases.
                 let hiMeasuredLog = (useMeasuredHi ? (-hiMeasured * (hiGain / 2100.0)) : .zero)
                     + (hasHiPrior ? (-framePhysics.highlightCrossoverPrior * (2000.0 / 2100.0)) : .zero)
-                let targetHiAB: SIMD2<Float>
+                var targetHiAB: SIMD2<Float>
                 if useMeasuredHi || hasHiPrior || hasHiBias {
                     targetHiAB = logCastToOklabShift((hiMeasuredLog + hiBiasLog) * mood.tintAdaptationFactor, base: 0.604)
                 } else {
                     targetHiAB = .zero
                 }
                 let effShLog = ((useMeasuredSh || hasShadowPrior) ? (-shEffMix * (420.0 / 1860.0)) : .zero) + shBiasLog
-                let targetShAB: SIMD2<Float>
+                var targetShAB: SIMD2<Float>
                 if useMeasuredSh || hasShadowPrior || hasShadowBias {
                     targetShAB = logCastToOklabShift(effShLog * mood.tintAdaptationFactor, base: 0.0467)
                 } else {
@@ -515,7 +583,7 @@ extension AutoGrade {
                 }
 
                 // Flavor-specific contrast bounds allowing relaxed contrast on already-steep Kodak RA-4 LUT frames.
-                let flavorContrastRange: ClosedRange<Int32>
+                var flavorContrastRange: ClosedRange<Int32>
                 if effectiveGrey {
                     flavorContrastRange = -60...240
                 } else {
@@ -528,19 +596,19 @@ extension AutoGrade {
                     case .frontier:   flavorContrastRange = -30...160
                     }
                 }
-                let preferredContrast: Int32?
+                var preferredContrast: Int32?
                 if effectiveGrey || options.flavor == .nlp {
                     preferredContrast = nil
                 } else {
                     preferredContrast = min(max(Int32(p.baseContrastBoost.rounded()), flavorContrastRange.lowerBound), flavorContrastRange.upperBound)
                 }
 
-                // Calibrated saturation targets & bounds per flavor (capped at +2 max; +1 max on fog/mist overcast frames).
+                // Calibrated saturation targets & bounds per flavor (allows -1 desaturation on vivid/oversaturated frames).
                 let isFogOrOvercastMist = s.c85 < 0.14 || s.brightNeutralFrac >= 0.20
-                let baseC85: Float
-                let prefSat: Int32
-                let minSat: Int32
-                let maxSat: Int32
+                var baseC85: Float
+                var prefSat: Int32
+                var minSat: Int32
+                var maxSat: Int32
                 if mood == .exactMatch {
                     baseC85 = Float(max(0.08, s.c85 * 0.35))
                     prefSat = 0
@@ -549,39 +617,116 @@ extension AutoGrade {
                 } else {
                     let flavorBaseC85: Float
                     let flavorPrefSat: Int32
-                    let flavorMinSat: Int32
                     let flavorMaxSat: Int32
                     switch options.flavor {
                     case .frontier:
                         flavorBaseC85 = 0.168; flavorPrefSat = 2
-                        flavorMinSat = s.c85 > 0.30 ? 0 : 1
                         flavorMaxSat = 2
                     case .pakon, .nlp, .carmencita:
                         flavorBaseC85 = options.flavor == .nlp ? 0.158 : (options.flavor == .carmencita ? 0.156 : 0.150)
                         flavorPrefSat = s.c85 > 0.34 ? 1 : 2
-                        flavorMinSat = 0
                         flavorMaxSat = 2
                     case .noritsu:
                         flavorBaseC85 = 0.142; flavorPrefSat = 1
-                        flavorMinSat = 0
                         flavorMaxSat = 2
                     case .ecn2:
                         flavorBaseC85 = 0.125; flavorPrefSat = 1
-                        flavorMinSat = 0
                         flavorMaxSat = 1
                     }
                     let stockChromaAdj = Float(framePhysics.saturationPriorOffset * 0.015)
                     baseC85 = min(max(flavorBaseC85 + stockChromaAdj, 0.10), 0.20)
                     let effFlavorMax: Int32 = isFogOrOvercastMist ? min(flavorMaxSat, 1) : flavorMaxSat
-                    let effFlavorMin: Int32 = min(flavorMinSat, effFlavorMax)
+                    let effFlavorMin: Int32 = -1
                     let stockSatShift = Int32(framePhysics.saturationPriorOffset.rounded())
                     prefSat = min(max(flavorPrefSat + stockSatShift, effFlavorMin), effFlavorMax)
                     minSat = effFlavorMin
                     maxSat = effFlavorMax
                 }
 
+                // Fold ALL TasteBias fields safely into TargetSpec (with solver safety rails active).
+                if let tb = options.tasteBias {
+                    if scope == .all || scope == .toneOnly {
+                        midL = min(max(midL + Float(tb.brightnessOffset / 1200.0), 0.22), 0.88)
+                        hiL = min(max(hiL + Float(tb.lightsOffset / 1400.0), 0.62), 0.96)
+                        shL = min(max(shL + Float(tb.darksOffset / 1400.0), 0.06), 0.55)
+                        whtL = min(max(whtL + Float(tb.whitesOffset / 1600.0), 0.72), 0.98)
+                        blkL = min(max(blkL + Float(tb.blacksOffset / 1600.0), 0.015), 0.25)
+
+                        if tb.contrastOffset != 0 {
+                            let shiftedCon = min(max(Int32((Double(preferredContrast ?? 0) + tb.contrastOffset).rounded()), -180), 260)
+                            preferredContrast = shiftedCon
+                            let lo = max(-180, min(flavorContrastRange.lowerBound, shiftedCon))
+                            let hi = min(260, max(flavorContrastRange.upperBound, shiftedCon))
+                            flavorContrastRange = lo...hi
+                        }
+                    }
+
+                    if !effectiveGrey && (scope == .all || scope == .colorOnly || scope == .wbOnly) {
+                        let gMean = (tb.redOffset + tb.greenOffset + tb.blueOffset) / 3.0
+                        let gLog = SIMD3<Double>(
+                            (tb.redOffset - gMean) / 1100.0,
+                            (tb.greenOffset - gMean) / 1100.0,
+                            (tb.blueOffset - gMean) / 1100.0
+                        )
+                        if simd_length(gLog) > 1e-9 {
+                            targetGlobalAB += logCastToOklabShift(gLog)
+                        }
+                    }
+
+                    if !effectiveGrey && (scope == .all || scope == .colorOnly || scope == .crossoverOnly) {
+                        let hiMean = (tb.highlightRedOffset + tb.highlightGreenOffset + tb.highlightBlueOffset) / 3.0
+                        let hiLog = SIMD3<Double>(
+                            (tb.highlightRedOffset - hiMean) / 2100.0,
+                            (tb.highlightGreenOffset - hiMean) / 2100.0,
+                            (tb.highlightBlueOffset - hiMean) / 2100.0
+                        )
+                        if simd_length(hiLog) > 1e-9 {
+                            targetHiAB += logCastToOklabShift(hiLog, base: 0.604)
+                        }
+
+                        let shMean = (tb.shadowRedOffset + tb.shadowGreenOffset + tb.shadowBlueOffset) / 3.0
+                        let shLog = SIMD3<Double>(
+                            (tb.shadowRedOffset - shMean) / 1860.0,
+                            (tb.shadowGreenOffset - shMean) / 1860.0,
+                            (tb.shadowBlueOffset - shMean) / 1860.0
+                        )
+                        if simd_length(shLog) > 1e-9 {
+                            targetShAB += logCastToOklabShift(shLog, base: 0.0467)
+                        }
+                    }
+
+                    if !effectiveGrey && (scope == .all || scope == .colorOnly) && tb.saturationOffset != 0 {
+                        let shiftedSat = min(max(Int32((Double(prefSat) + tb.saturationOffset).rounded()), -5), 5)
+                        prefSat = shiftedSat
+                        minSat = max(-5, min(minSat, shiftedSat))
+                        if tb.saturationOffset < 0 {
+                            maxSat = max(-5, min(maxSat, shiftedSat))
+                        } else {
+                            maxSat = min(5, max(maxSat, shiftedSat))
+                        }
+                        baseC85 = min(max(baseC85 + Float(tb.saturationOffset * 0.025), 0.02), 0.32)
+                    }
+                }
+                contrastRangeByFrame[f.index] = flavorContrastRange
+
                 let colorBlacksUpper: Int32 = (s.y02 < 5.0 && s.y05 < 10.0) ? 15 : 0
-                let colorDarksUpper: Int32 = (sc.kind == .backlitSilhouette && hasSkin) ? 45 : ((sc.kind == .standard && s.darkFrac >= 0.20 && options.flavor == .pakon) ? 20 : 35)
+                let colorDarksUpperBase: Int32 = (sc.backlitWeight >= 0.45 && hasSkin) ? 45 : ((bStd >= 0.5 && s.darkFrac >= 0.20 && options.flavor == .pakon) ? 20 : 35)
+                let maxDarkLift = min(120, framePhysics.maxSafeShadowLift)
+                let colorDarksUpper = min(colorDarksUpperBase, maxDarkLift)
+                let greyDarksUpper = min(Int32(180), maxDarkLift)
+                let darksRange: ClosedRange<Int32> = effectiveGrey
+                    ? min(-180, greyDarksUpper)...greyDarksUpper
+                    : min(-60, colorDarksUpper)...colorDarksUpper
+
+                let subjectMinL: Float
+                if hasFaces {
+                    subjectMinL = 0.46
+                } else if sc.backlitWeight >= 0.35 && (f.semantic?.subjectFraction ?? 0) > 0.08 {
+                    subjectMinL = 0.36
+                } else {
+                    subjectMinL = 0.0
+                }
+
                 let target = ClosedLoopSolver.TargetSpec(
                     targetMidL: midL,
                     targetWhiteL: whtL,
@@ -606,21 +751,22 @@ extension AutoGrade {
                     contrastRegularization: Float(1.0 / max(framePhysics.contrastPriorScale, 0.7)),
                     contrastRange: flavorContrastRange,
                     lightsRange: effectiveGrey ? -220...180 : -95...45,
-                    darksRange: effectiveGrey ? -180...180 : -60...colorDarksUpper,
+                    darksRange: darksRange,
                     whitesRange: effectiveGrey ? -200...180 : -100...55,
                     blacksRange: effectiveGrey ? -200...160 : -85...colorBlacksUpper,
                     shadowCrossLimit: 25,
                     maxShadowGreen: frameMaxShadowGreen,
-                    maxToneDeltaFromInitial: effectiveGrey ? 45 : 55,
+                    maxToneDeltaFromInitial: (f.postPfdRpd != nil) ? nil : (effectiveGrey ? 75 : 95),
                     preferredContrast: preferredContrast,
-                    labLook: selectedLabLook
+                    labLook: selectedLabLook,
+                    subjectMinL: subjectMinL
                 )
 
                 let sol = ClosedLoopSolver.solve(
                     samples: samples,
                     initial: warmStart,
                     target: target,
-                    tasteBias: options.tasteBias
+                    tasteBias: nil
                 )
                 finalResult = sol.result
                 residualDeltaE = sol.residualDeltaE
@@ -664,6 +810,56 @@ extension AutoGrade {
                 labLook: selectedLabLook,
                 diagnosis: diagnosis
             )
+        }
+
+        // 3.5. Stage 6.5 — Roll-Level Session Tone Consistency Pass
+        if options.useSessionGraph && (scope == .all || scope == .toneOnly) {
+            let indexToPos = Dictionary(uniqueKeysWithValues: frames.enumerated().map { ($0.element.index, $0.offset) })
+            let fallbackConRange: ClosedRange<Int32>
+            if effectiveGrey {
+                fallbackConRange = -60...240
+            } else {
+                switch options.flavor {
+                case .noritsu:    fallbackConRange = -120...110
+                case .ecn2:       fallbackConRange = -120...100
+                case .carmencita: fallbackConRange = -100...125
+                case .pakon:      fallbackConRange = -100...135
+                case .nlp:        fallbackConRange = -140...120
+                case .frontier:   fallbackConRange = -30...160
+                }
+            }
+
+            for session in graph.sessions where session.frameIndices.count >= 2 {
+                let validIndices = session.frameIndices.filter { outResults[$0] != nil && indexToPos[$0] != nil }
+                guard validIndices.count >= 2 else { continue }
+                let conSamples: [(Double, Double)] = validIndices.map { idx in
+                    let pos = indexToPos[idx]!
+                    let w = max(0.2, illuminants[pos].confidence)
+                    return (Double(outResults[idx]!.result.contrast), w)
+                }
+                let baseBrSamples: [(Double, Double)] = validIndices.map { idx in
+                    let pos = indexToPos[idx]!
+                    let w = max(0.2, illuminants[pos].confidence)
+                    let baseBr = Double(outResults[idx]!.result.brightness) + evShifts[pos] * 120.0
+                    return (baseBr, w)
+                }
+                let medC = weightedMedian(conSamples)
+                let medBaseBr = weightedMedian(baseBrSamples)
+
+                for idx in validIndices {
+                    let pos = indexToPos[idx]!
+                    let sc = scenes[pos]
+                    guard max(sc.backlitWeight, max(sc.highKeyWeight, sc.lowKeyWeight)) < 0.55 else { continue }
+                    guard var entry = outResults[idx] else { continue }
+                    let conRange = contrastRangeByFrame[idx] ?? fallbackConRange
+                    let targetBr = medBaseBr - evShifts[pos] * 120.0
+                    let nextC = 0.75 * Double(entry.result.contrast) + 0.25 * medC
+                    let nextBr = 0.80 * Double(entry.result.brightness) + 0.20 * targetBr
+                    entry.result.contrast = snapTo5(nextC, deadzone: 0.0, range: conRange)
+                    entry.result.brightness = snapTo5(nextBr, deadzone: 0.0, range: -260...260)
+                    outResults[idx] = entry
+                }
+            }
         }
 
         // 4. Roll-level diagnosis summary

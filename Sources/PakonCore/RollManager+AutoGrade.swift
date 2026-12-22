@@ -102,6 +102,7 @@ extension RollManager {
         previewQueue.async { [weak self] in
             var statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: items.count)
             var imagesByPos = [ImageU8?](repeating: nil, count: items.count)
+            var rpdsByPos = [ImageF32?](repeating: nil, count: items.count)
             let statsLock = NSLock()
             let maxWorkers = min(items.count, min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6))
 
@@ -115,7 +116,11 @@ extension RollManager {
                         original: false,
                         icePreview: false
                     ) {
+                        let rpd = (!isGrey && !isSlide)
+                            ? prev.framePostPfdRpd(index: item.index, size: "small", crop: item.crop, icePreview: false)
+                            : nil
                         imagesByPos[0] = img
+                        rpdsByPos[0] = rpd
                         statsByPos[0] = AutoGrade.analyze(image: img)
                     }
                 }
@@ -133,9 +138,13 @@ extension RollManager {
                                     original: false,
                                     icePreview: false
                                 ) else { continue }
+                                let rpd = (!isGrey && !isSlide)
+                                    ? prev.framePostPfdRpd(index: item.index, size: "small", crop: item.crop, icePreview: false)
+                                    : nil
                                 let st = AutoGrade.analyze(image: img)
                                 statsLock.lock()
                                 imagesByPos[pos] = img
+                                rpdsByPos[pos] = rpd
                                 statsByPos[pos] = st
                                 statsLock.unlock()
                             }
@@ -146,11 +155,11 @@ extension RollManager {
 
             guard counter.current() == gen else { return }
 
-            var analyzedEntries: [(index: Int, stats: AutoGrade.FrameStats, image: ImageU8)] = []
+            var analyzedEntries: [(index: Int, stats: AutoGrade.FrameStats, image: ImageU8, rpd: ImageF32?)] = []
             analyzedEntries.reserveCapacity(items.count)
             for pos in 0..<items.count {
                 if let st = statsByPos[pos], let img = imagesByPos[pos] {
-                    analyzedEntries.append((index: items[pos].index, stats: st, image: img))
+                    analyzedEntries.append((index: items[pos].index, stats: st, image: img, rpd: rpdsByPos[pos]))
                 }
             }
 
@@ -217,7 +226,8 @@ extension RollManager {
                         index: entry.index,
                         stats: entry.stats,
                         image: entry.image,
-                        semantic: semanticContexts[entry.index]
+                        semantic: semanticContexts[entry.index],
+                        postPfdRpd: entry.rpd
                     )
                 }
 
