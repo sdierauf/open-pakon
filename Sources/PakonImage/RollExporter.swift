@@ -1178,6 +1178,217 @@ public enum RollEngine {
         return (r0, r1)
     }
 
+    /// Clamps DNG border padding across the ribbon width around `crop` to `0...ribbonCols`.
+    public static func clampedBorderCols(
+        for crop: FrameCrop,
+        ribbonCols: Int,
+        maxPad: Int = 24
+    ) -> (c0: Int, c1: Int) {
+        guard ribbonCols > 0 else { return (0, 0) }
+        let pad = max(0, maxPad)
+        let c0 = max(0, min(ribbonCols, crop.c0 - pad))
+        let c1 = max(c0, min(ribbonCols, crop.c1 + pad))
+        return (c0, c1)
+    }
+
+    /// Synthesizes textured film-base border padding on the `c0` and `c1` ribbon-width
+    /// edges with a subtle organic (non-straight) feathered seam.
+    public static func padBorderColsWithTexture(
+        _ img: ImageU16,
+        padC0: Int,
+        padC1: Int,
+        realPadR0: Int = 0,
+        realPadR1: Int = 0,
+        filmBase: [Double]? = nil,
+        seed: UInt64 = 0
+    ) -> ImageU16 {
+        let p0 = max(0, padC0)
+        let p1 = max(0, padC1)
+        let rows = img.rows
+        let cols = img.cols
+        let ch = img.channels
+        guard rows > 0, cols > 0, ch > 0, (p0 > 0 || p1 > 0) else {
+            return img
+        }
+
+        @inline(__always)
+        func splitMix64(_ x: UInt64) -> UInt64 {
+            var z = x &+ 0x9E3779B97F4A7C15
+            z = (z ^ (z >> 30)) &* 0xBF58476D1CE4E5B9
+            z = (z ^ (z >> 27)) &* 0x94D049BB133111EB
+            return z ^ (z >> 31)
+        }
+
+        @inline(__always)
+        func gaussianLike(_ h: UInt64) -> Double {
+            let a = Double(h & 0xFFFF) / 32767.5 - 1.0
+            let b = Double((h >> 16) & 0xFFFF) / 32767.5 - 1.0
+            let c = Double((h >> 32) & 0xFFFF) / 32767.5 - 1.0
+            return (a + b + c) * 0.5773502691896258
+        }
+
+        @inline(__always)
+        func phase(_ s: UInt64) -> Double {
+            Double(splitMix64(s) & 0xFFFFFF) / Double(0x1000000) * (2.0 * Double.pi)
+        }
+
+        func medianAndSigma(_ samples: inout [Float]) -> (base: Double, sigma: Double) {
+            let med = Double(Stats.median(&samples))
+            var devs = samples.map { abs(Float(Double($0) - med)) }
+            let mad = Double(Stats.median(&devs))
+            let minSig = max(120.0, med * 0.008)
+            let maxSig = max(400.0, med * 0.06)
+            let sig = max(minSig, min(maxSig, mad * 1.4826))
+            return (med, sig)
+        }
+
+        // 1. Estimate film-base color and grain variance.
+        // Prefer real inter-frame gap rows already captured inside `img`.
+        var base = [Double](repeating: 0.0, count: ch)
+        var sigma = [Double](repeating: 200.0, count: ch)
+        var sampledFromGap = false
+
+        let gapR0 = min(max(0, realPadR0), rows)
+        let gapR1Start = max(gapR0, rows - max(0, realPadR1))
+        let totalGapRows = gapR0 + (rows - gapR1Start)
+        if totalGapRows > 0 {
+            let cStart = cols >= 10 ? cols / 5 : 0
+            let cEnd = cols >= 10 ? max(cStart + 1, cols - cStart) : cols
+            let stepC = max(1, (cEnd - cStart) / 64)
+            let stepR = max(1, totalGapRows / 12)
+            var chSamples = Array(repeating: [Float](), count: ch)
+            func collectRow(_ r: Int) {
+                var c = cStart
+                while c < cEnd {
+                    for k in 0..<ch {
+                        chSamples[k].append(Float(img[r, c, k]))
+                    }
+                    c += stepC
+                }
+            }
+            if gapR0 > 0 {
+                var r = 0
+                while r < gapR0 { collectRow(r); r += stepR }
+            }
+            if gapR1Start < rows {
+                var r = gapR1Start
+                while r < rows { collectRow(r); r += stepR }
+            }
+            if chSamples.allSatisfy({ $0.count >= 16 }) {
+                for k in 0..<ch {
+                    let est = medianAndSigma(&chSamples[k])
+                    base[k] = est.base
+                    sigma[k] = est.sigma
+                }
+                sampledFromGap = true
+            }
+        }
+
+        if !sampledFromGap {
+            if let fb = filmBase, fb.count >= ch {
+                for k in 0..<ch {
+                    let b = max(0.0, min(65535.0, fb[k]))
+                    base[k] = b
+                    sigma[k] = max(120.0, min(2000.0, b * 0.02))
+                }
+            } else {
+                let stepR = max(1, rows / 128)
+                var chSamples = Array(repeating: [Float](), count: ch)
+                var r = 0
+                while r < rows {
+                    if p0 > 0 {
+                        for k in 0..<ch { chSamples[k].append(Float(img[r, 0, k])) }
+                    }
+                    if p1 > 0 {
+                        for k in 0..<ch { chSamples[k].append(Float(img[r, cols - 1, k])) }
+                    }
+                    r += stepR
+                }
+                for k in 0..<ch {
+                    let med = chSamples[k].isEmpty ? 0.0 : Double(Stats.median(&chSamples[k]))
+                    base[k] = med
+                    sigma[k] = max(120.0, min(2000.0, med * 0.02))
+                }
+            }
+        }
+
+        let newCols = cols + p0 + p1
+        var out = ImageU16(uninitializedRows: rows, cols: newCols, channels: ch)
+        let srcStride = cols * ch
+        let dstStride = newCols * ch
+        let copyBytes = srcStride * MemoryLayout<UInt16>.stride
+
+        let seed0 = splitMix64(seed ^ 0xA1B2C3D4E5F60718)
+        let seed1 = splitMix64(seed ^ 0x1807F6E5D4C3B2A1)
+        let ph0_1 = phase(seed0 ^ 1), ph0_2 = phase(seed0 ^ 2), ph0_3 = phase(seed0 ^ 3)
+        let ph0_m1 = phase(seed0 ^ 4), ph0_m2 = phase(seed0 ^ 5)
+        let ph1_1 = phase(seed1 ^ 1), ph1_2 = phase(seed1 ^ 2), ph1_3 = phase(seed1 ^ 3)
+        let ph1_m1 = phase(seed1 ^ 4), ph1_m2 = phase(seed1 ^ 5)
+
+        img.data.withUnsafeBufferPointer { srcBuf in
+            out.data.withUnsafeMutableBufferPointer { dstBuf in
+                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                for r in 0..<rows {
+                    let sRow = src.advanced(by: r * srcStride)
+                    let dRow = dst.advanced(by: r * dstStride)
+                    // Copy real frame row unchanged into the center
+                    memcpy(dRow.advanced(by: p0 * ch), sRow, copyBytes)
+
+                    let rf = Double(r)
+                    if p0 > 0 {
+                        let w = (sin(rf * 0.011 + ph0_1) + 0.55 * sin(rf * 0.037 + ph0_2) + 0.25 * sin(rf * 0.113 + ph0_3)) / 1.8
+                        let micro = gaussianLike(splitMix64(seed0 ^ (UInt64(r) &* 0x9E3779B9))) * 0.25
+                        let maxEdge = min(3.2, max(1.0, Double(p0) * 0.22))
+                        let edgeOffset = max(0.0, min(maxEdge, maxEdge * (0.45 + 0.42 * w) + micro))
+                        let mottle = 1.0 + 0.008 * sin(rf * 0.007 + ph0_m1) + 0.004 * sin(rf * 0.023 + ph0_m2)
+                        let feather = 1.8
+                        for x in 0..<p0 {
+                            let d = p0 - 1 - x
+                            let t = max(0.0, min(1.0, (Double(d) + 0.5 - edgeOffset + feather * 0.5) / feather))
+                            let alpha = t * t * (3.0 - 2.0 * t)
+                            let pxH = splitMix64(seed0 ^ (UInt64(r) &* 0xBF58476D1CE4E5B9) ^ (UInt64(d) &* 0x94D049BB133111EB))
+                            let lumaG = gaussianLike(pxH)
+                            let dstOff = x * ch
+                            for k in 0..<ch {
+                                let chG = gaussianLike(splitMix64(pxH ^ (UInt64(k) &+ 1) &* 0x517CC1B727220A95))
+                                let bVal = base[k] * mottle + (0.58 * lumaG + 0.42 * chG) * sigma[k]
+                                let eVal = Double(sRow[k])
+                                let v = eVal + (bVal - eVal) * alpha
+                                dRow[dstOff + k] = UInt16(max(0.0, min(65535.0, v)).rounded())
+                            }
+                        }
+                    }
+
+                    if p1 > 0 {
+                        let w = (sin(rf * 0.011 + ph1_1) + 0.55 * sin(rf * 0.037 + ph1_2) + 0.25 * sin(rf * 0.113 + ph1_3)) / 1.8
+                        let micro = gaussianLike(splitMix64(seed1 ^ (UInt64(r) &* 0x9E3779B9))) * 0.25
+                        let maxEdge = min(3.2, max(1.0, Double(p1) * 0.22))
+                        let edgeOffset = max(0.0, min(maxEdge, maxEdge * (0.45 + 0.42 * w) + micro))
+                        let mottle = 1.0 + 0.008 * sin(rf * 0.007 + ph1_m1) + 0.004 * sin(rf * 0.023 + ph1_m2)
+                        let feather = 1.8
+                        let edgeSrcOff = (cols - 1) * ch
+                        let outStart = p0 + cols
+                        for d in 0..<p1 {
+                            let t = max(0.0, min(1.0, (Double(d) + 0.5 - edgeOffset + feather * 0.5) / feather))
+                            let alpha = t * t * (3.0 - 2.0 * t)
+                            let pxH = splitMix64(seed1 ^ (UInt64(r) &* 0xBF58476D1CE4E5B9) ^ (UInt64(d) &* 0x94D049BB133111EB))
+                            let lumaG = gaussianLike(pxH)
+                            let dstOff = (outStart + d) * ch
+                            for k in 0..<ch {
+                                let chG = gaussianLike(splitMix64(pxH ^ (UInt64(k) &+ 1) &* 0x517CC1B727220A95))
+                                let bVal = base[k] * mottle + (0.58 * lumaG + 0.42 * chG) * sigma[k]
+                                let eVal = Double(sRow[edgeSrcOff + k])
+                                let v = eVal + (bVal - eVal) * alpha
+                                dRow[dstOff + k] = UInt16(max(0.0, min(65535.0, v)).rounded())
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
     /// Computes the maximum concurrent frame export worker count given CPU count,
     /// thermal state, ICE usage, and memory budget.
     public static func exportWorkerLimit(
@@ -1390,12 +1601,14 @@ public enum RollEngine {
                     let expandedForDng: ImageU16?
                     let fullOpt: ImageU16?
                     if useBorderedDng {
-                        let (br0, br1) = Self.clampedBorderRows(forIndex: i, in: req.frames, ribbonRows: ribbonRows)
+                        let maxBorderPad = 24
+                        let (br0, br1) = Self.clampedBorderRows(forIndex: i, in: req.frames, ribbonRows: ribbonRows, maxPad: maxBorderPad)
+                        let (bc0, bc1) = Self.clampedBorderCols(for: crop, ribbonCols: ribbonCols, maxPad: maxBorderPad)
                         let borderCrop = FrameCrop(
                             r0: br0,
-                            c0: crop.c0,
+                            c0: bc0,
                             r1: br1,
-                            c1: crop.c1,
+                            c1: bc1,
                             orient: crop.orient,
                             adj: crop.adj
                         )
@@ -1408,13 +1621,34 @@ public enum RollEngine {
                             useICE: effectiveUseICE,
                             preferGPU: env.preferGPU
                         )
-                        expandedForDng = expanded
                         if needsFullCrop {
                             let rowStart = max(0, crop.r0 - borderCrop.r0)
                             let rowEnd = min(expanded.rows, crop.r1 - borderCrop.r0)
-                            fullOpt = expanded.sliceRows(rowStart..<rowEnd)
+                            let colStart = max(0, crop.c0 - borderCrop.c0)
+                            let colEnd = min(expanded.cols, crop.c1 - borderCrop.c0)
+                            fullOpt = expanded.slice(yRange: rowStart..<rowEnd, xRange: colStart..<colEnd)
                         } else {
                             fullOpt = nil
+                        }
+                        let realPadR0 = max(0, crop.r0 - br0)
+                        let realPadR1 = max(0, br1 - crop.r1)
+                        let realPadC0 = max(0, crop.c0 - bc0)
+                        let realPadC1 = max(0, bc1 - crop.c1)
+                        let fakePadC0 = max(0, maxBorderPad - realPadC0)
+                        let fakePadC1 = max(0, maxBorderPad - realPadC1)
+                        if fakePadC0 > 0 || fakePadC1 > 0 {
+                            let seed = UInt64(i &+ 1) &* 0x9E3779B97F4A7C15 ^ UInt64(crop.r0 &* 31 &+ crop.c0)
+                            expandedForDng = Self.padBorderColsWithTexture(
+                                expanded,
+                                padC0: fakePadC0,
+                                padC1: fakePadC1,
+                                realPadR0: realPadR0,
+                                realPadR1: realPadR1,
+                                filmBase: interframeDmin,
+                                seed: seed
+                            )
+                        } else {
+                            expandedForDng = expanded
                         }
                     } else {
                         expandedForDng = nil

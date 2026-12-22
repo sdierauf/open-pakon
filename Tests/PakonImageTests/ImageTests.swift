@@ -1242,6 +1242,103 @@ struct ImageTests {
         #expect(a1 == (276, 424))
     }
 
+    @Test func clampedBorderColsClampsToRibbonWidth() {
+        let edge = FrameCrop(r0: 100, c0: 0, r1: 200, c1: 500)
+        #expect(RollEngine.clampedBorderCols(for: edge, ribbonCols: 500) == (0, 500))
+
+        let inset = FrameCrop(r0: 100, c0: 40, r1: 200, c1: 460)
+        #expect(RollEngine.clampedBorderCols(for: inset, ribbonCols: 500) == (16, 484))
+
+        let partial = FrameCrop(r0: 100, c0: 10, r1: 200, c1: 492)
+        #expect(RollEngine.clampedBorderCols(for: partial, ribbonCols: 500) == (0, 500))
+    }
+
+    @Test func padBorderColsWithTexturePreservesCenterAndHasOrganicEdge() {
+        let rows = 120
+        let cols = 60
+        let gapPad = 16
+        var img = ImageU16(rows: rows, cols: cols, channels: 3)
+        // Center image content (cool/dark)
+        for r in 0..<rows {
+            for c in 0..<cols {
+                img[r, c, 0] = 8000
+                img[r, c, 1] = 10000
+                img[r, c, 2] = 12000
+            }
+        }
+        // Inter-frame gap film base (warm C-41 orange mask)
+        for r in 0..<gapPad {
+            for c in 0..<cols {
+                img[r, c, 0] = 48000
+                img[r, c, 1] = 32000
+                img[r, c, 2] = 18000
+            }
+        }
+        for r in (rows - gapPad)..<rows {
+            for c in 0..<cols {
+                img[r, c, 0] = 48000
+                img[r, c, 1] = 32000
+                img[r, c, 2] = 18000
+            }
+        }
+
+        let pad0 = 24
+        let pad1 = 24
+        let out = RollEngine.padBorderColsWithTexture(
+            img,
+            padC0: pad0,
+            padC1: pad1,
+            realPadR0: gapPad,
+            realPadR1: gapPad,
+            filmBase: nil,
+            seed: 42
+        )
+
+        #expect(out.rows == rows)
+        #expect(out.cols == cols + pad0 + pad1)
+
+        // 1. Center image pixels are preserved bit-for-bit
+        for r in 0..<rows {
+            for c in 0..<cols {
+                #expect(out[r, pad0 + c, 0] == img[r, c, 0])
+                #expect(out[r, pad0 + c, 1] == img[r, c, 1])
+                #expect(out[r, pad0 + c, 2] == img[r, c, 2])
+            }
+        }
+
+        // 2. Outer fake border uses the sampled orange-mask film base and has texture (not flat)
+        var outerR = Set<UInt16>()
+        var sumR: Double = 0, sumG: Double = 0, sumB: Double = 0
+        for r in 0..<rows {
+            let pr = out[r, 0, 0]
+            let pg = out[r, 0, 1]
+            let pb = out[r, 0, 2]
+            outerR.insert(pr)
+            sumR += Double(pr)
+            sumG += Double(pg)
+            sumB += Double(pb)
+        }
+        let meanR = sumR / Double(rows)
+        let meanG = sumG / Double(rows)
+        let meanB = sumB / Double(rows)
+        #expect(meanR > 44000 && meanR < 52000)
+        #expect(meanG > 28000 && meanG < 36000)
+        #expect(meanB > 14000 && meanB < 22000)
+        #expect(outerR.count > 10)
+
+        // 3. Transition seam at the edge (d = 0..2) varies across rows (not a straight line)
+        var seamC0Vals = [UInt16]()
+        var seamC1Vals = [UInt16]()
+        for r in 0..<rows {
+            seamC0Vals.append(out[r, pad0 - 2, 0])
+            seamC1Vals.append(out[r, pad0 + cols + 1, 0])
+        }
+        let min0 = seamC0Vals.min() ?? 0, max0 = seamC0Vals.max() ?? 0
+        let min1 = seamC1Vals.min() ?? 0, max1 = seamC1Vals.max() ?? 0
+        #expect(max0 > min0 + 2000)
+        #expect(max1 > min1 + 2000)
+    }
+
     @Test func downsampleBoxAvgExact2x2() throws {
         var img = ImageU16(rows: 2, cols: 2, channels: 3)
         img[0, 0, 0] = 100; img[0, 0, 1] = 10; img[0, 0, 2] = 1000
