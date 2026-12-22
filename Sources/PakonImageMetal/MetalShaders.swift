@@ -1294,9 +1294,115 @@ extension MetalEngine {
         hiV = max(hiV, b);
     }
 
+    inline bool iceIsWideDefect(uint2 pos, uint w, uint h, device const uchar* mask) {
+        uint rowOff = pos.y * w;
+        uint runH = 1u;
+        for (uint d = 1u; d <= 7u; ++d) {
+            if (d > pos.x || mask[rowOff + (pos.x - d)] == 0) break;
+            runH += 1u;
+        }
+        for (uint d = 1u; d <= 7u; ++d) {
+            uint nx = pos.x + d;
+            if (nx >= w || mask[rowOff + nx] == 0) break;
+            runH += 1u;
+        }
+        if (runH > 7u) return true;
+
+        uint runV = 1u;
+        for (uint d = 1u; d <= 7u; ++d) {
+            if (d > pos.y || mask[(pos.y - d) * w + pos.x] == 0) break;
+            runV += 1u;
+        }
+        for (uint d = 1u; d <= 7u; ++d) {
+            uint ny = pos.y + d;
+            if (ny >= h || mask[ny * w + pos.x] == 0) break;
+            runV += 1u;
+        }
+        return runV > 7u;
+    }
+
+    inline bool iceWideFillDensity(
+        uint2 pos,
+        uint w,
+        uint h,
+        device const uchar* mask,
+        device const float* c3,
+        device const float4* lvPL3,
+        thread float3& outBase)
+    {
+        float wSum = 0.0f;
+        float3 vSum = float3(0.0f);
+        uint rowOff = pos.y * w;
+        const uint maxD = 64u;
+
+        // Left
+        for (uint d = 1u; d <= maxD; ++d) {
+            if (d > pos.x) break;
+            uint ni = rowOff + (pos.x - d);
+            if (mask[ni] == 0 && c3[ni] >= 1.0f) {
+                float wt = 1.0f / float(d);
+                wSum += wt;
+                vSum += wt * lvPL3[ni].yzw;
+                break;
+            }
+        }
+        // Right
+        for (uint d = 1u; d <= maxD; ++d) {
+            uint nx = pos.x + d;
+            if (nx >= w) break;
+            uint ni = rowOff + nx;
+            if (mask[ni] == 0 && c3[ni] >= 1.0f) {
+                float wt = 1.0f / float(d);
+                wSum += wt;
+                vSum += wt * lvPL3[ni].yzw;
+                break;
+            }
+        }
+        // Up
+        for (uint d = 1u; d <= maxD; ++d) {
+            if (d > pos.y) break;
+            uint ni = (pos.y - d) * w + pos.x;
+            if (mask[ni] == 0 && c3[ni] >= 1.0f) {
+                float wt = 1.0f / float(d);
+                wSum += wt;
+                vSum += wt * lvPL3[ni].yzw;
+                break;
+            }
+        }
+        // Down
+        for (uint d = 1u; d <= maxD; ++d) {
+            uint ny = pos.y + d;
+            if (ny >= h) break;
+            uint ni = ny * w + pos.x;
+            if (mask[ni] == 0 && c3[ni] >= 1.0f) {
+                float wt = 1.0f / float(d);
+                wSum += wt;
+                vSum += wt * lvPL3[ni].yzw;
+                break;
+            }
+        }
+        if (wSum > 0.0f) {
+            outBase = vSum / wSum;
+            return true;
+        }
+        return false;
+    }
+
+    inline float iceApplyDither(float a, ulong idx, uint ch, float etaLo, float etaHi, float alpha) {
+        float dith = 0.0f;
+        if (a > etaLo && a < etaHi) {
+            float span = etaHi - etaLo;
+            float env = 4.0f / (span * span) * (a - etaLo) * (etaHi - a);
+            float d = env * (mix13Uniform(idx, ch) - 0.5f) * alpha * a;
+            if (a + d > etaLo && a + d < etaHi) dith = d;
+        }
+        return a + dith;
+    }
+
     inline bool iceRebuildCompute(
         uint idx,
         uint2 pos,
+        device const uchar* mask,
         device const float* c1,
         device const float* c2,
         device const float* c3,
@@ -1307,64 +1413,69 @@ extension MetalEngine {
         constant IceRebuildUniforms& u,
         thread float3& outDensity)
     {
+        const float ALPHA[3] = { 0.015f, 0.015f, 0.025f };
         float4 pl0 = lvPL0[idx];
-        float4 pl1 = lvPL1[idx];
-        float4 pl2 = lvPL2[idx];
         float4 pl3 = lvPL3[idx];
 
-        float3 bC = float3(pl1.x - pl0.x, pl2.x - pl1.x, pl3.x - pl2.x);
-        float3 loV = bC;
-        float3 hiV = bC;
-        if (u.crossBeta != 0u) {
-            if (pos.x > 0u)        accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx - 1u, loV, hiV);
-            if (pos.x + 1u < u.w)  accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx + 1u, loV, hiV);
-            if (pos.y > 0u)        accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx - u.w, loV, hiV);
-            if (pos.y + 1u < u.h)  accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx + u.w, loV, hiV);
-        }
-
-        const float A_hi[3][3] = { {1.210f, 1.170f, 1.040f}, {1.230f, 1.140f, 0.930f}, {1.130f, 1.080f, 0.970f} };
-        const float A_lo[3][3] = { {1.090f, 1.080f, 0.960f}, {1.130f, 1.050f, 0.840f}, {1.040f, 1.020f, 0.890f} };
-        const float ALPHA[3] = { 0.015f, 0.015f, 0.025f };
-
-        float c3v = c3[idx];
-        float conf[3] = { min(2.0f * c1[idx], 1.0f), c2[idx], c3v * c3v };
-        float losv[3] = { loV.x, loV.y, loV.z };
-        float hisv[3] = { hiV.x, hiV.y, hiV.z };
-        float L0[3] = { pl0.y, pl0.z, pl0.w };
-        float L1[3] = { pl1.y, pl1.z, pl1.w };
-        float L2[3] = { pl2.y, pl2.z, pl2.w };
-        float L3[3] = { pl3.y, pl3.z, pl3.w };
-
         float rebuilt[3];
-        for (uint ch = 0u; ch < 3u; ++ch) {
-            float a = L0[ch] + 1.1f * (u.irRef - pl0.x);
-            float diffs[3] = {
-                (L1[ch] - L0[ch]) * 1.25f,
-                (L2[ch] - L1[ch]) * 1.25f,
-                (L3[ch] - L2[ch]) * 1.25f
-            };
-            for (uint l = 0u; l < 3u; ++l) {
-                float hv = hisv[l];
-                float lv = losv[l];
-                float alo = (hv < 0.0f) ? A_hi[ch][l] : A_lo[ch][l];
-                float ahi = (hv < 0.0f) ? A_lo[ch][l] : A_hi[ch][l];
-                float loT = alo * lv;
-                float hiT = ahi * hv;
-                float dd = diffs[l];
-                float r = (dd < loT) ? (dd - loT) : ((dd > hiT) ? (dd - hiT) : 0.0f);
-                a += r * conf[l];
+        if (iceIsWideDefect(pos, u.w, u.h, mask)) {
+            float3 baseD;
+            if (!iceWideFillDensity(pos, u.w, u.h, mask, c3, lvPL3, baseD)) {
+                baseD = pl0.yzw + 1.1f * (u.irRef - pl0.x);
             }
-            float dith = 0.0f;
-            if (a > u.etaLo && a < u.etaHi) {
-                float span = u.etaHi - u.etaLo;
-                float env = 4.0f / (span * span) * (a - u.etaLo) * (u.etaHi - a);
-                float d = env * (mix13Uniform(ulong(idx), ch) - 0.5f) * ALPHA[ch] * a;
-                if (a + d > u.etaLo && a + d < u.etaHi) dith = d;
+            float baseArr[3] = { baseD.x, baseD.y, baseD.z };
+            for (uint ch = 0u; ch < 3u; ++ch) {
+                rebuilt[ch] = iceApplyDither(baseArr[ch], ulong(idx), ch, u.etaLo, u.etaHi, ALPHA[ch]);
             }
-            rebuilt[ch] = a + dith;
+        } else {
+            float4 pl1 = lvPL1[idx];
+            float4 pl2 = lvPL2[idx];
+
+            float3 bC = float3(pl1.x - pl0.x, pl2.x - pl1.x, pl3.x - pl2.x);
+            float3 loV = bC;
+            float3 hiV = bC;
+            if (u.crossBeta != 0u) {
+                if (pos.x > 0u)        accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx - 1u, loV, hiV);
+                if (pos.x + 1u < u.w)  accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx + 1u, loV, hiV);
+                if (pos.y > 0u)        accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx - u.w, loV, hiV);
+                if (pos.y + 1u < u.h)  accumBandCross(lvPL0, lvPL1, lvPL2, lvPL3, idx + u.w, loV, hiV);
+            }
+
+            const float A_hi[3][3] = { {1.210f, 1.170f, 1.040f}, {1.230f, 1.140f, 0.930f}, {1.130f, 1.080f, 0.970f} };
+            const float A_lo[3][3] = { {1.090f, 1.080f, 0.960f}, {1.130f, 1.050f, 0.840f}, {1.040f, 1.020f, 0.890f} };
+
+            float c3v = c3[idx];
+            float conf[3] = { min(2.0f * c1[idx], 1.0f), c2[idx], c3v * c3v };
+            float losv[3] = { loV.x, loV.y, loV.z };
+            float hisv[3] = { hiV.x, hiV.y, hiV.z };
+            float L0[3] = { pl0.y, pl0.z, pl0.w };
+            float L1[3] = { pl1.y, pl1.z, pl1.w };
+            float L2[3] = { pl2.y, pl2.z, pl2.w };
+            float L3[3] = { pl3.y, pl3.z, pl3.w };
+
+            for (uint ch = 0u; ch < 3u; ++ch) {
+                float a = L0[ch] + 1.1f * (u.irRef - pl0.x);
+                float diffs[3] = {
+                    (L1[ch] - L0[ch]) * 1.25f,
+                    (L2[ch] - L1[ch]) * 1.25f,
+                    (L3[ch] - L2[ch]) * 1.25f
+                };
+                for (uint l = 0u; l < 3u; ++l) {
+                    float hv = hisv[l];
+                    float lv = losv[l];
+                    float alo = (hv < 0.0f) ? A_hi[ch][l] : A_lo[ch][l];
+                    float ahi = (hv < 0.0f) ? A_lo[ch][l] : A_hi[ch][l];
+                    float loT = alo * lv;
+                    float hiT = ahi * hv;
+                    float dd = diffs[l];
+                    float r = (dd < loT) ? (dd - loT) : ((dd > hiT) ? (dd - hiT) : 0.0f);
+                    a += r * conf[l];
+                }
+                rebuilt[ch] = iceApplyDither(a, ulong(idx), ch, u.etaLo, u.etaHi, ALPHA[ch]);
+            }
         }
         if (rebuilt[0] > 0.0f && rebuilt[1] > 0.0f && rebuilt[2] > 0.0f) {
-            outDensity = float3(max(rebuilt[0], L3[0]), max(rebuilt[1], L3[1]), max(rebuilt[2], L3[2]));
+            outDensity = float3(max(rebuilt[0], pl3.y), max(rebuilt[1], pl3.z), max(rebuilt[2], pl3.w));
             return true;
         }
         return false;
@@ -1391,7 +1502,7 @@ extension MetalEngine {
             return;
         }
         float3 dFinal;
-        if (iceRebuildCompute(idx, pos, c1, c2, c3, lvPL0, lvPL1, lvPL2, lvPL3, u, dFinal)) {
+        if (iceRebuildCompute(idx, pos, mask, c1, c2, c3, lvPL0, lvPL1, lvPL2, lvPL3, u, dFinal)) {
             uint p = 3u * idx;
             outRgb[p]      = max(iceFromDensity(dFinal.x), outRgb[p]);
             outRgb[p + 1u] = max(iceFromDensity(dFinal.y), outRgb[p + 1u]);
@@ -1421,7 +1532,7 @@ extension MetalEngine {
         uint p = 3u * idx;
         if (mask[idx] != 0) {
             float3 dFinal;
-            if (iceRebuildCompute(idx, pos, c1, c2, c3, lvPL0, lvPL1, lvPL2, lvPL3, u, dFinal)) {
+            if (iceRebuildCompute(idx, pos, mask, c1, c2, c3, lvPL0, lvPL1, lvPL2, lvPL3, u, dFinal)) {
                 float orig0 = clamp(float(outRgb[p])      - 300.0f, 0.0f, 65535.0f);
                 float orig1 = clamp(float(outRgb[p + 1u]) - 300.0f, 0.0f, 65535.0f);
                 float orig2 = clamp(float(outRgb[p + 2u]) - 300.0f, 0.0f, 65535.0f);

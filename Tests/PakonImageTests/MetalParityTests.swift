@@ -404,15 +404,147 @@ struct MetalParityTests {
         #expect(gpuHealed == 12, "Expected Metal ICE to heal all 12 scratch pixels, got \(gpuHealed)")
         #expect(cpuMask == gpuMask, "Expected CPU and Metal ICE masks to match on interior transport scratch")
 
-        // All unmasked pixels must match bit-for-bit; masked pixels differ only because CPU uses
-        // Track A4's wideFillDensity IDW path for runs > 7 px while GPU uses the pyramid rebuild.
+        // Both unmasked and wide-scratch masked pixels must match strictly (CPU and Metal share IDW wideFillDensity).
         var maxUnmaskedDiff = 0
-        for i in 0..<n where !cpuMask[i] {
+        var maxMaskedDiff = 0
+        for i in 0..<n {
             for c in 0..<3 {
                 let d = abs(Int(cpuOut.data[3 * i + c]) - Int(gpuOut.data[3 * i + c]))
-                if d > maxUnmaskedDiff { maxUnmaskedDiff = d }
+                if cpuMask[i] {
+                    if d > maxMaskedDiff { maxMaskedDiff = d }
+                } else {
+                    if d > maxUnmaskedDiff { maxUnmaskedDiff = d }
+                }
             }
         }
         #expect(maxUnmaskedDiff == 0, "Expected bit-exact CPU vs Metal parity on unmasked pixels, got \(maxUnmaskedDiff)")
+        #expect(maxMaskedDiff <= 2, "Expected strict CPU vs Metal parity on wide vertical scratch masked pixels, got \(maxMaskedDiff)")
+    }
+
+    @Test("ICE CPU and Metal match strictly on a 12-px horizontal interior transport scratch")
+    func iceHorizontalInteriorTransportScratchParity() throws {
+        let w = 80, h = 64
+        let n = w * h
+
+        var raw = ImageU16(rows: h, cols: w, channels: 3, data: [UInt16](repeating: 32000, count: n * 3))
+        var ir = PlaneU16(rows: h, cols: w, data: [UInt16](repeating: 32000, count: n))
+        let irNoise = [Float](repeating: 1.0, count: w)
+
+        let sy = h / 2
+        let sx0 = 34
+        let sx1 = sx0 + 12
+        for x in sx0..<sx1 {
+            let idx = sy * w + x
+            ir.data[idx] = 8000
+            raw.data[3 * idx] = 18000
+            raw.data[3 * idx + 1] = 18000
+            raw.data[3 * idx + 2] = 18000
+        }
+
+        let (cpuOut, cpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 1500, preferGPU: false, needMask: true)
+        let (gpuOut, gpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 1500, preferGPU: true, needMask: true)
+
+        var cpuHealed = 0
+        var gpuHealed = 0
+        for x in sx0..<sx1 {
+            let idx = sy * w + x
+            if cpuMask[idx] { cpuHealed += 1 }
+            if gpuMask[idx] { gpuHealed += 1 }
+            #expect(cpuOut.data[3 * idx] > 28000, "CPU did not lift horizontal scratch at x=\(x): \(cpuOut.data[3 * idx])")
+            #expect(gpuOut.data[3 * idx] > 28000, "GPU did not lift horizontal scratch at x=\(x): \(gpuOut.data[3 * idx])")
+        }
+        #expect(cpuHealed == 12, "Expected CPU ICE to heal all 12 horizontal scratch pixels, got \(cpuHealed)")
+        #expect(gpuHealed == 12, "Expected Metal ICE to heal all 12 horizontal scratch pixels, got \(gpuHealed)")
+        #expect(cpuMask == gpuMask, "Expected CPU and Metal ICE masks to match on horizontal scratch")
+
+        var maxUnmaskedDiff = 0
+        var maxMaskedDiff = 0
+        for i in 0..<n {
+            for c in 0..<3 {
+                let d = abs(Int(cpuOut.data[3 * i + c]) - Int(gpuOut.data[3 * i + c]))
+                if cpuMask[i] {
+                    if d > maxMaskedDiff { maxMaskedDiff = d }
+                } else {
+                    if d > maxUnmaskedDiff { maxUnmaskedDiff = d }
+                }
+            }
+        }
+        #expect(maxUnmaskedDiff == 0, "Expected bit-exact unmasked parity on horizontal scratch, got \(maxUnmaskedDiff)")
+        #expect(maxMaskedDiff <= 2, "Expected strict masked parity on horizontal scratch, got \(maxMaskedDiff)")
+    }
+
+    @Test("ICE CPU and Metal match strictly on a narrow 4-px dust defect (pyramid path)")
+    func iceNarrowDustDefectParity() throws {
+        let w = 80, h = 64
+        let n = w * h
+
+        var raw = ImageU16(rows: h, cols: w, channels: 3, data: [UInt16](repeating: 32000, count: n * 3))
+        var ir = PlaneU16(rows: h, cols: w, data: [UInt16](repeating: 32000, count: n))
+        let irNoise = [Float](repeating: 1.0, count: w)
+
+        let sy = h / 2
+        let sx0 = 38
+        let sx1 = sx0 + 4
+        for x in sx0..<sx1 {
+            let idx = sy * w + x
+            ir.data[idx] = 8000
+            raw.data[3 * idx] = 18000
+            raw.data[3 * idx + 1] = 18000
+            raw.data[3 * idx + 2] = 18000
+        }
+
+        let (cpuOut, cpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 1500, preferGPU: false, needMask: true)
+        let (gpuOut, gpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 1500, preferGPU: true, needMask: true)
+
+        #expect(cpuMask == gpuMask, "Expected CPU and Metal ICE masks to match on narrow 4-px dust defect")
+        var maxDiff = 0
+        for i in 0..<n {
+            for c in 0..<3 {
+                let d = abs(Int(cpuOut.data[3 * i + c]) - Int(gpuOut.data[3 * i + c]))
+                if d > maxDiff { maxDiff = d }
+            }
+        }
+        #expect(maxDiff <= 2, "Expected strict CPU vs Metal parity on narrow 4-px dust defect, got \(maxDiff)")
+    }
+
+    @Test("ICE F32 CPU and Metal match strictly on a 12-px wide interior scratch")
+    func iceWideScratchF32Parity() throws {
+        guard let metal = MetalEngine.shared else { return }
+        let w = 80, h = 64
+        let n = w * h
+
+        var rgb = ImageF32(rows: h, cols: w, channels: 3, data: [Float](repeating: 32000.0, count: n * 3))
+        var ir = PlaneF32(rows: h, cols: w, data: [Float](repeating: 32000.0, count: n))
+        let colNoise = [Float](repeating: 1.0, count: w)
+
+        let sx = w / 2
+        let sy0 = 22
+        let sy1 = sy0 + 12
+        for y in sy0..<sy1 {
+            let idx = y * w + sx
+            ir.data[idx] = 8000.0
+            rgb.data[3 * idx] = 18000.0
+            rgb.data[3 * idx + 1] = 18000.0
+            rgb.data[3 * idx + 2] = 18000.0
+        }
+
+        let (cpuOut, cpuMask) = ICE.cleanCPU(rgb: rgb, ir: ir, dpi: 1500, metering: 0.0, colNoise: colNoise)
+        let (gpuOut, gpuMask) = try #require(metal.cleanICE(rgb: rgb, ir: ir, dpi: 1500, metering: 0.0, colNoise: colNoise, needMask: true))
+
+        #expect(cpuMask == gpuMask, "Expected CPU and Metal F32 ICE masks to match on 12-px wide scratch")
+        var maxUnmaskedDiff: Float = 0
+        var maxMaskedDiff: Float = 0
+        for i in 0..<n {
+            for c in 0..<3 {
+                let d = abs(cpuOut.data[3 * i + c] - gpuOut.data[3 * i + c])
+                if cpuMask[i] {
+                    if d > maxMaskedDiff { maxMaskedDiff = d }
+                } else {
+                    if d > maxUnmaskedDiff { maxUnmaskedDiff = d }
+                }
+            }
+        }
+        #expect(maxUnmaskedDiff == 0, "Expected bit-exact F32 unmasked parity, got \(maxUnmaskedDiff)")
+        #expect(maxMaskedDiff <= 2.0, "Expected strict F32 masked parity on wide scratch, got \(maxMaskedDiff)")
     }
 }
