@@ -218,4 +218,38 @@ struct AutoGradeFoundationTests {
         let r4 = AutoGrade.detectActiveROI(image: moody)
         #expect(r4 == AutoGrade.ActiveROI(x0: defX, x1: cols - defX, y0: defY, y1: rows - defY))
     }
+
+    @Test("detectActiveROI handles tiny images, single-channel frames, and negative inset fractions")
+    func activeROIEdgeCases() {
+        let oneByOne = ImageU8(rows: 1, cols: 1, channels: 3, data: [100, 100, 100])
+        let r1 = AutoGrade.detectActiveROI(image: oneByOne)
+        #expect(r1 == AutoGrade.ActiveROI(x0: 0, x1: 1, y0: 0, y1: 1))
+
+        let twoByTwo = ImageU8(rows: 2, cols: 2, channels: 1, data: [0, 255, 128, 64])
+        let r2 = AutoGrade.detectActiveROI(image: twoByTwo)
+        #expect(r2.x0 >= 0 && r2.x1 <= 2 && r2.x1 > r2.x0)
+        #expect(r2.y0 >= 0 && r2.y1 <= 2 && r2.y1 > r2.y0)
+
+        let rows = 100
+        let cols = 120
+        var gray = [UInt8](repeating: 120, count: rows * cols)
+        let bar = 16
+        for y in 0..<rows {
+            for x in 0..<cols {
+                if y < bar || y >= rows - bar {
+                    gray[y * cols + x] = 0
+                } else {
+                    gray[y * cols + x] = UInt8(80 + ((x * 17 + y * 11) % 90))
+                }
+            }
+        }
+        let grayImg = ImageU8(rows: rows, cols: cols, channels: 1, data: gray)
+        let rGray = AutoGrade.detectActiveROI(image: grayImg)
+        #expect(rGray.y0 >= bar + 2 && rGray.y0 <= bar + 4)
+        #expect(rGray.y1 <= rows - bar - 2 && rGray.y1 >= rows - bar - 4)
+
+        let rNeg = AutoGrade.detectActiveROI(image: grayImg, defaultInsetFraction: -0.5, maxTrimFraction: -0.2)
+        #expect(rNeg.x0 >= 0 && rNeg.x1 <= cols && rNeg.x1 > rNeg.x0)
+        #expect(rNeg.y0 >= 0 && rNeg.y1 <= rows && rNeg.y1 > rNeg.y0)
+    }
 }

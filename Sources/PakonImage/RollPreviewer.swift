@@ -179,76 +179,13 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             let part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
             unoriented = Output.toU8(.rgb(part))
         } else if renderer.oem != nil && renderer.engine != .psi24 && film != .slide {
-            let pfdKey = PostPfdKey(
+            let pfdEntry = try loadPostPfdEntry(
                 index: i,
-                r0: crop.r0,
-                c0: crop.c0,
-                r1: crop.r1,
-                c1: crop.c1,
-                useNra: renderer.nra != nil,
+                crop: crop,
                 isBig: isBig,
-                useICE: effectiveICE,
+                effectiveICE: effectiveICE,
                 colourLocked: colourLocked
             )
-            lock.lock()
-            let cachedPfd = postPfdCache.get(pfdKey)
-            lock.unlock()
-
-            let pfdEntry: (rpd: [Float], rows: Int, cols: Int)
-            if let hit = cachedPfd {
-                pfdEntry = hit
-            } else {
-                let postKey = PostNraKey(
-                    index: i,
-                    r0: crop.r0,
-                    c0: crop.c0,
-                    r1: crop.r1,
-                    c1: crop.c1,
-                    useNra: renderer.nra != nil,
-                    isBig: isBig,
-                    useICE: effectiveICE
-                )
-                lock.lock()
-                let cachedBase = postNraCache.get(postKey)
-                lock.unlock()
-
-                let entry: (base: [UInt16], rows: Int, cols: Int)
-                if let hit = cachedBase {
-                    entry = hit
-                } else {
-                    let part: ImageU16
-                    if effectiveICE {
-                        let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
-                        part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
-                    } else {
-                        part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
-                    }
-                    let oem = renderer.oem!
-                    let base = Colour.computePostNraBase(
-                        rgb: part,
-                        matrix: oem.negMatrix,
-                        lut: oem.lut,
-                        nra: renderer.nra,
-                        preferGPU: renderer.preferGPU
-                    )
-                    entry = (base: base, rows: part.rows, cols: part.cols)
-                    let cost = entry.base.count * MemoryLayout<UInt16>.stride
-                    lock.lock()
-                    postNraCache.put(postKey, entry, cost: cost)
-                    lock.unlock()
-                }
-                let rpd = renderer.computePostPfdBase(
-                    frameIndex: i,
-                    base: entry.base,
-                    rows: entry.rows,
-                    cols: entry.cols
-                )
-                pfdEntry = (rpd: rpd, rows: entry.rows, cols: entry.cols)
-                let pfdCost = rpd.count * MemoryLayout<Float>.stride
-                lock.lock()
-                postPfdCache.put(pfdKey, pfdEntry, cost: pfdCost)
-                lock.unlock()
-            }
             let (_, rendered) = try renderer.renderFromPostPfdBase(
                 postPfd: pfdEntry.rpd,
                 rows: pfdEntry.rows,
@@ -319,13 +256,13 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         try frameImageU8(index: i, size: "big", crop: crop, original: false, icePreview: icePreview)
     }
 
-    public func framePostPfdRpd(index i: Int, size: String, crop: FrameCrop, icePreview: Bool) -> ImageF32? {
-        guard renderer.oem != nil && renderer.engine != .psi24 && film != .slide else {
-            return nil
-        }
-        let isBig = (size == "big" || size == "full")
-        let effectiveICE = icePreview && meta.ir && irRibbonURL != nil && film != .bw
-        let colourLocked = renderer.isColourLocked()
+    private func loadPostPfdEntry(
+        index i: Int,
+        crop: FrameCrop,
+        isBig: Bool,
+        effectiveICE: Bool,
+        colourLocked: Bool
+    ) throws -> (rpd: [Float], rows: Int, cols: Int) {
         let pfdKey = PostPfdKey(
             index: i,
             r0: crop.r0,
@@ -338,23 +275,85 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             colourLocked: colourLocked
         )
         lock.lock()
-        var entry = postPfdCache.get(pfdKey)
+        let cachedPfd = postPfdCache.get(pfdKey)
         lock.unlock()
-
-        if entry == nil {
-            _ = try? frameImageU8(
-                index: i,
-                size: size,
-                crop: FrameCrop(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1, orient: Orient(), adj: nil),
-                original: false,
-                icePreview: icePreview
-            )
-            lock.lock()
-            entry = postPfdCache.get(pfdKey)
-            lock.unlock()
+        if let hit = cachedPfd {
+            return hit
         }
 
-        guard let pfdEntry = entry else { return nil }
+        let postKey = PostNraKey(
+            index: i,
+            r0: crop.r0,
+            c0: crop.c0,
+            r1: crop.r1,
+            c1: crop.c1,
+            useNra: renderer.nra != nil,
+            isBig: isBig,
+            useICE: effectiveICE
+        )
+        lock.lock()
+        let cachedBase = postNraCache.get(postKey)
+        lock.unlock()
+
+        let entry: (base: [UInt16], rows: Int, cols: Int)
+        if let hit = cachedBase {
+            entry = hit
+        } else {
+            let part: ImageU16
+            if effectiveICE {
+                let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
+                part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
+            } else {
+                part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
+            }
+            let oem = renderer.oem!
+            let base = Colour.computePostNraBase(
+                rgb: part,
+                matrix: oem.negMatrix,
+                lut: oem.lut,
+                nra: renderer.nra,
+                preferGPU: renderer.preferGPU
+            )
+            entry = (base: base, rows: part.rows, cols: part.cols)
+            let cost = entry.base.count * MemoryLayout<UInt16>.stride
+            lock.lock()
+            postNraCache.put(postKey, entry, cost: cost)
+            lock.unlock()
+        }
+        let rpd = renderer.computePostPfdBase(
+            frameIndex: i,
+            base: entry.base,
+            rows: entry.rows,
+            cols: entry.cols
+        )
+        let pfdEntry = (rpd: rpd, rows: entry.rows, cols: entry.cols)
+        let pfdCost = rpd.count * MemoryLayout<Float>.stride
+        lock.lock()
+        postPfdCache.put(pfdKey, pfdEntry, cost: pfdCost)
+        lock.unlock()
+        return pfdEntry
+    }
+
+    public func framePostPfdRpd(index i: Int, size: String, crop: FrameCrop, icePreview: Bool) -> ImageF32? {
+        guard renderer.oem != nil && renderer.engine != .psi24 && film != .slide else {
+            return nil
+        }
+        let isBig = (size == "big" || size == "full")
+        let effectiveICE = icePreview && meta.ir && irRibbonURL != nil && film != .bw
+        let colourLocked = renderer.isColourLocked()
+        let entry = try? loadPostPfdEntry(
+            index: i,
+            crop: crop,
+            isBig: isBig,
+            effectiveICE: effectiveICE,
+            colourLocked: colourLocked
+        )
+        guard let pfdEntry = entry,
+              pfdEntry.rows > 0,
+              pfdEntry.cols > 0,
+              pfdEntry.rpd.count == pfdEntry.rows * pfdEntry.cols * 3 else {
+            return nil
+        }
         let f32 = ImageF32(rows: pfdEntry.rows, cols: pfdEntry.cols, channels: 3, data: pfdEntry.rpd)
         return crop.orient.applyF32(f32, baseK: baseK)
     }

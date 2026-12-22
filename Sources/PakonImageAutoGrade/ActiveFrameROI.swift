@@ -32,10 +32,12 @@ extension AutoGrade {
             return ActiveROI(x0: 0, x1: max(1, cols), y0: 0, y1: max(1, rows))
         }
 
-        let defX = min(cols / 4, Int((Double(cols) * defaultInsetFraction).rounded()))
-        let defY = min(rows / 4, Int((Double(rows) * defaultInsetFraction).rounded()))
-        let maxTrimX = min(cols / 4, Int((Double(cols) * maxTrimFraction).rounded()))
-        let maxTrimY = min(rows / 4, Int((Double(rows) * maxTrimFraction).rounded()))
+        let defFrac = min(max(defaultInsetFraction, 0.0), 0.45)
+        let maxFrac = min(max(maxTrimFraction, 0.0), 0.45)
+        let defX = min(cols / 4, Int((Double(cols) * defFrac).rounded()))
+        let defY = min(rows / 4, Int((Double(rows) * defFrac).rounded()))
+        let maxTrimX = min(cols / 4, Int((Double(cols) * maxFrac).rounded()))
+        let maxTrimY = min(rows / 4, Int((Double(rows) * maxFrac).rounded()))
         let startX = Int((Double(cols) * 0.02).rounded())
         let startY = Int((Double(rows) * 0.02).rounded())
 
