@@ -1621,7 +1621,7 @@ struct ImageTests {
                         let oto = exif[kCGImagePropertyExifOffsetTimeOriginal as String] as? String
                         #expect(oto == FilmMetadata.exifOffset(expectedDate), "\(label) frame \(i) \(u.lastPathComponent) OffsetTimeOriginal=\(String(describing: oto))")
                     }
-                    if u != ff.rawURL && u != ff.jpegURL {
+                    if u != ff.rawURL {
                         let tiff = try #require(props[kCGImagePropertyTIFFDictionary as String] as? [String: Any], "missing TIFF dict for \(label) \(u.path) keys=\(props.keys.sorted())")
                         let dt = try #require(tiff[kCGImagePropertyTIFFDateTime as String] as? String)
                         #expect(dt == expectedExif, "\(label) frame \(i) \(u.lastPathComponent) DateTime=\(dt)")

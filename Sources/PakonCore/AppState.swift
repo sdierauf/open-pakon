@@ -193,7 +193,7 @@ public final class AppState: ObservableObject {
 
     #if canImport(OSLog)
     @available(macOS 12.0, *)
-    private static let signposter = OSSignposter(subsystem: "com.openpakon.app", category: "startup")
+    nonisolated private static let signposter = OSSignposter(subsystem: "com.openpakon.app", category: "startup")
     #endif
 
     public init(

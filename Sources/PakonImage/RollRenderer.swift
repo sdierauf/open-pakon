@@ -380,7 +380,8 @@ final class RollRenderer {
                 let contrast = a.contrastSlope
                 let off = a.offsets
                 let zone = a.zoneAdjust
-                if contrast != 0 || off != nil || zone.isActive {
+                let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
+                if contrast != 0 || hasOff || zone.isActive {
                     let toRpd: Float = 4095.0 / 65535.0
                     let fromRpd: Float = 65535.0 / 4095.0
                     let h = pos.rows, w = pos.cols
