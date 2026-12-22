@@ -135,25 +135,25 @@ public struct Adjust: Codable, Hashable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.red = try c.decodeIfPresent(Int32.self, forKey: .red) ?? 0
-        self.green = try c.decodeIfPresent(Int32.self, forKey: .green) ?? 0
-        self.blue = try c.decodeIfPresent(Int32.self, forKey: .blue) ?? 0
-        self.brightness = try c.decodeIfPresent(Int32.self, forKey: .brightness) ?? 0
-        self.contrast = try c.decodeIfPresent(Int32.self, forKey: .contrast) ?? 0
-        self.sharpness = try c.decodeIfPresent(Int32.self, forKey: .sharpness) ?? 0
-        self.saturation = try c.decodeIfPresent(Int32.self, forKey: .saturation) ?? 0
-        self.tone = try c.decodeIfPresent(Tone.self, forKey: .tone) ?? .none
-        self.labLook = try c.decodeIfPresent(LabLookKind.self, forKey: .labLook) ?? .none
-        self.lights = try c.decodeIfPresent(Int32.self, forKey: .lights) ?? 0
-        self.darks = try c.decodeIfPresent(Int32.self, forKey: .darks) ?? 0
-        self.whites = try c.decodeIfPresent(Int32.self, forKey: .whites) ?? 0
-        self.blacks = try c.decodeIfPresent(Int32.self, forKey: .blacks) ?? 0
-        self.highlightRed = try c.decodeIfPresent(Int32.self, forKey: .highlightRed) ?? 0
-        self.highlightGreen = try c.decodeIfPresent(Int32.self, forKey: .highlightGreen) ?? 0
-        self.highlightBlue = try c.decodeIfPresent(Int32.self, forKey: .highlightBlue) ?? 0
-        self.shadowRed = try c.decodeIfPresent(Int32.self, forKey: .shadowRed) ?? 0
-        self.shadowGreen = try c.decodeIfPresent(Int32.self, forKey: .shadowGreen) ?? 0
-        self.shadowBlue = try c.decodeIfPresent(Int32.self, forKey: .shadowBlue) ?? 0
+        self.red = (try? c.decodeIfPresent(Int32.self, forKey: .red)) ?? 0
+        self.green = (try? c.decodeIfPresent(Int32.self, forKey: .green)) ?? 0
+        self.blue = (try? c.decodeIfPresent(Int32.self, forKey: .blue)) ?? 0
+        self.brightness = (try? c.decodeIfPresent(Int32.self, forKey: .brightness)) ?? 0
+        self.contrast = (try? c.decodeIfPresent(Int32.self, forKey: .contrast)) ?? 0
+        self.sharpness = (try? c.decodeIfPresent(Int32.self, forKey: .sharpness)) ?? 0
+        self.saturation = (try? c.decodeIfPresent(Int32.self, forKey: .saturation)) ?? 0
+        self.tone = (try? c.decodeIfPresent(String.self, forKey: .tone)).flatMap(Tone.init(rawValue:)) ?? .none
+        self.labLook = (try? c.decodeIfPresent(String.self, forKey: .labLook)).flatMap(LabLookKind.init(rawValue:)) ?? .none
+        self.lights = (try? c.decodeIfPresent(Int32.self, forKey: .lights)) ?? 0
+        self.darks = (try? c.decodeIfPresent(Int32.self, forKey: .darks)) ?? 0
+        self.whites = (try? c.decodeIfPresent(Int32.self, forKey: .whites)) ?? 0
+        self.blacks = (try? c.decodeIfPresent(Int32.self, forKey: .blacks)) ?? 0
+        self.highlightRed = (try? c.decodeIfPresent(Int32.self, forKey: .highlightRed)) ?? 0
+        self.highlightGreen = (try? c.decodeIfPresent(Int32.self, forKey: .highlightGreen)) ?? 0
+        self.highlightBlue = (try? c.decodeIfPresent(Int32.self, forKey: .highlightBlue)) ?? 0
+        self.shadowRed = (try? c.decodeIfPresent(Int32.self, forKey: .shadowRed)) ?? 0
+        self.shadowGreen = (try? c.decodeIfPresent(Int32.self, forKey: .shadowGreen)) ?? 0
+        self.shadowBlue = (try? c.decodeIfPresent(Int32.self, forKey: .shadowBlue)) ?? 0
     }
 
     public var cleaned: Adjust? {

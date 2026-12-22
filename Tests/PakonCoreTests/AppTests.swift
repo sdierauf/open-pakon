@@ -83,6 +83,15 @@ struct AppTests {
             _ = try OrderManager.validateCustomName("CON")
         }
         #expect(throws: OrderError.self) {
+            _ = try OrderManager.validateCustomName("COM0")
+        }
+        #expect(throws: OrderError.self) {
+            _ = try OrderManager.validateCustomName("LPT0")
+        }
+        #expect(throws: OrderError.self) {
+            _ = try OrderManager.validateCustomName("CON .txt")
+        }
+        #expect(throws: OrderError.self) {
             _ = try OrderManager.validateCustomName(".hidden")
         }
         #expect(throws: OrderError.self) {
@@ -99,27 +108,36 @@ struct AppTests {
         let rawDir = outDir.appendingPathComponent("raw")
         try FileManager.default.createDirectory(at: jpegDir, withIntermediateDirectories: true)
         try FileManager.default.createDirectory(at: rawDir, withIntermediateDirectories: true)
-        let staleJpeg = jpegDir.appendingPathComponent("frame_01.jpg")
+        let staleJpeg = jpegDir.appendingPathComponent("frame_001.jpg")
         let staleRaw = rawDir.appendingPathComponent("frame_01.dng")
         let noteFile = jpegDir.appendingPathComponent("notes.txt")
+        let frameNoteFile = jpegDir.appendingPathComponent("frame_notes.txt")
+        let frameFinalsDir = jpegDir.appendingPathComponent("frame_finals")
         let sheetFile = outDir.appendingPathComponent("contact_sheet.jpg")
+        try FileManager.default.createDirectory(at: frameFinalsDir, withIntermediateDirectories: true)
         try Data("a".utf8).write(to: staleJpeg)
         try Data("r".utf8).write(to: staleRaw)
         try Data("keep".utf8).write(to: noteFile)
+        try Data("keep-frame-note".utf8).write(to: frameNoteFile)
+        try Data("keep-final".utf8).write(to: frameFinalsDir.appendingPathComponent("keep.jpg"))
         try Data("cs".utf8).write(to: sheetFile)
 
         // Format-scoped cleanup only removes selected format outputs
-        OrderManager.cleanupStaleFrames(in: outDir, formats: [.jpeg])
+        try OrderManager.cleanupStaleFrames(in: outDir, formats: [.jpeg])
         #expect(!FileManager.default.fileExists(atPath: staleJpeg.path))
         #expect(FileManager.default.fileExists(atPath: staleRaw.path))
         #expect(FileManager.default.fileExists(atPath: sheetFile.path))
         #expect(FileManager.default.fileExists(atPath: noteFile.path))
+        #expect(FileManager.default.fileExists(atPath: frameNoteFile.path))
+        #expect(FileManager.default.fileExists(atPath: frameFinalsDir.path))
 
         // Full cleanup (formats: nil) removes all format outputs and contact_sheet.jpg
-        OrderManager.cleanupStaleFrames(in: outDir, formats: nil)
+        try OrderManager.cleanupStaleFrames(in: outDir, formats: nil)
         #expect(!FileManager.default.fileExists(atPath: staleRaw.path))
         #expect(!FileManager.default.fileExists(atPath: sheetFile.path))
         #expect(FileManager.default.fileExists(atPath: noteFile.path))
+        #expect(FileManager.default.fileExists(atPath: frameNoteFile.path))
+        #expect(FileManager.default.fileExists(atPath: frameFinalsDir.path))
     }
 
     @Test("SettingsStore persists settings and firmware history")
@@ -1862,5 +1880,158 @@ struct AppTests {
             scanner.presence == .disconnected && scanner.statusText.contains("0xF335")
         }
         #expect(clearedF335)
+    }
+
+    private static func writeSyntheticBase4Raw(to url: URL, rows: Int = 1700) throws {
+        let lw = 3000
+        var samples = [UInt16](repeating: 0, count: lw * rows)
+        for y in 0..<rows {
+            let isFrame = y >= 100 && y < min(rows - 100, 1600)
+            for px in 0..<1000 {
+                let off = y * lw + 3 * px
+                let r: UInt16 = isFrame ? 14000 : 38000
+                let g: UInt16 = isFrame ? 10000 : 28000
+                let b: UInt16 = isFrame ? 7000 : 18000
+                samples[off] = (px == 0) ? (r | 1) : (r & ~1)
+                samples[off + 1] = g & ~1
+                samples[off + 2] = b & ~1
+            }
+        }
+        let rawData = samples.withUnsafeBytes { Data($0) }
+        try rawData.write(to: url)
+    }
+
+    @MainActor
+    @Test("openRawAndProcess with startPrescan preserves existing .film and .format sidecar values and restores RollManager state")
+    func openRawAndProcessPreservesExistingSidecarFilmAndFormat() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rollB = paths.defaultWorkDir.appendingPathComponent("slide-half-roll.raw")
+        try Self.writeSyntheticBase4Raw(to: rollB)
+        try Sidecar.set(rollB, section: .film, value: "slide")
+        try Sidecar.set(rollB, section: .format, value: "half")
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        // Simulate stale state from a previously viewed C-41 / Full roll
+        app.roll.film = .c41
+        app.roll.format = .full
+        app.roll.useICE = true
+
+        app.openRawAndProcess(rollB, startPrescan: true)
+
+        let finished = await Self.waitUntil(timeout: 30.0) {
+            !app.roll.isBusy && app.roll.meta != nil
+        }
+        #expect(finished)
+        #expect(app.roll.lastError == nil)
+        #expect(Sidecar.getString(rollB, section: .film) == "slide")
+        #expect(Sidecar.getString(rollB, section: .format) == "half")
+        #expect(app.roll.film == .slide)
+        #expect(app.roll.format == .half)
+        #expect(app.roll.inferredFilm == .slide)
+    }
+
+    @MainActor
+    @Test("openRawAndProcess restores .bw (useICE = false) and .bwc41 (useICE = true) without clobbering sidecar")
+    func openRawAndProcessRestoresBWAndBWC41ICEPolicy() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let bwRoll = paths.defaultWorkDir.appendingPathComponent("bw-pano-roll.raw")
+        try Self.writeSyntheticBase4Raw(to: bwRoll)
+        try Sidecar.set(bwRoll, section: .film, value: "bw")
+        try Sidecar.set(bwRoll, section: .format, value: "pano")
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.settingsController.update { $0.lastIce = true }
+        app.roll.film = .c41
+        app.roll.format = .full
+        app.roll.useICE = true
+
+        app.openRawAndProcess(bwRoll, startPrescan: true)
+        let bwDone = await Self.waitUntil(timeout: 30.0) {
+            !app.roll.isBusy && app.roll.meta != nil
+        }
+        #expect(bwDone)
+        #expect(app.roll.lastError == nil)
+        #expect(Sidecar.getString(bwRoll, section: .film) == "bw")
+        #expect(Sidecar.getString(bwRoll, section: .format) == "pano")
+        #expect(app.roll.film == .bw)
+        #expect(app.roll.format == .pano)
+        #expect(app.roll.useICE == false)
+
+        let bwc41Roll = paths.defaultWorkDir.appendingPathComponent("bwc41-half-roll.raw")
+        try Self.writeSyntheticBase4Raw(to: bwc41Roll)
+        try Sidecar.set(bwc41Roll, section: .film, value: "bwc41")
+        try Sidecar.set(bwc41Roll, section: .format, value: "half")
+
+        app.settingsController.update { $0.lastIce = false }
+        app.openRawAndProcess(bwc41Roll, startPrescan: true)
+        let bwc41Done = await Self.waitUntil(timeout: 30.0) {
+            !app.roll.isBusy && app.roll.meta != nil && app.roll.openedURL == bwc41Roll
+        }
+        #expect(bwc41Done)
+        #expect(app.roll.lastError == nil)
+        #expect(Sidecar.getString(bwc41Roll, section: .film) == "bwc41")
+        #expect(Sidecar.getString(bwc41Roll, section: .format) == "half")
+        #expect(app.roll.film == .bwc41)
+        #expect(app.roll.format == .half)
+        #expect(app.roll.useICE == true)
+    }
+
+    @MainActor
+    @Test("Explicit user film change before runPrescan persists to sidecar")
+    func explicitFilmChangeBeforePrescanPersistsToSidecar() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("user-override-roll.raw")
+        try Self.writeSyntheticBase4Raw(to: rawURL)
+        try Sidecar.set(rawURL, section: .film, value: "slide")
+        try Sidecar.set(rawURL, section: .format, value: "full")
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.openRaw(rawURL)
+        let opened = await Self.waitUntil(timeout: 5.0) {
+            app.roll.openedURL == rawURL && app.roll.film == .slide
+        }
+        #expect(opened)
+
+        app.roll.film = .bw
+        app.roll.runPrescan()
+        let done = await Self.waitUntil(timeout: 30.0) {
+            !app.roll.isBusy && app.roll.meta != nil
+        }
+        #expect(done)
+        #expect(app.roll.lastError == nil)
+        #expect(Sidecar.getString(rawURL, section: .film) == "bw")
+        #expect(app.roll.film == .bw)
+    }
+
+    @MainActor
+    @Test("runPrescan persists fallback film and format when sidecar lacks .film and .format")
+    func prescanWithoutSidecarPersistsFallbackFilmAndFormat() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("new-no-sidecar-roll.raw")
+        try Self.writeSyntheticBase4Raw(to: rawURL)
+        #expect(Sidecar.getString(rawURL, section: .film) == nil)
+        #expect(Sidecar.getString(rawURL, section: .format) == nil)
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.film = .slide
+        app.roll.format = .half
+        app.roll.openedURL = rawURL
+        app.roll.runPrescan()
+
+        let done = await Self.waitUntil(timeout: 30.0) {
+            !app.roll.isBusy && app.roll.meta != nil
+        }
+        #expect(done)
+        #expect(app.roll.lastError == nil)
+        #expect(Sidecar.getString(rawURL, section: .film) == "slide")
+        #expect(Sidecar.getString(rawURL, section: .format) == "half")
     }
 }

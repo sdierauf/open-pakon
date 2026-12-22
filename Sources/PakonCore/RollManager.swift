@@ -21,6 +21,55 @@ public struct FrameEdit: Codable, Equatable, Sendable {
         self.orient = orient
         self.skip = skip
     }
+
+    private enum CodingKeys: String, CodingKey {
+        case adjust, orient, skip
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.adjust = (try? c.decodeIfPresent(Adjust.self, forKey: .adjust)) ?? Adjust(sharpness: FrameEdit.defaultSharpness)
+        self.orient = (try? c.decodeIfPresent(Orient.self, forKey: .orient)) ?? Orient()
+        self.skip = (try? c.decodeIfPresent(Bool.self, forKey: .skip)) ?? false
+    }
+}
+
+private struct IgnoredDecodable: Decodable {
+    private struct AnyCodingKey: CodingKey {
+        let stringValue: String
+        let intValue: Int?
+
+        init?(stringValue: String) {
+            self.stringValue = stringValue
+            self.intValue = nil
+        }
+
+        init?(intValue: Int) {
+            self.stringValue = "\(intValue)"
+            self.intValue = intValue
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        if let container = try? decoder.singleValueContainer() {
+            if container.decodeNil() { return }
+            if (try? container.decode(Bool.self)) != nil { return }
+            if (try? container.decode(Double.self)) != nil { return }
+            if (try? container.decode(String.self)) != nil { return }
+        }
+        if var unkeyed = try? decoder.unkeyedContainer() {
+            while !unkeyed.isAtEnd {
+                _ = try unkeyed.decode(IgnoredDecodable.self)
+            }
+            return
+        }
+        if let keyed = try? decoder.container(keyedBy: AnyCodingKey.self) {
+            for key in keyed.allKeys {
+                _ = try keyed.decode(IgnoredDecodable.self, forKey: key)
+            }
+            return
+        }
+    }
 }
 
 public struct FrameBox: Identifiable, Equatable, Sendable {
@@ -67,12 +116,34 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.colorEngine = try c.decodeIfPresent(String.self, forKey: .colorEngine) ?? ColorEngineKind.psi3.rawValue
-        self.colourLock = try c.decodeIfPresent(Bool.self, forKey: .colourLock) ?? false
-        self.anchorBlackPoint = try c.decodeIfPresent(Bool.self, forKey: .anchorBlackPoint) ?? false
-        self.dxFilmOverride = try c.decodeIfPresent(String.self, forKey: .dxFilmOverride)
-        self.dxIsoOverride = try c.decodeIfPresent(String.self, forKey: .dxIsoOverride)
-        self.frames = try c.decodeIfPresent([FrameEdit].self, forKey: .frames) ?? []
+        self.colorEngine = (try? c.decodeIfPresent(String.self, forKey: .colorEngine)) ?? ColorEngineKind.psi3.rawValue
+        self.colourLock = (try? c.decodeIfPresent(Bool.self, forKey: .colourLock)) ?? false
+        self.anchorBlackPoint = (try? c.decodeIfPresent(Bool.self, forKey: .anchorBlackPoint)) ?? false
+        self.dxFilmOverride = (try? c.decodeIfPresent(String.self, forKey: .dxFilmOverride)) ?? nil
+        self.dxIsoOverride = (try? c.decodeIfPresent(String.self, forKey: .dxIsoOverride)) ?? nil
+        if c.contains(.frames), (try? c.decodeNil(forKey: .frames)) != true {
+            if var arr = try? c.nestedUnkeyedContainer(forKey: .frames) {
+                var decodedFrames: [FrameEdit] = []
+                while !arr.isAtEnd {
+                    let idx = arr.currentIndex
+                    if let edit = try? arr.decode(FrameEdit.self) {
+                        decodedFrames.append(edit)
+                    } else {
+                        if arr.currentIndex == idx {
+                            _ = try? arr.decode(IgnoredDecodable.self)
+                        }
+                        decodedFrames.append(FrameEdit())
+                        AppLogger.shared.warn("PersistedRollEdits: corrupt frame entry at index \(idx); substituted default FrameEdit", category: "sidecar")
+                    }
+                }
+                self.frames = decodedFrames
+            } else {
+                self.frames = []
+                AppLogger.shared.warn("PersistedRollEdits: 'frames' is not an array; defaulting to empty list", category: "sidecar")
+            }
+        } else {
+            self.frames = []
+        }
     }
 }
 
@@ -602,6 +673,30 @@ public final class RollManager: ObservableObject {
         self.useICE = s.lastIce
         self.colourLock = s.colourLock
         VisionFeaturePrintProvider.install()
+        self.sidecarStore.onWriteError = { [weak self] url, section, error in
+            let msg = Self.formatSidecarWriteError(url: url, section: section, error: error)
+            Task { @MainActor [weak self] in
+                guard let self else { return }
+                if self.openedURL?.standardizedFileURL == url.standardizedFileURL {
+                    self.lastError = msg
+                }
+            }
+        }
+    }
+
+    nonisolated static func formatSidecarWriteError(url: URL, section: SidecarSection, error: Error) -> String {
+        let name = url.lastPathComponent
+        if let sidecarError = error as? SidecarError {
+            switch sidecarError {
+            case .newerVersion(_, let fileVersion, let supported):
+                return "Edits for \(name) (\(section.key)) were not saved: refused to overwrite a newer-version sidecar (v\(fileVersion), this build supports v\(supported))."
+            case .invalidFormat(let detail):
+                return "Edits for \(name) (\(section.key)) were not saved: sidecar is corrupt or invalid (\(detail))."
+            case .io(let detail):
+                return "Failed to save \(section.key) for \(name): \(detail)"
+            }
+        }
+        return "Failed to save \(section.key) for \(name): \(error.localizedDescription)"
     }
 
     public func clearTempDirAsync(full: Bool = true) {
@@ -695,9 +790,30 @@ public final class RollManager: ObservableObject {
         sidecarStore.flushAsync()
     }
 
-    /// Prepares the sidecar store to be flushed synchronously on a quit teardown queue.
+    /// Prepares the sidecar store to be flushed synchronously on a quit teardown queue,
+    /// committing any uncommitted box edits and cancelling in-flight prescan/export jobs.
     public func prepareSidecarFlushOnQuit() {
-        // SidecarStore already tracks pending edits/crops continuously; flushAndWait drains safely.
+        if boxesDirty {
+            persistBoxes()
+        }
+        prescanCancelFlag?.value = true
+        exportCancelFlag?.value = true
+    }
+
+    /// True while a prescan/reframe job or export job is active.
+    public var hasActiveRollJob: Bool {
+        isBusy || export.isExporting
+    }
+
+    /// Enqueues a barrier onto the serial `rollJobQueue` and waits up to `timeout` seconds.
+    /// Returns `true` if all prior roll jobs finished before the deadline, `false` on timeout.
+    @discardableResult
+    nonisolated public func waitForRollJobs(timeout: TimeInterval = 5.0) -> Bool {
+        let sem = DispatchSemaphore(value: 0)
+        rollJobQueue.async {
+            sem.signal()
+        }
+        return sem.wait(timeout: .now() + timeout) == .success
     }
 
     @discardableResult
@@ -781,53 +897,91 @@ public final class RollManager: ObservableObject {
         let expectedURL = url
         let scStore = self.sidecarStore
         rollJobQueue.async { [weak self] in
-            _ = try? scStore.consolidate(url)
-            let snap = scStore.readSnapshot(for: url)
-            let sideFilm = snap.string(for: .film).flatMap(FilmKind.init(name:))
-            let flatFilm = (snap.dict(for: .flat)?["film"] as? String).flatMap(FilmKind.init(name:))
-            let classifiedFilm: FilmKind? = (sideFilm == nil && flatFilm == nil) ? FilmClassifier.inferFilmKindFromRaw(url) : nil
-            let resolvedFilm = sideFilm ?? flatFilm ?? classifiedFilm
-            let detectedFilm = flatFilm ?? classifiedFilm ?? sideFilm
-            let sideFmt = snap.string(for: .format).flatMap(FrameFormat.init(rawValue:))
-            let savedEdits: PersistedRollEdits? = snap.dict(for: .edits).flatMap { dict in
-                guard let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else { return nil }
-                return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
-            }
+            let resolved = Self.resolveRawSidecarMetadata(url: url, sidecarStore: scStore)
             Task { @MainActor [weak self] in
                 guard let self, self.rollSessionGen == sessionGen, self.openedURL == expectedURL else { return }
-                self.isApplyingInferredSelection = true
-                self.isRestoringEdits = true
-                defer {
-                    self.isApplyingInferredSelection = false
-                    self.isRestoringEdits = false
-                }
-                if let detectedFilm {
-                    self.inferredFilm = detectedFilm
-                }
-                if !self.userModifiedFilm, let resolvedFilm {
-                    self.film = resolvedFilm
-                    if resolvedFilm == .bw {
-                        self.useICE = false
-                    } else if resolvedFilm == .bwc41 {
-                        self.useICE = true
-                    } else {
-                        self.useICE = self.settingsController.settings.lastIce
-                    }
-                }
-                if !self.userModifiedFormat, let sideFmt {
-                    self.format = sideFmt
-                }
-                if let savedEdits {
-                    if !self.userModifiedEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
-                        self.engine = eng
-                    }
-                    self.colourLock = savedEdits.colourLock
-                    self.blackPoint = savedEdits.anchorBlackPoint
-                    self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
-                    self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
-                }
+                self.applyResolvedSidecarMetadata(resolved)
                 AppLogger.shared.info("openRaw \(url.lastPathComponent) film=\(self.film.name) inferred=\(self.inferredFilm?.name ?? "nil") format=\(self.format.rawValue)", category: "image")
             }
+        }
+    }
+
+    struct ResolvedRawSidecarMetadata: Sendable {
+        let sideFilm: FilmKind?
+        let flatFilm: FilmKind?
+        let classifiedFilm: FilmKind?
+        let resolvedFilm: FilmKind?
+        let detectedFilm: FilmKind?
+        let sideFmt: FrameFormat?
+        let savedEdits: PersistedRollEdits?
+    }
+
+    nonisolated static func resolveRawSidecarMetadata(
+        url: URL,
+        sidecarStore: SidecarStore
+    ) -> ResolvedRawSidecarMetadata {
+        _ = try? sidecarStore.consolidate(url)
+        let snap = sidecarStore.readSnapshot(for: url)
+        let sideFilm = snap.string(for: .film).flatMap(FilmKind.init(name:))
+        let flatFilm = (snap.dict(for: .flat)?["film"] as? String).flatMap(FilmKind.init(name:))
+        let classifiedFilm: FilmKind? = (sideFilm == nil && flatFilm == nil) ? FilmClassifier.inferFilmKindFromRaw(url) : nil
+        let resolvedFilm = sideFilm ?? flatFilm ?? classifiedFilm
+        let detectedFilm = flatFilm ?? classifiedFilm ?? sideFilm
+        let sideFmt = snap.string(for: .format).flatMap(FrameFormat.init(rawValue:))
+        let savedEdits = loadPersistedEdits(from: snap)
+        return ResolvedRawSidecarMetadata(
+            sideFilm: sideFilm,
+            flatFilm: flatFilm,
+            classifiedFilm: classifiedFilm,
+            resolvedFilm: resolvedFilm,
+            detectedFilm: detectedFilm,
+            sideFmt: sideFmt,
+            savedEdits: savedEdits
+        )
+    }
+
+    func applyResolvedSidecarMetadata(
+        _ resolved: ResolvedRawSidecarMetadata,
+        respectCapturedFlags: Bool = false,
+        userSetFilm: Bool = false,
+        userSetFormat: Bool = false,
+        userSetEngine: Bool = false,
+        defaultIce: Bool? = nil,
+        applyEdits: Bool = true
+    ) {
+        isApplyingInferredSelection = true
+        isRestoringEdits = true
+        defer {
+            isApplyingInferredSelection = false
+            isRestoringEdits = false
+        }
+        if let detectedFilm = resolved.detectedFilm {
+            self.inferredFilm = detectedFilm
+        }
+        let skipFilm = self.userModifiedFilm || (respectCapturedFlags && userSetFilm)
+        if !skipFilm, let resolvedFilm = resolved.resolvedFilm {
+            self.film = resolvedFilm
+            if resolvedFilm == .bw {
+                self.useICE = false
+            } else if resolvedFilm == .bwc41 {
+                self.useICE = true
+            } else {
+                self.useICE = defaultIce ?? self.settingsController.settings.lastIce
+            }
+        }
+        let skipFormat = self.userModifiedFormat || (respectCapturedFlags && userSetFormat)
+        if !skipFormat, let sideFmt = resolved.sideFmt {
+            self.format = sideFmt
+        }
+        if applyEdits, let savedEdits = resolved.savedEdits {
+            let skipEngine = self.userModifiedEngine || (respectCapturedFlags && userSetEngine)
+            if !skipEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
+                self.engine = eng
+            }
+            self.colourLock = savedEdits.colourLock
+            self.blackPoint = savedEdits.anchorBlackPoint
+            self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
+            self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
         }
     }
 
@@ -897,11 +1051,24 @@ public final class RollManager: ObservableObject {
     }
 
     nonisolated static func loadPersistedEdits(from snapshot: SidecarSnapshot) -> PersistedRollEdits? {
-        guard let dict = snapshot.dict(for: .edits),
-              let data = try? JSONSerialization.data(withJSONObject: dict, options: []) else {
+        guard let rawEdits = snapshot.sections[.edits] else {
             return nil
         }
-        return try? JSONDecoder().decode(PersistedRollEdits.self, from: data)
+        guard let dict = rawEdits as? [String: Any] else {
+            AppLogger.shared.error("loadPersistedEdits: .edits section is not a JSON object (\(type(of: rawEdits))) for \(snapshot.rawURL.lastPathComponent)", category: "sidecar")
+            return nil
+        }
+        guard JSONSerialization.isValidJSONObject(dict) else {
+            AppLogger.shared.error("loadPersistedEdits: .edits section is not a valid JSON object for \(snapshot.rawURL.lastPathComponent)", category: "sidecar")
+            return nil
+        }
+        do {
+            let data = try JSONSerialization.data(withJSONObject: dict, options: [])
+            return try JSONDecoder().decode(PersistedRollEdits.self, from: data)
+        } catch {
+            AppLogger.shared.error("loadPersistedEdits: failed to decode .edits for \(snapshot.rawURL.lastPathComponent): \(error.localizedDescription)", category: "sidecar")
+            return nil
+        }
     }
 
     nonisolated static func loadCGImageUncached(from url: URL) -> CGImage? {

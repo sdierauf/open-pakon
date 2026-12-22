@@ -173,18 +173,45 @@ public enum Sidecar {
         return try? JSONSerialization.jsonObject(with: data, options: [.fragmentsAllowed])
     }
 
-    private static func versionOf(_ map: [String: Any]) -> UInt64 {
-        guard let num = map["version"] as? NSNumber else { return 0 }
-        if CFGetTypeID(num) == CFBooleanGetTypeID() { return 0 }
-        let v = num.int64Value
-        return v >= 0 ? UInt64(v) : 0
+    private static func versionOf(_ map: [String: Any], path: String) throws -> UInt64 {
+        guard let rawVersion = map["version"] else {
+            return 0
+        }
+        guard let num = rawVersion as? NSNumber else {
+            throw SidecarError.invalidFormat("\(path): invalid sidecar version (expected non-negative integer)")
+        }
+        if CFGetTypeID(num) == CFBooleanGetTypeID() {
+            throw SidecarError.invalidFormat("\(path): invalid sidecar version (boolean)")
+        }
+        let d = num.doubleValue
+        guard d.isFinite else {
+            throw SidecarError.invalidFormat("\(path): invalid sidecar version (non-finite number)")
+        }
+        guard d >= 0 else {
+            throw SidecarError.invalidFormat("\(path): invalid sidecar version (negative number)")
+        }
+        guard d.rounded(.towardZero) == d else {
+            throw SidecarError.invalidFormat("\(path): invalid sidecar version (non-integer number)")
+        }
+        if d >= Double(UInt64.max) {
+            throw SidecarError.newerVersion(path: path, fileVersion: UInt64.max, supportedVersion: version)
+        }
+        if d >= Double(Int64.max) {
+            throw SidecarError.newerVersion(path: path, fileVersion: num.uint64Value, supportedVersion: version)
+        }
+        let i = num.int64Value
+        if i < 0 {
+            throw SidecarError.invalidFormat("\(path): invalid sidecar version (negative integer)")
+        }
+        return UInt64(i)
     }
 
     private static func loadForWrite(_ raw: URL) throws -> [String: Any] {
+        let p = path(for: raw).path
         let map = try load(raw) ?? [:]
-        let v = versionOf(map)
+        let v = try versionOf(map, path: p)
         if v > version {
-            throw SidecarError.newerVersion(path: path(for: raw).path, fileVersion: v, supportedVersion: version)
+            throw SidecarError.newerVersion(path: p, fileVersion: v, supportedVersion: version)
         }
         return map
     }
@@ -196,7 +223,7 @@ public enum Sidecar {
             throw SidecarError.io("\(p.path): utf8 encoding failed")
         }
         do {
-            try AtomicFileWriter.write(data, to: p, createParentDirectory: false)
+            try AtomicFileWriter.write(data, to: p, createParentDirectory: false, sync: true)
         } catch {
             throw SidecarError.io(error.localizedDescription)
         }

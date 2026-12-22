@@ -1286,4 +1286,811 @@ struct CoreModernizationTests {
         #expect(abs(rTel.y50 - 128.0) <= 8.0)
         #expect(abs(rTel.y98 - 251.0) <= 6.0)
     }
+
+    @Test("PersistedRollEdits decodes future unknown Tone/LabLookKind strings without losing frame adjustments")
+    func persistedEditsUnknownEnumFallback() throws {
+        let json = """
+        {
+          "colorEngine": "psi3",
+          "colourLock": true,
+          "anchorBlackPoint": false,
+          "dxFilmOverride": "Portra 400",
+          "dxIsoOverride": "400",
+          "frames": [
+            {
+              "adjust": { "red": 12, "green": -8, "sharpness": 50, "tone": "sepia", "labLook": "frontier" },
+              "orient": { "rotate": 90, "flipH": true, "flipV": false },
+              "skip": false
+            },
+            {
+              "adjust": {
+                "red": 33,
+                "green": -11,
+                "blue": 7,
+                "brightness": -25,
+                "contrast": 40,
+                "sharpness": 88,
+                "saturation": 2,
+                "tone": "platinum_2030",
+                "labLook": "kodachrome_v9",
+                "lights": 10,
+                "darks": -5,
+                "whites": 20,
+                "blacks": -15,
+                "highlightRed": 3,
+                "highlightGreen": -4,
+                "highlightBlue": 5,
+                "shadowRed": -6,
+                "shadowGreen": 7,
+                "shadowBlue": -8
+              },
+              "orient": { "rotate": 270, "flipH": false, "flipV": true },
+              "skip": true
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(json.utf8))
+        #expect(decoded.colorEngine == "psi3")
+        #expect(decoded.colourLock == true)
+        #expect(decoded.dxFilmOverride == "Portra 400")
+        #expect(decoded.frames.count == 2)
+
+        #expect(decoded.frames[0].adjust.red == 12)
+        #expect(decoded.frames[0].adjust.tone == .sepia)
+        #expect(decoded.frames[0].adjust.labLook == .frontier)
+        #expect(decoded.frames[0].orient == Orient(rotate: 90, flipH: true, flipV: false))
+        #expect(decoded.frames[0].skip == false)
+
+        let f1 = decoded.frames[1]
+        #expect(f1.adjust.tone == .none)
+        #expect(f1.adjust.labLook == .none)
+        #expect(f1.adjust.red == 33)
+        #expect(f1.adjust.green == -11)
+        #expect(f1.adjust.blue == 7)
+        #expect(f1.adjust.brightness == -25)
+        #expect(f1.adjust.contrast == 40)
+        #expect(f1.adjust.sharpness == 88)
+        #expect(f1.adjust.saturation == 2)
+        #expect(f1.adjust.lights == 10)
+        #expect(f1.adjust.darks == -5)
+        #expect(f1.adjust.whites == 20)
+        #expect(f1.adjust.blacks == -15)
+        #expect(f1.adjust.highlightRed == 3)
+        #expect(f1.adjust.highlightGreen == -4)
+        #expect(f1.adjust.highlightBlue == 5)
+        #expect(f1.adjust.shadowRed == -6)
+        #expect(f1.adjust.shadowGreen == 7)
+        #expect(f1.adjust.shadowBlue == -8)
+        #expect(f1.orient == Orient(rotate: 270, flipH: false, flipV: true))
+        #expect(f1.skip == true)
+    }
+
+    @Test("PersistedRollEdits isolates corrupt frame elements without dropping surrounding valid frames")
+    func persistedEditsCorruptFrameIsolation() throws {
+        let json = """
+        {
+          "colorEngine": "psi24",
+          "frames": [
+            { "adjust": { "red": 42, "sharpness": 67 }, "orient": { "rotate": 90 }, "skip": false },
+            "not-an-object",
+            null,
+            123,
+            true,
+            [1, 2],
+            { "nested": { "x": 1 } },
+            { "adjust": "bad", "orient": { "rotate": 180 }, "skip": true },
+            { "adjust": { "blue": -19, "sharpness": 0 }, "orient": { "rotate": 270, "flipV": true }, "skip": true }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(json.utf8))
+        #expect(decoded.colorEngine == "psi24")
+        #expect(decoded.frames.count == 9)
+
+        // Frame 0 intact
+        #expect(decoded.frames[0].adjust.red == 42)
+        #expect(decoded.frames[0].adjust.sharpness == 67)
+        #expect(decoded.frames[0].orient.rotate == 90)
+        #expect(decoded.frames[0].skip == false)
+
+        // Corrupt primitive / array entries become default FrameEdit()
+        for idx in 1...5 {
+            #expect(decoded.frames[idx] == FrameEdit())
+        }
+
+        // Unknown object becomes default FrameEdit()
+        #expect(decoded.frames[6] == FrameEdit())
+
+        // Object with corrupt adjust field keeps valid orient/skip and defaults adjust
+        #expect(decoded.frames[7].adjust == Adjust(sharpness: FrameEdit.defaultSharpness))
+        #expect(decoded.frames[7].orient.rotate == 180)
+        #expect(decoded.frames[7].skip == true)
+
+        // Final valid frame N intact including explicit sharpness: 0
+        #expect(decoded.frames[8].adjust.blue == -19)
+        #expect(decoded.frames[8].adjust.sharpness == 0)
+        #expect(decoded.frames[8].orient == Orient(rotate: 270, flipH: false, flipV: true))
+        #expect(decoded.frames[8].skip == true)
+    }
+
+    @Test("Resilient field decoding and round-trip fidelity for PersistedRollEdits, FrameEdit, Orient, and Adjust")
+    func persistedEditsFieldResilienceAndRoundTrip() throws {
+        // 1. Wrong-type fields in PersistedRollEdits, FrameEdit, Orient, and Adjust
+        let malformedJSON = """
+        {
+          "colorEngine": 999,
+          "colourLock": "yes",
+          "anchorBlackPoint": 1,
+          "dxFilmOverride": 42,
+          "dxIsoOverride": false,
+          "frames": [
+            {
+              "adjust": {
+                "red": "bad",
+                "green": null,
+                "blue": 1.5,
+                "brightness": -40,
+                "contrast": [],
+                "sharpness": 33,
+                "tone": 123,
+                "labLook": true
+              },
+              "orient": { "rotate": "cw", "flipH": 1, "flipV": true },
+              "skip": "nope"
+            },
+            {
+              "adjust": { "red": 15 },
+              "orient": "bad"
+            }
+          ]
+        }
+        """
+        let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(malformedJSON.utf8))
+        #expect(decoded.colorEngine == ColorEngineKind.psi3.rawValue)
+        #expect(decoded.colourLock == false)
+        #expect(decoded.anchorBlackPoint == false)
+        #expect(decoded.dxFilmOverride == nil)
+        #expect(decoded.dxIsoOverride == nil)
+        #expect(decoded.frames.count == 2)
+
+        // Frame 0 preserves valid numeric/bool fields while defaulting malformed ones
+        let f0 = decoded.frames[0]
+        #expect(f0.adjust.red == 0)
+        #expect(f0.adjust.green == 0)
+        #expect(f0.adjust.blue == 0)
+        #expect(f0.adjust.brightness == -40)
+        #expect(f0.adjust.contrast == 0)
+        #expect(f0.adjust.sharpness == 33)
+        #expect(f0.adjust.tone == .none)
+        #expect(f0.adjust.labLook == .none)
+        #expect(f0.orient == Orient(rotate: 0, flipH: false, flipV: true))
+        #expect(f0.skip == false)
+
+        // Frame 1: adjust object present with missing sharpness decodes sharpness as 0 (not defaultSharpness)
+        let f1 = decoded.frames[1]
+        #expect(f1.adjust.red == 15)
+        #expect(f1.adjust.sharpness == 0)
+        #expect(f1.orient == Orient())
+        #expect(f1.skip == false)
+
+        // 2. Non-array frames defaults to []
+        let nonArrayFrames = Data(#"{"colorEngine":"psi3","frames":{"0":{}}}"#.utf8)
+        let decodedNonArray = try JSONDecoder().decode(PersistedRollEdits.self, from: nonArrayFrames)
+        #expect(decodedNonArray.frames.isEmpty)
+
+        // 3. Valid JSON round-trip preserves explicit sharpness: 0 identically
+        let original = PersistedRollEdits(
+            colorEngine: ColorEngineKind.psi3.rawValue,
+            colourLock: true,
+            anchorBlackPoint: true,
+            dxFilmOverride: "Gold 200",
+            dxIsoOverride: "200",
+            frames: [
+                FrameEdit(
+                    adjust: Adjust(red: -10, brightness: 20, sharpness: 0, tone: .warm, labLook: .noritsu),
+                    orient: Orient(rotate: 90, flipH: true, flipV: false),
+                    skip: true
+                ),
+                FrameEdit()
+            ]
+        )
+        let encoded = try JSONEncoder().encode(original)
+        let roundTripped = try JSONDecoder().decode(PersistedRollEdits.self, from: encoded)
+        #expect(roundTripped == original)
+        #expect(roundTripped.frames[0].adjust.sharpness == 0)
+        #expect(roundTripped.frames[1].adjust.sharpness == FrameEdit.defaultSharpness)
+
+        // 4. loadPersistedEdits handles non-object and missing sections cleanly
+        let dummyURL = URL(fileURLWithPath: "/tmp/dummy.raw")
+        #expect(RollManager.loadPersistedEdits(from: SidecarSnapshot(rawURL: dummyURL, sections: [:])) == nil)
+        #expect(RollManager.loadPersistedEdits(from: SidecarSnapshot(rawURL: dummyURL, sections: [.edits: "corrupt"])) == nil)
+        let validSnap = SidecarSnapshot(
+            rawURL: dummyURL,
+            sections: [.edits: ["colorEngine": "psi3", "frames": ["bad", ["adjust": ["red": 9]]]]]
+        )
+        let loaded = try #require(RollManager.loadPersistedEdits(from: validSnap))
+        #expect(loaded.frames.count == 2)
+        #expect(loaded.frames[0] == FrameEdit())
+        #expect(loaded.frames[1].adjust.red == 9)
+    }
+
+    @Test("SidecarStore keeps per-URL pending edits and crops across rapid roll switches")
+    func sidecarStoreRapidRollSwitchPerURL() throws {
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-sidecar-per-url")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rollA = dir.appendingPathComponent("rollA.raw")
+        let rollB = dir.appendingPathComponent("rollB.raw")
+        try Data([1, 2]).write(to: rollA)
+        try Data([3, 4]).write(to: rollB)
+
+        let store = SidecarStore()
+        let editsA = PersistedRollEdits(
+            colorEngine: ColorEngineKind.psi3.rawValue,
+            dxFilmOverride: "Portra 400",
+            frames: [FrameEdit(adjust: Adjust(red: 33))]
+        )
+        let editsB = PersistedRollEdits(
+            colorEngine: ColorEngineKind.psi24.rawValue,
+            dxFilmOverride: "Tri-X 400",
+            frames: [FrameEdit(adjust: Adjust(blue: -22))]
+        )
+
+        store.scheduleEdits(url: rollA, payload: editsA, debounceSeconds: 2.0)
+        store.enqueueCrops(url: rollA, rows: 1000, cols: 500, boxes: [[10, 0, 210, 500]])
+        store.flushAsync()
+
+        // Immediately schedule Roll B before Roll A necessarily completes on the utility queue
+        store.scheduleEdits(url: rollB, payload: editsB, debounceSeconds: 2.0)
+        store.enqueueCrops(url: rollB, rows: 2000, cols: 600, boxes: [[20, 0, 420, 600], [500, 0, 900, 600]])
+        #expect(store.flushAndWait(timeout: 2.0))
+
+        let snapA = store.readSnapshot(for: rollA)
+        let loadedEditsA = try #require(RollManager.loadPersistedEdits(from: snapA))
+        #expect(loadedEditsA.dxFilmOverride == "Portra 400")
+        #expect(loadedEditsA.frames.first?.adjust.red == 33)
+        let cropsA = try #require(snapA.dict(for: .crops))
+        #expect(cropsA["rows"] as? Int == 1000)
+        #expect(cropsA["boxes"] as? [[Int]] == [[10, 0, 210, 500]])
+
+        let snapB = store.readSnapshot(for: rollB)
+        let loadedEditsB = try #require(RollManager.loadPersistedEdits(from: snapB))
+        #expect(loadedEditsB.colorEngine == ColorEngineKind.psi24.rawValue)
+        #expect(loadedEditsB.dxFilmOverride == "Tri-X 400")
+        #expect(loadedEditsB.frames.first?.adjust.blue == -22)
+        let cropsB = try #require(snapB.dict(for: .crops))
+        #expect(cropsB["rows"] as? Int == 2000)
+        #expect((cropsB["boxes"] as? [[Int]])?.count == 2)
+    }
+
+    @Test("SidecarStore enforces bounded debounce ceiling during continuous edits")
+    func sidecarStoreBoundedDebounceCeiling() async throws {
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-sidecar-ceiling")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rawURL = dir.appendingPathComponent("burst.raw")
+        try Data([1, 2, 3]).write(to: rawURL)
+
+        let store = SidecarStore()
+        // Continuously schedule edits every 40ms with debounce=300ms and maxDebounce=150ms for ~280ms.
+        // Without the ceiling, the debounce timer would keep resetting and nothing would be on disk.
+        for step in 1...7 {
+            let payload = PersistedRollEdits(frames: [FrameEdit(adjust: Adjust(red: Int32(step * 10)))])
+            store.scheduleEdits(url: rawURL, payload: payload, debounceSeconds: 0.3, maxDebounceSeconds: 0.15)
+            try await Task.sleep(nanoseconds: 40_000_000)
+        }
+
+        // Check disk directly without calling flushAndWait / readSnapshot (which force-flush).
+        let sidecarURL = Sidecar.path(for: rawURL)
+        #expect(FileManager.default.fileExists(atPath: sidecarURL.path))
+        let data = try Data(contentsOf: sidecarURL)
+        let root = try #require(JSONSerialization.jsonObject(with: data) as? [String: Any])
+        let edits = try #require(root["edits"] as? [String: Any])
+        let frames = try #require(edits["frames"] as? [[String: Any]])
+        #expect(!frames.isEmpty)
+        let adjust = try #require(frames[0]["adjust"] as? [String: Any])
+        let writtenRed = try #require(adjust["red"] as? Int)
+        #expect(writtenRed >= 10)
+    }
+
+    @MainActor
+    @Test("SidecarStore surfaces SidecarError.newerVersion to callback and RollManager.lastError without clobbering v2 sidecar")
+    func sidecarWriteErrorSurfacingNewerVersion() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-sidecar-v2-err")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("future.raw")
+        try Data(repeating: 0, count: 64).write(to: rawURL)
+
+        let sidecarURL = Sidecar.path(for: rawURL)
+        let v2Text = #"{"version":2,"futureField":"keep-me","edits":{"colorEngine":"psi3","frames":[]}}"#
+        try Data(v2Text.utf8).write(to: sidecarURL)
+
+        let store = SidecarStore()
+        final class ErrorCapture: @unchecked Sendable {
+            private let lock = NSLock()
+            var entries: [(URL, SidecarSection, Error)] = []
+            func append(_ url: URL, _ section: SidecarSection, _ error: Error) {
+                lock.lock()
+                entries.append((url, section, error))
+                lock.unlock()
+            }
+            func snapshot() -> [(URL, SidecarSection, Error)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return entries
+            }
+        }
+        let capture = ErrorCapture()
+
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths), sidecarStore: store)
+        let originalHandler = store.onWriteError
+        store.onWriteError = { url, section, error in
+            capture.append(url, section, error)
+            originalHandler?(url, section, error)
+        }
+
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("missing.npy"),
+                ir: false,
+                rows: 200,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 200,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[0, 0, 100, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 0, c0: 0, r1: 100, c1: 120)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:]
+        )
+
+        roll.frameEdits[0].adjust.red = 25
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        // Wait for @MainActor delivery of lastError
+        let deadline = Date().addingTimeInterval(2.0)
+        while Date() < deadline && roll.lastError == nil {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+
+        let captured = capture.snapshot()
+        #expect(captured.count == 1)
+        #expect(captured.first?.1 == .edits)
+        if case .newerVersion? = captured.first?.2 as? SidecarError {
+            // expected
+        } else {
+            Issue.record("Expected SidecarError.newerVersion, got \(String(describing: captured.first?.2))")
+        }
+
+        let errMsg = try #require(roll.lastError)
+        #expect(errMsg.lowercased().contains("newer-version") || errMsg.lowercased().contains("newer version"))
+
+        // Verify the v2 sidecar on disk is completely intact
+        let afterText = try String(contentsOf: sidecarURL, encoding: .utf8)
+        #expect(afterText == v2Text)
+    }
+
+    @MainActor
+    @Test("Box reordering via persistBoxes and rippleMoveBox plus autoframeBoxes persist synced .edits and .crops")
+    func reorderAndAutoframePersistence() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-reorder-persist")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("reorder.raw")
+        try Data(repeating: 0, count: 64).write(to: rawURL)
+
+        let ribbonURL = paths.tempDir.appendingPathComponent("reorder_ribbon.npy")
+        let img = ImageU16(rows: 300, cols: 120, channels: 3, data: [UInt16](repeating: 10_000, count: 300 * 120 * 3))
+        try Npy.writeImageU16(ribbonURL, img)
+
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: ribbonURL,
+                ir: false,
+                rows: 300,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 300,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[0, 0, 20, 120], [150, 0, 200, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [
+                FrameBox(r0: 0, c0: 0, r1: 20, c1: 120),
+                FrameBox(r0: 150, c0: 0, r1: 200, c1: 120),
+            ],
+            frameEdits: [
+                FrameEdit(adjust: Adjust(red: 40)),
+                FrameEdit(adjust: Adjust(red: -40)),
+            ],
+            adjustImages: [:]
+        )
+
+        // 1. Direct box reorder followed by persistBoxes() must persist reordered .edits + .crops
+        roll.boxes[0].r0 = 220
+        roll.boxes[0].r1 = 240
+        roll.persistBoxes()
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        var snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        var loadedEdits = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(loadedEdits.frames.map(\.adjust.red) == [-40, 40])
+        var savedBoxes = try #require(snap.dict(for: .crops)?["boxes"] as? [[Int]])
+        #expect(savedBoxes == [[150, 0, 200, 120], [220, 0, 240, 120]])
+
+        // 2. rippleMoveBox that reorders Frame 0 (len 20) past Frame 1 (len 50) via end-of-roll clamping
+        //    must also persist reordered .edits + .crops.
+        roll.isRestoringEdits = true
+        roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 20, c1: 120),
+            FrameBox(r0: 150, c0: 0, r1: 200, c1: 120),
+        ]
+        roll.frameEdits = [
+            FrameEdit(adjust: Adjust(red: 40)),
+            FrameEdit(adjust: Adjust(red: -40)),
+        ]
+        roll.isRestoringEdits = false
+        roll.rippleMoveBox(at: 0, deltaRow: 290)
+        // Box 0 (len 20) clamps to r0=280,r1=300; Box 1 (len 50) clamps to r0=250,r1=300 -> reordered!
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        loadedEdits = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(loadedEdits.frames.map(\.adjust.red) == [-40, 40])
+        savedBoxes = try #require(snap.dict(for: .crops)?["boxes"] as? [[Int]])
+        #expect(savedBoxes == [[250, 0, 300, 120], [280, 0, 300, 120]])
+
+        // 3. autoframeBoxes() persists reset .edits matching the new box count on disk
+        roll.autoframeBoxes()
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline && roll.isBusy {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(!roll.isBusy)
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        loadedEdits = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(loadedEdits.frames.count == roll.boxes.count)
+        #expect(loadedEdits.frames.allSatisfy { $0 == FrameEdit() })
+    }
+
+    @Test("OrderManager blocks symlinks at workDir, outDir, format subdir, and contact_sheet.jpg")
+    func orderManagerSymlinkProtection() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-symlink-guard")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let victimDir = root.appendingPathComponent("victim")
+        try fm.createDirectory(at: victimDir, withIntermediateDirectories: true)
+        let victimFile = victimDir.appendingPathComponent("frame_001.jpg")
+        let victimBytes = Data("do-not-touch".utf8)
+        try victimBytes.write(to: victimFile)
+
+        // 1. Symlink at workDir
+        let workLink = root.appendingPathComponent("work-link")
+        try fm.createSymbolicLink(at: workLink, withDestinationURL: victimDir)
+        do {
+            _ = try OrderManager.resolveOrderDirectory(in: workLink, requestedName: "roll1")
+            Issue.record("Expected symlinkBlocked for workDir")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+
+        // 2. Symlink at order dir (outDir)
+        let workDir = paths.defaultWorkDir
+        let outLink = workDir.appendingPathComponent("order-link")
+        try fm.createSymbolicLink(at: outLink, withDestinationURL: victimDir)
+        do {
+            _ = try OrderManager.resolveOrderDirectory(in: workDir, requestedName: "order-link")
+            Issue.record("Expected symlinkBlocked for outDir")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        do {
+            _ = try OrderManager.createStagingDirectory(beside: outLink)
+            Issue.record("Expected symlinkBlocked for createStagingDirectory")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+
+        // 3. Symlink at <orderDir>/jpeg
+        let realOrder = workDir.appendingPathComponent("real-order")
+        try fm.createDirectory(at: realOrder, withIntermediateDirectories: true)
+        let jpegLink = realOrder.appendingPathComponent("jpeg")
+        try fm.createSymbolicLink(at: jpegLink, withDestinationURL: victimDir)
+        do {
+            try OrderManager.cleanupStaleFrames(in: realOrder, formats: [.jpeg])
+            Issue.record("Expected symlinkBlocked for jpeg subdir")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: victimFile) == victimBytes)
+
+        // 4. Symlink at <orderDir>/contact_sheet.jpg
+        let csLink = realOrder.appendingPathComponent("contact_sheet.jpg")
+        try fm.createSymbolicLink(at: csLink, withDestinationURL: victimFile)
+        do {
+            try OrderManager.validateExportTarget(outDir: realOrder, formats: [.contact])
+            Issue.record("Expected symlinkBlocked for contact_sheet.jpg")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: victimFile) == victimBytes)
+    }
+
+    @Test("commitStagedExport atomically swaps selected formats, removes stale extras, preserves untouched formats, and rolls back on failure")
+    func commitStagedExportSwapAndRollback() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-staged-commit")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let outDir = paths.defaultWorkDir.appendingPathComponent("000001")
+        let oldJpegDir = outDir.appendingPathComponent("jpeg")
+        let oldTiffDir = outDir.appendingPathComponent("tiff")
+        try fm.createDirectory(at: oldJpegDir, withIntermediateDirectories: true)
+        try fm.createDirectory(at: oldTiffDir, withIntermediateDirectories: true)
+        let oldFrame1 = Data("old-jpeg-1".utf8)
+        let oldFrame9 = Data("stale-jpeg-9".utf8)
+        let oldTiff1 = Data("keep-tiff-1".utf8)
+        let noteBytes = Data("user-note".utf8)
+        let frameNoteBytes = Data("frame-note".utf8)
+        let finalBytes = Data("final-keep".utf8)
+        try oldFrame1.write(to: oldJpegDir.appendingPathComponent("frame_001.jpg"))
+        try oldFrame9.write(to: oldJpegDir.appendingPathComponent("frame_009.jpg"))
+        try noteBytes.write(to: oldJpegDir.appendingPathComponent("notes.txt"))
+        try frameNoteBytes.write(to: oldJpegDir.appendingPathComponent("frame_notes.txt"))
+        let frameFinals = oldJpegDir.appendingPathComponent("frame_finals")
+        try fm.createDirectory(at: frameFinals, withIntermediateDirectories: true)
+        try finalBytes.write(to: frameFinals.appendingPathComponent("keep.jpg"))
+        try oldTiff1.write(to: oldTiffDir.appendingPathComponent("frame_001.tif"))
+
+        // 1. Success: swap .jpeg only, preserving .tiff and non-exported user files, and removing staging dir
+        let staging1 = try OrderManager.createStagingDirectory(beside: outDir)
+        let stagedJpeg = staging1.appendingPathComponent("jpeg")
+        try fm.createDirectory(at: stagedJpeg, withIntermediateDirectories: true)
+        let newFrame1 = Data("new-jpeg-1".utf8)
+        try newFrame1.write(to: stagedJpeg.appendingPathComponent("frame_001.jpg"))
+
+        try OrderManager.commitStagedExport(from: staging1, to: outDir, formats: [.jpeg])
+        #expect(!fm.fileExists(atPath: staging1.path))
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_001.jpg")) == newFrame1)
+        #expect(!fm.fileExists(atPath: outDir.appendingPathComponent("jpeg/frame_009.jpg").path))
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/notes.txt")) == noteBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_notes.txt")) == frameNoteBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_finals/keep.jpg")) == finalBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("tiff/frame_001.tif")) == oldTiff1)
+        #expect(!OrderManager.isExportedFrameFilename("frame_001.bak.jpg"))
+
+        // 2. True mid-commit rollback: jpeg/ actually swaps, then tiff/ move throws -> jpeg/ restored & stagingDir removed
+        let stagingMid = try OrderManager.createStagingDirectory(beside: outDir)
+        let stagedJpegMid = stagingMid.appendingPathComponent("jpeg")
+        let stagedTiffMid = stagingMid.appendingPathComponent("tiff")
+        try fm.createDirectory(at: stagedJpegMid, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedTiffMid, withIntermediateDirectories: true)
+        try Data("mid-jpeg-new".utf8).write(to: stagedJpegMid.appendingPathComponent("frame_001.jpg"))
+        try Data("mid-tiff-new".utf8).write(to: stagedTiffMid.appendingPathComponent("frame_001.tif"))
+
+        enum InjectFault: Error { case boom }
+        var jpegStagedSwapped = false
+        do {
+            try OrderManager.commitStagedExport(
+                from: stagingMid,
+                to: outDir,
+                formats: [.jpeg, .tiff],
+                fileManager: fm,
+                moveItem: { src, dst in
+                    if src.standardizedFileURL.path == stagedJpegMid.standardizedFileURL.path
+                        && dst.standardizedFileURL.path == outDir.appendingPathComponent("jpeg").standardizedFileURL.path {
+                        try fm.moveItem(at: src, to: dst)
+                        jpegStagedSwapped = true
+                        return
+                    }
+                    if src.standardizedFileURL.path == stagedTiffMid.standardizedFileURL.path
+                        && dst.standardizedFileURL.path == outDir.appendingPathComponent("tiff").standardizedFileURL.path {
+                        throw InjectFault.boom
+                    }
+                    try fm.moveItem(at: src, to: dst)
+                }
+            )
+            Issue.record("Expected InjectFault.boom on second format swap")
+        } catch is InjectFault {
+            // Expected
+        }
+        #expect(jpegStagedSwapped)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_001.jpg")) == newFrame1)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/notes.txt")) == noteBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_finals/keep.jpg")) == finalBytes)
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("tiff/frame_001.tif")) == oldTiff1)
+        #expect(!fm.fileExists(atPath: stagingMid.path))
+
+        // 3. Symlink guard: symlink injected on second target format (tiff) leaves jpeg untouched & cleans stagingDir
+        let victimDir = root.appendingPathComponent("victim-tiff")
+        try fm.createDirectory(at: victimDir, withIntermediateDirectories: true)
+        let victimTiff = victimDir.appendingPathComponent("frame_001.tif")
+        try Data("victim".utf8).write(to: victimTiff)
+        try fm.removeItem(at: oldTiffDir)
+        try fm.createSymbolicLink(at: oldTiffDir, withDestinationURL: victimDir)
+
+        let staging2 = try OrderManager.createStagingDirectory(beside: outDir)
+        let stagedJpeg2 = staging2.appendingPathComponent("jpeg")
+        let stagedTiff2 = staging2.appendingPathComponent("tiff")
+        try fm.createDirectory(at: stagedJpeg2, withIntermediateDirectories: true)
+        try fm.createDirectory(at: stagedTiff2, withIntermediateDirectories: true)
+        try Data("should-not-replace".utf8).write(to: stagedJpeg2.appendingPathComponent("frame_001.jpg"))
+        try Data("bad-tiff".utf8).write(to: stagedTiff2.appendingPathComponent("frame_001.tif"))
+
+        do {
+            try OrderManager.commitStagedExport(from: staging2, to: outDir, formats: [.jpeg, .tiff])
+            Issue.record("Expected symlinkBlocked when tiff/ is a symlink")
+        } catch let err as OrderError {
+            guard case .symlinkBlocked = err else {
+                Issue.record("Expected symlinkBlocked, got \(err)")
+                return
+            }
+        }
+        #expect(try Data(contentsOf: outDir.appendingPathComponent("jpeg/frame_001.jpg")) == newFrame1)
+        #expect(try Data(contentsOf: victimTiff) == Data("victim".utf8))
+        #expect(!fm.fileExists(atPath: staging2.path))
+    }
+
+    @MainActor
+    @Test("RollManager.runExport preserves prior export byte-for-byte and removes staging dir on export failure")
+    func runExportFailurePreservesPriorExport() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-export-atomic-fail")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+
+        let exportRoot = root.appendingPathComponent("exports")
+        let orderDir = exportRoot.appendingPathComponent("MyRoll")
+        let jpegDir = orderDir.appendingPathComponent("jpeg")
+        try fm.createDirectory(at: jpegDir, withIntermediateDirectories: true)
+        let priorFrameURL = jpegDir.appendingPathComponent("frame_001.jpg")
+        let priorBytes = Data("precious-prior-export".utf8)
+        try priorBytes.write(to: priorFrameURL)
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("missing-ribbon.raw")
+        try Data(repeating: 0, count: 16).write(to: rawURL)
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("does_not_exist.npy"),
+                ir: false,
+                rows: 200,
+                cols: 120,
+                previewScale: 1,
+                previewRows: 200,
+                previewCols: 120,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[10, 0, 190, 120]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 10, c0: 0, r1: 190, c1: 120)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:],
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil
+        )
+
+        roll.runExport(
+            requestedOrderName: "MyRoll",
+            formats: [.jpeg],
+            destinationRoot: exportRoot,
+            overwriteExisting: true
+        )
+        let deadline = Date().addingTimeInterval(5.0)
+        while Date() < deadline && roll.export.isExporting {
+            try? await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.lastExportError != nil)
+        #expect(try Data(contentsOf: priorFrameURL) == priorBytes)
+
+        let entries = try fm.contentsOfDirectory(atPath: exportRoot.path)
+        #expect(!entries.contains(where: { $0.contains(".staging.") }))
+    }
+
+    @MainActor
+    @Test("prepareSidecarFlushOnQuit commits dirty boxes, cancels active flags, and waitForRollJobs drains or times out cleanly")
+    func quitFlushCommitsDirtyBoxesAndDrainsRollJobQueue() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-quit-drain")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("dirty-boxes.raw")
+        try Data(repeating: 0, count: 64).write(to: rawURL)
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+        roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+                ir: false,
+                rows: 400,
+                cols: 200,
+                previewScale: 1,
+                previewRows: 400,
+                previewCols: 200,
+                dmin: [1.0, 1.0, 1.0],
+                boxes: [[10, 5, 190, 195]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 20, c0: 10, r1: 210, c1: 190)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:]
+        )
+
+        // 1. Dirty boxes are committed on prepareSidecarFlushOnQuit() + flush, and boxesDirty is cleared
+        roll.boxesDirty = true
+        let prescanFlag = AtomicFlag()
+        let exportFlag = AtomicFlag()
+        roll.prescanCancelFlag = prescanFlag
+        roll.exportCancelFlag = exportFlag
+
+        roll.prepareSidecarFlushOnQuit()
+        #expect(!roll.boxesDirty)
+        #expect(prescanFlag.value == true)
+        #expect(exportFlag.value == true)
+
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+        let snap = roll.sidecarStore.readSnapshot(for: rawURL)
+        let crops = try #require(snap.dict(for: .crops))
+        #expect(crops["rows"] as? Int == 400)
+        #expect(crops["cols"] as? Int == 200)
+        #expect((crops["boxes"] as? [[Int]]) == [[20, 10, 210, 190]])
+
+        // 2. waitForRollJobs waits for an in-flight rollJobQueue task and returns true
+        let gate = AsyncGate()
+        let finished = AtomicFlag()
+        roll.rollJobQueue.async {
+            gate.wait()
+            finished.value = true
+        }
+        #expect(gate.waitUntilEntered(timeout: 2.0))
+
+        // 3. While blocked on gate, waitForRollJobs returns false on timeout without hanging
+        #expect(!roll.waitForRollJobs(timeout: 0.05))
+        #expect(!finished.value)
+
+        // 4. After releasing the gate, waitForRollJobs returns true once the job finishes
+        gate.release()
+        #expect(roll.waitForRollJobs(timeout: 2.0))
+        #expect(finished.value)
+    }
 }

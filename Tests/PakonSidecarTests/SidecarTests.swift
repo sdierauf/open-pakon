@@ -1,5 +1,6 @@
 import Foundation
 import Testing
+import PakonFoundation
 @testable import PakonSidecar
 
 @Suite("Sidecar")
@@ -236,5 +237,21 @@ struct SidecarTests {
         #expect(consolidatedFrames?.count == 1)
         #expect(consolidatedFrames?[0]["index"] as? Int == 2)
         #expect(consolidatedFrames?[0]["exposure"] as? Double == 0.5)
+    }
+
+    @Test func atomicFileWriterSyncLeavesNoTempFiles() throws {
+        let d = try makeTempDir("atomic-sync")
+        defer { try? FileManager.default.removeItem(at: d) }
+        let dest = d.appendingPathComponent("payload.json")
+
+        let first = Data("{\"a\":1}\n".utf8)
+        try AtomicFileWriter.write(first, to: dest, createParentDirectory: false, sync: true)
+        #expect(try Data(contentsOf: dest) == first)
+        #expect(try files(in: d) == ["payload.json"])
+
+        let second = Data("{\"a\":2,\"b\":true}\n".utf8)
+        try AtomicFileWriter.write(second, to: dest, createParentDirectory: false, sync: true)
+        #expect(try Data(contentsOf: dest) == second)
+        #expect(try files(in: d) == ["payload.json"])
     }
 }

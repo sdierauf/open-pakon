@@ -95,6 +95,17 @@ public struct Orient: Codable, Equatable, Hashable, Sendable {
         self.flipV = flipV
     }
 
+    private enum CodingKeys: String, CodingKey {
+        case rotate, flipH, flipV
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.rotate = (try? c.decodeIfPresent(Int32.self, forKey: .rotate)) ?? 0
+        self.flipH = (try? c.decodeIfPresent(Bool.self, forKey: .flipH)) ?? false
+        self.flipV = (try? c.decodeIfPresent(Bool.self, forKey: .flipV)) ?? false
+    }
+
     public var sheetTurn: Int32 {
         let m = posMod(Int(rotate), 360)
         let undo: Int32
