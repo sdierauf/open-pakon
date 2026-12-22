@@ -273,7 +273,14 @@ extension AutoGrade {
                         let cctScale = 1.0 - t * (1.0 - floorFactor)
                         let warmProj = max(0.0, simd_dot(blendedRawCast, cctAxis))
                         let tintProj = simd_dot(blendedRawCast, tintAxis)
-                        let tintScale: Double = 1.0
+                        let tintScale: Double
+                        if tintProj < 0.0 && abs(tintProj) < 0.045 && (s.warmSubjectFrac >= 0.16 || s.skyCoolFrac >= 0.04) {
+                            // Warm-magenta foliage leak in daylight, NOT a true green cast — damp smoothly alongside CCT.
+                            tintScale = 1.0 - 0.55 * t
+                        } else {
+                            // Preserve 100% magenta neutralization for real green casts (e.g. Opticolor/fluorescent).
+                            tintScale = 1.0
+                        }
                         let recombined = cctAxis * (warmProj * cctScale) + tintAxis * (tintProj * tintScale)
                         let m = (recombined.x + recombined.y + recombined.z) / 3.0
                         daylightBalancedCast = SIMD3<Double>(recombined.x - m, recombined.y - m, recombined.z - m)
@@ -351,7 +358,9 @@ extension AutoGrade {
                 let frameHiRes = (illum.highlightCast - blendedRawCast) * (0.65 * illum.highlightConfidence)
                 let hasSessionHi = max(abs(sessionHiRes.x), max(abs(sessionHiRes.y), abs(sessionHiRes.z))) > 1e-6
                 let rawHiMeasured = (sessionSize > 1 && hasSessionHi) ? (0.65 * sessionHiRes + 0.35 * frameHiRes) : frameHiRes
-                if daylightRampT > 0.0 && rawHiMeasured.x > rawHiMeasured.z {
+                if daylightRampT > 0.5 && max(abs(rawHiMeasured.x), max(abs(rawHiMeasured.y), abs(rawHiMeasured.z))) < 0.024 {
+                    hiMeasured = .zero
+                } else if daylightRampT > 0.0 && rawHiMeasured.x > rawHiMeasured.z {
                     let warmHiProj = max(0.0, simd_dot(rawHiMeasured, cctAxis))
                     let tintHiProj = simd_dot(rawHiMeasured, tintAxis)
                     let hiCctScale = 1.0 - daylightRampT * 0.78
@@ -620,10 +629,10 @@ extension AutoGrade {
                     let flavorMaxSat: Int32
                     switch options.flavor {
                     case .frontier:
-                        flavorBaseC85 = 0.168; flavorPrefSat = 2
+                        flavorBaseC85 = 0.174; flavorPrefSat = 2
                         flavorMaxSat = 2
                     case .pakon, .nlp, .carmencita:
-                        flavorBaseC85 = options.flavor == .nlp ? 0.158 : (options.flavor == .carmencita ? 0.156 : 0.150)
+                        flavorBaseC85 = options.flavor == .nlp ? 0.158 : (options.flavor == .carmencita ? 0.160 : 0.158)
                         flavorPrefSat = s.c85 > 0.34 ? 1 : 2
                         flavorMaxSat = 2
                     case .noritsu:
@@ -633,8 +642,8 @@ extension AutoGrade {
                         flavorBaseC85 = 0.125; flavorPrefSat = 1
                         flavorMaxSat = 1
                     }
-                    let stockChromaAdj = Float(framePhysics.saturationPriorOffset * 0.015)
-                    baseC85 = min(max(flavorBaseC85 + stockChromaAdj, 0.10), 0.20)
+                    let stockChromaAdj = Float(framePhysics.saturationPriorOffset * 0.025)
+                    baseC85 = min(max(flavorBaseC85 + stockChromaAdj, 0.10), 0.21)
                     let effFlavorMax: Int32 = isFogOrOvercastMist ? min(flavorMaxSat, 1) : flavorMaxSat
                     let effFlavorMin: Int32 = -1
                     let stockSatShift = Int32(framePhysics.saturationPriorOffset.rounded())

@@ -915,13 +915,18 @@ public enum ClosedLoopSolver {
         let pref = min(max(target.preferredSaturation, lo), hi)
         guard !samples.isEmpty else { return pref }
 
-        var baseLabs: [(lab: OklabColor, skinWeight: Float, includeChroma: Bool)] = []
+        var baseLabs: [(lab: OklabColor, skinWeight: Float, skyWeight: Float, baseInGamut: Bool, includeChroma: Bool)] = []
         baseLabs.reserveCapacity(samples.count)
+        var nonSkyCount = 0
         for px in samples {
             let det = predictOklabDetailed(px, adjust: baseAdjust, labLook: target.labLook)
             let base = det.labBase
             let inc = base.L >= 0.12 && base.L <= 0.95 && px.skinWeight < 0.6 && px.skyWeight < 0.5
-            baseLabs.append((lab: base, skinWeight: px.skinWeight, includeChroma: inc))
+            let inGamut = Oklab.isInSrgbGamut(Oklab.oklabToLinear(base), epsilon: 0.015)
+            if px.skyWeight < 0.5 {
+                nonSkyCount += 1
+            }
+            baseLabs.append((lab: base, skinWeight: px.skinWeight, skyWeight: px.skyWeight, baseInGamut: inGamut, includeChroma: inc))
         }
 
         let totalCount = Double(max(1, baseLabs.count))
@@ -935,7 +940,7 @@ public enum ClosedLoopSolver {
         // Allow negative saturation on oversaturated frames when `lo < 0`,
         // and allow `+3` only for genuinely faded/flat rolls with very low gamut clipping.
         let effectiveHi: Int32
-        if preSatC85 > 0.175 {
+        if preSatC85 > 0.185 {
             if lo < 0 {
                 effectiveHi = 0
             } else if lo == 0 {
@@ -958,7 +963,8 @@ public enum ClosedLoopSolver {
         for s in lo...effectiveHi {
             var chromas: [Float] = []
             chromas.reserveCapacity(baseLabs.count)
-            var outOfGamutCount = 0
+            var newNonSkyClipCount = 0
+            var severeClipCount = 0
 
             for item in baseLabs {
                 let satLab = s != 0
@@ -967,8 +973,12 @@ public enum ClosedLoopSolver {
                 if item.includeChroma {
                     chromas.append(satLab.chroma)
                 }
-                if !Oklab.isInSrgbGamut(Oklab.oklabToLinear(satLab), epsilon: 1e-3) {
-                    outOfGamutCount += 1
+                let lin = Oklab.oklabToLinear(satLab)
+                if item.skyWeight < 0.5 && item.baseInGamut && !Oklab.isInSrgbGamut(lin, epsilon: 0.015) {
+                    newNonSkyClipCount += 1
+                }
+                if !Oklab.isInSrgbGamut(lin, epsilon: 0.03) {
+                    severeClipCount += 1
                 }
             }
 
@@ -976,20 +986,22 @@ public enum ClosedLoopSolver {
             chromas.sort()
             let c85 = percentile(chromas, pct: 85.0)
             let eC = Double(c85 - target.targetChroma85)
-            let gamutClipFrac = Double(outOfGamutCount) / totalCount
-            if gamutClipFrac + 1e-9 < minClipFrac
-                || (abs(gamutClipFrac - minClipFrac) <= 1e-9 && abs(s) < abs(minClipSat)) {
-                minClipFrac = gamutClipFrac
+            let newNonSkyClipFrac = Double(newNonSkyClipCount) / Double(max(1, nonSkyCount))
+            let severeClipFrac = Double(severeClipCount) / totalCount
+            let clipMetric = newNonSkyClipFrac + 0.5 * severeClipFrac
+            if clipMetric + 1e-9 < minClipFrac
+                || (abs(clipMetric - minClipFrac) <= 1e-9 && abs(s) < abs(minClipSat)) {
+                minClipFrac = clipMetric
                 minClipSat = s
             }
-            if gamutClipFrac > 0.05 && s > 0 {
+            if (newNonSkyClipFrac > 0.06 || severeClipFrac > 0.14) && s > 0 {
                 continue
             }
-            if s == 3 && gamutClipFrac > 0.015 {
+            if s == 3 && (newNonSkyClipFrac > 0.02 || severeClipFrac > 0.05) {
                 continue
             }
             let reg = 0.0028 * Double((s - effPref) * (s - effPref))
-            let score = 14.0 * eC * eC + 0.30 * gamutClipFrac + reg
+            let score = 14.0 * eC * eC + 0.30 * newNonSkyClipFrac + 0.12 * severeClipFrac + reg
             if score + 1e-9 < bestScore {
                 bestScore = score
                 bestSat = s

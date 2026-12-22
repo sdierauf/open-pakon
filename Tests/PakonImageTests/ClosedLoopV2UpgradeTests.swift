@@ -428,4 +428,118 @@ struct ClosedLoopV2UpgradeTests {
             "Expected hottest exact-RPD pixel not to clip deeper (orig=\(origMaxRpd), pred=\(predMaxRpd), result=\(sol.result))"
         )
     }
+
+    @Test("Blue sky at gamut edge does not kill saturation on muted midtones")
+    func blueSkyAtGamutEdgeDoesNotKillSaturation() {
+        var samples: [ClosedLoopSolver.SamplePixel] = []
+        // 30% bright cyan-blue sky near sRGB gamut edge (clips at epsilon 1e-3 / 0.015 under sat=1,
+        // while staying within the epsilon 0.03 severe-clip rail).
+        let sky = SIMD3<Float>(0.15, 0.70, 0.92)
+        for _ in 0..<30 {
+            samples.append(ClosedLoopSolver.SamplePixel(
+                srgb: sky,
+                weight: 1.0,
+                skinWeight: 0.0,
+                subjectWeight: 0.0,
+                skyWeight: 1.0
+            ))
+        }
+        // 70% muted midtones (Oklab chroma ≈ 0.08)
+        let mutedPatches: [SIMD3<Float>] = [
+            SIMD3<Float>(0.58, 0.48, 0.36),
+            SIMD3<Float>(0.42, 0.52, 0.38),
+            SIMD3<Float>(0.54, 0.50, 0.40),
+            SIMD3<Float>(0.48, 0.46, 0.42),
+            SIMD3<Float>(0.62, 0.52, 0.42),
+        ]
+        for i in 0..<70 {
+            samples.append(ClosedLoopSolver.SamplePixel(
+                srgb: mutedPatches[i % mutedPatches.count],
+                weight: 1.0,
+                skinWeight: 0.0,
+                subjectWeight: 0.0,
+                skyWeight: 0.0
+            ))
+        }
+
+        let target = ClosedLoopSolver.TargetSpec(
+            targetChroma85: 0.16,
+            preferredSaturation: 2,
+            minSaturation: -1,
+            maxSaturation: 2,
+            maxToneDeltaFromInitial: 0
+        )
+        let sol = ClosedLoopSolver.solve(samples: samples, target: target)
+        #expect(
+            sol.result.saturation >= 1,
+            "Expected blue sky at gamut edge not to kill saturation (got saturation=\(sol.result.saturation))"
+        )
+    }
+
+    @Test("Golden daylight does not push green while green cast still gets full magenta correction")
+    func goldenDaylightDoesNotPushGreenWhileGreenCastGetsFullCorrection() {
+        let rows = 64
+        let cols = 64
+
+        // Frame 1: Warm golden foliage + cool blue sky + neutral bright clouds
+        var goldenData = [UInt8](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                if y < rows / 3 {
+                    if x < cols / 4 {
+                        // Neutral bright cloud anchor
+                        goldenData[off] = 228; goldenData[off + 1] = 228; goldenData[off + 2] = 226
+                    } else {
+                        // Cool blue sky
+                        goldenData[off] = 95; goldenData[off + 1] = 165; goldenData[off + 2] = 228
+                    }
+                } else if y < (rows * 2) / 3 {
+                    // Warm golden foliage (R > G > B)
+                    goldenData[off] = 178; goldenData[off + 1] = 142; goldenData[off + 2] = 74
+                } else {
+                    // Shaded warm-neutral stone/earth
+                    goldenData[off] = 128; goldenData[off + 1] = 122; goldenData[off + 2] = 112
+                }
+            }
+        }
+        let goldenImg = ImageU8(rows: rows, cols: cols, channels: 3, data: goldenData)
+        let goldenOut = AutoGrade.solveV2(
+            images: [(index: 0, image: goldenImg, semantic: nil)],
+            options: AutoGrade.SolveOptions(flavor: .pakon)
+        )
+        let goldenRes = goldenOut.results[0]!.result
+        #expect(
+            !(goldenRes.green >= 10 && goldenRes.red <= -10),
+            "Golden daylight should not push strong green/cyan shift (got R=\(goldenRes.red), G=\(goldenRes.green), B=\(goldenRes.blue))"
+        )
+
+        // Frame 2: Clear green-cast daylight scene (G > R, G > B)
+        var greenCastData = [UInt8](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                if y < rows / 3 {
+                    // Slightly green-shifted bright highlight/cloud
+                    greenCastData[off] = 188; greenCastData[off + 1] = 226; greenCastData[off + 2] = 192
+                } else if y < (rows * 2) / 3 {
+                    // Green-cast midtone
+                    greenCastData[off] = 116; greenCastData[off + 1] = 164; greenCastData[off + 2] = 122
+                } else {
+                    // Green-cast dark tone
+                    greenCastData[off] = 68; greenCastData[off + 1] = 104; greenCastData[off + 2] = 74
+                }
+            }
+        }
+        let greenCastImg = ImageU8(rows: rows, cols: cols, channels: 3, data: greenCastData)
+        let greenCastOut = AutoGrade.solveV2(
+            images: [(index: 0, image: greenCastImg, semantic: nil)],
+            options: AutoGrade.SolveOptions(flavor: .pakon)
+        )
+        let greenCastRes = greenCastOut.results[0]!.result
+        #expect(
+            greenCastRes.green <= -10,
+            "Green-cast daylight scene must still get full magenta correction (got R=\(greenCastRes.red), G=\(greenCastRes.green), B=\(greenCastRes.blue))"
+        )
+    }
 }

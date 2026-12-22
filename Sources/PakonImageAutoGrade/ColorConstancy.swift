@@ -342,7 +342,7 @@ public enum ColorConstancy {
                     let isSky = flags.isSky
                     // Track warm chromatic subjects separately so we only exclude them when daylight cues
                     // (cool blue sky or neutral bright clouds/snow) confirm this is not a heavy-tungsten scene.
-                    let isWarmSubject = (ri > bi + 28 && relChroma > 0.36 && luma >= 45)
+                    let isWarmSubject = (ri > bi + 22 && ri > gi + 6 && relChroma > 0.24 && luma >= 45)
 
                     if isSkin { skinExcluded += 1 }
                     if isSky { skyCount += 1 }

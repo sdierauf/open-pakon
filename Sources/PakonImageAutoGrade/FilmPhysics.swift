@@ -165,8 +165,8 @@ public enum FilmPhysics {
                 contrastScale = 0.95
             } else if matchesAny(lower, ["ektar", "superia", "ultramax"]) {
                 preferredLook = .frontier
-                contrastScale = 1.05
-                satOffset = 0.25
+                contrastScale = 1.06
+                satOffset = 0.60
             } else if matchesAny(lower, ["gold", "colorplus"]) {
                 preferredLook = .pakon
                 satOffset = 0.10
