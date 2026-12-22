@@ -252,4 +252,79 @@ struct AutoGradeFoundationTests {
         #expect(rNeg.x0 >= 0 && rNeg.x1 <= cols && rNeg.x1 > rNeg.x0)
         #expect(rNeg.y0 >= 0 && rNeg.y1 <= rows && rNeg.y1 > rNeg.y0)
     }
+
+    // MARK: - RA-4 Cyan-Sky & Red-Purity Lobes + Modern DX Fallback
+
+    @Test("RA-4 cyan-sky and red-purity lobes cause zero shift on Fitzpatrick I-VI skin patches")
+    func ra4LobesZeroSkinShift() {
+        let base = LabLookDNA(
+            contrast: -0.13, toe: 0.09, shoulder: 0.16, midLift: 0.015,
+            shA: -0.3, shB: -0.1, midA: -0.1, midB: 0.4, hiA: 0.0, hiB: 0.4,
+            chromaScale: 0.12, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0,
+            cyanSkyShift: 0.0, redPurityBoost: 0.0
+        )
+        let active = LabLookDNA(
+            contrast: -0.13, toe: 0.09, shoulder: 0.16, midLift: 0.015,
+            shA: -0.3, shB: -0.1, midA: -0.1, midB: 0.4, hiA: 0.0, hiB: 0.4,
+            chromaScale: 0.12, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0,
+            cyanSkyShift: 0.22, redPurityBoost: 0.14
+        )
+        let rad = Float(50.0 * Double.pi / 180.0)
+        let aSkin = 18.0 * cosf(rad)
+        let bSkin = 18.0 * sinf(rad)
+        for lVal: Float in [35.0, 55.0, 75.0] {
+            let outBase = base.applyLab((L: lVal, a: aSkin, b: bSkin))
+            let outActive = active.applyLab((L: lVal, a: aSkin, b: bSkin))
+            #expect(abs(outActive.a - outBase.a) < 1e-5, "Skin dA at L=\(lVal): \(outActive.a - outBase.a)")
+            #expect(abs(outActive.b - outBase.b) < 1e-5, "Skin dB at L=\(lVal): \(outActive.b - outBase.b)")
+        }
+    }
+
+    @Test("RA-4 cyan-sky lobe rotates quadrant III sky toward cobalt while leaving foliage and neutral grey untouched")
+    func ra4CyanSkyRotation() {
+        let base = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
+            cyanSkyShift: 0.0, redPurityBoost: 0.0
+        )
+        let active = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
+            cyanSkyShift: 0.22, redPurityBoost: 0.14
+        )
+
+        let sky = active.applyLab((L: 72.0, a: -19.0, b: -19.0))
+        #expect(sky.a > -19.0 + 2.5, "Expected cobalt rotation outA > -16.5, got \(sky.a)")
+        #expect(sky.b < -19.0 - 2.0, "Expected cobalt rotation outB < -21.0, got \(sky.b)")
+
+        let foliageBase = base.applyLab((L: 50.0, a: -15.0, b: 20.0))
+        let foliageActive = active.applyLab((L: 50.0, a: -15.0, b: 20.0))
+        #expect(abs(foliageActive.a - foliageBase.a) < 1e-5)
+        #expect(abs(foliageActive.b - foliageBase.b) < 1e-5)
+
+        let greyBase = base.applyLab((L: 55.0, a: -1.0, b: -2.0))
+        let greyActive = active.applyLab((L: 55.0, a: -1.0, b: -2.0))
+        #expect(abs(greyActive.a - greyBase.a) < 1e-5)
+        #expect(abs(greyActive.b - greyBase.b) < 1e-5)
+    }
+
+    @Test("RA-4 red-purity lobe boosts pure crimson/red chroma")
+    func ra4RedPurityBoost() {
+        let dna = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
+            cyanSkyShift: 0.22, redPurityBoost: 0.14
+        )
+        let red = dna.applyLab((L: 48.0, a: 30.0, b: 10.0))
+        #expect(red.a > 30.0 * 1.08, "Expected red outA > 32.4, got \(red.a)")
+    }
+
+    @Test("ProdTable modern DX fallback resolves product 95 to Kodak Ektar 100")
+    func prodTableModernDXFallback() {
+        let info = ProdTable().lookup(product: 95, generation: 11)
+        #expect(info == FilmInfo(name: "Kodak Ektar 100", iso: 100, product: 95, generation: 11))
+    }
 }

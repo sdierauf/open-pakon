@@ -17,6 +17,8 @@ public struct LabLookDNA: Sendable, Equatable {
     public let skinPeachA: Float
     public let skinPeachB: Float
     public let greenTwist: Float
+    public let cyanSkyShift: Float
+    public let redPurityBoost: Float
 
     public init(
         contrast: Float,
@@ -32,7 +34,9 @@ public struct LabLookDNA: Sendable, Equatable {
         chromaScale: Float,
         skinPeachA: Float,
         skinPeachB: Float,
-        greenTwist: Float
+        greenTwist: Float,
+        cyanSkyShift: Float = 0.0,
+        redPurityBoost: Float = 0.0
     ) {
         self.contrast = contrast
         self.toe = toe
@@ -48,6 +52,8 @@ public struct LabLookDNA: Sendable, Equatable {
         self.skinPeachA = skinPeachA
         self.skinPeachB = skinPeachB
         self.greenTwist = greenTwist
+        self.cyanSkyShift = cyanSkyShift
+        self.redPurityBoost = redPurityBoost
     }
 
     /// Strictly monotonic print-paper lightness curve mapping CIE `L*/100` in `[0, 1]` -> `[0, 1]`,
@@ -119,6 +125,41 @@ public struct LabLookDNA: Sendable, Equatable {
             let gW = min(max(gFrac, 0.0), 1.0) * midMask * Self.smoothstepRange(4.0, 18.0, c)
             outB += c * greenTwist * gW
             outA -= c * (greenTwist * 0.35) * gW
+        }
+
+        // Cyan-sky -> cobalt rotation in CIE L*a*b* quadrant III.
+        if cyanSkyShift != 0.0 && rawA < -1.0 && rawB < -6.0 && c > 5.0 {
+            let blueFrac = (-rawB) / c
+            let cyanFrac = (-rawA) / c
+            let wAngle = Self.smoothstepRange(0.25, 0.55, blueFrac) * Self.smoothstepRange(0.08, 0.45, cyanFrac)
+            let wC = Self.smoothstepRange(5.0, 16.0, c)
+            let wL = Self.smoothstepRange(18.0, 36.0, rawL) * Self.smoothstepRange(97.0, 84.0, rawL)
+            let wSky = wAngle * wC * wL
+            if wSky > 0.0 {
+                let theta = cyanSkyShift * wSky
+                let cs = cosf(theta)
+                let sn = sinf(theta)
+                let rotA = outA * cs - outB * sn
+                let rotB = outA * sn + outB * cs
+                // Gently recover RA-4 high-L sky shoulder chroma washout
+                let skyChromaLift = 1.0 + 0.08 * wSky * Self.smoothstepRange(55.0, 82.0, rawL)
+                outA = rotA * skyChromaLift
+                outB = rotB * skyChromaLift
+            }
+        }
+
+        // Red/crimson purity recovery (strictly gated away from Fitzpatrick I–VI skin at 45°–65°).
+        if redPurityBoost != 0.0 && rawA > 6.0 && c > 8.0 {
+            let ratio = rawB / rawA
+            // Peak in [-8.5°..+33°], smoothly tapering to 0 by +43° (ratio 0.93) — zero overlap with 50° skin (ratio 1.19)!
+            let wAngle = Self.smoothstepRange(-0.25, 0.05, ratio) * Self.smoothstepRange(0.93, 0.65, ratio)
+            let wC = Self.smoothstepRange(8.0, 20.0, c)
+            let wL = Self.smoothstepRange(12.0, 28.0, rawL) * Self.smoothstepRange(90.0, 72.0, rawL)
+            let wRed = wAngle * wC * wL
+            if wRed > 0.0 {
+                outA *= (1.0 + redPurityBoost * wRed)
+                outB *= (1.0 + redPurityBoost * 0.45 * wRed)
+            }
         }
 
         let clampedA = min(max(outA, -128.0), 127.0)
@@ -217,39 +258,45 @@ public struct LabLookDNA: Sendable, Equatable {
             return nil
         case .pakon:
             return LabLookDNA(
-                contrast: -0.18, toe: 0.10, shoulder: 0.20, midLift: 0.020,
+                contrast: -0.13, toe: 0.09, shoulder: 0.16, midLift: 0.015,
                 shA: -0.3, shB: -0.1, midA: -0.1, midB: 0.4, hiA: 0.0, hiB: 0.4,
-                chromaScale: 0.05, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0
+                chromaScale: 0.12, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0,
+                cyanSkyShift: 0.22, redPurityBoost: 0.14
             )
         case .frontier:
             return LabLookDNA(
                 contrast: 0.06, toe: -0.02, shoulder: 0.12, midLift: 0.000,
                 shA: -0.7, shB: -0.8, midA: 0.5, midB: 1.8, hiA: 0.1, hiB: 0.5,
-                chromaScale: 0.09, skinPeachA: 0.5, skinPeachB: 0.8, greenTwist: 0.06
+                chromaScale: 0.14, skinPeachA: 0.5, skinPeachB: 0.8, greenTwist: 0.06,
+                cyanSkyShift: 0.20, redPurityBoost: 0.15
             )
         case .noritsu:
             return LabLookDNA(
                 contrast: -0.18, toe: 0.14, shoulder: 0.14, midLift: 0.025,
                 shA: 0.3, shB: 0.5, midA: 0.5, midB: 0.7, hiA: 0.2, hiB: 0.3,
-                chromaScale: 0.03, skinPeachA: 1.1, skinPeachB: 0.9, greenTwist: -0.02
+                chromaScale: 0.06, skinPeachA: 1.1, skinPeachB: 0.9, greenTwist: -0.02,
+                cyanSkyShift: 0.15, redPurityBoost: 0.08
             )
         case .nlp:
             return LabLookDNA(
                 contrast: -0.32, toe: 0.20, shoulder: 0.28, midLift: 0.032,
                 shA: -0.4, shB: -0.3, midA: -0.4, midB: 0.0, hiA: -0.5, hiB: -0.5,
-                chromaScale: 0.05, skinPeachA: 0.3, skinPeachB: 0.4, greenTwist: 0.01
+                chromaScale: 0.08, skinPeachA: 0.3, skinPeachB: 0.4, greenTwist: 0.01,
+                cyanSkyShift: 0.16, redPurityBoost: 0.10
             )
         case .carmencita:
             return LabLookDNA(
                 contrast: -0.12, toe: 0.08, shoulder: 0.20, midLift: 0.022,
                 shA: 0.3, shB: 0.8, midA: 1.1, midB: 2.2, hiA: 0.6, hiB: 1.4,
-                chromaScale: 0.06, skinPeachA: 0.9, skinPeachB: 1.0, greenTwist: 0.01
+                chromaScale: 0.09, skinPeachA: 0.9, skinPeachB: 1.0, greenTwist: 0.01,
+                cyanSkyShift: 0.14, redPurityBoost: 0.10
             )
         case .ecn2Cinema:
             return LabLookDNA(
                 contrast: -0.16, toe: 0.12, shoulder: 0.24, midLift: 0.010,
                 shA: -2.4, shB: -3.0, midA: 0.1, midB: 0.3, hiA: 1.4, hiB: 2.4,
-                chromaScale: -0.05, skinPeachA: 0.6, skinPeachB: 0.7, greenTwist: -0.04
+                chromaScale: -0.05, skinPeachA: 0.6, skinPeachB: 0.7, greenTwist: -0.04,
+                cyanSkyShift: 0.0, redPurityBoost: 0.06
             )
         }
     }

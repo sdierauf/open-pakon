@@ -41,6 +41,10 @@ public struct ProdTable: Sendable {
         ("Kodakcolgold", "Kodacolor Gold"),
     ]
 
+    private static let modernFallbacks: [Int32: (String, [UInt32])] = [
+        95: ("Kodak Ektar 100", Array(repeating: 100, count: 16)),
+    ]
+
     private static func pythonTitle(_ s: String) -> String {
         var out = ""
         out.reserveCapacity(s.count)
@@ -87,7 +91,7 @@ public struct ProdTable: Sendable {
     }
 
     public func lookup(product: Int32, generation: Int32) -> FilmInfo? {
-        guard let (label, speeds) = entries[product],
+        guard let (label, speeds) = entries[product] ?? Self.modernFallbacks[product],
               generation >= 0 && generation < 16 else { return nil }
         let iso = speeds[Int(generation)]
         guard iso != 0 else { return nil }
