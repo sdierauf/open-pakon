@@ -5,6 +5,48 @@ import PakonImageMetal
 public enum Slide {
     public static let defaultFlare: Float = 0.5
 
+    /// Applies tonal zone and highlight/shadow color adjustments in 12-bit gamma-1.8 ROMM RGB (`0...4095`).
+    /// Neutral code mappings from sRGB: 16->220, 48->579, 64->786, 128->1747, 160->2291, 190->2832, 204->3094, 220->3401, 250->3994.
+    /// Kept in exact parity with `applySlideZoneAdjustMSL` in `MetalShaders.swift`.
+    @inline(__always)
+    public static func applyRommZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
+        if !zone.isActive { return v }
+        var o0 = v.0, o1 = v.1, o2 = v.2
+        if zone.lights != 0 || zone.darks != 0 {
+            let n = (o0 + o1 + o2) * (1.0 / 3.0)
+            let wHi = zone.lights >= 0
+                ? Colour.smoothstep01(1750.0, 1.0 / 1200.0, n)
+                : (0.40 * Colour.smoothstep01(1750.0, 1.0 / 1100.0, n) + 0.60 * Colour.smoothstep01(2300.0, 1.0 / 1600.0, n))
+            let wSh = 1.0 - Colour.smoothstep01(580.0, 1.0 / 1170.0, n)
+            let dn = zone.lights * wHi + zone.darks * wSh
+            o0 = min(max(o0 + dn, 0.0), 4095.0)
+            o1 = min(max(o1 + dn, 0.0), 4095.0)
+            o2 = min(max(o2 + dn, 0.0), 4095.0)
+        }
+        if zone.whites != 0 || zone.blacks != 0 {
+            let nW = (o0 + o1 + o2) * (1.0 / 3.0)
+            let wWht = zone.whites >= 0
+                ? Colour.smoothstep01(2750.0, 1.0 / 1100.0, nW)
+                : (0.35 * Colour.smoothstep01(2750.0, 1.0 / 1000.0, nW) + 0.65 * Colour.smoothstep01(3100.0, 1.0 / 995.0, nW))
+            let wBlk = 1.0 - Colour.smoothstep01(220.0, 1.0 / 580.0, nW)
+            let dnW = zone.whites * wWht + zone.blacks * wBlk
+            o0 = min(max(o0 + dnW, 0.0), 4095.0)
+            o1 = min(max(o1 + dnW, 0.0), 4095.0)
+            o2 = min(max(o2 + dnW, 0.0), 4095.0)
+        }
+        if zone.hasColor {
+            let n2 = (o0 + o1 + o2) * (1.0 / 3.0)
+            // Keep highlight color tint active across sRGB 160..255 (ROMM 2250..4095) with full strength above sRGB 220 (~3400).
+            let wHiCol = Colour.smoothstep01(2250.0, 1.0 / 1150.0, n2)
+            let wShCol = (1.0 - Colour.smoothstep01(580.0, 1.0 / 1170.0, n2))
+                * Colour.smoothstep01(220.0, 1.0 / 360.0, n2)
+            o0 = min(max(o0 + zone.hi0 * wHiCol + zone.sh0 * wShCol, 0.0), 4095.0)
+            o1 = min(max(o1 + zone.hi1 * wHiCol + zone.sh1 * wShCol, 0.0), 4095.0)
+            o2 = min(max(o2 + zone.hi2 * wHiCol + zone.sh2 * wShCol, 0.0), 4095.0)
+        }
+        return (o0, o1, o2)
+    }
+
     /// Precomputed 65,536-entry exact-density LUT for every UInt16 value 0...65535.
     private static let densityExactU16Lut: [Float] = (0..<65536).map { Colour.densityExact(Float($0)) }
 
@@ -257,7 +299,7 @@ public enum Slide {
                                                                     r2 = min(max(r2 + off.2, 0), 4095)
                                                                 }
                                                                 if hasZone {
-                                                                    let z = Colour.applyZoneAdjust((r0, r1, r2), zone: zone)
+                                                                    let z = applyRommZoneAdjust((r0, r1, r2), zone: zone)
                                                                     r0 = z.0; r1 = z.1; r2 = z.2
                                                                 }
                                                                 let srgb = Table3D.lookup4(ptr: tblPtr, n: tblN, r0 * inv4095, r1 * inv4095, r2 * inv4095)
@@ -326,7 +368,43 @@ public enum Slide {
             initializedCount = n3
         }
         var romm = ImageF32(rows: h, cols: w, channels: 3, data: rommData)
-        ICC.adjust12bit(&romm, adj: adj)
+        let hasContrast = adj.contrast != 0
+        let ck = Float(1000.0 + Double(adj.contrast) / 2.0) * 0.001
+        let pivot = Colour.contrastPivot
+        let off = adj.offsets
+        let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
+        let zone = adj.zoneAdjust
+        let hasZone = zone.isActive
+        if hasContrast || hasOff || hasZone {
+            romm.data.withUnsafeMutableBufferPointer { buf in
+                guard let ptr = buf.baseAddress else { return }
+                parallelRows(h) { y in
+                    let rOff = y * w * 3
+                    for x in 0..<w {
+                        let idx = rOff + 3 * x
+                        var v0 = ptr[idx], v1 = ptr[idx + 1], v2 = ptr[idx + 2]
+                        if hasContrast {
+                            v0 = min(max((v0 - pivot) * ck + pivot, 0), 4095)
+                            v1 = min(max((v1 - pivot) * ck + pivot, 0), 4095)
+                            v2 = min(max((v2 - pivot) * ck + pivot, 0), 4095)
+                        }
+                        if hasOff {
+                            v0 = min(max(v0 + off.0, 0), 4095)
+                            v1 = min(max(v1 + off.1, 0), 4095)
+                            v2 = min(max(v2 + off.2, 0), 4095)
+                        }
+                        if hasZone {
+                            let z = applyRommZoneAdjust((v0, v1, v2), zone: zone)
+                            v0 = z.0; v1 = z.1; v2 = z.2
+                        }
+                        ptr[idx] = v0
+                        ptr[idx + 1] = v1
+                        ptr[idx + 2] = v2
+                    }
+                }
+            }
+        }
+        ICC.unsharp(&romm, amount: adj.sharpAmount)
         let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
             romm.data.withUnsafeBufferPointer { srcBuf in
                 table.data4.withUnsafeBufferPointer { tblBuf in

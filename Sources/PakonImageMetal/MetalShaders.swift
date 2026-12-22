@@ -566,6 +566,50 @@ extension MetalEngine {
         return lut[i] + f * (lut[min(i + 1u, nm1)] - lut[i]);
     }
 
+    // Tonal zone and highlight/shadow color adjustments in 12-bit gamma-1.8 ROMM RGB (0..4095).
+    // Kept in exact parity with `Slide.applyRommZoneAdjust` in `Slide.swift`.
+    inline float3 applySlideZoneAdjustMSL(
+        float3 v,
+        float zoneLights, float zoneDarks,
+        float zoneWhites, float zoneBlacks,
+        float hi0, float hi1, float hi2,
+        float sh0, float sh1, float sh2)
+    {
+        float r0 = v.x, r1 = v.y, r2 = v.z;
+        if (zoneLights != 0.0f || zoneDarks != 0.0f) {
+            float n = (r0 + r1 + r2) * (1.0f / 3.0f);
+            float wHi = zoneLights >= 0.0f
+                ? smoothstep01MSL(1750.0f, 1.0f / 1200.0f, n)
+                : (0.40f * smoothstep01MSL(1750.0f, 1.0f / 1100.0f, n) + 0.60f * smoothstep01MSL(2300.0f, 1.0f / 1600.0f, n));
+            float wSh = 1.0f - smoothstep01MSL(580.0f, 1.0f / 1170.0f, n);
+            float dn = zoneLights * wHi + zoneDarks * wSh;
+            r0 = clamp(r0 + dn, 0.0f, 4095.0f);
+            r1 = clamp(r1 + dn, 0.0f, 4095.0f);
+            r2 = clamp(r2 + dn, 0.0f, 4095.0f);
+        }
+        if (zoneWhites != 0.0f || zoneBlacks != 0.0f) {
+            float nW = (r0 + r1 + r2) * (1.0f / 3.0f);
+            float wWht = zoneWhites >= 0.0f
+                ? smoothstep01MSL(2750.0f, 1.0f / 1100.0f, nW)
+                : (0.35f * smoothstep01MSL(2750.0f, 1.0f / 1000.0f, nW) + 0.65f * smoothstep01MSL(3100.0f, 1.0f / 995.0f, nW));
+            float wBlk = 1.0f - smoothstep01MSL(220.0f, 1.0f / 580.0f, nW);
+            float dnW = zoneWhites * wWht + zoneBlacks * wBlk;
+            r0 = clamp(r0 + dnW, 0.0f, 4095.0f);
+            r1 = clamp(r1 + dnW, 0.0f, 4095.0f);
+            r2 = clamp(r2 + dnW, 0.0f, 4095.0f);
+        }
+        if (hi0 != 0.0f || hi1 != 0.0f || hi2 != 0.0f || sh0 != 0.0f || sh1 != 0.0f || sh2 != 0.0f) {
+            float n2 = (r0 + r1 + r2) * (1.0f / 3.0f);
+            float wHiCol = smoothstep01MSL(2250.0f, 1.0f / 1150.0f, n2);
+            float wShCol = (1.0f - smoothstep01MSL(580.0f, 1.0f / 1170.0f, n2))
+                * smoothstep01MSL(220.0f, 1.0f / 360.0f, n2);
+            r0 = clamp(r0 + hi0 * wHiCol + sh0 * wShCol, 0.0f, 4095.0f);
+            r1 = clamp(r1 + hi1 * wHiCol + sh1 * wShCol, 0.0f, 4095.0f);
+            r2 = clamp(r2 + hi2 * wHiCol + sh2 * wShCol, 0.0f, 4095.0f);
+        }
+        return float3(r0, r1, r2);
+    }
+
     inline float3 evalSlideRomm(
         ushort3 px,
         device const float* dLut,
@@ -604,7 +648,7 @@ extension MetalEngine {
             r2 = clamp(r2 + u.off2, 0.0f, 4095.0f);
         }
         if (u.hasZone != 0u) {
-            float3 z = applyZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.zoneWhites, u.zoneBlacks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
+            float3 z = applySlideZoneAdjustMSL(float3(r0, r1, r2), u.zoneLights, u.zoneDarks, u.zoneWhites, u.zoneBlacks, u.hi0, u.hi1, u.hi2, u.sh0, u.sh1, u.sh2);
             r0 = z.x; r1 = z.y; r2 = z.z;
         }
         return float3(r0, r1, r2);
@@ -1000,9 +1044,18 @@ extension MetalEngine {
             maskOut[idx] = 0;
             return;
         }
+        // Mirror ICE.borderMargin(size:) = max(8, size * 3 / 100) so interior scratches >= 9 px heal on GPU.
+        uint marginX = max(8u, (u.w * 3u) / 100u);
+        uint marginY = max(8u, (u.h * 3u) / 100u);
+        bool inRowMargin = (u.h <= marginY) || (pos.y < marginY) || (pos.y >= u.h - marginY);
+        bool inColMargin = (u.w <= marginX) || (pos.x < marginX) || (pos.x >= u.w - marginX);
+        if (!inRowMargin && !inColMargin) {
+            maskOut[idx] = 1;
+            return;
+        }
         uint cy = lpos.y + 4u;
         uint cx = lpos.x + 4u;
-        bool rowA = true, rowB = true, colC = true, colD = true;
+        bool rowA = inRowMargin, rowB = inRowMargin, colC = inColMargin, colD = inColMargin;
         uint offA = (cy - 4u) * 24u;
         uint offB = (cy + 4u) * 24u;
         uint colOffC = cx - 4u;

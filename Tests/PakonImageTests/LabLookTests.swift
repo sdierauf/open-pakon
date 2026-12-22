@@ -208,6 +208,79 @@ struct LabLookTests {
         }
     }
 
+    @Test("Fitzpatrick I, V, and VI skin tones are protected with zero yellowing hue shift")
+    func fitzpatrickSkinProtectionAndHueStability() {
+        let skinSamples: [(String, Float, Float, Float)] = [
+            ("Fitzpatrick I", 246.0 / 255.0, 214.0 / 255.0, 200.0 / 255.0),
+            ("Fitzpatrick V", 130.0 / 255.0, 86.0 / 255.0, 58.0 / 255.0),
+            ("Fitzpatrick VI", 82.0 / 255.0, 52.0 / 255.0, 36.0 / 255.0),
+        ]
+
+        for (label, r, g, b) in skinSamples {
+            let lab = ICC.srgbToLab((r, g, b))
+            let a0 = lab.1 * (65535.0 / 256.0) - 128.0
+            let b0 = lab.2 * (65535.0 / 256.0) - 128.0
+            let c0 = hypotf(a0, b0)
+            let hue0 = atan2f(b0, a0)
+
+            let boosted = ICC.applyLabColorPunch(lab, saturation: 4)
+            let a1 = boosted.1 * (65535.0 / 256.0) - 128.0
+            let b1 = boosted.2 * (65535.0 / 256.0) - 128.0
+            let c1 = hypotf(a1, b1)
+            let hue1 = atan2f(b1, a1)
+
+            // Hue angle must remain identical (zero yellowing shift)
+            #expect(abs(hue1 - hue0) < 1e-4, "\(label) yellowed/shifted hue from \(hue0) to \(hue1)")
+
+            // Compare chroma ratio against a non-skin hue (blue-cyan) at the exact same L* and chroma C*
+            let nonSkinLab: (Float, Float, Float) = (
+                lab.0,
+                Float((-a0 + 128.0) * 256.0 / 65535.0),
+                Float((-b0 + 128.0) * 256.0 / 65535.0)
+            )
+            let nonSkinBoosted = ICC.applyLabColorPunch(nonSkinLab, saturation: 4)
+            let na1 = nonSkinBoosted.1 * (65535.0 / 256.0) - 128.0
+            let nb1 = nonSkinBoosted.2 * (65535.0 / 256.0) - 128.0
+            let nc1 = hypotf(na1, nb1)
+
+            let skinRatio = c1 / c0
+            let nonSkinRatio = nc1 / c0
+            #expect(skinRatio < nonSkinRatio - 0.01, "\(label) should receive nonzero skin damping (skin=\(skinRatio), nonSkin=\(nonSkinRatio))")
+        }
+    }
+
+    @Test("adjustedTable preserves nonzero deltas on saturated out-of-sRGB romm.pf nodes")
+    func adjustedTablePreservesWideGamutRommDeltas() throws {
+        let rommURL = try TestFixtures.profile("romm.pf")
+        let n = 5
+        var baseData = [Float](repeating: 0, count: n * n * n * 3)
+        let denom = Float(n - 1)
+        for r in 0..<n {
+            for g in 0..<n {
+                for b in 0..<n {
+                    let idx = 3 * ((r * n + g) * n + b)
+                    // Mid-range base values so any unclamped linear delta is clearly observable
+                    baseData[idx] = 0.25 + 0.5 * Float(r) / denom
+                    baseData[idx + 1] = 0.25 + 0.5 * Float(g) / denom
+                    baseData[idx + 2] = 0.25 + 0.5 * Float(b) / denom
+                }
+            }
+        }
+        let base = Table3D(n: n, data: baseData)
+        let satTbl = try ICC.adjustedTable(base: base, inputProfileURL: rommURL, saturation: 3, tone: .none, labLook: .none)
+
+        // Saturated ROMM primaries (1, 0, 0), (0, 1, 0), (0, 0, 1) lie well outside sRGB gamut
+        var nonzeroCount = 0
+        for (ri, gi, bi) in [(n - 1, 0, 0), (0, n - 1, 0), (0, 0, n - 1)] {
+            let idx = 3 * ((ri * n + gi) * n + bi)
+            let d = abs(satTbl.data[idx] - base.data[idx])
+                + abs(satTbl.data[idx + 1] - base.data[idx + 1])
+                + abs(satTbl.data[idx + 2] - base.data[idx + 2])
+            if d > 1e-3 { nonzeroCount += 1 }
+        }
+        #expect(nonzeroCount == 3, "Expected nonzero unclamped linear deltas on all 3 out-of-sRGB ROMM primaries, got \(nonzeroCount)")
+    }
+
     // MARK: - B&W Zone System
 
     @Test func bwZoneSystemCoversAllGradesWithZeroColorSliders() {

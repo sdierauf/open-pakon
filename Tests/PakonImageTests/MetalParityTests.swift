@@ -295,4 +295,124 @@ struct MetalParityTests {
         }
         #expect(maxDiffUnsharp <= 1, "finishRpdUnsharpLut texture3d vs CPU trilinear maxDiff=\(maxDiffUnsharp)")
     }
+
+    @Test("E-6 Slide ROMM zone adjustments shift sRGB 220..250 highlights and match CPU vs Metal within 1 LSB")
+    func slideRommZoneAndHighlightTintParity() throws {
+        let metal = try #require(MetalEngine.shared)
+        _ = try TestFixtures.profile("ColRevLut1.pf")
+        let profilesDir = TestFixtures.repoRoot.appendingPathComponent("profiles")
+        let sp = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
+
+        let w = 64, h = 48
+        var rgb = ImageU16(rows: h, cols: w, channels: 3)
+        for y in 0..<h {
+            for x in 0..<w {
+                // Sweep from deep slide Dmax to bright clear-base highlights (sRGB 220..250)
+                let v = UInt16(min(65535, 600 + x * 950 + y * 80))
+                rgb[y, x, 0] = v
+                rgb[y, x, 1] = v
+                rgb[y, x, 2] = v
+            }
+        }
+
+        // First verify ROMM zone helper keeps highlightRGB active across sRGB 220..250 (ROMM ~3400..3994)
+        var hiZone = ZoneAdjust.zero
+        hiZone.hi0 = 120
+        hiZone.hi1 = -60
+        hiZone.hi2 = -90
+        for rommCode: Float in [3400, 3700, 3994] {
+            let out = Slide.applyRommZoneAdjust((rommCode, rommCode, rommCode), zone: hiZone)
+            #expect(out.0 > rommCode + 50, "Expected highlightRed to shift ROMM \(rommCode), got \(out.0)")
+            #expect(out.1 < rommCode - 25, "Expected highlightGreen to shift ROMM \(rommCode), got \(out.1)")
+            #expect(out.2 < rommCode - 40, "Expected highlightBlue to shift ROMM \(rommCode), got \(out.2)")
+        }
+
+        // Full CPU vs Metal renderSlideKernel parity with active blacks/whites/lights/darks/highlightRGB
+        var adj = Adjust()
+        adj.blacks = -18
+        adj.whites = -12
+        adj.lights = 15
+        adj.darks = -10
+        adj.highlightRed = 25
+        adj.highlightGreen = -10
+        adj.highlightBlue = -20
+
+        let densityLut = (0..<65536).map { Colour.densityExact(Float($0)) }
+        let neutralCpu = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, flare: nil, adj: Adjust(), table: sp.romm, preferGPU: false)
+        let cpu = Slide.renderSlideAdjusted(rgb: rgb, slidePath: sp, flare: nil, adj: adj, table: sp.romm, preferGPU: false)
+        let gpu = try #require(metal.renderSlide(rgb: rgb, slidePath: sp, densityLut: densityLut, flare: nil, adj: adj, table: sp.romm))
+
+        // Confirm highlight pixels in sRGB 220..250 actually shift under highlightRGB tint
+        var hiShiftedCount = 0
+        var maxDiff = 0
+        for p in 0..<(w * h) {
+            let baseR = Int(neutralCpu.data[3 * p]) / 257
+            let baseG = Int(neutralCpu.data[3 * p + 1]) / 257
+            let baseB = Int(neutralCpu.data[3 * p + 2]) / 257
+            if baseR >= 220 && baseR <= 250 && baseG >= 220 && baseG <= 250 && baseB >= 220 && baseB <= 250 {
+                if Int(cpu.data[3 * p]) != Int(neutralCpu.data[3 * p]) || Int(cpu.data[3 * p + 2]) != Int(neutralCpu.data[3 * p + 2]) {
+                    hiShiftedCount += 1
+                }
+            }
+            for c in 0..<3 {
+                let d = abs(Int(cpu.data[3 * p + c]) - Int(gpu.data[3 * p + c]))
+                if d > maxDiff { maxDiff = d }
+            }
+        }
+        #expect(hiShiftedCount > 0, "Expected sRGB 220..250 slide highlights to shift under ROMM zone highlightRGB")
+        #expect(maxDiff <= 1, "E-6 Slide ROMM zone CPU vs Metal maxDiff=\(maxDiff)")
+    }
+
+    @Test("ICE CPU and Metal both heal a 12-px vertical interior transport scratch and match")
+    func iceInteriorTransportScratchParity() throws {
+        let w = 80, h = 64
+        let n = w * h
+        let marginX = ICE.borderMargin(size: w)
+        let marginY = ICE.borderMargin(size: h)
+        #expect(marginX == 8 && marginY == 8)
+
+        var raw = ImageU16(rows: h, cols: w, channels: 3, data: [UInt16](repeating: 32000, count: n * 3))
+        var ir = PlaneU16(rows: h, cols: w, data: [UInt16](repeating: 32000, count: n))
+        let irNoise = [Float](repeating: 1.0, count: w)
+
+        // Inject a 12-px vertical interior transport scratch at x = w / 2 (well outside the 8-px border margin)
+        let sx = w / 2
+        let sy0 = 22
+        let sy1 = sy0 + 12
+        for y in sy0..<sy1 {
+            let idx = y * w + sx
+            ir.data[idx] = 8000
+            raw.data[3 * idx] = 18000
+            raw.data[3 * idx + 1] = 18000
+            raw.data[3 * idx + 2] = 18000
+        }
+
+        let (cpuOut, cpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 1500, preferGPU: false, needMask: true)
+        let (gpuOut, gpuMask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: irNoise, dpi: 1500, preferGPU: true, needMask: true)
+
+        var cpuHealed = 0
+        var gpuHealed = 0
+        for y in sy0..<sy1 {
+            let idx = y * w + sx
+            if cpuMask[idx] { cpuHealed += 1 }
+            if gpuMask[idx] { gpuHealed += 1 }
+            // Both CPU and GPU must substantially heal the dark scratch (18000) toward the 32000 background.
+            #expect(cpuOut.data[3 * idx] > 28000, "CPU did not lift scratch at y=\(y): \(cpuOut.data[3 * idx])")
+            #expect(gpuOut.data[3 * idx] > 28000, "GPU did not lift scratch at y=\(y): \(gpuOut.data[3 * idx])")
+        }
+        #expect(cpuHealed == 12, "Expected CPU ICE to heal all 12 scratch pixels, got \(cpuHealed)")
+        #expect(gpuHealed == 12, "Expected Metal ICE to heal all 12 scratch pixels, got \(gpuHealed)")
+        #expect(cpuMask == gpuMask, "Expected CPU and Metal ICE masks to match on interior transport scratch")
+
+        // All unmasked pixels must match bit-for-bit; masked pixels differ only because CPU uses
+        // Track A4's wideFillDensity IDW path for runs > 7 px while GPU uses the pyramid rebuild.
+        var maxUnmaskedDiff = 0
+        for i in 0..<n where !cpuMask[i] {
+            for c in 0..<3 {
+                let d = abs(Int(cpuOut.data[3 * i + c]) - Int(gpuOut.data[3 * i + c]))
+                if d > maxUnmaskedDiff { maxUnmaskedDiff = d }
+            }
+        }
+        #expect(maxUnmaskedDiff == 0, "Expected bit-exact CPU vs Metal parity on unmasked pixels, got \(maxUnmaskedDiff)")
+    }
 }
