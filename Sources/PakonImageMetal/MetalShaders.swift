@@ -53,6 +53,19 @@ extension MetalEngine {
         return t * t * (3.0f - 2.0f * t);
     }
 
+    inline float softHighlightStepMSL(float base, float delta) {
+        if (delta <= 0.0f) return delta;
+        const float knee = 3200.0f;
+        const float ceilVal = 4095.0f;
+        if (base + delta <= knee) return delta;
+        float linearRoom = max(knee - base, 0.0f);
+        float dLin = min(delta, linearRoom);
+        float dOver = delta - dLin;
+        float remH = max(ceilVal - (base + dLin), 0.0f);
+        float dSoft = (dOver > 0.0f && remH > 0.0f) ? (remH * dOver) / (remH + dOver) : 0.0f;
+        return dLin + dSoft;
+    }
+
     inline float3 applyZoneAdjustMSL(
         float3 v,
         float zoneLights, float zoneDarks,
@@ -68,9 +81,10 @@ extension MetalEngine {
                 : (0.40f * smoothstep01MSL(1300.0f, 1.0f / 900.0f, n) + 0.60f * smoothstep01MSL(1850.0f, 1.0f / 1500.0f, n));
             float wSh = 1.0f - smoothstep01MSL(850.0f, 1.0f / 900.0f, n);
             float dn = zoneLights * wHi + zoneDarks * wSh;
-            r0 = clamp(r0 + dn, 0.0f, 4095.0f);
-            r1 = clamp(r1 + dn, 0.0f, 4095.0f);
-            r2 = clamp(r2 + dn, 0.0f, 4095.0f);
+            float step = dn > 0.0f ? softHighlightStepMSL(max(r0, max(r1, r2)), dn) : dn;
+            r0 = clamp(r0 + step, 0.0f, 4095.0f);
+            r1 = clamp(r1 + step, 0.0f, 4095.0f);
+            r2 = clamp(r2 + step, 0.0f, 4095.0f);
         }
         if (zoneWhites != 0.0f || zoneBlacks != 0.0f) {
             float nW = (r0 + r1 + r2) * (1.0f / 3.0f);
@@ -79,9 +93,10 @@ extension MetalEngine {
                 : (0.35f * smoothstep01MSL(1600.0f, 1.0f / 750.0f, nW) + 0.65f * smoothstep01MSL(2000.0f, 1.0f / 1300.0f, nW));
             float wBlk = 1.0f - smoothstep01MSL(750.0f, 1.0f / 650.0f, nW);
             float dnW = zoneWhites * wWht + zoneBlacks * wBlk;
-            r0 = clamp(r0 + dnW, 0.0f, 4095.0f);
-            r1 = clamp(r1 + dnW, 0.0f, 4095.0f);
-            r2 = clamp(r2 + dnW, 0.0f, 4095.0f);
+            float stepW = dnW > 0.0f ? softHighlightStepMSL(max(r0, max(r1, r2)), dnW) : dnW;
+            r0 = clamp(r0 + stepW, 0.0f, 4095.0f);
+            r1 = clamp(r1 + stepW, 0.0f, 4095.0f);
+            r2 = clamp(r2 + stepW, 0.0f, 4095.0f);
         }
         if (hi0 != 0.0f || hi1 != 0.0f || hi2 != 0.0f || sh0 != 0.0f || sh1 != 0.0f || sh2 != 0.0f) {
             float n2 = (r0 + r1 + r2) * (1.0f / 3.0f);
@@ -89,9 +104,16 @@ extension MetalEngine {
             float wSh = 1.0f - smoothstep01MSL(850.0f, 1.0f / 900.0f, n2);
             float wHiCol = wHi * (1.0f - 0.5f * smoothstep01MSL(2350.0f, 1.0f / 750.0f, n2));
             float wShCol = wSh * smoothstep01MSL(450.0f, 1.0f / 450.0f, n2);
-            r0 = clamp(r0 + hi0 * wHiCol + sh0 * wShCol, 0.0f, 4095.0f);
-            r1 = clamp(r1 + hi1 * wHiCol + sh1 * wShCol, 0.0f, 4095.0f);
-            r2 = clamp(r2 + hi2 * wHiCol + sh2 * wShCol, 0.0f, 4095.0f);
+            float d0 = hi0 * wHiCol + sh0 * wShCol;
+            float d1 = hi1 * wHiCol + sh1 * wShCol;
+            float d2 = hi2 * wHiCol + sh2 * wShCol;
+            float s = 1.0f;
+            if (d0 > 1e-6f && r0 + d0 > 3200.0f) { s = min(s, softHighlightStepMSL(r0, d0) / d0); }
+            if (d1 > 1e-6f && r1 + d1 > 3200.0f) { s = min(s, softHighlightStepMSL(r1, d1) / d1); }
+            if (d2 > 1e-6f && r2 + d2 > 3200.0f) { s = min(s, softHighlightStepMSL(r2, d2) / d2); }
+            r0 = clamp(r0 + d0 * s, 0.0f, 4095.0f);
+            r1 = clamp(r1 + d1 * s, 0.0f, 4095.0f);
+            r2 = clamp(r2 + d2 * s, 0.0f, 4095.0f);
         }
         return float3(r0, r1, r2);
     }

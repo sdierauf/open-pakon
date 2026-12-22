@@ -2588,6 +2588,72 @@ struct ImageTests {
         #expect((upperMidOut.0 - upperMidOut.1) > (nearClipOut.0 - nearClipOut.1))
     }
 
+    @Test func applyZoneAdjustSoftHighlightRolloffAndParity() {
+        // 1. Saturated highlight under strong positive lights + whites stays < 4095 and preserves RPD chroma differences
+        let strongPos = Adjust(lights: 250, whites: 200).zoneAdjust
+        let satHi: (Float, Float, Float) = (3600, 2900, 2200)
+        let out = Colour.applyZoneAdjust(satHi, zone: strongPos)
+        #expect(out.0 < 4095.0 && out.1 < 4095.0 && out.2 < 4095.0)
+        #expect(out.0 > satHi.0)
+        #expect(abs((out.0 - out.1) - (3600.0 - 2900.0)) < 1e-3)
+        #expect(abs((out.1 - out.2) - (2900.0 - 2200.0)) < 1e-3)
+
+        // 2. Specular white under highlight color stays neutral instead of tinting cyan
+        let hiCol = Adjust(highlightRed: 80, highlightGreen: -40, highlightBlue: -40).zoneAdjust
+        let specOut = Colour.applyZoneAdjust((4095, 4095, 4095), zone: hiCol)
+        #expect(specOut.0 == 4095.0 && specOut.1 == 4095.0 && specOut.2 == 4095.0)
+
+        // 3. Oklab.applyZoneAdjustRPD matches Colour.applyZoneAdjust within 1e-4 on saturated highlights
+        let combined = Adjust(
+            lights: 250, whites: 200,
+            highlightRed: 80, highlightGreen: -40, highlightBlue: -40
+        ).zoneAdjust
+        for sample in [(3600.0 as Float, 2900.0 as Float, 2200.0 as Float), (3950.0, 3400.0, 2800.0)] {
+            for z in [strongPos, hiCol, combined] {
+                let lhs = Oklab.applyZoneAdjustRPD(sample, zone: z)
+                let rhs = Colour.applyZoneAdjust(sample, zone: z)
+                #expect(abs(lhs.0 - rhs.0) < 1e-4)
+                #expect(abs(lhs.1 - rhs.1) < 1e-4)
+                #expect(abs(lhs.2 - rhs.2) < 1e-4)
+            }
+        }
+    }
+
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func zoneAdjustSoftShoulderCpuGpuParity() throws {
+        _ = try #require(MetalEngine.shared)
+        let w = 800, h = 640 // >= 500_000 px to engage full-frame Metal paths
+        var data = [UInt16](repeating: 0, count: w * h * 3)
+        for y in 0..<h {
+            let by = (y / 16) * 200
+            for x in 0..<w {
+                let p = (y * w + x) * 3
+                let bx = (x / 16) * 220
+                let base = min(40000, 10000 + ((bx + by) % 26000))
+                data[p] = UInt16(base)
+                data[p + 1] = UInt16(min(60000, base + 4000))
+                data[p + 2] = UInt16(min(60000, base + 9000))
+            }
+        }
+        let rgb = ImageU16(rows: h, cols: w, channels: 3, data: data)
+        let lut = Colour.cachedC41Lut
+        let mat = Colour.psi24NegMatrixDefault()
+        let tblData = try PakonImageResources.loadData("rpd.srgb52.u8")
+        let table = try Table3D.fromU8(n: 52, bytes: tblData)
+        let adj = Adjust(
+            lights: 250, whites: 200,
+            highlightRed: 80, highlightGreen: -40, highlightBlue: -40
+        )
+
+        let cpu = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: adj, preferGPU: false)
+        let gpu = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: adj, preferGPU: true)
+        var maxDiff = 0
+        for i in 0..<cpu.data.count {
+            maxDiff = max(maxDiff, abs(Int(cpu.data[i]) - Int(gpu.data[i])))
+        }
+        #expect(maxDiff <= 2, "Soft-shoulder zoneAdjust CPU/GPU maxDiff=\(maxDiff)")
+    }
+
     @Test(.enabled(if: MetalEngine.shared != nil))
     func zoneAdjustCpuGpuParity() throws {
         _ = try #require(MetalEngine.shared)

@@ -70,6 +70,20 @@ extension Colour {
     }
 
     @inline(__always)
+    private static func softHighlightStep(_ base: Float, _ delta: Float) -> Float {
+        guard delta > 0.0 else { return delta }
+        let knee: Float = 3200.0
+        let ceilVal: Float = 4095.0
+        if base + delta <= knee { return delta }
+        let linearRoom = max(knee - base, 0.0)
+        let dLin = min(delta, linearRoom)
+        let dOver = delta - dLin
+        let remH = max(ceilVal - (base + dLin), 0.0)
+        let dSoft = (dOver > 0.0 && remH > 0.0) ? (remH * dOver) / (remH + dOver) : 0.0
+        return dLin + dSoft
+    }
+
+    @inline(__always)
     public static func applyZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
         if !zone.isActive { return v }
         var o0 = v.0, o1 = v.1, o2 = v.2
@@ -80,9 +94,10 @@ extension Colour {
                 : (0.40 * smoothstep01(1300.0, 1.0 / 900.0, n) + 0.60 * smoothstep01(1850.0, 1.0 / 1500.0, n))
             let wSh = 1.0 - smoothstep01(850.0, 1.0 / 900.0, n)
             let dn = zone.lights * wHi + zone.darks * wSh
-            o0 = min(max(o0 + dn, 0.0), 4095.0)
-            o1 = min(max(o1 + dn, 0.0), 4095.0)
-            o2 = min(max(o2 + dn, 0.0), 4095.0)
+            let step: Float = dn > 0.0 ? softHighlightStep(max(o0, max(o1, o2)), dn) : dn
+            o0 = min(max(o0 + step, 0.0), 4095.0)
+            o1 = min(max(o1 + step, 0.0), 4095.0)
+            o2 = min(max(o2 + step, 0.0), 4095.0)
         }
         if zone.whites != 0 || zone.blacks != 0 {
             let nW = (o0 + o1 + o2) * (1.0 / 3.0)
@@ -91,9 +106,10 @@ extension Colour {
                 : (0.35 * smoothstep01(1600.0, 1.0 / 750.0, nW) + 0.65 * smoothstep01(2000.0, 1.0 / 1300.0, nW))
             let wBlk = 1.0 - smoothstep01(750.0, 1.0 / 650.0, nW)
             let dnW = zone.whites * wWht + zone.blacks * wBlk
-            o0 = min(max(o0 + dnW, 0.0), 4095.0)
-            o1 = min(max(o1 + dnW, 0.0), 4095.0)
-            o2 = min(max(o2 + dnW, 0.0), 4095.0)
+            let stepW: Float = dnW > 0.0 ? softHighlightStep(max(o0, max(o1, o2)), dnW) : dnW
+            o0 = min(max(o0 + stepW, 0.0), 4095.0)
+            o1 = min(max(o1 + stepW, 0.0), 4095.0)
+            o2 = min(max(o2 + stepW, 0.0), 4095.0)
         }
         if zone.hasColor {
             let n2 = (o0 + o1 + o2) * (1.0 / 3.0)
@@ -101,9 +117,16 @@ extension Colour {
             let wSh = 1.0 - smoothstep01(850.0, 1.0 / 900.0, n2)
             let wHiCol = wHi * (1.0 - 0.5 * smoothstep01(2350.0, 1.0 / 750.0, n2))
             let wShCol = wSh * smoothstep01(450.0, 1.0 / 450.0, n2)
-            o0 = min(max(o0 + zone.hi0 * wHiCol + zone.sh0 * wShCol, 0.0), 4095.0)
-            o1 = min(max(o1 + zone.hi1 * wHiCol + zone.sh1 * wShCol, 0.0), 4095.0)
-            o2 = min(max(o2 + zone.hi2 * wHiCol + zone.sh2 * wShCol, 0.0), 4095.0)
+            let d0 = zone.hi0 * wHiCol + zone.sh0 * wShCol
+            let d1 = zone.hi1 * wHiCol + zone.sh1 * wShCol
+            let d2 = zone.hi2 * wHiCol + zone.sh2 * wShCol
+            var s: Float = 1.0
+            if d0 > 1e-6 && o0 + d0 > 3200.0 { s = min(s, softHighlightStep(o0, d0) / d0) }
+            if d1 > 1e-6 && o1 + d1 > 3200.0 { s = min(s, softHighlightStep(o1, d1) / d1) }
+            if d2 > 1e-6 && o2 + d2 > 3200.0 { s = min(s, softHighlightStep(o2, d2) / d2) }
+            o0 = min(max(o0 + d0 * s, 0.0), 4095.0)
+            o1 = min(max(o1 + d1 * s, 0.0), 4095.0)
+            o2 = min(max(o2 + d2 * s, 0.0), 4095.0)
         }
         return (o0, o1, o2)
     }
