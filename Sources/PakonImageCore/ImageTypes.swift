@@ -67,7 +67,7 @@ public struct RollEnv: Sendable {
         rowLayout: RowLayout? = nil,
         noFlat: Bool = false,
         useSba: Bool = true,
-        useFalloff: Bool = true,
+        useFalloff: Bool = false,
         useNra: Bool = true,
         useCitras: Bool = true,
         usePfd: Bool = true,

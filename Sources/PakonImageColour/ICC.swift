@@ -254,7 +254,7 @@ public enum ICC {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v5|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        let cacheKey = "srgb_v6|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -335,7 +335,7 @@ public enum ICC {
         if let tp = tone.profileFilename { steps.append(tp) }
         if s == 0 && steps.isEmpty && labLook == .none { return base }
 
-        let cacheKey = "adj_v6|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        let cacheKey = "adj_v7|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()

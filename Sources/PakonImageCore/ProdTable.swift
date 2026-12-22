@@ -41,6 +41,16 @@ public struct ProdTable: Sendable {
         ("Kodakcolgold", "Kodacolor Gold"),
     ]
 
+    private struct ProductGenerationKey: Hashable, Sendable {
+        let product: Int32
+        let generation: Int32
+    }
+
+    private static let modernGenerationFallbacks: [ProductGenerationKey: (String, UInt32)] = [
+        ProductGenerationKey(product: 95, generation: 7): ("Kodak UltraMax 400", 400),
+        ProductGenerationKey(product: 95, generation: 11): ("Kodak Ektar 100", 100),
+    ]
+
     private static let modernFallbacks: [Int32: (String, [UInt32])] = [
         95: ("Kodak Ektar 100", Array(repeating: 100, count: 16)),
     ]
@@ -91,11 +101,27 @@ public struct ProdTable: Sendable {
     }
 
     public func lookup(product: Int32, generation: Int32) -> FilmInfo? {
-        guard let (label, speeds) = entries[product] ?? Self.modernFallbacks[product],
-              generation >= 0 && generation < 16 else { return nil }
-        let iso = speeds[Int(generation)]
+        guard generation >= 0 && generation < 16 else { return nil }
+        let label: String
+        let iso: UInt32
+        let applyTitleCase: Bool
+        if let (entryLabel, speeds) = entries[product] {
+            label = entryLabel
+            iso = speeds[Int(generation)]
+            applyTitleCase = true
+        } else if let (fallbackLabel, fallbackIso) = Self.modernGenerationFallbacks[ProductGenerationKey(product: product, generation: generation)] {
+            label = fallbackLabel
+            iso = fallbackIso
+            applyTitleCase = false
+        } else if let (fallbackLabel, speeds) = Self.modernFallbacks[product] {
+            label = fallbackLabel
+            iso = speeds[Int(generation)]
+            applyTitleCase = true
+        } else {
+            return nil
+        }
         guard iso != 0 else { return nil }
-        var name: String? = label.isEmpty ? nil : Self.pythonTitle(label)
+        var name: String? = label.isEmpty ? nil : (applyTitleCase ? Self.pythonTitle(label) : label)
         if var n = name {
             for (wrong, right) in Self.labelFixes {
                 n = n.replacingOccurrences(of: wrong, with: right)

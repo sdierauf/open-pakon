@@ -327,4 +327,58 @@ struct AutoGradeFoundationTests {
         let info = ProdTable().lookup(product: 95, generation: 11)
         #expect(info == FilmInfo(name: "Kodak Ektar 100", iso: 100, product: 95, generation: 11))
     }
+
+    @Test("NLP preset keeps shadow toe controlled and neutral")
+    func nlpPresetShadowToeAndNeutrality() {
+        let nlp = LabLookDNA.preset(for: .nlp)!
+        #expect(nlp.applyToneL(0.05) <= 0.062)
+        #expect(nlp.shA == 0.0)
+        #expect(nlp.shB == 0.0)
+    }
+
+    @Test("redPurityBoost ignores low-chroma pinkish concrete while boosting saturated crimson")
+    func redPurityBoostChromaGate() {
+        let base = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
+            cyanSkyShift: 0.0, redPurityBoost: 0.0
+        )
+        let active = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
+            cyanSkyShift: 0.0, redPurityBoost: 0.14
+        )
+
+        let concreteBase = base.applyLab((L: 28.0, a: 13.0, b: 11.0))
+        let concreteActive = active.applyLab((L: 28.0, a: 13.0, b: 11.0))
+        #expect(concreteActive.L == concreteBase.L)
+        #expect(concreteActive.a == concreteBase.a)
+        #expect(concreteActive.b == concreteBase.b)
+
+        let crimsonBase = base.applyLab((L: 42.0, a: 55.0, b: 22.0))
+        let crimsonActive = active.applyLab((L: 42.0, a: 55.0, b: 22.0))
+        #expect(crimsonActive.a > crimsonBase.a)
+        #expect(crimsonActive.b > crimsonBase.b)
+    }
+
+    @Test("ProdTable per-generation modern DX fallback resolves UltraMax 400 and Ektar 100")
+    func prodTablePerGenerationModernDXFallback() {
+        let table = ProdTable()
+        let ultraMax = table.lookup(product: 95, generation: 7)
+        #expect(ultraMax == FilmInfo(name: "Kodak UltraMax 400", iso: 400, product: 95, generation: 7))
+
+        let ektar = table.lookup(product: 95, generation: 11)
+        #expect(ektar == FilmInfo(name: "Kodak Ektar 100", iso: 100, product: 95, generation: 11))
+    }
+
+    @Test("RollEnv defaults useFalloff to false")
+    func rollEnvDefaultsUseFalloffFalse() {
+        let env = RollEnv(
+            repoRoot: URL(fileURLWithPath: "/tmp"),
+            tempDir: URL(fileURLWithPath: "/tmp")
+        )
+        #expect(env.useFalloff == false)
+    }
 }

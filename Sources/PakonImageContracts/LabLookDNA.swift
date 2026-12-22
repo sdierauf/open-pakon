@@ -149,11 +149,11 @@ public struct LabLookDNA: Sendable, Equatable {
         }
 
         // Red/crimson purity recovery (strictly gated away from Fitzpatrick I–VI skin at 45°–65°).
-        if redPurityBoost != 0.0 && rawA > 6.0 && c > 8.0 {
+        if redPurityBoost != 0.0 && rawA > 14.0 && c > 18.0 {
             let ratio = rawB / rawA
             // Peak in [-8.5°..+33°], smoothly tapering to 0 by +43° (ratio 0.93) — zero overlap with 50° skin (ratio 1.19)!
             let wAngle = Self.smoothstepRange(-0.25, 0.05, ratio) * Self.smoothstepRange(0.93, 0.65, ratio)
-            let wC = Self.smoothstepRange(8.0, 20.0, c)
+            let wC = Self.smoothstepRange(18.0, 32.0, c)
             let wL = Self.smoothstepRange(12.0, 28.0, rawL) * Self.smoothstepRange(90.0, 72.0, rawL)
             let wRed = wAngle * wC * wL
             if wRed > 0.0 {
@@ -258,8 +258,8 @@ public struct LabLookDNA: Sendable, Equatable {
             return nil
         case .pakon:
             return LabLookDNA(
-                contrast: -0.13, toe: 0.09, shoulder: 0.16, midLift: 0.015,
-                shA: -0.3, shB: -0.1, midA: -0.1, midB: 0.4, hiA: 0.0, hiB: 0.4,
+                contrast: -0.13, toe: 0.04, shoulder: 0.16, midLift: 0.015,
+                shA: -0.1, shB: 0.0, midA: -0.1, midB: 0.4, hiA: 0.0, hiB: 0.4,
                 chromaScale: 0.12, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0,
                 cyanSkyShift: 0.22, redPurityBoost: 0.14
             )
@@ -279,8 +279,8 @@ public struct LabLookDNA: Sendable, Equatable {
             )
         case .nlp:
             return LabLookDNA(
-                contrast: -0.32, toe: 0.20, shoulder: 0.28, midLift: 0.032,
-                shA: -0.4, shB: -0.3, midA: -0.4, midB: 0.0, hiA: -0.5, hiB: -0.5,
+                contrast: -0.14, toe: -0.06, shoulder: 0.24, midLift: 0.020,
+                shA: 0.0, shB: 0.0, midA: -0.2, midB: 0.0, hiA: -0.2, hiB: -0.2,
                 chromaScale: 0.08, skinPeachA: 0.3, skinPeachB: 0.4, greenTwist: 0.01,
                 cyanSkyShift: 0.16, redPurityBoost: 0.10
             )
