@@ -801,29 +801,22 @@ extension Colour {
         return base
     }
 
-    public static func renderFromPostNraBase(
+    /// Computes the adjustment-invariant RPD base after SCP, balance, falloff, and tone scale
+    /// (including deferred CITRAS/AST/PFD tone passes).
+    /// Caching this allows interactive slider drags to skip SCP/balance/falloff/PFD completely.
+    public static func computePostPfdBase(
         base: [UInt16],
         rows h: Int,
         cols w: Int,
-        table: Table3D,
         scpF: [[Float]]? = nil,
         scpU: [[UInt16]]? = nil,
         bal: Balance? = nil,
         falloff: Falloff? = nil,
-        tone: ToneScale? = nil,
-        adj: Adjust? = nil,
-        grey: Bool = false,
-        preferGPU: Bool = true
-    ) -> ImageU16 {
+        tone: ToneScale? = nil
+    ) -> [Float] {
         let n3 = h * w * 3
-        if h == 0 || w == 0 || base.count != n3 { return ImageU16(rows: h, cols: w, channels: 3) }
+        guard h > 0, w > 0, base.count == n3 else { return [] }
         let fallField = falloff?.field(width: w, height: h)
-        let contrast = adj?.contrastSlope ?? 0
-        let off = adj?.offsets
-        let hasOff = off != nil
-        let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
-        let zone = adj?.zoneAdjust ?? .zero
-        let sharp = adj?.sharpAmount ?? 0
 
         let bakedScp = bakeScpAndBal(scpF: scpF, scpU: scpU, bal: bal)
         let hasBakedScp = bakedScp != nil
@@ -861,9 +854,6 @@ extension Colour {
                                     let s2Ptr = hasBakedScp ? s2B.baseAddress : nil
                                     let fallPtr = fallField != nil ? fB.baseAddress : nil
                                     let tonePtr = (!deferTone && pointTone != nil) ? tB.baseAddress : nil
-                                    let effContrast = deferTone ? 0 : contrast
-                                    let effHasOff = deferTone ? false : hasOff
-                                    let effZone = deferTone ? ZoneAdjust.zero : zone
                                     parallelRows(h) { y in
                                         let rOff = y * w * 3
                                         let dy = Float(y - fallCy)
@@ -878,8 +868,8 @@ extension Colour {
                                                 hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
                                                 fallVal: fVal, fallMax: fallMax,
                                                 tonePtr: tonePtr,
-                                                contrast: effContrast, hasOff: effHasOff, off0: off0, off1: off1, off2: off2,
-                                                zone: effZone
+                                                contrast: 0, hasOff: false, off0: 0, off1: 0, off2: 0,
+                                                zone: .zero
                                             )
                                             dst[p] = v.0
                                             dst[p + 1] = v.1
@@ -903,49 +893,79 @@ extension Colour {
             default: break
             }
         }
+        return rpdBuf
+    }
+
+    /// Applies user adjustments (contrast, RGB/density offsets, zones, unsharp mask, grey, 3D LUT)
+    /// onto a cached post-PFD RPD buffer without mutating the input array.
+    public static func renderFromPostPfdBase(
+        postPfd: [Float],
+        rows h: Int,
+        cols w: Int,
+        table: Table3D,
+        adj: Adjust? = nil,
+        grey: Bool = false,
+        preferGPU: Bool = true
+    ) -> ImageU16 {
+        let n3 = h * w * 3
+        guard h > 0, w > 0, postPfd.count == n3 else { return ImageU16(rows: h, cols: w, channels: 3) }
+        let contrast = adj?.contrastSlope ?? 0
+        let off = adj?.offsets
+        let hasOff = off != nil
+        let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let zone = adj?.zoneAdjust ?? .zero
+        let sharp = adj?.sharpAmount ?? 0
+
         if preferGPU && w * h >= 500_000,
            let metal = MetalEngine.shared,
            let gpuOut = metal.finishRpdUnsharpLut(
-               rpd: rpdBuf,
+               rpd: postPfd,
                width: w,
                height: h,
-               contrast: deferTone ? contrast : 0,
-               offsets: deferTone ? off : nil,
-               zone: deferTone ? zone : .zero,
+               contrast: contrast,
+               offsets: off,
+               zone: zone,
                sharp: sharp,
                grey: grey,
                table: table
            ) {
             return gpuOut
         }
-        if deferTone && (contrast != 0 || hasOff || zone.isActive) {
-            rpdBuf.withUnsafeMutableBufferPointer { buf in
-                guard let ptr = buf.baseAddress else { return }
-                let ck = contrast * 0.001
-                let hasZone = zone.isActive
-                parallelRows(h) { y in
-                    let rOff = y * w * 3
-                    for x in 0..<w {
-                        let p = rOff + x * 3
-                        var v0 = ptr[p], v1 = ptr[p + 1], v2 = ptr[p + 2]
-                        if contrast != 0 {
-                            v0 = min(max((v0 - contrastPivot) * ck + contrastPivot, 0), 4095)
-                            v1 = min(max((v1 - contrastPivot) * ck + contrastPivot, 0), 4095)
-                            v2 = min(max((v2 - contrastPivot) * ck + contrastPivot, 0), 4095)
+
+        let rpdBuf: [Float]
+        if contrast != 0 || hasOff || zone.isActive {
+            let ck = contrast * 0.001
+            let hasZone = zone.isActive
+            rpdBuf = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+                postPfd.withUnsafeBufferPointer { srcB in
+                    guard let src = srcB.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRows(h) { y in
+                        let rOff = y * w * 3
+                        for x in 0..<w {
+                            let p = rOff + x * 3
+                            var v0 = src[p], v1 = src[p + 1], v2 = src[p + 2]
+                            if contrast != 0 {
+                                v0 = min(max((v0 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                                v1 = min(max((v1 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                                v2 = min(max((v2 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                            }
+                            if hasOff {
+                                v0 = min(max(v0 + off0, 0), 4095)
+                                v1 = min(max(v1 + off1, 0), 4095)
+                                v2 = min(max(v2 + off2, 0), 4095)
+                            }
+                            if hasZone {
+                                let z = applyZoneAdjust((v0, v1, v2), zone: zone)
+                                v0 = z.0; v1 = z.1; v2 = z.2
+                            }
+                            dst[p] = v0; dst[p + 1] = v1; dst[p + 2] = v2
                         }
-                        if hasOff {
-                            v0 = min(max(v0 + off0, 0), 4095)
-                            v1 = min(max(v1 + off1, 0), 4095)
-                            v2 = min(max(v2 + off2, 0), 4095)
-                        }
-                        if hasZone {
-                            let z = applyZoneAdjust((v0, v1, v2), zone: zone)
-                            v0 = z.0; v1 = z.1; v2 = z.2
-                        }
-                        ptr[p] = v0; ptr[p + 1] = v1; ptr[p + 2] = v2
                     }
                 }
+                initializedCount = n3
             }
+        } else {
+            rpdBuf = postPfd
         }
 
         let tblN = table.n
@@ -1008,6 +1028,43 @@ extension Colour {
             initializedCount = n3
         }
         return ImageU16(rows: h, cols: w, channels: 3, data: outData)
+    }
+
+    public static func renderFromPostNraBase(
+        base: [UInt16],
+        rows h: Int,
+        cols w: Int,
+        table: Table3D,
+        scpF: [[Float]]? = nil,
+        scpU: [[UInt16]]? = nil,
+        bal: Balance? = nil,
+        falloff: Falloff? = nil,
+        tone: ToneScale? = nil,
+        adj: Adjust? = nil,
+        grey: Bool = false,
+        preferGPU: Bool = true
+    ) -> ImageU16 {
+        let n3 = h * w * 3
+        if h == 0 || w == 0 || base.count != n3 { return ImageU16(rows: h, cols: w, channels: 3) }
+        let postPfd = computePostPfdBase(
+            base: base,
+            rows: h,
+            cols: w,
+            scpF: scpF,
+            scpU: scpU,
+            bal: bal,
+            falloff: falloff,
+            tone: tone
+        )
+        return renderFromPostPfdBase(
+            postPfd: postPfd,
+            rows: h,
+            cols: w,
+            table: table,
+            adj: adj,
+            grey: grey,
+            preferGPU: preferGPU
+        )
     }
 
     public static func rpdField(

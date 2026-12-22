@@ -492,27 +492,55 @@ extension FramesView {
             local.isRippleDragging = isOption
             if let dragIdx = local.dragStartOrder.firstIndex(of: boxID) {
                 if isOption {
+                    var updated = roll.boxes
+                    var changed = false
                     for i in dragIdx..<local.dragStartOrder.count {
                         let id = local.dragStartOrder[i]
-                        guard let start = local.dragStartBoxes[id] else { continue }
+                        guard let start = local.dragStartBoxes[id],
+                              let bIdx = updated.firstIndex(where: { $0.id == id }) else { continue }
                         let len = start.r1 - start.r0
                         let maxR0 = max(0, m.rows - len)
                         let newR0 = min(max(0, start.r0 + deltaRows), maxR0)
-                        updateBoxHorizontal(id: id, r0: newR0, r1: min(m.rows, newR0 + len))
+                        let newR1 = min(m.rows, newR0 + len)
+                        if updated[bIdx].r0 != newR0 || updated[bIdx].r1 != newR1 {
+                            updated[bIdx].r0 = newR0
+                            updated[bIdx].r1 = newR1
+                            changed = true
+                        }
+                    }
+                    if changed {
+                        roll.boxes = updated
+                        roll.boxesDirty = true
                     }
                 } else {
+                    var updated = roll.boxes
+                    var changed = false
                     let len = initial.r1 - initial.r0
                     let maxR0 = max(0, m.rows - len)
                     let newR0 = min(max(0, initial.r0 + deltaRows), maxR0)
-                    updateBoxHorizontal(id: boxID, r0: newR0, r1: min(m.rows, newR0 + len))
+                    let newR1 = min(m.rows, newR0 + len)
+                    if let bIdx = updated.firstIndex(where: { $0.id == boxID }),
+                       updated[bIdx].r0 != newR0 || updated[bIdx].r1 != newR1 {
+                        updated[bIdx].r0 = newR0
+                        updated[bIdx].r1 = newR1
+                        changed = true
+                    }
                     // Restore subsequent boxes if Option was released mid-drag
                     if dragIdx + 1 < local.dragStartOrder.count {
                         for i in (dragIdx + 1)..<local.dragStartOrder.count {
                             let id = local.dragStartOrder[i]
-                            if let start = local.dragStartBoxes[id] {
-                                updateBoxHorizontal(id: id, r0: start.r0, r1: start.r1)
+                            if let start = local.dragStartBoxes[id],
+                               let bIdx = updated.firstIndex(where: { $0.id == id }),
+                               updated[bIdx].r0 != start.r0 || updated[bIdx].r1 != start.r1 {
+                                updated[bIdx].r0 = start.r0
+                                updated[bIdx].r1 = start.r1
+                                changed = true
                             }
                         }
+                    }
+                    if changed {
+                        roll.boxes = updated
+                        roll.boxesDirty = true
                     }
                 }
             }
@@ -553,12 +581,18 @@ extension FramesView {
                 let deltaRow = current.r0 - initial.r0
                 if deltaRow != 0 {
                     // Restore pre-drag coordinates so rippleMoveBox records one clean undo snapshot
-                    for i in roll.boxes.indices {
-                        let id = roll.boxes[i].id
-                        if let s = startBoxes[id] {
-                            roll.boxes[i].r0 = s.r0
-                            roll.boxes[i].r1 = s.r1
+                    var restored = roll.boxes
+                    var didRestore = false
+                    for i in restored.indices {
+                        let id = restored[i].id
+                        if let s = startBoxes[id], (restored[i].r0 != s.r0 || restored[i].r1 != s.r1) {
+                            restored[i].r0 = s.r0
+                            restored[i].r1 = s.r1
+                            didRestore = true
                         }
+                    }
+                    if didRestore {
+                        roll.boxes = restored
                     }
                     roll.rippleMoveBox(at: dragIdx, deltaRow: deltaRow)
                 }
