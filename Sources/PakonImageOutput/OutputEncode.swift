@@ -29,11 +29,17 @@ extension Output {
             let b = asciiZ(name)
             tags.append((270, 2, UInt32(b.count), b))
         }
+        let make = asciiZ("Kodak"); tags.append((271, 2, UInt32(make.count), make))
+        let model = asciiZ("Pakon F-135+"); tags.append((272, 2, UInt32(model.count), model))
         tags.append((273, 4, 1, longLE(0)))
         tags.append((277, 3, 1, shortLE(spp)))
         tags.append((278, 4, 1, longLE(UInt32(h))))
         tags.append((279, 4, 1, longLE(UInt32(pixelBytes))))
+        tags.append((282, 5, 1, rationalLE(72, 1)))
+        tags.append((283, 5, 1, rationalLE(72, 1)))
         tags.append((284, 3, 1, shortLE(1)))
+        tags.append((296, 3, 1, shortLE(2)))
+        let sw = asciiZ("OpenPakon"); tags.append((305, 2, UInt32(sw.count), sw))
         if let d = captureDate {
             tags.append((306, 2, 20, asciiZ(FilmMetadata.exifDate(d))))
         }
@@ -66,7 +72,10 @@ extension Output {
     }
 
     public static func tiff16Bytes(pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) -> Data {
-        let icc: Data? = if case .rgb = pic { srgbIccProfile } else { nil }
+        let icc: Data = switch pic {
+        case .rgb: srgbIccProfile
+        case .grey: grayGamma22IccProfile
+        }
         return tiff16Bytes(pic: pic, film: film, icc: icc, captureDate: captureDate)
     }
 
@@ -86,7 +95,10 @@ extension Output {
     }
 
     public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
-        let icc: Data? = if case .rgb = pic { srgbIccProfile } else { nil }
+        let icc: Data = switch pic {
+        case .rgb: srgbIccProfile
+        case .grey: grayGamma22IccProfile
+        }
         try writeTiff16(url: url, pic: pic, film: film, icc: icc, captureDate: captureDate)
     }
 
@@ -556,7 +568,7 @@ extension Output {
         }
         tags.append((50706, 1, 4, Data([1, 4, 0, 0])))
         tags.append((50707, 1, 4, Data([1, 1, 0, 0])))
-        let ucm = asciiZ("Kodak Pakon F-135+"); tags.append((50708, 2, UInt32(ucm.count), ucm))
+        let ucm = asciiZ(c41 ? "Kodak Pakon F-135+" : "Kodak Pakon F-135+ (Linear)"); tags.append((50708, 2, UInt32(ucm.count), ucm))
         tags.append((50714, 4, 3, longsLE([0, 0, 0])))
         tags.append((50717, 4, 3, longsLE([65535, 65535, 65535])))
         tags.append((50718, 5, 2, dngRats([1.0, 1.0])))
@@ -702,7 +714,9 @@ extension Output {
     public static func cgImage(fromRGB8 img: ImageU8) -> CGImage? {
         let h = img.rows, w = img.cols, ch = img.channels
         guard w > 0, h > 0, (ch == 1 || ch == 3) else { return nil }
-        let colorSpace: CGColorSpace = ch == 1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
+        let colorSpace: CGColorSpace = ch == 1
+            ? (CGColorSpace(name: CGColorSpace.genericGrayGamma2_2) ?? CGColorSpaceCreateDeviceGray())
+            : (CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB())
         let bytesPerRow = w * ch
         let data = Data(img.data) as CFData
         guard let provider = CGDataProvider(data: data) else { return nil }
@@ -735,10 +749,12 @@ extension Output {
         }
 
         let baseData = mutable as Data
-        if !isColour && film == nil && captureDate == nil {
-            return baseData
-        }
-        return injectJpegMetadata(baseData, film: film, icc: isColour ? srgbIccProfile : nil, captureDate: captureDate)
+        return injectJpegMetadata(
+            baseData,
+            film: film,
+            icc: isColour ? srgbIccProfile : grayGamma22IccProfile,
+            captureDate: captureDate
+        )
     }
 
     public static func jpegBytes(img: ImageU8, quality: Int = 92, film: FilmInfo? = nil, captureDate: Date? = nil) throws -> Data {
@@ -746,7 +762,9 @@ extension Output {
         guard w > 0, h > 0, (ch == 1 || ch == 3) else {
             throw PakonImageError.message("failed to create CGImage for JPEG")
         }
-        let colorSpace: CGColorSpace = ch == 1 ? CGColorSpaceCreateDeviceGray() : CGColorSpaceCreateDeviceRGB()
+        let colorSpace: CGColorSpace = ch == 1
+            ? (CGColorSpace(name: CGColorSpace.genericGrayGamma2_2) ?? CGColorSpaceCreateDeviceGray())
+            : (CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB())
         let bytesPerRow = w * ch
         return try img.data.withUnsafeBytes { raw in
             guard let base = raw.baseAddress else {
@@ -796,6 +814,22 @@ extension Output {
         out.reserveCapacity(jpeg.count + extraLen)
         out.append(contentsOf: [0xFF, 0xD8])
 
+        func appendSegmentHeader(_ marker: UInt8, payloadCount: Int) {
+            precondition(payloadCount >= 0 && payloadCount <= maxAppPayload)
+            let len = UInt16(payloadCount + 2)
+            out.append(0xFF)
+            out.append(marker)
+            out.append(UInt8(len >> 8))
+            out.append(UInt8(len & 0xFF))
+        }
+
+        // Emit EXIF APP1 immediately after SOI, BEFORE JFIF APP0 (EXIF 2.31 / DCF)
+        // so Apple ImageIO / Preview reads {TIFF} (Software, ImageDescription, DateTime).
+        if let e = exifPayload {
+            appendSegmentHeader(0xE1, payloadCount: e.count)
+            out.append(e)
+        }
+
         // Preserve JFIF APP0 if present right at byte 2
         var bodyStart = 2
         if jpeg.count >= 6 && jpeg[2] == 0xFF && jpeg[3] == 0xE0 {
@@ -807,19 +841,6 @@ extension Output {
             }
         }
 
-        func appendSegmentHeader(_ marker: UInt8, payloadCount: Int) {
-            precondition(payloadCount >= 0 && payloadCount <= maxAppPayload)
-            let len = UInt16(payloadCount + 2)
-            out.append(0xFF)
-            out.append(marker)
-            out.append(UInt8(len >> 8))
-            out.append(UInt8(len & 0xFF))
-        }
-
-        if let e = exifPayload {
-            appendSegmentHeader(0xE1, payloadCount: e.count)
-            out.append(e)
-        }
         if let x = xmpPayloadOk {
             appendSegmentHeader(0xE1, payloadCount: xmpPrefix.count + x.count)
             out.append(xmpPrefix)
@@ -907,7 +928,7 @@ extension Output {
                         let start = yRange.lowerBound * rowLen
                         let end = yRange.upperBound * rowLen
                         for i in start..<end {
-                            dst[i] = UInt8(truncatingIfNeeded: src[i] >> 8)
+                            dst[i] = UInt8(min((Int(src[i]) + 128) >> 8, 255))
                         }
                     }
                 }
@@ -924,7 +945,7 @@ extension Output {
                         let start = yRange.lowerBound * w
                         let end = yRange.upperBound * w
                         for i in start..<end {
-                            dst[i] = UInt8(truncatingIfNeeded: src[i] >> 8)
+                            dst[i] = UInt8(min((Int(src[i]) + 128) >> 8, 255))
                         }
                     }
                 }
@@ -957,18 +978,40 @@ extension Output {
 
     public static func autoBlackPointWithin(_ plane: inout PlaneU16, inset: Float = 0.0) {
         let h = plane.rows, w = plane.cols
-        guard h > 0, w > 0 else { return }
+        guard h > 0, w > 0, plane.data.count == h * w else { return }
         let dy = insetPx(h, inset: inset)
         let dx = insetPx(w, inset: inset)
-        var hist = [UInt64](repeating: 0, count: 65536)
-        var innerCount = 0
-        for y in dy..<(h - dy) {
-            let off = y * w
-            for x in dx..<(w - dx) {
-                hist[Int(plane.data[off + x])] += 1
-                innerCount += 1
+        let innerH = h - 2 * dy
+        let innerW = w - 2 * dx
+        guard innerH > 0, innerW > 0 else { return }
+        var partials: [[UInt64]] = []
+        let lock = NSLock()
+        plane.data.withUnsafeBufferPointer { buf in
+            guard let ptr = buf.baseAddress else { return }
+            parallelRowRanges(innerH) { relRange in
+                var local = [UInt64](repeating: 0, count: 65536)
+                local.withUnsafeMutableBufferPointer { lBuf in
+                    guard let lPtr = lBuf.baseAddress else { return }
+                    for relY in relRange {
+                        let off = (dy + relY) * w
+                        let xStart = off + dx
+                        let xEnd = off + (w - dx)
+                        for i in xStart..<xEnd {
+                            lPtr[Int(ptr[i])] += 1
+                        }
+                    }
+                }
+                lock.lock()
+                partials.append(local)
+                lock.unlock()
             }
         }
+        guard !partials.isEmpty else { return }
+        var hist = partials.removeFirst()
+        for p in partials {
+            for i in 0..<65536 { hist[i] += p[i] }
+        }
+        let innerCount = innerH * innerW
         let want = UInt64(Double(innerCount) * 0.001)
         var acc: UInt64 = 0
         var at: UInt16 = 0
@@ -979,7 +1022,18 @@ extension Output {
         let b = min(srgbToLinear(at), 0.12)
         if b <= 0.0 { return }
         let lut: [UInt16] = (0...65535).map { v in linearToSrgb((srgbToLinear(UInt16(v)) - b) / (1.0 - b)) }
-        for i in 0..<plane.data.count { plane.data[i] = lut[Int(plane.data[i])] }
+        plane.data.withUnsafeMutableBufferPointer { buf in
+            lut.withUnsafeBufferPointer { lBuf in
+                guard let ptr = buf.baseAddress, let lPtr = lBuf.baseAddress else { return }
+                parallelRowRanges(h) { yRange in
+                    let start = yRange.lowerBound * w
+                    let end = yRange.upperBound * w
+                    for i in start..<end {
+                        ptr[i] = lPtr[Int(ptr[i])]
+                    }
+                }
+            }
+        }
     }
 
     public static func autoBlackPointWithin(_ rgb: inout ImageU16, inset: Float = 0.0) {
@@ -987,24 +1041,38 @@ extension Output {
         guard h > 0, w > 0, ch > 0, rgb.data.count == h * w * ch else { return }
         let dy = insetPx(h, inset: inset)
         let dx = insetPx(w, inset: inset)
-        var hist = [UInt64](repeating: 0, count: 65536)
-        var innerCount = 0
+        let innerH = h - 2 * dy
+        let innerW = w - 2 * dx
+        guard innerH > 0, innerW > 0 else { return }
         let rowLen = w * ch
+        var partials: [[UInt64]] = []
+        let lock = NSLock()
         rgb.data.withUnsafeBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return }
-            hist.withUnsafeMutableBufferPointer { hBuf in
-                guard let hPtr = hBuf.baseAddress else { return }
-                for y in dy..<(h - dy) {
-                    let rowOff = y * rowLen
-                    let xStart = rowOff + dx * ch
-                    let xEnd = rowOff + (w - dx) * ch
-                    for i in xStart..<xEnd {
-                        hPtr[Int(ptr[i])] += 1
+            parallelRowRanges(innerH) { relRange in
+                var local = [UInt64](repeating: 0, count: 65536)
+                local.withUnsafeMutableBufferPointer { lBuf in
+                    guard let lPtr = lBuf.baseAddress else { return }
+                    for relY in relRange {
+                        let rowOff = (dy + relY) * rowLen
+                        let xStart = rowOff + dx * ch
+                        let xEnd = rowOff + (w - dx) * ch
+                        for i in xStart..<xEnd {
+                            lPtr[Int(ptr[i])] += 1
+                        }
                     }
-                    innerCount += xEnd - xStart
                 }
+                lock.lock()
+                partials.append(local)
+                lock.unlock()
             }
         }
+        guard !partials.isEmpty else { return }
+        var hist = partials.removeFirst()
+        for p in partials {
+            for i in 0..<65536 { hist[i] += p[i] }
+        }
+        let innerCount = innerH * innerW * ch
         let want = UInt64(Double(innerCount) * 0.001)
         var acc: UInt64 = 0
         var at: UInt16 = 0
