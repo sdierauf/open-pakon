@@ -459,7 +459,7 @@ public enum Oklab {
         let cosSim = (lab.a * 0.6427876 + lab.b * 0.7660444) / c
         let wHue = smoothstepRange(0.91, 0.98, cosSim)
         let wC = smoothstepRange(0.018, 0.045, c) * (1.0 - smoothstepRange(0.16, 0.24, c))
-        let wL = smoothstepRange(0.26, 0.44, lab.L) * (1.0 - smoothstepRange(0.80, 0.92, lab.L))
+        let wL = smoothstepRange(0.18, 0.34, lab.L) * (1.0 - smoothstepRange(0.88, 0.96, lab.L))
         return wHue * wC * wL
     }
 
