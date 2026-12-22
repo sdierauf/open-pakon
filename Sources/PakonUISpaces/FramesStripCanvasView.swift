@@ -107,7 +107,6 @@ struct FrameOverlayView: View, Equatable {
                 }
             }
             .frame(width: 12, height: sideHandleH)
-            .offset(x: -6, y: sideHandleY)
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
@@ -124,6 +123,7 @@ struct FrameOverlayView: View, Equatable {
                         onDragEnded(.resizeLeft)
                     }
             )
+            .offset(x: -6, y: sideHandleY)
 
             // Right resize edge handle (r1) — straddles frame border with resize cursor
             ZStack {
@@ -139,7 +139,6 @@ struct FrameOverlayView: View, Equatable {
                 }
             }
             .frame(width: 12, height: sideHandleH)
-            .offset(x: max(0, boxW - 6), y: sideHandleY)
             .contentShape(Rectangle())
             .onContinuousHover { phase in
                 switch phase {
@@ -156,6 +155,7 @@ struct FrameOverlayView: View, Equatable {
                         onDragEnded(.resizeRight)
                     }
             )
+            .offset(x: max(0, boxW - 6), y: sideHandleY)
         }
         .frame(width: boxW, height: boxH)
         .padding(.leading, x0)
