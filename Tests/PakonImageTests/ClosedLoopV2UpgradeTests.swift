@@ -432,9 +432,8 @@ struct ClosedLoopV2UpgradeTests {
     @Test("Blue sky at gamut edge does not kill saturation on muted midtones")
     func blueSkyAtGamutEdgeDoesNotKillSaturation() {
         var samples: [ClosedLoopSolver.SamplePixel] = []
-        // 30% bright cyan-blue sky near sRGB gamut edge (clips at epsilon 1e-3 / 0.015 under sat=1,
-        // while staying within the epsilon 0.03 severe-clip rail).
-        let sky = SIMD3<Float>(0.15, 0.70, 0.92)
+        // 30% bright cyan-blue sky right at sRGB gamut edge (real harsh Ektar sky)
+        let sky = SIMD3<Float>(0.01, 0.72, 0.94)
         for _ in 0..<30 {
             samples.append(ClosedLoopSolver.SamplePixel(
                 srgb: sky,

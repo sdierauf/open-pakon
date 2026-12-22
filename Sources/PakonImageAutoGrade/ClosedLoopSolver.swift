@@ -929,7 +929,7 @@ public enum ClosedLoopSolver {
             baseLabs.append((lab: base, skinWeight: px.skinWeight, skyWeight: px.skyWeight, baseInGamut: inGamut, includeChroma: inc))
         }
 
-        let totalCount = Double(max(1, baseLabs.count))
+        let skyCount = max(1, baseLabs.count - nonSkyCount)
         var preSatChromas: [Float] = []
         preSatChromas.reserveCapacity(baseLabs.count)
         for item in baseLabs where item.includeChroma {
@@ -965,6 +965,7 @@ public enum ClosedLoopSolver {
             chromas.reserveCapacity(baseLabs.count)
             var newNonSkyClipCount = 0
             var severeClipCount = 0
+            var skyBlowoutCount = 0
 
             for item in baseLabs {
                 let satLab = s != 0
@@ -974,11 +975,15 @@ public enum ClosedLoopSolver {
                     chromas.append(satLab.chroma)
                 }
                 let lin = Oklab.oklabToLinear(satLab)
-                if item.skyWeight < 0.5 && item.baseInGamut && !Oklab.isInSrgbGamut(lin, epsilon: 0.015) {
+                let isNonSky = item.skyWeight < 0.5
+                if isNonSky && item.baseInGamut && !Oklab.isInSrgbGamut(lin, epsilon: 0.015) {
                     newNonSkyClipCount += 1
                 }
-                if !Oklab.isInSrgbGamut(lin, epsilon: 0.03) {
+                if isNonSky && !Oklab.isInSrgbGamut(lin, epsilon: 0.03) {
                     severeClipCount += 1
+                }
+                if !isNonSky && !Oklab.isInSrgbGamut(lin, epsilon: 0.08) {
+                    skyBlowoutCount += 1
                 }
             }
 
@@ -987,7 +992,8 @@ public enum ClosedLoopSolver {
             let c85 = percentile(chromas, pct: 85.0)
             let eC = Double(c85 - target.targetChroma85)
             let newNonSkyClipFrac = Double(newNonSkyClipCount) / Double(max(1, nonSkyCount))
-            let severeClipFrac = Double(severeClipCount) / totalCount
+            let severeClipFrac = Double(severeClipCount) / Double(max(1, nonSkyCount))
+            let skyBlowoutFrac = Double(skyBlowoutCount) / Double(skyCount)
             let clipMetric = newNonSkyClipFrac + 0.5 * severeClipFrac
             if clipMetric + 1e-9 < minClipFrac
                 || (abs(clipMetric - minClipFrac) <= 1e-9 && abs(s) < abs(minClipSat)) {
@@ -1001,7 +1007,7 @@ public enum ClosedLoopSolver {
                 continue
             }
             let reg = 0.0028 * Double((s - effPref) * (s - effPref))
-            let score = 14.0 * eC * eC + 0.30 * newNonSkyClipFrac + 0.12 * severeClipFrac + reg
+            let score = 14.0 * eC * eC + 0.30 * newNonSkyClipFrac + 0.12 * severeClipFrac + 0.04 * skyBlowoutFrac + reg
             if score + 1e-9 < bestScore {
                 bestScore = score
                 bestSat = s
