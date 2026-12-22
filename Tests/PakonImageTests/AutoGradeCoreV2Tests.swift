@@ -872,5 +872,18 @@ import PakonImage
         let satShadowSol = ClosedLoopSolver.solve(samples: satShadowSamples, initial: AutoGrade.Result(), target: satShadowTarget).result
         #expect(satShadowSol.blacks <= 0, "Saturated dark shadow pixel must not trigger black lift (got Bk=\(satShadowSol.blacks))")
         #expect(satShadowSol.darks <= 0, "Saturated dark shadow pixel must not trigger dark lift (got D=\(satShadowSol.darks))")
+
+        // 4. Thin black border / dust speck (origP02 = 0.002, y05 = 12) on .standard / .brightCloudOrSnow
+        // must NOT pull blkSrgb below 0.012 or crush blacks excessively.
+        let dustSpeckStandard = AutoGrade.FrameStats(
+            y01: 0, y02: 0.5, y05: 12, y10: 24, y25: 48, y50: 128, y75: 178, y90: 215, y95: 230, y98: 242, y99: 248,
+            darkFrac: 0.14
+        )
+        #expect(AutoGrade.understandScene(dustSpeckStandard).kind == .standard)
+        let dustRes = AutoGrade.solveV2(
+            frames: [AutoGrade.FrameInputV2(index: 0, stats: dustSpeckStandard, semantic: noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+        ).results[0]!.result
+        #expect(dustRes.blacks >= -15, "Dust speck y02=0.5 with y05=12 must not crush blacks (got Bk=\(dustRes.blacks))")
     }
 }

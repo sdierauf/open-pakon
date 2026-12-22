@@ -648,12 +648,17 @@ struct LabDirectorTests {
             #expect(refined.redDelta != 0 || refined.greenDelta != 0 || refined.blueDelta != 0)
         }
 
-        // Explicit clipping (>= 5% hi or >= 12% sh) preserves tone adjustments even without tone words in prompt
+        // Explicit highlight clipping (>= 8%) preserves highlight tone adjustments even without tone words,
+        // while STILL dropping unrequested darks/blacks/brightness/contrast nudges.
         var clippedCtx = ctx
-        clippedCtx.highlightClipPct = 6.0
+        clippedCtx.highlightClipPct = 9.0
         let keptForClip = LabDirectorTools.refineDirectiveForPrompt(drifted, prompt: "slightly less magenta", context: clippedCtx)
         #expect(keptForClip.lightsDelta == -12)
-        #expect(keptForClip.brightnessDelta == -10)
+        #expect(keptForClip.whitesDelta == -5)
+        #expect(keptForClip.brightnessDelta == 0)
+        #expect(keptForClip.contrastDelta == 0)
+        #expect(keptForClip.darksDelta == 0)
+        #expect(keptForClip.blacksDelta == 0)
     }
 
     @Test func directFrameOnGreyRollZeroesAllColorSaturationAndCrossoverDeltas() async {
@@ -722,10 +727,41 @@ struct LabDirectorTests {
             #expect(fixed.blacksDelta < 0, "Expected negative blacksDelta for '\(prompt)', got \(fixed.blacksDelta)")
         }
 
-        // Explicit open shadows / matte blacks requests are STILL honored
+        // Explicit open shadows / matte blacks requests are STILL honored;
+        // conflicting negative blacksDelta and unrequested negative lightsDelta are suppressed on "open shadows".
+        let openWithConflict = AutoGrade.DirectorRollDirective(
+            summary: "Open shadows",
+            lightsDelta: -20,
+            darksDelta: 45,
+            blacksDelta: -15
+        )
+        let openCleaned = LabDirectorTools.refineDirectiveForPrompt(openWithConflict, prompt: "open shadows", context: ctx)
+        #expect(openCleaned.darksDelta == 45)
+        #expect(openCleaned.blacksDelta == 0)
+        #expect(openCleaned.lightsDelta == 0)
         let openRes = LabDirectorTools.refineDirectiveForPrompt(liftedAI, prompt: "open shadows and matte blacks", context: ctx)
         #expect(openRes.darksDelta == 45)
         #expect(openRes.blacksDelta == 30)
+
+        // Negated phrases in asksOpenShadows & asksDeeperContrastOrBlacks must return false
+        for negatedOpen in ["don't open shadows", "fix the lifted shadows", "remove the faded look", "avoid lifted blacks"] {
+            #expect(!LabDirectorTools.asksOpenShadows(negatedOpen), "Expected asksOpenShadows=false for '\(negatedOpen)'")
+        }
+        for negatedDeep in ["not too dramatic", "less dramatic", "not punchy"] {
+            #expect(!LabDirectorTools.asksDeeperContrastOrBlacks(negatedDeep), "Expected asksDeeperContrastOrBlacks=false for '\(negatedDeep)'")
+        }
+
+        // Forced blacksDelta = -25 is suppressed on genuinely crushed frames
+        var crushedDeeperCtx = ctx
+        crushedDeeperCtx.medianY02 = 1
+        crushedDeeperCtx.shadowClipPct = 15
+        let noCrush = LabDirectorTools.refineDirectiveForPrompt(
+            AutoGrade.DirectorRollDirective(summary: "Even contrast"),
+            prompt: "even contrast",
+            context: crushedDeeperCtx
+        )
+        #expect(noCrush.blacksDelta == 0)
+        #expect(noCrush.contrastDelta == 25)
 
         // Deterministic parser recognizes "even contrast" and "milky shadows", and balances "open shadows" at +45
         let detEven = LabDirector.parseDeterministicDirective(prompt: "even contrast", context: ctx)
@@ -735,12 +771,24 @@ struct LabDirectorTests {
         let detOpen = LabDirector.parseDeterministicDirective(prompt: "open shadows", context: ctx)
         #expect(detOpen.darksDelta == 45)
 
-        // Tone diagnosis accurately labels lifted blacks vs well-anchored vs crushed
-        #expect(LabDirectorTools.describeLiveTone(ctx).contains("well-anchored"))
+        // Tone diagnosis accurately labels lifted blacks, well-anchored, deep shadows (not dead code!), and crushed
+        var anchoredCtx = ctx
+        anchoredCtx.medianY02 = 7
+        anchoredCtx.shadowClipPct = 1.0
+        let anchoredDiag = LabDirectorTools.describeLiveTone(anchoredCtx)
+        #expect(anchoredDiag.contains("well-anchored"))
+        #expect(!anchoredDiag.contains("do NOT lift"))
+
         var liftedCtx = ctx
-        liftedCtx.medianY02 = 18
+        liftedCtx.medianY02 = 12
         liftedCtx.medianSpan = 200
         #expect(LabDirectorTools.describeLiveTone(liftedCtx).contains("lifted/milky"))
+
+        var deepCtx = ctx
+        deepCtx.medianY02 = 0
+        deepCtx.shadowClipPct = 9.5
+        #expect(LabDirectorTools.describeLiveTone(deepCtx).contains("deep shadows"))
+
         var crushedCtx = ctx
         crushedCtx.medianY02 = 1
         crushedCtx.shadowClipPct = 15

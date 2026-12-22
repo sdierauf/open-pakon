@@ -1255,10 +1255,18 @@ struct CoreModernizationTests {
         #expect(nbTel.shClipPct == 0.0)
         #expect(abs(nbTel.y02 - 4.0) < 1.0)
 
-        // 2. Solid RGB(1,1,1) counts as genuinely clipped.
+        // 2. Solid RGB(1,1,1) counts as genuinely clipped; RGB(251,251,251) is NOT hiClip under >= 253 threshold.
         let trueBlack = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 48, r: 1, g: 1, b: 1)))
         let tbTel = try #require(RollManager.measureLiveFrameTelemetry(from: [trueBlack]))
         #expect(tbTel.shClipPct > 99.0)
+
+        let brightSky = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 48, r: 251, g: 251, b: 251)))
+        let bsTel = try #require(RollManager.measureLiveFrameTelemetry(from: [brightSky]))
+        #expect(bsTel.hiClipPct == 0.0)
+
+        let blownWhite = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 48, r: 254, g: 254, b: 254)))
+        let bwTel = try #require(RollManager.measureLiveFrameTelemetry(from: [blownWhite]))
+        #expect(bwTel.hiClipPct > 99.0)
 
         // 3. Linear ramp 0..255 yields accurate ordered y02/y25/y50/y98 percentiles.
         var ramp = ImageU8(rows: 48, cols: 64, channels: 3)

@@ -630,19 +630,18 @@ public enum LabDirectorTools {
     }
 
     public static func describeLiveTone(_ context: AutoGrade.RollContextPacket) -> String {
+        let y02 = Int(context.medianY02.rounded())
+        let span = Int(context.medianSpan.rounded())
         if context.medianY02 <= 2.0 && context.shadowClipPct >= 10.0 {
-            return "genuinely crushed shadows (y02=\(Int(context.medianY02.rounded())), shClip=\(String(format: "%.1f", context.shadowClipPct))%)"
+            return "genuinely crushed shadows (y02=\(y02), shClip=\(String(format: "%.1f", context.shadowClipPct))%)"
         }
-        if context.medianY02 >= 14.0 && context.medianSpan < 225.0 {
-            return "lifted/milky blacks with compressed contrast (y02=\(Int(context.medianY02.rounded())), span=\(Int(context.medianSpan.rounded()))) — deepen blacks/darks"
+        if context.medianY02 >= 10.0 {
+            return "lifted/milky blacks (y02=\(y02), span=\(span))"
         }
-        if context.medianY02 >= 14.0 {
-            return "lifted/milky blacks (y02=\(Int(context.medianY02.rounded()))) — do NOT lift shadows or blacks; consider lowering blacks"
+        if context.medianY02 >= 5.0 && context.shadowClipPct < 5.0 {
+            return "well-anchored dark-to-light range (y02=\(y02), span=\(span))"
         }
-        if context.medianY02 >= 5.0 || context.shadowClipPct < 10.0 {
-            return "well-anchored dark-to-light range — do NOT lift shadows or blacks"
-        }
-        return "deep shadows (y02=\(Int(context.medianY02.rounded())), span=\(Int(context.medianSpan.rounded())))"
+        return "deep shadows (y02=\(y02), span=\(span), shClip=\(String(format: "%.1f", context.shadowClipPct))%)"
     }
 
     public static func formatAdjustState(_ adjust: Adjust) -> String {
@@ -754,6 +753,18 @@ public enum LabDirectorTools {
         return phrases.contains { lower.contains($0) }
     }
 
+    private static func hasNegationPrefix(_ prefix: String) -> Bool {
+        var trimmed = prefix
+        if trimmed.hasSuffix("the ") {
+            trimmed = String(trimmed.dropLast(4))
+        }
+        let negativePrefixes = [
+            "too ", "fix ", "less ", "no ", "not ", "remove ", "reduce ",
+            "don't ", "dont ", "never ", "avoid ", "without ", "stop ",
+        ]
+        return negativePrefixes.contains(where: { trimmed.hasSuffix($0) })
+    }
+
     static func asksOpenShadows(_ lower: String) -> Bool {
         let phrases = [
             "open shadows", "open the shadows", "opened shadows",
@@ -766,12 +777,11 @@ public enum LabDirectorTools {
             "raised blacks", "raise blacks", "flat fade", "faded look",
             "lifted look", "fade the blacks",
         ]
-        // Avoid treating complaints ("too lifted", "fix lifted shadows", "milky shadows") as requests to lift.
-        let negativePrefixes = ["too ", "fix ", "less ", "no ", "not ", "remove ", "reduce "]
+        // Avoid treating complaints/negations ("don't open shadows", "fix the lifted shadows") as requests to lift.
         for phrase in phrases {
             if let range = lower.range(of: phrase) {
                 let prefix = String(lower[..<range.lowerBound])
-                if !negativePrefixes.contains(where: { prefix.hasSuffix($0) }) {
+                if !hasNegationPrefix(prefix) {
                     return true
                 }
             }
@@ -788,9 +798,23 @@ public enum LabDirectorTools {
             "punchier", "more contrast", "higher contrast", "boost contrast", "raise contrast",
             "snappier", "dramatic", "contrastier", "crunchy",
         ]
-        if phrases.contains(where: { lower.contains($0) }) { return true }
-        let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
-        return words.contains("punchy")
+        let complaintPhrases: Set<String> = [
+            "washed out", "too flat", "too washed out", "milky shadows", "too lifted", "fix lifted shadows",
+        ]
+        for phrase in phrases {
+            if let range = lower.range(of: phrase) {
+                let prefix = String(lower[..<range.lowerBound])
+                if complaintPhrases.contains(phrase) || !hasNegationPrefix(prefix) {
+                    return true
+                }
+            }
+        }
+        let tokens = lower.split { !$0.isLetter && !$0.isNumber }
+        if let idx = tokens.firstIndex(of: "punchy") {
+            let prev = idx > 0 ? "\(tokens[idx - 1]) " : ""
+            if !hasNegationPrefix(prev) { return true }
+        }
+        return false
     }
 
     private static func centerZeroSum(_ r: inout Int, _ g: inout Int, _ b: inout Int, limit: ClosedRange<Int>) {
@@ -869,14 +893,25 @@ public enum LabDirectorTools {
                     out.rationale.append("Dropped unrequested uniform tone deltas so exposure stays balanced.")
                 }
             }
-            if !droppedUniform && context.highlightClipPct < 5.0 && context.shadowClipPct < 12.0 {
+            if !droppedUniform {
                 var droppedSmall = false
-                if out.brightnessDelta != 0 && abs(out.brightnessDelta) <= 25 { out.brightnessDelta = 0; droppedSmall = true }
-                if out.lightsDelta != 0 && abs(out.lightsDelta) <= 25 { out.lightsDelta = 0; droppedSmall = true }
-                if out.darksDelta != 0 && abs(out.darksDelta) <= 25 { out.darksDelta = 0; droppedSmall = true }
-                if out.whitesDelta != 0 && abs(out.whitesDelta) <= 25 { out.whitesDelta = 0; droppedSmall = true }
-                if out.blacksDelta != 0 && abs(out.blacksDelta) <= 25 { out.blacksDelta = 0; droppedSmall = true }
-                if out.contrastDelta != 0 && abs(out.contrastDelta) <= 25 { out.contrastDelta = 0; droppedSmall = true }
+                let severeBothClips = context.highlightClipPct >= 8.0 && context.shadowClipPct >= 12.0
+                if context.highlightClipPct < 8.0 {
+                    if out.lightsDelta != 0 && abs(out.lightsDelta) <= 25 { out.lightsDelta = 0; droppedSmall = true }
+                    if out.whitesDelta != 0 && abs(out.whitesDelta) <= 25 { out.whitesDelta = 0; droppedSmall = true }
+                }
+                if !severeBothClips {
+                    if out.brightnessDelta != 0 && abs(out.brightnessDelta) <= 25 { out.brightnessDelta = 0; droppedSmall = true }
+                    if out.contrastDelta != 0 && abs(out.contrastDelta) <= 25 { out.contrastDelta = 0; droppedSmall = true }
+                }
+                if context.shadowClipPct < 12.0 {
+                    if out.darksDelta != 0 && abs(out.darksDelta) <= 25 { out.darksDelta = 0; droppedSmall = true }
+                    if out.blacksDelta != 0 && abs(out.blacksDelta) <= 25 { out.blacksDelta = 0; droppedSmall = true }
+                } else {
+                    // Even when shadows clip, never allow unrequested negative deepening nudges.
+                    if out.darksDelta < 0 && abs(out.darksDelta) <= 25 { out.darksDelta = 0; droppedSmall = true }
+                    if out.blacksDelta < 0 && abs(out.blacksDelta) <= 25 { out.blacksDelta = 0; droppedSmall = true }
+                }
                 if droppedSmall {
                     out.rationale.append("Dropped small unrequested tone nudges to preserve exposure.")
                 }
@@ -887,13 +922,22 @@ public enum LabDirectorTools {
         // or the frame is genuinely crushed.
         let openShadows = asksOpenShadows(lower)
         let deeperContrast = asksDeeperContrastOrBlacks(lower)
-        if !openShadows {
+        let askedHighlights = ["highlight", "lights", "bright", "clip", "blown", "recover", "shoulder"].contains { lower.contains($0) }
+        if openShadows && !deeperContrast {
+            var cleanedOpen = false
+            if out.blacksDelta < 0 { out.blacksDelta = 0; cleanedOpen = true }
+            if !askedHighlights && out.lightsDelta < 0 { out.lightsDelta = 0; cleanedOpen = true }
+            if cleanedOpen {
+                out.rationale.append("Preserved anchored blacks and highlights while opening shadows.")
+            }
+        } else if !openShadows {
             if deeperContrast {
                 var flipped = false
                 if out.darksDelta > 0 { out.darksDelta = -out.darksDelta; flipped = true }
                 if out.blacksDelta > 0 { out.blacksDelta = -out.blacksDelta; flipped = true }
                 if out.contrastDelta < 0 { out.contrastDelta = -out.contrastDelta; flipped = true }
-                if out.blacksDelta == 0 && (lower.contains("black") || lower.contains("washed out") || lower.contains("milky") || lower.contains("even contrast") || lower.contains("balanced contrast") || lower.contains("full dynamic range") || lower.contains("more depth") || lower.contains("too lifted") || lower.contains("fix lifted")) {
+                let canAnchorBlacks = context.medianY02 >= 4.0 && context.shadowClipPct < 10.0
+                if canAnchorBlacks && out.blacksDelta == 0 && (lower.contains("black") || lower.contains("washed out") || lower.contains("milky") || lower.contains("even contrast") || lower.contains("balanced contrast") || lower.contains("full dynamic range") || lower.contains("more depth") || lower.contains("too lifted") || lower.contains("fix lifted")) {
                     out.blacksDelta = -25
                 }
                 if out.contrastDelta == 0 && (lower.contains("contrast") || lower.contains("punch") || lower.contains("washed out") || lower.contains("flat") || lower.contains("full dynamic range") || lower.contains("more depth")) {
@@ -902,7 +946,7 @@ public enum LabDirectorTools {
                 if flipped {
                     out.rationale.append("Grounded shadows/blacks and kept contrast positive for requested depth.")
                 }
-            } else if context.medianY02 >= 5.0 || context.shadowClipPct < 10.0 {
+            } else if context.medianY02 >= 5.0 && context.shadowClipPct < 10.0 {
                 var clampedShadow = false
                 if out.darksDelta > 0 { out.darksDelta = 0; clampedShadow = true }
                 if out.blacksDelta > 0 { out.blacksDelta = 0; clampedShadow = true }

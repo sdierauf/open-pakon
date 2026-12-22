@@ -433,8 +433,8 @@ extension AutoGrade {
                 if origP98 > whtSrgb && (sc.kind == .backlitSilhouette || s.y02 < 24.0) {
                     whtSrgb = min(0.985, whtSrgb + (min(origP98, 0.985) - whtSrgb) * 0.75)
                 }
-                if origP02 < blkSrgb {
-                    blkSrgb = max(0.004, blkSrgb - (blkSrgb - max(origP02, 0.004)) * 0.85)
+                if origP02 < blkSrgb && s.y05 < 4.0 && (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow || s.y98 > 220.0) {
+                    blkSrgb = max(0.012, blkSrgb - (blkSrgb - max(origP02, 0.012)) * 0.80)
                 }
                 var hiSrgb = min(max((min(p.targetWhite, p.hiCeiling - 8.0) - 6.0) / 255.0, 0.72), 0.95)
                 let origP95 = min(max(s.y95 / 255.0, 0.0), 1.0)
@@ -577,7 +577,7 @@ extension AutoGrade {
                     contrastRegularization: Float(1.0 / max(framePhysics.contrastPriorScale, 0.7)),
                     contrastRange: flavorContrastRange,
                     lightsRange: effectiveGrey ? -220...180 : -55...40,
-                    darksRange: effectiveGrey ? -180...180 : -60...35,
+                    darksRange: effectiveGrey ? -180...180 : ((sc.kind == .backlitSilhouette && hasSkin) ? -60...45 : -60...35),
                     whitesRange: effectiveGrey ? -200...180 : -60...60,
                     blacksRange: effectiveGrey ? -200...160 : -85...15,
                     shadowCrossLimit: 25,

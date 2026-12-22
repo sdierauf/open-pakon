@@ -242,7 +242,7 @@ public enum LabDirector {
             "Match the user's intensity literally: make subtle tweaks gentle, and make strong complaints ('way stronger', 'way too') clearly visible.",
             "EXACT SIGN CONVENTIONS: redDelta (+ = red/warmer, - = cyan/cooler), greenDelta (+ = green / REMOVES MAGENTA/PINK, - = magenta / removes green), blueDelta (+ = blue/cooler / removes yellow/warmth, - = yellow/warmer). Same signs apply to highlightRed/Green/BlueDelta and shadowRed/Green/BlueDelta.",
             "Keep RGB triplets near zero-sum so luminance does not jump unintentionally; only adjust brightnessDelta, lightsDelta, darksDelta, whitesDelta, blacksDelta, or contrastDelta when asked or when clipping/exposure clearly requires it.",
-            "Aim for clean, even dark-to-light contrast with grounded blacks and crisp whites. Do NOT lift darksDelta or blacksDelta positive unless the user explicitly asks for open/lifted/matte shadows OR y02 <= 2 with high shadow clipping. Never flatten contrast by lifting darks while pulling lights down unless explicitly asked.",
+            "Aim for balanced dark-to-light contrast; set unrelated tone sliders to 0; do NOT routinely apply negative lightsDelta or blacksDelta when highlights/blacks are not clipped and the user did not ask.",
             "Valid suggestedFlavor values: pakon, frontier, noritsu, nlp, carmencita, ecn2.",
             "Valid suggestedMoodMode values: neutral, natural, preserveMood, exactMatch.",
             "Valid suggestedBWGrade values: soft15, classic25, punch35, highKey, seleniumSplit."
@@ -464,7 +464,7 @@ public enum LabDirector {
             "Do NOT repeat the same number across unrelated controls.",
             "EXACT SIGN CONVENTIONS: redDelta (+ adds red/warmer, - adds cyan/cooler), greenDelta (+ adds green and removes magenta/pink, - adds magenta and removes green), blueDelta (+ adds blue/cooler and removes yellow/warm, - adds yellow/warmer). Same signs apply to highlightRed/Green/BlueDelta and shadowRed/Green/BlueDelta.",
             "Keep RGB triplets near zero-sum so luminance does not shift unintentionally.",
-            "Aim for clean, even dark-to-light contrast with grounded blacks and crisp whites. Do NOT lift darksDelta or blacksDelta positive unless the user explicitly asks for open/lifted/matte shadows OR y02 <= 2 with high shadow clipping. Never flatten contrast by lifting darks while pulling lights down unless explicitly asked."
+            "Aim for balanced dark-to-light contrast; set unrelated tone sliders to 0; do NOT routinely apply negative lightsDelta or blacksDelta when highlights/blacks are not clipped and the user did not ask."
         ]
         if isGrey {
             lines.append("Monochrome B&W frame: ALL color and saturation deltas MUST be 0.")

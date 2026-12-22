@@ -1677,7 +1677,7 @@ extension RollManager {
                 let b = Double(buf[i * 4 + 2])
                 let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
                 lumas.append(y)
-                if r >= 250 || g >= 250 || b >= 250 { hiClip += 1 }
+                if r >= 253 || g >= 253 || b >= 253 { hiClip += 1 }
                 if r <= 2 && g <= 2 && b <= 2 { shClip += 1 }
                 if y >= 50 && y <= 200 {
                     midR += r; midG += g; midB += b; midN += 1
