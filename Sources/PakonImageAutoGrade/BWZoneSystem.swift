@@ -54,12 +54,11 @@ public struct BWZoneMetrics: Equatable, Hashable, Codable, Sendable {
             return BWZoneMetrics()
         }
 
-        let insetX = min(cols / 4, Int((Double(cols) * 0.06).rounded()))
-        let insetY = min(rows / 4, Int((Double(rows) * 0.06).rounded()))
-        let x0 = insetX
-        let x1 = max(x0 + 1, cols - insetX)
-        let y0 = insetY
-        let y1 = max(y0 + 1, rows - insetY)
+        let roi = AutoGrade.detectActiveROI(image: image)
+        let x0 = roi.x0
+        let x1 = roi.x1
+        let y0 = roi.y0
+        let y1 = roi.y1
         let strideStep = ((x1 - x0) * (y1 - y0) > 120_000) ? 2 : 1
 
         var hist = [Int](repeating: 0, count: 256)

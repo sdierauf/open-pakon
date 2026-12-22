@@ -180,13 +180,13 @@ public enum SlideAutoGrade {
             contrast = snapTo5(min(max(rawContrast, -35.0), 50.0), deadzone: 6.0, range: -35...50)
 
             // Conservative density (brightness) centered gently without blowing delicate slide highlights.
-            let targetMid: Double
-            switch scene.kind {
-            case .brightCloudOrSnow: targetMid = 162.0
-            case .backlitSilhouette: targetMid = 136.0
-            case .lowKeyShadow: targetMid = 104.0
-            case .flatHazy, .standard: targetMid = 132.0
-            }
+            let sumSpecial = scene.highKeyWeight + scene.backlitWeight + scene.lowKeyWeight
+            let wStd = max(0.0, 1.0 - sumSpecial)
+            let totalW = max(sumSpecial + wStd, 1e-9)
+            let targetMid = (162.0 * scene.highKeyWeight
+                + 136.0 * scene.backlitWeight
+                + 104.0 * scene.lowKeyWeight
+                + 132.0 * wStd) / totalW
             var rawBright = 1.6 * log10(targetMid / max(stats.y50, 20.0)) * 320.0 * toneDamp
             let highlightHeadroom = 1.6 * log10(242.0 / max(stats.y95, 28.0)) * 320.0
             rawBright = min(rawBright, highlightHeadroom + 8.0)

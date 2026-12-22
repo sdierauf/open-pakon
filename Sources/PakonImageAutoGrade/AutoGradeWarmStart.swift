@@ -144,60 +144,7 @@ extension AutoGrade {
     }
 
     public static func understandScene(_ s: FrameStats) -> SceneProfile {
-        let span = max(24.0, s.y98 - s.y02)
-        let isCloudOrSnow = (s.brightNeutralFrac >= 0.30 && s.y50 >= 155.0 && s.y75 >= 172.0 && s.y95 >= 180.0)
-            || (s.brightNeutralFrac >= 0.20 && s.y50 >= 134.0 && s.y75 >= 158.0 && s.y95 >= 178.0 && (s.skyCoolFrac >= 0.12 || s.darkFrac >= 0.10))
-        if isCloudOrSnow {
-            return SceneProfile(
-                kind: .brightCloudOrSnow,
-                targetMidOffset: 56.0,
-                targetSpanOffset: -20.0,
-                contrastScale: 0.45,
-                maxContrastCap: 85.0,
-                lightsOffset: 55.0,
-                darksOffset: (s.darkFrac >= 0.10 || s.y02 <= 12.0) ? -35.0 : -15.0
-            )
-        }
-        let isBacklit = (s.upperHalfMeanY - s.lowerHalfMeanY >= 75.0)
-            && s.darkFrac >= 0.30
-            && s.y25 <= 38.0
-            && s.y95 >= 215.0
-        if isBacklit {
-            return SceneProfile(
-                kind: .backlitSilhouette,
-                targetMidOffset: 8.0,
-                targetSpanOffset: -4.0,
-                contrastScale: 0.78,
-                maxContrastCap: 135.0,
-                lightsOffset: -20.0,
-                darksOffset: 25.0
-            )
-        }
-        let isLowKey = s.y50 < 82.0 && s.darkFrac >= 0.36
-        if isLowKey {
-            return SceneProfile(
-                kind: .lowKeyShadow,
-                targetMidOffset: -40.0,
-                targetSpanOffset: -4.0,
-                contrastScale: 0.80,
-                maxContrastCap: 145.0,
-                lightsOffset: 10.0,
-                darksOffset: 5.0
-            )
-        }
-        let isFlatHazy = span < 165.0 && s.darkFrac < 0.08
-        if isFlatHazy {
-            return SceneProfile(
-                kind: .flatHazy,
-                targetMidOffset: 0.0,
-                targetSpanOffset: 0.0,
-                contrastScale: 0.92,
-                maxContrastCap: nil,
-                lightsOffset: 25.0,
-                darksOffset: -45.0
-            )
-        }
-        return SceneProfile(kind: .standard)
+        return analyzeScene(s)
     }
 
     static func histogramPercentile(_ hist: [Int], total: Int, pct: Double) -> Double {
@@ -324,12 +271,11 @@ extension AutoGrade {
             return FrameStats()
         }
 
-        let insetX = min(cols / 4, Int((Double(cols) * 0.06).rounded()))
-        let insetY = min(rows / 4, Int((Double(rows) * 0.06).rounded()))
-        let x0 = insetX
-        let x1 = max(x0 + 1, cols - insetX)
-        let y0 = insetY
-        let y1 = max(y0 + 1, rows - insetY)
+        let roi = detectActiveROI(image: image)
+        let x0 = roi.x0
+        let x1 = roi.x1
+        let y0 = roi.y0
+        let y1 = roi.y1
         let roiW = x1 - x0
         let roiH = y1 - y0
         let strideStep = (roiW * roiH > 120_000) ? 2 : 1
@@ -757,21 +703,34 @@ extension AutoGrade {
             } else {
                 spanStretch = 0.0
             }
-            var rawC: Double
-            switch sc.kind {
-            case .brightCloudOrSnow:
-                rawC = p.baseContrastBoost * sc.contrastScale + spanStretch * 0.35
-            case .backlitSilhouette:
-                rawC = p.baseContrastBoost * sc.contrastScale
-            case .lowKeyShadow:
-                rawC = p.baseContrastBoost * sc.contrastScale + spanStretch * 0.50
-            case .flatHazy:
-                rawC = p.baseContrastBoost + spanStretch * sc.contrastScale
-            case .standard:
-                rawC = p.baseContrastBoost + spanStretch
+            let sumSpecial = sc.highKeyWeight + sc.backlitWeight + sc.lowKeyWeight + sc.flatHazyWeight
+            let wStd = max(0.0, 1.0 - sumSpecial)
+            let totalW = max(sumSpecial + wStd, 1e-9)
+            let bHK = sc.highKeyWeight / totalW
+            let bBL = sc.backlitWeight / totalW
+            let bLK = sc.lowKeyWeight / totalW
+            let bFH = sc.flatHazyWeight / totalW
+            let bStd = wStd / totalW
+
+            var rawC = 0.0
+            if bHK > 1e-6 {
+                rawC += bHK * (p.baseContrastBoost * sc.contrastScale + spanStretch * 0.35)
+            }
+            if bBL > 1e-6 {
+                rawC += bBL * (p.baseContrastBoost * sc.contrastScale)
+            }
+            if bLK > 1e-6 {
+                rawC += bLK * (p.baseContrastBoost * sc.contrastScale + spanStretch * 0.50)
+            }
+            if bFH > 1e-6 {
+                rawC += bFH * (p.baseContrastBoost + spanStretch * sc.contrastScale)
+            }
+            if bStd > 1e-6 {
+                var cStd = p.baseContrastBoost + spanStretch
                 if s.y02 <= 2.0 && s.y98 >= 254.0 {
-                    rawC = min(rawC, p.baseContrastBoost * 0.5)
+                    cStd = min(cStd, p.baseContrastBoost * 0.5)
                 }
+                rawC += bStd * cStd
             }
             let cap = min(maxContrast, sc.maxContrastCap ?? maxContrast)
             rawContrasts[i] = min(max(rawC, -120.0), cap)
@@ -782,7 +741,7 @@ extension AutoGrade {
         for i in 0..<n {
             let sc = scenes[i]
             let cap = min(maxContrast, sc.maxContrastCap ?? maxContrast)
-            let poolW = (sc.kind == .brightCloudOrSnow || sc.kind == .backlitSilhouette) ? 0.15 : 0.38
+            let poolW = 0.38 - 0.23 * max(sc.highKeyWeight, sc.backlitWeight)
             let effC = (n > 1) ? (poolW * pooledC + (1.0 - poolW) * rawContrasts[i]) : rawContrasts[i]
             solvedContrasts[i] = snapTo5(min(effC, cap), deadzone: 8.0, range: -120...Int32(cap))
         }
@@ -808,50 +767,66 @@ extension AutoGrade {
             estY95s[i] = estY95
             estY98s[i] = estY98
 
-            var rawB: Double
-            var lights: Double
-            var darks: Double
+            let sumSpecial = sc.highKeyWeight + sc.backlitWeight + sc.lowKeyWeight + sc.flatHazyWeight
+            let wStd = max(0.0, 1.0 - sumSpecial)
+            let totalW = max(sumSpecial + wStd, 1e-9)
+            let bHK = sc.highKeyWeight / totalW
+            let bBL = sc.backlitWeight / totalW
+            let bLK = sc.lowKeyWeight / totalW
+            let bFH = sc.flatHazyWeight / totalW
+            let bStd = wStd / totalW
 
-            switch sc.kind {
-            case .brightCloudOrSnow:
+            var rawB = 0.0
+            var lights = 0.0
+            var darks = 0.0
+
+            if bHK > 1e-6 {
                 // Lift bright neutral clouds/snow toward targetWhite instead of crushing midtones to 135.
                 let bWhite = 2.2 * log10((p.targetWhite - 6.0) / max(estY95, 24.0)) * p.brightGain
                 let cloudMass = 0.55 * estMid + 0.45 * estY75
                 let bMid = 2.2 * log10((p.targetMid + 48.0) / max(cloudMass, 24.0)) * p.brightGain
-                rawB = 0.65 * bWhite + 0.35 * bMid
+                var rB = 0.65 * bWhite + 0.35 * bMid
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY98, 24.0)) * p.brightGain + 15.0
-                rawB = min(max(min(rawB, maxSafeB), -60.0), 200.0)
+                rB = min(max(min(rB, maxSafeB), -60.0), 200.0)
+                let lHK: Double
                 if estY95 < p.targetWhite - 8.0 {
-                    lights = max(25.0, (p.targetWhite - estY95) * 1.4)
+                    lHK = max(25.0, (p.targetWhite - estY95) * 1.4)
                 } else if estY95 > p.targetWhite + 4.0 || estY98 > 246.0 {
-                    lights = -(max(0.0, estY95 - p.targetWhite) * 2.0 + max(0.0, estY98 - 245.0) * 2.5)
+                    lHK = -(max(0.0, estY95 - p.targetWhite) * 2.0 + max(0.0, estY98 - 245.0) * 2.5)
                 } else {
-                    lights = 15.0
+                    lHK = 15.0
                 }
-                darks = p.darksBias + sc.darksOffset
+                let dHK = p.darksBias + sc.darksOffset
+                rawB += bHK * rB
+                lights += bHK * lHK
+                darks += bHK * dHK
+            }
 
-            case .backlitSilhouette:
+            if bBL > 1e-6 {
                 let targetBacklit = min(p.targetMid + sc.targetMidOffset, estMid + 22.0)
-                rawB = 2.2 * log10(targetBacklit / max(estMid, 20.0)) * p.brightGain
+                var rB = 2.2 * log10(targetBacklit / max(estMid, 20.0)) * p.brightGain
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain
-                rawB = min(max(min(rawB, maxSafeB), -80.0), 180.0)
-                lights = p.lightsBias + sc.lightsOffset
-                darks = p.darksBias + sc.darksOffset
+                rB = min(max(min(rB, maxSafeB), -80.0), 180.0)
+                rawB += bBL * rB
+                lights += bBL * (p.lightsBias + sc.lightsOffset)
+                darks += bBL * (p.darksBias + sc.darksOffset)
+            }
 
-            case .lowKeyShadow:
+            if bLK > 1e-6 {
                 let targetLow = min(p.targetMid + sc.targetMidOffset, estMid + 14.0)
-                rawB = 2.2 * log10(targetLow / max(estMid, 18.0)) * p.brightGain
+                var rB = 2.2 * log10(targetLow / max(estMid, 18.0)) * p.brightGain
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 35.0
-                rawB = min(max(min(rawB, maxSafeB), -100.0), 120.0)
+                rB = min(max(min(rB, maxSafeB), -100.0), 120.0)
                 let lkHiAdj = estY95 >= 225.0 ? -min(45.0, (estY95 - 225.0) * 1.2) : sc.lightsOffset
-                lights = p.lightsBias + lkHiAdj
-                darks = p.darksBias + sc.darksOffset
+                rawB += bLK * rB
+                lights += bLK * (p.lightsBias + lkHiAdj)
+                darks += bLK * (p.darksBias + sc.darksOffset)
+            }
 
-            case .flatHazy:
+            if bFH > 1e-6 || bStd > 1e-6 {
                 let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
-                rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
+                let baseB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 22.0
-                rawB = min(max(min(rawB, maxSafeB), -140.0), 200.0)
                 let hiAdj: Double
                 if estY95 > p.targetWhite + 6.0 || estY98 > 249.0 {
                     hiAdj = -(max(0.0, estY95 - (p.targetWhite + 6.0)) * 1.3 + max(0.0, estY98 - 249.0) * 1.6)
@@ -860,49 +835,41 @@ extension AutoGrade {
                 } else {
                     hiAdj = 0.0
                 }
-                let shAdj: Double
-                if estY02 > p.targetBlack + 4.0 {
-                    shAdj = -min(65.0, (estY02 - (p.targetBlack + 2.0)) * 2.0)
-                } else if estY02 <= 2.0 && s.y05 <= 5.0 && s.y25 < 32.0 {
-                    shAdj = min(15.0, (32.0 - s.y25) * 0.6)
-                } else {
-                    shAdj = -25.0
+                if bFH > 1e-6 {
+                    let rB = min(max(min(baseB, maxSafeB), -140.0), 200.0)
+                    let shAdj: Double
+                    if estY02 > p.targetBlack + 4.0 {
+                        shAdj = -min(65.0, (estY02 - (p.targetBlack + 2.0)) * 2.0)
+                    } else if estY02 <= 2.0 && s.y05 <= 5.0 && s.y25 < 32.0 {
+                        shAdj = min(15.0, (32.0 - s.y25) * 0.6)
+                    } else {
+                        shAdj = -25.0
+                    }
+                    rawB += bFH * rB
+                    lights += bFH * (p.lightsBias + hiAdj)
+                    darks += bFH * (p.darksBias + shAdj)
                 }
-                lights = p.lightsBias + hiAdj
-                darks = p.darksBias + shAdj
-
-            case .standard:
-                let sceneMid = 0.65 * estMid + 0.35 * ((estY02 + estY98) * 0.5)
-                rawB = 2.2 * log10(p.targetMid / max(sceneMid, 16.0)) * p.brightGain
-                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 22.0
-                if rawB > maxSafeB {
-                    rawB = maxSafeB
+                if bStd > 1e-6 {
+                    var rB = min(baseB, maxSafeB)
+                    if s.y99 >= 253.0 && estMid > 175.0 {
+                        rB = min(rB, -20.0)
+                    }
+                    if rB < 0.0 && estY02 < 14.0 {
+                        rB *= 0.45
+                    }
+                    rB = min(max(rB, -180.0), 240.0)
+                    let shAdj: Double
+                    if estY02 > p.targetBlack + 4.0 {
+                        shAdj = -min(65.0, (estY02 - (p.targetBlack + 2.0)) * 2.0)
+                    } else if estY02 <= 2.0 && s.y05 <= 5.0 && s.y25 < 32.0 {
+                        shAdj = min(15.0, (32.0 - s.y25) * 0.6)
+                    } else {
+                        shAdj = 0.0
+                    }
+                    rawB += bStd * rB
+                    lights += bStd * (p.lightsBias + hiAdj)
+                    darks += bStd * (p.darksBias + shAdj)
                 }
-                if s.y99 >= 253.0 && estMid > 175.0 {
-                    rawB = min(rawB, -20.0)
-                }
-                if rawB < 0.0 && estY02 < 14.0 {
-                    rawB *= 0.45
-                }
-                rawB = min(max(rawB, -180.0), 240.0)
-                let hiAdj: Double
-                if estY95 > p.targetWhite + 6.0 || estY98 > 249.0 {
-                    hiAdj = -(max(0.0, estY95 - (p.targetWhite + 6.0)) * 1.3 + max(0.0, estY98 - 249.0) * 1.6)
-                } else if estY95 < 212.0 {
-                    hiAdj = min(50.0, (218.0 - estY95) * 1.0)
-                } else {
-                    hiAdj = 0.0
-                }
-                let shAdj: Double
-                if estY02 > p.targetBlack + 4.0 {
-                    shAdj = -min(65.0, (estY02 - (p.targetBlack + 2.0)) * 2.0)
-                } else if estY02 <= 2.0 && s.y05 <= 5.0 && s.y25 < 32.0 {
-                    shAdj = min(15.0, (32.0 - s.y25) * 0.6)
-                } else {
-                    shAdj = 0.0
-                }
-                lights = p.lightsBias + hiAdj
-                darks = p.darksBias + shAdj
             }
 
             rawBrights[i] = rawB
@@ -983,7 +950,7 @@ extension AutoGrade {
             }
 
             let effC = solvedContrasts[i]
-            let bPoolW = (sc.kind == .brightCloudOrSnow || sc.kind == .backlitSilhouette) ? 0.10 : 0.30
+            let bPoolW = 0.30 - 0.20 * max(sc.highKeyWeight, sc.backlitWeight)
             let effB = (n > 1) ? (bPoolW * pooledB + (1.0 - bPoolW) * rawBrights[i]) : rawBrights[i]
             let brightness = snapTo5(effB, deadzone: 8.0, range: -180...240)
             let lights = snapTo5(rawLights[i], deadzone: 6.0, range: -220...180)
@@ -994,69 +961,98 @@ extension AutoGrade {
             let postY95 = min(max(estY95s[i] + Double(brightness) * 0.16, 2.0), 255.0)
             let postY02 = min(max(estY02s[i] + Double(brightness) * 0.08, 1.0), 254.0)
 
-            let rawWhite: Double
-            let rawBlack: Double
-            switch sc.kind {
-            case .brightCloudOrSnow:
+            let sumSpecial = sc.highKeyWeight + sc.backlitWeight + sc.lowKeyWeight + sc.flatHazyWeight
+            let wStd = max(0.0, 1.0 - sumSpecial)
+            let totalW = max(sumSpecial + wStd, 1e-9)
+            let bHK = sc.highKeyWeight / totalW
+            let bBL = sc.backlitWeight / totalW
+            let bLK = sc.lowKeyWeight / totalW
+            let bFH = sc.flatHazyWeight / totalW
+            let bStd = wStd / totalW
+
+            var rawWhite = 0.0
+            var rawBlack = 0.0
+            if bHK > 1e-6 {
+                let wHK: Double
                 if postY98 < p.targetWhite + 2.0 {
-                    rawWhite = p.whitesBias + min(110.0, (p.targetWhite + 5.0 - postY98) * 2.2)
+                    wHK = p.whitesBias + min(110.0, (p.targetWhite + 5.0 - postY98) * 2.2)
                 } else if postY98 > 247.0 {
-                    rawWhite = p.whitesBias - min(110.0, (postY98 - 245.0) * 7.5)
+                    wHK = p.whitesBias - min(110.0, (postY98 - 245.0) * 7.5)
                 } else {
-                    rawWhite = p.whitesBias + 10.0
+                    wHK = p.whitesBias + 10.0
                 }
+                let blHK: Double
                 if postY02 > p.targetBlack + 4.0 {
-                    rawBlack = p.blacksBias - min(110.0, (postY02 - p.targetBlack) * 3.2)
+                    blHK = p.blacksBias - min(110.0, (postY02 - p.targetBlack) * 3.2)
                 } else if s.darkFrac >= 0.10 || postY02 <= 12.0 {
-                    rawBlack = p.blacksBias - 15.0
+                    blHK = p.blacksBias - 15.0
                 } else {
-                    rawBlack = p.blacksBias
+                    blHK = p.blacksBias
                 }
-            case .backlitSilhouette:
+                rawWhite += bHK * wHK
+                rawBlack += bHK * blHK
+            }
+            if bBL > 1e-6 {
+                let wBL: Double
                 if postY98 > 244.0 {
-                    rawWhite = p.whitesBias - min(90.0, max(10.0, (postY98 - 238.0) * 4.5))
+                    wBL = p.whitesBias - min(90.0, max(10.0, (postY98 - 238.0) * 4.5))
                 } else if postY98 < p.targetWhite - 2.0 {
-                    rawWhite = p.whitesBias + min(65.0, (p.targetWhite - postY98) * 1.6)
+                    wBL = p.whitesBias + min(65.0, (p.targetWhite - postY98) * 1.6)
                 } else {
-                    rawWhite = p.whitesBias
+                    wBL = p.whitesBias
                 }
+                let blBL: Double
                 if postY02 > p.targetBlack + 3.0 {
-                    rawBlack = p.blacksBias - min(90.0, (postY02 - p.targetBlack) * 3.2)
+                    blBL = p.blacksBias - min(90.0, (postY02 - p.targetBlack) * 3.2)
                 } else if postY02 < 2.0 && s.y05 < 5.0 {
-                    rawBlack = p.blacksBias + min(15.0, (4.0 - postY02) * 5.0)
+                    blBL = p.blacksBias + min(15.0, (4.0 - postY02) * 5.0)
                 } else {
-                    rawBlack = p.blacksBias
+                    blBL = p.blacksBias
                 }
-            case .lowKeyShadow:
+                rawWhite += bBL * wBL
+                rawBlack += bBL * blBL
+            }
+            if bLK > 1e-6 {
+                let wLK: Double
                 if postY98 > 246.0 {
-                    rawWhite = p.whitesBias - min(100.0, (postY98 - 244.0) * 6.0)
+                    wLK = p.whitesBias - min(100.0, (postY98 - 244.0) * 6.0)
                 } else if postY98 < 220.0 {
-                    rawWhite = p.whitesBias + min(65.0, (224.0 - postY98) * 1.2)
+                    wLK = p.whitesBias + min(65.0, (224.0 - postY98) * 1.2)
                 } else {
-                    rawWhite = p.whitesBias
+                    wLK = p.whitesBias
                 }
+                let blLK: Double
                 if postY02 > p.targetBlack + 4.0 {
-                    rawBlack = p.blacksBias - min(95.0, (postY02 - p.targetBlack) * 3.0)
+                    blLK = p.blacksBias - min(95.0, (postY02 - p.targetBlack) * 3.0)
                 } else if (postY02 < 2.0 && s.y05 < 5.0) || (postY98 < 200.0 && postY02 <= 2.5) {
-                    rawBlack = p.blacksBias + min(15.0, (4.0 - postY02) * 4.5)
+                    blLK = p.blacksBias + min(15.0, (4.0 - postY02) * 4.5)
                 } else {
-                    rawBlack = p.blacksBias
+                    blLK = p.blacksBias
                 }
-            case .flatHazy, .standard:
+                rawWhite += bLK * wLK
+                rawBlack += bLK * blLK
+            }
+            let bBase = bFH + bStd
+            if bBase > 1e-6 {
+                let wBase: Double
                 if postY98 > 248.0 || postY95 > p.targetWhite + 8.0 {
-                    rawWhite = p.whitesBias - min(130.0, max(0.0, postY98 - 246.0) * 5.5 + max(0.0, postY95 - (p.targetWhite + 6.0)) * 1.4)
+                    wBase = p.whitesBias - min(130.0, max(0.0, postY98 - 246.0) * 5.5 + max(0.0, postY95 - (p.targetWhite + 6.0)) * 1.4)
                 } else if postY98 < p.targetWhite - 2.0 {
-                    rawWhite = p.whitesBias + min(115.0, (p.targetWhite + 3.0 - postY98) * 2.2)
+                    wBase = p.whitesBias + min(115.0, (p.targetWhite + 3.0 - postY98) * 2.2)
                 } else {
-                    rawWhite = p.whitesBias
+                    wBase = p.whitesBias
                 }
+                let blBase: Double
                 if postY02 > p.targetBlack + 2.0 {
-                    rawBlack = p.blacksBias - min(135.0, (postY02 - p.targetBlack) * 4.0)
+                    blBase = p.blacksBias - min(135.0, (postY02 - p.targetBlack) * 4.0)
                 } else if postY02 < 2.0 && s.y05 < 5.0 {
-                    rawBlack = p.blacksBias + min(20.0, (4.0 - postY02) * 5.0)
+                    blBase = p.blacksBias + min(20.0, (4.0 - postY02) * 5.0)
                 } else {
-                    rawBlack = p.blacksBias + (sc.kind == .flatHazy ? -25.0 : 0.0)
+                    let fhRatio = bFH / bBase
+                    blBase = p.blacksBias - 25.0 * fhRatio
                 }
+                rawWhite += bBase * wBase
+                rawBlack += bBase * blBase
             }
             let whites = snapTo5(min(max(rawWhite, -180.0), 150.0), deadzone: 6.0, range: -180...150)
             let blacks = snapTo5(min(max(rawBlack, -180.0), 140.0), deadzone: 6.0, range: -180...140)

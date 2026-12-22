@@ -223,12 +223,11 @@ public enum ColorConstancy {
             return estimate(from: stats ?? AutoGrade.FrameStats())
         }
 
-        let insetX = min(cols / 4, Int((Double(cols) * 0.06).rounded()))
-        let insetY = min(rows / 4, Int((Double(rows) * 0.06).rounded()))
-        let x0 = insetX
-        let x1 = max(x0 + 2, cols - insetX)
-        let y0 = insetY
-        let y1 = max(y0 + 2, rows - insetY)
+        let roi = AutoGrade.detectActiveROI(image: image)
+        let x0 = min(roi.x0, cols - 2)
+        let x1 = min(cols, max(x0 + 2, roi.x1))
+        let y0 = min(roi.y0, rows - 2)
+        let y1 = min(rows, max(y0 + 2, roi.y1))
         let roiW = x1 - x0
         let roiH = y1 - y0
         let step = (roiW * roiH > 80_000) ? 2 : 1
