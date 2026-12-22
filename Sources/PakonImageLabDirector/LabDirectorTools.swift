@@ -848,9 +848,8 @@ public enum LabDirectorTools {
         }
 
         // 1b. Guard against 3B model mode-collapse and unrequested small tone drift.
-        let words = Set(
-            lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
-        )
+        let wordList = lower.split { !$0.isLetter && !$0.isNumber }.map(String.init)
+        let words = Set(wordList)
         let exactToneWords: Set<String> = [
             "bright", "brighter", "brightest", "brighten",
             "dark", "darker", "darkest", "darken", "darks",
@@ -922,7 +921,26 @@ public enum LabDirectorTools {
         // or the frame is genuinely crushed.
         let openShadows = asksOpenShadows(lower)
         let deeperContrast = asksDeeperContrastOrBlacks(lower)
-        let askedHighlights = ["highlight", "lights", "bright", "clip", "blown", "recover", "shoulder"].contains { lower.contains($0) }
+        let highlightWords: Set<String> = [
+            "highlight", "highlights", "light", "lights", "sky", "skies",
+            "cloud", "clouds", "clip", "clipped", "clipping",
+            "bright", "brighter", "blown", "overexposed", "shoulder",
+        ]
+        let askedHighlights = !words.isDisjoint(with: highlightWords)
+        let exposureWords: Set<String> = [
+            "exposure", "expose", "exposed", "overexposed", "underexposed",
+            "overexpose", "underexpose", "brightness", "brighter", "brighten",
+            "darker", "darken", "dim", "dimmer", "density", "dense",
+        ]
+        let shadowScopeWords: Set<String> = ["shadow", "shadows", "black", "blacks", "dark", "darks"]
+        let askedExposure = wordList.indices.contains { i in
+            let w = wordList[i]
+            guard exposureWords.contains(w) else { return false }
+            if (w == "darker" || w == "darken"), i + 1 < wordList.count, shadowScopeWords.contains(wordList[i + 1]) {
+                return false
+            }
+            return true
+        }
         if openShadows && !deeperContrast {
             var cleanedOpen = false
             if out.blacksDelta < 0 { out.blacksDelta = 0; cleanedOpen = true }
@@ -936,6 +954,15 @@ public enum LabDirectorTools {
                 if out.darksDelta > 0 { out.darksDelta = -out.darksDelta; flipped = true }
                 if out.blacksDelta > 0 { out.blacksDelta = -out.blacksDelta; flipped = true }
                 if out.contrastDelta < 0 { out.contrastDelta = -out.contrastDelta; flipped = true }
+                var clampedBrightOrLight = false
+                if !askedExposure && context.highlightClipPct < 8.0 && out.brightnessDelta < 0 {
+                    out.brightnessDelta = 0
+                    clampedBrightOrLight = true
+                }
+                if !askedHighlights && context.highlightClipPct < 8.0 && out.lightsDelta < 0 {
+                    out.lightsDelta = 0
+                    clampedBrightOrLight = true
+                }
                 let canAnchorBlacks = context.medianY02 >= 4.0 && context.shadowClipPct < 10.0
                 if canAnchorBlacks && out.blacksDelta == 0 && (lower.contains("black") || lower.contains("washed out") || lower.contains("milky") || lower.contains("even contrast") || lower.contains("balanced contrast") || lower.contains("full dynamic range") || lower.contains("more depth") || lower.contains("too lifted") || lower.contains("fix lifted")) {
                     out.blacksDelta = -25
@@ -945,6 +972,9 @@ public enum LabDirectorTools {
                 }
                 if flipped {
                     out.rationale.append("Grounded shadows/blacks and kept contrast positive for requested depth.")
+                }
+                if clampedBrightOrLight {
+                    out.rationale.append("Preserved overall exposure and highlights while deepening shadows/contrast.")
                 }
             } else if context.medianY02 >= 5.0 && context.shadowClipPct < 10.0 {
                 var clampedShadow = false

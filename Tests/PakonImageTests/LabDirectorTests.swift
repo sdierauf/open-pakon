@@ -794,4 +794,54 @@ struct LabDirectorTests {
         crushedCtx.shadowClipPct = 15
         #expect(LabDirectorTools.describeLiveTone(crushedCtx).contains("crushed"))
     }
+
+    @Test func deeperBlacksSuppressesUnrequestedExposureAndHighlightCrashes() {
+        var ctx = sampleColorContext()
+        ctx.medianY02 = 12
+        ctx.medianY25 = 48
+        ctx.medianY50 = 132
+        ctx.medianY98 = 240
+        ctx.medianSpan = 228
+        ctx.highlightClipPct = 0.5
+        ctx.shadowClipPct = 0.2
+        ctx.hasLivePreviewTelemetry = true
+
+        let extremeAI = AutoGrade.DirectorRollDirective(
+            summary: "Deeper blacks",
+            brightnessDelta: -100,
+            contrastDelta: 20,
+            lightsDelta: -50,
+            darksDelta: -30,
+            blacksDelta: -15
+        )
+
+        // Blacks-only prompt with low highlight clipping suppresses Br=-100 and L=-50 while keeping D/Bk/C intact.
+        let blacksOnly = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks", context: ctx)
+        #expect(blacksOnly.brightnessDelta == 0)
+        #expect(blacksOnly.lightsDelta == 0)
+        #expect(blacksOnly.darksDelta == -30)
+        #expect(blacksOnly.blacksDelta == -15)
+        #expect(blacksOnly.contrastDelta == 20)
+
+        // Explicit "darker exposure, protect highlights" still allows negative brightnessDelta and lightsDelta.
+        let explicitExposure = LabDirectorTools.refineDirectiveForPrompt(
+            extremeAI,
+            prompt: "deeper blacks, darker exposure, protect highlights",
+            context: ctx
+        )
+        #expect(explicitExposure.brightnessDelta == -100)
+        #expect(explicitExposure.lightsDelta == -50)
+
+        // High highlight clipping (>= 8%) also allows negative brightnessDelta and lightsDelta.
+        var clippedCtx = ctx
+        clippedCtx.highlightClipPct = 9.0
+        let clipped = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks", context: clippedCtx)
+        #expect(clipped.brightnessDelta == -100)
+        #expect(clipped.lightsDelta == -50)
+
+        // "darker shadows" is scoped to shadows, not global exposure.
+        let darkerShadows = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks, darker shadows", context: ctx)
+        #expect(darkerShadows.brightnessDelta == 0)
+        #expect(darkerShadows.lightsDelta == 0)
+    }
 }
