@@ -1,5 +1,8 @@
 import Foundation
 import Combine
+#if canImport(OSLog)
+import OSLog
+#endif
 import PakonProto
 import PakonScan
 import PakonImage
@@ -179,10 +182,19 @@ public final class AppState: ObservableObject {
 
     private var cancellables: Set<AnyCancellable> = []
     private let workQueue = DispatchQueue(label: "pakon.app.work", qos: .utility)
+    private let diagnosticsQueue = DispatchQueue(label: "pakon.app.diagnostics", qos: .background)
     private var lastListedWorkDir: URL?
     private var lastListedExportDir: URL?
+    private var lastWorkDirScanAt: Date?
+    private var workDirScanInFlight: Bool = false
+    internal private(set) var workDirScanCount: Int = 0
     private var workDirListingGen: UInt64 = 0
     private var eepromSummaryGen: UInt64 = 0
+
+    #if canImport(OSLog)
+    @available(macOS 12.0, *)
+    private static let signposter = OSSignposter(subsystem: "com.openpakon.app", category: "startup")
+    #endif
 
     public init(
         paths: AppPaths = .live(),
@@ -206,7 +218,19 @@ public final class AppState: ObservableObject {
             Self.syncScanLogger(level: loaded.parsedLogLevel)
         }
 
-        self.scanner = ScannerManager(paths: paths, settingsController: controller, transport: transport, audioCuePlayer: audioCuePlayer)
+        self.scanner = ScannerManager(
+            paths: paths,
+            transport: transport,
+            initialFilm: loaded.filmKind,
+            initialIr: loaded.lastIce,
+            audioCuePlayer: audioCuePlayer,
+            audioCuesEnabledProvider: { controller.settings.audioCuesEnabled },
+            workDirProvider: { controller.settings.resolvedWorkDir },
+            onFirmwareLoadRecorded: { rec in
+                controller.appendFirmwareLoad(rec)
+            },
+            loadArchivesSynchronously: false
+        )
         self.roll = RollManager(paths: paths, settingsStore: store, settingsController: controller)
         self.spaceBarState = SpaceBarState()
         self.commandMenu = CommandMenuStore()
@@ -355,6 +379,19 @@ public final class AppState: ObservableObject {
             self?.refreshWorkDirListingsAsync()
         }
 
+        #if canImport(OSLog)
+        let bootstrapState: OSSignpostIntervalState?
+        if #available(macOS 12.0, *) {
+            bootstrapState = Self.signposter.beginInterval("ColdLaunchBootstrap")
+        } else {
+            bootstrapState = nil
+        }
+        defer {
+            if #available(macOS 12.0, *), let bootstrapState {
+                Self.signposter.endInterval("ColdLaunchBootstrap", bootstrapState)
+            }
+        }
+        #endif
         logStartupDiagnosticsAsync()
         refreshWorkDirListingsAsync()
     }
@@ -377,7 +414,20 @@ public final class AppState: ObservableObject {
         let paths = self.paths
         let workDir = self.settings.resolvedWorkDir
         let logLevelName = self.settings.parsedLogLevel.name
-        workQueue.async { [weak self] in
+        diagnosticsQueue.async { [weak self] in
+            #if canImport(OSLog)
+            let diagState: OSSignpostIntervalState?
+            if #available(macOS 12.0, *) {
+                diagState = Self.signposter.beginInterval("StartupDiagnostics")
+            } else {
+                diagState = nil
+            }
+            defer {
+                if #available(macOS 12.0, *), let diagState {
+                    Self.signposter.endInterval("StartupDiagnostics", diagState)
+                }
+            }
+            #endif
             let fm = FileManager.default
             let pi = ProcessInfo.processInfo
             let metalName = MetalEngine.shared?.device.name ?? "CPU fallback (Metal unavailable)"
@@ -535,6 +585,8 @@ public final class AppState: ObservableObject {
         let exportDir = loadedSettings.resolvedExportDir
         lastListedWorkDir = workDir.standardizedFileURL
         lastListedExportDir = exportDir.standardizedFileURL
+        workDirScanInFlight = false
+        workDirScanCount &+= 1
         let snap = WorkDirIndexStore.scan(
             workDir: workDir,
             exportDir: exportDir,
@@ -543,24 +595,38 @@ public final class AppState: ObservableObject {
             resourceRoot: paths.resourceRoot,
             sidecarStore: roll.sidecarStore
         )
+        lastWorkDirScanAt = Date()
         workDirExists = snap.workDirExists
         recentRaws = snap.recentRaws
         recentOrders = snap.recentOrders
         calCacheBytes = snap.calCacheBytes
     }
 
-    public func refreshWorkDirListingsAsync() {
-        workDirListingGen &+= 1
-        let gen = workDirListingGen
+    public func refreshWorkDirListingsAsync(force: Bool = true) {
         let loadedSettings = settingsController.settings
         let workDir = loadedSettings.resolvedWorkDir
         let exportDir = loadedSettings.resolvedExportDir
+        let workStd = workDir.standardizedFileURL
+        let exportStd = exportDir.standardizedFileURL
+        let sameDirs = (lastListedWorkDir == workStd && lastListedExportDir == exportStd)
+        if !force && sameDirs {
+            if workDirScanInFlight {
+                return
+            }
+            if let last = lastWorkDirScanAt, Date().timeIntervalSince(last) < 1.0 {
+                return
+            }
+        }
+        workDirListingGen &+= 1
+        let gen = workDirListingGen
         let calCacheDir = paths.calCacheDir
         let eepromDir = paths.eepromDir
         let resourceRoot = paths.resourceRoot
         let sidecarStore = roll.sidecarStore
-        lastListedWorkDir = workDir.standardizedFileURL
-        lastListedExportDir = exportDir.standardizedFileURL
+        lastListedWorkDir = workStd
+        lastListedExportDir = exportStd
+        workDirScanInFlight = true
+        workDirScanCount &+= 1
         workQueue.async { [weak self] in
             let snap = WorkDirIndexStore.scan(
                 workDir: workDir,
@@ -572,6 +638,8 @@ public final class AppState: ObservableObject {
             )
             Task { @MainActor [weak self] in
                 guard let self, self.workDirListingGen == gen else { return }
+                self.workDirScanInFlight = false
+                self.lastWorkDirScanAt = Date()
                 if self.workDirExists != snap.workDirExists {
                     self.workDirExists = snap.workDirExists
                 }

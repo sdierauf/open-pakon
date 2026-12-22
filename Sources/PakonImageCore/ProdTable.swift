@@ -26,6 +26,10 @@ public struct ProdTable: Sendable {
     }
 
     public static func read(url: URL) -> ProdTable {
+        ResourceTableCache.shared.prodTable(at: url)
+    }
+
+    static func readUncached(url: URL) -> ProdTable {
         guard let data = try? Data(contentsOf: url) else { return ProdTable() }
         let latin = String(data: data, encoding: .isoLatin1) ?? String(decoding: data, as: UTF8.self)
         return parse(latin)

@@ -538,7 +538,8 @@ public final class ScannerManager: ObservableObject {
         audioCuePlayer: AudioCuePlaying = NoopAudioCuePlayer(),
         audioCuesEnabledProvider: (@MainActor () -> Bool)? = nil,
         workDirProvider: (@MainActor () -> URL)? = nil,
-        onFirmwareLoadRecorded: (@Sendable (FirmwareLoadRecord) -> Void)? = nil
+        onFirmwareLoadRecorded: (@Sendable (FirmwareLoadRecord) -> Void)? = nil,
+        loadArchivesSynchronously: Bool = true
     ) {
         self.paths = paths
         self.transport = transport
@@ -548,7 +549,11 @@ public final class ScannerManager: ObservableObject {
         self.onFirmwareLoadRecorded = onFirmwareLoadRecorded
         self.scanFilm = initialFilm
         self.scanIr = (initialFilm == .bw) ? false : ((initialFilm == .bwc41) ? true : initialIr)
-        reloadArchives()
+        if loadArchivesSynchronously {
+            reloadArchives()
+        } else {
+            reloadArchivesAsync()
+        }
     }
 
     public func startMonitoring() {
@@ -579,8 +584,44 @@ public final class ScannerManager: ObservableObject {
     }
 
     public func reloadArchives() {
+        archiveReloadGen &+= 1
         eepromArchives = RollEnv.archives(in: paths.eepromDir)
         refreshCalibrationStatus()
+    }
+
+    public func reloadArchivesAsync() {
+        archiveReloadGen &+= 1
+        let gen = archiveReloadGen
+        let eepromDir = paths.eepromDir
+        let film = scanFilm
+        let ir = scanIr
+        let connectedSerial = connectedWarmSerial
+        let isWarmWithoutSerial = presence.isWarm && connectedSerial == nil
+        usbQueue.async { [weak self] in
+            let archives = RollEnv.archives(in: eepromDir)
+            let calStatus = Self.computeCalibrationStatus(
+                eepromRoot: eepromDir,
+                connectedSerial: connectedSerial,
+                isWarmWithoutSerial: isWarmWithoutSerial,
+                film: film,
+                ir: ir
+            )
+            Task { @MainActor [weak self] in
+                guard let self, self.archiveReloadGen == gen else { return }
+                if self.eepromArchives != archives {
+                    self.eepromArchives = archives
+                }
+                let currentWarmWithoutSerial = self.presence.isWarm && self.connectedWarmSerial == nil
+                if currentWarmWithoutSerial == isWarmWithoutSerial
+                    && self.scanFilm == film
+                    && self.scanIr == ir
+                    && self.connectedWarmSerial == connectedSerial {
+                    self.setCalibrationStatus(calStatus)
+                } else {
+                    self.refreshCalibrationStatus()
+                }
+            }
+        }
     }
 
     func setStatusText(_ text: String) {
@@ -602,42 +643,54 @@ public final class ScannerManager: ObservableObject {
         return nil
     }
 
-    public func refreshCalibrationStatus(film: FilmKind? = nil, base: UInt32 = 16, ir: Bool? = nil) {
+    nonisolated private static func computeCalibrationStatus(
+        eepromRoot: URL,
+        connectedSerial: UInt64?,
+        isWarmWithoutSerial: Bool,
+        film: FilmKind,
+        ir: Bool
+    ) -> CalibrationCacheStatus {
         let effectiveBase: UInt32 = 16
-        _ = base
-        let f = film ?? scanFilm
-        let useIr = ir ?? scanIr
-        if presence.isWarm && connectedWarmSerial == nil {
-            setCalibrationStatus(.unavailable)
-            return
+        if isWarmWithoutSerial {
+            return .unavailable
         }
-        guard let dir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: connectedWarmSerial),
+        guard let dir = RollEnv.findEepromDir(eepromRoot: eepromRoot, connectedSerial: connectedSerial),
               let eep = SessionOps.loadEepromArchive(dir) else {
-            setCalibrationStatus(.unavailable)
-            return
+            return .unavailable
         }
-        guard let url = CalCache.path(dir: dir, film: f, base: effectiveBase, ir: useIr),
+        guard let url = CalCache.path(dir: dir, film: film, base: effectiveBase, ir: ir),
               let rec = CalCache.load(
                   from: url,
                   serial: eep.serial,
                   offset: UInt32(eep.base(.b16).offset),
-                  film: f,
+                  film: film,
                   linePx: 0
               ) else {
-            setCalibrationStatus(.missing)
-            return
+            return .missing
         }
         let now = Int64(Date().timeIntervalSince1970)
         let action = CalCache.needed(now: now, when: rec.when, whenFull: rec.whenFull)
         let ageMinutes = max(0, Int((now - rec.when) / 60))
         switch action {
         case .reuse:
-            setCalibrationStatus(.cached(ageMinutes: ageMinutes, refreshDue: false))
+            return .cached(ageMinutes: ageMinutes, refreshDue: false)
         case .refresh:
-            setCalibrationStatus(.cached(ageMinutes: ageMinutes, refreshDue: true))
+            return .cached(ageMinutes: ageMinutes, refreshDue: true)
         case .full:
-            setCalibrationStatus(.missing)
+            return .missing
         }
+    }
+
+    public func refreshCalibrationStatus(film: FilmKind? = nil, base: UInt32 = 16, ir: Bool? = nil) {
+        _ = base
+        let status = Self.computeCalibrationStatus(
+            eepromRoot: paths.eepromDir,
+            connectedSerial: connectedWarmSerial,
+            isWarmWithoutSerial: presence.isWarm && connectedWarmSerial == nil,
+            film: film ?? scanFilm,
+            ir: ir ?? scanIr
+        )
+        setCalibrationStatus(status)
     }
 
     nonisolated public func appendLog(_ line: String) {
@@ -674,6 +727,7 @@ public final class ScannerManager: ObservableObject {
     }
 
     private var refreshGen: UInt64 = 0
+    private var archiveReloadGen: UInt64 = 0
     var pendingDeviceRefresh = false
 
     func finishOperationAndRefreshIfNeeded(forceRefresh: Bool = false) {

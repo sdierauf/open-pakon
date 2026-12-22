@@ -1,4 +1,7 @@
 import Foundation
+#if canImport(OSLog)
+import OSLog
+#endif
 import PakonImage
 import PakonSidecar
 
@@ -25,6 +28,45 @@ public struct WorkDirSnapshot: Sendable {
 /// Reads `.raw.json` sidecars through `SidecarStore.readSnapshot(for:)` so directory
 /// scans never race against concurrent `Sidecar.consolidate` or debounced edits writes.
 public enum WorkDirIndexStore {
+    #if canImport(OSLog)
+    @available(macOS 12.0, *)
+    private static let signposter = OSSignposter(subsystem: "com.openpakon.app", category: "workdir")
+    #endif
+
+    private static let planarRawExts: Set<String> = [
+        "raw", "tif", "tiff", "dng", "nef", "nrw", "arw", "srf", "sr2",
+        "cr2", "cr3", "crw", "raf", "orf", "rw2", "pef", "srw", "3fr",
+        "iiq", "erf", "kdc", "mef", "mos"
+    ]
+
+    private static func partitionSubdirRawFiles(in dir: URL) -> (planar: [URL], nonPlanarRaws: [URL]) {
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: dir,
+            includingPropertiesForKeys: [.isRegularFileKey],
+            options: [.skipsHiddenFiles]
+        ) else {
+            return ([], [])
+        }
+        var planar: [URL] = []
+        var nonPlanarRaws: [URL] = []
+        for u in items {
+            let isFile = (try? u.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) ?? false
+            guard isFile else { continue }
+            let ext = u.pathExtension.lowercased()
+            guard planarRawExts.contains(ext) else { continue }
+            let stemUpper = u.deletingPathExtension().lastPathComponent.uppercased()
+            guard !stemUpper.hasSuffix("_IR") else { continue }
+            if PlanarFolder.isPlanar(u) {
+                planar.append(u)
+            } else if ext == "raw" {
+                nonPlanarRaws.append(u)
+            }
+        }
+        planar.sort { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+        nonPlanarRaws.sort { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+        return (planar, nonPlanarRaws)
+    }
+
     public static func directNonPlanarRawFiles(in dir: URL) -> [URL] {
         let fm = FileManager.default
         guard let items = try? fm.contentsOfDirectory(
@@ -105,7 +147,18 @@ public enum WorkDirIndexStore {
         }
     }
 
-    private static func inspectRawSidecar(
+    static func dxCode(from snap: SidecarSnapshot) -> (Int32, Int32)? {
+        guard let dict = snap.dict(for: .dx) else { return nil }
+        func intVal(_ k: String) -> Int32? {
+            if let n = dict[k] as? NSNumber { return n.int32Value }
+            if let s = dict[k] as? String, let v = Int32(s) { return v }
+            return nil
+        }
+        guard let p = intVal("product"), let g = intVal("generation") else { return nil }
+        return (p, g)
+    }
+
+    static func inspectRawSidecar(
         _ url: URL,
         prodTable: ProdTable,
         sidecarStore: SidecarStore
@@ -121,7 +174,7 @@ public enum WorkDirIndexStore {
             if let editsOverride, !editsOverride.isEmpty {
                 return editsOverride
             }
-            guard let (prod, gen) = FilmMetadata.codeForRaw(url) else { return nil }
+            guard let (prod, gen) = dxCode(from: snap) else { return nil }
             return prodTable.lookup(product: prod, generation: gen)?.name
         }()
 
@@ -147,6 +200,19 @@ public enum WorkDirIndexStore {
         resourceRoot: URL,
         sidecarStore: SidecarStore
     ) -> WorkDirSnapshot {
+        #if canImport(OSLog)
+        let signpostState: OSSignpostIntervalState?
+        if #available(macOS 12.0, *) {
+            signpostState = signposter.beginInterval("WorkDirScan")
+        } else {
+            signpostState = nil
+        }
+        defer {
+            if #available(macOS 12.0, *), let signpostState {
+                signposter.endInterval("WorkDirScan", signpostState)
+            }
+        }
+        #endif
         let fm = FileManager.default
         var isWorkDir: ObjCBool = false
         let workDirExists = fm.fileExists(atPath: workDir.path, isDirectory: &isWorkDir) && isWorkDir.boolValue
@@ -185,7 +251,7 @@ public enum WorkDirIndexStore {
                     ))
                 } else if isDir, !WorkDirPaths.isSkippableWorkSubdir(u) {
                     let containerKey = u.resolvingSymlinksInPath().standardizedFileURL.path
-                    let planarFiles = PlanarFolder.planarFiles(in: u)
+                    let (planarFiles, nestedRaws) = partitionSubdirRawFiles(in: u)
                     if !planarFiles.isEmpty {
                         rollContainerDirs.insert(containerKey)
                         let orderInfo = inspectExportOrder(u)
@@ -210,7 +276,6 @@ public enum WorkDirIndexStore {
                         continue
                     }
 
-                    let nestedRaws = directNonPlanarRawFiles(in: u)
                     guard !nestedRaws.isEmpty else { continue }
                     rollContainerDirs.insert(containerKey)
                     let orderInfo = inspectExportOrder(u)
