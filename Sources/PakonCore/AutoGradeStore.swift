@@ -146,6 +146,8 @@ public final class AutoGradeStore: ObservableObject {
     @Published public var useLabDirector: Bool = true
     @Published public var enableLabLookDNA: Bool = false
     @Published public var personalTasteEnabled: Bool = true
+    @Published public var autoOrientOnAdjust: Bool = true
+    public var pendingAutoOrientOnAdjust: Bool = false
 
     @Published public var diagnoses: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
     @Published public var anchorFrames: Set<Int> = []
@@ -192,6 +194,7 @@ public final class AutoGradeStore: ObservableObject {
         self.useLabDirector = settings.autoGradeUseLabDirector
         self.enableLabLookDNA = settings.autoGradeEnableLabLookDNA
         self.personalTasteEnabled = settings.autoGradePersonalTasteEnabled
+        self.autoOrientOnAdjust = settings.autoOrientOnAdjust
         self.learnedTasteSummary = tasteStore.summary()
     }
 
@@ -218,6 +221,7 @@ public final class AutoGradeStore: ObservableObject {
         lastResults = [:]
         recordedTasteAdjusts = [:]
         recordedTasteSessionGen = nil
+        pendingAutoOrientOnAdjust = false
     }
 
     public func remapIndices(_ oldToNew: [Int: Int]) {

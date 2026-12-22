@@ -2348,4 +2348,70 @@ struct CoreModernizationTests {
         let idleSnap = rec.snapshot()
         #expect(idleSnap.contains { $0.index == 0 && $0.size == "big" })
     }
+
+    @MainActor
+    @Test("Auto-orient on enter Adjust: checks default non-skipped frames once, preserves manual edits, respects setting")
+    func autoOrientOnEnterAdjustBehavior() async throws {
+        // Legacy JSON without autoOrientOnAdjust defaults to true.
+        let decoded = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        #expect(decoded.autoOrientOnAdjust == true)
+
+        let (root, paths) = try makeTempPaths(prefix: "pakon-auto-orient-enter")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let services = AutoGradeServices(
+            autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(
+                quarterTurnsCW: 1,
+                confidence: 0.95,
+                reason: "Mock upright"
+            ))
+        )
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(paths: paths, settingsStore: store, autoGradeServices: services)
+        func waitUntil(_ condition: @MainActor () -> Bool, timeout: TimeInterval = 5.0) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 15_000_000)
+            }
+            return condition()
+        }
+        roll.film = .c41
+        let box0 = FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)
+        let box1 = FrameBox(r0: 70, c0: 0, r1: 134, c1: 64)
+        let box2 = FrameBox(r0: 140, c0: 0, r1: 204, c1: 64)
+        roll.boxes = [box0, box1, box2]
+        roll.frameEdits = [
+            FrameEdit(),                                        // eligible
+            FrameEdit(orient: Orient(rotate: 180)),             // already rotated -> preserve
+            FrameEdit(skip: true)                               // skipped -> leave alone
+        ]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.previewer = FakeRollPreviewer()
+
+        // 1. Disabled setting skips automatic pass
+        roll.setAutoGradeSettings(autoOrientOnAdjust: false, persist: false)
+        roll.autoOrientFramesOnEnterAdjust()
+        try? await Task.sleep(nanoseconds: 80_000_000)
+        #expect(roll.frameEdits[0].orient.rotate == 0)
+        #expect(roll.frameEdits[1].orient.rotate == 180)
+        #expect(roll.frameEdits[2].orient.rotate == 0)
+
+        // 2. Enabled setting rotates only default non-skipped frame
+        roll.setAutoGradeSettings(autoOrientOnAdjust: true, persist: false)
+        roll.autoOrientFramesOnEnterAdjust()
+        #expect(await waitUntil { roll.frameEdits[0].orient.rotate == 90 && roll.autoGrade.runtime.hasAutoOrientedBox(box0.id) })
+        #expect(roll.frameEdits[1].orient.rotate == 180)
+        #expect(roll.frameEdits[2].orient.rotate == 0)
+
+        // 3. Second pass on same boxes skips already-checked frame even if reset to 0°
+        roll.frameEdits[0].orient = Orient()
+        let box3 = FrameBox(r0: 210, c0: 0, r1: 274, c1: 64)
+        roll.boxes.append(box3)
+        roll.frameEdits.append(FrameEdit())
+        roll.autoOrientFramesOnEnterAdjust()
+        #expect(await waitUntil { roll.frameEdits[3].orient.rotate == 90 && roll.autoGrade.runtime.hasAutoOrientedBox(box3.id) })
+        #expect(roll.frameEdits[0].orient.rotate == 0)
+    }
 }

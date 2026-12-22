@@ -27,6 +27,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoGradeUseLabDirector: Bool
     public var autoGradeEnableLabLookDNA: Bool
     public var autoGradePersonalTasteEnabled: Bool
+    public var autoOrientOnAdjust: Bool
 
     public init(
         workDir: String = "",
@@ -50,7 +51,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoGradeUseVision: Bool = true,
         autoGradeUseLabDirector: Bool = true,
         autoGradeEnableLabLookDNA: Bool = false,
-        autoGradePersonalTasteEnabled: Bool = true
+        autoGradePersonalTasteEnabled: Bool = true,
+        autoOrientOnAdjust: Bool = true
     ) {
         self.workDir = workDir
         self.exportDir = exportDir
@@ -74,6 +76,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoGradeUseLabDirector = autoGradeUseLabDirector
         self.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
         self.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
+        self.autoOrientOnAdjust = autoOrientOnAdjust
     }
 
     public init(from decoder: Decoder) throws {
@@ -100,6 +103,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoGradeUseLabDirector = try c.decodeIfPresent(Bool.self, forKey: .autoGradeUseLabDirector) ?? true
         self.autoGradeEnableLabLookDNA = try c.decodeIfPresent(Bool.self, forKey: .autoGradeEnableLabLookDNA) ?? false
         self.autoGradePersonalTasteEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoGradePersonalTasteEnabled) ?? true
+        self.autoOrientOnAdjust = try c.decodeIfPresent(Bool.self, forKey: .autoOrientOnAdjust) ?? true
     }
 
     public var resolvedAutoGradeFlavor: AutoGrade.Flavor {

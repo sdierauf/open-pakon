@@ -84,6 +84,12 @@ public struct SpaceBarView: View {
                     let enabled = state.isSpaceAvailable(sp)
                     let busy = state.isSpaceBusy(sp)
                     let tabButton = Button {
+                        let prevSpace = app.space
+                        if prevSpace == .frames && sp == .adjust {
+                            app.roll.autoGrade.pendingAutoOrientOnAdjust = true
+                        } else if sp != .adjust {
+                            app.roll.autoGrade.pendingAutoOrientOnAdjust = false
+                        }
                         app.space = sp
                     } label: {
                         HStack(spacing: 5) {

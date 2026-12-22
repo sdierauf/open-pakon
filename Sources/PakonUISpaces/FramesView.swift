@@ -472,6 +472,7 @@ private enum FramesKeyRouter {
             if app.space == .frames {
                 app.space = .adjust
             }
+            roll.autoOrientFramesOnEnterAdjust()
         }
     }
 

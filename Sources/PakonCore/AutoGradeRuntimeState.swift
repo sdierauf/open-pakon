@@ -56,6 +56,7 @@ public final class AutoGradeRuntimeState: @unchecked Sendable {
     private let lock = NSLock()
     private var _ringAroundTargetIndex: Int?
     private var _labDirectorCache: CachedMetrics?
+    private var _autoOrientedBoxIDs: Set<UUID> = []
 
     public init(tasteStore: TasteProfileStore) {
         self.tasteStore = tasteStore
@@ -88,6 +89,19 @@ public final class AutoGradeRuntimeState: @unchecked Sendable {
         return found
     }
 
+    public func markAutoOrientedBoxes(_ ids: [UUID]) {
+        guard !ids.isEmpty else { return }
+        lock.lock()
+        _autoOrientedBoxIDs.formUnion(ids)
+        lock.unlock()
+    }
+
+    public func hasAutoOrientedBox(_ id: UUID) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _autoOrientedBoxIDs.contains(id)
+    }
+
     public func resetForNewSession() {
         _ = ringAroundGen.next()
         _ = labDirectorGen.next()
@@ -96,6 +110,7 @@ public final class AutoGradeRuntimeState: @unchecked Sendable {
         lock.lock()
         _ringAroundTargetIndex = nil
         _labDirectorCache = nil
+        _autoOrientedBoxIDs.removeAll()
         lock.unlock()
     }
 

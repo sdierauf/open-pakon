@@ -1314,11 +1314,39 @@ extension RollManager {
     }
 
     public func autoOrientSelectedFrames() {
-        guard !isBusy, let prev = previewer, !boxes.isEmpty else { return }
         let indices = selectedFrameIndices
             .filter { boxes.indices.contains($0) && $0 < frameEdits.count }
             .sorted()
+        runAutoOrient(for: indices, markChecked: true, emptyStatusText: nil)
+    }
+
+    public func autoOrientFramesOnEnterAdjust(force: Bool = false) {
+        guard autoGrade.autoOrientOnAdjust || force else { return }
+        guard !isBusy, previewer != nil, !boxes.isEmpty else { return }
+        let runtime = autoGrade.runtime
+        let defaultOrient = Orient()
+        let indices = boxes.indices.filter { idx in
+            guard frameEdits.indices.contains(idx) else { return false }
+            let edit = frameEdits[idx]
+            guard !edit.skip, edit.orient == defaultOrient else { return false }
+            return force || !runtime.hasAutoOrientedBox(boxes[idx].id)
+        }
         guard !indices.isEmpty else { return }
+        runAutoOrient(for: indices, markChecked: true, emptyStatusText: nil)
+    }
+
+    private func runAutoOrient(
+        for indices: [Int],
+        markChecked: Bool,
+        emptyStatusText: String?
+    ) {
+        guard !isBusy, let prev = previewer, !boxes.isEmpty else { return }
+        guard !indices.isEmpty else {
+            if let emptyStatusText {
+                autoGrade.statusText = emptyStatusText
+            }
+            return
+        }
 
         let sessionGen = rollSessionGen
         let runtime = autoGrade.runtime
@@ -1416,11 +1444,17 @@ extension RollManager {
                         }
                     }
 
+                    if markChecked {
+                        runtime.markAutoOrientedBoxes(items.map(\.expectedBox.id))
+                    }
+
                     let rotatedCount = self.applyOrientations(finalUpdates)
                     if rotatedCount > 0 {
                         self.autoGrade.statusText = "Auto-oriented \(rotatedCount) frame\(rotatedCount == 1 ? "" : "s")"
+                    } else if items.count == 1 {
+                        self.autoGrade.statusText = "Selected frame already upright"
                     } else {
-                        self.autoGrade.statusText = "Selected frames already upright"
+                        self.autoGrade.statusText = "All \(items.count) frames already upright"
                     }
                 }
             }
@@ -1497,6 +1531,7 @@ extension RollManager {
         useLabDirector: Bool? = nil,
         enableLabLookDNA: Bool? = nil,
         personalTasteEnabled: Bool? = nil,
+        autoOrientOnAdjust: Bool? = nil,
         persist: Bool = true
     ) {
         if let moodMode { autoGrade.moodMode = moodMode }
@@ -1505,6 +1540,7 @@ extension RollManager {
         if let useLabDirector { autoGrade.useLabDirector = useLabDirector }
         if let enableLabLookDNA { autoGrade.enableLabLookDNA = enableLabLookDNA }
         if let personalTasteEnabled { autoGrade.personalTasteEnabled = personalTasteEnabled }
+        if let autoOrientOnAdjust { autoGrade.autoOrientOnAdjust = autoOrientOnAdjust }
 
         if persist {
             settingsController.update(persist: true) { s in
@@ -1515,6 +1551,7 @@ extension RollManager {
                 s.autoGradeUseLabDirector = autoGrade.useLabDirector
                 s.autoGradeEnableLabLookDNA = autoGrade.enableLabLookDNA
                 s.autoGradePersonalTasteEnabled = autoGrade.personalTasteEnabled
+                s.autoOrientOnAdjust = autoGrade.autoOrientOnAdjust
             }
         }
 

@@ -622,6 +622,19 @@ public struct SettingsView: View {
                                 )
                             )
                             BrutalCheckbox(
+                                "Auto-Orient on Adjust",
+                                subtitle: "detect upright rotation when entering Adjust from Frames",
+                                isOn: Binding(
+                                    get: { app.settings.autoOrientOnAdjust },
+                                    set: { enabled in
+                                        app.settings.autoOrientOnAdjust = enabled
+                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
+                                        app.roll.setAutoGradeSettings(autoOrientOnAdjust: enabled, persist: false)
+                                        app.saveSettings()
+                                    }
+                                )
+                            )
+                            BrutalCheckbox(
                                 "Lab Director (Apple Intelligence)",
                                 subtitle: "natural-language roll direction (⌘L)",
                                 isOn: Binding(

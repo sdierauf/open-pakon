@@ -39,9 +39,17 @@ extension RollManager {
         guard let m = meta, !m.ribbon.path.isEmpty, !boxes.isEmpty, !isBusy else { return }
         let sig = currentPreviewSignature()
         if previewerSignature == sig && (previewer != nil || !adjustImages.isEmpty) {
+            if autoGrade.pendingAutoOrientOnAdjust {
+                autoGrade.pendingAutoOrientOnAdjust = false
+                autoOrientFramesOnEnterAdjust()
+            }
             return
         }
-        preparePreviewer()
+        let shouldAutoOrient = autoGrade.pendingAutoOrientOnAdjust
+        autoGrade.pendingAutoOrientOnAdjust = false
+        preparePreviewer(onReady: shouldAutoOrient ? { [weak self] in
+            self?.autoOrientFramesOnEnterAdjust()
+        } : nil)
     }
 
     public func preparePreviewer(onReady: (() -> Void)? = nil) {
