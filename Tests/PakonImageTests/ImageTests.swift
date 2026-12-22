@@ -4,6 +4,7 @@ import ImageIO
 import Testing
 import PakonTestFixtures
 @testable import PakonImage
+@testable import PakonImageDecode
 import PakonImageLive
 @testable import PakonProto
 @testable import PakonSidecar
@@ -1620,7 +1621,7 @@ struct ImageTests {
                         let oto = exif[kCGImagePropertyExifOffsetTimeOriginal as String] as? String
                         #expect(oto == FilmMetadata.exifOffset(expectedDate), "\(label) frame \(i) \(u.lastPathComponent) OffsetTimeOriginal=\(String(describing: oto))")
                     }
-                    if u != ff.rawURL && u != ff.jpegURL {
+                    if u != ff.rawURL {
                         let tiff = try #require(props[kCGImagePropertyTIFFDictionary as String] as? [String: Any], "missing TIFF dict for \(label) \(u.path) keys=\(props.keys.sorted())")
                         let dt = try #require(tiff[kCGImagePropertyTIFFDateTime as String] as? String)
                         #expect(dt == expectedExif, "\(label) frame \(i) \(u.lastPathComponent) DateTime=\(dt)")
@@ -2587,6 +2588,72 @@ struct ImageTests {
         #expect((upperMidOut.0 - upperMidOut.1) > (nearClipOut.0 - nearClipOut.1))
     }
 
+    @Test func applyZoneAdjustSoftHighlightRolloffAndParity() {
+        // 1. Saturated highlight under strong positive lights + whites stays < 4095 and preserves RPD chroma differences
+        let strongPos = Adjust(lights: 250, whites: 200).zoneAdjust
+        let satHi: (Float, Float, Float) = (3600, 2900, 2200)
+        let out = Colour.applyZoneAdjust(satHi, zone: strongPos)
+        #expect(out.0 < 4095.0 && out.1 < 4095.0 && out.2 < 4095.0)
+        #expect(out.0 > satHi.0)
+        #expect(abs((out.0 - out.1) - (3600.0 - 2900.0)) < 1e-3)
+        #expect(abs((out.1 - out.2) - (2900.0 - 2200.0)) < 1e-3)
+
+        // 2. Specular white under highlight color stays neutral instead of tinting cyan
+        let hiCol = Adjust(highlightRed: 80, highlightGreen: -40, highlightBlue: -40).zoneAdjust
+        let specOut = Colour.applyZoneAdjust((4095, 4095, 4095), zone: hiCol)
+        #expect(specOut.0 == 4095.0 && specOut.1 == 4095.0 && specOut.2 == 4095.0)
+
+        // 3. Oklab.applyZoneAdjustRPD matches Colour.applyZoneAdjust within 1e-4 on saturated highlights
+        let combined = Adjust(
+            lights: 250, whites: 200,
+            highlightRed: 80, highlightGreen: -40, highlightBlue: -40
+        ).zoneAdjust
+        for sample in [(3600.0 as Float, 2900.0 as Float, 2200.0 as Float), (3950.0, 3400.0, 2800.0)] {
+            for z in [strongPos, hiCol, combined] {
+                let lhs = Oklab.applyZoneAdjustRPD(sample, zone: z)
+                let rhs = Colour.applyZoneAdjust(sample, zone: z)
+                #expect(abs(lhs.0 - rhs.0) < 1e-4)
+                #expect(abs(lhs.1 - rhs.1) < 1e-4)
+                #expect(abs(lhs.2 - rhs.2) < 1e-4)
+            }
+        }
+    }
+
+    @Test(.enabled(if: MetalEngine.shared != nil))
+    func zoneAdjustSoftShoulderCpuGpuParity() throws {
+        _ = try #require(MetalEngine.shared)
+        let w = 800, h = 640 // >= 500_000 px to engage full-frame Metal paths
+        var data = [UInt16](repeating: 0, count: w * h * 3)
+        for y in 0..<h {
+            let by = (y / 16) * 200
+            for x in 0..<w {
+                let p = (y * w + x) * 3
+                let bx = (x / 16) * 220
+                let base = min(40000, 10000 + ((bx + by) % 26000))
+                data[p] = UInt16(base)
+                data[p + 1] = UInt16(min(60000, base + 4000))
+                data[p + 2] = UInt16(min(60000, base + 9000))
+            }
+        }
+        let rgb = ImageU16(rows: h, cols: w, channels: 3, data: data)
+        let lut = Colour.cachedC41Lut
+        let mat = Colour.psi24NegMatrixDefault()
+        let tblData = try PakonImageResources.loadData("rpd.srgb52.u8")
+        let table = try Table3D.fromU8(n: 52, bytes: tblData)
+        let adj = Adjust(
+            lights: 250, whites: 200,
+            highlightRed: 80, highlightGreen: -40, highlightBlue: -40
+        )
+
+        let cpu = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: adj, preferGPU: false)
+        let gpu = Colour.renderOemScp(rgb: rgb, matrix: mat, lut: lut, table: table, adj: adj, preferGPU: true)
+        var maxDiff = 0
+        for i in 0..<cpu.data.count {
+            maxDiff = max(maxDiff, abs(Int(cpu.data[i]) - Int(gpu.data[i])))
+        }
+        #expect(maxDiff <= 2, "Soft-shoulder zoneAdjust CPU/GPU maxDiff=\(maxDiff)")
+    }
+
     @Test(.enabled(if: MetalEngine.shared != nil))
     func zoneAdjustCpuGpuParity() throws {
         _ = try #require(MetalEngine.shared)
@@ -2849,5 +2916,241 @@ struct ImageTests {
             #expect(o >= prev)
             prev = o
         }
+    }
+
+    @Test func verticalIRLag0AlignmentInRegisterFusedAndOffsets() {
+        let width = 8
+        let rowSamples = width * 4
+        let lines = 24
+        var samples = [UInt16](repeating: 0, count: lines * rowSamples)
+        for y in 0..<lines {
+            let base = y * rowSamples
+            for x in 0..<width {
+                samples[base + 3 * x] = UInt16(1000 + y * 100)
+                samples[base + 3 * x + 1] = UInt16(2000 + y * 100)
+                samples[base + 3 * x + 2] = UInt16(3000 + y * 100)
+                // Encode exact raw row index into the IR lane
+                samples[base + 3 * width + x] = UInt16(5000 + y * 200)
+            }
+        }
+        let irGain = [Float](repeating: 1.0, count: width)
+        let irBias = [Float](repeating: 0.0, count: width)
+        let leads = Leads(g: 3, b: 1) // gm = lag0 = 3, glo = 0, outRows = 21
+        let lag0 = 3
+
+        let (rgb, irOpt) = samples.withUnsafeBufferPointer { buf in
+            Decode.registerFused(
+                samples: buf,
+                lines: lines,
+                rowSamples: rowSamples,
+                width: width,
+                marker: 0,
+                leads: leads,
+                flat: nil,
+                irGain: irGain,
+                irBias: irBias
+            )
+        }
+        guard let ir = irOpt else {
+            Issue.record("expected IR plane from registerFused")
+            return
+        }
+        #expect(rgb.rows == lines - 3)
+        #expect(ir.rows == lines - 3)
+        for i in 0..<ir.rows {
+            let expectedRawRow = lag0 + i
+            #expect(rgb[i, 0, 0] == UInt16(1000 + expectedRawRow * 100))
+            #expect(ir[i, 0] == UInt16(5000 + expectedRawRow * 200))
+        }
+
+        // Same invariant on registerOffsetsFused
+        let offsets = (0..<lines).map { $0 * rowSamples * 2 }
+        let rawData = samples.withUnsafeBytes { Data($0) }
+        let (rgbOff, irOffOpt) = rawData.withUnsafeBytes { bytes in
+            Decode.registerOffsetsFused(
+                rawBytes: bytes,
+                offsets: offsets,
+                width: width,
+                leads: leads,
+                flat: nil,
+                irGain: irGain,
+                irBias: irBias
+            )
+        }
+        guard let irOff = irOffOpt else {
+            Issue.record("expected IR plane from registerOffsetsFused")
+            return
+        }
+        #expect(rgbOff == rgb)
+        #expect(irOff == ir)
+    }
+
+    @Test func streamBuildProducesByteIdenticalNpy() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-stream-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+
+        let width = 16
+        let rowSamples = width * 4
+        let lines = 64
+        var samples = [UInt16](repeating: 0, count: lines * rowSamples)
+        for y in 0..<lines {
+            let base = y * rowSamples
+            for x in 0..<width {
+                let r = UInt16(8000 + ((y * 173 + x * 31) % 30000)) & ~1
+                let g = UInt16(9000 + ((y * 131 + x * 47) % 30000)) & ~1
+                let b = UInt16(10000 + ((y * 97 + x * 59) % 30000)) & ~1
+                samples[base + 3 * x] = (x == 0) ? (r | 1) : r
+                samples[base + 3 * x + 1] = g
+                samples[base + 3 * x + 2] = b
+                samples[base + 3 * width + x] = UInt16(15000 + ((y * 211 + x * 23) % 25000)) & ~1
+            }
+        }
+        let rawURL = dir.appendingPathComponent("roll.raw")
+        try samples.withUnsafeBytes { Data($0) }.write(to: rawURL)
+
+        let flatJson = FlatJson(
+            line_px: width,
+            px0: 0,
+            black_px: 0,
+            dark: [[Double]](repeating: [Double](repeating: 300.0, count: width), count: 3),
+            bright: [[Double]](repeating: [Double](repeating: 35000.0, count: width), count: 4),
+            row_samples: rowSamples,
+            ir_lane: true
+        )
+        let flatURL = rawURL.appendingPathExtension("flat.json")
+        try JSONEncoder().encode(flatJson).write(to: flatURL)
+
+        let opts = RibbonOptions(layout: RowLayout(rowSamples: rowSamples, irLane: true), noFlat: false)
+        let built = try RibbonBuilder.build(rawURL: rawURL, options: opts) { _, _ in }
+        let buildRibURL = dir.appendingPathComponent("build_ribbon.npy")
+        let buildIrURL = dir.appendingPathComponent("build_ir.npy")
+        try Npy.writeImageU16(buildRibURL, built.rgb)
+        if let ir = built.ir {
+            try Npy.writePlaneU16(buildIrURL, ir)
+        }
+
+        let streamRibURL = dir.appendingPathComponent("stream_ribbon.npy")
+        let streamIrURL = dir.appendingPathComponent("stream_ir.npy")
+        let streamNoiseURL = dir.appendingPathComponent("stream_noise.npy")
+        let streamed = try RibbonBuilder.streamBuild(
+            rawURL: rawURL,
+            options: opts,
+            ribbonFile: streamRibURL,
+            irFile: streamIrURL,
+            irNoiseFile: streamNoiseURL,
+            chunkRows: 7
+        ) { _, _ in }
+
+        #expect(streamed.rows == built.rgb.rows)
+        #expect(streamed.cols == built.rgb.cols)
+        #expect(streamed.hasIR == (built.ir != nil))
+        #expect(try Data(contentsOf: streamRibURL) == Data(contentsOf: buildRibURL))
+        #expect(try Data(contentsOf: streamIrURL) == Data(contentsOf: buildIrURL))
+        #expect(FileManager.default.fileExists(atPath: streamNoiseURL.path))
+    }
+
+    @Test func iceHealsInteriorWideTransportScratchAndKeepsBorderSuppressed() {
+        #expect(ICE.borderMargin(size: 100) == 8)
+        #expect(ICE.borderMargin(size: 2000) == 60)
+
+        let (h, w) = (80, 200)
+        var raw = ImageU16(rows: h, cols: w, channels: 3)
+        var ir = PlaneU16(rows: h, cols: w)
+        for y in 0..<h {
+            for x in 0..<w {
+                let isLeftBorder = x < 6 // inside outer 3% margin (marginX = 8)
+                let isInteriorScratch = (x >= 94 && x < 106) // 12-px wide longitudinal scratch
+                let p = (y * w + x) * 3
+                if isLeftBorder {
+                    raw.data[p] = 2000; raw.data[p + 1] = 2000; raw.data[p + 2] = 2000
+                    ir[y, x] = 2000
+                } else if isInteriorScratch {
+                    raw.data[p] = 4300; raw.data[p + 1] = 3300; raw.data[p + 2] = 2300
+                    ir[y, x] = 2000
+                } else {
+                    raw.data[p] = 28300; raw.data[p + 1] = 22300; raw.data[p + 2] = 16300
+                    ir[y, x] = 45000
+                }
+            }
+        }
+        let colNoise = [Float](repeating: 1.0, count: w)
+        let (cleaned, mask) = ICE.cleanFrame(raw: raw, ir: ir, irNoise: colNoise, dpi: 2117, preferGPU: false, needMask: true)
+
+        // Left border inside outer 3% margin must stay suppressed (not healed)
+        #expect(!mask[40 * w + 2])
+        #expect(cleaned[40, 2, 0] == 2000)
+
+        // 12-px interior transport scratch must be detected and healed without dark halo
+        for x in 94..<106 {
+            #expect(mask[40 * w + x], "expected scratch pixel x=\(x) to be masked")
+            #expect(cleaned[40, x, 0] > 25000, "expected scratch pixel x=\(x) healed, got \(cleaned[40, x, 0])")
+        }
+    }
+
+    @Test func iceSlideModeSuppressesBrightHighlightIrDip() {
+        let (h, w) = (40, 40)
+        var rgb = ImageF32(rows: h, cols: w, channels: 3)
+        var ir = PlaneF32(rows: h, cols: w)
+        for y in 0..<h {
+            for x in 0..<w {
+                let p = (y * w + x) * 3
+                // Bright slide highlight
+                rgb.data[p] = 56000; rgb.data[p + 1] = 56000; rgb.data[p + 2] = 56000
+                if y == 20 && x == 20 {
+                    // ~7% IR dip characteristic of E-6 dye transmittance
+                    ir[y, x] = 56000 * 0.93
+                } else if y == 10 && x == 10 {
+                    // Real opaque dust speck
+                    ir[y, x] = 8000
+                } else {
+                    ir[y, x] = 56000
+                }
+            }
+        }
+        let colNoise = [Float](repeating: 1.0, count: w)
+        let (_, maskNeg) = ICE.cleanCPU(rgb: rgb, ir: ir, dpi: 2117, metering: ICE.pakonMetering, colNoise: colNoise, isSlide: false)
+        let (_, maskSlide) = ICE.cleanCPU(rgb: rgb, ir: ir, dpi: 2117, metering: ICE.pakonMetering, colNoise: colNoise, isSlide: true)
+
+        // Non-slide mode triggers on the 7% IR dip; slide mode suppresses it
+        #expect(maskNeg[20 * w + 20])
+        #expect(!maskSlide[20 * w + 20])
+        // Real dust speck is still healed in slide mode
+        #expect(maskSlide[10 * w + 10])
+    }
+
+    @Test func filmClassifierDoesNotMisclassifyFlatSilverBWAsBwc41() {
+        let (h, w) = (64, 64)
+
+        // 1. Flat/low-contrast foggy silver-halide B&W with modest correlated IR attenuation (~12% span)
+        var silverRgb = ImageU16(rows: h, cols: w, channels: 3)
+        var silverIr = PlaneU16(rows: h, cols: w)
+        for y in 0..<h {
+            let t = Float(y) / Float(h - 1)
+            let lum = UInt16(18000.0 + 4000.0 * t) // ~18% visible contrast
+            let irVal = UInt16(30000.0 + 3600.0 * t) // ~11% IR span, strongly correlated with visible
+            for x in 0..<w {
+                silverRgb[y, x, 0] = lum
+                silverRgb[y, x, 1] = lum
+                silverRgb[y, x, 2] = lum
+                silverIr[y, x] = irVal
+            }
+        }
+        #expect(FilmClassifier.inferFilmKind(rgb: silverRgb, irLane: true, ir: silverIr) == .bw)
+
+        // 2. Normal-contrast dye-based C-41 B&W (XP2/BW400CN): strong visible contrast, flat IR
+        var dyeRgb = ImageU16(rows: h, cols: w, channels: 3)
+        var dyeIr = PlaneU16(rows: h, cols: w)
+        for y in 0..<h {
+            let t = Float(y) / Float(h - 1)
+            let lum = UInt16(6000.0 + 34000.0 * t)
+            for x in 0..<w {
+                dyeRgb[y, x, 0] = lum
+                dyeRgb[y, x, 1] = lum
+                dyeRgb[y, x, 2] = lum
+                dyeIr[y, x] = 45000 // completely flat, IR-transparent dye
+            }
+        }
+        #expect(FilmClassifier.inferFilmKind(rgb: dyeRgb, irLane: true, ir: dyeIr) == .bwc41)
     }
 }

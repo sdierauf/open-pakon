@@ -886,4 +886,125 @@ import PakonImage
         ).results[0]!.result
         #expect(dustRes.blacks >= -15, "Dust speck y02=0.5 with y05=12 must not crush blacks (got Bk=\(dustRes.blacks))")
     }
+
+    // MARK: - 11. Wave 4.4: Fitzpatrick I-VI Skin Window, Deadzone, ECN-2 Tungsten & No Double Split-Toning
+
+    @Test func wave44_fitzpatrickSkinWindowAndHueDeadzone() {
+        func skinW(_ r: UInt8, _ g: UInt8, _ b: UInt8) -> Float {
+            let lab = Oklab.srgbToOklab(SIMD3<Float>(Float(r) / 255.0, Float(g) / 255.0, Float(b) / 255.0))
+            return Oklab.skinLocusWeight(lab)
+        }
+
+        let fitzI = skinW(246, 214, 200)
+        let fitzV = skinW(130, 86, 58)
+        let fitzVI = skinW(82, 52, 36)
+        let shadowSkin = skinW(56, 35, 24)
+
+        #expect(fitzI > 0.5, "Fitzpatrick I (246,214,200) should get > 0.5 skin weight (got \(fitzI))")
+        #expect(fitzV > 0.5, "Fitzpatrick V (130,86,58) should get > 0.5 skin weight (got \(fitzV))")
+        #expect(fitzVI > 0.5, "Fitzpatrick VI (82,52,36) should get > 0.5 skin weight (got \(fitzVI))")
+        #expect(shadowSkin > 0.0, "Shadow skin (56,35,24) should get non-zero skin weight (got \(shadowSkin))")
+
+        // ClosedLoopSolver skin-hue deadzone (±0.21 rad around 50° ≈ 38°–62°) leaves ~42° fair & ~60° olive skin unpenalized.
+        let fair42 = Oklab.oklchToSrgb(OklchColor(L: 0.78, C: 0.07, h: 42.0 * (.pi / 180.0)))
+        let olive60 = Oklab.oklchToSrgb(OklchColor(L: 0.65, C: 0.08, h: 60.0 * (.pi / 180.0)))
+        let samples42 = [ClosedLoopSolver.SamplePixel(srgb: fair42, skinWeight: 1.0)]
+        let samples60 = [ClosedLoopSolver.SamplePixel(srgb: olive60, skinWeight: 1.0)]
+        let skinTarget = ClosedLoopSolver.TargetSpec(
+            preferredSkinHueRadians: Oklab.preferredSkinHueRadians,
+            protectSkin: true,
+            scope: .all
+        )
+        let loss42 = ClosedLoopSolver.evaluate(samples: samples42, adjust: Adjust(), target: skinTarget)
+        let loss60 = ClosedLoopSolver.evaluate(samples: samples60, adjust: Adjust(), target: skinTarget)
+        #expect(loss42.skinError == 0.0, "Fair skin at ~42° must sit inside deadzone (skinError=\(loss42.skinError))")
+        #expect(loss60.skinError == 0.0, "Olive skin at ~60° must sit inside deadzone (skinError=\(loss60.skinError))")
+
+        // Outside the ±0.21 rad deadzone (~75° yellow-green), skinError should be non-zero.
+        let outside75 = Oklab.oklchToSrgb(OklchColor(L: 0.65, C: 0.08, h: 75.0 * (.pi / 180.0)))
+        let loss75 = ClosedLoopSolver.evaluate(
+            samples: [ClosedLoopSolver.SamplePixel(srgb: outside75, skinWeight: 1.0)],
+            adjust: Adjust(),
+            target: skinTarget
+        )
+        #expect(loss75.skinError > 0.0, "Hue at 75° outside deadzone must incur skin penalty")
+    }
+
+    @Test func wave44_ecn2TungstenBalanceAndNoDoubleSplitToning() {
+        let tungstenImg = Self.makeImage(width: 64, height: 64) { x, y in
+            let t = 0.30 + 0.60 * Double(x + y) / 126.0
+            return (
+                UInt8(min(245, Int((225.0 * t).rounded()))),
+                UInt8(min(245, Int((165.0 * t).rounded()))),
+                UInt8(min(245, Int((95.0 * t).rounded())))
+            )
+        }
+        let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
+
+        let out500T = AutoGrade.solveV2(
+            images: [(0, tungstenImg, noFaces)],
+            options: AutoGrade.SolveOptions(
+                flavor: .ecn2,
+                moodMode: .natural,
+                useLabLookDNA: true,
+                filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 500T", nominalISO: 500, isECN2: true)
+            )
+        ).results[0]!
+
+        let out250D = AutoGrade.solveV2(
+            images: [(0, tungstenImg, noFaces)],
+            options: AutoGrade.SolveOptions(
+                flavor: .ecn2,
+                moodMode: .natural,
+                useLabLookDNA: true,
+                filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 250D", nominalISO: 250, isECN2: true)
+            )
+        ).results[0]!
+
+        #expect(out500T.diagnosis.tags.contains("Tungsten 3200K"))
+        #expect(out500T.diagnosis.illuminantNote?.contains("3200K") == true)
+        #expect(!out250D.diagnosis.tags.contains("Tungsten 3200K"))
+        // Tungsten-balanced 500T preserves more tungsten warmth than daylight-balanced 250D on a 3200K scene.
+        #expect(out500T.result.red > out250D.result.red || out500T.result.blue < out250D.result.blue,
+                "500T must preserve more tungsten warmth than 250D (500T R=\(out500T.result.red)/B=\(out500T.result.blue) vs 250D R=\(out250D.result.red)/B=\(out250D.result.blue))")
+
+        // No double split-toning: neutral daylight frame with .ecn2 + .ecn2Cinema DNA keeps highlight/shadow bias at zero,
+        // while useLabLookDNA=false still applies FlavorProfile(.ecn2) warm highlights / cool shadows.
+        let neutralImg = Self.makeImage(width: 64, height: 64) { x, y in
+            let v = UInt8(min(240, max(20, 30 + (x + y) * 180 / 126)))
+            return (v, v, v)
+        }
+        let ecn2WithDNA = AutoGrade.solveV2(
+            images: [(0, neutralImg, noFaces)],
+            options: AutoGrade.SolveOptions(
+                flavor: .ecn2,
+                moodMode: .natural,
+                useLabLookDNA: true,
+                filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 250D", isECN2: true)
+            )
+        ).results[0]!
+        let ecn2NoDNA = AutoGrade.solveV2(
+            images: [(0, neutralImg, noFaces)],
+            options: AutoGrade.SolveOptions(
+                flavor: .ecn2,
+                moodMode: .natural,
+                useLabLookDNA: false,
+                filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 250D", isECN2: true)
+            )
+        ).results[0]!
+        #expect(ecn2WithDNA.labLook == .ecn2Cinema)
+        #expect(ecn2NoDNA.labLook == .none)
+        #expect(ecn2WithDNA.result.highlightRed == 0 && ecn2WithDNA.result.highlightBlue == 0,
+                "ECN-2 with .ecn2Cinema DNA must not double-stack highlightBias (got Hi=\(ecn2WithDNA.result.highlightRed)/\(ecn2WithDNA.result.highlightGreen)/\(ecn2WithDNA.result.highlightBlue))")
+        #expect(ecn2WithDNA.result.shadowRed == 0 && ecn2WithDNA.result.shadowBlue == 0,
+                "ECN-2 with .ecn2Cinema DNA must not double-stack shadowBias (got Sh=\(ecn2WithDNA.result.shadowRed)/\(ecn2WithDNA.result.shadowGreen)/\(ecn2WithDNA.result.shadowBlue))")
+        #expect(ecn2NoDNA.result.highlightRed >= ecn2WithDNA.result.highlightRed,
+                "ECN-2 without DNA should retain flavor highlight bias")
+
+        // BWZoneSystem selenium split recommends Tone.cold; other grades recommend .none.
+        #expect(BWZoneSystem.recommendedTone(for: .seleniumSplit) == .cold)
+        for grade in BWGrade.allCases where grade != .seleniumSplit {
+            #expect(BWZoneSystem.recommendedTone(for: grade) == .none)
+        }
+    }
 }

@@ -109,7 +109,8 @@ public enum ICC {
     private static let xyzThreshD: Double = (6.0 / 29.0) * (6.0 / 29.0) * (6.0 / 29.0)
     private static let xyzDenomD: Double = 3.0 * (6.0 / 29.0) * (6.0 / 29.0)
 
-    public static func labToSrgb(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
+    @inline(__always)
+    private static func labToLinearSrgbUnclamped(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
         let l = v.0 * (65535.0 / 65280.0 * 100.0)
         let a = v.1 * (65535.0 / 256.0) - 128.0
         let b = v.2 * (65535.0 / 256.0) - 128.0
@@ -122,11 +123,28 @@ public enum ICC {
         let x = 0.9642 * f(fx)
         let y = f(fy)
         let z = 0.8249 * f(fz)
-        @inline(__always) func enc(_ row: Int) -> Float {
-            let lin = min(max(d50MF[row][0] * x + d50MF[row][1] * y + d50MF[row][2] * z, 0.0), 1.0)
-            return lin <= 0.0031308 ? 12.92 * lin : 1.055 * pow(lin, srgbInvGammaF) - 0.055
-        }
-        return (enc(0), enc(1), enc(2))
+        return (
+            d50MF[0][0] * x + d50MF[0][1] * y + d50MF[0][2] * z,
+            d50MF[1][0] * x + d50MF[1][1] * y + d50MF[1][2] * z,
+            d50MF[2][0] * x + d50MF[2][1] * y + d50MF[2][2] * z
+        )
+    }
+
+    @inline(__always)
+    private static func linearToSrgb(_ lin: Float) -> Float {
+        let c = min(max(lin, 0.0), 1.0)
+        return c <= 0.0031308 ? 12.92 * c : 1.055 * pow(c, srgbInvGammaF) - 0.055
+    }
+
+    @inline(__always)
+    private static func srgbToLinear(_ s: Float) -> Float {
+        let v = min(max(s, 0.0), 1.0)
+        return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
+    }
+
+    public static func labToSrgb(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
+        let lin = labToLinearSrgbUnclamped(v)
+        return (linearToSrgb(lin.0), linearToSrgb(lin.1), linearToSrgb(lin.2))
     }
 
     public static func srgbToLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
@@ -184,19 +202,21 @@ public enum ICC {
             let vibWeight = 1.0 / (1.0 + (C / 44.0) * (C / 44.0))
             let boost = step * (0.105 + 0.085 * vibWeight) * neutralGate * hiRoll
 
-            // Skin-tone protection around hue ~50 deg (cos 50 = 0.6427876, sin 50 = 0.7660444)
+            // Fitzpatrick I–VI skin-tone protection around hue ~50 deg (cos 50 = 0.6427876, sin 50 = 0.7660444)
             let skinW: Float
             if a > 0.0 && b > 0.0 {
                 let cosSim = (a * 0.6427876 + b * 0.7660444) / C
                 skinW = smoothstepRange(0.86, 0.98, cosSim)
-                    * smoothstepRange(30.0, 50.0, L)
-                    * smoothstepRange(88.0, 72.0, L)
+                    * smoothstepRange(15.0, 32.0, L)
+                    * smoothstepRange(95.0, 78.0, L)
             } else {
                 skinW = 0.0
             }
 
-            let aNew = a * (1.0 + boost * (1.0 - 0.32 * skinW))
-            let bNew = b * (1.0 + boost * (1.0 - 0.14 * skinW))
+            // Equalized a*/b* damping preserves skin hue angle without yellowing under saturation boost.
+            let satGain = 1.0 + boost * (1.0 - 0.28 * skinW)
+            let aNew = a * satGain
+            let bNew = b * satGain
             let dC = max(0.0, hypotf(aNew, bNew) - C)
             // Helmholtz-Kohlrausch / RA-4 subtractive dye-density darkening
             let lMask = smoothstepRange(18.0, 52.0, L) * smoothstepRange(97.0, 68.0, L)
@@ -313,12 +333,12 @@ public enum ICC {
         outA += (dna.shA * shMask + dna.midA * midMask + dna.hiA * hiMask) * chromaEdge
         outB += (dna.shB * shMask + dna.midB * midMask + dna.hiB * hiMask) * chromaEdge
 
-        // Skin-hue refinement around ~50 degrees (cos 50 = 0.6427876, sin 50 = 0.7660444).
+        // Skin-hue refinement around ~50 degrees (cos 50 = 0.6427876, sin 50 = 0.7660444), Fitzpatrick I–VI.
         if c > 4.0 && rawA > 0.0 && rawB > 0.0 {
             let cosSkin = (rawA * 0.6427876 + rawB * 0.7660444) / c
             let skinW = smoothstepRange(0.84, 0.97, cosSkin)
-                * smoothstepRange(25.0, 48.0, rawL)
-                * smoothstepRange(88.0, 70.0, rawL)
+                * smoothstepRange(15.0, 32.0, rawL)
+                * smoothstepRange(95.0, 78.0, rawL)
                 * smoothstepRange(4.0, 14.0, c)
                 * smoothstepRange(62.0, 38.0, c)
             outA += dna.skinPeachA * skinW
@@ -428,7 +448,7 @@ public enum ICC {
         if let tp = tone.profileFilename { steps.append(tp) }
         if s == 0 && steps.isEmpty && labLook == .none { return base }
 
-        let cacheKey = "adj_v3|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        let cacheKey = "adj_v4|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -455,12 +475,13 @@ public enum ICC {
                         var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
                         if labLook != .none { cur = applyLabLookDNA(cur, kind: labLook) }
                         for l in links { cur = l.apply(cur) }
-                        let a = labToSrgb(cur)
-                        let b = labToSrgb(lab)
+                        let linA = labToLinearSrgbUnclamped(cur)
+                        let linB = labToLinearSrgbUnclamped(lab)
                         let idx = 3 * ((rIdx * n + gIdx) * n + bIdx)
-                        buf[idx] = min(max(base.data[idx] + (a.0 - b.0), 0), 1)
-                        buf[idx + 1] = min(max(base.data[idx + 1] + (a.1 - b.1), 0), 1)
-                        buf[idx + 2] = min(max(base.data[idx + 2] + (a.2 - b.2), 0), 1)
+                        // Apply unclamped linear-space delta before final gamut clamp to avoid zeroing wide-gamut nodes.
+                        buf[idx] = linearToSrgb(srgbToLinear(base.data[idx]) + (linA.0 - linB.0))
+                        buf[idx + 1] = linearToSrgb(srgbToLinear(base.data[idx + 1]) + (linA.1 - linB.1))
+                        buf[idx + 2] = linearToSrgb(srgbToLinear(base.data[idx + 2]) + (linA.2 - linB.2))
                     }
                 }
             }

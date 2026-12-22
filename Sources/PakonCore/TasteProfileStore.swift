@@ -291,6 +291,7 @@ public final class TasteProfileStore: @unchecked Sendable {
     private let fm: FileManager
     private let lock = NSLock()
     private var document: ProfileDocument
+    private var hasLoaded: Bool = false
 
     public convenience init(paths: AppPaths = .live(), fileManager: FileManager = .default) {
         self.init(
@@ -304,7 +305,19 @@ public final class TasteProfileStore: @unchecked Sendable {
         self.fileURL = fileURL
         self.emaAlpha = min(max(emaAlpha, 0.05), 1.0)
         self.fm = fileManager
-        self.document = Self.loadFromDisk(url: fileURL)
+        self.document = ProfileDocument()
+        loadAsync()
+    }
+
+    /// Asynchronously warms the profile from disk on the internal serial I/O queue.
+    public func loadAsync() {
+        lock.lock()
+        let alreadyLoaded = hasLoaded
+        lock.unlock()
+        guard !alreadyLoaded else { return }
+        ioQueue.async { [weak self] in
+            self?.loadIfNeededOnQueue()
+        }
     }
 
     /// Canonicalizes DX film names / film kinds into stable storage keys.
@@ -348,9 +361,11 @@ public final class TasteProfileStore: @unchecked Sendable {
 
     /// Reloads the profile from disk (useful when another instance or migration updated the file).
     public func reload() {
+        let loaded = Self.loadFromDisk(url: fileURL)
         lock.lock()
-        defer { lock.unlock() }
-        document = Self.loadFromDisk(url: fileURL)
+        document = loaded
+        hasLoaded = true
+        lock.unlock()
     }
 
     /// Records a user's adjustment relative to the Auto Grade baseline for both global and stock-specific EMA priors.
@@ -360,6 +375,7 @@ public final class TasteProfileStore: @unchecked Sendable {
         autoGrade: AutoGrade.Result,
         finalAdjust: Adjust
     ) {
+        ensureLoaded()
         let normKey = Self.normalizeStockKey(stockKey)
         let effectiveKey = normKey.isEmpty ? "unknown" : normKey
         let trimmedDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -397,6 +413,7 @@ public final class TasteProfileStore: @unchecked Sendable {
     /// Records a batch of user feedback entries with a single lock acquisition and single async disk write.
     public func recordFeedbackBatch(_ entries: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)]) {
         guard !entries.isEmpty else { return }
+        ensureLoaded()
         let now = Date()
         lock.lock()
         for entry in entries {
@@ -440,6 +457,7 @@ public final class TasteProfileStore: @unchecked Sendable {
 
     /// Returns a safely capped `TasteBias` blending global and stock-specific priors scaled by sample confidence.
     public func tasteBias(for stockKey: String?) -> AutoGrade.TasteBias {
+        ensureLoaded()
         lock.lock()
         defer { lock.unlock() }
 
@@ -460,6 +478,7 @@ public final class TasteProfileStore: @unchecked Sendable {
     }
 
     public func summary() -> AutoGrade.TasteProfileSummary {
+        ensureLoaded()
         lock.lock()
         defer { lock.unlock() }
 
@@ -510,11 +529,36 @@ public final class TasteProfileStore: @unchecked Sendable {
     public func reset() {
         lock.lock()
         document = ProfileDocument()
+        hasLoaded = true
         let url = fileURL
         lock.unlock()
         ioQueue.async { [fm] in
             try? fm.removeItem(at: url)
         }
+    }
+
+    private func ensureLoaded() {
+        lock.lock()
+        let loaded = hasLoaded
+        lock.unlock()
+        guard !loaded else { return }
+        ioQueue.sync {
+            loadIfNeededOnQueue()
+        }
+    }
+
+    private func loadIfNeededOnQueue() {
+        lock.lock()
+        let alreadyLoaded = hasLoaded
+        lock.unlock()
+        guard !alreadyLoaded else { return }
+        let loaded = Self.loadFromDisk(url: fileURL)
+        lock.lock()
+        if !hasLoaded {
+            document = loaded
+            hasLoaded = true
+        }
+        lock.unlock()
     }
 
     private func adaptiveAlpha(sampleCount: Int) -> Double {

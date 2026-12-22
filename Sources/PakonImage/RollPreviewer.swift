@@ -48,6 +48,29 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let useICE: Bool
     }
 
+    private struct PostPfdKey: Hashable {
+        let index: Int
+        let r0: Int
+        let c0: Int
+        let r1: Int
+        let c1: Int
+        let useNra: Bool
+        let isBig: Bool
+        let useICE: Bool
+        let colourLocked: Bool
+    }
+
+    private struct Psi24FieldKey: Hashable {
+        let index: Int
+        let r0: Int
+        let c0: Int
+        let r1: Int
+        let c1: Int
+        let isBig: Bool
+        let useICE: Bool
+        let colourLocked: Bool
+    }
+
     private struct UnorientedCacheKey: Hashable {
         let index: Int
         let size: String
@@ -62,15 +85,30 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
     }
 
     private let lock = NSLock()
-    private let bigCache = LruCache<BigCacheKey, (ImageU16, [Float]?)>(capacity: 4)
-    private let postNraCache = LruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(capacity: 8)
-    private let unorientedCache = LruCache<UnorientedCacheKey, ImageU8>(capacity: 6)
-    private let iceCropCache = LruCache<IceCacheKey, ImageU16>(capacity: 6)
+    private let bigCache = ByteLruCache<BigCacheKey, (ImageU16, [Float]?)>(maxBytes: 128 * 1024 * 1024)
+    private let postNraCache = ByteLruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(maxBytes: 128 * 1024 * 1024)
+    private let postPfdCache = ByteLruCache<PostPfdKey, (rpd: [Float], rows: Int, cols: Int)>(maxBytes: 192 * 1024 * 1024)
+    private let psi24FieldCache = ByteLruCache<Psi24FieldKey, [Float]>(maxBytes: 96 * 1024 * 1024)
+    private let unorientedCache = ByteLruCache<UnorientedCacheKey, ImageU8>(maxBytes: 96 * 1024 * 1024)
+    private let iceCropCache = ByteLruCache<IceCacheKey, ImageU16>(maxBytes: 128 * 1024 * 1024)
     private var mappedIrRibbon: NpyArray?
     private var smallParts: [ImageU16] = []
     private let smallBoxes: [(Int, Int, Int, Int)]
 
     internal var cachedRenderer: RollRenderer { renderer }
+
+    internal func cachedCleanedCrop(index i: Int, crop: FrameCrop) -> ImageU16? {
+        let key = IceCacheKey(
+            index: i,
+            r0: crop.r0,
+            c0: crop.c0,
+            r1: crop.r1,
+            c1: crop.c1
+        )
+        lock.lock()
+        defer { lock.unlock() }
+        return iceCropCache.get(key)
+    }
 
     init(
         meta: RollMeta,
@@ -114,7 +152,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
 
     public func frameImageU8(index i: Int, size: String, crop: FrameCrop, original: Bool = false, icePreview: Bool = false) throws -> ImageU8 {
         let isBig = (size == "big" || size == "full")
-        let effectiveICE = !original && icePreview && meta.ir && irRibbonURL != nil
+        let effectiveICE = !original && icePreview && meta.ir && irRibbonURL != nil && film != .bw
         let colourLocked = renderer.isColourLocked()
         let cleanedAdj = original ? nil : crop.adj?.cleaned
         let u8Key = UnorientedCacheKey(
@@ -141,7 +179,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             let part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
             unoriented = Output.toU8(.rgb(part))
         } else if renderer.oem != nil && renderer.engine != .psi24 && film != .slide {
-            let postKey = PostNraKey(
+            let pfdKey = PostPfdKey(
                 index: i,
                 r0: crop.r0,
                 c0: crop.c0,
@@ -149,41 +187,72 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 c1: crop.c1,
                 useNra: renderer.nra != nil,
                 isBig: isBig,
-                useICE: effectiveICE
+                useICE: effectiveICE,
+                colourLocked: colourLocked
             )
             lock.lock()
-            let cachedBase = postNraCache.get(postKey)
+            let cachedPfd = postPfdCache.get(pfdKey)
             lock.unlock()
 
-            let entry: (base: [UInt16], rows: Int, cols: Int)
-            if let hit = cachedBase {
-                entry = hit
+            let pfdEntry: (rpd: [Float], rows: Int, cols: Int)
+            if let hit = cachedPfd {
+                pfdEntry = hit
             } else {
-                let part: ImageU16
-                if effectiveICE {
-                    let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
-                    part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
-                } else {
-                    part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
-                }
-                let oem = renderer.oem!
-                let base = Colour.computePostNraBase(
-                    rgb: part,
-                    matrix: oem.negMatrix,
-                    lut: oem.lut,
-                    nra: renderer.nra,
-                    preferGPU: renderer.preferGPU
+                let postKey = PostNraKey(
+                    index: i,
+                    r0: crop.r0,
+                    c0: crop.c0,
+                    r1: crop.r1,
+                    c1: crop.c1,
+                    useNra: renderer.nra != nil,
+                    isBig: isBig,
+                    useICE: effectiveICE
                 )
-                entry = (base: base, rows: part.rows, cols: part.cols)
                 lock.lock()
-                postNraCache.put(postKey, entry)
+                let cachedBase = postNraCache.get(postKey)
+                lock.unlock()
+
+                let entry: (base: [UInt16], rows: Int, cols: Int)
+                if let hit = cachedBase {
+                    entry = hit
+                } else {
+                    let part: ImageU16
+                    if effectiveICE {
+                        let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
+                        part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
+                    } else {
+                        part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
+                    }
+                    let oem = renderer.oem!
+                    let base = Colour.computePostNraBase(
+                        rgb: part,
+                        matrix: oem.negMatrix,
+                        lut: oem.lut,
+                        nra: renderer.nra,
+                        preferGPU: renderer.preferGPU
+                    )
+                    entry = (base: base, rows: part.rows, cols: part.cols)
+                    let cost = entry.base.count * MemoryLayout<UInt16>.stride
+                    lock.lock()
+                    postNraCache.put(postKey, entry, cost: cost)
+                    lock.unlock()
+                }
+                let rpd = renderer.computePostPfdBase(
+                    frameIndex: i,
+                    base: entry.base,
+                    rows: entry.rows,
+                    cols: entry.cols
+                )
+                pfdEntry = (rpd: rpd, rows: entry.rows, cols: entry.cols)
+                let pfdCost = rpd.count * MemoryLayout<Float>.stride
+                lock.lock()
+                postPfdCache.put(pfdKey, pfdEntry, cost: pfdCost)
                 lock.unlock()
             }
-            let (_, rendered) = try renderer.renderFromPostNraBase(
-                frameIndex: i,
-                base: entry.base,
-                rows: entry.rows,
-                cols: entry.cols,
+            let (_, rendered) = try renderer.renderFromPostPfdBase(
+                postPfd: pfdEntry.rpd,
+                rows: pfdEntry.rows,
+                cols: pfdEntry.cols,
                 adj: cleanedAdj,
                 film: film
             )
@@ -192,9 +261,33 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
             let part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
             let decisions: HqParams?
-            if isBig, renderer.engine == .psi24 && !renderer.grey,
-               let bf = renderer.field(frameIndex: i, part: part, adj: nil) {
-                decisions = renderer.decisionsFrom(baseField: bf, width: part.cols, height: part.rows, adj: cleanedAdj)
+            if isBig, renderer.engine == .psi24 && !renderer.grey {
+                let fieldKey = Psi24FieldKey(
+                    index: i,
+                    r0: crop.r0,
+                    c0: crop.c0,
+                    r1: crop.r1,
+                    c1: crop.c1,
+                    isBig: isBig,
+                    useICE: true,
+                    colourLocked: colourLocked
+                )
+                lock.lock()
+                let cachedField = psi24FieldCache.get(fieldKey)
+                lock.unlock()
+                let bf: [Float]?
+                if let hit = cachedField {
+                    bf = hit
+                } else {
+                    let computed = renderer.field(frameIndex: i, part: part, adj: nil)
+                    if let computed {
+                        lock.lock()
+                        psi24FieldCache.put(fieldKey, computed, cost: computed.count * MemoryLayout<Float>.stride)
+                        lock.unlock()
+                    }
+                    bf = computed
+                }
+                decisions = bf.flatMap { renderer.decisionsFrom(baseField: $0, width: part.cols, height: part.rows, adj: cleanedAdj) }
             } else {
                 decisions = nil
             }
@@ -217,7 +310,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         }
 
         lock.lock()
-        unorientedCache.put(u8Key, unoriented)
+        unorientedCache.put(u8Key, unoriented, cost: unoriented.data.count)
         lock.unlock()
         return crop.orient.applyU8(unoriented, baseK: baseK)
     }
@@ -259,17 +352,29 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
 
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
         let irArr = try getIrRibbon()
-        let cleaned = try RollEngine.extractCleanedCrop(
-            ribbonArr: rib,
-            irArr: irArr,
-            irNoise: irNoise,
-            dpi: dpi,
-            crop: crop,
-            useICE: true,
-            preferGPU: renderer.preferGPU
-        )
+        let part = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
+        let cleaned: ImageU16
+        if let irArr = irArr {
+            let irPart = try irArr.readCropPlaneU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
+            let xc0 = max(0, crop.c0)
+            let nLo = min(xc0, irNoise.count)
+            let nHi = min(irNoise.count, xc0 + irPart.cols)
+            let noiseSlice = Array(irNoise[nLo..<nHi])
+            cleaned = ICE.cleanFrame(
+                raw: part,
+                ir: irPart,
+                irNoise: noiseSlice,
+                dpi: dpi,
+                preferGPU: renderer.preferGPU,
+                needMask: false,
+                isSlide: film == .slide
+            ).0
+        } else {
+            cleaned = part
+        }
+        let iceCost = cleaned.data.count * MemoryLayout<UInt16>.stride
         lock.lock()
-        iceCropCache.put(key, cleaned)
+        iceCropCache.put(key, cleaned, cost: iceCost)
         lock.unlock()
         return cleaned
     }
@@ -352,8 +457,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
         let resized = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
         let baseF = (renderer.engine == .psi24 && !renderer.grey) ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
+        let bigCost = resized.data.count * MemoryLayout<UInt16>.stride + (baseF?.count ?? 0) * MemoryLayout<Float>.stride
         lock.lock()
-        bigCache.put(key, (resized, baseF))
+        bigCache.put(key, (resized, baseF), cost: bigCost)
         lock.unlock()
         return (resized, baseF)
     }

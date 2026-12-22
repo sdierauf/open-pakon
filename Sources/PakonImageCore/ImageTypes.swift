@@ -401,9 +401,21 @@ public struct Balance: Equatable, Sendable {
 }
 
 public struct Table3D: Equatable, Sendable {
+    private static let tokenLock = NSLock()
+    private static var nextTokenValue: UInt64 = 1
+
+    private static func allocateCacheToken() -> UInt64 {
+        tokenLock.lock()
+        let token = nextTokenValue
+        nextTokenValue &+= 1
+        tokenLock.unlock()
+        return token
+    }
+
     public let n: Int
     public let data: [Float]
     public let data4: [SIMD4<Float>]
+    public let cacheToken: UInt64
 
     public static func == (lhs: Table3D, rhs: Table3D) -> Bool {
         lhs.n == rhs.n && lhs.data == rhs.data
@@ -412,6 +424,7 @@ public struct Table3D: Equatable, Sendable {
     public init(n: Int, data: [Float]) {
         self.n = n
         self.data = data
+        self.cacheToken = Self.allocateCacheToken()
         let nodes = n * n * n
         let d4 = [SIMD4<Float>](unsafeUninitializedCapacity: nodes) { dst, initializedCount in
             if nodes > 0 && data.count >= nodes * 3 {

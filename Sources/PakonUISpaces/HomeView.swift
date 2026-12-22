@@ -207,7 +207,7 @@ public struct HomeView: View {
             .padding(20)
         }
         .background(palette.paper)
-        .onAppear { app.refreshWorkDirListingsAsync() }
+        .onAppear { app.refreshWorkDirListingsAsync(force: false) }
     }
 
     private var workFolderBar: some View {

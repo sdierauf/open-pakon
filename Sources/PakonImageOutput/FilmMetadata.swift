@@ -14,16 +14,26 @@ public enum FilmMetadata {
         return (p, g)
     }
 
-    private static func xmlEscape(_ s: String) -> String {
-        s.replacingOccurrences(of: "&", with: "&amp;")
-            .replacingOccurrences(of: "<", with: "&lt;")
-            .replacingOccurrences(of: ">", with: "&gt;")
+    static func xmlEscape(_ s: String) -> String {
+        var out = String()
+        out.reserveCapacity(s.count)
+        for scalar in s.unicodeScalars {
+            let v = scalar.value
+            if v < 0x20 && v != 0x09 && v != 0x0A && v != 0x0D {
+                continue
+            }
+            switch scalar {
+            case "&": out.append("&amp;")
+            case "<": out.append("&lt;")
+            case ">": out.append("&gt;")
+            default: out.unicodeScalars.append(scalar)
+            }
+        }
+        return out
     }
 
     private static func asciiZ(_ s: String) -> Data {
-        var d = Data(s.utf8)
-        d.append(0)
-        return d
+        Output.asciiZ(s)
     }
 
     private static func gregorianComponents(_ date: Date, timeZone: TimeZone) -> DateComponents {
@@ -70,12 +80,14 @@ public enum FilmMetadata {
         if let d = captureDate {
             let dateBytes = asciiZ(exifDate(d, timeZone: timeZone))
             let offsetBytes = asciiZ(exifOffset(d, timeZone: timeZone))
-            tags.append((36864, 7, 4, Data("0231".utf8)))
             tags.append((36867, 2, 20, dateBytes))
             tags.append((36868, 2, 20, dateBytes))
             tags.append((36880, 2, 7, offsetBytes))
             tags.append((36881, 2, 7, offsetBytes))
             tags.append((36882, 2, 7, offsetBytes))
+        }
+        if !tags.isEmpty {
+            tags.append((36864, 7, 4, Data("0231".utf8)))
         }
         tags.sort { $0.tag < $1.tag }
         return tags
@@ -130,6 +142,10 @@ public enum FilmMetadata {
             let b = asciiZ(n)
             ifd0.append((270, 2, UInt32(b.count), b))
         }
+        let make = asciiZ("Kodak")
+        ifd0.append((271, 2, UInt32(make.count), make))
+        let model = asciiZ("Pakon F-135+")
+        ifd0.append((272, 2, UInt32(model.count), model))
         let sw = asciiZ("OpenPakon")
         ifd0.append((305, 2, UInt32(sw.count), sw))
         if let d = captureDate {

@@ -240,21 +240,34 @@ extension AutoGrade {
                 )
                 let blendedCCT = ColorConstancy.estimateCCTKelvin(fromLinearRGB: blendedLinRGB)
                 let effCCT = min(illum.cctKelvin, blendedCCT)
-                if effCCT > 4800.0 {
-                    daylightRampT = min(max((effCCT - 4800.0) / 600.0, 0.0), 1.0)
-                }
-                if daylightRampT > 0.0 && blendedRawCast.x > blendedRawCast.z {
-                    let t = daylightRampT
-                    let floorFactor = (s.warmSubjectFrac >= 0.22 || s.skyCoolFrac >= 0.04) ? 0.22 : 0.35
-                    let cctScale = 1.0 - t * (1.0 - floorFactor)
+                if framePhysics.isTungstenBalanced, blendedRawCast.x > blendedRawCast.z {
+                    // Tungsten-balanced stocks (e.g. 500T/800T) target ~3200K rather than 5500K daylight.
+                    // Preserve warm tungsten character near recommendedCCTKelvin while still correcting green/magenta tint.
+                    let recCCT = framePhysics.recommendedCCTKelvin ?? 3200.0
+                    let tungstenProximity = 1.0 - min(max(abs(effCCT - recCCT) / 1600.0, 0.0), 1.0)
+                    let cctScale = 1.0 - 0.65 * tungstenProximity
                     let warmProj = max(0.0, simd_dot(blendedRawCast, cctAxis))
                     let tintProj = simd_dot(blendedRawCast, tintAxis)
-                    let tintScale = tintProj < 0.0 ? (1.0 - t * 0.65) : 1.0
-                    let recombined = cctAxis * (warmProj * cctScale) + tintAxis * (tintProj * tintScale)
+                    let recombined = cctAxis * (warmProj * cctScale) + tintAxis * tintProj
                     let m = (recombined.x + recombined.y + recombined.z) / 3.0
                     daylightBalancedCast = SIMD3<Double>(recombined.x - m, recombined.y - m, recombined.z - m)
                 } else {
-                    daylightBalancedCast = blendedRawCast
+                    if effCCT > 4800.0 {
+                        daylightRampT = min(max((effCCT - 4800.0) / 600.0, 0.0), 1.0)
+                    }
+                    if daylightRampT > 0.0 && blendedRawCast.x > blendedRawCast.z {
+                        let t = daylightRampT
+                        let floorFactor = (s.warmSubjectFrac >= 0.22 || s.skyCoolFrac >= 0.04) ? 0.22 : 0.35
+                        let cctScale = 1.0 - t * (1.0 - floorFactor)
+                        let warmProj = max(0.0, simd_dot(blendedRawCast, cctAxis))
+                        let tintProj = simd_dot(blendedRawCast, tintAxis)
+                        let tintScale = tintProj < 0.0 ? (1.0 - t * 0.65) : 1.0
+                        let recombined = cctAxis * (warmProj * cctScale) + tintAxis * (tintProj * tintScale)
+                        let m = (recombined.x + recombined.y + recombined.z) / 3.0
+                        daylightBalancedCast = SIMD3<Double>(recombined.x - m, recombined.y - m, recombined.z - m)
+                    } else {
+                        daylightBalancedCast = blendedRawCast
+                    }
                 }
             } else {
                 daylightBalancedCast = blendedRawCast
@@ -270,6 +283,11 @@ extension AutoGrade {
                 p.warmBias.g * warmScale,
                 p.warmBias.b * warmScale
             )
+
+            // Avoid double-stacking creative teal/orange split-toning when .ecn2 flavor is paired with .ecn2Cinema LabLookDNA.
+            let skipFlavorSplitTone = (options.flavor == .ecn2 && selectedLabLook == .ecn2Cinema)
+            let effectiveHiBias: (r: Double, g: Double, b: Double) = skipFlavorSplitTone ? (r: 0.0, g: 0.0, b: 0.0) : p.highlightBias
+            let effectiveShBias: (r: Double, g: Double, b: Double) = skipFlavorSplitTone ? (r: 0.0, g: 0.0, b: 0.0) : p.shadowBias
 
             // Analytical warm-start anchored on V1's proven filmic curve + session-pooled constancy & anti-green shadow guard
             var warmStart = legacyBase[f.index] ?? Result()
@@ -319,9 +337,9 @@ extension AutoGrade {
                 let hiMix = (useMeasuredHi ? (hiMeasured * hiGain) : .zero)
                     + (hasHiPrior ? (framePhysics.highlightCrossoverPrior * 2000.0) : .zero)
                 let hiRGB = snapZeroCenteredRGB(
-                    (-hiMix.x + p.highlightBias.r) * moodCross,
-                    (-hiMix.y + p.highlightBias.g) * moodCross,
-                    (-hiMix.z + p.highlightBias.b) * moodCross,
+                    (-hiMix.x + effectiveHiBias.r) * moodCross,
+                    (-hiMix.y + effectiveHiBias.g) * moodCross,
+                    (-hiMix.z + effectiveHiBias.b) * moodCross,
                     limit: 90,
                     deadzone: 7.0
                 )
@@ -336,16 +354,16 @@ extension AutoGrade {
                 useMeasuredSh = measuredShMag >= 8.0
                 shEffMix = (useMeasuredSh ? (shPooled * 0.25) : .zero)
                     + (hasShadowPrior ? framePhysics.shadowCrossoverPrior : .zero)
-                let rawShG = (-shEffMix.y * 420.0 + p.shadowBias.g) * moodCross
+                let rawShG = (-shEffMix.y * 420.0 + effectiveShBias.g) * moodCross
                 let isConfirmedRollMagenta = (sessionSize >= 4 && sessionShRes.y < -0.055)
                     || (sessionSize >= 3 && sessionShRes.y < -0.035 && framePhysics.agingScore >= 0.35)
                 frameMaxShadowGreen = isConfirmedRollMagenta ? 15 : 5
                 let clampedShG = min(rawShG, Double(frameMaxShadowGreen))
                 let shGExcess = rawShG - clampedShG
                 var shRGB = snapZeroCenteredRGB(
-                    (-shEffMix.x * 420.0 + p.shadowBias.r) * moodCross + shGExcess * 0.5,
+                    (-shEffMix.x * 420.0 + effectiveShBias.r) * moodCross + shGExcess * 0.5,
                     clampedShG,
-                    (-shEffMix.z * 420.0 + p.shadowBias.b) * moodCross + shGExcess * 0.5,
+                    (-shEffMix.z * 420.0 + effectiveShBias.b) * moodCross + shGExcess * 0.5,
                     limit: 25,
                     deadzone: 8.0
                 )
@@ -467,10 +485,10 @@ extension AutoGrade {
                         -adaptedCast.z + warmRGB.2 / 1100.0
                     )
                 )
-                let hiBiasLog = SIMD3<Double>(p.highlightBias.r / 2100.0, p.highlightBias.g / 2100.0, p.highlightBias.b / 2100.0)
-                let shBiasLog = SIMD3<Double>(p.shadowBias.r / 1860.0, p.shadowBias.g / 1860.0, p.shadowBias.b / 1860.0)
-                let hasHiBias = p.highlightBias.r != 0 || p.highlightBias.g != 0 || p.highlightBias.b != 0
-                let hasShadowBias = p.shadowBias.r != 0 || p.shadowBias.g != 0 || p.shadowBias.b != 0
+                let hiBiasLog = SIMD3<Double>(effectiveHiBias.r / 2100.0, effectiveHiBias.g / 2100.0, effectiveHiBias.b / 2100.0)
+                let shBiasLog = SIMD3<Double>(effectiveShBias.r / 1860.0, effectiveShBias.g / 1860.0, effectiveShBias.b / 1860.0)
+                let hasHiBias = effectiveHiBias.r != 0 || effectiveHiBias.g != 0 || effectiveHiBias.b != 0
+                let hasShadowBias = effectiveShBias.r != 0 || effectiveShBias.g != 0 || effectiveShBias.b != 0
                 // Evaluate highlight/shadow shift targets at the matching zone probe linear luminance
                 // (sRGB 0.80 -> 0.604, ~2100 units/log10; sRGB 0.24 -> 0.0467, ~1860 units/log10)
                 // with measured crossover deadzone gated independently of flavor biases.
@@ -751,10 +769,17 @@ extension AutoGrade {
     ) -> AutoGradeDiagnosis {
         let exposureNote = formatExposureNote(ev: evShift)
         let cctRounded = Int((illuminant.cctKelvin / 50.0).rounded()) * 50
+        let tungstenSuffix: String
+        if !isGrey, physics.isTungstenBalanced, let recCCT = physics.recommendedCCTKelvin {
+            tungstenSuffix = " · stock \(Int(recCCT.rounded()))K"
+        } else {
+            tungstenSuffix = ""
+        }
         let illumNote: String? = isGrey ? nil : String(
-            format: "~%dK (Duv %+.003f) · %@ (%.0f%% CCT / %.0f%% tint)",
+            format: "~%dK (Duv %+.003f)%@ · %@ (%.0f%% CCT / %.0f%% tint)",
             cctRounded,
             illuminant.tintDuv,
+            tungstenSuffix,
             mood.displayName,
             mood.cctAdaptationFactor * 100.0,
             mood.tintAdaptationFactor * 100.0
@@ -778,6 +803,9 @@ extension AutoGrade {
             tags.append(bwGrade.shortName)
         } else {
             tags.append(cctRounded < 4000 ? "Tungsten" : (cctRounded > 6500 ? "Cool" : "Daylight"))
+            if physics.isTungstenBalanced {
+                tags.append("Tungsten \(Int((physics.recommendedCCTKelvin ?? 3200.0).rounded()))K")
+            }
         }
         if skinProtected { tags.append("Skin Safe") }
         if physics.agingScore >= 0.35 { tags.append("Aged Base") }

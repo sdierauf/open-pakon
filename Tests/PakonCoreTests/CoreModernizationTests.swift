@@ -2093,4 +2093,259 @@ struct CoreModernizationTests {
         #expect(roll.waitForRollJobs(timeout: 2.0))
         #expect(finished.value)
     }
+
+    @Test("ByteLruCache enforces byte budget, refreshes LRU order on get, and retains newest oversized item")
+    func byteLruCacheEvictionAndOrder() {
+        let cache = ByteLruCache<String, Int>(maxBytes: 100)
+        cache.put("a", 1, cost: 40)
+        cache.put("b", 2, cost: 40)
+        #expect(cache.count == 2)
+        #expect(cache.bytes == 80)
+
+        // Touch "a" so "b" becomes least recently used
+        #expect(cache.get("a") == 1)
+
+        // Adding "c" (40 bytes) must evict "b", keeping "a" and "c"
+        cache.put("c", 3, cost: 40)
+        #expect(cache.count == 2)
+        #expect(cache.bytes == 80)
+        #expect(cache.get("b") == nil)
+        #expect(cache.get("a") == 1)
+        #expect(cache.get("c") == 3)
+
+        // Updating existing key adjusts byte accounting correctly
+        cache.put("c", 30, cost: 60)
+        #expect(cache.count == 2)
+        #expect(cache.bytes == 100)
+        #expect(cache.get("c") == 30)
+
+        // Oversized panoramic entry evicts all older entries but keeps itself
+        cache.put("pano", 99, cost: 250)
+        #expect(cache.count == 1)
+        #expect(cache.bytes == 250)
+        #expect(cache.get("a") == nil)
+        #expect(cache.get("c") == nil)
+        #expect(cache.get("pano") == 99)
+
+        cache.removeAll()
+        #expect(cache.count == 0)
+        #expect(cache.bytes == 0)
+    }
+
+    @Test("Post-PFD cached path matches full renderFromPostNraBase and does not mutate cached buffer")
+    func postPfdCacheMatchesFullRender() throws {
+        let w = 64, h = 48
+        var base = [UInt16](repeating: 0, count: w * h * 3)
+        for y in 0..<h {
+            for x in 0..<w {
+                let p = (y * w + x) * 3
+                base[p] = UInt16((x * 61 + y * 29) % 4096)
+                base[p + 1] = UInt16((x * 43 + y * 53 + 700) % 4096)
+                base[p + 2] = UInt16((x * 19 + y * 67 + 1200) % 4096)
+            }
+        }
+        let tblData = try PakonImageResources.loadData("rpd.srgb52.u8")
+        let table = try Table3D.fromU8(n: 52, bytes: tblData)
+        let identityTone = (0..<4096).map { Float($0) }
+        let adj = Adjust(red: 25, green: -10, blue: 15, brightness: 40, contrast: 80, sharpness: 50, lights: 60, darks: -35)
+
+        for tone in [ToneScale.point(identityTone), ToneScale.pfd(identityTone)] {
+            let full = Colour.renderFromPostNraBase(
+                base: base, rows: h, cols: w,
+                table: table, tone: tone, adj: adj,
+                grey: false, preferGPU: false
+            )
+            let postPfd = Colour.computePostPfdBase(
+                base: base, rows: h, cols: w,
+                tone: tone
+            )
+            let postPfdSnapshot = postPfd
+            let cached = Colour.renderFromPostPfdBase(
+                postPfd: postPfd, rows: h, cols: w,
+                table: table, adj: adj,
+                grey: false, preferGPU: false
+            )
+            #expect(postPfd == postPfdSnapshot)
+            #expect(cached.data == full.data)
+        }
+    }
+
+    @Test("RollPreviewer refuses ICE when film is .bw even when IR ribbon is present")
+    func rollPreviewerRefusesIceForBW() throws {
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-bw-no-ice")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let w = 64, h = 64
+        var rgbData = [UInt16](repeating: 24_000, count: w * h * 3)
+        // Put a bright spot on the RGB image and a strong defect marker in the IR plane.
+        // If ICE ran on B&W, it would inpaint/alter the pixel values around the defect.
+        var irData = [UInt16](repeating: 20_000, count: w * h)
+        for y in 28..<36 {
+            for x in 28..<36 {
+                let idx = y * w + x
+                irData[idx] = 1_000
+                rgbData[idx * 3] = 5_000
+                rgbData[idx * 3 + 1] = 5_000
+                rgbData[idx * 3 + 2] = 5_000
+            }
+        }
+        let rgbImg = ImageU16(rows: h, cols: w, channels: 3, data: rgbData)
+        let ribbonURL = dir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribbonURL, rgbImg)
+
+        let irURL = dir.appendingPathComponent("ir.npy")
+        let irNoiseURL = dir.appendingPathComponent("ir_noise.npy")
+        // Write 2D <u2 NPY for IR plane and 1D <f4 NPY for ir_noise
+        func writeNpy(url: URL, header: String, payload: Data) throws {
+            var hBytes = Array(header.utf8)
+            let prefixLen = 10 + hBytes.count + 1
+            let pad = (64 - (prefixLen % 64)) % 64
+            hBytes.append(contentsOf: Array(repeating: 0x20, count: pad))
+            hBytes.append(0x0A)
+            var out = Data([0x93, 0x4E, 0x55, 0x4D, 0x50, 0x59, 0x01, 0x00])
+            var hLen = UInt16(hBytes.count).littleEndian
+            withUnsafeBytes(of: &hLen) { out.append(contentsOf: $0) }
+            out.append(contentsOf: hBytes)
+            out.append(payload)
+            try out.write(to: url)
+        }
+        let irPayload = irData.withUnsafeBytes { Data($0) }
+        try writeNpy(
+            url: irURL,
+            header: "{'descr': '<u2', 'fortran_order': False, 'shape': (\(h), \(w)), }",
+            payload: irPayload
+        )
+        let noiseArr = [Float](repeating: 100.0, count: w)
+        try writeNpy(
+            url: irNoiseURL,
+            header: "{'descr': '<f4', 'fortran_order': False, 'shape': (\(w),), }",
+            payload: noiseArr.withUnsafeBytes { Data($0) }
+        )
+
+        let repoRoot = TestFixtures.repoRoot
+        let env = RollEnv(repoRoot: repoRoot, tempDir: dir, eepromDir: nil, preferGPU: false)
+        let crop = FrameCrop(r0: 0, c0: 0, r1: h, c1: w)
+        let req = ExportRequest(
+            ribbonURL: ribbonURL,
+            irRibbonURL: irURL,
+            irNoiseURL: irNoiseURL,
+            outDir: dir,
+            film: .bw,
+            engine: .psi3,
+            frames: [crop],
+            dmin: [60000, 60000, 60000],
+            formats: [.jpeg],
+            useICE: true
+        )
+        let meta = RollMeta(
+            ribbon: ribbonURL,
+            irRibbon: irURL,
+            irNoise: irNoiseURL,
+            ir: true,
+            rows: h,
+            cols: w,
+            previewScale: 1,
+            previewRows: h,
+            previewCols: w,
+            dmin: [60000, 60000, 60000],
+            boxes: [[0, 0, h, w]],
+            oem: false,
+            preview: dir.appendingPathComponent("preview.jpg")
+        )
+        let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
+        let withoutICE = try prev.frameImageU8(index: 0, size: "big", crop: crop, original: false, icePreview: false)
+        let withICE = try prev.frameImageU8(index: 0, size: "big", crop: crop, original: false, icePreview: true)
+        #expect(withICE.data == withoutICE.data)
+    }
+
+    @Test("makeClippingOverlay tags output CGImage with sRGB colorspace")
+    func clippingOverlayUsesSRGB() throws {
+        var data = [UInt8](repeating: 128, count: 16 * 16 * 3)
+        data[0] = 255; data[1] = 255; data[2] = 255
+        data[3] = 0; data[4] = 0; data[5] = 0
+        let img = ImageU8(rows: 16, cols: 16, channels: 3, data: data)
+        let cg = try #require(RollManager.makeClippingOverlay(from: img))
+        #expect(cg.colorSpace?.name == CGColorSpace.sRGB)
+    }
+
+    @MainActor
+    @Test("Preview size policy uses small proxy for Roll Grid / background / scrubbing and big only for idle 1-up active frame")
+    func previewSizePolicyProxiesAndScrubbing() async throws {
+        final class SizeRecordingPreviewer: RollPreviewing, @unchecked Sendable {
+            private let lock = NSLock()
+            var recorded: [(index: Int, size: String, original: Bool)] = []
+            var hasIR: Bool { false }
+            func setColourLock(_ on: Bool) {}
+            func frameJpeg(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> Data { Data() }
+            func frameCGImage(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> CGImage? {
+                lock.lock()
+                recorded.append((i, size, original))
+                lock.unlock()
+                let px = (size == "big") ? 64 : 16
+                return Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: px, height: px, r: 100, g: 120, b: 140))
+            }
+            func frameImageU8(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> ImageU8 {
+                let px = (size == "big") ? 64 : 16
+                return FakeRollPreviewer.solidImage(width: px, height: px, r: 100, g: 120, b: 140)
+            }
+            func snapshot() -> [(index: Int, size: String, original: Bool)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return recorded
+            }
+            func clear() {
+                lock.lock()
+                recorded.removeAll()
+                lock.unlock()
+            }
+        }
+
+        let (root, paths) = try makeTempPaths(prefix: "pakon-proxy-size")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+        let rec = SizeRecordingPreviewer()
+        roll.boxes = [
+            FrameBox(r0: 0, c0: 0, r1: 64, c1: 64),
+            FrameBox(r0: 70, c0: 0, r1: 134, c1: 64),
+            FrameBox(r0: 140, c0: 0, r1: 204, c1: 64),
+        ]
+        roll.frameEdits = [FrameEdit(), FrameEdit(), FrameEdit()]
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.previewer = rec
+
+        func waitIdle() async {
+            let deadline = Date().addingTimeInterval(3.0)
+            while Date() < deadline && roll.previewRenderInFlight {
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            try? await Task.sleep(nanoseconds: 25_000_000)
+        }
+
+        // 1. Roll Grid: ALL tiles request "small" proxy
+        roll.adjustViewMode = .roll
+        roll.refreshAllPreviews()
+        await waitIdle()
+        let rollSnap = rec.snapshot()
+        #expect(rollSnap.count == 3)
+        #expect(rollSnap.allSatisfy { $0.size == "small" })
+
+        // 2. 1-up scrubbing: active frame requests "small" proxy
+        rec.clear()
+        roll.adjustViewMode = .one
+        roll.isScrubbingPreviews = true
+        roll.refreshSelectedPreviews(focused: true)
+        await waitIdle()
+        let scrubSnap = rec.snapshot()
+        #expect(scrubSnap.contains { $0.index == 0 && $0.size == "small" })
+        #expect(!scrubSnap.contains { $0.size == "big" })
+
+        // 3. 1-up idle: active frame refines to "big"
+        rec.clear()
+        roll.isScrubbingPreviews = false
+        roll.refreshSelectedPreviews(focused: true)
+        await waitIdle()
+        let idleSnap = rec.snapshot()
+        #expect(idleSnap.contains { $0.index == 0 && $0.size == "big" })
+    }
 }

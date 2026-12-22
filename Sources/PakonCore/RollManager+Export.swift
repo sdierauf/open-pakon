@@ -191,26 +191,12 @@ extension RollManager {
         flushPendingSidecarSave()
         let sessionGen = rollSessionGen
         export.clearExportError()
-        let outDir: URL
-        do {
-            let destRoot = destinationRoot ?? settingsController.settings.resolvedExportDir
-            try OrderManager.assertNoSymlink(at: destRoot)
-            outDir = try OrderManager.resolveOrderDirectory(
-                in: destRoot,
-                requestedName: requestedOrderName,
-                overwriteExisting: overwriteExisting
-            )
-            try OrderManager.validateExportTarget(outDir: outDir, formats: formats)
-        } catch {
-            export.lastExportError = error.localizedDescription
-            return
-        }
-
         let cancelFlag = AtomicFlag(false)
         exportCancelFlag = cancelFlag
         let tempDir = paths.tempDir
+        let destRoot = destinationRoot ?? settingsController.settings.resolvedExportDir
         export.isExporting = true
-        export.exportProgressStep = "Exporting..."
+        export.exportProgressStep = "Preparing export..."
         export.exportProgressFraction = 0.0
         export.contactSheetImage = nil
         let crops = makeFrameCrops(forAll: false)
@@ -218,22 +204,52 @@ extension RollManager {
         let t0 = Date()
         let dxOverride = parsedDxOverride(meta: m)
         let exportSig = currentExportSignature()
-        let header = buildContactSheetHeader(outDir: outDir, meta: m, dxOverride: dxOverride, frameCount: crops.count)
+        let filmLineForHeader = buildContactSheetHeader(
+            outDir: destRoot,
+            meta: m,
+            dxOverride: dxOverride,
+            frameCount: crops.count
+        )
         let quality = min(max(export.jpegQuality, 1), 100)
         let matchedPreviewer = activePreviewerIfMatching
         let rawBorders = export.rawBorders
         let filmKind = film
         let engineKind = engine
-        let shouldUseICE = useICE && m.ir
+        let shouldUseICE = useICE && m.ir && filmKind != .bw
         let shouldBlackPoint = blackPoint
         let shouldLockColour = colourLock
         let rawURL = openedURL
         let fmtNames = formats.map(\.rawValue).sorted().joined(separator: ",")
-        AppLogger.shared.info("export start outDir=\(outDir.path) frames=\(crops.count) formats=[\(fmtNames)] quality=\(quality)", category: "image")
 
         let scStore = sidecarStore
         rollJobQueue.async { [weak self] in
             scStore.drain()
+            let outDir: URL
+            do {
+                try OrderManager.assertNoSymlink(at: destRoot)
+                outDir = try OrderManager.resolveOrderDirectory(
+                    in: destRoot,
+                    requestedName: requestedOrderName,
+                    overwriteExisting: overwriteExisting
+                )
+                try OrderManager.validateExportTarget(outDir: outDir, formats: formats)
+            } catch {
+                AppLogger.shared.error("export failed: \(error.localizedDescription)", category: "image")
+                Task { @MainActor [weak self] in
+                    guard let self, self.rollSessionGen == sessionGen else { return }
+                    self.exportCancelFlag = nil
+                    self.export.isExporting = false
+                    self.export.lastExportError = error.localizedDescription
+                }
+                return
+            }
+            AppLogger.shared.info("export start outDir=\(outDir.path) frames=\(crops.count) formats=[\(fmtNames)] quality=\(quality)", category: "image")
+            let header = ContactSheetHeader(
+                orderName: outDir.lastPathComponent,
+                filmLine: filmLineForHeader.filmLine,
+                frameCount: filmLineForHeader.frameCount,
+                dateString: filmLineForHeader.dateString
+            )
             AppPaths.clearTempDir(tempDir, full: false)
             let stagingDir: URL
             do {

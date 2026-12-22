@@ -13,6 +13,7 @@ extension MetalEngine {
               let rBuf = acquireBuffer(minLength: fBytes, privateStorage: false),
               let gBuf = acquireBuffer(minLength: fBytes, privateStorage: false),
               let bBuf = acquireBuffer(minLength: fBytes, privateStorage: false) else {
+            MetalEngine.logFallbackOnce("applyEbpGainGamma: resource allocation or PSO unavailable")
             return false
         }
         defer {
@@ -49,7 +50,10 @@ extension MetalEngine {
             enc.setBuffer(gBuf, offset: 0, index: 1)
             enc.setBuffer(bBuf, offset: 0, index: 2)
             enc.setBytes(&uni, length: MemoryLayout<EbpUniforms>.stride, index: 3)
-        }) else { return false }
+        }) else {
+            MetalEngine.logFallbackOnce("applyEbpGainGamma: command buffer failed")
+            return false
+        }
 
         for (c, buf) in [rBuf, gBuf, bBuf].enumerated() {
             let ptr = buf.contents().bindMemory(to: Float.self, capacity: count)

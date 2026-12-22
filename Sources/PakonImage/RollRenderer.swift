@@ -311,6 +311,20 @@ final class RollRenderer {
 
     func decisionsFrom(baseField: [Float], width: Int, height: Int, adj: Adjust?) -> HqParams? {
         guard engine == .psi24 && !grey else { return nil }
+        if measureInset > 0.0 {
+            let dy = Output.insetPx(height, inset: measureInset)
+            let dx = Output.insetPx(width, inset: measureInset)
+            if (dy > 0 || dx > 0) && height > 2 * dy && width > 2 * dx {
+                let iw = width - 2 * dx, ih = height - 2 * dy
+                var insetF = [Float](repeating: 0, count: ih * iw * 3)
+                for y in 0..<ih {
+                    let sOff = ((y + dy) * width + dx) * 3
+                    let dOff = y * iw * 3
+                    insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: baseField[sOff..<(sOff + iw * 3)])
+                }
+                return PSI24.hqDecisionsShifted(base: insetF, width: iw, height: ih, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
+            }
+        }
         return PSI24.hqDecisionsShifted(base: baseField, width: width, height: height, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
     }
 
@@ -346,9 +360,9 @@ final class RollRenderer {
                     let tbl = (a.saturation != 0 || a.tone != .none || a.labLook != .none)
                         ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
                         : sp.romm
-                    out = Slide.renderSlideAdjusted(rgb: part, slidePath: sp, flare: flare, adj: a, table: tbl)
+                    out = Slide.renderSlideAdjusted(rgb: part, slidePath: sp, flare: flare, adj: a, table: tbl, preferGPU: preferGPU)
                 } else {
-                    out = Slide.renderSlide(rgb: part, slidePath: sp, flare: flare)
+                    out = Slide.renderSlide(rgb: part, slidePath: sp, flare: flare, preferGPU: preferGPU)
                 }
             } else {
                 out = part
@@ -362,8 +376,42 @@ final class RollRenderer {
 
         guard let o = oem else {
             var pos = Fallback.invertC41(rgb: part, base: base, lut: lut)
+            if let a = cleanedAdj {
+                let contrast = a.contrastSlope
+                let off = a.offsets
+                let zone = a.zoneAdjust
+                let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
+                if contrast != 0 || hasOff || zone.isActive {
+                    let toRpd: Float = 4095.0 / 65535.0
+                    let fromRpd: Float = 65535.0 / 4095.0
+                    let h = pos.rows, w = pos.cols
+                    pos.data.withUnsafeMutableBufferPointer { buf in
+                        guard let ptr = buf.baseAddress else { return }
+                        parallelRows(h) { y in
+                            let rOff = y * w * 3
+                            for x in 0..<w {
+                                let p = rOff + x * 3
+                                let r = Colour.rpdUser(
+                                    (Float(ptr[p]) * toRpd, Float(ptr[p + 1]) * toRpd, Float(ptr[p + 2]) * toRpd),
+                                    contrast: contrast,
+                                    off: off,
+                                    zone: zone
+                                )
+                                ptr[p] = UInt16(min(max(r.0 * fromRpd + 0.5, 0), 65535))
+                                ptr[p + 1] = UInt16(min(max(r.1 * fromRpd + 0.5, 0), 65535))
+                                ptr[p + 2] = UInt16(min(max(r.2 * fromRpd + 0.5, 0), 65535))
+                            }
+                        }
+                    }
+                }
+                if a.saturation != 0 || a.tone != .none || a.labLook != .none {
+                    let tbl = try srgbTableFor(adj: a)
+                    ICC.applySrgbTable(&pos, table: tbl, preferGPU: preferGPU)
+                }
+            }
+            let keepColour = (cleanedAdj?.tone ?? .none) != .none
             let pic: Picture16
-            if grey {
+            if grey && !keepColour {
                 var g = Colour.toGrey(pos)
                 if blackPoint {
                     Output.autoBlackPointWithin(&g, inset: measureInset)
@@ -375,12 +423,7 @@ final class RollRenderer {
                 }
                 pic = .rgb(pos)
             }
-            let u8: ImageU8
-            if needU8 {
-                u8 = grey ? Output.toU8(pic) : Fallback.renderJpeg(rgb: pos, rpdTable: rpdJpeg)
-            } else {
-                u8 = emptyU8
-            }
+            let u8 = needU8 ? Output.toU8(pic) : emptyU8
             return (pic, u8)
         }
 
@@ -429,7 +472,7 @@ final class RollRenderer {
             }
             if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
                 let tbl = try srgbTableFor(adj: a)
-                ICC.applySrgbTable(&img, table: tbl)
+                ICC.applySrgbTable(&img, table: tbl, preferGPU: preferGPU)
             }
             if blackPoint {
                 Output.autoBlackPointWithin(&img, inset: measureInset)
@@ -457,6 +500,54 @@ final class RollRenderer {
             falloff: falloff,
             tone: toneOf(frameIndex: i),
             nra: nra,
+            adj: cleanedAdj,
+            grey: grey,
+            preferGPU: preferGPU
+        )
+        return finishOemRender(out, cleanedAdj: cleanedAdj, needU8: needU8)
+    }
+
+    func computePostPfdBase(
+        frameIndex i: Int,
+        base: [UInt16],
+        rows: Int,
+        cols: Int
+    ) -> [Float] {
+        Colour.computePostPfdBase(
+            base: base,
+            rows: rows,
+            cols: cols,
+            scpU: scpLuts,
+            bal: balanceOf(frameIndex: i),
+            falloff: falloff,
+            tone: toneOf(frameIndex: i)
+        )
+    }
+
+    func renderFromPostPfdBase(
+        postPfd: [Float],
+        rows: Int,
+        cols: Int,
+        adj: Adjust?,
+        film: FilmKind,
+        needU8: Bool = true
+    ) throws -> (Picture16, ImageU8) {
+        let cleanedAdj = adj?.cleaned
+        let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
+        guard let o = oem else {
+            return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
+        }
+        let tbl: Table3D
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+            tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
+        } else {
+            tbl = o.table
+        }
+        let out = Colour.renderFromPostPfdBase(
+            postPfd: postPfd,
+            rows: rows,
+            cols: cols,
+            table: tbl,
             adj: cleanedAdj,
             grey: grey,
             preferGPU: preferGPU

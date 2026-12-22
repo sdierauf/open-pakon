@@ -9,6 +9,33 @@ public final class ResourceTableCache: @unchecked Sendable {
 
     public init() {}
 
+    private struct CachedProdTable {
+        let mtime: Date?
+        let size: Int64?
+        let table: ProdTable
+    }
+    private var prodTables: [String: CachedProdTable] = [:]
+
+    public func prodTable(at url: URL) -> ProdTable {
+        let key = url.resolvingSymlinksInPath().standardizedFileURL.path
+        let attrs = try? FileManager.default.attributesOfItem(atPath: key)
+        let mtime = attrs?[.modificationDate] as? Date
+        let size = (attrs?[.size] as? NSNumber)?.int64Value
+
+        lock.lock()
+        if let cached = prodTables[key], cached.mtime == mtime, cached.size == size {
+            lock.unlock()
+            return cached.table
+        }
+        lock.unlock()
+
+        let built = ProdTable.readUncached(url: url)
+        lock.lock()
+        prodTables[key] = CachedProdTable(mtime: mtime, size: size, table: built)
+        lock.unlock()
+        return built
+    }
+
     public func table(named name: String, n: Int = 52) throws -> Table3D {
         let key = "\(name)#\(n)"
         lock.lock()
@@ -33,6 +60,7 @@ public final class ResourceTableCache: @unchecked Sendable {
     public func purge() {
         lock.lock()
         tables.removeAll()
+        prodTables.removeAll()
         lock.unlock()
     }
 }

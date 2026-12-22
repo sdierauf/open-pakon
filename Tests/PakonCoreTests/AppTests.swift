@@ -2034,4 +2034,165 @@ struct AppTests {
         #expect(Sidecar.getString(rawURL, section: .film) == "slide")
         #expect(Sidecar.getString(rawURL, section: .format) == "half")
     }
+
+    @Test("ResourceTableCache caches ProdTable by canonical URL, mtime, and size and invalidates on change")
+    func resourceTableCacheProdTableCachingAndInvalidation() throws {
+        let (root, _) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dpiURL = root.appendingPathComponent("common-ProdCodeTable.dpi")
+        let tableA = """
+        # ProdCode 42 Film Alpha
+        400 400 400 400 400 400 400 400 400 400 400 400 400 400 400 400
+        """
+        let tableB = """
+        # ProdCode 42 Film Bravo
+        800 800 800 800 800 800 800 800 800 800 800 800 800 800 800 800
+        """
+        #expect(tableA.utf8.count == tableB.utf8.count)
+
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
+        try Data(tableA.utf8).write(to: dpiURL)
+        try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: dpiURL.path)
+
+        let cache = ResourceTableCache()
+        let first = cache.prodTable(at: dpiURL)
+        #expect(first.lookup(product: 42, generation: 0)?.name == "Film Alpha 400")
+        #expect(first.lookup(product: 42, generation: 0)?.iso == 400)
+
+        // Overwrite with identical size and mtime: must serve cached table.
+        try Data(tableB.utf8).write(to: dpiURL)
+        try FileManager.default.setAttributes([.modificationDate: fixedDate], ofItemAtPath: dpiURL.path)
+        let cachedHit = cache.prodTable(at: dpiURL)
+        #expect(cachedHit.lookup(product: 42, generation: 0)?.name == "Film Alpha 400")
+
+        // Bump mtime: must invalidate cache and re-parse tableB.
+        let bumpedDate = fixedDate.addingTimeInterval(2.0)
+        try FileManager.default.setAttributes([.modificationDate: bumpedDate], ofItemAtPath: dpiURL.path)
+        let refreshed = cache.prodTable(at: dpiURL)
+        #expect(refreshed.lookup(product: 42, generation: 0)?.name == "Film Bravo 800")
+        #expect(refreshed.lookup(product: 42, generation: 0)?.iso == 800)
+
+        // Purge removes cached entries so even a same-mtime/same-size rewrite is re-read.
+        try Data(tableA.utf8).write(to: dpiURL)
+        try FileManager.default.setAttributes([.modificationDate: bumpedDate], ofItemAtPath: dpiURL.path)
+        cache.purge()
+        let afterPurge = cache.prodTable(at: dpiURL)
+        #expect(afterPurge.lookup(product: 42, generation: 0)?.name == "Film Alpha 400")
+    }
+
+    @Test("WorkDirIndexStore.inspectRawSidecar parses DX directly from single SidecarSnapshot")
+    func workDirIndexStoreInspectRawSidecarUsesSnapshotDX() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dpiDir = paths.resourceRoot.appendingPathComponent("oem/ansel/common")
+        let dpiURL = dpiDir.appendingPathComponent("common-ProdCodeTable.dpi")
+        let tableText = """
+        # ProdCode 77 Snapshot Gold
+        200 400 800 0 0 0 0 0 0 0 0 0 0 0 0 0
+        """
+        // Use an isolated temp resourceRoot so we never touch repo fixtures.
+        let fakeResourceRoot = root.appendingPathComponent("res")
+        let fakeCommonDir = fakeResourceRoot.appendingPathComponent("oem/ansel/common")
+        try FileManager.default.createDirectory(at: fakeCommonDir, withIntermediateDirectories: true)
+        let fakeDpiURL = fakeCommonDir.appendingPathComponent("common-ProdCodeTable.dpi")
+        try Data(tableText.utf8).write(to: fakeDpiURL)
+        _ = dpiURL
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("dx-snapshot-roll.raw")
+        try Data([0, 1, 2, 3]).write(to: rawURL)
+        try Sidecar.set(rawURL, section: .film, value: "c41")
+        try Sidecar.set(rawURL, section: .dx, value: ["product": 77, "generation": 1])
+        try Sidecar.set(rawURL, section: .crops, value: ["boxes": [[0, 0, 10, 10], [10, 0, 20, 10]]])
+
+        let store = SidecarStore()
+        let prodTable = ProdTable.read(url: fakeDpiURL)
+        let info = WorkDirIndexStore.inspectRawSidecar(rawURL, prodTable: prodTable, sidecarStore: store)
+        #expect(info.filmBadge == "C-41")
+        #expect(info.subtitle == "Snapshot Gold 400")
+        #expect(info.frameCount == 2)
+
+        // dxCode(from:) handles string-encoded product/generation too.
+        let strSnap = SidecarSnapshot(rawURL: rawURL, sections: [.dx: ["product": "77", "generation": "2"]])
+        let parsed = WorkDirIndexStore.dxCode(from: strSnap)
+        #expect(parsed?.0 == 77)
+        #expect(parsed?.1 == 2)
+
+        // Manual override in .edits takes precedence over DX lookup.
+        try Sidecar.set(rawURL, section: .edits, value: ["dxFilmOverride": "Custom Stock 100"])
+        let overridden = WorkDirIndexStore.inspectRawSidecar(rawURL, prodTable: prodTable, sidecarStore: store)
+        #expect(overridden.subtitle == "Custom Stock 100")
+
+        // End-to-end WorkDirIndexStore.scan finds the roll with the DX subtitle intact.
+        try Sidecar.set(rawURL, section: .edits, value: [:])
+        let scanSnap = WorkDirIndexStore.scan(
+            workDir: paths.defaultWorkDir,
+            exportDir: paths.defaultWorkDir,
+            calCacheDir: paths.calCacheDir,
+            eepromDir: paths.eepromDir,
+            resourceRoot: fakeResourceRoot,
+            sidecarStore: store
+        )
+        let rawCanon = rawURL.resolvingSymlinksInPath().standardizedFileURL.path
+        let item = try #require(scanSnap.recentRaws.first {
+            $0.url.resolvingSymlinksInPath().standardizedFileURL.path == rawCanon
+        })
+        #expect(item.subtitle == "Snapshot Gold 400")
+    }
+
+    @MainActor
+    @Test("refreshWorkDirListingsAsync(force: false) deduplicates in-flight and fresh scans")
+    func refreshWorkDirListingsDeduplication() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        // Cold launch scheduled 1 scan.
+        let initialCount = app.workDirScanCount
+        #expect(initialCount >= 1)
+
+        // Immediate non-forced call (in-flight or < 1s ago) must be skipped.
+        app.refreshWorkDirListingsAsync(force: false)
+        #expect(app.workDirScanCount == initialCount)
+
+        // Wait briefly for the initial scan to complete.
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        // Still within 1.0s cooldown: non-forced call must still be skipped.
+        app.refreshWorkDirListingsAsync(force: false)
+        #expect(app.workDirScanCount == initialCount)
+
+        // Explicit forced refresh must bypass deduplication and run.
+        app.refreshWorkDirListingsAsync(force: true)
+        #expect(app.workDirScanCount == initialCount + 1)
+    }
+
+    @MainActor
+    @Test("ScannerManager loadArchivesSynchronously toggles sync vs async load and reloadArchives supersedes in-flight async reload")
+    func scannerManagerAsyncArchiveLoadAndWarmSerialGuard() async throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let archiveDir = paths.eepromDir.appendingPathComponent("F135plus-16402-20261217")
+        try FileManager.default.copyItem(at: try TestFixtures.eepromDir("F135plus-16402"), to: archiveDir)
+
+        // Default (sync) populates archives immediately for compatibility with existing callers/E2E tests.
+        let syncScanner = ScannerManager(paths: paths)
+        #expect(syncScanner.eepromArchives.count == 1)
+
+        // Async init (used by AppState cold launch) does not block init and populates on usbQueue.
+        let asyncScanner = ScannerManager(paths: paths, loadArchivesSynchronously: false)
+        let loaded = await Self.waitUntil(timeout: 5.0) {
+            asyncScanner.eepromArchives.count == 1
+        }
+        #expect(loaded)
+
+        // Transitioning to .warm(serial: nil) while reloadArchivesAsync is in flight must stay .unavailable.
+        asyncScanner.reloadArchivesAsync()
+        asyncScanner.presence = .warm(bus: "1", address: 2, model: nil, serial: nil, foreignFirmware: false)
+        asyncScanner.refreshCalibrationStatus()
+        #expect(asyncScanner.calibrationStatus == .unavailable)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        #expect(asyncScanner.calibrationStatus == .unavailable)
+    }
 }

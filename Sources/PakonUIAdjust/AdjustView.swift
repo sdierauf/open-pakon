@@ -344,6 +344,7 @@ public struct AdjustView: View {
     func handleOnDisappear() {
         if local.isScrubbing {
             local.isScrubbing = false
+            roll.isScrubbingPreviews = false
             roll.commitContinuousEdit()
         }
         local.isEyedropperMode = false
@@ -623,6 +624,10 @@ public struct AdjustView: View {
     }
 
     func syncActiveFrameVisuals() {
+        if local.isScrubbing {
+            roll.cancelActiveVisuals()
+            return
+        }
         guard let idx = activeFrameIndex else {
             roll.cancelActiveVisuals()
             local.lastVisualFrameIndex = nil

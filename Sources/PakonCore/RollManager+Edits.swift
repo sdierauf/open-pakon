@@ -341,7 +341,7 @@ extension RollManager {
             bitsPerComponent: 8,
             bitsPerPixel: 32,
             bytesPerRow: overlay.cols * 4,
-            space: CGColorSpaceCreateDeviceRGB(),
+            space: CGColorSpace(name: CGColorSpace.sRGB) ?? CGColorSpaceCreateDeviceRGB(),
             bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue),
             provider: provider,
             decode: nil,

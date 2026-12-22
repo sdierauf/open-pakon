@@ -17,26 +17,46 @@ extension MetalEngine {
         iceSemaphoreWait()
         defer { iceSemaphoreSignal() }
 
-        guard let scratch = acquireIceScratch(pixelCount: n) else { return nil }
+        guard let scratch = acquireIceScratch(pixelCount: n) else {
+            MetalEngine.logFallbackOnce("ICE: scratch buffer allocation failed")
+            return nil
+        }
         defer { releaseIceScratch(scratch) }
 
         let colExtraBuf: MTLBuffer
+        let hasColExtra: Bool
         if !p.colExtra.isEmpty {
-            guard let cb = makeBuffer(p.colExtra) else { return nil }
+            let byteLen = p.colExtra.count * MemoryLayout<Float>.stride
+            guard let cb = acquireBuffer(minLength: byteLen, privateStorage: false) else {
+                MetalEngine.logFallbackOnce("ICE: colExtra buffer allocation failed")
+                return nil
+            }
+            p.colExtra.withUnsafeBytes { raw in
+                _ = memcpy(cb.contents(), raw.baseAddress!, raw.count)
+            }
             colExtraBuf = cb
+            hasColExtra = true
         } else {
             colExtraBuf = dummyBuffer
+            hasColExtra = false
         }
+        defer { if hasColExtra { releaseBuffer(colExtraBuf, privateStorage: false) } }
 
         let doneBuf: MTLBuffer
         if needMask {
-            guard let db = device.makeBuffer(length: n, options: .storageModeShared) else { return nil }
+            guard let db = acquireBuffer(minLength: n, privateStorage: false) else {
+                MetalEngine.logFallbackOnce("ICE: done buffer allocation failed")
+                return nil
+            }
             doneBuf = db
         } else {
             doneBuf = dummyBuffer
         }
+        defer { if needMask { releaseBuffer(doneBuf, privateStorage: false) } }
+
         guard let cb = makeCommandBuffer(),
               let enc = cb.makeComputeCommandEncoder() else {
+            MetalEngine.logFallbackOnce("ICE: command buffer/encoder unavailable")
             return nil
         }
 
@@ -106,6 +126,7 @@ extension MetalEngine {
               let lv1PSO = pso("iceLevel1Kernel"),
               let lv2PSO = pso("iceLevel2TentKernel"),
               let rebuildPSO = pso(isU16 ? "iceRebuildU16Kernel" : "iceRebuildF32Kernel") else {
+            MetalEngine.logFallbackOnce("ICE: required PSO unavailable")
             return nil
         }
         enc.setComputePipelineState(gatePSO)
@@ -177,7 +198,10 @@ extension MetalEngine {
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        guard cb.status == .completed else { return nil }
+        guard cb.status == .completed else {
+            MetalEngine.logFallbackOnce("ICE: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            return nil
+        }
 
         if !needMask {
             return []
@@ -242,6 +266,7 @@ extension MetalEngine {
 
         guard let rgbBuf = makeBuffer(rgb.data),
               let irBuf = makeBuffer(ir.data) else {
+            MetalEngine.logFallbackOnce("cleanICE: input buffer allocation failed")
             return nil
         }
 
@@ -315,6 +340,7 @@ extension MetalEngine {
         let irBytes = n * 2
         guard let rgbBuf = acquireBuffer(minLength: rgbBytes, privateStorage: false),
               let irBuf = acquireBuffer(minLength: irBytes, privateStorage: false) else {
+            MetalEngine.logFallbackOnce("cleanICEU16: input buffer allocation failed")
             return nil
         }
         defer {

@@ -521,7 +521,7 @@ public enum ClosedLoopSolver {
                 }
                 if evalSkin && px.skinWeight > 0.25 && pred.chroma > 0.02 {
                     let dHue = abs(Double(Oklab.hueAngleDiffRadians(pred.hueRadians, target.preferredSkinHueRadians)))
-                    let excess = max(0.0, dHue - 0.10)
+                    let excess = max(0.0, dHue - 0.21)
                     let driftExcess: Double
                     if strongGlobalShift {
                         driftExcess = 0.0

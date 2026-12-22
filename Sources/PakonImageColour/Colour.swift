@@ -70,6 +70,20 @@ extension Colour {
     }
 
     @inline(__always)
+    private static func softHighlightStep(_ base: Float, _ delta: Float) -> Float {
+        guard delta > 0.0 else { return delta }
+        let knee: Float = 3200.0
+        let ceilVal: Float = 4095.0
+        if base + delta <= knee { return delta }
+        let linearRoom = max(knee - base, 0.0)
+        let dLin = min(delta, linearRoom)
+        let dOver = delta - dLin
+        let remH = max(ceilVal - (base + dLin), 0.0)
+        let dSoft = (dOver > 0.0 && remH > 0.0) ? (remH * dOver) / (remH + dOver) : 0.0
+        return dLin + dSoft
+    }
+
+    @inline(__always)
     public static func applyZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
         if !zone.isActive { return v }
         var o0 = v.0, o1 = v.1, o2 = v.2
@@ -80,9 +94,10 @@ extension Colour {
                 : (0.40 * smoothstep01(1300.0, 1.0 / 900.0, n) + 0.60 * smoothstep01(1850.0, 1.0 / 1500.0, n))
             let wSh = 1.0 - smoothstep01(850.0, 1.0 / 900.0, n)
             let dn = zone.lights * wHi + zone.darks * wSh
-            o0 = min(max(o0 + dn, 0.0), 4095.0)
-            o1 = min(max(o1 + dn, 0.0), 4095.0)
-            o2 = min(max(o2 + dn, 0.0), 4095.0)
+            let step: Float = dn > 0.0 ? softHighlightStep(max(o0, max(o1, o2)), dn) : dn
+            o0 = min(max(o0 + step, 0.0), 4095.0)
+            o1 = min(max(o1 + step, 0.0), 4095.0)
+            o2 = min(max(o2 + step, 0.0), 4095.0)
         }
         if zone.whites != 0 || zone.blacks != 0 {
             let nW = (o0 + o1 + o2) * (1.0 / 3.0)
@@ -91,9 +106,10 @@ extension Colour {
                 : (0.35 * smoothstep01(1600.0, 1.0 / 750.0, nW) + 0.65 * smoothstep01(2000.0, 1.0 / 1300.0, nW))
             let wBlk = 1.0 - smoothstep01(750.0, 1.0 / 650.0, nW)
             let dnW = zone.whites * wWht + zone.blacks * wBlk
-            o0 = min(max(o0 + dnW, 0.0), 4095.0)
-            o1 = min(max(o1 + dnW, 0.0), 4095.0)
-            o2 = min(max(o2 + dnW, 0.0), 4095.0)
+            let stepW: Float = dnW > 0.0 ? softHighlightStep(max(o0, max(o1, o2)), dnW) : dnW
+            o0 = min(max(o0 + stepW, 0.0), 4095.0)
+            o1 = min(max(o1 + stepW, 0.0), 4095.0)
+            o2 = min(max(o2 + stepW, 0.0), 4095.0)
         }
         if zone.hasColor {
             let n2 = (o0 + o1 + o2) * (1.0 / 3.0)
@@ -101,9 +117,16 @@ extension Colour {
             let wSh = 1.0 - smoothstep01(850.0, 1.0 / 900.0, n2)
             let wHiCol = wHi * (1.0 - 0.5 * smoothstep01(2350.0, 1.0 / 750.0, n2))
             let wShCol = wSh * smoothstep01(450.0, 1.0 / 450.0, n2)
-            o0 = min(max(o0 + zone.hi0 * wHiCol + zone.sh0 * wShCol, 0.0), 4095.0)
-            o1 = min(max(o1 + zone.hi1 * wHiCol + zone.sh1 * wShCol, 0.0), 4095.0)
-            o2 = min(max(o2 + zone.hi2 * wHiCol + zone.sh2 * wShCol, 0.0), 4095.0)
+            let d0 = zone.hi0 * wHiCol + zone.sh0 * wShCol
+            let d1 = zone.hi1 * wHiCol + zone.sh1 * wShCol
+            let d2 = zone.hi2 * wHiCol + zone.sh2 * wShCol
+            var s: Float = 1.0
+            if d0 > 1e-6 && o0 + d0 > 3200.0 { s = min(s, softHighlightStep(o0, d0) / d0) }
+            if d1 > 1e-6 && o1 + d1 > 3200.0 { s = min(s, softHighlightStep(o1, d1) / d1) }
+            if d2 > 1e-6 && o2 + d2 > 3200.0 { s = min(s, softHighlightStep(o2, d2) / d2) }
+            o0 = min(max(o0 + d0 * s, 0.0), 4095.0)
+            o1 = min(max(o1 + d1 * s, 0.0), 4095.0)
+            o2 = min(max(o2 + d2 * s, 0.0), 4095.0)
         }
         return (o0, o1, o2)
     }
@@ -801,29 +824,22 @@ extension Colour {
         return base
     }
 
-    public static func renderFromPostNraBase(
+    /// Computes the adjustment-invariant RPD base after SCP, balance, falloff, and tone scale
+    /// (including deferred CITRAS/AST/PFD tone passes).
+    /// Caching this allows interactive slider drags to skip SCP/balance/falloff/PFD completely.
+    public static func computePostPfdBase(
         base: [UInt16],
         rows h: Int,
         cols w: Int,
-        table: Table3D,
         scpF: [[Float]]? = nil,
         scpU: [[UInt16]]? = nil,
         bal: Balance? = nil,
         falloff: Falloff? = nil,
-        tone: ToneScale? = nil,
-        adj: Adjust? = nil,
-        grey: Bool = false,
-        preferGPU: Bool = true
-    ) -> ImageU16 {
+        tone: ToneScale? = nil
+    ) -> [Float] {
         let n3 = h * w * 3
-        if h == 0 || w == 0 || base.count != n3 { return ImageU16(rows: h, cols: w, channels: 3) }
+        guard h > 0, w > 0, base.count == n3 else { return [] }
         let fallField = falloff?.field(width: w, height: h)
-        let contrast = adj?.contrastSlope ?? 0
-        let off = adj?.offsets
-        let hasOff = off != nil
-        let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
-        let zone = adj?.zoneAdjust ?? .zero
-        let sharp = adj?.sharpAmount ?? 0
 
         let bakedScp = bakeScpAndBal(scpF: scpF, scpU: scpU, bal: bal)
         let hasBakedScp = bakedScp != nil
@@ -861,9 +877,6 @@ extension Colour {
                                     let s2Ptr = hasBakedScp ? s2B.baseAddress : nil
                                     let fallPtr = fallField != nil ? fB.baseAddress : nil
                                     let tonePtr = (!deferTone && pointTone != nil) ? tB.baseAddress : nil
-                                    let effContrast = deferTone ? 0 : contrast
-                                    let effHasOff = deferTone ? false : hasOff
-                                    let effZone = deferTone ? ZoneAdjust.zero : zone
                                     parallelRows(h) { y in
                                         let rOff = y * w * 3
                                         let dy = Float(y - fallCy)
@@ -878,8 +891,8 @@ extension Colour {
                                                 hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
                                                 fallVal: fVal, fallMax: fallMax,
                                                 tonePtr: tonePtr,
-                                                contrast: effContrast, hasOff: effHasOff, off0: off0, off1: off1, off2: off2,
-                                                zone: effZone
+                                                contrast: 0, hasOff: false, off0: 0, off1: 0, off2: 0,
+                                                zone: .zero
                                             )
                                             dst[p] = v.0
                                             dst[p + 1] = v.1
@@ -903,49 +916,79 @@ extension Colour {
             default: break
             }
         }
+        return rpdBuf
+    }
+
+    /// Applies user adjustments (contrast, RGB/density offsets, zones, unsharp mask, grey, 3D LUT)
+    /// onto a cached post-PFD RPD buffer without mutating the input array.
+    public static func renderFromPostPfdBase(
+        postPfd: [Float],
+        rows h: Int,
+        cols w: Int,
+        table: Table3D,
+        adj: Adjust? = nil,
+        grey: Bool = false,
+        preferGPU: Bool = true
+    ) -> ImageU16 {
+        let n3 = h * w * 3
+        guard h > 0, w > 0, postPfd.count == n3 else { return ImageU16(rows: h, cols: w, channels: 3) }
+        let contrast = adj?.contrastSlope ?? 0
+        let off = adj?.offsets
+        let hasOff = off != nil
+        let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let zone = adj?.zoneAdjust ?? .zero
+        let sharp = adj?.sharpAmount ?? 0
+
         if preferGPU && w * h >= 500_000,
            let metal = MetalEngine.shared,
            let gpuOut = metal.finishRpdUnsharpLut(
-               rpd: rpdBuf,
+               rpd: postPfd,
                width: w,
                height: h,
-               contrast: deferTone ? contrast : 0,
-               offsets: deferTone ? off : nil,
-               zone: deferTone ? zone : .zero,
+               contrast: contrast,
+               offsets: off,
+               zone: zone,
                sharp: sharp,
                grey: grey,
                table: table
            ) {
             return gpuOut
         }
-        if deferTone && (contrast != 0 || hasOff || zone.isActive) {
-            rpdBuf.withUnsafeMutableBufferPointer { buf in
-                guard let ptr = buf.baseAddress else { return }
-                let ck = contrast * 0.001
-                let hasZone = zone.isActive
-                parallelRows(h) { y in
-                    let rOff = y * w * 3
-                    for x in 0..<w {
-                        let p = rOff + x * 3
-                        var v0 = ptr[p], v1 = ptr[p + 1], v2 = ptr[p + 2]
-                        if contrast != 0 {
-                            v0 = min(max((v0 - contrastPivot) * ck + contrastPivot, 0), 4095)
-                            v1 = min(max((v1 - contrastPivot) * ck + contrastPivot, 0), 4095)
-                            v2 = min(max((v2 - contrastPivot) * ck + contrastPivot, 0), 4095)
+
+        let rpdBuf: [Float]
+        if contrast != 0 || hasOff || zone.isActive {
+            let ck = contrast * 0.001
+            let hasZone = zone.isActive
+            rpdBuf = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+                postPfd.withUnsafeBufferPointer { srcB in
+                    guard let src = srcB.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    parallelRows(h) { y in
+                        let rOff = y * w * 3
+                        for x in 0..<w {
+                            let p = rOff + x * 3
+                            var v0 = src[p], v1 = src[p + 1], v2 = src[p + 2]
+                            if contrast != 0 {
+                                v0 = min(max((v0 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                                v1 = min(max((v1 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                                v2 = min(max((v2 - contrastPivot) * ck + contrastPivot, 0), 4095)
+                            }
+                            if hasOff {
+                                v0 = min(max(v0 + off0, 0), 4095)
+                                v1 = min(max(v1 + off1, 0), 4095)
+                                v2 = min(max(v2 + off2, 0), 4095)
+                            }
+                            if hasZone {
+                                let z = applyZoneAdjust((v0, v1, v2), zone: zone)
+                                v0 = z.0; v1 = z.1; v2 = z.2
+                            }
+                            dst[p] = v0; dst[p + 1] = v1; dst[p + 2] = v2
                         }
-                        if hasOff {
-                            v0 = min(max(v0 + off0, 0), 4095)
-                            v1 = min(max(v1 + off1, 0), 4095)
-                            v2 = min(max(v2 + off2, 0), 4095)
-                        }
-                        if hasZone {
-                            let z = applyZoneAdjust((v0, v1, v2), zone: zone)
-                            v0 = z.0; v1 = z.1; v2 = z.2
-                        }
-                        ptr[p] = v0; ptr[p + 1] = v1; ptr[p + 2] = v2
                     }
                 }
+                initializedCount = n3
             }
+        } else {
+            rpdBuf = postPfd
         }
 
         let tblN = table.n
@@ -1008,6 +1051,43 @@ extension Colour {
             initializedCount = n3
         }
         return ImageU16(rows: h, cols: w, channels: 3, data: outData)
+    }
+
+    public static func renderFromPostNraBase(
+        base: [UInt16],
+        rows h: Int,
+        cols w: Int,
+        table: Table3D,
+        scpF: [[Float]]? = nil,
+        scpU: [[UInt16]]? = nil,
+        bal: Balance? = nil,
+        falloff: Falloff? = nil,
+        tone: ToneScale? = nil,
+        adj: Adjust? = nil,
+        grey: Bool = false,
+        preferGPU: Bool = true
+    ) -> ImageU16 {
+        let n3 = h * w * 3
+        if h == 0 || w == 0 || base.count != n3 { return ImageU16(rows: h, cols: w, channels: 3) }
+        let postPfd = computePostPfdBase(
+            base: base,
+            rows: h,
+            cols: w,
+            scpF: scpF,
+            scpU: scpU,
+            bal: bal,
+            falloff: falloff,
+            tone: tone
+        )
+        return renderFromPostPfdBase(
+            postPfd: postPfd,
+            rows: h,
+            cols: w,
+            table: table,
+            adj: adj,
+            grey: grey,
+            preferGPU: preferGPU
+        )
     }
 
     public static func rpdField(
