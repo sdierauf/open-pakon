@@ -34,6 +34,10 @@ public enum FilmPhysics {
         public var preferredLabLook: LabLookKind
         public var recommendedCCTKelvin: Double?
         public var isTungstenBalanced: Bool
+        /// Estimated shadow noise floor risk in `[0.0, 1.0]` combining aging, high ISO, and thin density.
+        public var thinNegativeNoiseFloor: Double
+        /// Recommended maximum safe shadow lift (slider units in `[35, 120]`).
+        public var maxSafeShadowLift: Int32
 
         public init(
             emulsionClass: EmulsionClass,
@@ -48,7 +52,9 @@ public enum FilmPhysics {
             saturationPriorOffset: Double = 0.0,
             preferredLabLook: LabLookKind = .pakon,
             recommendedCCTKelvin: Double? = 5500.0,
-            isTungstenBalanced: Bool = false
+            isTungstenBalanced: Bool = false,
+            thinNegativeNoiseFloor: Double = 0.0,
+            maxSafeShadowLift: Int32 = 120
         ) {
             self.emulsionClass = emulsionClass
             self.stockLabel = stockLabel
@@ -63,6 +69,8 @@ public enum FilmPhysics {
             self.preferredLabLook = preferredLabLook
             self.recommendedCCTKelvin = recommendedCCTKelvin
             self.isTungstenBalanced = isTungstenBalanced
+            self.thinNegativeNoiseFloor = thinNegativeNoiseFloor
+            self.maxSafeShadowLift = maxSafeShadowLift
         }
     }
 
@@ -255,6 +263,21 @@ public enum FilmPhysics {
 
         let recCCT: Double? = (emulsionClass == .bwNegative) ? nil : (isTungsten ? 3200.0 : 5500.0)
 
+        let ageTerm = agingScore * 0.45
+        let isoTerm: Double = {
+            guard let iso else { return 0.0 }
+            if iso >= 1600 { return 0.40 }
+            if iso >= 800 { return 0.25 }
+            if iso >= 400 { return 0.10 }
+            return 0.0
+        }()
+        let thinTerm: Double = {
+            guard let s = stats else { return 0.0 }
+            return smoothstep(95.0, 55.0, s.y50) * smoothstep(22.0, 6.0, s.y05) * 0.45
+        }()
+        let thinNoiseFloor = min(max(ageTerm + isoTerm + thinTerm, 0.0), 1.0)
+        let maxSafeShadowLift = min(max(Int32((120.0 - 80.0 * thinNoiseFloor).rounded()), 35), 120)
+
         return FilmPhysicsProfile(
             emulsionClass: emulsionClass,
             stockLabel: label,
@@ -268,8 +291,17 @@ public enum FilmPhysics {
             saturationPriorOffset: satOffset,
             preferredLabLook: preferredLook,
             recommendedCCTKelvin: recCCT,
-            isTungstenBalanced: isTungsten
+            isTungstenBalanced: isTungsten,
+            thinNegativeNoiseFloor: thinNoiseFloor,
+            maxSafeShadowLift: maxSafeShadowLift
         )
+    }
+
+    private static func smoothstep(_ e0: Double, _ e1: Double, _ x: Double) -> Double {
+        let denom = e1 - e0
+        guard abs(denom) >= 1e-12 else { return x >= e1 ? 1.0 : 0.0 }
+        let t = min(max((x - e0) / denom, 0.0), 1.0)
+        return t * t * (3.0 - 2.0 * t)
     }
 
     private static func matchesAny(_ haystack: String, _ needles: [String]) -> Bool {

@@ -85,6 +85,11 @@ public enum AutoGrade {
         public var maxContrastCap: Double?
         public var lightsOffset: Double
         public var darksOffset: Double
+        public var highKeyWeight: Double
+        public var backlitWeight: Double
+        public var lowKeyWeight: Double
+        public var flatHazyWeight: Double
+        public var subjectLumaGap: Double
 
         public init(
             kind: SceneKind,
@@ -93,7 +98,12 @@ public enum AutoGrade {
             contrastScale: Double = 1.0,
             maxContrastCap: Double? = nil,
             lightsOffset: Double = 0,
-            darksOffset: Double = 0
+            darksOffset: Double = 0,
+            highKeyWeight: Double = 0,
+            backlitWeight: Double = 0,
+            lowKeyWeight: Double = 0,
+            flatHazyWeight: Double = 0,
+            subjectLumaGap: Double = 0
         ) {
             self.kind = kind
             self.targetMidOffset = targetMidOffset
@@ -102,6 +112,11 @@ public enum AutoGrade {
             self.maxContrastCap = maxContrastCap
             self.lightsOffset = lightsOffset
             self.darksOffset = darksOffset
+            self.highKeyWeight = highKeyWeight
+            self.backlitWeight = backlitWeight
+            self.lowKeyWeight = lowKeyWeight
+            self.flatHazyWeight = flatHazyWeight
+            self.subjectLumaGap = subjectLumaGap
         }
     }
 
