@@ -39,7 +39,8 @@ public final class MetalEngine {
     public var dummyBuffer: MTLBuffer { dummyBuf }
     private let cacheLock = NSLock()
     private var lutCache: [(storage: [Float], digest: UInt64, buf: MTLBuffer)] = []
-    private var tableCache: [(storage: [SIMD4<Float>], digest: UInt64, n: Int, buf: MTLBuffer)] = []
+    private var tableCache: [(token: UInt64, buf: MTLBuffer)] = []
+    private var tableTextureCache: [(token: UInt64, tex: MTLTexture)] = []
     private var nraSigmaCache: [(storage: [[Int16]], digest: UInt64, buf: MTLBuffer)] = []
     private var u16LutCache: [(storage: [Float], digest: UInt64, buf: MTLBuffer)] = []
     private var d2fLutCache: [(storage: [Double], digest: UInt64, buf: MTLBuffer)] = []
@@ -51,6 +52,22 @@ public final class MetalEngine {
     private let iceSemaphore = DispatchSemaphore(value: 2)
     private let icePoolLock = NSLock()
     private var icePool: [IceScratch] = []
+    private var iceIdleWorkItem: DispatchWorkItem?
+    private static let iceIdlePurgeDelay: TimeInterval = 15.0
+
+    private var memoryPressureSource: DispatchSourceMemoryPressure?
+
+    private static let fallbackLogLock = NSLock()
+    private static var loggedFallbackReasons = Set<String>()
+
+    public static func logFallbackOnce(_ reason: String) {
+        fallbackLogLock.lock()
+        let isNew = loggedFallbackReasons.insert(reason).inserted
+        fallbackLogLock.unlock()
+        if isNew {
+            fputs("[MetalEngine] CPU fallback: \(reason)\n", stderr)
+        }
+    }
 
     private static let nraRecip: [UInt32] = (0...40).map { (k: Int) -> UInt32 in
         let num: UInt64 = 1 &<< 30
@@ -149,10 +166,33 @@ public final class MetalEngine {
             self.queue = q
             self.library = lib
             self.dummyBuf = dummy
+            let mp = DispatchSource.makeMemoryPressureSource(
+                eventMask: [.warning, .critical],
+                queue: .global(qos: .utility)
+            )
+            mp.setEventHandler { [weak self] in
+                guard let self else { return }
+                let ev = mp.data
+                if ev.contains(.critical) {
+                    self.purgeAllCaches()
+                } else if ev.contains(.warning) {
+                    self.purgeScratchPool()
+                }
+            }
+            mp.resume()
+            self.memoryPressureSource = mp
         } catch {
             fputs("MetalEngine disabled (fallback to CPU): \(error.localizedDescription)\n", stderr)
             return nil
         }
+    }
+
+    deinit {
+        memoryPressureSource?.cancel()
+        icePoolLock.lock()
+        iceIdleWorkItem?.cancel()
+        iceIdleWorkItem = nil
+        icePoolLock.unlock()
     }
 
     public func makeCommandBuffer() -> MTLCommandBuffer? {
@@ -206,12 +246,24 @@ public final class MetalEngine {
         return device.makeBuffer(length: rounded, options: privateStorage ? .storageModePrivate : .storageModeShared)
     }
 
+    private static func insertIntoPool(_ pool: inout [MTLBuffer], buf: MTLBuffer, cap: Int) {
+        if pool.count < cap {
+            pool.append(buf)
+            return
+        }
+        if let minIdx = pool.indices.min(by: { pool[$0].length < pool[$1].length }),
+           buf.length > pool[minIdx].length {
+            pool.remove(at: minIdx)
+            pool.append(buf)
+        }
+    }
+
     public func releaseBuffer(_ buf: MTLBuffer, privateStorage: Bool) {
         bufPoolLock.lock()
         if privateStorage {
-            if privatePool.count < 6 { privatePool.append(buf) }
+            Self.insertIntoPool(&privatePool, buf: buf, cap: 6)
         } else {
-            if sharedPool.count < 4 { sharedPool.append(buf) }
+            Self.insertIntoPool(&sharedPool, buf: buf, cap: 4)
         }
         bufPoolLock.unlock()
     }
@@ -220,18 +272,23 @@ public final class MetalEngine {
         guard !values.isEmpty else { return nil }
         let digest = values.withUnsafeBytes { Self.contentDigest($0) }
         cacheLock.lock()
-        for entry in u16LutCache where entry.digest == digest && Self.bytesEqual(entry.storage, values) {
-            let buf = entry.buf
+        if let idx = u16LutCache.firstIndex(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
+            let entry = u16LutCache.remove(at: idx)
+            u16LutCache.append(entry)
             cacheLock.unlock()
-            return buf
+            return entry.buf
         }
         cacheLock.unlock()
         guard let buf = makeBuffer(values) else { return nil }
         cacheLock.lock()
-        if !u16LutCache.contains(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
-            if u16LutCache.count >= 8 { u16LutCache.removeFirst() }
-            u16LutCache.append((storage: values, digest: digest, buf: buf))
+        if let idx = u16LutCache.firstIndex(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
+            let entry = u16LutCache.remove(at: idx)
+            u16LutCache.append(entry)
+            cacheLock.unlock()
+            return entry.buf
         }
+        if u16LutCache.count >= 8 { u16LutCache.removeFirst() }
+        u16LutCache.append((storage: values, digest: digest, buf: buf))
         cacheLock.unlock()
         return buf
     }
@@ -240,19 +297,24 @@ public final class MetalEngine {
         guard !values.isEmpty else { return nil }
         let digest = values.withUnsafeBytes { Self.contentDigest($0) }
         cacheLock.lock()
-        for entry in d2fLutCache where entry.digest == digest && Self.bytesEqual(entry.storage, values) {
-            let buf = entry.buf
+        if let idx = d2fLutCache.firstIndex(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
+            let entry = d2fLutCache.remove(at: idx)
+            d2fLutCache.append(entry)
             cacheLock.unlock()
-            return buf
+            return entry.buf
         }
         cacheLock.unlock()
         let floats = values.map { Float($0) }
         guard let buf = makeBuffer(floats) else { return nil }
         cacheLock.lock()
-        if !d2fLutCache.contains(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
-            if d2fLutCache.count >= 12 { d2fLutCache.removeFirst() }
-            d2fLutCache.append((storage: values, digest: digest, buf: buf))
+        if let idx = d2fLutCache.firstIndex(where: { $0.digest == digest && Self.bytesEqual($0.storage, values) }) {
+            let entry = d2fLutCache.remove(at: idx)
+            d2fLutCache.append(entry)
+            cacheLock.unlock()
+            return entry.buf
         }
+        if d2fLutCache.count >= 12 { d2fLutCache.removeFirst() }
+        d2fLutCache.append((storage: values, digest: digest, buf: buf))
         cacheLock.unlock()
         return buf
     }
@@ -268,19 +330,24 @@ public final class MetalEngine {
         guard !lut.isEmpty else { return nil }
         let digest = lut.withUnsafeBytes { Self.contentDigest($0) }
         cacheLock.lock()
-        for entry in lutCache where entry.digest == digest && Self.bytesEqual(entry.storage, lut) {
-            let buf = entry.buf
+        if let idx = lutCache.firstIndex(where: { $0.digest == digest && Self.bytesEqual($0.storage, lut) }) {
+            let entry = lutCache.remove(at: idx)
+            lutCache.append(entry)
             cacheLock.unlock()
-            return buf
+            return entry.buf
         }
         cacheLock.unlock()
 
         guard let buf = makeBuffer(lut) else { return nil }
         cacheLock.lock()
-        if !lutCache.contains(where: { $0.digest == digest && Self.bytesEqual($0.storage, lut) }) {
-            if lutCache.count >= 4 { lutCache.removeFirst() }
-            lutCache.append((storage: lut, digest: digest, buf: buf))
+        if let idx = lutCache.firstIndex(where: { $0.digest == digest && Self.bytesEqual($0.storage, lut) }) {
+            let entry = lutCache.remove(at: idx)
+            lutCache.append(entry)
+            cacheLock.unlock()
+            return entry.buf
         }
+        if lutCache.count >= 4 { lutCache.removeFirst() }
+        lutCache.append((storage: lut, digest: digest, buf: buf))
         cacheLock.unlock()
         return buf
     }
@@ -288,24 +355,81 @@ public final class MetalEngine {
     public func cachedTableBuffer(_ table: Table3D) -> MTLBuffer? {
         let d4 = table.data4
         guard !d4.isEmpty else { return nil }
-        let n = table.n
-        let digest = d4.withUnsafeBytes { Self.contentDigest($0) }
+        let token = table.cacheToken
         cacheLock.lock()
-        for entry in tableCache where entry.n == n && entry.digest == digest && Self.bytesEqual(entry.storage, d4) {
-            let buf = entry.buf
+        if let idx = tableCache.firstIndex(where: { $0.token == token }) {
+            let entry = tableCache.remove(at: idx)
+            tableCache.append(entry)
             cacheLock.unlock()
-            return buf
+            return entry.buf
         }
         cacheLock.unlock()
 
         guard let buf = makeBuffer(d4) else { return nil }
         cacheLock.lock()
-        if !tableCache.contains(where: { $0.n == n && $0.digest == digest && Self.bytesEqual($0.storage, d4) }) {
-            if tableCache.count >= 8 { tableCache.removeFirst() }
-            tableCache.append((storage: d4, digest: digest, n: n, buf: buf))
+        if let idx = tableCache.firstIndex(where: { $0.token == token }) {
+            let entry = tableCache.remove(at: idx)
+            tableCache.append(entry)
+            cacheLock.unlock()
+            return entry.buf
         }
+        if tableCache.count >= 8 { tableCache.removeFirst() }
+        tableCache.append((token: token, buf: buf))
         cacheLock.unlock()
         return buf
+    }
+
+    public func cachedTableTexture(_ table: Table3D) -> MTLTexture? {
+        let n = table.n
+        let d4 = table.data4
+        guard n >= 2, d4.count == n * n * n else { return nil }
+        let token = table.cacheToken
+        cacheLock.lock()
+        if let idx = tableTextureCache.firstIndex(where: { $0.token == token }) {
+            let entry = tableTextureCache.remove(at: idx)
+            tableTextureCache.append(entry)
+            cacheLock.unlock()
+            return entry.tex
+        }
+        cacheLock.unlock()
+
+        let desc = MTLTextureDescriptor()
+        desc.textureType = .type3D
+        desc.pixelFormat = .rgba32Float
+        desc.width = n
+        desc.height = n
+        desc.depth = n
+        desc.usage = .shaderRead
+        desc.storageMode = .shared
+        guard let tex = device.makeTexture(descriptor: desc) else { return nil }
+        let bytesPerRow = n * MemoryLayout<SIMD4<Float>>.stride
+        let bytesPerImage = n * bytesPerRow
+        let region = MTLRegion(
+            origin: MTLOrigin(x: 0, y: 0, z: 0),
+            size: MTLSize(width: n, height: n, depth: n)
+        )
+        d4.withUnsafeBytes { raw in
+            tex.replace(
+                region: region,
+                mipmapLevel: 0,
+                slice: 0,
+                withBytes: raw.baseAddress!,
+                bytesPerRow: bytesPerRow,
+                bytesPerImage: bytesPerImage
+            )
+        }
+
+        cacheLock.lock()
+        if let idx = tableTextureCache.firstIndex(where: { $0.token == token }) {
+            let entry = tableTextureCache.remove(at: idx)
+            tableTextureCache.append(entry)
+            cacheLock.unlock()
+            return entry.tex
+        }
+        if tableTextureCache.count >= 8 { tableTextureCache.removeFirst() }
+        tableTextureCache.append((token: token, tex: tex))
+        cacheLock.unlock()
+        return tex
     }
 
     private func cachedNraSigmaBuffer(_ sigma: [[Int16]]) -> MTLBuffer? {
@@ -319,10 +443,11 @@ public final class MetalEngine {
             digest = (digest ^ d) &* 0x100000001b3
         }
         cacheLock.lock()
-        for entry in nraSigmaCache where entry.digest == digest && entry.storage == sigma {
-            let buf = entry.buf
+        if let idx = nraSigmaCache.firstIndex(where: { $0.digest == digest && $0.storage == sigma }) {
+            let entry = nraSigmaCache.remove(at: idx)
+            nraSigmaCache.append(entry)
             cacheLock.unlock()
-            return buf
+            return entry.buf
         }
         cacheLock.unlock()
 
@@ -334,10 +459,14 @@ public final class MetalEngine {
             }
         }
         cacheLock.lock()
-        if !nraSigmaCache.contains(where: { $0.digest == digest && $0.storage == sigma }) {
-            if nraSigmaCache.count >= 4 { nraSigmaCache.removeFirst() }
-            nraSigmaCache.append((storage: sigma, digest: digest, buf: buf))
+        if let idx = nraSigmaCache.firstIndex(where: { $0.digest == digest && $0.storage == sigma }) {
+            let entry = nraSigmaCache.remove(at: idx)
+            nraSigmaCache.append(entry)
+            cacheLock.unlock()
+            return entry.buf
         }
+        if nraSigmaCache.count >= 4 { nraSigmaCache.removeFirst() }
+        nraSigmaCache.append((storage: sigma, digest: digest, buf: buf))
         cacheLock.unlock()
         return buf
     }
@@ -346,6 +475,8 @@ public final class MetalEngine {
         let unit = 512 * 1024
         let roundedCap = ((n + unit - 1) / unit) * unit
         icePoolLock.lock()
+        iceIdleWorkItem?.cancel()
+        iceIdleWorkItem = nil
         if let idx = icePool.firstIndex(where: { $0.capacity >= n && $0.capacity <= max(n * 4, unit) }) {
             let s = icePool.remove(at: idx)
             icePoolLock.unlock()
@@ -363,13 +494,25 @@ public final class MetalEngine {
         if icePool.count < 2 {
             icePool.append(scratch)
         }
+        iceIdleWorkItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            self?.purgeIcePool()
+        }
+        iceIdleWorkItem = item
+        icePoolLock.unlock()
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.iceIdlePurgeDelay, execute: item)
+    }
+
+    public func purgeIcePool() {
+        icePoolLock.lock()
+        iceIdleWorkItem?.cancel()
+        iceIdleWorkItem = nil
+        icePool.removeAll()
         icePoolLock.unlock()
     }
 
     public func purgeScratchPool() {
-        icePoolLock.lock()
-        icePool.removeAll()
-        icePoolLock.unlock()
+        purgeIcePool()
         bufPoolLock.lock()
         sharedPool.removeAll()
         privatePool.removeAll()
@@ -383,6 +526,7 @@ public final class MetalEngine {
         cacheLock.lock()
         lutCache.removeAll()
         tableCache.removeAll()
+        tableTextureCache.removeAll()
         nraSigmaCache.removeAll()
         u16LutCache.removeAll()
         d2fLutCache.removeAll()
@@ -521,18 +665,29 @@ public final class MetalEngine {
         return (flatMat, isLinear)
     }
 
-    private func makeScpBuffer(_ bakedScp: [[Float]]?) -> (buf: MTLBuffer, has: Bool)? {
+    private func makeScpBuffer(_ bakedScp: [[Float]]?) -> (buf: MTLBuffer, has: Bool, pooled: Bool)? {
         guard let scp = bakedScp, scp.count == 3, scp[0].count >= 4096, scp[1].count >= 4096, scp[2].count >= 4096 else {
-            return (dummyBuf, false)
+            return (dummyBuf, false, false)
         }
-        guard let sb = device.makeBuffer(length: 3 * 4096 * 4, options: .storageModeShared) else { return nil }
+        guard let sb = acquireBuffer(minLength: 3 * 4096 * 4, privateStorage: false) else { return nil }
         let dst = sb.contents().bindMemory(to: Float.self, capacity: 3 * 4096)
         for c in 0..<3 {
             scp[c].withUnsafeBufferPointer { src in
                 _ = memcpy(dst.advanced(by: c * 4096), src.baseAddress!, 4096 * 4)
             }
         }
-        return (sb, true)
+        return (sb, true, true)
+    }
+
+    private func makePooledFloatBuffer(_ values: [Float]) -> MTLBuffer? {
+        guard !values.isEmpty,
+              let buf = acquireBuffer(minLength: values.count * MemoryLayout<Float>.stride, privateStorage: false) else {
+            return nil
+        }
+        values.withUnsafeBytes { raw in
+            _ = memcpy(buf.contents(), raw.baseAddress!, raw.count)
+        }
+        return buf
     }
 
     private func makeRenderUniforms(
@@ -604,11 +759,15 @@ public final class MetalEngine {
               matrix.count == 3, matrix.allSatisfy({ $0.count == 10 }),
               let imgBuf = acquireBuffer(minLength: byteLen, privateStorage: false),
               let lutBuf = cachedLutBuffer(lut),
-              let tblBuf = cachedTableBuffer(table),
+              let tblTex = cachedTableTexture(table),
               let scpInfo = makeScpBuffer(bakedScp) else {
+            Self.logFallbackOnce("renderOemScp: resource allocation or PSO unavailable")
             return nil
         }
-        defer { releaseBuffer(imgBuf, privateStorage: false) }
+        defer {
+            releaseBuffer(imgBuf, privateStorage: false)
+            if scpInfo.pooled { releaseBuffer(scpInfo.buf, privateStorage: false) }
+        }
 
         rgb.data.withUnsafeBytes { raw in
             _ = memcpy(imgBuf.contents(), raw.baseAddress!, byteLen)
@@ -617,24 +776,32 @@ public final class MetalEngine {
         let fallBuf: MTLBuffer
         let hasFalloff: Bool
         if let ff = fallField, !ff.byRadius.isEmpty {
-            guard let fb = makeBuffer(ff.byRadius) else { return nil }
+            guard let fb = makePooledFloatBuffer(ff.byRadius) else {
+                Self.logFallbackOnce("renderOemScp: falloff buffer allocation failed")
+                return nil
+            }
             fallBuf = fb
             hasFalloff = true
         } else {
             fallBuf = dummyBuf
             hasFalloff = false
         }
+        defer { if hasFalloff { releaseBuffer(fallBuf, privateStorage: false) } }
 
         let toneBuf: MTLBuffer
         let hasTone: Bool
         if let t = pointTone, t.count >= 4096 {
-            guard let tb = makeBuffer(t) else { return nil }
+            guard let tb = makePooledFloatBuffer(t) else {
+                Self.logFallbackOnce("renderOemScp: tone buffer allocation failed")
+                return nil
+            }
             toneBuf = tb
             hasTone = true
         } else {
             toneBuf = dummyBuf
             hasTone = false
         }
+        defer { if hasTone { releaseBuffer(toneBuf, privateStorage: false) } }
 
         let (flatMat, isLinear) = packMatrix(matrix)
         var uni = makeRenderUniforms(
@@ -646,11 +813,14 @@ public final class MetalEngine {
         )
 
         guard let cb = queue.makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else { return nil }
+              let enc = cb.makeComputeCommandEncoder() else {
+            Self.logFallbackOnce("renderOemScp: command buffer/encoder unavailable")
+            return nil
+        }
         enc.setComputePipelineState(renderOemPSO)
         enc.setBuffer(imgBuf, offset: 0, index: 0)
         enc.setBuffer(lutBuf, offset: 0, index: 1)
-        enc.setBuffer(tblBuf, offset: 0, index: 2)
+        enc.setTexture(tblTex, index: 0)
         enc.setBuffer(scpInfo.buf, offset: 0, index: 3)
         enc.setBuffer(fallBuf, offset: 0, index: 4)
         enc.setBuffer(toneBuf, offset: 0, index: 5)
@@ -662,7 +832,10 @@ public final class MetalEngine {
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        guard cb.status == .completed else { return nil }
+        guard cb.status == .completed else {
+            Self.logFallbackOnce("renderOemScp: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            return nil
+        }
 
         let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
             let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
@@ -709,36 +882,46 @@ public final class MetalEngine {
               let imgBuf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
               let rpdF4Buf = acquireBuffer(minLength: f4Bytes, privateStorage: true),
               let lutBuf = cachedLutBuffer(lut),
-              let tblBuf = cachedTableBuffer(table),
+              let tblTex = cachedTableTexture(table),
               let scpInfo = makeScpBuffer(bakedScp) else {
+            Self.logFallbackOnce("renderOemFull: resource allocation or PSO unavailable")
             return nil
         }
         defer {
             releaseBuffer(imgBuf, privateStorage: false)
             releaseBuffer(rpdF4Buf, privateStorage: true)
+            if scpInfo.pooled { releaseBuffer(scpInfo.buf, privateStorage: false) }
         }
 
         let fallBuf: MTLBuffer
         let hasFalloff: Bool
         if let ff = fallField, !ff.byRadius.isEmpty {
-            guard let fb = makeBuffer(ff.byRadius) else { return nil }
+            guard let fb = makePooledFloatBuffer(ff.byRadius) else {
+                Self.logFallbackOnce("renderOemFull: falloff buffer allocation failed")
+                return nil
+            }
             fallBuf = fb
             hasFalloff = true
         } else {
             fallBuf = dummyBuf
             hasFalloff = false
         }
+        defer { if hasFalloff { releaseBuffer(fallBuf, privateStorage: false) } }
 
         let toneBuf: MTLBuffer
         let hasTone: Bool
         if let t = pointTone, t.count >= 4096 {
-            guard let tb = makeBuffer(t) else { return nil }
+            guard let tb = makePooledFloatBuffer(t) else {
+                Self.logFallbackOnce("renderOemFull: tone buffer allocation failed")
+                return nil
+            }
             toneBuf = tb
             hasTone = true
         } else {
             toneBuf = dummyBuf
             hasTone = false
         }
+        defer { if hasTone { releaseBuffer(toneBuf, privateStorage: false) } }
 
         var baseBuf: MTLBuffer?
         var nraBuf: MTLBuffer?
@@ -825,14 +1008,17 @@ public final class MetalEngine {
         enc.setComputePipelineState(unsharpLutPSO)
         enc.setBuffer(rpdF4Buf, offset: 0, index: 0)
         enc.setBuffer(imgBuf, offset: 0, index: 1)
-        enc.setBuffer(tblBuf, offset: 0, index: 2)
+        enc.setTexture(tblTex, index: 0)
         enc.setBytes(&uUni, length: MemoryLayout<UnsharpLutUniforms>.stride, index: 3)
         enc.dispatchThreadgroups(tgCount, threadsPerThreadgroup: tg2D)
 
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        guard cb.status == .completed else { return nil }
+        guard cb.status == .completed else {
+            Self.logFallbackOnce("renderOemFull: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            return nil
+        }
 
         let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
             let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
@@ -864,23 +1050,29 @@ public final class MetalEngine {
               let outF3Buf = acquireBuffer(minLength: f3Bytes, privateStorage: false),
               let lutBuf = cachedLutBuffer(lut),
               let scpInfo = makeScpBuffer(bakedScp) else {
+            Self.logFallbackOnce("renderRpdFrontHalf: resource allocation or PSO unavailable")
             return nil
         }
         defer {
             releaseBuffer(imgBuf, privateStorage: false)
             releaseBuffer(outF3Buf, privateStorage: false)
+            if scpInfo.pooled { releaseBuffer(scpInfo.buf, privateStorage: false) }
         }
 
         let fallBuf: MTLBuffer
         let hasFalloff: Bool
         if let ff = fallField, !ff.byRadius.isEmpty {
-            guard let fb = makeBuffer(ff.byRadius) else { return nil }
+            guard let fb = makePooledFloatBuffer(ff.byRadius) else {
+                Self.logFallbackOnce("renderRpdFrontHalf: falloff buffer allocation failed")
+                return nil
+            }
             fallBuf = fb
             hasFalloff = true
         } else {
             fallBuf = dummyBuf
             hasFalloff = false
         }
+        defer { if hasFalloff { releaseBuffer(fallBuf, privateStorage: false) } }
 
         var baseBuf: MTLBuffer?
         var nraBuf: MTLBuffer?
@@ -993,7 +1185,8 @@ public final class MetalEngine {
               let inF3Buf = acquireBuffer(minLength: f3Bytes, privateStorage: false),
               let f4Buf = acquireBuffer(minLength: f4Bytes, privateStorage: true),
               let outU16Buf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
-              let tblBuf = cachedTableBuffer(table) else {
+              let tblTex = cachedTableTexture(table) else {
+            Self.logFallbackOnce("finishRpdUnsharpLut: resource allocation or PSO unavailable")
             return nil
         }
         defer {
@@ -1040,14 +1233,17 @@ public final class MetalEngine {
         enc.setComputePipelineState(unsharpLutPSO)
         enc.setBuffer(f4Buf, offset: 0, index: 0)
         enc.setBuffer(outU16Buf, offset: 0, index: 1)
-        enc.setBuffer(tblBuf, offset: 0, index: 2)
+        enc.setTexture(tblTex, index: 0)
         enc.setBytes(&uUni, length: MemoryLayout<UnsharpLutUniforms>.stride, index: 3)
         enc.dispatchThreadgroups(tgCount, threadsPerThreadgroup: tg2D)
 
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        guard cb.status == .completed else { return nil }
+        guard cb.status == .completed else {
+            Self.logFallbackOnce("finishRpdUnsharpLut: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            return nil
+        }
 
         let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
             let ptr = outU16Buf.contents().bindMemory(to: UInt16.self, capacity: n3)
@@ -1065,7 +1261,8 @@ public final class MetalEngine {
               count > 0, img.channels == 3, img.data.count == n3,
               table.n >= 2, table.data4.count == table.n * table.n * table.n,
               let imgBuf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
-              let tblBuf = cachedTableBuffer(table) else {
+              let tblTex = cachedTableTexture(table) else {
+            Self.logFallbackOnce("applyTable3DU16: resource allocation or PSO unavailable")
             return false
         }
         defer { releaseBuffer(imgBuf, privateStorage: false) }
@@ -1075,9 +1272,12 @@ public final class MetalEngine {
         var params = SIMD2<UInt32>(UInt32(count), UInt32(table.n))
         guard dispatch1D(lutPSO, count: count, encode: { enc in
             enc.setBuffer(imgBuf, offset: 0, index: 0)
-            enc.setBuffer(tblBuf, offset: 0, index: 1)
+            enc.setTexture(tblTex, index: 0)
             enc.setBytes(&params, length: MemoryLayout<SIMD2<UInt32>>.stride, index: 2)
-        }) else { return false }
+        }) else {
+            Self.logFallbackOnce("applyTable3DU16: command buffer failed")
+            return false
+        }
         let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
         img.data.withUnsafeMutableBufferPointer { dst in
             _ = memcpy(dst.baseAddress!, ptr, u16Bytes)
@@ -1095,6 +1295,7 @@ public final class MetalEngine {
               let sigBuf = cachedNraSigmaBuffer(sigma),
               let cb = queue.makeCommandBuffer(),
               let enc = cb.makeComputeCommandEncoder() else {
+            Self.logFallbackOnce("applyNra: resource allocation or PSO unavailable")
             return false
         }
         defer {
@@ -1118,7 +1319,10 @@ public final class MetalEngine {
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        guard cb.status == .completed else { return false }
+        guard cb.status == .completed else {
+            Self.logFallbackOnce("applyNra: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            return false
+        }
 
         let ptr = dstBuf.contents().bindMemory(to: UInt16.self, capacity: count * 3)
         rgb.withUnsafeMutableBufferPointer { dst in

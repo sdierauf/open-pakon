@@ -27,11 +27,12 @@ extension MetalEngine {
               let in0 = cachedDoubleAsFloatBuffer(sp.link.inp[0]),
               let in1 = cachedDoubleAsFloatBuffer(sp.link.inp[1]),
               let in2 = cachedDoubleAsFloatBuffer(sp.link.inp[2]),
-              let clutBuf = cachedTableBuffer(sp.link.clut),
+              let clutTex = cachedTableTexture(sp.link.clut),
               let out0 = cachedDoubleAsFloatBuffer(sp.link.outp[0]),
               let out1 = cachedDoubleAsFloatBuffer(sp.link.outp[1]),
               let out2 = cachedDoubleAsFloatBuffer(sp.link.outp[2]),
-              let tblBuf = cachedTableBuffer(table) else {
+              let tblTex = cachedTableTexture(table) else {
+            MetalEngine.logFallbackOnce("renderSlide: resource allocation or PSO unavailable")
             return nil
         }
         defer { releaseBuffer(imgBuf, privateStorage: false) }
@@ -41,6 +42,7 @@ extension MetalEngine {
         if sharp > 0 {
             guard let uPSO = pso("unsharpAndLutKernel"),
                   let fBuf = acquireBuffer(minLength: f4Bytes, privateStorage: true) else {
+                MetalEngine.logFallbackOnce("renderSlide: unsharp buffer or PSO unavailable")
                 return nil
             }
             unsharpPSO = uPSO
@@ -104,7 +106,10 @@ extension MetalEngine {
         }
 
         guard let cb = makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else { return nil }
+              let enc = cb.makeComputeCommandEncoder() else {
+            MetalEngine.logFallbackOnce("renderSlide: command buffer/encoder unavailable")
+            return nil
+        }
         let grid2D = MTLSize(width: w, height: h, depth: 1)
         let tg2D = MTLSize(width: 16, height: 16, depth: 1)
         enc.setComputePipelineState(slidePSO)
@@ -113,11 +118,15 @@ extension MetalEngine {
         enc.setBuffer(in0, offset: 0, index: 2)
         enc.setBuffer(in1, offset: 0, index: 3)
         enc.setBuffer(in2, offset: 0, index: 4)
-        enc.setBuffer(clutBuf, offset: 0, index: 5)
+        enc.setTexture(clutTex, index: 0)
         enc.setBuffer(out0, offset: 0, index: 6)
         enc.setBuffer(out1, offset: 0, index: 7)
         enc.setBuffer(out2, offset: 0, index: 8)
-        enc.setBuffer(f4Buf ?? tblBuf, offset: 0, index: 9)
+        if let fBuf = f4Buf {
+            enc.setBuffer(fBuf, offset: 0, index: 9)
+        } else {
+            enc.setTexture(tblTex, index: 1)
+        }
         flatMat.withUnsafeBytes { raw in enc.setBytes(raw.baseAddress!, length: raw.count, index: 10) }
         enc.setBytes(&uni, length: MemoryLayout<SlideUniforms>.stride, index: 11)
         enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
@@ -131,7 +140,7 @@ extension MetalEngine {
             enc.setComputePipelineState(uPSO)
             enc.setBuffer(fBuf, offset: 0, index: 0)
             enc.setBuffer(imgBuf, offset: 0, index: 1)
-            enc.setBuffer(tblBuf, offset: 0, index: 2)
+            enc.setTexture(tblTex, index: 0)
             enc.setBytes(&uUni, length: MemoryLayout<UnsharpLutUniforms>.stride, index: 3)
             enc.dispatchThreadgroups(tgCount, threadsPerThreadgroup: tg2D)
         }
@@ -139,7 +148,10 @@ extension MetalEngine {
         enc.endEncoding()
         cb.commit()
         cb.waitUntilCompleted()
-        guard cb.status == .completed else { return nil }
+        guard cb.status == .completed else {
+            MetalEngine.logFallbackOnce("renderSlide: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            return nil
+        }
 
         let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
             let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)

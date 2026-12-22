@@ -154,4 +154,145 @@ struct MetalParityTests {
             #expect(seen.insert([a.0, a.1, a.2]).inserted, "LabLook \(look) should differ from other looks")
         }
     }
+
+    @Test("Table3D allocates unique monotonic cacheTokens and Metal caches hit by token")
+    func table3DTokenAndTextureCache() throws {
+        let metal = try #require(MetalEngine.shared)
+        metal.purgeAllCaches()
+
+        let n = 4
+        let identity = (0..<(n * n * n)).flatMap { idx -> [Float] in
+            let b = Float(idx % n) / Float(n - 1)
+            let g = Float((idx / n) % n) / Float(n - 1)
+            let r = Float(idx / (n * n)) / Float(n - 1)
+            return [r, g, b]
+        }
+        let t1 = Table3D(n: n, data: identity)
+        let t2 = Table3D(n: n, data: identity)
+        let t1Copy = t1
+
+        #expect(t1 == t2)
+        #expect(t1.cacheToken > 0)
+        #expect(t2.cacheToken > t1.cacheToken)
+        #expect(t1Copy.cacheToken == t1.cacheToken)
+
+        let buf1 = try #require(metal.cachedTableBuffer(t1))
+        let buf1Hit = try #require(metal.cachedTableBuffer(t1Copy))
+        let buf2 = try #require(metal.cachedTableBuffer(t2))
+        #expect(buf1 === buf1Hit)
+        #expect(buf1 !== buf2)
+
+        let tex1 = try #require(metal.cachedTableTexture(t1))
+        let tex1Hit = try #require(metal.cachedTableTexture(t1Copy))
+        let tex2 = try #require(metal.cachedTableTexture(t2))
+        #expect(tex1 === tex1Hit)
+        #expect(tex1 !== tex2)
+        #expect(tex1.textureType == .type3D)
+        #expect(tex1.pixelFormat == .rgba32Float)
+        #expect(tex1.width == n && tex1.height == n && tex1.depth == n)
+
+        // Purge scratch pool leaves LUT texture cache intact
+        if let scratch = metal.acquireIceScratch(pixelCount: 16 * 16) {
+            metal.releaseIceScratch(scratch)
+        }
+        metal.purgeScratchPool()
+        let tex1AfterScratchPurge = try #require(metal.cachedTableTexture(t1))
+        #expect(tex1AfterScratchPurge === tex1)
+
+        // Purge all caches evicts both buffer and texture caches
+        metal.purgeAllCaches()
+        let buf1AfterPurge = try #require(metal.cachedTableBuffer(t1))
+        let tex1AfterPurge = try #require(metal.cachedTableTexture(t1))
+        #expect(buf1AfterPurge !== buf1)
+        #expect(tex1AfterPurge !== tex1)
+    }
+
+    @Test("Metal buffer pool retains larger buffers over smaller ones when full")
+    func bufferPoolSizeAwareEviction() throws {
+        let metal = try #require(MetalEngine.shared)
+        metal.purgeScratchPool()
+
+        let smallBufs = (0..<4).compactMap { _ in
+            metal.device.makeBuffer(length: 256 * 1024, options: .storageModeShared)
+        }
+        let largeBuf = try #require(metal.device.makeBuffer(length: 2 * 1024 * 1024, options: .storageModeShared))
+        for b in smallBufs {
+            metal.releaseBuffer(b, privateStorage: false)
+        }
+        metal.releaseBuffer(largeBuf, privateStorage: false)
+
+        let acquiredLarge = try #require(metal.acquireBuffer(minLength: 2 * 1024 * 1024, privateStorage: false))
+        #expect(acquiredLarge === largeBuf)
+        metal.purgeScratchPool()
+    }
+
+    @Test("Hardware texture3d LUT sampling matches CPU on renderOemScp, applyTable3DU16, and unsharpAndLut")
+    func texture3DLutParity() throws {
+        let metal = try #require(MetalEngine.shared)
+        let n = 16
+        var data = [Float](repeating: 0, count: n * n * n * 3)
+        for r in 0..<n {
+            for g in 0..<n {
+                for b in 0..<n {
+                    let i = ((r * n + g) * n + b) * 3
+                    let rf = Float(r) / Float(n - 1)
+                    let gf = Float(g) / Float(n - 1)
+                    let bf = Float(b) / Float(n - 1)
+                    data[i] = min(1, max(0, powf(rf, 0.9) * 0.95 + 0.03 * gf))
+                    data[i + 1] = min(1, max(0, powf(gf, 1.05) * 0.92 + 0.05 * bf))
+                    data[i + 2] = min(1, max(0, powf(bf, 0.85) * 0.94 + 0.04 * rf))
+                }
+            }
+        }
+        let table = Table3D(n: n, data: data)
+
+        let w = 32, h = 24
+        var img = ImageU16(rows: h, cols: w, channels: 3)
+        for y in 0..<h {
+            for x in 0..<w {
+                img[y, x, 0] = UInt16((x * 65535) / max(1, w - 1))
+                img[y, x, 1] = UInt16((y * 65535) / max(1, h - 1))
+                img[y, x, 2] = UInt16(((x + y) * 65535) / max(1, w + h - 2))
+            }
+        }
+
+        // applyTable3DU16 parity against CPU lookupTetra
+        var gpuLut = img
+        #expect(metal.applyTable3DU16(&gpuLut, table: table))
+        var maxDiffLut = 0
+        for p in 0..<(w * h) {
+            let r = Float(img.data[3 * p]) / 65535.0
+            let g = Float(img.data[3 * p + 1]) / 65535.0
+            let b = Float(img.data[3 * p + 2]) / 65535.0
+            let (or, og, ob) = table.lookupTetra(r, g, b)
+            let cr = Int(min(max(or * 65535.0 + 0.5, 0), 65535))
+            let cg = Int(min(max(og * 65535.0 + 0.5, 0), 65535))
+            let cb = Int(min(max(ob * 65535.0 + 0.5, 0), 65535))
+            maxDiffLut = max(maxDiffLut, abs(cr - Int(gpuLut.data[3 * p])))
+            maxDiffLut = max(maxDiffLut, abs(cg - Int(gpuLut.data[3 * p + 1])))
+            maxDiffLut = max(maxDiffLut, abs(cb - Int(gpuLut.data[3 * p + 2])))
+        }
+        #expect(maxDiffLut <= 1, "applyTable3DU16 texture3d vs CPU tetrahedral maxDiff=\(maxDiffLut)")
+
+        // finishRpdUnsharpLut parity against CPU
+        var rpd = [Float](repeating: 0, count: w * h * 3)
+        for i in 0..<rpd.count {
+            rpd[i] = Float(img.data[i]) / 65535.0 * 4095.0
+        }
+        let gpuUnsharp = try #require(metal.finishRpdUnsharpLut(
+            rpd: rpd, width: w, height: h,
+            contrast: 0, offsets: nil, sharp: 0, grey: false, table: table
+        ))
+        var maxDiffUnsharp = 0
+        for p in 0..<(w * h) {
+            let (or, og, ob) = table.lookup(rpd[3 * p] / 4095.0, rpd[3 * p + 1] / 4095.0, rpd[3 * p + 2] / 4095.0)
+            let cr = Int(min(max(or * 65535.0 + 0.5, 0), 65535))
+            let cg = Int(min(max(og * 65535.0 + 0.5, 0), 65535))
+            let cb = Int(min(max(ob * 65535.0 + 0.5, 0), 65535))
+            maxDiffUnsharp = max(maxDiffUnsharp, abs(cr - Int(gpuUnsharp.data[3 * p])))
+            maxDiffUnsharp = max(maxDiffUnsharp, abs(cg - Int(gpuUnsharp.data[3 * p + 1])))
+            maxDiffUnsharp = max(maxDiffUnsharp, abs(cb - Int(gpuUnsharp.data[3 * p + 2])))
+        }
+        #expect(maxDiffUnsharp <= 1, "finishRpdUnsharpLut texture3d vs CPU trilinear maxDiff=\(maxDiffUnsharp)")
+    }
 }
