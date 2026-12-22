@@ -99,6 +99,7 @@ struct AutoGradeV2UITests {
         #expect(zeroSize == CGPoint(x: 0.5, y: 0.5))
 
         #expect(AutoGradeUIHelpers.labDirectorPresets == [
+            "Even contrast",
             "Warmer editorial",
             "Open shadows",
             "Cooler tungsten fix",

@@ -264,15 +264,15 @@ public enum BWZoneSystem {
                 targetSpan: 238.0,
                 minContrast: -60.0,
                 maxContrast: 190.0,
-                zoneIIITarget: 52.0,
+                zoneIIITarget: 46.0,
                 zoneVTarget: 128.0,
                 zoneVIIITarget: 226.0,
                 whitePointTarget: 236.0,
-                blackPointTarget: 10.0,
+                blackPointTarget: 6.0,
                 lightsBias: -10.0,
-                darksBias: -4.0,
+                darksBias: -8.0,
                 whitesBias: 0.0,
-                blacksBias: -10.0,
+                blacksBias: -14.0,
                 brightGain: 475.0
             )
         case .punch35:

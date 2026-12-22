@@ -296,8 +296,8 @@ extension AutoGrade {
                 // Vision face-only gentle backlit portrait lift (never fires on landscapes/golden foliage)
                 if let sem = f.semantic, sem.hasFaces,
                    (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow || s.y50 < 95.0) {
-                    warmStart.brightness = snapTo5(Double(warmStart.brightness) + 20.0, deadzone: 5.0, range: -180...240)
-                    warmStart.darks = snapTo5(Double(warmStart.darks) + 20.0, deadzone: 5.0, range: -45...75)
+                    warmStart.brightness = snapTo5(Double(warmStart.brightness) + 15.0, deadzone: 5.0, range: -180...240)
+                    warmStart.darks = snapTo5(Double(warmStart.darks) + 15.0, deadzone: 5.0, range: -60...35)
                 }
 
                 let frameHiRes = (illum.highlightCast - blendedRawCast) * (0.65 * illum.highlightConfidence)
@@ -373,9 +373,9 @@ extension AutoGrade {
                     warmStart.contrast = snapTo5(Double(warmStart.contrast) * framePhysics.contrastPriorScale, deadzone: 8.0, range: 10...140)
                 }
                 if sc.kind == .backlitSilhouette {
-                    let minL = snapTo5(-35.0 + p.lightsBias * 0.5, deadzone: 0.0, range: -75...40)
-                    let maxD = snapTo5(40.0 + p.darksBias * 0.6, deadzone: 0.0, range: -45...75)
-                    let minW = snapTo5(-50.0 + p.whitesBias * 0.5, deadzone: 0.0, range: -90...55)
+                    let minL = snapTo5(-40.0 + p.lightsBias * 0.5, deadzone: 0.0, range: -55...40)
+                    let maxD = snapTo5(25.0 + p.darksBias * 0.5, deadzone: 0.0, range: -60...35)
+                    let minW = snapTo5(-45.0 + p.whitesBias * 0.5, deadzone: 0.0, range: -60...60)
                     warmStart.lights = max(warmStart.lights, minL)
                     warmStart.darks = min(warmStart.darks, maxD)
                     warmStart.whites = max(warmStart.whites, minW)
@@ -417,15 +417,15 @@ extension AutoGrade {
                 case .backlitSilhouette:
                     // Gentle shadow lift preserving each flavor's midtone character without forcing silhouettes to mid-grey.
                     let flavorMidDelta = (p.targetMid - 138.0) * 0.5
-                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, s.y50 + (s.y50 < 35.0 ? 14.0 : 20.0) + flavorMidDelta)
+                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, s.y50 + (s.y50 < 35.0 ? 10.0 : 14.0) + flavorMidDelta)
                 case .lowKeyShadow:
-                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, s.y50 + (s.y50 < 35.0 ? 14.0 : 22.0))
+                    rawMidTarget = min(p.targetMid + sc.targetMidOffset, s.y50 + (s.y50 < 35.0 ? 8.0 : 12.0))
                 case .flatHazy, .standard:
                     rawMidTarget = p.targetMid + sc.targetMidOffset
                 }
                 let midSrgb = min(max((rawMidTarget + bwGradeMod.midOffset) / 255.0, 0.25), 0.85)
                 var whtSrgb = min(max((p.targetWhite + (sc.kind == .brightCloudOrSnow ? 6.0 : 0.0) + bwGradeMod.whiteOffset) / 255.0, 0.78), 0.98)
-                var blkSrgb = min(max((p.targetBlack + bwGradeMod.blackOffset) / 255.0, 0.015), 0.20)
+                var blkSrgb = min(max((p.targetBlack + bwGradeMod.blackOffset) / 255.0, 0.012), 0.20)
                 // Relax endpoint targets for naturally high-DR frames (bright sky/sun or rich silhouettes)
                 // so the closed-loop solver doesn't slam lights/whites/contrast to their floor.
                 let origP98 = min(max(s.y98 / 255.0, 0.0), 1.0)
@@ -433,17 +433,25 @@ extension AutoGrade {
                 if origP98 > whtSrgb && (sc.kind == .backlitSilhouette || s.y02 < 24.0) {
                     whtSrgb = min(0.985, whtSrgb + (min(origP98, 0.985) - whtSrgb) * 0.75)
                 }
-                if origP02 < blkSrgb && (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow || s.y98 > 220.0) {
-                    blkSrgb = max(0.025, blkSrgb - (blkSrgb - max(origP02, 0.025)) * 0.75)
+                if origP02 < blkSrgb && s.y05 < 4.0 && (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow || s.y98 > 220.0) {
+                    blkSrgb = max(0.012, blkSrgb - (blkSrgb - max(origP02, 0.012)) * 0.80)
                 }
                 var hiSrgb = min(max((min(p.targetWhite, p.hiCeiling - 8.0) - 6.0) / 255.0, 0.72), 0.95)
                 let origP95 = min(max(s.y95 / 255.0, 0.0), 1.0)
                 if origP95 > hiSrgb && (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow || s.y02 < 24.0) {
                     hiSrgb = min(0.96, hiSrgb + (min(origP95, 0.96) - hiSrgb) * 0.80)
                 }
-                // Anchor shadow target near the scene's own shifted lower quartile while preserving flavor shadow bias.
-                let estPostY25 = min(max(s.y25 + Double(warmStart.brightness) * 0.14 + Double(warmStart.darks) * 0.10 + p.darksBias * 0.25, 8.0), 120.0)
-                let shSrgb = min(max(estPostY25 / 255.0, 0.04), 0.45)
+                // Anchor shadow target near the scene's own lower quartile without self-reinforcing warmStart.darks.
+                let estPostY25: Double
+                if s.y02 > p.targetBlack + 4.0 {
+                    estPostY25 = min(max(s.y25 - min(14.0, (s.y02 - p.targetBlack) * 0.45) + p.darksBias * 0.18, 6.0), 115.0)
+                } else {
+                    let isMoodyNoFace = (sc.kind == .backlitSilhouette || sc.kind == .lowKeyShadow) && (f.semantic?.hasFaces != true)
+                    let brightTerm = isMoodyNoFace ? 0.0 : Double(warmStart.brightness) * 0.10
+                    let backlitFaceAllowance = (sc.kind == .backlitSilhouette && (f.semantic?.hasFaces == true)) ? 6.0 : 0.0
+                    estPostY25 = min(max(s.y25 + brightTerm + p.darksBias * 0.18 + backlitFaceAllowance, 6.0), 115.0)
+                }
+                let shSrgb = min(max(estPostY25 / 255.0, 0.025), 0.45)
 
                 let midL = Oklab.srgbToOklab(SIMD3<Float>(Float(midSrgb), Float(midSrgb), Float(midSrgb))).L
                 let whtL = Oklab.srgbToOklab(SIMD3<Float>(Float(whtSrgb), Float(whtSrgb), Float(whtSrgb))).L
@@ -488,12 +496,12 @@ extension AutoGrade {
                     flavorContrastRange = -60...240
                 } else {
                     switch options.flavor {
-                    case .noritsu:    flavorContrastRange = 15...95
-                    case .ecn2:       flavorContrastRange = 10...95
-                    case .carmencita: flavorContrastRange = 25...135
-                    case .pakon:      flavorContrastRange = 45...165
-                    case .nlp:        flavorContrastRange = 55...175
-                    case .frontier:   flavorContrastRange = 80...185
+                    case .noritsu:    flavorContrastRange = 25...115
+                    case .ecn2:       flavorContrastRange = 20...105
+                    case .carmencita: flavorContrastRange = 35...145
+                    case .pakon:      flavorContrastRange = 50...170
+                    case .nlp:        flavorContrastRange = 60...180
+                    case .frontier:   flavorContrastRange = 85...190
                     }
                 }
                 let preferredContrast: Int32? = effectiveGrey
@@ -568,10 +576,10 @@ extension AutoGrade {
                     shadowConfidence: Float(illum.shadowConfidence),
                     contrastRegularization: Float(1.0 / max(framePhysics.contrastPriorScale, 0.7)),
                     contrastRange: flavorContrastRange,
-                    lightsRange: effectiveGrey ? -220...180 : -75...40,
-                    darksRange: effectiveGrey ? -180...180 : -45...75,
-                    whitesRange: effectiveGrey ? -200...180 : -90...55,
-                    blacksRange: effectiveGrey ? -200...160 : -75...35,
+                    lightsRange: effectiveGrey ? -220...180 : -55...40,
+                    darksRange: effectiveGrey ? -180...180 : ((sc.kind == .backlitSilhouette && hasSkin) ? -60...45 : -60...35),
+                    whitesRange: effectiveGrey ? -200...180 : -60...60,
+                    blacksRange: effectiveGrey ? -200...160 : -85...15,
                     shadowCrossLimit: 25,
                     maxShadowGreen: frameMaxShadowGreen,
                     maxToneDeltaFromInitial: effectiveGrey ? 35 : 25,

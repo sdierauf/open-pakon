@@ -13,6 +13,7 @@ public enum AutoGradeUIHelpers {
     public static let debugLogShortcutLabel = "⌥⌘L"
 
     public static let labDirectorPresets: [String] = [
+        "Even contrast",
         "Warmer editorial",
         "Open shadows",
         "Cooler tungsten fix",

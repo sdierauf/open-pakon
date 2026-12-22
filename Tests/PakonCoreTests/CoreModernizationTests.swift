@@ -1246,4 +1246,44 @@ struct CoreModernizationTests {
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(roll.frameEdits[0].adjust.green == 0)
     }
+
+    @Test("measureLiveFrameTelemetry computes y02/y25/y98 accurately and treats RGB(4,4,4) as non-clipped")
+    func measureLiveFrameTelemetryPercentilesAndShadowClipThreshold() throws {
+        // 1. Solid RGB(4,4,4) must NOT count as shadow-clipped under the tightened <= 2 threshold.
+        let nearBlack = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 48, r: 4, g: 4, b: 4)))
+        let nbTel = try #require(RollManager.measureLiveFrameTelemetry(from: [nearBlack]))
+        #expect(nbTel.shClipPct == 0.0)
+        #expect(abs(nbTel.y02 - 4.0) < 1.0)
+
+        // 2. Solid RGB(1,1,1) counts as genuinely clipped; RGB(251,251,251) is NOT hiClip under >= 253 threshold.
+        let trueBlack = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 48, r: 1, g: 1, b: 1)))
+        let tbTel = try #require(RollManager.measureLiveFrameTelemetry(from: [trueBlack]))
+        #expect(tbTel.shClipPct > 99.0)
+
+        let brightSky = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 48, r: 251, g: 251, b: 251)))
+        let bsTel = try #require(RollManager.measureLiveFrameTelemetry(from: [brightSky]))
+        #expect(bsTel.hiClipPct == 0.0)
+
+        let blownWhite = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 48, r: 254, g: 254, b: 254)))
+        let bwTel = try #require(RollManager.measureLiveFrameTelemetry(from: [blownWhite]))
+        #expect(bwTel.hiClipPct > 99.0)
+
+        // 3. Linear ramp 0..255 yields accurate ordered y02/y25/y50/y98 percentiles.
+        var ramp = ImageU8(rows: 48, cols: 64, channels: 3)
+        for y in 0..<48 {
+            for x in 0..<64 {
+                let v = UInt8((x * 255) / 63)
+                ramp[y, x, 0] = v
+                ramp[y, x, 1] = v
+                ramp[y, x, 2] = v
+            }
+        }
+        let rampCG = try #require(Output.cgImage(fromRGB8: ramp))
+        let rTel = try #require(RollManager.measureLiveFrameTelemetry(from: [rampCG]))
+        #expect(rTel.y02 < rTel.y25 && rTel.y25 < rTel.y50 && rTel.y50 < rTel.y98)
+        #expect(abs(rTel.y02 - 4.0) <= 5.0)
+        #expect(abs(rTel.y25 - 64.0) <= 8.0)
+        #expect(abs(rTel.y50 - 128.0) <= 8.0)
+        #expect(abs(rTel.y98 - 251.0) <= 6.0)
+    }
 }

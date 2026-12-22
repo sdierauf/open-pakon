@@ -648,12 +648,17 @@ struct LabDirectorTests {
             #expect(refined.redDelta != 0 || refined.greenDelta != 0 || refined.blueDelta != 0)
         }
 
-        // Explicit clipping preserves tone adjustments even without tone words in prompt
+        // Explicit highlight clipping (>= 8%) preserves highlight tone adjustments even without tone words,
+        // while STILL dropping unrequested darks/blacks/brightness/contrast nudges.
         var clippedCtx = ctx
-        clippedCtx.highlightClipPct = 4.5
+        clippedCtx.highlightClipPct = 9.0
         let keptForClip = LabDirectorTools.refineDirectiveForPrompt(drifted, prompt: "slightly less magenta", context: clippedCtx)
         #expect(keptForClip.lightsDelta == -12)
-        #expect(keptForClip.brightnessDelta == -10)
+        #expect(keptForClip.whitesDelta == -5)
+        #expect(keptForClip.brightnessDelta == 0)
+        #expect(keptForClip.contrastDelta == 0)
+        #expect(keptForClip.darksDelta == 0)
+        #expect(keptForClip.blacksDelta == 0)
     }
 
     @Test func directFrameOnGreyRollZeroesAllColorSaturationAndCrossoverDeltas() async {
@@ -691,5 +696,156 @@ struct LabDirectorTests {
         #expect(res.updatedAdjust.contrast > 0)
         #expect(res.updatedAdjust.sharpness == 25)
         #expect(res.updatedAdjust.tone == .cold)
+    }
+
+    @Test func shadowLiftGuardrailAndEvenContrastParsing() {
+        var ctx = sampleColorContext()
+        ctx.medianY02 = 12
+        ctx.medianY25 = 48
+        ctx.medianY50 = 132
+        ctx.medianY98 = 240
+        ctx.medianSpan = 228
+        ctx.highlightClipPct = 0.2
+        ctx.shadowClipPct = 0.4
+        ctx.hasLivePreviewTelemetry = true
+
+        // Unrequested positive darks/blacks are suppressed when y02 >= 5 and user didn't ask to open shadows
+        let liftedAI = AutoGrade.DirectorRollDirective(
+            summary: "Balance image",
+            contrastDelta: 20,
+            darksDelta: 45,
+            blacksDelta: 30
+        )
+        let suppressed = LabDirectorTools.refineDirectiveForPrompt(liftedAI, prompt: "make it look more natural", context: ctx)
+        #expect(suppressed.darksDelta <= 0)
+        #expect(suppressed.blacksDelta <= 0)
+
+        // Inverted signs for "even contrast", "milky shadows", "deeper blacks" are corrected downward
+        for prompt in ["even contrast", "fix milky shadows", "deeper blacks"] {
+            let fixed = LabDirectorTools.refineDirectiveForPrompt(liftedAI, prompt: prompt, context: ctx)
+            #expect(fixed.darksDelta <= 0, "Expected non-positive darksDelta for '\(prompt)', got \(fixed.darksDelta)")
+            #expect(fixed.blacksDelta < 0, "Expected negative blacksDelta for '\(prompt)', got \(fixed.blacksDelta)")
+        }
+
+        // Explicit open shadows / matte blacks requests are STILL honored;
+        // conflicting negative blacksDelta and unrequested negative lightsDelta are suppressed on "open shadows".
+        let openWithConflict = AutoGrade.DirectorRollDirective(
+            summary: "Open shadows",
+            lightsDelta: -20,
+            darksDelta: 45,
+            blacksDelta: -15
+        )
+        let openCleaned = LabDirectorTools.refineDirectiveForPrompt(openWithConflict, prompt: "open shadows", context: ctx)
+        #expect(openCleaned.darksDelta == 45)
+        #expect(openCleaned.blacksDelta == 0)
+        #expect(openCleaned.lightsDelta == 0)
+        let openRes = LabDirectorTools.refineDirectiveForPrompt(liftedAI, prompt: "open shadows and matte blacks", context: ctx)
+        #expect(openRes.darksDelta == 45)
+        #expect(openRes.blacksDelta == 30)
+
+        // Negated phrases in asksOpenShadows & asksDeeperContrastOrBlacks must return false
+        for negatedOpen in ["don't open shadows", "fix the lifted shadows", "remove the faded look", "avoid lifted blacks"] {
+            #expect(!LabDirectorTools.asksOpenShadows(negatedOpen), "Expected asksOpenShadows=false for '\(negatedOpen)'")
+        }
+        for negatedDeep in ["not too dramatic", "less dramatic", "not punchy"] {
+            #expect(!LabDirectorTools.asksDeeperContrastOrBlacks(negatedDeep), "Expected asksDeeperContrastOrBlacks=false for '\(negatedDeep)'")
+        }
+
+        // Forced blacksDelta = -25 is suppressed on genuinely crushed frames
+        var crushedDeeperCtx = ctx
+        crushedDeeperCtx.medianY02 = 1
+        crushedDeeperCtx.shadowClipPct = 15
+        let noCrush = LabDirectorTools.refineDirectiveForPrompt(
+            AutoGrade.DirectorRollDirective(summary: "Even contrast"),
+            prompt: "even contrast",
+            context: crushedDeeperCtx
+        )
+        #expect(noCrush.blacksDelta == 0)
+        #expect(noCrush.contrastDelta == 25)
+
+        // Deterministic parser recognizes "even contrast" and "milky shadows", and balances "open shadows" at +45
+        let detEven = LabDirector.parseDeterministicDirective(prompt: "even contrast", context: ctx)
+        #expect(detEven.contrastDelta == 30)
+        #expect(detEven.darksDelta == -20)
+        #expect(detEven.blacksDelta == -30)
+        let detOpen = LabDirector.parseDeterministicDirective(prompt: "open shadows", context: ctx)
+        #expect(detOpen.darksDelta == 45)
+
+        // Tone diagnosis accurately labels lifted blacks, well-anchored, deep shadows (not dead code!), and crushed
+        var anchoredCtx = ctx
+        anchoredCtx.medianY02 = 7
+        anchoredCtx.shadowClipPct = 1.0
+        let anchoredDiag = LabDirectorTools.describeLiveTone(anchoredCtx)
+        #expect(anchoredDiag.contains("well-anchored"))
+        #expect(!anchoredDiag.contains("do NOT lift"))
+
+        var liftedCtx = ctx
+        liftedCtx.medianY02 = 12
+        liftedCtx.medianSpan = 200
+        #expect(LabDirectorTools.describeLiveTone(liftedCtx).contains("lifted/milky"))
+
+        var deepCtx = ctx
+        deepCtx.medianY02 = 0
+        deepCtx.shadowClipPct = 9.5
+        #expect(LabDirectorTools.describeLiveTone(deepCtx).contains("deep shadows"))
+
+        var crushedCtx = ctx
+        crushedCtx.medianY02 = 1
+        crushedCtx.shadowClipPct = 15
+        #expect(LabDirectorTools.describeLiveTone(crushedCtx).contains("crushed"))
+    }
+
+    @Test func deeperBlacksSuppressesUnrequestedExposureAndHighlightCrashes() {
+        var ctx = sampleColorContext()
+        ctx.medianY02 = 12
+        ctx.medianY25 = 48
+        ctx.medianY50 = 132
+        ctx.medianY98 = 240
+        ctx.medianSpan = 228
+        ctx.highlightClipPct = 0.5
+        ctx.shadowClipPct = 0.2
+        ctx.hasLivePreviewTelemetry = true
+
+        let extremeAI = AutoGrade.DirectorRollDirective(
+            summary: "Deeper blacks",
+            brightnessDelta: -100,
+            contrastDelta: 20,
+            lightsDelta: -50,
+            darksDelta: -30,
+            blacksDelta: -15
+        )
+
+        // Blacks-only prompt with low highlight clipping suppresses Br=-100 and L=-50 while keeping D/Bk/C intact.
+        let blacksOnly = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks", context: ctx)
+        #expect(blacksOnly.brightnessDelta == 0)
+        #expect(blacksOnly.lightsDelta == 0)
+        #expect(blacksOnly.darksDelta == -30)
+        #expect(blacksOnly.blacksDelta == -15)
+        #expect(blacksOnly.contrastDelta == 20)
+
+        // Explicit "darker exposure, protect highlights" still allows negative brightnessDelta and lightsDelta.
+        let explicitExposure = LabDirectorTools.refineDirectiveForPrompt(
+            extremeAI,
+            prompt: "deeper blacks, darker exposure, protect highlights",
+            context: ctx
+        )
+        #expect(explicitExposure.brightnessDelta == -100)
+        #expect(explicitExposure.lightsDelta == -50)
+
+        // High highlight clipping (>= 8%) still zeroes unrequested global brightnessDelta
+        // and gently caps unrequested negative lightsDelta at -25, while keeping D/Bk/C intact.
+        var clippedCtx = ctx
+        clippedCtx.highlightClipPct = 12.1
+        let clipped = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks", context: clippedCtx)
+        #expect(clipped.brightnessDelta == 0)
+        #expect(clipped.lightsDelta == -25)
+        #expect(clipped.darksDelta == -30)
+        #expect(clipped.blacksDelta == -15)
+        #expect(clipped.contrastDelta == 20)
+
+        // "darker shadows" is scoped to shadows, not global exposure.
+        let darkerShadows = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks, darker shadows", context: ctx)
+        #expect(darkerShadows.brightnessDelta == 0)
+        #expect(darkerShadows.lightsDelta == 0)
     }
 }

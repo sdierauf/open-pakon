@@ -581,7 +581,10 @@ extension AutoGrade {
         public var isSlide: Bool
         public var currentFlavor: Flavor
         public var currentMoodMode: MoodMode
+        public var medianY02: Double
+        public var medianY25: Double
         public var medianY50: Double
+        public var medianY98: Double
         public var medianSpan: Double
         public var medianCastR: Double
         public var medianCastG: Double
@@ -609,7 +612,10 @@ extension AutoGrade {
             isSlide: Bool = false,
             currentFlavor: Flavor = .pakon,
             currentMoodMode: MoodMode = .natural,
+            medianY02: Double = 8,
+            medianY25: Double = 42,
             medianY50: Double = 128,
+            medianY98: Double = 240,
             medianSpan: Double = 200,
             medianCastR: Double = 0,
             medianCastG: Double = 0,
@@ -636,7 +642,10 @@ extension AutoGrade {
             self.isSlide = isSlide
             self.currentFlavor = currentFlavor
             self.currentMoodMode = currentMoodMode
+            self.medianY02 = medianY02
+            self.medianY25 = medianY25
             self.medianY50 = medianY50
+            self.medianY98 = medianY98
             self.medianSpan = medianSpan
             self.medianCastR = medianCastR
             self.medianCastG = medianCastG
@@ -666,7 +675,10 @@ extension AutoGrade {
             self.isSlide = try c.decodeIfPresent(Bool.self, forKey: .isSlide) ?? false
             self.currentFlavor = try c.decodeIfPresent(Flavor.self, forKey: .currentFlavor) ?? .pakon
             self.currentMoodMode = try c.decodeIfPresent(MoodMode.self, forKey: .currentMoodMode) ?? .natural
+            self.medianY02 = try c.decodeIfPresent(Double.self, forKey: .medianY02) ?? 8
+            self.medianY25 = try c.decodeIfPresent(Double.self, forKey: .medianY25) ?? 42
             self.medianY50 = try c.decodeIfPresent(Double.self, forKey: .medianY50) ?? 128
+            self.medianY98 = try c.decodeIfPresent(Double.self, forKey: .medianY98) ?? 240
             self.medianSpan = try c.decodeIfPresent(Double.self, forKey: .medianSpan) ?? 200
             self.medianCastR = try c.decodeIfPresent(Double.self, forKey: .medianCastR) ?? 0
             self.medianCastG = try c.decodeIfPresent(Double.self, forKey: .medianCastG) ?? 0
@@ -803,7 +815,10 @@ extension AutoGrade {
         public var currentAdjust: Adjust
         public var sessionID: Int?
         public var sceneSummary: String?
+        public var y02: Double
+        public var y25: Double
         public var y50: Double
+        public var y98: Double
         public var span: Double
         public var hiClipPct: Double
         public var shClipPct: Double
@@ -828,7 +843,10 @@ extension AutoGrade {
             currentAdjust: Adjust = Adjust(),
             sessionID: Int? = nil,
             sceneSummary: String? = nil,
+            y02: Double = 8,
+            y25: Double = 42,
             y50: Double = 128,
+            y98: Double = 240,
             span: Double = 200,
             hiClipPct: Double = 0,
             shClipPct: Double = 0,
@@ -852,7 +870,10 @@ extension AutoGrade {
             self.currentAdjust = currentAdjust
             self.sessionID = sessionID
             self.sceneSummary = sceneSummary
+            self.y02 = y02
+            self.y25 = y25
             self.y50 = y50
+            self.y98 = y98
             self.span = span
             self.hiClipPct = hiClipPct
             self.shClipPct = shClipPct
@@ -881,7 +902,10 @@ extension AutoGrade {
             self.currentAdjust = try c.decodeIfPresent(Adjust.self, forKey: .currentAdjust) ?? Adjust()
             self.sessionID = try c.decodeIfPresent(Int.self, forKey: .sessionID)
             self.sceneSummary = try c.decodeIfPresent(String.self, forKey: .sceneSummary)
+            self.y02 = try c.decodeIfPresent(Double.self, forKey: .y02) ?? 8
+            self.y25 = try c.decodeIfPresent(Double.self, forKey: .y25) ?? 42
             self.y50 = try c.decodeIfPresent(Double.self, forKey: .y50) ?? 128
+            self.y98 = try c.decodeIfPresent(Double.self, forKey: .y98) ?? 240
             self.span = try c.decodeIfPresent(Double.self, forKey: .span) ?? 200
             self.hiClipPct = try c.decodeIfPresent(Double.self, forKey: .hiClipPct) ?? 0
             self.shClipPct = try c.decodeIfPresent(Double.self, forKey: .shClipPct) ?? 0
