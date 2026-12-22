@@ -411,17 +411,22 @@ public struct InspectRollStatsTool: Tool {
 
         switch aspect {
         case "exposure", "tone":
+            let toneDiag = LabDirectorTools.describeLiveTone(context)
             var line = String(
-                format: "Roll exposure (%@): %d frames (%@), medianY50=%.1f/255, medianSpan=%.1f, hiClip=%.1f%%, shClip=%.1f%%, currentFlavor=%@, currentMood=%@",
+                format: "Roll exposure (%@): %d frames (%@), y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, currentFlavor=%@, currentMood=%@. Tone: %@",
                 context.hasLivePreviewTelemetry ? "LIVE rendered frames" : "pre-edit stats",
                 context.frameCount,
                 filmKind,
+                context.medianY02,
+                context.medianY25,
                 context.medianY50,
+                context.medianY98,
                 context.medianSpan,
                 context.highlightClipPct,
                 context.shadowClipPct,
                 context.currentFlavor.rawValue,
-                context.currentMoodMode.rawValue
+                context.currentMoodMode.rawValue,
+                toneDiag
             )
             if let adj = context.currentAdjustSummary, !adj.isEmpty {
                 line += ", currentAdjust=\(adj)"
@@ -446,8 +451,9 @@ public struct InspectRollStatsTool: Tool {
             return "Roll stock: \(stockLabel), \(isoLabel), kind=\(filmKind), frames=\(context.frameCount)"
         default:
             let castDiag = context.isGrey ? "monochrome" : LabDirectorTools.describeLiveCast(context)
+            let toneDiag = LabDirectorTools.describeLiveTone(context)
             var summary = String(
-                format: "Roll summary (%@): %d frames, %@, %@, %@, flavor=%@, mood=%@, medianY50=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, cast=(R %.3f, G %.3f, B %.3f), hiCast=(R %.3f, G %.3f, B %.3f), shCast=(R %.3f, G %.3f, B %.3f), diag=%@, faceFrames=%d, sessions=%d, aesthetics=%@, scenes=[%@]",
+                format: "Roll summary (%@): %d frames, %@, %@, %@, flavor=%@, mood=%@, y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, toneDiag=%@, cast=(R %.3f, G %.3f, B %.3f), hiCast=(R %.3f, G %.3f, B %.3f), shCast=(R %.3f, G %.3f, B %.3f), diag=%@, faceFrames=%d, sessions=%d, aesthetics=%@, scenes=[%@]",
                 context.hasLivePreviewTelemetry ? "LIVE rendered frames" : "pre-edit stats",
                 context.frameCount,
                 stockLabel,
@@ -455,10 +461,14 @@ public struct InspectRollStatsTool: Tool {
                 filmKind,
                 context.currentFlavor.rawValue,
                 context.currentMoodMode.rawValue,
+                context.medianY02,
+                context.medianY25,
                 context.medianY50,
+                context.medianY98,
                 context.medianSpan,
                 context.highlightClipPct,
                 context.shadowClipPct,
+                toneDiag,
                 context.medianCastR, context.medianCastG, context.medianCastB,
                 context.highlightCastR, context.highlightCastG, context.highlightCastB,
                 context.shadowCastR, context.shadowCastG, context.shadowCastB,
@@ -619,6 +629,22 @@ public enum LabDirectorTools {
         return parts.isEmpty ? "balanced / near-neutral" : parts.joined(separator: "; ")
     }
 
+    public static func describeLiveTone(_ context: AutoGrade.RollContextPacket) -> String {
+        if context.medianY02 <= 2.0 && context.shadowClipPct >= 10.0 {
+            return "genuinely crushed shadows (y02=\(Int(context.medianY02.rounded())), shClip=\(String(format: "%.1f", context.shadowClipPct))%)"
+        }
+        if context.medianY02 >= 14.0 && context.medianSpan < 225.0 {
+            return "lifted/milky blacks with compressed contrast (y02=\(Int(context.medianY02.rounded())), span=\(Int(context.medianSpan.rounded()))) — deepen blacks/darks"
+        }
+        if context.medianY02 >= 14.0 {
+            return "lifted/milky blacks (y02=\(Int(context.medianY02.rounded()))) — do NOT lift shadows or blacks; consider lowering blacks"
+        }
+        if context.medianY02 >= 5.0 || context.shadowClipPct < 10.0 {
+            return "well-anchored dark-to-light range — do NOT lift shadows or blacks"
+        }
+        return "deep shadows (y02=\(Int(context.medianY02.rounded())), span=\(Int(context.medianSpan.rounded())))"
+    }
+
     public static func formatAdjustState(_ adjust: Adjust) -> String {
         func fmtSlider(_ raw: Int32) -> String {
             let ui = Double(raw) / 10.0
@@ -728,6 +754,45 @@ public enum LabDirectorTools {
         return phrases.contains { lower.contains($0) }
     }
 
+    static func asksOpenShadows(_ lower: String) -> Bool {
+        let phrases = [
+            "open shadows", "open the shadows", "opened shadows",
+            "lift shadows", "lift the shadows", "lifted shadows",
+            "brighter shadows", "more shadow detail", "shadow detail",
+            "recover shadows", "open darks", "lift darks", "lifted darks",
+            "brighter darks", "raise shadows", "raised shadows",
+            "lift blacks", "lifted blacks", "faded blacks", "milky blacks",
+            "open blacks", "matte blacks", "matte shadows", "softer blacks",
+            "raised blacks", "raise blacks", "flat fade", "faded look",
+            "lifted look", "fade the blacks",
+        ]
+        // Avoid treating complaints ("too lifted", "fix lifted shadows", "milky shadows") as requests to lift.
+        let negativePrefixes = ["too ", "fix ", "less ", "no ", "not ", "remove ", "reduce "]
+        for phrase in phrases {
+            if let range = lower.range(of: phrase) {
+                let prefix = String(lower[..<range.lowerBound])
+                if !negativePrefixes.contains(where: { prefix.hasSuffix($0) }) {
+                    return true
+                }
+            }
+        }
+        return false
+    }
+
+    static func asksDeeperContrastOrBlacks(_ lower: String) -> Bool {
+        let phrases = [
+            "even contrast", "balanced contrast", "crisp contrast", "full dynamic range", "more depth",
+            "deeper blacks", "darker blacks", "richer blacks", "anchor blacks", "inky blacks", "punchier blacks",
+            "deeper shadows", "darker shadows", "richer shadows", "lower blacks", "lower darks", "drop shadows",
+            "washed out", "too flat", "too washed out", "milky shadows", "too lifted", "fix lifted shadows",
+            "punchier", "more contrast", "higher contrast", "boost contrast", "raise contrast",
+            "snappier", "dramatic", "contrastier", "crunchy",
+        ]
+        if phrases.contains(where: { lower.contains($0) }) { return true }
+        let words = Set(lower.split { !$0.isLetter && !$0.isNumber }.map(String.init))
+        return words.contains("punchy")
+    }
+
     private static func centerZeroSum(_ r: inout Int, _ g: inout Int, _ b: inout Int, limit: ClosedRange<Int>) {
         guard r != 0 || g != 0 || b != 0 else { return }
         let mean = Int((Double(r + g + b) / 3.0).rounded())
@@ -804,7 +869,7 @@ public enum LabDirectorTools {
                     out.rationale.append("Dropped unrequested uniform tone deltas so exposure stays balanced.")
                 }
             }
-            if !droppedUniform && context.highlightClipPct < 2.0 && context.shadowClipPct < 2.0 {
+            if !droppedUniform && context.highlightClipPct < 5.0 && context.shadowClipPct < 12.0 {
                 var droppedSmall = false
                 if out.brightnessDelta != 0 && abs(out.brightnessDelta) <= 25 { out.brightnessDelta = 0; droppedSmall = true }
                 if out.lightsDelta != 0 && abs(out.lightsDelta) <= 25 { out.lightsDelta = 0; droppedSmall = true }
@@ -814,6 +879,35 @@ public enum LabDirectorTools {
                 if out.contrastDelta != 0 && abs(out.contrastDelta) <= 25 { out.contrastDelta = 0; droppedSmall = true }
                 if droppedSmall {
                     out.rationale.append("Dropped small unrequested tone nudges to preserve exposure.")
+                }
+            }
+        }
+
+        // 1c. Shadow-lift guardrail: prevent flattening contrast unless the user explicitly asked to open/lift shadows
+        // or the frame is genuinely crushed.
+        let openShadows = asksOpenShadows(lower)
+        let deeperContrast = asksDeeperContrastOrBlacks(lower)
+        if !openShadows {
+            if deeperContrast {
+                var flipped = false
+                if out.darksDelta > 0 { out.darksDelta = -out.darksDelta; flipped = true }
+                if out.blacksDelta > 0 { out.blacksDelta = -out.blacksDelta; flipped = true }
+                if out.contrastDelta < 0 { out.contrastDelta = -out.contrastDelta; flipped = true }
+                if out.blacksDelta == 0 && (lower.contains("black") || lower.contains("washed out") || lower.contains("milky") || lower.contains("even contrast") || lower.contains("balanced contrast") || lower.contains("full dynamic range") || lower.contains("more depth") || lower.contains("too lifted") || lower.contains("fix lifted")) {
+                    out.blacksDelta = -25
+                }
+                if out.contrastDelta == 0 && (lower.contains("contrast") || lower.contains("punch") || lower.contains("washed out") || lower.contains("flat") || lower.contains("full dynamic range") || lower.contains("more depth")) {
+                    out.contrastDelta = 25
+                }
+                if flipped {
+                    out.rationale.append("Grounded shadows/blacks and kept contrast positive for requested depth.")
+                }
+            } else if context.medianY02 >= 5.0 || context.shadowClipPct < 10.0 {
+                var clampedShadow = false
+                if out.darksDelta > 0 { out.darksDelta = 0; clampedShadow = true }
+                if out.blacksDelta > 0 { out.blacksDelta = 0; clampedShadow = true }
+                if clampedShadow {
+                    out.rationale.append("Suppressed unrequested shadow/black lift to preserve anchored contrast.")
                 }
             }
         }

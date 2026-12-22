@@ -416,11 +416,8 @@ public enum ClosedLoopSolver {
         let linB = sample.linear.z > 1e-6 ? (rpdOut.2 <= 0.5 ? 0.0 : sample.linear.z * exp2f(dB * invRpdPerStop)) : 0.0
 
         let origMax = max(sample.linear.x, max(sample.linear.y, sample.linear.z))
-        let origMin = min(sample.linear.x, min(sample.linear.y, sample.linear.z))
         let predMax = max(linR, max(linG, linB))
-        let predMin = min(linR, min(linG, linB))
         let linOverflow: Float = (predMax > 0.96 && origMax < 0.96) ? (predMax - 0.96) : 0.0
-        let linUnderflow: Float = (predMin < 0.004 && origMin > 0.010) ? (0.004 - predMin) : 0.0
 
         let clampedLin = SIMD3<Float>(
             min(max(linR, 0.0), 1.0),
@@ -434,7 +431,7 @@ public enum ClosedLoopSolver {
         } else {
             labSat = labBase
         }
-        return (labBase, labSat, linOverflow, linUnderflow)
+        return (labBase, labSat, linOverflow, 0.0)
     }
 
     private static let neutralMidProbe = SamplePixel(srgb: SIMD3<Float>(0.465, 0.465, 0.465), weight: 1.0, skinWeight: 0.0, skyWeight: 0.0)
@@ -514,9 +511,9 @@ public enum ClosedLoopSolver {
                         // Smooth quadratic highlight roll-off penalty (no discontinuous cliff).
                         clipPenalty += ov * ov * 10.0
                     }
-                    if detailed.linUnderflow > 0.0 || (pred.L < 0.030 && px.oklab.L > 0.050) {
-                        let un = Double(max(detailed.linUnderflow * 10.0, max(0.0, 0.030 - pred.L)))
-                        crushPenalty += un * un * 16.0
+                    if pred.L < 0.016 && px.oklab.L > 0.065 {
+                        let un = Double(0.016 - pred.L)
+                        crushPenalty += un * un * 8.0
                     }
                 }
                 if optimizeSat && px.skyWeight < 0.5 && px.skinWeight < 0.4 {

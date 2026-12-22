@@ -1569,7 +1569,10 @@ extension RollManager {
         let cached = autoGrade.runtime.labDirectorMetrics(forSessionGen: rollSessionGen)
 
         let statsList = cached.map { Array($0.statsByFrame.values) } ?? []
+        let medY02 = statsList.isEmpty ? 8.0 : Self.median(statsList.map(\.y02))
+        let medY25 = statsList.isEmpty ? 42.0 : Self.median(statsList.map(\.y25))
         let medY50 = statsList.isEmpty ? 128.0 : Self.median(statsList.map(\.y50))
+        let medY98 = statsList.isEmpty ? 240.0 : Self.median(statsList.map(\.y98))
         let medSpan = statsList.isEmpty ? 200.0 : Self.median(statsList.map { max(0.0, $0.y98 - $0.y02) })
         let medCastR = statsList.isEmpty ? 0.0 : Self.median(statsList.map(\.castR))
         let medCastG = statsList.isEmpty ? 0.0 : Self.median(statsList.map(\.castG))
@@ -1598,7 +1601,10 @@ extension RollManager {
             isSlide: film == .slide,
             currentFlavor: autoGrade.flavor,
             currentMoodMode: autoGrade.moodMode,
+            medianY02: medY02,
+            medianY25: medY25,
             medianY50: medY50,
+            medianY98: medY98,
             medianSpan: medSpan,
             medianCastR: medCastR,
             medianCastG: medCastG,
@@ -1612,7 +1618,10 @@ extension RollManager {
     }
 
     public nonisolated static func measureLiveFrameTelemetry(from images: [CGImage]) -> (
+        y02: Double,
+        y25: Double,
         y50: Double,
+        y98: Double,
         span: Double,
         midCast: (r: Double, g: Double, b: Double),
         hiCast: (r: Double, g: Double, b: Double),
@@ -1627,7 +1636,10 @@ extension RollManager {
         guard let cs = CGColorSpace(name: CGColorSpace.sRGB) else { return nil }
         var buf = [UInt8](repeating: 0, count: pixelCount * 4)
 
+        var y02s: [Double] = []
+        var y25s: [Double] = []
         var y50s: [Double] = []
+        var y98s: [Double] = []
         var spans: [Double] = []
         var mRs: [Double] = []; var mGs: [Double] = []; var mBs: [Double] = []
         var hRs: [Double] = []; var hGs: [Double] = []; var hBs: [Double] = []
@@ -1666,7 +1678,7 @@ extension RollManager {
                 let y = 0.2126 * r + 0.7152 * g + 0.0722 * b
                 lumas.append(y)
                 if r >= 250 || g >= 250 || b >= 250 { hiClip += 1 }
-                if r <= 5 && g <= 5 && b <= 5 { shClip += 1 }
+                if r <= 2 && g <= 2 && b <= 2 { shClip += 1 }
                 if y >= 50 && y <= 200 {
                     midR += r; midG += g; midB += b; midN += 1
                 }
@@ -1679,9 +1691,13 @@ extension RollManager {
             }
             lumas.sort()
             let y02 = lumas[min(lumas.count - 1, Int(Double(lumas.count) * 0.02))]
+            let y25 = lumas[min(lumas.count - 1, Int(Double(lumas.count) * 0.25))]
             let y50 = lumas[lumas.count / 2]
             let y98 = lumas[min(lumas.count - 1, Int(Double(lumas.count) * 0.98))]
+            y02s.append(y02)
+            y25s.append(y25)
             y50s.append(y50)
+            y98s.append(y98)
             spans.append(max(0.0, y98 - y02))
             hiClips.append(Double(hiClip) * 100.0 / Double(pixelCount))
             shClips.append(Double(shClip) * 100.0 / Double(pixelCount))
@@ -1704,7 +1720,10 @@ extension RollManager {
 
         guard !y50s.isEmpty else { return nil }
         return (
+            y02: Self.median(y02s),
+            y25: Self.median(y25s),
             y50: Self.median(y50s),
+            y98: Self.median(y98s),
             span: Self.median(spans),
             midCast: (Self.median(mRs), Self.median(mGs), Self.median(mBs)),
             hiCast: (Self.median(hRs), Self.median(hGs), Self.median(hBs)),
@@ -1722,7 +1741,10 @@ extension RollManager {
             return base
         }
         var out = base
+        out.medianY02 = m.y02
+        out.medianY25 = m.y25
         out.medianY50 = m.y50
+        out.medianY98 = m.y98
         out.medianSpan = m.span
         out.medianCastR = m.midCast.r
         out.medianCastG = m.midCast.g
@@ -1784,7 +1806,10 @@ extension RollManager {
     }
 
     private typealias LiveFrameTelemetry = (
+        y02: Double,
+        y25: Double,
         y50: Double,
+        y98: Double,
         span: Double,
         midCast: (r: Double, g: Double, b: Double),
         hiCast: (r: Double, g: Double, b: Double),
@@ -1813,7 +1838,10 @@ extension RollManager {
                 currentAdjust: currentAdjust,
                 sessionID: sessionID,
                 sceneSummary: sceneSummary,
+                y02: m.y02,
+                y25: m.y25,
                 y50: m.y50,
+                y98: m.y98,
                 span: m.span,
                 hiClipPct: m.hiClipPct,
                 shClipPct: m.shClipPct,
@@ -1839,7 +1867,10 @@ extension RollManager {
             currentAdjust: currentAdjust,
             sessionID: sessionID,
             sceneSummary: sceneSummary,
+            y02: rollContext.medianY02,
+            y25: rollContext.medianY25,
             y50: rollContext.medianY50,
+            y98: rollContext.medianY98,
             span: rollContext.medianSpan,
             hiClipPct: rollContext.highlightClipPct,
             shClipPct: rollContext.shadowClipPct,
@@ -1862,7 +1893,10 @@ extension RollManager {
         from fc: AutoGrade.FrameDirectorContext
     ) -> AutoGrade.RollContextPacket {
         var packet = fc.rollContext
+        packet.medianY02 = fc.y02
+        packet.medianY25 = fc.y25
         packet.medianY50 = fc.y50
+        packet.medianY98 = fc.y98
         packet.medianSpan = fc.span
         packet.highlightClipPct = fc.hiClipPct
         packet.shadowClipPct = fc.shClipPct

@@ -791,4 +791,86 @@ import PakonImage
         #expect(agedPhysics.agingScore > 0.5)
         #expect(simd_length(agedPhysics.highlightCrossoverPrior) > 0 || simd_length(agedPhysics.shadowCrossoverPrior) > 0)
     }
+
+    // MARK: - 10. Shadow & Contrast Calibration Regressions
+
+    @Test func shadowContrastCalibration_landscapeHighDRSaturatedShadowAndAllFlavors() {
+        let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
+
+        // 1. Outdoor sky-over-ground landscape (upper - lower = 60, darkFrac = 0.25) stays .standard
+        // and does NOT get over-lifted shadows/blacks.
+        let landscapeStats = AutoGrade.FrameStats(
+            y02: 8, y05: 14, y10: 22, y25: 44, y50: 118, y75: 168, y90: 205, y95: 224, y98: 238, y99: 244,
+            darkFrac: 0.25, upperHalfMeanY: 158, lowerHalfMeanY: 98
+        )
+        #expect(AutoGrade.understandScene(landscapeStats).kind == .standard)
+        let landscapeRes = AutoGrade.solveV2(
+            frames: [AutoGrade.FrameInputV2(index: 0, stats: landscapeStats, semantic: noFaces)],
+            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+        ).results[0]!.result
+        #expect(landscapeRes.darks <= 20, "Outdoor landscape must not lift darks aggressively (got \(landscapeRes.darks))")
+        #expect(landscapeRes.blacks <= 0, "Outdoor landscape must keep blacks grounded (got \(landscapeRes.blacks))")
+
+        // 2. High-DR sunset / moody low-key frame keeps warm-start grounded (Bk <= 0, D <= 25)
+        // and Closed-Loop restrained (no D=+75 / Bk=+35 pinning) across all 6 flavors.
+        let sunsetStats = AutoGrade.FrameStats(
+            y01: 6, y02: 8, y05: 10, y10: 14, y25: 26, y50: 76, y75: 152, y90: 215, y95: 236, y98: 248, y99: 252,
+            darkFrac: 0.42, upperHalfMeanY: 165, lowerHalfMeanY: 72
+        )
+        for flavor in AutoGrade.Flavor.allCases {
+            let ws = AutoGrade.solveV2(
+                frames: [AutoGrade.FrameInputV2(index: 0, stats: sunsetStats, semantic: noFaces)],
+                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural, useClosedLoop: false)
+            ).results[0]!.result
+            #expect(ws.blacks <= 0, "\(flavor.rawValue) warm-start must keep blacks grounded on moody sunset (got Bk=\(ws.blacks))")
+            #expect(ws.darks <= 30, "\(flavor.rawValue) warm-start must not over-lift darks on moody sunset (got D=\(ws.darks))")
+
+            let cl = AutoGrade.solveV2(
+                frames: [AutoGrade.FrameInputV2(index: 0, stats: sunsetStats, semantic: noFaces)],
+                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural, useClosedLoop: true)
+            ).results[0]!.result
+            #expect(cl.darks <= 35 && cl.blacks <= 15, "\(flavor.rawValue) exceeded restrained bounds on moody sunset (D=\(cl.darks), Bk=\(cl.blacks))")
+            #expect(!(cl.darks >= 70 && cl.blacks >= 30), "\(flavor.rawValue) must not pin D=+75/Bk=+35")
+        }
+        // Very deep sunset (y02=3) must also stay within restrained bounds across all 6 flavors.
+        let deepSunsetStats = AutoGrade.FrameStats(
+            y01: 2, y02: 3, y05: 6, y10: 12, y25: 28, y50: 76, y75: 152, y90: 215, y95: 236, y98: 248, y99: 252,
+            darkFrac: 0.42, upperHalfMeanY: 165, lowerHalfMeanY: 72
+        )
+        for flavor in AutoGrade.Flavor.allCases {
+            let r = AutoGrade.solveV2(
+                frames: [AutoGrade.FrameInputV2(index: 0, stats: deepSunsetStats, semantic: noFaces)],
+                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural)
+            ).results[0]!.result
+            #expect(r.darks <= 35 && r.blacks <= 15, "\(flavor.rawValue) exceeded restrained bounds on deep sunset (D=\(r.darks), Bk=\(r.blacks))")
+            #expect(!(r.darks >= 70 && r.blacks >= 30), "\(flavor.rawValue) must not pin D=+75/Bk=+35")
+        }
+
+        // 3. ClosedLoopSolver must NOT lift blacks/darks just because a saturated dark shadow pixel has min(R,G,B) < 13.
+        // Saturated deep blue shadow: R=6, G=8, B=55 (min < 13/255, luma > 18/255).
+        var satShadowSamples: [ClosedLoopSolver.SamplePixel] = []
+        for i in 0..<48 {
+            if i < 16 {
+                satShadowSamples.append(ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(6.0 / 255.0, 8.0 / 255.0, 55.0 / 255.0)))
+            } else {
+                let v = Float(0.22 + 0.72 * Double(i - 16) / 31.0)
+                satShadowSamples.append(ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(v, v, v)))
+            }
+        }
+        let satShadowTarget = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56,
+            targetWhiteL: 0.94,
+            targetBlackL: 0.04,
+            targetHighL: 0.88,
+            targetShadowL: 0.22,
+            contrastRange: 50...170,
+            lightsRange: -55...40,
+            darksRange: -60...35,
+            whitesRange: -60...60,
+            blacksRange: -85...15
+        )
+        let satShadowSol = ClosedLoopSolver.solve(samples: satShadowSamples, initial: AutoGrade.Result(), target: satShadowTarget).result
+        #expect(satShadowSol.blacks <= 0, "Saturated dark shadow pixel must not trigger black lift (got Bk=\(satShadowSol.blacks))")
+        #expect(satShadowSol.darks <= 0, "Saturated dark shadow pixel must not trigger dark lift (got D=\(satShadowSol.darks))")
+    }
 }

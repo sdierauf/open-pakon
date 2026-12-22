@@ -146,7 +146,7 @@ public struct LabDirectorBarView: View {
 
             // Prompt entry row
             HStack(spacing: 6) {
-                TextField("Direct the grade (e.g. \"Warmer editorial portraits, open shadows\")", text: $autoGrade.labDirectorPrompt)
+                TextField("Direct the grade (e.g. \"Even contrast, cooler highlights\")", text: $autoGrade.labDirectorPrompt)
                     .textFieldStyle(.plain)
                     .font(.system(size: 11.5, design: .monospaced))
                     .foregroundColor(palette.ink)

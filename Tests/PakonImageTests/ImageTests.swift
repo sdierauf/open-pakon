@@ -2712,27 +2712,27 @@ struct ImageTests {
         let snowRes = AutoGrade.solve(frames: [(index: 0, stats: snowStats)], isGrey: false, flavor: .pakon)[0]!
         #expect(snowRes.brightness >= -30) // no harsh midtone crush
 
-        // 3. Low-key shadow scene
+        // 3. Low-key shadow scene (grounded mood preservation — no automatic shadow/black lift)
         let lowKeyStats = AutoGrade.FrameStats(
             y02: 2, y25: 15, y50: 45, y75: 85, y95: 155, y98: 180, y99: 195,
             darkFrac: 0.52
         )
         #expect(AutoGrade.understandScene(lowKeyStats).kind == .lowKeyShadow)
         let lowKeyRes = AutoGrade.solve(frames: [(index: 0, stats: lowKeyStats)], isGrey: false, flavor: .noritsu)[0]!
-        #expect(lowKeyRes.darks > 0)
-        #expect(lowKeyRes.blacks > 0)
+        #expect(lowKeyRes.darks <= 20)
+        #expect(lowKeyRes.blacks >= 0 && lowKeyRes.blacks <= 20)
         #expect(lowKeyRes.whites > 0)
 
-        // 4. Backlit silhouette scene
+        // 4. Backlit silhouette scene (restrained lift, deep silhouettes preserved)
         let backlitStats = AutoGrade.FrameStats(
             y02: 2, y25: 18, y50: 88, y75: 165, y95: 228, y98: 238, y99: 245,
             darkFrac: 0.34, upperHalfMeanY: 170, lowerHalfMeanY: 55
         )
         #expect(AutoGrade.understandScene(backlitStats).kind == .backlitSilhouette)
         let backlitRes = AutoGrade.solve(frames: [(index: 0, stats: backlitStats)], isGrey: false, flavor: .nlp)[0]!
-        #expect(backlitRes.darks > 0)
+        #expect(backlitRes.darks > 0 && backlitRes.darks <= 25)
         #expect(backlitRes.lights < 0)
-        #expect(backlitRes.whites < 0)
+        #expect(backlitRes.blacks <= 0)
 
         // 5. All 5 flavors remain anti-magenta (green >= 0) on a neutral image, and B&W zeros all 9 color fields
         let neutralImg = Self.makeAutoGradeImage { x, y in

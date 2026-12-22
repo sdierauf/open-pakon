@@ -155,33 +155,34 @@ extension AutoGrade {
                 contrastScale: 0.45,
                 maxContrastCap: 85.0,
                 lightsOffset: 55.0,
-                darksOffset: (s.darkFrac >= 0.10 || s.y02 <= 12.0) ? -40.0 : -15.0
+                darksOffset: (s.darkFrac >= 0.10 || s.y02 <= 12.0) ? -35.0 : -15.0
             )
         }
-        let isBacklit = (s.upperHalfMeanY - s.lowerHalfMeanY >= 45.0)
-            && s.darkFrac >= 0.18
-            && s.y95 >= 185.0
+        let isBacklit = (s.upperHalfMeanY - s.lowerHalfMeanY >= 75.0)
+            && s.darkFrac >= 0.30
+            && s.y25 <= 38.0
+            && s.y95 >= 215.0
         if isBacklit {
             return SceneProfile(
                 kind: .backlitSilhouette,
-                targetMidOffset: 18.0,
-                targetSpanOffset: -10.0,
-                contrastScale: 0.55,
-                maxContrastCap: 95.0,
-                lightsOffset: -45.0,
-                darksOffset: 65.0
+                targetMidOffset: 8.0,
+                targetSpanOffset: -4.0,
+                contrastScale: 0.78,
+                maxContrastCap: 135.0,
+                lightsOffset: -20.0,
+                darksOffset: 25.0
             )
         }
-        let isLowKey = s.y50 < 92.0 && s.darkFrac >= 0.28
+        let isLowKey = s.y50 < 82.0 && s.darkFrac >= 0.36
         if isLowKey {
             return SceneProfile(
                 kind: .lowKeyShadow,
-                targetMidOffset: -36.0,
-                targetSpanOffset: -10.0,
-                contrastScale: 0.60,
-                maxContrastCap: 115.0,
-                lightsOffset: 20.0,
-                darksOffset: 35.0
+                targetMidOffset: -40.0,
+                targetSpanOffset: -4.0,
+                contrastScale: 0.80,
+                maxContrastCap: 145.0,
+                lightsOffset: 10.0,
+                darksOffset: 5.0
             )
         }
         let isFlatHazy = span < 165.0 && s.darkFrac < 0.08
@@ -823,18 +824,20 @@ extension AutoGrade {
                 darks = p.darksBias + sc.darksOffset
 
             case .backlitSilhouette:
-                rawB = 2.2 * log10((p.targetMid + sc.targetMidOffset) / max(estMid, 20.0)) * p.brightGain
-                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 20.0
+                let targetBacklit = min(p.targetMid + sc.targetMidOffset, estMid + 22.0)
+                rawB = 2.2 * log10(targetBacklit / max(estMid, 20.0)) * p.brightGain
+                let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain
                 rawB = min(max(min(rawB, maxSafeB), -80.0), 180.0)
                 lights = p.lightsBias + sc.lightsOffset
                 darks = p.darksBias + sc.darksOffset
 
             case .lowKeyShadow:
-                let targetLow = max(estMid + 20.0, p.targetMid + sc.targetMidOffset)
+                let targetLow = min(p.targetMid + sc.targetMidOffset, estMid + 14.0)
                 rawB = 2.2 * log10(targetLow / max(estMid, 18.0)) * p.brightGain
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 35.0
                 rawB = min(max(min(rawB, maxSafeB), -100.0), 120.0)
-                lights = p.lightsBias + sc.lightsOffset
+                let lkHiAdj = estY95 >= 225.0 ? -min(45.0, (estY95 - 225.0) * 1.2) : sc.lightsOffset
+                lights = p.lightsBias + lkHiAdj
                 darks = p.darksBias + sc.darksOffset
 
             case .flatHazy:
@@ -843,18 +846,18 @@ extension AutoGrade {
                 let maxSafeB = 2.2 * log10(p.hiCeiling / max(estY95, 24.0)) * p.brightGain + 22.0
                 rawB = min(max(min(rawB, maxSafeB), -140.0), 200.0)
                 let hiAdj: Double
-                if estY95 > p.targetWhite || estY98 > 246.0 {
-                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 1.8 + max(0.0, estY98 - 246.0) * 2.2)
+                if estY95 > p.targetWhite + 6.0 || estY98 > 249.0 {
+                    hiAdj = -(max(0.0, estY95 - (p.targetWhite + 6.0)) * 1.3 + max(0.0, estY98 - 249.0) * 1.6)
                 } else if estY95 < 212.0 {
                     hiAdj = min(50.0, (218.0 - estY95) * 1.0)
                 } else {
                     hiAdj = 0.0
                 }
                 let shAdj: Double
-                if estY02 > 14.0 {
-                    shAdj = -min(65.0, (estY02 - 12.0) * 1.8)
-                } else if estY02 < 7.0 && s.y25 < 52.0 {
-                    shAdj = min(45.0, (54.0 - s.y25) * 0.9)
+                if estY02 > p.targetBlack + 4.0 {
+                    shAdj = -min(65.0, (estY02 - (p.targetBlack + 2.0)) * 2.0)
+                } else if estY02 <= 2.0 && s.y05 <= 5.0 && s.y25 < 32.0 {
+                    shAdj = min(15.0, (32.0 - s.y25) * 0.6)
                 } else {
                     shAdj = -25.0
                 }
@@ -876,18 +879,18 @@ extension AutoGrade {
                 }
                 rawB = min(max(rawB, -180.0), 240.0)
                 let hiAdj: Double
-                if estY95 > p.targetWhite || estY98 > 246.0 {
-                    hiAdj = -(max(0.0, estY95 - p.targetWhite) * 1.8 + max(0.0, estY98 - 246.0) * 2.2)
+                if estY95 > p.targetWhite + 6.0 || estY98 > 249.0 {
+                    hiAdj = -(max(0.0, estY95 - (p.targetWhite + 6.0)) * 1.3 + max(0.0, estY98 - 249.0) * 1.6)
                 } else if estY95 < 212.0 {
                     hiAdj = min(50.0, (218.0 - estY95) * 1.0)
                 } else {
                     hiAdj = 0.0
                 }
                 let shAdj: Double
-                if estY02 > 14.0 {
-                    shAdj = -min(65.0, (estY02 - 12.0) * 1.8)
-                } else if estY02 < 7.0 && s.y25 < 52.0 {
-                    shAdj = min(45.0, (54.0 - s.y25) * 0.9)
+                if estY02 > p.targetBlack + 4.0 {
+                    shAdj = -min(65.0, (estY02 - (p.targetBlack + 2.0)) * 2.0)
+                } else if estY02 <= 2.0 && s.y05 <= 5.0 && s.y25 < 32.0 {
+                    shAdj = min(15.0, (32.0 - s.y25) * 0.6)
                 } else {
                     shAdj = 0.0
                 }
@@ -1003,11 +1006,17 @@ extension AutoGrade {
                     rawBlack = p.blacksBias
                 }
             case .backlitSilhouette:
-                rawWhite = p.whitesBias - min(130.0, max(35.0, (postY98 - 236.0) * 5.5))
-                if postY02 < 5.0 {
-                    rawBlack = p.blacksBias + min(55.0, (7.0 - postY02) * 6.0)
-                } else if postY02 > p.targetBlack + 8.0 {
-                    rawBlack = p.blacksBias - min(75.0, (postY02 - p.targetBlack - 4.0) * 2.6)
+                if postY98 > 244.0 {
+                    rawWhite = p.whitesBias - min(90.0, max(10.0, (postY98 - 238.0) * 4.5))
+                } else if postY98 < p.targetWhite - 2.0 {
+                    rawWhite = p.whitesBias + min(65.0, (p.targetWhite - postY98) * 1.6)
+                } else {
+                    rawWhite = p.whitesBias
+                }
+                if postY02 > p.targetBlack + 3.0 {
+                    rawBlack = p.blacksBias - min(90.0, (postY02 - p.targetBlack) * 3.2)
+                } else if postY02 < 2.0 && s.y05 < 5.0 {
+                    rawBlack = p.blacksBias + min(15.0, (4.0 - postY02) * 5.0)
                 } else {
                     rawBlack = p.blacksBias
                 }
@@ -1019,25 +1028,25 @@ extension AutoGrade {
                 } else {
                     rawWhite = p.whitesBias
                 }
-                if postY02 < 5.0 {
-                    rawBlack = p.blacksBias + min(65.0, (8.0 - postY02) * 6.5)
-                } else if postY02 > p.targetBlack + 6.0 {
-                    rawBlack = p.blacksBias - min(80.0, (postY02 - p.targetBlack) * 2.8)
+                if postY02 > p.targetBlack + 4.0 {
+                    rawBlack = p.blacksBias - min(95.0, (postY02 - p.targetBlack) * 3.0)
+                } else if (postY02 < 2.0 && s.y05 < 5.0) || (postY98 < 200.0 && postY02 <= 2.5) {
+                    rawBlack = p.blacksBias + min(15.0, (4.0 - postY02) * 4.5)
                 } else {
                     rawBlack = p.blacksBias
                 }
             case .flatHazy, .standard:
-                if postY98 > 246.0 || postY95 > p.targetWhite + 4.0 {
-                    rawWhite = p.whitesBias - min(150.0, max(0.0, postY98 - 244.0) * 7.5 + max(0.0, postY95 - p.targetWhite) * 1.8)
+                if postY98 > 248.0 || postY95 > p.targetWhite + 8.0 {
+                    rawWhite = p.whitesBias - min(130.0, max(0.0, postY98 - 246.0) * 5.5 + max(0.0, postY95 - (p.targetWhite + 6.0)) * 1.4)
                 } else if postY98 < p.targetWhite - 2.0 {
                     rawWhite = p.whitesBias + min(115.0, (p.targetWhite + 3.0 - postY98) * 2.2)
                 } else {
                     rawWhite = p.whitesBias
                 }
-                if postY02 > p.targetBlack + 3.0 {
-                    rawBlack = p.blacksBias - min(135.0, (postY02 - p.targetBlack) * 3.6)
-                } else if postY02 < p.targetBlack - 4.0 {
-                    rawBlack = p.blacksBias + min(60.0, (p.targetBlack - postY02) * 5.0)
+                if postY02 > p.targetBlack + 2.0 {
+                    rawBlack = p.blacksBias - min(135.0, (postY02 - p.targetBlack) * 4.0)
+                } else if postY02 < 2.0 && s.y05 < 5.0 {
+                    rawBlack = p.blacksBias + min(20.0, (4.0 - postY02) * 5.0)
                 } else {
                     rawBlack = p.blacksBias + (sc.kind == .flatHazy ? -25.0 : 0.0)
                 }

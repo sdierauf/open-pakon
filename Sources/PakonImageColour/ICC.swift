@@ -239,37 +239,37 @@ public enum ICC {
             return nil
         case .pakon:
             return LabLookDNA(
-                contrast: 0.09, toe: 0.04, shoulder: 0.14, midLift: 0.025,
+                contrast: 0.11, toe: 0.00, shoulder: 0.12, midLift: 0.010,
                 shA: -0.3, shB: 0.2, midA: 0.3, midB: 0.9, hiA: 0.5, hiB: 1.4,
                 chromaScale: 0.05, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0
             )
         case .frontier:
             return LabLookDNA(
-                contrast: 0.22, toe: -0.06, shoulder: 0.10, midLift: -0.015,
+                contrast: 0.24, toe: -0.07, shoulder: 0.10, midLift: -0.015,
                 shA: -0.8, shB: -0.9, midA: 0.8, midB: 2.8, hiA: 0.3, hiB: 1.0,
                 chromaScale: 0.10, skinPeachA: 0.5, skinPeachB: 0.8, greenTwist: 0.06
             )
         case .noritsu:
             return LabLookDNA(
-                contrast: 0.04, toe: 0.20, shoulder: 0.10, midLift: 0.04,
+                contrast: 0.07, toe: 0.06, shoulder: 0.10, midLift: 0.015,
                 shA: 0.4, shB: 0.7, midA: 0.9, midB: 1.2, hiA: 0.4, hiB: 0.5,
                 chromaScale: 0.03, skinPeachA: 1.3, skinPeachB: 1.1, greenTwist: -0.02
             )
         case .nlp:
             return LabLookDNA(
-                contrast: 0.18, toe: -0.04, shoulder: 0.08, midLift: 0.01,
+                contrast: 0.19, toe: -0.05, shoulder: 0.08, midLift: 0.005,
                 shA: -0.6, shB: -0.4, midA: 0.5, midB: 1.6, hiA: 0.0, hiB: 0.4,
                 chromaScale: 0.07, skinPeachA: 0.4, skinPeachB: 0.6, greenTwist: 0.02
             )
         case .carmencita:
             return LabLookDNA(
-                contrast: 0.08, toe: 0.10, shoulder: 0.20, midLift: 0.045,
+                contrast: 0.10, toe: 0.03, shoulder: 0.18, midLift: 0.020,
                 shA: 0.5, shB: 1.2, midA: 1.8, midB: 3.2, hiA: 1.2, hiB: 2.4,
                 chromaScale: 0.06, skinPeachA: 0.9, skinPeachB: 1.1, greenTwist: 0.01
             )
         case .ecn2Cinema:
             return LabLookDNA(
-                contrast: 0.06, toe: 0.22, shoulder: 0.22, midLift: 0.015,
+                contrast: 0.08, toe: 0.07, shoulder: 0.20, midLift: 0.005,
                 shA: -2.6, shB: -3.2, midA: 0.2, midB: 0.4, hiA: 1.6, hiB: 2.8,
                 chromaScale: -0.05, skinPeachA: 0.6, skinPeachB: 0.7, greenTwist: -0.04
             )

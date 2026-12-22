@@ -242,6 +242,7 @@ public enum LabDirector {
             "Match the user's intensity literally: make subtle tweaks gentle, and make strong complaints ('way stronger', 'way too') clearly visible.",
             "EXACT SIGN CONVENTIONS: redDelta (+ = red/warmer, - = cyan/cooler), greenDelta (+ = green / REMOVES MAGENTA/PINK, - = magenta / removes green), blueDelta (+ = blue/cooler / removes yellow/warmth, - = yellow/warmer). Same signs apply to highlightRed/Green/BlueDelta and shadowRed/Green/BlueDelta.",
             "Keep RGB triplets near zero-sum so luminance does not jump unintentionally; only adjust brightnessDelta, lightsDelta, darksDelta, whitesDelta, blacksDelta, or contrastDelta when asked or when clipping/exposure clearly requires it.",
+            "Aim for clean, even dark-to-light contrast with grounded blacks and crisp whites. Do NOT lift darksDelta or blacksDelta positive unless the user explicitly asks for open/lifted/matte shadows OR y02 <= 2 with high shadow clipping. Never flatten contrast by lifting darks while pulling lights down unless explicitly asked.",
             "Valid suggestedFlavor values: pakon, frontier, noritsu, nlp, carmencita, ecn2.",
             "Valid suggestedMoodMode values: neutral, natural, preserveMood, exactMatch.",
             "Valid suggestedBWGrade values: soft15, classic25, punch35, highKey, seleniumSplit."
@@ -250,7 +251,7 @@ public enum LabDirector {
             lines.append("This roll is monochrome black-and-white. ALL color deltas (red, green, blue, saturation, highlightRed/Green/Blue, shadowRed/Green/Blue) MUST be 0.")
         }
         if hasVision {
-            lines.append("A fresh contact sheet of the LIVE currently-rendered frames is attached. Examine the actual visible color casts (magenta skies, orange/warm casts, muddy shadows, blown highlights) and correct what you see.")
+            lines.append("A fresh contact sheet of the LIVE currently-rendered frames is attached. Examine the actual visible color casts, washed-out/lifted blacks, flat contrast, or blown highlights and correct what you see.")
         }
         return lines.joined(separator: " ")
     }
@@ -263,9 +264,10 @@ public enum LabDirector {
         let aesthetics = context.aestheticsAverage.map { String(format: "%.2f", $0) } ?? "n/a"
         let sourceTag = context.hasLivePreviewTelemetry ? "Live rendered frames" : "Pre-edit stats"
         let castDiag = context.isGrey ? "monochrome" : LabDirectorTools.describeLiveCast(context)
+        let toneDiag = LabDirectorTools.describeLiveTone(context)
         var lines: [String] = [
             String(
-                format: "%@: %d frames | %@ (%@) | %@ | flavor=%@ | mood=%@ | medianY50=%.1f | span=%.1f | hiClip=%.1f%% | shClip=%.1f%% | faces=%d | sessions=%d | aesthetics=%@",
+                format: "%@: %d frames | %@ (%@) | %@ | flavor=%@ | mood=%@ | y02=%.1f | y25=%.1f | y50=%.1f | y98=%.1f | span=%.1f | hiClip=%.1f%% | shClip=%.1f%% | faces=%d | sessions=%d | aesthetics=%@",
                 sourceTag,
                 context.frameCount,
                 stock,
@@ -273,14 +275,18 @@ public enum LabDirector {
                 kind,
                 context.currentFlavor.rawValue,
                 context.currentMoodMode.rawValue,
+                context.medianY02,
+                context.medianY25,
                 context.medianY50,
+                context.medianY98,
                 context.medianSpan,
                 context.highlightClipPct,
                 context.shadowClipPct,
                 context.faceFrameCount,
                 context.sessionCount,
                 aesthetics
-            )
+            ),
+            "Tone diagnosis: \(toneDiag)"
         ]
         if !context.isGrey {
             lines.append(
@@ -302,7 +308,10 @@ public enum LabDirector {
 
     private static func buildFrameContextPacket(from fc: AutoGrade.FrameDirectorContext) -> AutoGrade.RollContextPacket {
         var packet = fc.rollContext
+        packet.medianY02 = fc.y02
+        packet.medianY25 = fc.y25
         packet.medianY50 = fc.y50
+        packet.medianY98 = fc.y98
         packet.medianSpan = fc.span
         packet.highlightClipPct = fc.hiClipPct
         packet.shadowClipPct = fc.shClipPct
@@ -454,13 +463,14 @@ public enum LabDirector {
             "Only adjust controls needed for THIS frame and the user's instruction; leave unrelated tone sliders at 0.",
             "Do NOT repeat the same number across unrelated controls.",
             "EXACT SIGN CONVENTIONS: redDelta (+ adds red/warmer, - adds cyan/cooler), greenDelta (+ adds green and removes magenta/pink, - adds magenta and removes green), blueDelta (+ adds blue/cooler and removes yellow/warm, - adds yellow/warmer). Same signs apply to highlightRed/Green/BlueDelta and shadowRed/Green/BlueDelta.",
-            "Keep RGB triplets near zero-sum so luminance does not shift unintentionally."
+            "Keep RGB triplets near zero-sum so luminance does not shift unintentionally.",
+            "Aim for clean, even dark-to-light contrast with grounded blacks and crisp whites. Do NOT lift darksDelta or blacksDelta positive unless the user explicitly asks for open/lifted/matte shadows OR y02 <= 2 with high shadow clipping. Never flatten contrast by lifting darks while pulling lights down unless explicitly asked."
         ]
         if isGrey {
             lines.append("Monochrome B&W frame: ALL color and saturation deltas MUST be 0.")
         }
         if hasVision {
-            lines.append("Examine the attached rendered image of THIS frame and tailor your correction to its actual visible color casts and exposure.")
+            lines.append("Examine the attached rendered image of THIS frame and tailor your correction to its actual visible color casts, washed-out/lifted blacks, flat contrast, or blown highlights.")
         }
         return lines.joined(separator: " ")
     }
@@ -473,16 +483,21 @@ public enum LabDirector {
         let stock = framePacket.filmStockName ?? "Unknown stock"
         let kind = framePacket.isGrey ? "B&W monochrome" : (framePacket.isSlide ? "slide" : "color negative")
         let sourceTag = frameContext.hasLivePreviewTelemetry ? "live preview" : "pre-edit stats"
+        let toneDiag = LabDirectorTools.describeLiveTone(framePacket)
         var lines: [String] = [
             "Frame #\(frameContext.frameNumber) (\(frameContext.positionInBatch)/\(frameContext.totalTargets)) | \(stock) | \(kind) | flavor=\(framePacket.currentFlavor.rawValue) | mood=\(framePacket.currentMoodMode.rawValue)",
             String(
-                format: "This frame (%@): y50=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%",
+                format: "This frame (%@): y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%",
                 sourceTag,
+                frameContext.y02,
+                frameContext.y25,
                 frameContext.y50,
+                frameContext.y98,
                 frameContext.span,
                 frameContext.hiClipPct,
                 frameContext.shClipPct
             ),
+            "This frame tone diagnosis: \(toneDiag)",
             "Current 16 sliders for this frame: \(LabDirectorTools.formatAdjustState(frameContext.currentAdjust))",
         ]
         if let scene = frameContext.sceneSummary?.trimmingCharacters(in: .whitespacesAndNewlines), !scene.isEmpty {
@@ -887,9 +902,15 @@ public enum LabDirector {
         }
 
         // --- Contrast ---
+        let asksEvenDepth = containsAny(lower, ["even contrast", "balanced contrast", "crisp contrast", "full dynamic range", "more depth", "washed out", "milky shadows", "too lifted", "fix lifted shadows"])
         let asksSofter = containsAny(lower, ["less contrast", "lower contrast", "reduce contrast", "softer", "flatter", "gentler", "low contrast", "too contrasty", "too harsh"]) || containsWord(lower, "flat") || containsWord(lower, "soft")
         let asksPunchier = containsAny(lower, ["punchier", "more contrast", "higher contrast", "boost contrast", "raise contrast", "snappier", "contrastier", "dramatic", "crunchy", "too flat", "too washed out"]) || containsWord(lower, "punchy")
-        if asksSofter && !asksPunchier {
+        if asksEvenDepth && !asksSofter {
+            contrast += scaled(30)
+            darks += scaled(-20)
+            blacks += scaled(-30)
+            record("even contrast & grounded blacks", reason: "Added balanced contrast and grounded darks/blacks for full dark-to-light depth.")
+        } else if asksSofter && !asksPunchier {
             contrast += scaled(-45)
             record("softer contrast", reason: "Reduced contrast for a gentler tonal curve.")
         } else if asksPunchier {
@@ -898,8 +919,8 @@ public enum LabDirector {
         }
 
         // --- Darks / Shadows ---
-        if containsAny(lower, ["open shadows", "opened shadows", "lift shadows", "lifted shadows", "brighter shadows", "more shadow detail", "shadow detail", "recover shadows", "open darks", "lift darks", "lifted darks", "brighter darks", "raise shadows", "raised shadows"]) {
-            darks += scaled(55)
+        if LabDirectorTools.asksOpenShadows(lower) && containsAny(lower, ["open shadows", "open the shadows", "opened shadows", "lift shadows", "lift the shadows", "lifted shadows", "brighter shadows", "more shadow detail", "shadow detail", "recover shadows", "open darks", "lift darks", "lifted darks", "brighter darks", "raise shadows", "raised shadows"]) {
+            darks += scaled(45)
             record("open shadows", reason: "Lifted darks to recover shadow detail.")
         } else if containsAny(lower, ["deeper shadows", "darker shadows", "crush shadows", "crushed shadows", "richer shadows", "darker darks", "drop shadows", "lower darks"]) {
             darks += scaled(-45)
