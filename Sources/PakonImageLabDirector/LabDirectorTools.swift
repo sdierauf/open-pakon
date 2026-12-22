@@ -955,13 +955,18 @@ public enum LabDirectorTools {
                 if out.blacksDelta > 0 { out.blacksDelta = -out.blacksDelta; flipped = true }
                 if out.contrastDelta < 0 { out.contrastDelta = -out.contrastDelta; flipped = true }
                 var clampedBrightOrLight = false
-                if !askedExposure && context.highlightClipPct < 8.0 && out.brightnessDelta < 0 {
+                if !askedExposure && out.brightnessDelta < 0 {
                     out.brightnessDelta = 0
                     clampedBrightOrLight = true
                 }
-                if !askedHighlights && context.highlightClipPct < 8.0 && out.lightsDelta < 0 {
-                    out.lightsDelta = 0
-                    clampedBrightOrLight = true
+                if !askedHighlights && out.lightsDelta < 0 {
+                    if context.highlightClipPct < 8.0 {
+                        out.lightsDelta = 0
+                        clampedBrightOrLight = true
+                    } else if out.lightsDelta < -25 {
+                        out.lightsDelta = -25
+                        clampedBrightOrLight = true
+                    }
                 }
                 let canAnchorBlacks = context.medianY02 >= 4.0 && context.shadowClipPct < 10.0
                 if canAnchorBlacks && out.blacksDelta == 0 && (lower.contains("black") || lower.contains("washed out") || lower.contains("milky") || lower.contains("even contrast") || lower.contains("balanced contrast") || lower.contains("full dynamic range") || lower.contains("more depth") || lower.contains("too lifted") || lower.contains("fix lifted")) {

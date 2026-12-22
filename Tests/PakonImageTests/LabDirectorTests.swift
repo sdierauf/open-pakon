@@ -832,12 +832,16 @@ struct LabDirectorTests {
         #expect(explicitExposure.brightnessDelta == -100)
         #expect(explicitExposure.lightsDelta == -50)
 
-        // High highlight clipping (>= 8%) also allows negative brightnessDelta and lightsDelta.
+        // High highlight clipping (>= 8%) still zeroes unrequested global brightnessDelta
+        // and gently caps unrequested negative lightsDelta at -25, while keeping D/Bk/C intact.
         var clippedCtx = ctx
-        clippedCtx.highlightClipPct = 9.0
+        clippedCtx.highlightClipPct = 12.1
         let clipped = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks", context: clippedCtx)
-        #expect(clipped.brightnessDelta == -100)
-        #expect(clipped.lightsDelta == -50)
+        #expect(clipped.brightnessDelta == 0)
+        #expect(clipped.lightsDelta == -25)
+        #expect(clipped.darksDelta == -30)
+        #expect(clipped.blacksDelta == -15)
+        #expect(clipped.contrastDelta == 20)
 
         // "darker shadows" is scoped to shadows, not global exposure.
         let darkerShadows = LabDirectorTools.refineDirectiveForPrompt(extremeAI, prompt: "deeper blacks, darker shadows", context: ctx)
