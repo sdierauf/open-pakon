@@ -704,12 +704,22 @@ struct AutoGradeRegressionHarnessTests {
                 rollInputs.append(AutoGrade.FrameInputV2(index: idx, stats: stats, image: unadj, semantic: nil, postPfdRpd: rpd))
             }
 
-            let chosenIndices: [Int]
+            var chosenIndices: [Int]
             if let persisted = manifest[roll.slug]?.filter({ $0 >= 0 && $0 < crops.count }), !persisted.isEmpty {
                 chosenIndices = persisted
             } else {
                 chosenIndices = Self.selectRepresentativeFrames(statsByIndex: statsByIndex)
                 manifest[roll.slug] = chosenIndices
+            }
+            if roll.slug == "ektar_engadine",
+               let extraRaw = ProcessInfo.processInfo.environment["PAKON_AB_EXTRA_EKTAR_FRAMES"],
+               !extraRaw.isEmpty {
+                let extras = extraRaw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                    .filter { $0 >= 0 && $0 < crops.count }
+                for idx in extras where !chosenIndices.contains(idx) {
+                    chosenIndices.append(idx)
+                }
+                chosenIndices.sort()
             }
 
             print("[realRollABExporter] \(roll.slug): \(crops.count) frames, selected=\(chosenIndices)")
@@ -724,6 +734,16 @@ struct AutoGradeRegressionHarnessTests {
             }
 
             // Solve whole-roll session graph per flavor and render selected frames
+            let filmPhysics = AutoGrade.FilmPhysicsInput(
+                filmStockName: meta.dx?.name,
+                nominalISO: meta.dx?.iso,
+                dmin: meta.dmin.map(Float.init),
+                isGrey: film == .bw,
+                isSlide: film == .slide,
+                isECN2: (meta.dx?.name?.localizedCaseInsensitiveContains("ecn") == true)
+                    || (meta.dx?.name?.localizedCaseInsensitiveContains("vision3") == true),
+                engineKind: .psi3
+            )
             for flavor in flavors {
                 let opts = AutoGrade.SolveOptions(
                     flavor: flavor,
@@ -731,7 +751,8 @@ struct AutoGradeRegressionHarnessTests {
                     isSlide: film == .slide,
                     useClosedLoop: true,
                     useSessionGraph: true,
-                    useLabLookDNA: true
+                    useLabLookDNA: true,
+                    filmPhysics: filmPhysics
                 )
                 let solved = AutoGrade.solveV2(frames: rollInputs, options: opts)
 
