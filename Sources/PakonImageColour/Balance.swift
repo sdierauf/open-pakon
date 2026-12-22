@@ -391,13 +391,20 @@ public enum BalanceEngine {
         // Gentle emulsion-mask / base-fog compensation when non-sentinel sceneDmin is supplied.
         if let d = validSceneDmin {
             let bT = Colour.rpd((d[0], d[1], d[2]), matrix, lut)
-            let bArr = [bT.0, bT.1, bT.2]
+            let bArr = [
+                min(bT.0 * scpGain[0], 4095.0),
+                min(bT.1 * scpGain[1], 4095.0),
+                min(bT.2 * scpGain[2], 4095.0),
+            ]
             let bMean = Stats.mean3(bArr[0], bArr[1], bArr[2])
             let maxSpread = max(abs(bArr[0] - bMean), max(abs(bArr[1] - bMean), abs(bArr[2] - bMean)))
-            let fogOffset = max(0.0, bMean - baseTargetRpd)
+            // Healthy C-41 film base sits around post-SCP mean 640-790 RPD and spread 115-245 RPD.
+            // Only nudge genuinely fogged or severely mask-shifted/expired film beyond healthy C-41 bounds.
+            let healthyBaseFloor = max(baseTargetRpd, 860.0)
+            let fogOffset = max(0.0, bMean - healthyBaseFloor)
             let agingWeight = min(max(fogOffset / 450.0, 0.0), 1.0)
-            let spreadWeight = min(max((maxSpread - 40.0) / 360.0, 0.0), 1.0)
-            let compWeight = max(agingWeight, spreadWeight) * 0.28
+            let spreadWeight = min(max((maxSpread - 320.0) / 360.0, 0.0), 1.0)
+            let compWeight = max(agingWeight, spreadWeight) * 0.22
             if compWeight > 1e-4 {
                 let rawComp = [
                     Double((bMean + 800.0) / max(bArr[0] + 800.0, 100.0)),
@@ -409,7 +416,7 @@ public enum BalanceEngine {
                 for c in 0..<3 {
                     let ratio = rawComp[c] / gm
                     let nudge = Float(1.0 + compWeightD * (ratio - 1.0))
-                    let clampedNudge = min(max(nudge, 0.94), 1.06)
+                    let clampedNudge = min(max(nudge, 0.97), 1.03)
                     scpGain[c] = min(max(scpGain[c] * clampedNudge, 0.72), 1.38)
                 }
             }

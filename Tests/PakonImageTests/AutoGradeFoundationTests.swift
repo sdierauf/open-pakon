@@ -373,6 +373,18 @@ struct AutoGradeFoundationTests {
         #expect(ektar == FilmInfo(name: "Kodak Ektar 100", iso: 100, product: 95, generation: 11))
     }
 
+    @Test("ProdTable zero-speed legacy entry falls through to modern per-generation fallback")
+    func prodTableZeroSpeedEntryFallsThroughToModernFallback() {
+        let dpi = """
+        # 95 KODAK ROYAL GOLD 135
+        0 100 400 1000 0 0 0 0 0 0 0 0 0 0 0 0
+        """
+        let table = ProdTable.parse(dpi)
+        #expect(table.lookup(product: 95, generation: 7) == FilmInfo(name: "Kodak UltraMax 400", iso: 400, product: 95, generation: 7))
+        #expect(table.lookup(product: 95, generation: 11) == FilmInfo(name: "Kodak Ektar 100", iso: 100, product: 95, generation: 11))
+        #expect(table.lookup(product: 95, generation: 2) == FilmInfo(name: "Kodak Royal Gold 135 400", iso: 400, product: 95, generation: 2))
+    }
+
     @Test("RollEnv defaults useFalloff to false")
     func rollEnvDefaultsUseFalloffFalse() {
         let env = RollEnv(

@@ -105,7 +105,7 @@ public struct ProdTable: Sendable {
         let label: String
         let iso: UInt32
         let applyTitleCase: Bool
-        if let (entryLabel, speeds) = entries[product] {
+        if let (entryLabel, speeds) = entries[product], Int(generation) < speeds.count, speeds[Int(generation)] != 0 {
             label = entryLabel
             iso = speeds[Int(generation)]
             applyTitleCase = true

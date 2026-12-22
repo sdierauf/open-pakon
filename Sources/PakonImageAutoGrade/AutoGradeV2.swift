@@ -216,7 +216,7 @@ extension AutoGrade {
             } else if let sem = f.semantic {
                 hasSkin = sem.hasFaces && sem.skinFraction >= 0.005
             } else {
-                hasSkin = illum.skinExcludedFraction >= 0.06 || s.warmSubjectFrac >= 0.22
+                hasSkin = illum.skinExcludedFraction >= 0.10 && illum.skinExcludedFraction <= 0.42
             }
             if hasSkin { skinFrameCount += 1 }
 
@@ -269,16 +269,18 @@ extension AutoGrade {
                     }
                     if daylightRampT > 0.0 && blendedRawCast.x > blendedRawCast.z {
                         let t = daylightRampT
-                        let floorFactor = (s.warmSubjectFrac >= 0.22 || s.skyCoolFrac >= 0.04) ? 0.22 : 0.35
-                        let cctScale = 1.0 - t * (1.0 - floorFactor)
                         let warmProj = max(0.0, simd_dot(blendedRawCast, cctAxis))
                         let tintProj = simd_dot(blendedRawCast, tintAxis)
+                        let floorFactor = (s.warmSubjectFrac >= 0.28) ? 0.55 : 0.72
+                        let baseCctScale = 1.0 - t * (1.0 - floorFactor)
+                        let strongWarmT = min(max((warmProj - 0.018) / 0.022, 0.0), 1.0)
+                        let cctScale = baseCctScale + (1.0 - baseCctScale) * strongWarmT
                         let tintScale: Double
-                        if tintProj < 0.0 && abs(tintProj) < 0.045 && (s.warmSubjectFrac >= 0.16 || s.skyCoolFrac >= 0.04) {
-                            // Warm-magenta foliage leak in daylight, NOT a true green cast — damp smoothly alongside CCT.
+                        if tintProj < 0.0 && abs(tintProj) < 0.006 && s.warmSubjectFrac >= 0.25 {
+                            // Tiny foliage-noise deadzone in daylight — damp smoothly alongside CCT.
                             tintScale = 1.0 - 0.55 * t
                         } else {
-                            // Preserve 100% magenta neutralization for real green casts (e.g. Opticolor/fluorescent).
+                            // Preserve 100% neutralization for real tint casts (magenta or green).
                             tintScale = 1.0
                         }
                         let recombined = cctAxis * (warmProj * cctScale) + tintAxis * (tintProj * tintScale)
@@ -358,13 +360,13 @@ extension AutoGrade {
                 let frameHiRes = (illum.highlightCast - blendedRawCast) * (0.65 * illum.highlightConfidence)
                 let hasSessionHi = max(abs(sessionHiRes.x), max(abs(sessionHiRes.y), abs(sessionHiRes.z))) > 1e-6
                 let rawHiMeasured = (sessionSize > 1 && hasSessionHi) ? (0.65 * sessionHiRes + 0.35 * frameHiRes) : frameHiRes
-                if daylightRampT > 0.5 && max(abs(rawHiMeasured.x), max(abs(rawHiMeasured.y), abs(rawHiMeasured.z))) < 0.024 {
+                if daylightRampT > 0.5 && max(abs(rawHiMeasured.x), max(abs(rawHiMeasured.y), abs(rawHiMeasured.z))) < 0.012 {
                     hiMeasured = .zero
                 } else if daylightRampT > 0.0 && rawHiMeasured.x > rawHiMeasured.z {
                     let warmHiProj = max(0.0, simd_dot(rawHiMeasured, cctAxis))
                     let tintHiProj = simd_dot(rawHiMeasured, tintAxis)
                     let hiCctScale = 1.0 - daylightRampT * 0.78
-                    let hiTintScale = tintHiProj < 0.0 ? (1.0 - daylightRampT * 0.65) : 1.0
+                    let hiTintScale = 1.0
                     let recombined = cctAxis * (warmHiProj * hiCctScale) + tintAxis * (tintHiProj * hiTintScale)
                     let m = (recombined.x + recombined.y + recombined.z) / 3.0
                     hiMeasured = SIMD3<Double>(recombined.x - m, recombined.y - m, recombined.z - m)
@@ -518,11 +520,14 @@ extension AutoGrade {
                 if origP98 > whtSrgb && bBL > 0.0 {
                     whtSrgb = min(0.985, whtSrgb + (min(origP98, 0.985) - whtSrgb) * 0.75 * bBL)
                 }
-                if origP02 < blkSrgb && s.y05 < 4.0 {
-                    let blkRelax = (s.y98 > 220.0) ? 1.0 : max(bBL, bLK)
+                if origP02 < blkSrgb {
+                    let blkRelax = (s.y98 > 220.0 || (s.darkFrac >= 0.24 && s.y95 >= 195.0)) ? 1.0 : max(bBL, bLK)
                     if blkRelax > 0.0 {
                         blkSrgb = max(0.012, blkSrgb - (blkSrgb - max(origP02, 0.012)) * 0.80 * blkRelax)
                     }
+                }
+                if (s.darkFrac >= 0.24 && s.y95 >= 195.0) || bBL >= 0.30 || bLK >= 0.30 {
+                    blkSrgb = min(blkSrgb, max(0.012, min(origP02, 0.024)))
                 }
                 var hiSrgb = min(max((min(p.targetWhite, p.hiCeiling - 8.0) - 6.0) / 255.0, 0.72), 0.95)
                 let origP95 = min(max(s.y95 / 255.0, 0.0), 1.0)
@@ -544,9 +549,9 @@ extension AutoGrade {
                     let backlitFaceAllowance = hasFaces ? (6.0 * bBL) : 0.0
                     baseEstPostY25 = min(max(s.y25 + brightTerm + p.darksBias * 0.18 + backlitFaceAllowance, 6.0), 115.0)
                 }
-                if options.flavor == .nlp && s.y25 < 82.0 {
-                    // Let NLP open compressed lower shadows while keeping blacks grounded.
-                    let nlpOpen = min(max(s.y25 + 22.0, 56.0), 86.0)
+                if options.flavor == .nlp && s.y25 >= 42.0 && s.y25 < 72.0 && s.darkFrac < 0.22 && bBL < 0.25 && bLK < 0.25 {
+                    // Gentle open-midtone lift for NLP only on non-dark frames.
+                    let nlpOpen = min(s.y25 + 8.0, 72.0)
                     let openW = bStd + bFH
                     estPostY25 = openW * nlpOpen + (1.0 - openW) * baseEstPostY25
                 } else {
@@ -659,7 +664,9 @@ extension AutoGrade {
                         hiL = min(max(hiL + Float(tb.lightsOffset / 1400.0), 0.62), 0.96)
                         shL = min(max(shL + Float(tb.darksOffset / 1400.0), 0.06), 0.55)
                         whtL = min(max(whtL + Float(tb.whitesOffset / 1600.0), 0.72), 0.98)
-                        blkL = min(max(blkL + Float(tb.blacksOffset / 1600.0), 0.015), 0.25)
+                        let baseBlkL = blkL
+                        let maxBlkL: Float = s.darkFrac >= 0.22 ? max(baseBlkL, 0.035) : 0.25
+                        blkL = min(max(blkL + Float(tb.blacksOffset / 1600.0), 0.015), maxBlkL)
 
                         if tb.contrastOffset != 0 {
                             let shiftedCon = min(max(Int32((Double(preferredContrast ?? 0) + tb.contrastOffset).rounded()), -180), 260)
@@ -718,8 +725,17 @@ extension AutoGrade {
                 }
                 contrastRangeByFrame[f.index] = flavorContrastRange
 
-                let colorBlacksUpper: Int32 = (s.y02 < 5.0 && s.y05 < 10.0) ? 15 : 0
-                let colorDarksUpperBase: Int32 = (sc.backlitWeight >= 0.45 && hasSkin) ? 45 : ((bStd >= 0.5 && s.darkFrac >= 0.20 && options.flavor == .pakon) ? 20 : 35)
+                let colorBlacksUpper: Int32 = 0
+                let colorDarksUpperBase: Int32
+                if sc.backlitWeight >= 0.45 && hasSkin {
+                    colorDarksUpperBase = 45
+                } else if !hasFaces && (s.darkFrac >= 0.22 || bBL >= 0.35 || bLK >= 0.35) {
+                    colorDarksUpperBase = 5
+                } else if bStd >= 0.5 && s.darkFrac >= 0.20 && options.flavor == .pakon {
+                    colorDarksUpperBase = 20
+                } else {
+                    colorDarksUpperBase = 25
+                }
                 let maxDarkLift = min(120, framePhysics.maxSafeShadowLift)
                 let colorDarksUpper = min(colorDarksUpperBase, maxDarkLift)
                 let greyDarksUpper = min(Int32(180), maxDarkLift)

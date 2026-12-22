@@ -296,6 +296,7 @@ extension AutoGrade {
         // Non-sky neutral accumulators (preferred when non-sky neutrals are present so blue sky doesn't tint WB magenta)
         var sumShR = 0.0, sumShG = 0.0, sumShB = 0.0, sumShW = 0.0
         var sumMidR = 0.0, sumMidG = 0.0, sumMidB = 0.0, sumMidW = 0.0
+        var sumMidNoCyanR = 0.0, sumMidNoCyanG = 0.0, sumMidNoCyanB = 0.0, sumMidNoCyanW = 0.0
         var sumHiR = 0.0, sumHiG = 0.0, sumHiB = 0.0, sumHiW = 0.0
 
         // Full low-chroma accumulators (fallback when the entire frame carries a strong cool/cyan cast)
@@ -384,6 +385,13 @@ extension AutoGrade {
                                     sumMidG += wm * lg
                                     sumMidB += wm * lb
                                     sumMidW += wm
+                                    let isPaleSkyWater = (b > r + 8 && g > r + 6 && luma >= 90)
+                                    if !isPaleSkyWater {
+                                        sumMidNoCyanR += wm * lr
+                                        sumMidNoCyanG += wm * lg
+                                        sumMidNoCyanB += wm * lb
+                                        sumMidNoCyanW += wm
+                                    }
                                 }
                             }
                             if inHigh {
@@ -474,11 +482,12 @@ extension AutoGrade {
         if ch >= 3 {
             // Prefer sky-excluded neutral pools when populated so bright blue sky never tints clouds magenta;
             // fall back to full low-chroma pools when the entire frame carries a global cyan/blue cast.
+            let useNoCyanMid = skyCoolFrac >= 0.04 && (sumMidNoCyanW * invSamples) >= 0.04
             let useNonSkyMid = (sumMidW * invSamples) >= 0.04
-            let effMidR = useNonSkyMid ? sumMidR : sumMidAllR
-            let effMidG = useNonSkyMid ? sumMidG : sumMidAllG
-            let effMidB = useNonSkyMid ? sumMidB : sumMidAllB
-            let effMidW = useNonSkyMid ? sumMidW : sumMidAllW
+            let effMidR = useNoCyanMid ? sumMidNoCyanR : (useNonSkyMid ? sumMidR : sumMidAllR)
+            let effMidG = useNoCyanMid ? sumMidNoCyanG : (useNonSkyMid ? sumMidG : sumMidAllG)
+            let effMidB = useNoCyanMid ? sumMidNoCyanB : (useNonSkyMid ? sumMidB : sumMidAllB)
+            let effMidW = useNoCyanMid ? sumMidNoCyanW : (useNonSkyMid ? sumMidW : sumMidAllW)
 
             let useNonSkyHi = (sumHiW * invSamples) >= 0.02
             let effHiR = useNonSkyHi ? sumHiR : sumHiAllR
@@ -521,9 +530,29 @@ extension AutoGrade {
                 let mb = effMidB / effMidW
                 let mMean = (mr + mg + mb) / 3.0
 
-                castR = 0.60 * (mr - mMean) + 0.40 * highlightCastR
-                castG = 0.60 * (mg - mMean) + 0.40 * highlightCastG
-                castB = 0.60 * (mb - mMean) + 0.40 * highlightCastB
+                let midCast = SIMD3<Double>(mr - mMean, mg - mMean, mb - mMean)
+                let hiCast = SIMD3<Double>(highlightCastR, highlightCastG, highlightCastB)
+                let cctAxis = SIMD3<Double>(1.0 / 2.0.squareRoot(), 0.0, -1.0 / 2.0.squareRoot())
+                let tintAxis = SIMD3<Double>(
+                    -1.0 / 6.0.squareRoot(),
+                    2.0 / 6.0.squareRoot(),
+                    -1.0 / 6.0.squareRoot()
+                )
+                let midTint = simd_dot(midCast, tintAxis)
+                let hiTint = simd_dot(hiCast, tintAxis)
+                let blendedCast: SIMD3<Double>
+                if midTint < -0.003 && hiTint > 0.002 {
+                    let midCct = simd_dot(midCast, cctAxis)
+                    let hiCct = simd_dot(hiCast, cctAxis)
+                    let recombined = cctAxis * (0.80 * midCct + 0.20 * hiCct) + tintAxis * midTint
+                    let rm = (recombined.x + recombined.y + recombined.z) / 3.0
+                    blendedCast = SIMD3<Double>(recombined.x - rm, recombined.y - rm, recombined.z - rm)
+                } else {
+                    blendedCast = 0.80 * midCast + 0.20 * hiCast
+                }
+                castR = blendedCast.x
+                castG = blendedCast.y
+                castB = blendedCast.z
                 wbConfidence = min(1.0, max(0.15, min(1.0, midFrac / 0.22) * 0.70 + min(1.0, highFrac / 0.05) * 0.30))
             } else if midValid {
                 let mr = effMidR / effMidW

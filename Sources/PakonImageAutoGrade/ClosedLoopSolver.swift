@@ -602,7 +602,7 @@ public enum ClosedLoopSolver {
         var crushPenalty: Double = 0
         var colorClipSum: Double = 0
         var subjLSum: Double = 0, subjWSum: Double = 0
-        let strongGlobalShift = simd_length(target.targetNeutralShiftAB) > 0.025
+        let strongGlobalShift = simd_length(target.targetNeutralShiftAB) > 0.010
 
         if optimizeTone || optimizeSat || evalSkin || optimizeWB || optimizeCrossover {
             for px in samples {
@@ -688,7 +688,8 @@ public enum ClosedLoopSolver {
             deltaECount += 1.0
         }
 
-        var colorErr = (optimizeWB || optimizeCrossover) ? 2.5 * (colorClipSum * invN) : 0.0
+        let lowConfGuard = max(0.0, 1.0 - max(0.0, Double(target.wbConfidence) - 0.18) / 0.17)
+        var colorErr = (optimizeWB || optimizeCrossover) ? 2.5 * lowConfGuard * (colorClipSum * invN) : 0.0
         // Evaluate neutral WB and crossover probes with pure color-balance sliders (no contrast/saturation distortion)
         // so saturation boost never double-counts the WB shift and contrast never clips the highlight probe.
         let wbOnlyAdjust = Adjust(red: adjust.red, green: adjust.green, blue: adjust.blue)

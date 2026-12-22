@@ -496,6 +496,16 @@ import PakonImage
         #expect(base.tones == sentinel.tones)
         #expect(base.aggr == sentinel.aggr)
 
+        // Healthy C-41 orange-mask dmin already removed by SCP must not double-compensate scpLuts
+        let healthy = BalanceEngine.nativeSceneBalance(
+            crops: crops,
+            matrix: matrix,
+            lut: lut,
+            sceneDmin: [45811.0, 30698.0, 29033.0],
+            premium: true
+        )
+        #expect(healthy.scpLuts == base.scpLuts)
+
         // Skewed/fogged aged dmin gently compensates scpLuts without violating optical bounds
         let aged = BalanceEngine.nativeSceneBalance(
             crops: crops,

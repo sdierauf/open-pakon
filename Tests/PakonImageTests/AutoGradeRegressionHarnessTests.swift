@@ -671,13 +671,15 @@ struct AutoGradeRegressionHarnessTests {
             let crops = boxes.enumerated().map { idx, b in
                 FrameCrop(r0: b.0, c0: b.1, r1: b.2, c1: b.3, orient: orients[idx], adj: nil)
             }
+            let engineRaw = ProcessInfo.processInfo.environment["PAKON_AB_ENGINE"]?.lowercased() ?? "psi3"
+            let engineKind: ColorEngineKind = (engineRaw == "psi3premium") ? .psi3premium : .psi3
             let req = ExportRequest(
                 ribbonURL: meta.ribbon,
                 irRibbonURL: meta.irRibbon,
                 irNoiseURL: meta.irNoise,
                 outDir: outDirURL,
                 film: film,
-                engine: .psi3,
+                engine: engineKind,
                 frames: crops,
                 dmin: meta.dmin,
                 formats: [.jpeg],
@@ -721,6 +723,16 @@ struct AutoGradeRegressionHarnessTests {
                 }
                 chosenIndices.sort()
             }
+            if roll.slug == "roll_000001",
+               let extraRaw = ProcessInfo.processInfo.environment["PAKON_AB_EXTRA_000001_FRAMES"],
+               !extraRaw.isEmpty {
+                let extras = extraRaw.split(separator: ",").compactMap { Int($0.trimmingCharacters(in: .whitespaces)) }
+                    .filter { $0 >= 0 && $0 < crops.count }
+                for idx in extras where !chosenIndices.contains(idx) {
+                    chosenIndices.append(idx)
+                }
+                chosenIndices.sort()
+            }
 
             print("[realRollABExporter] \(roll.slug): \(crops.count) frames, selected=\(chosenIndices)")
 
@@ -742,7 +754,7 @@ struct AutoGradeRegressionHarnessTests {
                 isSlide: film == .slide,
                 isECN2: (meta.dx?.name?.localizedCaseInsensitiveContains("ecn") == true)
                     || (meta.dx?.name?.localizedCaseInsensitiveContains("vision3") == true),
-                engineKind: .psi3
+                engineKind: engineKind
             )
             for flavor in flavors {
                 let opts = AutoGrade.SolveOptions(

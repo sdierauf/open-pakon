@@ -75,7 +75,7 @@ extension AutoGrade {
             return FlavorProfile(
                 targetMid: 144.0,
                 targetWhite: 236.0,
-                targetBlack: 9.0,
+                targetBlack: 7.5,
                 hiCeiling: 245.0,
                 brightGain: 485.0,
                 warmBias: (r: 8.0, g: 0.0, b: -8.0),
@@ -96,7 +96,7 @@ extension AutoGrade {
             return FlavorProfile(
                 targetMid: 143.0,
                 targetWhite: 231.0,
-                targetBlack: 9.0,
+                targetBlack: 5.0,
                 hiCeiling: 239.0,
                 brightGain: 475.0,
                 warmBias: (r: 8.0, g: 0.0, b: -8.0),
@@ -117,7 +117,7 @@ extension AutoGrade {
             return FlavorProfile(
                 targetMid: 145.0,
                 targetWhite: 236.0,
-                targetBlack: 8.0,
+                targetBlack: 6.0,
                 hiCeiling: 245.0,
                 brightGain: 490.0,
                 warmBias: (r: 14.0, g: 0.0, b: -14.0),

@@ -541,4 +541,73 @@ struct ClosedLoopV2UpgradeTests {
             "Green-cast daylight scene must still get full magenta correction (got R=\(greenCastRes.red), G=\(greenCastRes.green), B=\(greenCastRes.blue))"
         )
     }
+
+    @Test("Midday blue sky with magenta-warm concrete and yellow-green highlight gets full neutralization")
+    func middayBlueSkyMagentaConcreteGetsFullNeutralization() {
+        let rows = 64
+        let cols = 64
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                if y < 18 {
+                    if x < 12 {
+                        // Yellow-green sunlit highlight
+                        data[off] = 228; data[off + 1] = 236; data[off + 2] = 200
+                    } else {
+                        // Sunlit blue sky
+                        data[off] = 95; data[off + 1] = 165; data[off + 2] = 230
+                    }
+                } else {
+                    // Warm-magenta sunlit concrete midtones (R > G > B, tint < 0, warm > 0)
+                    data[off] = 162; data[off + 1] = 126; data[off + 2] = 118
+                }
+            }
+        }
+
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+        let out = AutoGrade.solveV2(
+            images: [(index: 0, image: img, semantic: nil)],
+            options: AutoGrade.SolveOptions(flavor: .pakon)
+        )
+        let res = out.results[0]!.result
+        #expect(
+            res.red < 0 && res.green > 0 && res.blue > 0,
+            "Expected magenta-warm concrete neutralization (R<0, G>0, B>0), got R=\(res.red), G=\(res.green), B=\(res.blue)"
+        )
+    }
+
+    @Test("NLP dark foreground shadows curve to black without lift")
+    func nlpDarkForegroundShadowsCurveToBlackWithoutLift() {
+        let rows = 64
+        let cols = 64
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                if y < 14 {
+                    // Bright sunlit sky (y98 ~ 245)
+                    data[off] = 244; data[off + 1] = 245; data[off + 2] = 246
+                } else if y < 40 {
+                    // Balanced midtone landscape
+                    data[off] = 115; data[off + 1] = 118; data[off + 2] = 112
+                } else {
+                    // Dark backlit foreground (~37.5% dark, y25 ~ 25)
+                    let v: UInt8 = (x % 2 == 0) ? 18 : 26
+                    data[off] = v; data[off + 1] = v; data[off + 2] = v
+                }
+            }
+        }
+
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+        let out = AutoGrade.solveV2(
+            images: [(index: 0, image: img, semantic: nil)],
+            options: AutoGrade.SolveOptions(flavor: .nlp)
+        )
+        let res = out.results[0]!.result
+        #expect(res.blacks <= 0, "Expected NLP dark foreground blacks <= 0, got \(res.blacks)")
+        #expect(res.darks <= 5, "Expected NLP dark foreground darks <= 5, got \(res.darks)")
+    }
 }
