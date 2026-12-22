@@ -927,8 +927,10 @@ public enum ClosedLoopSolver {
         if preSatC85 > 0.175 {
             if lo < 0 {
                 effectiveHi = 0
-            } else {
+            } else if lo == 0 {
                 return 0
+            } else {
+                return lo
             }
         } else if preSatC85 < target.targetChroma85 - 0.045 {
             effectiveHi = min(hi, 3)

@@ -269,6 +269,20 @@ struct ClosedLoopV2UpgradeTests {
             sol.result.saturation == -1,
             "Expected oversaturated frame to select saturation == -1, got \(sol.result.saturation)"
         )
+
+        // When the caller explicitly constrains minSaturation > 0 on an oversaturated frame,
+        // selectOptimalSaturation must honor the range lower bound instead of returning 0.
+        let forcedTarget = ClosedLoopSolver.TargetSpec(
+            targetChroma85: 0.14,
+            preferredSaturation: 2,
+            minSaturation: 2,
+            maxSaturation: 2
+        )
+        let forcedSol = ClosedLoopSolver.solve(samples: samples, target: forcedTarget)
+        #expect(
+            forcedSol.result.saturation == 2,
+            "Expected oversaturated frame with minSaturation: 2, maxSaturation: 2 to respect saturation == 2, got \(forcedSol.result.saturation)"
+        )
     }
 
     @Test("Post-saturation tone polish compensates Helmholtz-Kohlrausch midtone darkening")
