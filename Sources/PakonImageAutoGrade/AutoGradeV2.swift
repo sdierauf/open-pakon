@@ -236,6 +236,10 @@ extension AutoGrade {
                 let damp = 0.85 * (0.45 + 0.55 * illum.confidence)
                 blendedRawCast = illum.logCast * damp
             }
+            let hasConfirmedMagentaShadows = !effectiveGrey && (
+                (illum.shadowCast.y < -0.024 && illum.shadowCast.x > 0.015 && illum.shadowConfidence >= 0.20)
+                || (sessionSize >= 3 && sessionShRes.y < -0.008 && sessionShRes.x > 0.005)
+            )
             // Preserve golden daylight warmth (4800K–6500K) continuously in Natural/Preserve Mood so golden sunlight
             // and autumn larches are not cooled toward sterile D65. Gate on min(frame CCT, session-pooled CCT)
             // so noisy dark frames inside a tungsten session always keep full tungsten correction.
@@ -293,9 +297,19 @@ extension AutoGrade {
             } else {
                 daylightBalancedCast = blendedRawCast
             }
+            let guardedCast: SIMD3<Double>
+            if hasConfirmedMagentaShadows && daylightBalancedCast.y > 0.0 && daylightBalancedCast.y < 0.012 {
+                let cctProj = simd_dot(daylightBalancedCast, cctAxis)
+                let tintProj = min(0.0, simd_dot(daylightBalancedCast, tintAxis))
+                let recombined = cctAxis * cctProj + tintAxis * tintProj
+                let m = (recombined.x + recombined.y + recombined.z) / 3.0
+                guardedCast = SIMD3<Double>(recombined.x - m, recombined.y - m, recombined.z - m)
+            } else {
+                guardedCast = daylightBalancedCast
+            }
             let adaptedCast = effectiveGrey
                 ? SIMD3<Double>.zero
-                : ColorConstancy.applyMoodAdaptation(logCast: daylightBalancedCast, moodMode: mood)
+                : ColorConstancy.applyMoodAdaptation(logCast: guardedCast, moodMode: mood)
 
             // Flavor warm bias disabled in neutral/exactMatch modes, damped on neutral fog/snow scenes,
             // and avoided when LabLookDNA already carries the flavor's print-paper color/warmth character.
@@ -395,6 +409,17 @@ extension AutoGrade {
                 useMeasuredSh = measuredShMag >= 8.0
                 shEffMix = (useMeasuredSh ? (shPooled * 0.25) : .zero)
                     + (hasShadowPrior ? framePhysics.shadowCrossoverPrior : .zero)
+                if hasConfirmedMagentaShadows && shEffMix.y > -0.014 {
+                    useMeasuredSh = true
+                    let minMagFloor = SIMD3<Double>(0.012, -0.014, 0.002)
+                    shEffMix = SIMD3<Double>(
+                        max(shEffMix.x, minMagFloor.x),
+                        min(shEffMix.y, minMagFloor.y),
+                        shEffMix.z
+                    )
+                    let sm = (shEffMix.x + shEffMix.y + shEffMix.z) / 3.0
+                    shEffMix = SIMD3<Double>(shEffMix.x - sm, shEffMix.y - sm, shEffMix.z - sm)
+                }
                 let rawShG = (-shEffMix.y * 420.0 + effectiveShBias.g) * moodCross
                 let isConfirmedRollMagenta = (sessionSize >= 4 && sessionShRes.y < -0.055)
                     || (sessionSize >= 3 && sessionShRes.y < -0.035 && framePhysics.agingScore >= 0.35)

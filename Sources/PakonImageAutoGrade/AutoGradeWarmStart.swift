@@ -298,6 +298,7 @@ extension AutoGrade {
         var sumMidR = 0.0, sumMidG = 0.0, sumMidB = 0.0, sumMidW = 0.0
         var sumMidNoCyanR = 0.0, sumMidNoCyanG = 0.0, sumMidNoCyanB = 0.0, sumMidNoCyanW = 0.0
         var sumHiR = 0.0, sumHiG = 0.0, sumHiB = 0.0, sumHiW = 0.0
+        var sumHiNoCyanR = 0.0, sumHiNoCyanG = 0.0, sumHiNoCyanB = 0.0, sumHiNoCyanW = 0.0
 
         // Full low-chroma accumulators (fallback when the entire frame carries a strong cool/cyan cast)
         var sumMidAllR = 0.0, sumMidAllG = 0.0, sumMidAllB = 0.0, sumMidAllW = 0.0
@@ -406,6 +407,13 @@ extension AutoGrade {
                                     sumHiG += wh * lg
                                     sumHiB += wh * lb
                                     sumHiW += wh
+                                    let isPaleSkyHi = (b > r + 8 && g > r + 6)
+                                    if !isPaleSkyHi {
+                                        sumHiNoCyanR += wh * lr
+                                        sumHiNoCyanG += wh * lg
+                                        sumHiNoCyanB += wh * lb
+                                        sumHiNoCyanW += wh
+                                    }
                                 }
                             }
                         }
@@ -489,11 +497,12 @@ extension AutoGrade {
             let effMidB = useNoCyanMid ? sumMidNoCyanB : (useNonSkyMid ? sumMidB : sumMidAllB)
             let effMidW = useNoCyanMid ? sumMidNoCyanW : (useNonSkyMid ? sumMidW : sumMidAllW)
 
+            let useNoCyanHi = skyCoolFrac >= 0.04 && (sumHiNoCyanW * invSamples) >= 0.02
             let useNonSkyHi = (sumHiW * invSamples) >= 0.02
-            let effHiR = useNonSkyHi ? sumHiR : sumHiAllR
-            let effHiG = useNonSkyHi ? sumHiG : sumHiAllG
-            let effHiB = useNonSkyHi ? sumHiB : sumHiAllB
-            let effHiW = useNonSkyHi ? sumHiW : sumHiAllW
+            let effHiR = useNoCyanHi ? sumHiNoCyanR : (useNonSkyHi ? sumHiR : sumHiAllR)
+            let effHiG = useNoCyanHi ? sumHiNoCyanG : (useNonSkyHi ? sumHiG : sumHiAllG)
+            let effHiB = useNoCyanHi ? sumHiNoCyanB : (useNonSkyHi ? sumHiB : sumHiAllB)
+            let effHiW = useNoCyanHi ? sumHiNoCyanW : (useNonSkyHi ? sumHiW : sumHiAllW)
 
             let shFrac = sumShW * invSamples
             let midFrac = effMidW * invSamples

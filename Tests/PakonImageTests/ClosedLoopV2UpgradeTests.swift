@@ -610,4 +610,47 @@ struct ClosedLoopV2UpgradeTests {
         #expect(res.blacks <= 0, "Expected NLP dark foreground blacks <= 0, got \(res.blacks)")
         #expect(res.darks <= 5, "Expected NLP dark foreground darks <= 5, got \(res.darks)")
     }
+
+    @Test("Daylight blue sky with pale cyan horizon and magenta concrete shadows avoids global magenta")
+    func daylightCyanHorizonMagentaShadowsBoundedNeutralization() {
+        let rows = 64
+        let cols = 64
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                if y < 16 {
+                    // Daylight blue sky
+                    data[off] = 95; data[off + 1] = 165; data[off + 2] = 230
+                } else if y < 28 {
+                    // Pale cyan sky-horizon highlight (b > r + 8 && g > r + 6)
+                    data[off] = 192; data[off + 1] = 208; data[off + 2] = 218
+                } else if y < 44 {
+                    // Neutral midtone stone/building
+                    data[off] = 148; data[off + 1] = 148; data[off + 2] = 146
+                } else {
+                    // Magenta concrete shadows (shadowCast.y < -0.024, shadowCast.x > 0.015)
+                    data[off] = 74; data[off + 1] = 58; data[off + 2] = 66
+                }
+            }
+        }
+
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+        let stats = AutoGrade.analyze(image: img)
+        let illum = ColorConstancy.estimate(image: img, stats: stats)
+        #expect(illum.shadowCast.y < -0.024 && illum.shadowCast.x > 0.015,
+                "Synthetic frame should have magenta shadows, got shadowCast=\(illum.shadowCast)")
+
+        let out = AutoGrade.solveV2(
+            images: [(index: 0, image: img, semantic: nil)],
+            options: AutoGrade.SolveOptions(flavor: .pakon)
+        )
+        let res = out.results[0]!.result
+        #expect(res.green >= 0, "Expected no global magenta shift (green >= 0), got R=\(res.red), G=\(res.green), B=\(res.blue)")
+        #expect(res.shadowGreen >= 0 && res.shadowGreen <= 5,
+                "Expected bounded shadow neutralization (0 <= shadowGreen <= 5), got shR=\(res.shadowRed), shG=\(res.shadowGreen), shB=\(res.shadowBlue)")
+        #expect(res.shadowRed + res.shadowGreen + res.shadowBlue == 0,
+                "Expected zero-sum shadowRGB, got (\(res.shadowRed), \(res.shadowGreen), \(res.shadowBlue))")
+    }
 }
