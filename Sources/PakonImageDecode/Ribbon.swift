@@ -56,6 +56,14 @@ public struct Ribbon {
     public var info: RibbonInfo
 }
 
+public struct StreamedRibbon: Equatable {
+    public let rows: Int
+    public let cols: Int
+    public let hasIR: Bool
+    public let flat: FlatJson?
+    public let info: RibbonInfo
+}
+
 public struct RibbonOptions {
     public var layout: RowLayout?
     public var eepromDir: URL?
@@ -69,7 +77,24 @@ public struct RibbonOptions {
 }
 
 public enum RibbonBuilder {
-    public static func build(rawURL: URL, options: RibbonOptions, cancel: AtomicFlag? = nil, progress: (String, Double) -> Void) throws -> Ribbon {
+    private struct PreparedRibbon {
+        let raw: RawFile
+        let layout: RowLayout
+        let lines: Int
+        let marker: Int?
+        let m: Int
+        let resyncOffsets: [Int]?
+        let leads: Leads
+        let leadsMeasured: Bool
+        let appliedURL: URL?
+        let flatJson: FlatJson?
+        let flatField: FlatField?
+        let irGain: [Float]?
+        let irBias: [Float]?
+        let outRows: Int
+    }
+
+    private static func prepare(rawURL: URL, options: RibbonOptions, cancel: AtomicFlag?, progress: (String, Double) -> Void) throws -> PreparedRibbon {
         if cancel?.value == true { throw PakonImageError.cancelled }
         progress("Loading", 0.0)
         let raw = try RawFile(url: rawURL)
@@ -172,43 +197,283 @@ public enum RibbonBuilder {
             }
         }
 
+        let gm = max(0, max(leads.g, leads.b))
+        let glo = min(0, min(leads.g, leads.b))
+        let totalLines = resyncOffsets?.count ?? lines
+        let outRows = max(0, totalLines - (gm - glo))
+
+        return PreparedRibbon(
+            raw: raw,
+            layout: layout,
+            lines: lines,
+            marker: marker,
+            m: m,
+            resyncOffsets: resyncOffsets,
+            leads: leads,
+            leadsMeasured: leadsMeasured,
+            appliedURL: appliedURL,
+            flatJson: flatJson,
+            flatField: flatField,
+            irGain: irGain,
+            irBias: irBias,
+            outRows: outRows
+        )
+    }
+
+    public static func build(rawURL: URL, options: RibbonOptions, cancel: AtomicFlag? = nil, progress: (String, Double) -> Void) throws -> Ribbon {
+        let prep = try prepare(rawURL: rawURL, options: options, cancel: cancel, progress: progress)
         if cancel?.value == true { throw PakonImageError.cancelled }
+
+        let width = prep.layout.width
+        let lw = prep.layout.rowSamples
         let rgb: ImageU16
         let irPlane: PlaneU16?
-        if let offsets = resyncOffsets {
-            (rgb, irPlane) = raw.withBytes {
+        if let offsets = prep.resyncOffsets {
+            (rgb, irPlane) = prep.raw.withBytes {
                 Decode.registerOffsetsFused(
                     rawBytes: $0,
                     offsets: offsets,
                     width: width,
-                    leads: leads,
-                    flat: flatField,
-                    irGain: irGain,
-                    irBias: irBias
+                    leads: prep.leads,
+                    flat: prep.flatField,
+                    irGain: prep.irGain,
+                    irBias: prep.irBias
                 )
             }
         } else {
-            (rgb, irPlane) = raw.withSamples {
+            (rgb, irPlane) = prep.raw.withSamples {
                 Decode.registerFused(
                     samples: $0,
-                    lines: lines,
+                    lines: prep.lines,
                     rowSamples: lw,
                     width: width,
-                    marker: m,
-                    leads: leads,
-                    flat: flatField,
-                    irGain: irGain,
-                    irBias: irBias
+                    marker: prep.m,
+                    leads: prep.leads,
+                    flat: prep.flatField,
+                    irGain: prep.irGain,
+                    irBias: prep.irBias
                 )
             }
         }
 
         if cancel?.value == true { throw PakonImageError.cancelled }
-        if let url = appliedURL {
+        if let url = prep.appliedURL {
             progress("Flat field: \(url.lastPathComponent)", 0.55)
         }
 
-        let info = RibbonInfo(layout: layout, marker: marker, leads: leads, leadsMeasured: leadsMeasured, flat: appliedURL)
-        return Ribbon(rgb: rgb, ir: irPlane, flat: flatJson, info: info)
+        let info = RibbonInfo(layout: prep.layout, marker: prep.marker, leads: prep.leads, leadsMeasured: prep.leadsMeasured, flat: prep.appliedURL)
+        return Ribbon(rgb: rgb, ir: irPlane, flat: prep.flatJson, info: info)
+    }
+
+    private static func computeIRNoiseFactor(flat: FlatJson, width: Int) -> [Float] {
+        guard width > 0, flat.bright.count > 3 else { return [Float](repeating: 1.0, count: width) }
+        let bright = flat.bright[3]
+        let end = flat.px0 + width
+        guard end <= bright.count else { return [Float](repeating: 1.0, count: width) }
+        let b = (flat.px0..<end).map { Float(bright[$0]) - rawBlack }
+        var copy = b
+        let top = Stats.percentile(&copy, 90.0)
+        return b.map { v in
+            let rel = top > 0 ? max(v / top, 1e-3) : 1.0
+            return max(0.9 / rel, 1.0)
+        }
+    }
+
+    private static func makeTempURL(for target: URL) -> URL {
+        let name = ".\(target.lastPathComponent).\(ProcessInfo.processInfo.processIdentifier).\(UUID().uuidString).tmp"
+        return target.deletingLastPathComponent().appendingPathComponent(name)
+    }
+
+    private static func atomicRename(from tmp: URL, to target: URL) throws {
+        if rename(tmp.path, target.path) != 0 {
+            let code = errno
+            throw PakonImageError.message("rename \(target.path): errno \(code)")
+        }
+    }
+
+    /// Streams decoded ribbon rows in chunks directly to `ribbonFile` (and optional `irFile` / `irNoiseFile`)
+    /// so full-roll RGB + IR planes are never held simultaneously in RAM.
+    /// Produces byte-identical `.npy` output to `RibbonBuilder.build` + `Npy.writeImageU16` / `Npy.writePlaneU16`.
+    public static func streamBuild(
+        rawURL: URL,
+        options: RibbonOptions,
+        ribbonFile: URL,
+        irFile: URL? = nil,
+        irNoiseFile: URL? = nil,
+        chunkRows: Int = 4096,
+        cancel: AtomicFlag? = nil,
+        progress: (String, Double) -> Void
+    ) throws -> StreamedRibbon {
+        let prep = try prepare(rawURL: rawURL, options: options, cancel: cancel, progress: progress)
+        if cancel?.value == true { throw PakonImageError.cancelled }
+
+        let width = prep.layout.width
+        let lw = prep.layout.rowSamples
+        let outRows = prep.outRows
+        let wantIR = irFile != nil && prep.irGain != nil && prep.irBias != nil
+        let fm = FileManager.default
+
+        try fm.createDirectory(at: ribbonFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if wantIR, let irURL = irFile {
+            try fm.createDirectory(at: irURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        }
+
+        let ribTmp = makeTempURL(for: ribbonFile)
+        let irTmp = wantIR ? irFile.map(makeTempURL(for:)) : nil
+        var ribFH: FileHandle?
+        var irFH: FileHandle?
+
+        do {
+            let ribHeader = Npy.header(descr: "<u2", shape: [outRows, width, 3])
+            guard fm.createFile(atPath: ribTmp.path, contents: nil) else {
+                throw PakonImageError.message("cannot create \(ribTmp.path)")
+            }
+            ribFH = try FileHandle(forWritingTo: ribTmp)
+            try ribFH!.write(contentsOf: ribHeader)
+
+            if let irTmpURL = irTmp {
+                let irHeader = Npy.header(descr: "<u2", shape: [outRows, width])
+                guard fm.createFile(atPath: irTmpURL.path, contents: nil) else {
+                    throw PakonImageError.message("cannot create \(irTmpURL.path)")
+                }
+                irFH = try FileHandle(forWritingTo: irTmpURL)
+                try irFH!.write(contentsOf: irHeader)
+            }
+
+            if outRows > 0 && width > 0 {
+                let effectiveChunk = max(1, min(chunkRows, outRows))
+                var rgbChunk = [UInt16](unsafeUninitializedCapacity: effectiveChunk * width * 3) { _, initializedCount in
+                    initializedCount = effectiveChunk * width * 3
+                }
+                var irChunk: [UInt16]? = wantIR
+                    ? [UInt16](unsafeUninitializedCapacity: effectiveChunk * width) { _, initializedCount in
+                        initializedCount = effectiveChunk * width
+                    }
+                    : nil
+
+                var r0 = 0
+                while r0 < outRows {
+                    if cancel?.value == true { throw PakonImageError.cancelled }
+                    let r1 = min(r0 + effectiveChunk, outRows)
+                    let chunkCount = r1 - r0
+
+                    try rgbChunk.withUnsafeMutableBufferPointer { rgbBuf in
+                        guard let rgbPtr = rgbBuf.baseAddress else { return }
+                        if wantIR {
+                            try irChunk!.withUnsafeMutableBufferPointer { irBuf in
+                                guard let irPtr = irBuf.baseAddress else { return }
+                                if let offsets = prep.resyncOffsets {
+                                    prep.raw.withBytes { rawBytes in
+                                        Decode.registerOffsetsFusedChunk(
+                                            rawBytes: rawBytes,
+                                            offsets: offsets,
+                                            width: width,
+                                            leads: prep.leads,
+                                            flat: prep.flatField,
+                                            irGain: prep.irGain,
+                                            irBias: prep.irBias,
+                                            rowRange: r0..<r1,
+                                            rgbDst: rgbPtr,
+                                            irDst: irPtr
+                                        )
+                                    }
+                                } else {
+                                    prep.raw.withSamples { samples in
+                                        Decode.registerFusedChunk(
+                                            samples: samples,
+                                            lines: prep.lines,
+                                            rowSamples: lw,
+                                            width: width,
+                                            marker: prep.m,
+                                            leads: prep.leads,
+                                            flat: prep.flatField,
+                                            irGain: prep.irGain,
+                                            irBias: prep.irBias,
+                                            rowRange: r0..<r1,
+                                            rgbDst: rgbPtr,
+                                            irDst: irPtr
+                                        )
+                                    }
+                                }
+                                let rgbBytes = chunkCount * width * 3 * MemoryLayout<UInt16>.stride
+                                try ribFH!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(rgbPtr), count: rgbBytes, deallocator: .none))
+                                let irBytes = chunkCount * width * MemoryLayout<UInt16>.stride
+                                try irFH!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(irPtr), count: irBytes, deallocator: .none))
+                            }
+                        } else {
+                            if let offsets = prep.resyncOffsets {
+                                prep.raw.withBytes { rawBytes in
+                                    Decode.registerOffsetsFusedChunk(
+                                        rawBytes: rawBytes,
+                                        offsets: offsets,
+                                        width: width,
+                                        leads: prep.leads,
+                                        flat: prep.flatField,
+                                        irGain: prep.irGain,
+                                        irBias: prep.irBias,
+                                        rowRange: r0..<r1,
+                                        rgbDst: rgbPtr,
+                                        irDst: nil
+                                    )
+                                }
+                            } else {
+                                prep.raw.withSamples { samples in
+                                    Decode.registerFusedChunk(
+                                        samples: samples,
+                                        lines: prep.lines,
+                                        rowSamples: lw,
+                                        width: width,
+                                        marker: prep.m,
+                                        leads: prep.leads,
+                                        flat: prep.flatField,
+                                        irGain: prep.irGain,
+                                        irBias: prep.irBias,
+                                        rowRange: r0..<r1,
+                                        rgbDst: rgbPtr,
+                                        irDst: nil
+                                    )
+                                }
+                            }
+                            let rgbBytes = chunkCount * width * 3 * MemoryLayout<UInt16>.stride
+                            try ribFH!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(rgbPtr), count: rgbBytes, deallocator: .none))
+                        }
+                    }
+
+                    r0 = r1
+                    let frac = 0.35 + 0.20 * (Double(r0) / Double(outRows))
+                    progress("Decoding rows", frac)
+                }
+            }
+
+            try ribFH?.close()
+            ribFH = nil
+            try irFH?.close()
+            irFH = nil
+
+            try atomicRename(from: ribTmp, to: ribbonFile)
+            if let irTmpURL = irTmp, let irURL = irFile {
+                try atomicRename(from: irTmpURL, to: irURL)
+            }
+        } catch {
+            try? ribFH?.close()
+            try? irFH?.close()
+            try? fm.removeItem(at: ribTmp)
+            if let irTmpURL = irTmp {
+                try? fm.removeItem(at: irTmpURL)
+            }
+            throw error
+        }
+
+        if wantIR, let noiseURL = irNoiseFile, let fj = prep.flatJson {
+            let noise = computeIRNoiseFactor(flat: fj, width: width)
+            try Npy.writeF32(noiseURL, noise)
+        }
+
+        if let url = prep.appliedURL {
+            progress("Flat field: \(url.lastPathComponent)", 0.55)
+        }
+
+        let info = RibbonInfo(layout: prep.layout, marker: prep.marker, leads: prep.leads, leadsMeasured: prep.leadsMeasured, flat: prep.appliedURL)
+        return StreamedRibbon(rows: outRows, cols: width, hasIR: wantIR, flat: prep.flatJson, info: info)
     }
 }

@@ -26,6 +26,7 @@ public enum PSI24 {
             let cmm8Lin = Table3D(n: 65, data: linData)
             return PSI24Tables(cmm: cmm, cmmLin: cmmLin, cmm8: cmm8, cmm8Lin: cmm8Lin, cliffBits: cliffBits)
         } catch {
+            fputs("PSI24: warning: failed to load LUT resources (cmm65.u16 / cmm65_u8.u8): \(error.localizedDescription); falling back to identity 65x65x65 LUT\n", stderr)
             // Defensive 65x65x65 identity fallback if bundle resources are corrupt/missing
             // (matches makeTetra65 stride assumptions so evalTable4/cliffBits never over-read).
             let n = 65

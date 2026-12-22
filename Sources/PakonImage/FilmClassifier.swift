@@ -21,20 +21,79 @@ public enum FilmClassifier {
         return (0..<maxRows).map { start + $0 * span / maxRows }
     }
 
-    private static func irAbsorbs(_ ir: PlaneU16?, rows: [Int], cols: [Int]) -> Bool {
+    /// Returns `true` when the IR plane indicates silver-halide absorption rather than
+    /// IR-transparent chromogenic C-41 dyes (`.bwc41`).
+    ///
+    /// Tightened heuristic to prevent flat/foggy/low-contrast silver B&W rolls scanned with
+    /// IR on from misclassifying as `.bwc41` (which would auto-enable destructive ICE):
+    /// 1. Strong IR spread: `(p90 - p10) > 0.25 * max(p90, 1.0)`.
+    /// 2. Low-contrast silver correlation: when visible luminance and IR are moderately
+    ///    separated (`(p90 - p10) > 0.06 * max(p90, 1.0)`), positive Pearson correlation
+    ///    `r > 0.55` between IR and visible luminance means silver is attenuating both.
+    /// 3. Insufficient visible tonal separation: if `(lumP90 - lumP10) <= 0.15 * max(lumP90, 1.0)`,
+    ///    a flat/foggy roll cannot safely prove IR-transparent dye behavior, so default to `.bw`.
+    private static func irAbsorbs(_ ir: PlaneU16?, rgb: ImageU16? = nil, rows: [Int], cols: [Int]) -> Bool {
         guard let ir = ir else { return false }
         var vals: [Float] = []
+        var lums: [Float] = []
         vals.reserveCapacity(rows.count * cols.count)
+        if rgb != nil {
+            lums.reserveCapacity(rows.count * cols.count)
+        }
         for y in rows where y < ir.rows {
             for x in cols where x < ir.cols {
                 vals.append(Float(ir[y, x]))
+                if let rgb = rgb, y < rgb.rows, x < rgb.cols, rgb.channels >= 3 {
+                    let r = Float(rgb[y, x, 0])
+                    let g = Float(rgb[y, x, 1])
+                    let b = Float(rgb[y, x, 2])
+                    lums.append((r + g + b) / 3.0)
+                }
             }
         }
         if vals.isEmpty { return false }
         var vCopy = vals
         let p10 = Stats.percentile(&vCopy, 10.0)
         let p90 = Stats.percentile(&vals, 90.0)
-        return (p90 - p10) > 0.25 * max(p90, 1.0)
+        let irSpan = p90 - p10
+        let irDen = max(p90, 1.0)
+        if irSpan > 0.25 * irDen {
+            return true
+        }
+        guard !lums.isEmpty, lums.count == vals.count else {
+            return false
+        }
+        var lCopy = lums
+        let lumP10 = Stats.percentile(&lCopy, 10.0)
+        let lumP90 = Stats.percentile(&lums, 90.0)
+        let lumSpan = lumP90 - lumP10
+        let lumDen = max(lumP90, 1.0)
+        if lumSpan <= 0.15 * lumDen {
+            return true
+        }
+        if irSpan > 0.06 * irDen {
+            let invN = 1.0 / Double(vals.count)
+            var sumX = 0.0, sumY = 0.0
+            for i in 0..<vals.count {
+                sumX += Double(lums[i])
+                sumY += Double(vals[i])
+            }
+            let meanX = sumX * invN
+            let meanY = sumY * invN
+            var cov = 0.0, varX = 0.0, varY = 0.0
+            for i in 0..<vals.count {
+                let dx = Double(lums[i]) - meanX
+                let dy = Double(vals[i]) - meanY
+                cov += dx * dy
+                varX += dx * dx
+                varY += dy * dy
+            }
+            let den = sqrt(varX * varY)
+            if den > 0.0 && (cov / den) > 0.55 {
+                return true
+            }
+        }
+        return false
     }
 
     public static func inferFilmKind(rgb: ImageU16, irLane: Bool, ir: PlaneU16?) -> FilmKind {
@@ -118,14 +177,14 @@ public enum FilmClassifier {
             var normCopy = normC
             let normP50 = Stats.percentile(&normCopy, 50.0)
             let normP90 = Stats.percentile(&normC, 90.0)
-            if irLane && normP90 < 0.07 && normP50 < 0.035 && !irAbsorbs(ir, rows: validRows, cols: colIndices) {
+            if irLane && normP90 < 0.07 && normP50 < 0.035 && !irAbsorbs(ir, rgb: rgb, rows: validRows, cols: colIndices) {
                 return .bwc41
             }
             return .c41
         }
 
         if medChroma < 0.07 && q90Chroma < 0.14 {
-            if !irLane || irAbsorbs(ir, rows: validRows, cols: colIndices) {
+            if !irLane || irAbsorbs(ir, rgb: rgb, rows: validRows, cols: colIndices) {
                 return .bw
             }
             return .bwc41

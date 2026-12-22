@@ -95,6 +95,12 @@ extension ICE {
         return (0..<a.count).map { u[$0] && a[$0] && d[$0] }
     }
 
+    /// Outer frame-border margin width/height (3% of dimension, minimum 8 px).
+    /// Track B3 mirrors this exact formula in `MetalShaders.swift` (`iceDecideMaskKernel`).
+    public static func borderMargin(size: Int) -> Int {
+        max(8, size * 3 / 100)
+    }
+
     public static func decideMask(g: PlaneF32, wPlane: PlaneF32, params p: IceParams) -> [Bool] {
         let h = g.rows, w = g.cols
         let phi = Float(p.phi)
@@ -105,7 +111,20 @@ extension ICE {
         let b = shiftRowsB(rowDark, w: w, h: h, 4)
         let c = shiftColsB(colDark, w: w, h: h, -4)
         let d = shiftColsB(colDark, w: w, h: h, 4)
-        return (0..<g.data.count).map { !(a[$0] || b[$0] || c[$0] || d[$0]) && wPlane.data[$0] < 1.0 }
+        let marginX = borderMargin(size: w)
+        let marginY = borderMargin(size: h)
+        var out = [Bool](repeating: false, count: g.data.count)
+        for y in 0..<h {
+            let inRowMargin = y < marginY || y >= h - marginY
+            let off = y * w
+            for x in 0..<w {
+                let inColMargin = x < marginX || x >= w - marginX
+                let i = off + x
+                let borderHit = (inRowMargin && (a[i] || b[i])) || (inColMargin && (c[i] || d[i]))
+                out[i] = !borderHit && wPlane.data[i] < 1.0
+            }
+        }
+        return out
     }
 
     public static func octagonSum(_ a: PlaneF32, spans: [(Int, Int, Int)]) -> PlaneF32 {
@@ -225,7 +244,144 @@ extension ICE {
         return (PlaneF32(rows: h, cols: w, data: lo), PlaneF32(rows: h, cols: w, data: hi))
     }
 
-    public static func cleanCPU(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float]) -> (ImageF32, [Bool]) {
+    private static let slideHighlightFloor: Float = 0.70 * mf
+    /// Covers up to ~12.6% IR dip (`log2(1 / 0.873) * 4096 ≈ 800`) on bright E-6 highlights.
+    private static let slideHighlightIrDipMargin: Float = 800.0
+    private static let wideScratchThreshold: Int = 7
+    private static let wideScratchMaxSearch: Int = 64
+
+    /// Marks masked pixels that lie inside a contiguous horizontal or vertical defect run wider than `wideScratchThreshold`.
+    /// Returns `nil` quickly when no wide defect exists so normal dust-speck frames incur zero extra allocation.
+    private static func detectWideDefectMask(_ mask: [Bool], w: Int, h: Int) -> [Bool]? {
+        var found = false
+        for y in 0..<h where !found {
+            let off = y * w
+            var run = 0
+            for x in 0..<w {
+                if mask[off + x] {
+                    run += 1
+                    if run > wideScratchThreshold { found = true; break }
+                } else {
+                    run = 0
+                }
+            }
+        }
+        if !found {
+            for x in 0..<w where !found {
+                var run = 0
+                for y in 0..<h {
+                    if mask[y * w + x] {
+                        run += 1
+                        if run > wideScratchThreshold { found = true; break }
+                    } else {
+                        run = 0
+                    }
+                }
+            }
+        }
+        guard found else { return nil }
+        var wide = [Bool](repeating: false, count: w * h)
+        for y in 0..<h {
+            let off = y * w
+            var runStart = -1
+            for x in 0...w {
+                let on = x < w && mask[off + x]
+                if on && runStart < 0 {
+                    runStart = x
+                } else if !on && runStart >= 0 {
+                    if x - runStart > wideScratchThreshold {
+                        for rx in runStart..<x { wide[off + rx] = true }
+                    }
+                    runStart = -1
+                }
+            }
+        }
+        for x in 0..<w {
+            var runStart = -1
+            for y in 0...h {
+                let on = y < h && mask[y * w + x]
+                if on && runStart < 0 {
+                    runStart = y
+                } else if !on && runStart >= 0 {
+                    if y - runStart > wideScratchThreshold {
+                        for ry in runStart..<y { wide[ry * w + x] = true }
+                    }
+                    runStart = -1
+                }
+            }
+        }
+        return wide
+    }
+
+    /// Reconstructs one channel's density at `(x, y)` inside a wide scratch using inverse-distance
+    /// weighting of the nearest genuinely clean (`!mask && wPlane >= 1.0`) pixels along the 4 cardinal directions.
+    private static func wideFillDensity(
+        x: Int,
+        y: Int,
+        w: Int,
+        h: Int,
+        mask: [Bool],
+        wPlane: [Float],
+        densCh: [Float]
+    ) -> Float? {
+        var wSum: Double = 0.0
+        var vSum: Double = 0.0
+        let off = y * w
+        let maxD = wideScratchMaxSearch
+
+        // Left
+        for d in 1...maxD {
+            let nx = x - d
+            if nx < 0 { break }
+            let ni = off + nx
+            if !mask[ni] && wPlane[ni] >= 1.0 {
+                let wt = 1.0 / Double(d)
+                wSum += wt
+                vSum += wt * Double(densCh[ni])
+                break
+            }
+        }
+        // Right
+        for d in 1...maxD {
+            let nx = x + d
+            if nx >= w { break }
+            let ni = off + nx
+            if !mask[ni] && wPlane[ni] >= 1.0 {
+                let wt = 1.0 / Double(d)
+                wSum += wt
+                vSum += wt * Double(densCh[ni])
+                break
+            }
+        }
+        // Up
+        for d in 1...maxD {
+            let ny = y - d
+            if ny < 0 { break }
+            let ni = ny * w + x
+            if !mask[ni] && wPlane[ni] >= 1.0 {
+                let wt = 1.0 / Double(d)
+                wSum += wt
+                vSum += wt * Double(densCh[ni])
+                break
+            }
+        }
+        // Down
+        for d in 1...maxD {
+            let ny = y + d
+            if ny >= h { break }
+            let ni = ny * w + x
+            if !mask[ni] && wPlane[ni] >= 1.0 {
+                let wt = 1.0 / Double(d)
+                wSum += wt
+                vSum += wt * Double(densCh[ni])
+                break
+            }
+        }
+        guard wSum > 0.0 else { return nil }
+        return Float(vSum / wSum)
+    }
+
+    public static func cleanCPU(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float], isSlide: Bool = false) -> (ImageF32, [Bool]) {
         let h = ir.rows, w = ir.cols
         var out = rgb
         var done = [Bool](repeating: false, count: w * h)
@@ -238,7 +394,21 @@ extension ICE {
         let p = IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
         let g = computeGate(red: redPlane, ir: ir, params: p)
         let wPlane = computeConfidence(g: g, params: p)
-        let mask = decideMask(g: g, wPlane: wPlane, params: p)
+        var mask = decideMask(g: g, wPlane: wPlane, params: p)
+
+        // Slide-safe highlight protection: E-6 dye/base transmittance dips ~7% in IR on bright highlights.
+        if isSlide {
+            let gateFloor = Float(p.rampBias) - slideHighlightIrDipMargin
+            for i in 0..<n where mask[i] {
+                let r = rgb.data[3 * i]
+                let avg = (r + rgb.data[3 * i + 1] + rgb.data[3 * i + 2]) * (1.0 / 3.0)
+                if (r >= slideHighlightFloor || avg >= slideHighlightFloor) && g.data[i] >= gateFloor {
+                    mask[i] = false
+                }
+            }
+        }
+
+        let wideMask = detectWideDefectMask(mask, w: w, h: h)
 
         let dens: [PlaneF32] = (0..<3).map { c in
             var arr = [Float](repeating: 0, count: n)
@@ -297,27 +467,38 @@ extension ICE {
         }
 
         for i in 0..<n where mask[i] {
-            let conf0 = min(2.0 * lvC[1].data[i], 1.0)
-            let conf1 = lvC[2].data[i]
-            let conf2 = lvC[3].data[i] * lvC[3].data[i]
-            let conf = [conf0, conf1, conf2]
             var rebuilt = [Float](repeating: 0, count: 3)
-            for ch in 0..<3 {
-                let a0 = lvL[0][ch].data[i] + gamma * (Float(p.irRef) - lvP[0].data[i])
-                var a = Double(a0)
-                for l in 1..<4 {
-                    let detail = (lvL[l][ch].data[i] - lvL[l - 1][ch].data[i]) * detailGain
-                    let (aHi, aLo) = coeffA[ch][l - 1]
-                    let hiVal = his[l - 1].data[i]
-                    let loVal = los[l - 1].data[i]
-                    let (alo, ahi) = hiVal < 0 ? (aHi, aLo) : (aLo, aHi)
-                    let loT = alo * Double(loVal)
-                    let hiT = ahi * Double(hiVal)
-                    let dd = Double(detail)
-                    let r = dd < loT ? (dd - loT) : (dd > hiT ? (dd - hiT) : 0.0)
-                    a += r * Double(conf[l - 1])
+            if let wm = wideMask, wm[i] {
+                let y = i / w
+                let x = i - y * w
+                for ch in 0..<3 {
+                    let baseD = wideFillDensity(x: x, y: y, w: w, h: h, mask: mask, wPlane: wPlane.data, densCh: dens[ch].data)
+                        ?? (lvL[0][ch].data[i] + gamma * (Float(p.irRef) - lvP[0].data[i]))
+                    let a = Double(baseD)
+                    rebuilt[ch] = Float(a + Double(dither(a, UInt64(i), ch, p)))
                 }
-                rebuilt[ch] = Float(a + Double(dither(a, UInt64(i), ch, p)))
+            } else {
+                let conf0 = min(2.0 * lvC[1].data[i], 1.0)
+                let conf1 = lvC[2].data[i]
+                let conf2 = lvC[3].data[i] * lvC[3].data[i]
+                let conf = [conf0, conf1, conf2]
+                for ch in 0..<3 {
+                    let a0 = lvL[0][ch].data[i] + gamma * (Float(p.irRef) - lvP[0].data[i])
+                    var a = Double(a0)
+                    for l in 1..<4 {
+                        let detail = (lvL[l][ch].data[i] - lvL[l - 1][ch].data[i]) * detailGain
+                        let (aHi, aLo) = coeffA[ch][l - 1]
+                        let hiVal = his[l - 1].data[i]
+                        let loVal = los[l - 1].data[i]
+                        let (alo, ahi) = hiVal < 0 ? (aHi, aLo) : (aLo, aHi)
+                        let loT = alo * Double(loVal)
+                        let hiT = ahi * Double(hiVal)
+                        let dd = Double(detail)
+                        let r = dd < loT ? (dd - loT) : (dd > hiT ? (dd - hiT) : 0.0)
+                        a += r * Double(conf[l - 1])
+                    }
+                    rebuilt[ch] = Float(a + Double(dither(a, UInt64(i), ch, p)))
+                }
             }
             if rebuilt.allSatisfy({ $0 > 0.0 }) {
                 for c in 0..<3 {
@@ -331,14 +512,14 @@ extension ICE {
         return (out, done)
     }
 
-    public static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true, needMask: Bool = true) -> (ImageU16, [Bool]) {
+    public static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true, needMask: Bool = true, isSlide: Bool = false) -> (ImageU16, [Bool]) {
         let h = raw.rows, w = raw.cols
         let n = h * w
         let n3 = n * 3
         let tail = irTailFactor(ir)
         let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
 
-        if preferGPU, let gpuResult = MetalEngine.shared?.cleanICEU16(raw: raw, ir: ir, dpi: dpi, metering: pakonMetering, colNoise: k, needMask: needMask) {
+        if preferGPU, !isSlide, let gpuResult = MetalEngine.shared?.cleanICEU16(raw: raw, ir: ir, dpi: dpi, metering: pakonMetering, colNoise: k, needMask: needMask) {
             return gpuResult
         }
 
@@ -375,7 +556,7 @@ extension ICE {
         }
         let f = ImageF32(rows: h, cols: w, channels: 3, data: fData)
 
-        let (cleaned, mask) = cleanCPU(rgb: f, ir: irF, dpi: dpi, metering: pakonMetering, colNoise: k)
+        let (cleaned, mask) = cleanCPU(rgb: f, ir: irF, dpi: dpi, metering: pakonMetering, colNoise: k, isSlide: isSlide)
 
         let u16Data = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
             if n3 > 0 {
