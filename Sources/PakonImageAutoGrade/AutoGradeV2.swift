@@ -566,14 +566,19 @@ extension AutoGrade {
                 let estPostY25: Double
                 let hasFaces = (f.semantic?.hasFaces == true) && (f.semantic?.skinFraction ?? 0.0) >= 0.015
                 let baseEstPostY25: Double
-                if s.y02 > p.targetBlack + 4.0 && (s.y25 > 65.0 || s.y02 > p.targetBlack + 12.0) {
+                if options.flavor == .nlp && !effectiveGrey && !options.isSlide
+                    && s.y02 <= p.targetBlack + 12.0 && s.y25 >= 10.0 && s.y25 <= 70.0 {
+                    // Cooperate with LabLookDNA.nlp's blackPin + open-shadow curve: keep p25 open
+                    // on both dark low-key/backlit frames (+8) and balanced frames (+14).
+                    let moodyT = min(max(max(bBL, bLK) / 0.45, 0.0), 1.0)
+                    let openBoost = 14.0 - 6.0 * moodyT
+                    let backlitFaceAllowance = hasFaces ? (6.0 * bBL) : 0.0
+                    baseEstPostY25 = min(max(min(s.y25 + openBoost, 82.0) + backlitFaceAllowance, 10.0), 115.0)
+                } else if s.y02 > p.targetBlack + 4.0 && (s.y25 > 65.0 || s.y02 > p.targetBlack + 12.0) {
                     baseEstPostY25 = min(max(s.y25 - min(10.0, (s.y02 - p.targetBlack) * 0.35) + p.darksBias * 0.18, 6.0), 115.0)
                 } else if !effectiveGrey && !options.isSlide && s.y25 >= 12.0 && s.y25 <= 55.0 {
-                    let nlpGentleOpen: Double = (options.flavor == .nlp && bLK < 0.55)
-                        ? max(0.0, min(52.0, s.y25 + 6.0) - s.y25)
-                        : 0.0
                     let backlitFaceAllowance = hasFaces ? (6.0 * bBL) : 0.0
-                    baseEstPostY25 = min(max(s.y25 + nlpGentleOpen + p.darksBias * 0.18 + backlitFaceAllowance, 10.0), 115.0)
+                    baseEstPostY25 = min(max(s.y25 + p.darksBias * 0.18 + backlitFaceAllowance, 10.0), 115.0)
                 } else if s.y02 > p.targetBlack + 4.0 {
                     baseEstPostY25 = min(max(s.y25 + p.darksBias * 0.18, 6.0), 115.0)
                 } else {
@@ -588,7 +593,7 @@ extension AutoGrade {
                     // Gentle open-midtone lift for NLP only on non-dark frames.
                     let nlpOpen = min(s.y25 + 8.0, 72.0)
                     let openW = bStd + bFH
-                    estPostY25 = openW * nlpOpen + (1.0 - openW) * baseEstPostY25
+                    estPostY25 = openW * max(nlpOpen, baseEstPostY25) + (1.0 - openW) * baseEstPostY25
                 } else {
                     estPostY25 = baseEstPostY25
                 }
@@ -639,9 +644,10 @@ extension AutoGrade {
                 } else {
                     let targetPref: Int32
                     switch options.flavor {
-                    case .nlp, .noritsu, .ecn2: targetPref = -10
-                    case .pakon, .carmencita:   targetPref = 0
-                    case .frontier:             targetPref = 25
+                    case .nlp:                targetPref = -15
+                    case .noritsu, .ecn2:     targetPref = -10
+                    case .pakon, .carmencita: targetPref = 0
+                    case .frontier:           targetPref = 25
                     }
                     preferredContrast = min(max(targetPref, flavorContrastRange.lowerBound), flavorContrastRange.upperBound)
                 }
@@ -761,6 +767,9 @@ extension AutoGrade {
                 let colorDarksUpperBase: Int32
                 if sc.backlitWeight >= 0.45 && hasSkin {
                     colorDarksUpperBase = 45
+                } else if options.flavor == .nlp {
+                    // LabLookDNA.nlp blackPin + asymmetric wBlk anchor true blacks; let darks open shadow detail.
+                    colorDarksUpperBase = 30
                 } else if !hasFaces && (s.darkFrac >= 0.22 || bBL >= 0.35 || bLK >= 0.35) {
                     colorDarksUpperBase = (options.flavor == .frontier) ? 15 : 20
                 } else {

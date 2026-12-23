@@ -336,6 +336,21 @@ struct AutoGradeFoundationTests {
         #expect(nlp.shB == 0.0)
     }
 
+    @Test("NLP blackPin grounds RA-4 black floor while opening shadow detail and rolling highlights")
+    func nlpBlackPinAndOpenShadowCurve() {
+        let nlp = LabLookDNA.preset(for: .nlp)!
+        #expect(nlp.blackPin > 1.0)
+        #expect(nlp.applyToneL(0.02) < 0.015, "Expected true-black pin at t=0.02, got \(nlp.applyToneL(0.02))")
+        #expect(nlp.applyToneL(0.20) > 0.24, "Expected open shadow detail at t=0.20, got \(nlp.applyToneL(0.20))")
+        #expect(nlp.applyToneL(0.85) < 0.83, "Expected soft highlight roll-off at t=0.85, got \(nlp.applyToneL(0.85))")
+        var prev: Float = -1.0
+        for i in 0...200 {
+            let v = nlp.applyToneL(Float(i) / 200.0)
+            #expect(v > prev, "NLP applyToneL must remain strictly monotonic at i=\(i)")
+            prev = v
+        }
+    }
+
     @Test("redPurityBoost ignores low-chroma pinkish concrete while boosting saturated crimson")
     func redPurityBoostChromaGate() {
         let base = LabLookDNA(

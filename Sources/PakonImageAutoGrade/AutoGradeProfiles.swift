@@ -110,10 +110,10 @@ extension AutoGrade {
             )
         case .nlp:
             return FlavorProfile(
-                targetMid: 143.0,
-                targetWhite: 231.0,
-                targetBlack: 5.0,
-                hiCeiling: 239.0,
+                targetMid: 144.0,
+                targetWhite: 226.0,
+                targetBlack: 3.5,
+                hiCeiling: 235.0,
                 brightGain: 475.0,
                 warmBias: (r: 8.0, g: 0.0, b: -8.0),
                 highlightBias: (r: 0.0, g: 0.0, b: 0.0),
@@ -128,9 +128,9 @@ extension AutoGrade {
                 baseSaturation: 1,
                 vividSaturationThreshold: 0.45,
                 mutedSaturationThreshold: 0.26,
-                contrastRange: -45...40,
+                contrastRange: -50...25,
                 baseC85: 0.158,
-                darksLower: -20,
+                darksLower: -5,
                 maxBlacksLift: 0
             )
         case .carmencita:

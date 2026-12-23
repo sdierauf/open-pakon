@@ -2,7 +2,7 @@
 
 `PakonImageAutoGrade` is OpenPakon's headless auto-grading engine for film scans (C-41 color negative, ECN-2 cinema negative, B&W negative, and E-6/Kodachrome reversal slide). It consumes decoded 8-bit thumbnails (`ImageU8`), optional exact `postPfdRpd` density planes (`ImageF32`), resolved film metadata (`FilmPhysicsInput` with `dmin`, stock name, and nominal ISO), and optional Vision semantic hints (`SemanticFrameContext`), and emits slider adjustments (`AutoGrade.Result`), an optional print-paper `LabLookKind` (`LabLookDNA`), and a structured diagnosis (`AutoGrade.AutoGradeDiagnosis`).
 
-> **Source Location:** `Sources/PakonImageAutoGrade/` (7,421 lines across 12 Swift files; Swift 5 language mode; links `Accelerate`; depends on `PakonImageCore` and `PakonImageContracts`).
+> **Source Location:** `Sources/PakonImageAutoGrade/` (7,429 lines across 12 Swift files; Swift 5 language mode; links `Accelerate`; depends on `PakonImageCore` and `PakonImageContracts`).
 
 ---
 
@@ -45,7 +45,7 @@ flowchart LR
 | File | Lines | Responsibility |
 | --- | ---: | --- |
 | `ActiveFrameROI.swift` | 217 | Detects dark/bright rebate and border strips so frame statistics ignore sprocket edges (`AutoGrade.detectActiveROI`). |
-| `AutoGradeProfiles.swift` | 162 | Defines the 6 `FlavorProfile` targets (`.pakon`, `.frontier`, `.noritsu`, `.nlp`, `.carmencita`, `.ecn2`). |
+| `AutoGradeProfiles.swift` | 190 | Defines the 6 `FlavorProfile` targets (`.pakon`, `.frontier`, `.noritsu`, `.nlp`, `.carmencita`, `.ecn2`). |
 | `AutoGradeWarmStart.swift` | 1,137 | Histogram/percentile analysis, sky/warm/pale-cyan exclusion pools, WB stats, `snapZeroCenteredRGB`, `weightedMedian`, and the **V1 `AutoGrade.solve()`** analytical baseline actively called per session by V2. |
 | `ColorConstancy.swift` | 763 | Multi-illuminant estimator (Shades of Grey, Grey Edge, Specular Anchor), pale-cyan water exclusion, McCamy CCT & Krystek Duv, illuminant-relative zone casts, and `MoodMode` orthogonal adaptation. |
 | `FilmPhysics.swift` | 318 | Emulsion classification, stock priors, non-sentinel `dmin` aging/base-fog detection, crossover priors, high-ISO cap, thin-negative noise floor, and EV shift. |
@@ -53,7 +53,7 @@ flowchart LR
 | `SceneDescriptors.swift` | 348 | Continuous smoothstep scene weights (`highKey`, `backlit`, `lowKey`, `flatHazy`) and session-level pooling. |
 | `Oklab.swift` | 538 | Ottosson Oklab/sRGB conversions (`vvcbrtf` batch path), soft gamut clipping, skin/sky locus weights, `applyRpdUser`, `applyZoneAdjustRPD`, `linearToPseudoRPD`, and `applyVibrancePunch`. |
 | `ClosedLoopSolver.swift` | 1,433 | 4-stage coordinate-descent optimizer over ROI sample pixels (real `rpd.srgb52.u8` LUT or pseudo-RPD) matching the live render pipeline including `LabLookDNA`. |
-| `AutoGradeV2.swift` | 1,138 | Orchestrates the V2 pipeline, daylight warmth ramp, confirmed magenta-shadow guard, face-only `subjectMinL`, separated `blacks`/`darks`, restrained contrast bounds, `TasteBias` folding, and Stage 6.5 session tone consistency. |
+| `AutoGradeV2.swift` | 1,118 | Orchestrates the V2 pipeline, daylight warmth ramp, confirmed magenta-shadow guard, face-only `subjectMinL`, separated `blacks`/`darks`, restrained contrast bounds, `TasteBias` folding, and Stage 6.5 session tone consistency. |
 | `BWZoneSystem.swift` | 560 | Monochrome Ansel Adams Zone 0–X analyzer and 5-grade solver (`.soft15`, `.classic25`, `.punch35`, `.highKey`, `.seleniumSplit`). |
 | `SlideAutoGrade.swift` | 418 | Reversal film solver with Kodak subtractive CP filtration (`+C/+M/+Y`), UV/cyan veil aging, highlight-first protection, and `Dmax` preservation. |
 
@@ -447,7 +447,7 @@ Weight
 | `.pakon` | `139` | `235` | `6.0` | `244` | `475` | `(+8, 0, -8)` | `(0,0,0)` / `(0,0,0)` | `-10 / -4 / -8 / -6` | `228` | `+10 / 155` | `2` | `0.44 / 0.27` |
 | `.frontier` | `136` | `238` | `5.0` | `247` | `470` | `(+10, 0, -10)` | `(+4,0,-4)` / `(0,0,0)` | `-12 / -12 / 0 / -12` | `236` | `+42 / 175` | `2` | `0.48 / 0.30` |
 | `.noritsu` | `144` | `236` | `7.5` | `245` | `485` | `(+8, 0, -8)` | `(0,0,0)` / `(0,0,0)` | `-10 / +4 / -8 / 0` | `224` | `-5 / 130` | `1` | `0.42 / 0.23` |
-| `.nlp` | `143` | `231` | `5.0` | `239` | `475` | `(+8, 0, -8)` | `(0,0,0)` / `(0,0,0)` | `-16 / 0 / -18 / -4` | `218` | `-20 / 140` | `1` | `0.45 / 0.26` |
+| `.nlp` | `144` | `226` | `3.5` | `235` | `475` | `(+8, 0, -8)` | `(0,0,0)` / `(0,0,0)` | `-16 / 0 / -18 / -4` | `218` | `-20 / 140` | `1` | `0.45 / 0.26` |
 | `.carmencita` | `144` | `232` | `9.0` | `242` | `490` | `(+14, 0, -14)` | `(+6,0,-6)` / `(+2,0,-2)` | `-10 / 0 / -10 / 0` | `218` | `0 / 135` | `2` | `0.46 / 0.26` |
 | `.ecn2` | `135` | `229` | `9.0` | `242` | `465` | `(+8, 0, -8)` | `(+8,0,-8)` / `(-6,0,+6)` | `-14 / +2 / -10 / 0` | `222` | `-5 / 125` | `1` | `0.44 / 0.25` |
 
@@ -503,13 +503,12 @@ Factor B (strong-warm unclamp):  strongWarmT = clamp((warmProj - 0.018) / 0.022,
 
 - **Confirmed Magenta-Shadow Guard:** Triggered when `(shadowCast.y < -0.024 && shadowCast.x > 0.015 && shadowConfidence >= 0.20)` OR `(sessionSize >= 3 && sessionShRes.y < -0.008 && sessionShRes.x > 0.005)`. Prevents `guardedCast` from drifting green and floors **`shEffMix` (the measured magenta shadow cast, `y < 0`)** to at least `x >= 0.012, y <= -0.014` before zero-centering (so `-shEffMix * 420` pushes positive green; note `minMagFloor.z = 0.002` is unused before zero-centering).
 - **`frameMaxShadowGreen`:** `15` when `(sessionSize >= 4 && sessionShRes.y < -0.055)` (no aging required) OR `(sessionSize >= 3 && sessionShRes.y < -0.035 && agingScore >= 0.35)`; otherwise `5`.
-- **V3.6 Shadow Detail vs. True-Black Separation:**
-  - `estPostY25` only pulls `s.y25` downward when `s.y02 > targetBlack + 4.0 && (s.y25 > 65.0 || s.y02 > targetBlack + 12.0)` (genuinely hazy/lifted shadows). On already-dark shadow frames (`!effectiveGrey && !isSlide && s.y25 in 12...55`), it preserves `s.y25` (and for `.nlp` when `bLK < 0.55`, applies `max(0, min(52, s.y25 + 6) - s.y25)` so it never shifts downward).
-  - `colorBlacksUpper = 0` (`blacksRange = -85...0`).
-  - `colorDarksLower`: driven by `FlavorProfile.darksLower` (`.nlp`/`.noritsu`/`.ecn2`/`.carmencita` = `-20`, `.pakon` = `-25`, `.frontier` = `-35`); `colorBlacksUpper`: driven by `FlavorProfile.maxBlacksLift` (capped by `min(30, maxDarkLift)`; `.carmencita` = `10`, others = `0`).
-  - `colorDarksUpperBase`: `45` (`backlitWeight >= 0.45 && hasSkin`), `20` (dark/backlit/low-key no-face for non-Frontier; `15` for `.frontier`), or `25` (standard), capped by `framePhysics.maxSafeShadowLift`.
+- **V3.6 / V3.7 Shadow Detail vs. True-Black Separation:**
+  - For `.nlp` (`!effectiveGrey && !isSlide && s.y02 <= targetBlack + 12.0 && s.y25 in 10...70`), `estPostY25` cooperates with `LabLookDNA.nlp`'s `blackPin` + open-shadow curve by adding a smooth boost `openBoost = 14.0 - 6.0 * clamp(max(bBL, bLK) / 0.45, 0, 1)` (capped at `82.0`, plus `6.0 * bBL` when `hasFaces`). For non-NLP flavors, `estPostY25` only pulls `s.y25` downward when `s.y02 > targetBlack + 4.0 && (s.y25 > 65.0 || s.y02 > targetBlack + 12.0)`, and preserves `s.y25` on already-dark shadow frames (`s.y25 in 12...55`).
+  - `colorDarksLower`: driven by `FlavorProfile.darksLower` (`.nlp` = `-5`, `.noritsu`/`.ecn2`/`.carmencita` = `-20`, `.pakon` = `-25`, `.frontier` = `-35`); `colorBlacksUpper`: driven by `FlavorProfile.maxBlacksLift` (capped by `min(30, maxDarkLift)`; `.carmencita` = `10`, others = `0`).
+  - `colorDarksUpperBase`: `45` (`backlitWeight >= 0.45 && hasSkin`), `30` (`.nlp` — since `blackPin = 1.38` + `blacks <= 0` + asymmetric `wBlk = 3.2` keep pure blacks anchored at true black), `20` (dark/backlit/low-key no-face for non-Frontier/non-NLP; `15` for `.frontier`), or `25` (standard), capped by `framePhysics.maxSafeShadowLift`.
 - **V3.6 Face-Only `subjectMinL`:** `hasFaces` requires `semantic.hasFaces == true && semantic.skinFraction >= 0.015`. `subjectMinL = 0.42` only when `hasFaces`; `0.0` otherwise (never lifts dark jackets, hair, or silhouettes via Vision's generic `subjectMask`).
-- **Contrast Prior Note:** V2 overrides `FlavorProfile.baseContrastBoost` with restrained RA-4 LUT `preferredContrast` targets (`.nlp/.noritsu/.ecn2: -10`, `.pakon/.carmencita: 0`, `.frontier: +25`), while `AutoGradeWarmStart` and `LabDirectorTools` still read `p.baseContrastBoost`.
+- **Contrast Prior Note:** V2 overrides `FlavorProfile.baseContrastBoost` with restrained RA-4 LUT `preferredContrast` targets (`.nlp: -15`, `.noritsu/.ecn2: -10`, `.pakon/.carmencita: 0`, `.frontier: +25`), while `AutoGradeWarmStart` and `LabDirectorTools` still read `p.baseContrastBoost`.
 - **`TasteBias` Folding:** Inside `solveV2` (`useClosedLoop == true`), all `TasteBias` offsets fold into `TargetSpec` (divisors: `1200` brightness, `1400` lights/darks, `1600` whites/blacks, `1100` RGB, `2100` hiRGB, `1860` shRGB, `0.025` chroma; expanding contrast to `-180...260` and sat to `-5...5`) and `ClosedLoopSolver.solve` receives `tasteBias: nil` so safety rails remain active. When `useClosedLoop == false`, `applyTasteBiasAndClamp` applies offsets post-hoc.
 - **Additional Warm-Start Details:** Daylight highlight warm-cast damping (`1 - 0.78 * t`, `< 0.012` deadzone), Vision face-only backlit lift (`+15` brightness & darks), ECN-2 contrast scaling, and `effectiveGrey` `bwGradeParameters` path inside `solveV2`.
 
@@ -557,19 +556,21 @@ High Masks (monotonic / shelf)                  Low Masks (overlapping)
 Monotonic lightness mapping `t` in `[0, 1]` pinning `0 -> 0` and `1 -> 1`:
 
 ```text
-applyToneL(t) = t - contrast * sin(2 * pi * t) / (2 * pi) + toe * t * (1 - t)^2 - shoulder * t^2 * (1 - t) + midLift * 4 * t * (1 - t)
+applyToneL(t) = t - contrast * sin(2 * pi * t) / (2 * pi) + toe * t * (1 - t)^2 - shoulder * t^2 * (1 - t) + midLift * 4 * t * (1 - t) - blackPin * t * (1 - t) * exp(-t / 0.055)
 ```
+
+The localized `blackPin` term pulls Kodak's RA-4 LUT black floor (`sRGB 2..7`, `t ~ 0.02`) cleanly down toward true black while decaying exponentially before `sRGB 20..65` shadow detail so `toe` / `contrast` / `midLift` can open lower shadows without lifting pure black.
 
 Chromatic stages apply `blackSafe`/`paperSafe` edge tapers, zoned `shMask`/`midMask`/`hiMask` crossovers, vibrance-weighted `chromaScale` (`1 / (1 + (c/48)^2)`), `skinPeachA/B` around `50°` (`cosSkin` `0.84 → 0.97`, nonzero across `+17.1°..+82.9°`), `greenTwist` (Quadrant II), `cyanSkyShift` rotation + `+8%` high-L sky chroma recovery (Quadrant III), and `redPurityBoost` (`1.0` on `a*`, `0.45` on `b*`).
 
-| Preset | `contrast` | `toe` | `shoulder` | `midLift` | `sh (a, b)` | `mid (a, b)` | `hi (a, b)` | `chromaScale` | `skinPeach (a, b)` | `greenTwist` | `cyanSkyShift` | `redPurityBoost` |
-| --- | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | --- | ---: | ---: | ---: |
-| `.pakon` | `-0.13` | `+0.04` | `+0.16` | `+0.015` | `(-0.1, 0.0)` | `(-0.1, +0.4)` | `(0.0, +0.4)` | `+0.12` | `(+0.4, +0.5)` | `0.00` | `0.22` | `0.14` |
-| `.frontier` | `+0.06` | `-0.02` | `+0.12` | `0.000` | `(-0.7, -0.8)` | `(+0.5, +1.8)` | `(+0.1, +0.5)` | `+0.14` | `(+0.5, +0.8)` | `+0.06` | `0.20` | `0.15` |
-| `.noritsu` | `-0.18` | `+0.14` | `+0.14` | `+0.025` | `(+0.3, +0.5)` | `(+0.5, +0.7)` | `(+0.2, +0.3)` | `+0.06` | `(+1.1, +0.9)` | `-0.02` | `0.15` | `0.08` |
-| `.nlp` | `-0.14` | `-0.06` | `+0.24` | `+0.020` | `(0.0, 0.0)` | `(-0.2, 0.0)` | `(-0.2, -0.2)` | `+0.08` | `(+0.3, +0.4)` | `+0.01` | `0.16` | `0.10` |
-| `.carmencita` | `-0.14` | `+0.10` | `+0.23` | `+0.022` | `(+0.1, +1.1)` | `(+0.4, +2.4)` | `(+0.5, +1.6)` | `+0.08` | `(+0.8, +1.0)` | `+0.01` | `0.14` | `0.10` | *(+ `highlightChromaRolloff: 0.22`, `skinHueShiftRad: 0.045`)*
-| `.ecn2Cinema` | `-0.16` | `+0.12` | `+0.24` | `+0.010` | `(-2.4, -3.0)` | `(+0.1, +0.3)` | `(+1.4, +2.4)` | `-0.05` | `(+0.6, +0.7)` | `-0.04` | `0.00` | `0.06` |
+| Preset | `contrast` | `toe` | `shoulder` | `midLift` | `blackPin` | `sh (a, b)` | `mid (a, b)` | `hi (a, b)` | `chromaScale` | `skinPeach (a, b)` | `greenTwist` | `cyanSkyShift` | `redPurityBoost` |
+| --- | ---: | ---: | ---: | ---: | ---: | --- | --- | --- | ---: | --- | ---: | ---: | ---: |
+| `.pakon` | `-0.16` | `+0.06` | `+0.18` | `+0.018` | `0.70` | `(-0.1, 0.0)` | `(-0.1, +0.4)` | `(0.0, +0.4)` | `+0.12` | `(+0.4, +0.5)` | `0.00` | `0.22` | `0.14` |
+| `.frontier` | `+0.06` | `-0.02` | `+0.12` | `0.000` | `0.00` | `(-0.7, -0.8)` | `(+0.5, +1.8)` | `(+0.1, +0.5)` | `+0.14` | `(+0.5, +0.8)` | `+0.06` | `0.20` | `0.15` |
+| `.noritsu` | `-0.18` | `+0.14` | `+0.14` | `+0.025` | `0.00` | `(+0.3, +0.5)` | `(+0.5, +0.7)` | `(+0.2, +0.3)` | `+0.06` | `(+1.1, +0.9)` | `-0.02` | `0.15` | `0.08` |
+| `.nlp` | `-0.28` | `+0.18` | `+0.36` | `+0.045` | `1.38` | `(0.0, 0.0)` | `(-0.2, 0.0)` | `(-0.2, -0.2)` | `+0.08` | `(+0.3, +0.4)` | `+0.01` | `0.16` | `0.10` |
+| `.carmencita` | `-0.14` | `+0.10` | `+0.23` | `+0.022` | `0.00` | `(+0.1, +1.1)` | `(+0.4, +2.4)` | `(+0.5, +1.6)` | `+0.08` | `(+0.8, +1.0)` | `+0.01` | `0.14` | `0.10` | *(+ `highlightChromaRolloff: 0.22`, `skinHueShiftRad: 0.045`)*
+| `.ecn2Cinema` | `-0.16` | `+0.12` | `+0.24` | `+0.010` | `0.00` | `(-2.4, -3.0)` | `(+0.1, +0.3)` | `(+1.4, +2.4)` | `-0.05` | `(+0.6, +0.7)` | `-0.04` | `0.00` | `0.06` |
 
 ### `redPurityBoost` vs. Skin Hue Angles (`LabLookDNA.swift:109-156`)
 
@@ -629,7 +630,7 @@ Each of the 4 multi-scale passes optimizes the same parameter set (up to 2 inner
 - **Stage 4 (Post-Sat Tone Polish):** Same quantile loss evaluated on `detailed.labSat.L` plus `0.30 * outOfGamutFrac` (`epsilon = 1e-3`) to compensate Helmholtz-Kohlrausch darkening.
 - **Stage 6.5 (Session Tone Consistency):** For non-extreme frames (`max(wBL, wHK, wLK) < 0.55`) in sessions with `>= 2` frames, pulls `contrast` **25%** toward the `max(0.2, conf)`-weighted session median and `brightness` **20%** toward the EV-adjusted median (`brightness + evShift * 120.0`). *Note:* `buildFrameDiagnosis` runs **before** Stage 6.5, so diagnosis summaries and `residualDeltaE` reflect pre-Stage-6.5 values.
 
-### V3.6 Per-Flavor Default Solver Bounds (`AutoGradeV2.swift`)
+### V3.7 Per-Flavor Default Solver Bounds (`AutoGradeV2.swift`)
 
 *(Pre-stock-prior, pre-fog, pre-`.exactMatch`, and pre-`TasteBias` defaults.)*
 
@@ -638,7 +639,7 @@ Each of the 4 multi-scale passes optimizes the same parameter set (up to 2 inner
 | `.pakon` | `-50...70` | `0` | `-25` | `0.158` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
 | `.frontier` | `-30...110` | `+25` | `-35` | `0.174` | `2` | `-1...2` |
 | `.noritsu` | `-60...55` | `-10` | `-20` | `0.142` | `1` | `-1...2` |
-| `.nlp` | `-45...40` | `-10` | `-20` | `0.158` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
+| `.nlp` | `-50...25` | `-15` | `-5` | `0.158` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
 | `.carmencita` | `-50...65` | `0` | `-20` | `0.155` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
 | `.ecn2` | `-60...50` | `-10` | `-20` | `0.125` | `1` | `-1...1` |
 | B&W (`effectiveGrey`) | `-60...240` | `nil` (free) | `-180` | `0.000` | `0` | `0...0` |

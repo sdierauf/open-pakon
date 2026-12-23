@@ -608,8 +608,8 @@ struct ClosedLoopV2UpgradeTests {
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected NLP dark foreground blacks <= 0, got \(res.blacks)")
-        #expect(res.darks <= 20, "Expected NLP dark foreground darks <= 20, got \(res.darks)")
-        #expect(res.contrast >= -45 && res.contrast <= 40, "Expected NLP contrast in -45...40, got \(res.contrast)")
+        #expect(res.darks >= -5 && res.darks <= 30, "Expected NLP dark foreground darks in -5...30, got \(res.darks)")
+        #expect(res.contrast >= -50 && res.contrast <= 25, "Expected NLP contrast in -50...25, got \(res.contrast)")
     }
 
     @Test("Backlit dark non-face subjectMask does not lift shadows or slam NLP contrast")
@@ -664,8 +664,8 @@ struct ClosedLoopV2UpgradeTests {
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected non-face backlit silhouette blacks <= 0, got \(res.blacks)")
-        #expect(res.contrast >= -45 && res.contrast <= 40,
-                "Expected NLP contrast bounded in -45...40 without Vision subject slam, got \(res.contrast)")
+        #expect(res.contrast >= -50 && res.contrast <= 25,
+                "Expected NLP contrast bounded in -50...25 without Vision subject slam, got \(res.contrast)")
         #expect(res.brightness < 115,
                 "Expected no massive grey-mud brightness lift on dark jacket silhouette, got \(res.brightness)")
         #expect(res.green >= 0,
@@ -700,8 +700,8 @@ struct ClosedLoopV2UpgradeTests {
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected blacks anchored (<= 0) on lifted floor, got \(res.blacks)")
-        #expect(res.darks >= -20, "Expected darks lower bound >= -20 to preserve shadow detail, got \(res.darks)")
-        #expect(res.contrast >= -45 && res.contrast <= 40, "Expected NLP contrast in -45...40, got \(res.contrast)")
+        #expect(res.darks >= -5, "Expected darks lower bound >= -5 to preserve NLP shadow detail, got \(res.darks)")
+        #expect(res.contrast >= -50 && res.contrast <= 25, "Expected NLP contrast in -50...25, got \(res.contrast)")
     }
 
     @Test("NLP dark frame with y25 in (52, 55] never produces negative nlpGentleOpen shift")
@@ -732,8 +732,8 @@ struct ClosedLoopV2UpgradeTests {
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected blacks <= 0, got \(res.blacks)")
-        #expect(res.darks >= -20, "Expected darks bounded at NLP floor >= -20, got \(res.darks)")
-        #expect(res.contrast >= -45 && res.contrast <= 40, "Expected NLP contrast in -45...40, got \(res.contrast)")
+        #expect(res.darks >= -5, "Expected darks bounded at NLP floor >= -5, got \(res.darks)")
+        #expect(res.contrast >= -50 && res.contrast <= 25, "Expected NLP contrast in -50...25, got \(res.contrast)")
     }
 
     @Test("Near-neutral cool white wall under sky sliver stays in ColorConstancy pool")

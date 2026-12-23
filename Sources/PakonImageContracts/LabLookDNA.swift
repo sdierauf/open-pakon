@@ -21,6 +21,7 @@ public struct LabLookDNA: Sendable, Equatable {
     public let redPurityBoost: Float
     public let highlightChromaRolloff: Float
     public let skinHueShiftRad: Float
+    public let blackPin: Float
 
     public init(
         contrast: Float,
@@ -40,7 +41,8 @@ public struct LabLookDNA: Sendable, Equatable {
         cyanSkyShift: Float = 0.0,
         redPurityBoost: Float = 0.0,
         highlightChromaRolloff: Float = 0.0,
-        skinHueShiftRad: Float = 0.0
+        skinHueShiftRad: Float = 0.0,
+        blackPin: Float = 0.0
     ) {
         self.contrast = contrast
         self.toe = toe
@@ -60,6 +62,7 @@ public struct LabLookDNA: Sendable, Equatable {
         self.redPurityBoost = redPurityBoost
         self.highlightChromaRolloff = highlightChromaRolloff
         self.skinHueShiftRad = skinHueShiftRad
+        self.blackPin = blackPin
     }
 
     /// Strictly monotonic print-paper lightness curve mapping CIE `L*/100` in `[0, 1]` -> `[0, 1]`,
@@ -72,7 +75,8 @@ public struct LabLookDNA: Sendable, Equatable {
         let toeCurve = toe * c * om * om
         let shoulderCurve = -shoulder * c * c * om
         let midCurve = midLift * 4.0 * c * om
-        return min(max(c + sCurve + toeCurve + shoulderCurve + midCurve, 0.0), 1.0)
+        let pinCurve = -blackPin * c * om * expf(-c / 0.055)
+        return min(max(c + sCurve + toeCurve + shoulderCurve + midCurve + pinCurve, 0.0), 1.0)
     }
 
     @inline(__always)
@@ -281,10 +285,10 @@ public struct LabLookDNA: Sendable, Equatable {
             return nil
         case .pakon:
             return LabLookDNA(
-                contrast: -0.13, toe: 0.04, shoulder: 0.16, midLift: 0.015,
+                contrast: -0.16, toe: 0.06, shoulder: 0.18, midLift: 0.018,
                 shA: -0.1, shB: 0.0, midA: -0.1, midB: 0.4, hiA: 0.0, hiB: 0.4,
                 chromaScale: 0.12, skinPeachA: 0.4, skinPeachB: 0.5, greenTwist: 0.0,
-                cyanSkyShift: 0.22, redPurityBoost: 0.14
+                cyanSkyShift: 0.22, redPurityBoost: 0.14, blackPin: 0.70
             )
         case .frontier:
             return LabLookDNA(
@@ -302,10 +306,10 @@ public struct LabLookDNA: Sendable, Equatable {
             )
         case .nlp:
             return LabLookDNA(
-                contrast: -0.14, toe: -0.06, shoulder: 0.24, midLift: 0.020,
+                contrast: -0.28, toe: 0.18, shoulder: 0.36, midLift: 0.045,
                 shA: 0.0, shB: 0.0, midA: -0.2, midB: 0.0, hiA: -0.2, hiB: -0.2,
                 chromaScale: 0.08, skinPeachA: 0.3, skinPeachB: 0.4, greenTwist: 0.01,
-                cyanSkyShift: 0.16, redPurityBoost: 0.10
+                cyanSkyShift: 0.16, redPurityBoost: 0.10, blackPin: 1.38
             )
         case .carmencita:
             return LabLookDNA(
