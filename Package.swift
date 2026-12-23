@@ -72,6 +72,7 @@ let package = Package(
         .target(
             name: "PakonImageAutoGrade",
             dependencies: ["PakonImageCore", "PakonImageContracts"],
+            exclude: ["README.md"],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
