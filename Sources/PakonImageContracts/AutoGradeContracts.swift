@@ -429,7 +429,6 @@ extension AutoGrade {
         public var useClosedLoop: Bool
         public var useSessionGraph: Bool
         public var useLabLookDNA: Bool
-        public var rpdOutputCurve: RpdOutputCurve
         public var filmPhysics: FilmPhysicsInput?
         public var tasteBias: TasteBias?
         public var anchorFrameIndices: [Int]
@@ -444,7 +443,6 @@ extension AutoGrade {
             useClosedLoop: Bool = true,
             useSessionGraph: Bool = true,
             useLabLookDNA: Bool = false,
-            rpdOutputCurve: RpdOutputCurve = .kodakRA4,
             filmPhysics: FilmPhysicsInput? = nil,
             tasteBias: TasteBias? = nil,
             anchorFrameIndices: [Int] = []
@@ -458,27 +456,9 @@ extension AutoGrade {
             self.useClosedLoop = useClosedLoop
             self.useSessionGraph = useSessionGraph
             self.useLabLookDNA = useLabLookDNA
-            self.rpdOutputCurve = rpdOutputCurve
             self.filmPhysics = filmPhysics
             self.tasteBias = tasteBias
             self.anchorFrameIndices = anchorFrameIndices
-        }
-
-        public init(from decoder: Decoder) throws {
-            let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.flavor = try c.decode(Flavor.self, forKey: .flavor)
-            self.isGrey = try c.decode(Bool.self, forKey: .isGrey)
-            self.isSlide = try c.decode(Bool.self, forKey: .isSlide)
-            self.moodMode = try c.decode(MoodMode.self, forKey: .moodMode)
-            self.bwGrade = try c.decode(BWGrade.self, forKey: .bwGrade)
-            self.scope = try c.decode(AutoGradeScope.self, forKey: .scope)
-            self.useClosedLoop = try c.decode(Bool.self, forKey: .useClosedLoop)
-            self.useSessionGraph = try c.decode(Bool.self, forKey: .useSessionGraph)
-            self.useLabLookDNA = try c.decode(Bool.self, forKey: .useLabLookDNA)
-            self.rpdOutputCurve = try c.decodeIfPresent(RpdOutputCurve.self, forKey: .rpdOutputCurve) ?? .kodakRA4
-            self.filmPhysics = try c.decodeIfPresent(FilmPhysicsInput.self, forKey: .filmPhysics)
-            self.tasteBias = try c.decodeIfPresent(TasteBias.self, forKey: .tasteBias)
-            self.anchorFrameIndices = try c.decodeIfPresent([Int].self, forKey: .anchorFrameIndices) ?? []
         }
     }
 

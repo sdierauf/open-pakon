@@ -41,7 +41,6 @@ final class RollRenderer {
     let blackPoint: Bool
     let measureInset: Float
     let preferGPU: Bool
-    let rpdOutputCurve: RpdOutputCurve
     private let tablesCache = LruCache<String, Table3D>(capacity: 16)
     private let srgbTablesCache = LruCache<String, Table3D>(capacity: 16)
 
@@ -63,7 +62,6 @@ final class RollRenderer {
         self.blackPoint = req.blackPoint
         self.measureInset = req.measureInset
         self.preferGPU = env.preferGPU
-        self.rpdOutputCurve = env.rpdOutputCurve
         self.lut = Colour.cachedC41Lut
 
         self.rpdJpeg = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
@@ -75,10 +73,7 @@ final class RollRenderer {
             if dec.decodable { eepromDecoded = dec }
         }
 
-        let usesLinearRpd = env.rpdOutputCurve == .linearDensity && (req.engine == .psi3 || req.engine == .psi3premium)
-        let engineTable = usesLinearRpd
-            ? RpdLinearTable.shared
-            : try ResourceTableCache.shared.table(named: req.engine.rpdTableResource, n: 52)
+        let engineTable = try ResourceTableCache.shared.table(named: req.engine.rpdTableResource, n: 52)
 
         if req.film == .slide {
             let posMat = eepromDecoded?.posMatrix ?? Colour.posMatrixDefault()
@@ -250,10 +245,7 @@ final class RollRenderer {
     }
 
     func tableFor(base: Table3D, profileURL: URL, adj: Adjust) throws -> Table3D {
-        let usesLinearRpd = rpdOutputCurve == .linearDensity
-            && (engine == .psi3 || engine == .psi3premium)
-            && profileURL.lastPathComponent == engine.rpdProfileFilename
-        let key = "\(rpdOutputCurve.rawValue)_\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
+        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
         lock.lock()
         if let cached = tablesCache.get(key) {
             lock.unlock()
@@ -261,19 +253,7 @@ final class RollRenderer {
         }
         lock.unlock()
 
-        let built: Table3D
-        if usesLinearRpd {
-            built = try ICC.adjustedTableFromSrgbBase(
-                base: base,
-                baseTag: "linear_rpd_v1",
-                folder: profilesDir,
-                saturation: adj.saturation,
-                tone: adj.tone,
-                labLook: adj.labLook
-            )
-        } else {
-            built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone, labLook: adj.labLook)
-        }
+        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone, labLook: adj.labLook)
         lock.lock()
         tablesCache.put(key, built)
         lock.unlock()

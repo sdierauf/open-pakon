@@ -28,7 +28,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoGradeEnableLabLookDNA: Bool
     public var autoGradePersonalTasteEnabled: Bool
     public var autoOrientOnAdjust: Bool
-    public var rpdOutputCurve: String
 
     public init(
         workDir: String = "",
@@ -53,8 +52,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoGradeUseLabDirector: Bool = true,
         autoGradeEnableLabLookDNA: Bool = false,
         autoGradePersonalTasteEnabled: Bool = true,
-        autoOrientOnAdjust: Bool = true,
-        rpdOutputCurve: String = RpdOutputCurve.kodakRA4.rawValue
+        autoOrientOnAdjust: Bool = true
     ) {
         self.workDir = workDir
         self.exportDir = exportDir
@@ -79,7 +77,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
         self.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
         self.autoOrientOnAdjust = autoOrientOnAdjust
-        self.rpdOutputCurve = rpdOutputCurve
     }
 
     public init(from decoder: Decoder) throws {
@@ -107,7 +104,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoGradeEnableLabLookDNA = try c.decodeIfPresent(Bool.self, forKey: .autoGradeEnableLabLookDNA) ?? false
         self.autoGradePersonalTasteEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoGradePersonalTasteEnabled) ?? true
         self.autoOrientOnAdjust = try c.decodeIfPresent(Bool.self, forKey: .autoOrientOnAdjust) ?? true
-        self.rpdOutputCurve = try c.decodeIfPresent(String.self, forKey: .rpdOutputCurve) ?? RpdOutputCurve.kodakRA4.rawValue
     }
 
     public var resolvedAutoGradeFlavor: AutoGrade.Flavor {
@@ -120,10 +116,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public var resolvedAutoGradeBWGrade: BWGrade {
         BWGrade.fromStored(autoGradeBWGrade)
-    }
-
-    public var resolvedRpdOutputCurve: RpdOutputCurve {
-        RpdOutputCurve.fromStored(rpdOutputCurve)
     }
 
     private static func resolvePath(_ raw: String?) -> String? {

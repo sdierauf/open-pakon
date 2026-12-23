@@ -458,7 +458,6 @@ public final class RollManager: ObservableObject {
             }
         }
     }
-    @Published public var rpdOutputCurve: RpdOutputCurve = .kodakRA4
 
     // Tab-persistent UI state
     @Published public var adjustViewMode: AdjustViewMode = .roll
@@ -673,7 +672,6 @@ public final class RollManager: ObservableObject {
         self.film = s.filmKind
         self.format = s.frameFormat
         self.engine = s.colorEngine
-        self.rpdOutputCurve = s.resolvedRpdOutputCurve
         self.useICE = s.lastIce
         self.colourLock = s.colourLock
         VisionFeaturePrintProvider.install()
@@ -1051,20 +1049,7 @@ public final class RollManager: ObservableObject {
 
     func buildEnv() -> RollEnv {
         let eepDir = RollEnv.findEepromDir(eepromRoot: paths.eepromDir)
-        return RollEnv(repoRoot: paths.resourceRoot, tempDir: paths.tempDir, eepromDir: eepDir, rpdOutputCurve: rpdOutputCurve)
-    }
-
-    public func setRpdOutputCurve(_ curve: RpdOutputCurve, persist: Bool = true) {
-        let changed = (rpdOutputCurve != curve)
-        rpdOutputCurve = curve
-        if persist {
-            settingsController.update(persist: true) { s in
-                s.rpdOutputCurve = curve.rawValue
-            }
-        }
-        if changed && meta != nil && !boxes.isEmpty && !isBusy {
-            ensurePreviewerReady()
-        }
+        return RollEnv(repoRoot: paths.resourceRoot, tempDir: paths.tempDir, eepromDir: eepDir)
     }
 
     nonisolated static func loadPersistedEdits(from snapshot: SidecarSnapshot) -> PersistedRollEdits? {
@@ -1104,7 +1089,6 @@ public final class RollManager: ObservableObject {
         var hasher = Hasher()
         hasher.combine(film.name)
         hasher.combine(engine.rawValue)
-        hasher.combine(rpdOutputCurve.rawValue)
         hasher.combine(useICE)
         hasher.combine(colourLock)
         hasher.combine(blackPoint)

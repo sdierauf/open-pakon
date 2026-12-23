@@ -59,7 +59,6 @@ public struct RollEnv: Sendable {
     public var psi3Ebp: Bool
     public var ebpNoise: Bool
     public var preferGPU: Bool
-    public var rpdOutputCurve: RpdOutputCurve
 
     public init(
         repoRoot: URL,
@@ -74,8 +73,7 @@ public struct RollEnv: Sendable {
         usePfd: Bool = true,
         psi3Ebp: Bool = false,
         ebpNoise: Bool = true,
-        preferGPU: Bool = true,
-        rpdOutputCurve: RpdOutputCurve = .kodakRA4
+        preferGPU: Bool = true
     ) {
         self.repoRoot = repoRoot
         self.tempDir = tempDir
@@ -90,7 +88,6 @@ public struct RollEnv: Sendable {
         self.psi3Ebp = psi3Ebp
         self.ebpNoise = ebpNoise
         self.preferGPU = preferGPU
-        self.rpdOutputCurve = rpdOutputCurve
     }
 
     public var profilesDir: URL { repoRoot.appendingPathComponent("profiles") }

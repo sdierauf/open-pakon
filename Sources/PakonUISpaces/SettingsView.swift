@@ -191,8 +191,6 @@ public struct SettingsView: View {
                     }
                 }
 
-                colorPipelineCard
-
                 autoGradeUnifiedCard
 
                 BrutalCard("Work & Export Folders") {
@@ -484,32 +482,6 @@ public struct SettingsView: View {
             app.roll.refreshLearnedTasteSummary()
             reloadFirmwareHistory()
             reloadLogTail()
-        }
-    }
-
-    private var colorPipelineCard: some View {
-        let activeCurve = app.settings.resolvedRpdOutputCurve
-        return BrutalCard("Color Pipeline") {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("NEGATIVE OUTPUT CURVE")
-                    .font(.system(size: 10, weight: .bold, design: .monospaced))
-                    .foregroundColor(palette.muted)
-                BrutalSegmentedControl(
-                    options: RpdOutputCurve.allCases.map { ($0, $0.displayName) },
-                    selection: Binding(
-                        get: { activeCurve },
-                        set: { curve in
-                            app.settings.rpdOutputCurve = curve.rawValue
-                            app.roll.setRpdOutputCurve(curve, persist: false)
-                            app.saveSettings()
-                        }
-                    ),
-                    compact: true
-                )
-                Text(activeCurve.subtitle)
-                    .font(.system(size: 11))
-                    .foregroundColor(palette.muted)
-            }
         }
     }
 

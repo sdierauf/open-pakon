@@ -2,7 +2,7 @@
 
 `PakonImageAutoGrade` is OpenPakon's headless auto-grading engine for film scans (C-41 color negative, ECN-2 cinema negative, B&W negative, and E-6/Kodachrome reversal slide). It consumes decoded 8-bit thumbnails (`ImageU8`), optional exact `postPfdRpd` density planes (`ImageF32`), resolved film metadata (`FilmPhysicsInput` with `dmin`, stock name, and nominal ISO), and optional Vision semantic hints (`SemanticFrameContext`), and emits slider adjustments (`AutoGrade.Result`), an optional print-paper `LabLookKind` (`LabLookDNA`), and a structured diagnosis (`AutoGrade.AutoGradeDiagnosis`).
 
-> **Source Location:** `Sources/PakonImageAutoGrade/` (7,490 lines across 12 Swift files; Swift 5 language mode; links `Accelerate`; depends on `PakonImageCore` and `PakonImageContracts`).
+> **Source Location:** `Sources/PakonImageAutoGrade/` (7,429 lines across 12 Swift files; Swift 5 language mode; links `Accelerate`; depends on `PakonImageCore` and `PakonImageContracts`).
 
 ---
 
@@ -45,15 +45,15 @@ flowchart LR
 | File | Lines | Responsibility |
 | --- | ---: | --- |
 | `ActiveFrameROI.swift` | 217 | Detects dark/bright rebate and border strips so frame statistics ignore sprocket edges (`AutoGrade.detectActiveROI`). |
-| `AutoGradeProfiles.swift` | 197 | Defines the 6 `FlavorProfile` targets (`.pakon`, `.frontier`, `.noritsu`, `.nlp`, `.carmencita`, `.ecn2`). |
+| `AutoGradeProfiles.swift` | 190 | Defines the 6 `FlavorProfile` targets (`.pakon`, `.frontier`, `.noritsu`, `.nlp`, `.carmencita`, `.ecn2`). |
 | `AutoGradeWarmStart.swift` | 1,137 | Histogram/percentile analysis, sky/warm/pale-cyan exclusion pools, WB stats, `snapZeroCenteredRGB`, `weightedMedian`, and the **V1 `AutoGrade.solve()`** analytical baseline actively called per session by V2. |
 | `ColorConstancy.swift` | 763 | Multi-illuminant estimator (Shades of Grey, Grey Edge, Specular Anchor), pale-cyan water exclusion, McCamy CCT & Krystek Duv, illuminant-relative zone casts, and `MoodMode` orthogonal adaptation. |
 | `FilmPhysics.swift` | 318 | Emulsion classification, stock priors, non-sentinel `dmin` aging/base-fog detection, crossover priors, high-ISO cap, thin-negative noise floor, and EV shift. |
 | `RollSessionGraph.swift` | 389 | Deterministic seed-node greedy clustering + 1-pass medoid refinement over illuminant, EV, and optional Vision FeaturePrint; anchor scoring and residual crossover pooling. |
 | `SceneDescriptors.swift` | 348 | Continuous smoothstep scene weights (`highKey`, `backlit`, `lowKey`, `flatHazy`) and session-level pooling. |
 | `Oklab.swift` | 538 | Ottosson Oklab/sRGB conversions (`vvcbrtf` batch path), soft gamut clipping, skin/sky locus weights, `applyRpdUser`, `applyZoneAdjustRPD`, `linearToPseudoRPD`, and `applyVibrancePunch`. |
-| `ClosedLoopSolver.swift` | 1,445 | 4-stage coordinate-descent optimizer over ROI sample pixels (real `rpd.srgb52.u8` LUT, `RpdLinearTable`, or pseudo-RPD) matching the live render pipeline including `LabLookDNA`. |
-| `AutoGradeV2.swift` | 1,160 | Orchestrates the V2 pipeline, daylight warmth ramp, confirmed magenta-shadow guard, face-only `subjectMinL`, separated `blacks`/`darks`, restrained contrast bounds, `TasteBias` folding, and Stage 6.5 session tone consistency. |
+| `ClosedLoopSolver.swift` | 1,433 | 4-stage coordinate-descent optimizer over ROI sample pixels (real `rpd.srgb52.u8` LUT or pseudo-RPD) matching the live render pipeline including `LabLookDNA`. |
+| `AutoGradeV2.swift` | 1,118 | Orchestrates the V2 pipeline, daylight warmth ramp, confirmed magenta-shadow guard, face-only `subjectMinL`, separated `blacks`/`darks`, restrained contrast bounds, `TasteBias` folding, and Stage 6.5 session tone consistency. |
 | `BWZoneSystem.swift` | 560 | Monochrome Ansel Adams Zone 0–X analyzer and 5-grade solver (`.soft15`, `.classic25`, `.punch35`, `.highKey`, `.seleniumSplit`). |
 | `SlideAutoGrade.swift` | 418 | Reversal film solver with Kodak subtractive CP filtration (`+C/+M/+Y`), UV/cyan veil aging, highlight-first protection, and `Dmax` preservation. |
 
@@ -643,12 +643,6 @@ Each of the 4 multi-scale passes optimizes the same parameter set (up to 2 inner
 | `.carmencita` | `-50...65` | `0` | `-20` | `0.155` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
 | `.ecn2` | `-60...50` | `-10` | `-20` | `0.125` | `1` | `-1...1` |
 | B&W (`effectiveGrey`) | `-60...240` | `nil` (free) | `-180` | `0.000` | `0` | `0...0` |
-
-### `RpdOutputCurve` (Kodak RA-4 LUT vs. Linear Density)
-
-Settings exposes **Color Pipeline → Negative Output Curve** (`RpdOutputCurve`):
-- **`.kodakRA4` (Default):** Uses Kodak's `rpd.srgb52.u8` print-paper LUT (`clipKnee = 2300.0` in `ClosedLoopSolver`) and `rpd.pf`-backed `ICC.adjustedTable`.
-- **`.linearDensity`:** Uses `RpdLinearTable.shared` (52³ scene-linear RPD curve, `pivotRpd = 1550`, `pivotLin = 0.184`, `rpdPerStop = 215`, `blackFloorRpd = 540`, C¹ shoulder knee `0.72`, row-normalized Kodak RPD primary matrix; `clipKnee = 2650.0`) and `ICC.adjustedTableFromSrgbBase` (bypassing `rpd.pf`). For `.linearDensity` color solves, `AutoGradeV2` widens the upper contrast bound to `max(p.contrastRange.upperBound, flavor == .frontier ? 130 : 95)` and raises `preferredContrast` (`.nlp: 0`, `.noritsu/.ecn2: +5`, `.pakon/.carmencita: +15`, `.frontier: +40`) to match the flatter base curve.
 
 ---
 

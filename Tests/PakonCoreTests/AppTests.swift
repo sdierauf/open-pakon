@@ -182,16 +182,6 @@ struct AppTests {
         #expect(hist.count == 1)
         #expect(hist[0].kind == "hex")
         #expect(hist[0].serial == 12345)
-
-        // rpdOutputCurve defaults to kodakRA4 on legacy JSON and round-trips linearDensity
-        let legacyJSON = Data(#"{"workDir":"/tmp","lastFilm":"c41"}"#.utf8)
-        let legacyDecoded = try JSONDecoder().decode(AppSettings.self, from: legacyJSON)
-        #expect(legacyDecoded.resolvedRpdOutputCurve == .kodakRA4)
-
-        var linearSettings = reloaded
-        linearSettings.rpdOutputCurve = RpdOutputCurve.linearDensity.rawValue
-        try store.saveSettings(linearSettings)
-        #expect(store.loadSettings().resolvedRpdOutputCurve == .linearDensity)
     }
 
     @Test("AppPaths clearTempDir preserves .npy caches on partial clear and removes all on full clear")

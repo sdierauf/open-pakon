@@ -637,34 +637,17 @@ extension AutoGrade {
                 }
 
                 // Flavor-specific contrast bounds keeping film scans natural and preventing extreme contrast slams.
-                var flavorContrastRange: ClosedRange<Int32>
-                if effectiveGrey {
-                    flavorContrastRange = -60...240
-                } else if options.rpdOutputCurve == .linearDensity {
-                    let upper = max(p.contrastRange.upperBound, options.flavor == .frontier ? 130 : 95)
-                    flavorContrastRange = p.contrastRange.lowerBound...upper
-                } else {
-                    flavorContrastRange = p.contrastRange
-                }
+                var flavorContrastRange: ClosedRange<Int32> = effectiveGrey ? -60...240 : p.contrastRange
                 var preferredContrast: Int32?
                 if effectiveGrey {
                     preferredContrast = nil
                 } else {
                     let targetPref: Int32
-                    if options.rpdOutputCurve == .linearDensity {
-                        switch options.flavor {
-                        case .nlp:                targetPref = 0
-                        case .noritsu, .ecn2:     targetPref = 5
-                        case .pakon, .carmencita: targetPref = 15
-                        case .frontier:           targetPref = 40
-                        }
-                    } else {
-                        switch options.flavor {
-                        case .nlp:                targetPref = -15
-                        case .noritsu, .ecn2:     targetPref = -10
-                        case .pakon, .carmencita: targetPref = 0
-                        case .frontier:           targetPref = 25
-                        }
+                    switch options.flavor {
+                    case .nlp:                targetPref = -15
+                    case .noritsu, .ecn2:     targetPref = -10
+                    case .pakon, .carmencita: targetPref = 0
+                    case .frontier:           targetPref = 25
                     }
                     preferredContrast = min(max(targetPref, flavorContrastRange.lowerBound), flavorContrastRange.upperBound)
                 }
@@ -851,7 +834,6 @@ extension AutoGrade {
                     maxToneDeltaFromInitial: (f.postPfdRpd != nil) ? nil : (effectiveGrey ? 75 : 95),
                     preferredContrast: preferredContrast,
                     labLook: selectedLabLook,
-                    rpdOutputCurve: options.rpdOutputCurve,
                     subjectMinL: subjectMinL
                 )
 
@@ -908,15 +890,7 @@ extension AutoGrade {
         // 3.5. Stage 6.5 — Roll-Level Session Tone Consistency Pass
         if options.useSessionGraph && (scope == .all || scope == .toneOnly) {
             let indexToPos = Dictionary(uniqueKeysWithValues: frames.enumerated().map { ($0.element.index, $0.offset) })
-            let fallbackConRange: ClosedRange<Int32>
-            if effectiveGrey {
-                fallbackConRange = -60...240
-            } else if options.rpdOutputCurve == .linearDensity {
-                let upper = max(p.contrastRange.upperBound, options.flavor == .frontier ? 130 : 95)
-                fallbackConRange = p.contrastRange.lowerBound...upper
-            } else {
-                fallbackConRange = p.contrastRange
-            }
+            let fallbackConRange: ClosedRange<Int32> = effectiveGrey ? -60...240 : p.contrastRange
 
             for session in graph.sessions where session.frameIndices.count >= 2 {
                 let validIndices = session.frameIndices.filter { outResults[$0] != nil && indexToPos[$0] != nil }

@@ -400,99 +400,12 @@ struct AutoGradeFoundationTests {
         #expect(table.lookup(product: 95, generation: 2) == FilmInfo(name: "Kodak Royal Gold 135 400", iso: 400, product: 95, generation: 2))
     }
 
-    @Test("RollEnv defaults useFalloff to false and rpdOutputCurve to kodakRA4")
+    @Test("RollEnv defaults useFalloff to false")
     func rollEnvDefaultsUseFalloffFalse() {
         let env = RollEnv(
             repoRoot: URL(fileURLWithPath: "/tmp"),
             tempDir: URL(fileURLWithPath: "/tmp")
         )
         #expect(env.useFalloff == false)
-        #expect(env.rpdOutputCurve == .kodakRA4)
-    }
-
-    @Test("RpdLinearTable preserves exact neutrals, pins true black, opens shadows, and rolls highlights")
-    func rpdLinearTableProperties() {
-        let tbl = RpdLinearTable.shared
-        #expect(tbl.n == 52)
-        // Below black floor grid node (i=6 -> rpd=481.8) is pinned at exact true black;
-        // at rpd=540 (interpolated between i=6 and i=7) output remains near-zero.
-        let blk = tbl.lookup(480.0 / 4095.0, 480.0 / 4095.0, 480.0 / 4095.0)
-        #expect(blk.0 == 0.0 && blk.1 == 0.0 && blk.2 == 0.0)
-        let blkEdge = tbl.lookup(540.0 / 4095.0, 540.0 / 4095.0, 540.0 / 4095.0)
-        #expect(blkEdge.1 < 0.01, "Expected near-zero black floor at rpd=540, got \(blkEdge.1)")
-        // Open shadow detail at rpd ~ 1124 (far brighter than Kodak RA-4's ~23/255).
-        let sh = tbl.lookup(1124.0 / 4095.0, 1124.0 / 4095.0, 1124.0 / 4095.0)
-        #expect(sh.1 > 50.0 / 255.0, "Expected open shadow at rpd=1124, got \(sh.1 * 255.0)/255")
-        #expect(abs(sh.0 - sh.1) < 1e-5 && abs(sh.1 - sh.2) < 1e-5)
-        // Smooth highlight shoulder keeps rpd ~ 2409 strictly below 1.0.
-        let hi = tbl.lookup(2409.0 / 4095.0, 2409.0 / 4095.0, 2409.0 / 4095.0)
-        #expect(hi.1 < 1.0 && hi.1 > 0.90, "Expected soft shoulder at rpd=2409, got \(hi.1)")
-        // Strict monotonicity along neutral diagonal past black floor.
-        var prev: Float = -1.0
-        for i in 8..<52 {
-            let t = Float(i) / 51.0
-            let v = tbl.lookup(t, t, t)
-            #expect(abs(v.0 - v.1) < 1e-5 && abs(v.1 - v.2) < 1e-5, "Neutral mismatch at i=\(i)")
-            #expect(v.1 >= prev, "Non-monotonic at i=\(i): \(v.1) < \(prev)")
-            if i <= 38 {
-                #expect(v.1 > prev, "Expected strictly increasing at i=\(i)")
-            }
-            prev = v.1
-        }
-    }
-
-    @Test("ICC.adjustedTableFromSrgbBase applies saturation and LabLookDNA without rpd.pf")
-    func adjustedTableFromSrgbBaseAppliesLookWithoutRpdPf() throws {
-        let base = RpdLinearTable.shared
-        let dummyFolder = URL(fileURLWithPath: "/nonexistent-profiles-folder")
-        let identity = try ICC.adjustedTableFromSrgbBase(
-            base: base, baseTag: "test_lin", folder: dummyFolder, saturation: 0, tone: .none, labLook: .none
-        )
-        #expect(identity.cacheToken == base.cacheToken)
-        let styled = try ICC.adjustedTableFromSrgbBase(
-            base: base, baseTag: "test_lin", folder: dummyFolder, saturation: 2, tone: .none, labLook: .nlp
-        )
-        #expect(styled.n == base.n)
-        let sBase = base.lookup(0.45, 0.35, 0.25)
-        let sOut = styled.lookup(0.45, 0.35, 0.25)
-        #expect(sOut != sBase)
-        #expect(sOut.0.isFinite && sOut.1.isFinite && sOut.2.isFinite)
-    }
-
-    @Test("AutoGrade.solveV2 supports linearDensity curve with exact postPfdRpd")
-    func autoGradeV2LinearDensityRunsCleanly() {
-        let w = 64, h = 48
-        var img = ImageU8(rows: h, cols: w, channels: 3)
-        var rpd = ImageF32(rows: h, cols: w, channels: 3)
-        for y in 0..<h {
-            for x in 0..<w {
-                let p = (y * w + x) * 3
-                let t = Float(x) / Float(w - 1)
-                let v = UInt8(min(max(Int((t * 220.0 + 12.0).rounded()), 0), 255))
-                img.data[p] = v
-                img.data[p + 1] = v
-                img.data[p + 2] = v
-                let r = 800.0 + t * 1450.0
-                rpd.data[p] = r
-                rpd.data[p + 1] = r
-                rpd.data[p + 2] = r
-            }
-        }
-        let stats = AutoGrade.analyze(image: img)
-        let frame = AutoGrade.FrameInputV2(index: 0, stats: stats, image: img, postPfdRpd: rpd)
-        let out = AutoGrade.solveV2(
-            frames: [frame],
-            options: AutoGrade.SolveOptions(
-                flavor: .nlp,
-                useClosedLoop: true,
-                useSessionGraph: false,
-                useLabLookDNA: true,
-                rpdOutputCurve: .linearDensity
-            )
-        )
-        let res = out.results[0]!.result
-        #expect(res.blacks <= 0, "Expected anchored blacks under linearDensity, got \(res.blacks)")
-        #expect(res.contrast >= -50 && res.contrast <= 95, "Expected contrast in linear NLP bounds -50...95, got \(res.contrast)")
-        #expect(res.brightness > -260 && res.brightness < 260)
     }
 }
