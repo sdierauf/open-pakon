@@ -561,11 +561,21 @@ extension AutoGrade {
                     hiSrgb = min(0.96, hiSrgb + (min(origP95, 0.96) - hiSrgb) * 0.80 * hiRelax)
                 }
                 // Anchor shadow target near the scene's own lower quartile without crushing open detail.
+                // Only pull p25 downward when shadows are genuinely hazy/flat (y25 > 65 or lifted black floor > +12);
+                // on already-dark shadow frames, preserve texture (and gently open NLP) while blacks anchor p02 to true black.
                 let estPostY25: Double
-                let hasFaces = (f.semantic?.hasFaces == true)
+                let hasFaces = (f.semantic?.hasFaces == true) && (f.semantic?.skinFraction ?? 0.0) >= 0.015
                 let baseEstPostY25: Double
-                if s.y02 > p.targetBlack + 4.0 {
+                if s.y02 > p.targetBlack + 4.0 && (s.y25 > 65.0 || s.y02 > p.targetBlack + 12.0) {
                     baseEstPostY25 = min(max(s.y25 - min(10.0, (s.y02 - p.targetBlack) * 0.35) + p.darksBias * 0.18, 6.0), 115.0)
+                } else if !effectiveGrey && !options.isSlide && s.y25 >= 12.0 && s.y25 <= 55.0 {
+                    let nlpGentleOpen: Double = (options.flavor == .nlp && bLK < 0.55)
+                        ? max(0.0, min(52.0, s.y25 + 6.0) - s.y25)
+                        : 0.0
+                    let backlitFaceAllowance = hasFaces ? (6.0 * bBL) : 0.0
+                    baseEstPostY25 = min(max(s.y25 + nlpGentleOpen + p.darksBias * 0.18 + backlitFaceAllowance, 10.0), 115.0)
+                } else if s.y02 > p.targetBlack + 4.0 {
+                    baseEstPostY25 = min(max(s.y25 + p.darksBias * 0.18, 6.0), 115.0)
                 } else {
                     let moodyNoFaceW = hasFaces ? 0.0 : max(bBL, bLK)
                     let groundedLandscapeW = (s.darkFrac >= 0.20 && options.flavor != .nlp && options.flavor != .noritsu) ? bStd : 0.0
@@ -621,25 +631,31 @@ extension AutoGrade {
                     targetShAB = .zero
                 }
 
-                // Flavor-specific contrast bounds allowing relaxed contrast on already-steep Kodak RA-4 LUT frames.
+                // Flavor-specific contrast bounds keeping film scans natural and preventing extreme contrast slams.
                 var flavorContrastRange: ClosedRange<Int32>
                 if effectiveGrey {
                     flavorContrastRange = -60...240
                 } else {
                     switch options.flavor {
-                    case .noritsu:    flavorContrastRange = -120...110
-                    case .ecn2:       flavorContrastRange = -120...100
-                    case .carmencita: flavorContrastRange = -100...125
-                    case .pakon:      flavorContrastRange = -100...135
-                    case .nlp:        flavorContrastRange = -140...120
-                    case .frontier:   flavorContrastRange = -30...160
+                    case .noritsu:    flavorContrastRange = -60...55
+                    case .ecn2:       flavorContrastRange = -60...50
+                    case .carmencita: flavorContrastRange = -50...65
+                    case .pakon:      flavorContrastRange = -50...70
+                    case .nlp:        flavorContrastRange = -45...40
+                    case .frontier:   flavorContrastRange = -30...110
                     }
                 }
                 var preferredContrast: Int32?
-                if effectiveGrey || options.flavor == .nlp {
+                if effectiveGrey {
                     preferredContrast = nil
                 } else {
-                    preferredContrast = min(max(Int32(p.baseContrastBoost.rounded()), flavorContrastRange.lowerBound), flavorContrastRange.upperBound)
+                    let targetPref: Int32
+                    switch options.flavor {
+                    case .nlp, .noritsu, .ecn2: targetPref = -10
+                    case .pakon, .carmencita:   targetPref = 0
+                    case .frontier:             targetPref = 25
+                    }
+                    preferredContrast = min(max(targetPref, flavorContrastRange.lowerBound), flavorContrastRange.upperBound)
                 }
 
                 // Calibrated saturation targets & bounds per flavor (allows -1 desaturation on vivid/oversaturated frames).
@@ -750,32 +766,33 @@ extension AutoGrade {
                 }
                 contrastRangeByFrame[f.index] = flavorContrastRange
 
+                // Separate true-black anchor (`blacks <= 0`) from lower-shadow detail (`darks`)
+                // so blacks stay grounded while jacket/hair texture stays open.
                 let colorBlacksUpper: Int32 = 0
                 let colorDarksUpperBase: Int32
                 if sc.backlitWeight >= 0.45 && hasSkin {
                     colorDarksUpperBase = 45
                 } else if !hasFaces && (s.darkFrac >= 0.22 || bBL >= 0.35 || bLK >= 0.35) {
-                    colorDarksUpperBase = 5
-                } else if bStd >= 0.5 && s.darkFrac >= 0.20 && options.flavor == .pakon {
-                    colorDarksUpperBase = 20
+                    colorDarksUpperBase = (options.flavor == .frontier) ? 15 : 20
                 } else {
                     colorDarksUpperBase = 25
+                }
+                let colorDarksLower: Int32
+                switch options.flavor {
+                case .nlp, .noritsu, .ecn2: colorDarksLower = -20
+                case .pakon, .carmencita:   colorDarksLower = -25
+                case .frontier:             colorDarksLower = -35
                 }
                 let maxDarkLift = min(120, framePhysics.maxSafeShadowLift)
                 let colorDarksUpper = min(colorDarksUpperBase, maxDarkLift)
                 let greyDarksUpper = min(Int32(180), maxDarkLift)
                 let darksRange: ClosedRange<Int32> = effectiveGrey
                     ? min(-180, greyDarksUpper)...greyDarksUpper
-                    : min(-60, colorDarksUpper)...colorDarksUpper
+                    : min(colorDarksLower, colorDarksUpper)...colorDarksUpper
 
-                let subjectMinL: Float
-                if hasFaces {
-                    subjectMinL = 0.46
-                } else if sc.backlitWeight >= 0.35 && (f.semantic?.subjectFraction ?? 0) > 0.08 {
-                    subjectMinL = 0.36
-                } else {
-                    subjectMinL = 0.0
-                }
+                // Only apply subject priority lightness floor to actual detected faces with skin pixels;
+                // never lift dark jackets, hair, or silhouettes via Vision's generic subjectMask.
+                let subjectMinL: Float = hasFaces ? 0.42 : 0.0
 
                 let target = ClosedLoopSolver.TargetSpec(
                     targetMidL: midL,
@@ -870,12 +887,12 @@ extension AutoGrade {
                 fallbackConRange = -60...240
             } else {
                 switch options.flavor {
-                case .noritsu:    fallbackConRange = -120...110
-                case .ecn2:       fallbackConRange = -120...100
-                case .carmencita: fallbackConRange = -100...125
-                case .pakon:      fallbackConRange = -100...135
-                case .nlp:        fallbackConRange = -140...120
-                case .frontier:   fallbackConRange = -30...160
+                case .noritsu:    fallbackConRange = -60...55
+                case .ecn2:       fallbackConRange = -60...50
+                case .carmencita: fallbackConRange = -50...65
+                case .pakon:      fallbackConRange = -50...70
+                case .nlp:        fallbackConRange = -45...40
+                case .frontier:   fallbackConRange = -30...110
                 }
             }
 

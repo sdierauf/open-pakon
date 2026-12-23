@@ -608,7 +608,197 @@ struct ClosedLoopV2UpgradeTests {
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected NLP dark foreground blacks <= 0, got \(res.blacks)")
-        #expect(res.darks <= 5, "Expected NLP dark foreground darks <= 5, got \(res.darks)")
+        #expect(res.darks <= 20, "Expected NLP dark foreground darks <= 20, got \(res.darks)")
+        #expect(res.contrast >= -45 && res.contrast <= 40, "Expected NLP contrast in -45...40, got \(res.contrast)")
+    }
+
+    @Test("Backlit dark non-face subjectMask does not lift shadows or slam NLP contrast")
+    func backlitDarkNonFaceSubjectMaskStaysGrounded() {
+        let rows = 64
+        let cols = 96
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        var subjectMask = [Float](repeating: 0, count: rows * cols)
+        var skyMask = [Float](repeating: 0, count: rows * cols)
+
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let idx = y * cols + x
+                let off = idx * 3
+                if y >= 22 && x < 28 {
+                    // Black puffer jacket / dark hair silhouette facing away (no face)
+                    let v: UInt8 = (x % 3 == 0) ? 16 : 28
+                    data[off] = v; data[off + 1] = v; data[off + 2] = v
+                    subjectMask[idx] = 1.0
+                } else if y < 28 {
+                    // Bright blue sky
+                    data[off] = 85; data[off + 1] = 158; data[off + 2] = 225
+                    skyMask[idx] = 1.0
+                } else if y < 44 {
+                    // Sunlit pale-cyan lake reflection (b > r + 8 && g > r + 6 && luma >= 90)
+                    data[off] = 148; data[off + 1] = 176; data[off + 2] = 196
+                } else {
+                    // Neutral mid/dark water ripples
+                    let base: UInt8 = (x % 2 == 0) ? 112 : 124
+                    data[off] = base; data[off + 1] = base; data[off + 2] = base
+                }
+            }
+        }
+
+        let sem = AutoGrade.SemanticFrameContext(
+            hasFaces: false,
+            faceCount: 0,
+            skinFraction: 0.0,
+            subjectFraction: 0.19,
+            skyFraction: 0.40,
+            sceneTags: ["outdoor", "water"],
+            skinMask: nil,
+            subjectMask: subjectMask,
+            skyMask: skyMask,
+            maskWidth: cols,
+            maskHeight: rows
+        )
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+        let out = AutoGrade.solveV2(
+            images: [(index: 0, image: img, semantic: sem)],
+            options: AutoGrade.SolveOptions(flavor: .nlp, useClosedLoop: true, useSessionGraph: false)
+        )
+        let res = out.results[0]!.result
+        #expect(res.blacks <= 0, "Expected non-face backlit silhouette blacks <= 0, got \(res.blacks)")
+        #expect(res.contrast >= -45 && res.contrast <= 40,
+                "Expected NLP contrast bounded in -45...40 without Vision subject slam, got \(res.contrast)")
+        #expect(res.brightness < 115,
+                "Expected no massive grey-mud brightness lift on dark jacket silhouette, got \(res.brightness)")
+        #expect(res.green >= 0,
+                "Expected pale-cyan lake reflection excluded without spurious G < 0 magenta cast, got RGB=(\(res.red), \(res.green), \(res.blue))")
+    }
+
+    @Test("NLP preserves dark shadow detail while keeping blacks anchored and contrast restrained")
+    func nlpPreservesShadowDetailWithAnchoredBlacks() {
+        let rows = 64
+        let cols = 64
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                let v: UInt8
+                if y < 12 {
+                    v = 18 // Slightly lifted black floor (~y02 = 18)
+                } else if y < 24 {
+                    v = UInt8(34 + (x % 16)) // Detailed dark shadow folds (y25 ~ 40)
+                } else if y < 44 {
+                    v = UInt8(118 + (x % 24)) // Midtones
+                } else {
+                    v = UInt8(218 + (x % 20)) // Highlights
+                }
+                data[off] = v; data[off + 1] = v; data[off + 2] = v
+            }
+        }
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+        let out = AutoGrade.solveV2(
+            images: [(index: 0, image: img, semantic: nil)],
+            options: AutoGrade.SolveOptions(flavor: .nlp, useClosedLoop: true, useSessionGraph: false)
+        )
+        let res = out.results[0]!.result
+        #expect(res.blacks <= 0, "Expected blacks anchored (<= 0) on lifted floor, got \(res.blacks)")
+        #expect(res.darks >= -20, "Expected darks lower bound >= -20 to preserve shadow detail, got \(res.darks)")
+        #expect(res.contrast >= -45 && res.contrast <= 40, "Expected NLP contrast in -45...40, got \(res.contrast)")
+    }
+
+    @Test("NLP dark frame with y25 in (52, 55] never produces negative nlpGentleOpen shift")
+    func nlpGentleOpenNeverNegativeOnMidDarkShadows() {
+        let rows = 64
+        let cols = 64
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                let v: UInt8
+                if y < 12 {
+                    v = 6 // Deep black anchor (~y02 = 6)
+                } else if y < 28 {
+                    v = 54 // y25 sits squarely in (52, 55]
+                } else if y < 48 {
+                    v = 132
+                } else {
+                    v = 228
+                }
+                data[off] = v; data[off + 1] = v; data[off + 2] = v
+            }
+        }
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+        let out = AutoGrade.solveV2(
+            images: [(index: 0, image: img, semantic: nil)],
+            options: AutoGrade.SolveOptions(flavor: .nlp, useClosedLoop: true, useSessionGraph: false)
+        )
+        let res = out.results[0]!.result
+        #expect(res.blacks <= 0, "Expected blacks <= 0, got \(res.blacks)")
+        #expect(res.darks >= -20, "Expected darks bounded at NLP floor >= -20, got \(res.darks)")
+        #expect(res.contrast >= -45 && res.contrast <= 40, "Expected NLP contrast in -45...40, got \(res.contrast)")
+    }
+
+    @Test("Near-neutral cool white wall under sky sliver stays in ColorConstancy pool")
+    func nearNeutralCoolWallNotExcludedAsPaleCyanWater() {
+        let rows = 64
+        let cols = 64
+        var data = [UInt8](repeating: 0, count: rows * cols * 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let off = (y * cols + x) * 3
+                if y < 8 {
+                    // Small blue sky sliver (~12.5% -> triggers hasCoolSky)
+                    data[off] = 95; data[off + 1] = 160; data[off + 2] = 225
+                } else if y < 44 {
+                    // Cool-tinted white wall (b-r=10, g-r=8, relChroma ~ 0.045 < 0.08)
+                    data[off] = 212; data[off + 1] = 220; data[off + 2] = 222
+                } else {
+                    // Neutral dark ground
+                    data[off] = 60; data[off + 1] = 60; data[off + 2] = 60
+                }
+            }
+        }
+        let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
+        let stats = AutoGrade.analyze(image: img)
+        let cc = ColorConstancy.estimate(image: img, stats: stats)
+        #expect(cc.logCastB > cc.logCastR, "Expected cool-tinted white wall to remain in illuminant estimate, got \(cc.logCast)")
+    }
+
+    @Test("Small-face portrait with protectSkin never falls back to lifting dark jacket via subjectMask")
+    func smallFaceProtectSkinSkipsDarkJacketSubjectFallback() {
+        var samples: [ClosedLoopSolver.SamplePixel] = []
+        // Dark jacket subject pixels (no skin)
+        for _ in 0..<30 {
+            samples.append(ClosedLoopSolver.SamplePixel(
+                srgb: SIMD3<Float>(0.10, 0.10, 0.11),
+                weight: 1.0,
+                skinWeight: 0.0,
+                subjectWeight: 1.0,
+                skyWeight: 0.0
+            ))
+        }
+        // Bright background
+        for _ in 0..<50 {
+            samples.append(ClosedLoopSolver.SamplePixel(
+                srgb: SIMD3<Float>(0.86, 0.88, 0.90),
+                weight: 1.0,
+                skinWeight: 0.0,
+                subjectWeight: 0.0,
+                skyWeight: 0.0
+            ))
+        }
+        let baseTarget = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56, targetWhiteL: 0.92, targetBlackL: 0.06,
+            targetHighL: 0.90, targetShadowL: 0.24,
+            protectSkin: true, subjectMinL: 0.0, subjectMaxL: 0.88
+        )
+        let floorTarget = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.56, targetWhiteL: 0.92, targetBlackL: 0.06,
+            targetHighL: 0.90, targetShadowL: 0.24,
+            protectSkin: true, subjectMinL: 0.42, subjectMaxL: 0.88
+        )
+        let rBase = ClosedLoopSolver.solve(samples: samples, target: baseTarget).result
+        let rFloor = ClosedLoopSolver.solve(samples: samples, target: floorTarget).result
+        #expect(rBase == rFloor,
+                "Expected protectSkin=true with 0 sampled skin pixels to ignore subjectMask fallback (base=\(rBase), floor=\(rFloor))")
     }
 
     @Test("Daylight blue sky with pale cyan horizon and magenta concrete shadows avoids global magenta")

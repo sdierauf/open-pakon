@@ -241,15 +241,19 @@ public enum ColorConstancy {
         // Minkowski p-norm accumulators (Shades of Grey: balanced non-warm when sky/bright-neutral present, non-sky, and unfiltered fallback)
         var sogR = 0.0, sogG = 0.0, sogB = 0.0, sogCount = 0
         var sogBalR = 0.0, sogBalG = 0.0, sogBalB = 0.0, sogBalCount = 0
+        var sogBalNoCyanR = 0.0, sogBalNoCyanG = 0.0, sogBalNoCyanB = 0.0, sogBalNoCyanCount = 0
         var sogNoSkyR = 0.0, sogNoSkyG = 0.0, sogNoSkyB = 0.0, sogNoSkyCount = 0
         var sogNoSkyBalR = 0.0, sogNoSkyBalG = 0.0, sogNoSkyBalB = 0.0, sogNoSkyBalCount = 0
+        var sogNoSkyBalNoCyanR = 0.0, sogNoSkyBalNoCyanG = 0.0, sogNoSkyBalNoCyanB = 0.0, sogNoSkyBalNoCyanCount = 0
         var sogAllR = 0.0, sogAllG = 0.0, sogAllB = 0.0, sogAllCount = 0
 
         // Grey Edge (1st-order spatial gradient) accumulators
         var geR = 0.0, geG = 0.0, geB = 0.0, geCount = 0
         var geBalR = 0.0, geBalG = 0.0, geBalB = 0.0, geBalCount = 0
+        var geBalNoCyanR = 0.0, geBalNoCyanG = 0.0, geBalNoCyanB = 0.0, geBalNoCyanCount = 0
         var geNoSkyR = 0.0, geNoSkyG = 0.0, geNoSkyB = 0.0, geNoSkyCount = 0
         var geNoSkyBalR = 0.0, geNoSkyBalG = 0.0, geNoSkyBalB = 0.0, geNoSkyBalCount = 0
+        var geNoSkyBalNoCyanR = 0.0, geNoSkyBalNoCyanG = 0.0, geNoSkyBalNoCyanB = 0.0, geNoSkyBalNoCyanCount = 0
         var geAllR = 0.0, geAllG = 0.0, geAllB = 0.0, geAllCount = 0
 
         var skyCount = 0
@@ -349,6 +353,7 @@ public enum ColorConstancy {
                     // Match AutoGradeWarmStart (`relChroma > 0.36`, `r > b + 28`) so mild-tungsten
                     // neutral walls (~0.27 relChroma) are never misclassified as warm chromatic subjects.
                     let isWarmSubject = (ri > bi + 28 && ri > gi + 8 && relChroma > 0.36 && luma >= 45)
+                    let isPaleCyanWater = !isSky && (bi > ri + 8 && gi > ri + 6 && luma >= 90 && relChroma >= 0.08)
 
                     if isSkin { skinExcluded += 1 }
                     if isSky { skyCount += 1 }
@@ -365,11 +370,17 @@ public enum ColorConstancy {
                         sogNoSkyR += pr; sogNoSkyG += pg; sogNoSkyB += pb; sogNoSkyCount += 1
                         if !isWarmSubject {
                             sogNoSkyBalR += pr; sogNoSkyBalG += pg; sogNoSkyBalB += pb; sogNoSkyBalCount += 1
+                            if !isPaleCyanWater {
+                                sogNoSkyBalNoCyanR += pr; sogNoSkyBalNoCyanG += pg; sogNoSkyBalNoCyanB += pb; sogNoSkyBalNoCyanCount += 1
+                            }
                         }
                         if !isSkin {
                             sogR += pr; sogG += pg; sogB += pb; sogCount += 1
                             if !isWarmSubject {
                                 sogBalR += pr; sogBalG += pg; sogBalB += pb; sogBalCount += 1
+                                if !isPaleCyanWater {
+                                    sogBalNoCyanR += pr; sogBalNoCyanG += pg; sogBalNoCyanB += pb; sogBalNoCyanCount += 1
+                                }
                             }
                         }
                     }
@@ -402,11 +413,17 @@ public enum ColorConstancy {
                                     geNoSkyR += erp; geNoSkyG += egp; geNoSkyB += ebp; geNoSkyCount += 1
                                     if !isWarmSubject {
                                         geNoSkyBalR += erp; geNoSkyBalG += egp; geNoSkyBalB += ebp; geNoSkyBalCount += 1
+                                        if !isPaleCyanWater {
+                                            geNoSkyBalNoCyanR += erp; geNoSkyBalNoCyanG += egp; geNoSkyBalNoCyanB += ebp; geNoSkyBalNoCyanCount += 1
+                                        }
                                     }
                                     if !isSkin && !fx.isSkin && !fy.isSkin {
                                         geR += erp; geG += egp; geB += ebp; geCount += 1
                                         if !isWarmSubject {
                                             geBalR += erp; geBalG += egp; geBalB += ebp; geBalCount += 1
+                                            if !isPaleCyanWater {
+                                                geBalNoCyanR += erp; geBalNoCyanG += egp; geBalNoCyanB += ebp; geBalNoCyanCount += 1
+                                            }
                                         }
                                     }
                                 }
@@ -491,7 +508,9 @@ public enum ColorConstancy {
         let effSoGB: Double
         let effSoGC: Int
         if trustSkinExclusion {
-            if useBalancedPool && (Double(sogBalCount) * invTotal >= 0.08) {
+            if hasCoolSky && (Double(sogBalNoCyanCount) * invTotal >= 0.08) {
+                effSoGR = sogBalNoCyanR; effSoGG = sogBalNoCyanG; effSoGB = sogBalNoCyanB; effSoGC = sogBalNoCyanCount
+            } else if useBalancedPool && (Double(sogBalCount) * invTotal >= 0.08) {
                 effSoGR = sogBalR; effSoGG = sogBalG; effSoGB = sogBalB; effSoGC = sogBalCount
             } else if hasFilteredSoG {
                 effSoGR = sogR; effSoGG = sogG; effSoGB = sogB; effSoGC = sogCount
@@ -501,7 +520,9 @@ public enum ColorConstancy {
                 effSoGR = sogAllR; effSoGG = sogAllG; effSoGB = sogAllB; effSoGC = sogAllCount
             }
         } else {
-            if useBalancedPool && (Double(sogNoSkyBalCount) * invTotal >= 0.08) {
+            if hasCoolSky && (Double(sogNoSkyBalNoCyanCount) * invTotal >= 0.08) {
+                effSoGR = sogNoSkyBalNoCyanR; effSoGG = sogNoSkyBalNoCyanG; effSoGB = sogNoSkyBalNoCyanB; effSoGC = sogNoSkyBalNoCyanCount
+            } else if useBalancedPool && (Double(sogNoSkyBalCount) * invTotal >= 0.08) {
                 effSoGR = sogNoSkyBalR; effSoGG = sogNoSkyBalG; effSoGB = sogNoSkyBalB; effSoGC = sogNoSkyBalCount
             } else if hasNoSkySoG {
                 effSoGR = sogNoSkyR; effSoGG = sogNoSkyG; effSoGB = sogNoSkyB; effSoGC = sogNoSkyCount
@@ -526,7 +547,9 @@ public enum ColorConstancy {
         let effGEB: Double
         let effGEC: Int
         if trustSkinExclusion {
-            if useBalancedPool && geBalCount >= 24 {
+            if hasCoolSky && geBalNoCyanCount >= 24 {
+                effGER = geBalNoCyanR; effGEG = geBalNoCyanG; effGEB = geBalNoCyanB; effGEC = geBalNoCyanCount
+            } else if useBalancedPool && geBalCount >= 24 {
                 effGER = geBalR; effGEG = geBalG; effGEB = geBalB; effGEC = geBalCount
             } else if hasFilteredGE {
                 effGER = geR; effGEG = geG; effGEB = geB; effGEC = geCount
@@ -536,7 +559,9 @@ public enum ColorConstancy {
                 effGER = geAllR; effGEG = geAllG; effGEB = geAllB; effGEC = geAllCount
             }
         } else {
-            if useBalancedPool && geNoSkyBalCount >= 24 {
+            if hasCoolSky && geNoSkyBalNoCyanCount >= 24 {
+                effGER = geNoSkyBalNoCyanR; effGEG = geNoSkyBalNoCyanG; effGEB = geNoSkyBalNoCyanB; effGEC = geNoSkyBalNoCyanCount
+            } else if useBalancedPool && geNoSkyBalCount >= 24 {
                 effGER = geNoSkyBalR; effGEG = geNoSkyBalG; effGEB = geNoSkyBalB; effGEC = geNoSkyBalCount
             } else if hasNoSkyGE {
                 effGER = geNoSkyR; effGEG = geNoSkyG; effGEB = geNoSkyB; effGEC = geNoSkyCount

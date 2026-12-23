@@ -601,6 +601,7 @@ public enum ClosedLoopSolver {
         var clipPenalty: Double = 0
         var crushPenalty: Double = 0
         var colorClipSum: Double = 0
+        var skinLSum: Double = 0, skinLWSum: Double = 0
         var subjLSum: Double = 0, subjWSum: Double = 0
         let strongGlobalShift = simd_length(target.targetNeutralShiftAB) > 0.010
 
@@ -620,10 +621,13 @@ public enum ClosedLoopSolver {
                         crushPenalty += un * un * 8.0
                     }
                     if target.subjectMinL > 0.0 {
-                        let w = max(px.skinWeight, px.subjectWeight)
-                        if w > 0.35 {
-                            subjLSum += Double(w * pred.L)
-                            subjWSum += Double(w)
+                        if px.skinWeight > 0.35 {
+                            skinLSum += Double(px.skinWeight * pred.L)
+                            skinLWSum += Double(px.skinWeight)
+                        }
+                        if px.subjectWeight > 0.35 {
+                            subjLSum += Double(px.subjectWeight * pred.L)
+                            subjWSum += Double(px.subjectWeight)
                         }
                     }
                 }
@@ -670,18 +674,24 @@ public enum ClosedLoopSolver {
             let eHi  = abs(Double(p95 - target.targetHighL))
             let eSh  = abs(Double(p25 - target.targetShadowL))
 
+            let wBlk = (p02 > target.targetBlackL) ? 3.2 : 1.8
             toneErr = 2.6 * eMid * eMid
                 + 2.4 * eWht * eWht
-                + 2.0 * eBlk * eBlk
+                + wBlk * eBlk * eBlk
                 + 1.3 * eHi * eHi
                 + 1.1 * eSh * eSh
                 + (clipPenalty + crushPenalty) * invN
 
-            if target.subjectMinL > 0.0 && subjWSum > 0.5 {
-                let subjL = Float(subjLSum / subjWSum)
-                let under = Double(max(0.0, target.subjectMinL - subjL))
-                let over = Double(max(0.0, subjL - target.subjectMaxL))
-                toneErr += 3.2 * (under * under + over * over)
+            if target.subjectMinL > 0.0 {
+                let useSkin = skinLWSum > 0.5
+                let allowSubjFallback = !target.protectSkin
+                if useSkin || (allowSubjFallback && subjWSum > 0.5) {
+                    let effWSum = useSkin ? skinLWSum : subjWSum
+                    let subjL = Float((useSkin ? skinLSum : subjLSum) / effWSum)
+                    let under = Double(max(0.0, target.subjectMinL - subjL))
+                    let over = Double(max(0.0, subjL - target.subjectMaxL))
+                    toneErr += 1.4 * (under * under + over * over)
+                }
             }
 
             deltaETerms += (eMid + eWht + eBlk + eHi + eSh) / 5.0
@@ -1030,6 +1040,7 @@ public enum ClosedLoopSolver {
         var clipPenalty: Double = 0
         var crushPenalty: Double = 0
         var outOfGamutCount = 0
+        var skinLSum: Double = 0, skinWSum: Double = 0
         var subjLSum: Double = 0, subjWSum: Double = 0
 
         for px in samples {
@@ -1048,10 +1059,13 @@ public enum ClosedLoopSolver {
                 outOfGamutCount += 1
             }
             if target.subjectMinL > 0.0 {
-                let w = max(px.skinWeight, px.subjectWeight)
-                if w > 0.35 {
-                    subjLSum += Double(w * pred.L)
-                    subjWSum += Double(w)
+                if px.skinWeight > 0.35 {
+                    skinLSum += Double(px.skinWeight * pred.L)
+                    skinWSum += Double(px.skinWeight)
+                }
+                if px.subjectWeight > 0.35 {
+                    subjLSum += Double(px.subjectWeight * pred.L)
+                    subjWSum += Double(px.subjectWeight)
                 }
             }
         }
@@ -1070,19 +1084,25 @@ public enum ClosedLoopSolver {
         let eHi  = abs(Double(p95 - target.targetHighL))
         let eSh  = abs(Double(p25 - target.targetShadowL))
 
+        let wBlk = (p02 > target.targetBlackL) ? 3.2 : 1.8
         var toneErr = 2.6 * eMid * eMid
             + 2.4 * eWht * eWht
-            + 2.0 * eBlk * eBlk
+            + wBlk * eBlk * eBlk
             + 1.3 * eHi * eHi
             + 1.1 * eSh * eSh
             + (clipPenalty + crushPenalty) * invN
             + 0.30 * (Double(outOfGamutCount) * invN)
 
-        if target.subjectMinL > 0.0 && subjWSum > 0.5 {
-            let subjL = Float(subjLSum / subjWSum)
-            let under = Double(max(0.0, target.subjectMinL - subjL))
-            let over = Double(max(0.0, subjL - target.subjectMaxL))
-            toneErr += 3.2 * (under * under + over * over)
+        if target.subjectMinL > 0.0 {
+            let useSkin = skinWSum > 0.5
+            let allowSubjFallback = !target.protectSkin
+            if useSkin || (allowSubjFallback && subjWSum > 0.5) {
+                let effWSum = useSkin ? skinWSum : subjWSum
+                let subjL = Float((useSkin ? skinLSum : subjLSum) / effWSum)
+                let under = Double(max(0.0, target.subjectMinL - subjL))
+                let over = Double(max(0.0, subjL - target.subjectMaxL))
+                toneErr += 1.4 * (under * under + over * over)
+            }
         }
 
         let regScale = 0.000018 * Double(target.contrastRegularization)

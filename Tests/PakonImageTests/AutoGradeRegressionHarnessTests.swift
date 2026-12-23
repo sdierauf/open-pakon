@@ -4,6 +4,7 @@ import Testing
 @testable import PakonImageAutoGrade
 @testable import PakonImageCore
 import PakonImageOutput
+import PakonImageVision
 import PakonProto
 import PakonSidecar
 
@@ -601,11 +602,18 @@ struct AutoGradeRegressionHarnessTests {
         return (boxes, orients)
     }
 
-    @Test func realRollABExporter() throws {
+    @Test func realRollABExporter() async throws {
         guard let outDirPath = ProcessInfo.processInfo.environment["PAKON_REAL_ROLL_AB_DIR"],
               !outDirPath.isEmpty else {
             return
         }
+
+        let useVision = ProcessInfo.processInfo.environment["PAKON_AB_VISION"] == "1"
+        let singleDiag = ProcessInfo.processInfo.environment["PAKON_AB_SINGLE_DIAG"] == "1"
+        let onlyRollsRaw = ProcessInfo.processInfo.environment["PAKON_AB_ONLY_ROLLS"] ?? ""
+        let onlyRolls: Set<String> = Set(
+            onlyRollsRaw.split(separator: ",").map { $0.trimmingCharacters(in: .whitespaces) }.filter { !$0.isEmpty }
+        )
 
         let fm = FileManager.default
         let outDirURL = URL(fileURLWithPath: outDirPath, isDirectory: true)
@@ -644,6 +652,9 @@ struct AutoGradeRegressionHarnessTests {
         let flavors: [AutoGrade.Flavor] = [.pakon, .nlp, .frontier]
 
         for roll in rolls {
+            if !onlyRolls.isEmpty && !onlyRolls.contains(roll.slug) {
+                continue
+            }
             guard fm.fileExists(atPath: roll.rawURL.path) else {
                 print("[realRollABExporter] Skipping missing roll \(roll.slug): \(roll.rawURL.path)")
                 continue
@@ -702,8 +713,13 @@ struct AutoGradeRegressionHarnessTests {
                     ? previewer.framePostPfdRpd(index: idx, size: "small", crop: crop, icePreview: false)
                     : nil
                 let stats = AutoGrade.analyze(image: unadj)
+                var sem: AutoGrade.SemanticFrameContext? = nil
+                if useVision {
+                    let hints = await VisionSemanticsAnalyzer.analyze(image: unadj)
+                    sem = AutoGrade.SemanticFrameContext.from(visionHints: hints)
+                }
                 statsByIndex.append((idx, stats))
-                rollInputs.append(AutoGrade.FrameInputV2(index: idx, stats: stats, image: unadj, semantic: nil, postPfdRpd: rpd))
+                rollInputs.append(AutoGrade.FrameInputV2(index: idx, stats: stats, image: unadj, semantic: sem, postPfdRpd: rpd))
             }
 
             var chosenIndices: [Int]
@@ -767,6 +783,35 @@ struct AutoGradeRegressionHarnessTests {
                     filmPhysics: filmPhysics
                 )
                 let solved = AutoGrade.solveV2(frames: rollInputs, options: opts)
+
+                if singleDiag {
+                    for idx in chosenIndices {
+                        let inp = rollInputs[idx]
+                        let sc = AutoGrade.analyzeScene(inp.stats, semantic: inp.semantic, image: inp.image)
+                        let cc = ColorConstancy.estimate(image: inp.image!, stats: inp.stats, semantic: inp.semantic)
+                        let singleOut = AutoGrade.solveV2(frames: [inp], options: opts).results[idx]!
+                        let fullOut = solved.results[idx]!
+                        let sR = singleOut.result
+                        let fR = fullOut.result
+                        let sem = inp.semantic
+                        print(String(format: "[DIAG %@ f%02d %@ %@] vision=%d faces=%d skin=%.3f subj=%.3f sky=%.3f backlit=%.2f lowKey=%.2f",
+                                     roll.slug, idx, engineRaw, flavor.rawValue, useVision ? 1 : 0,
+                                     sem?.faceCount ?? 0, sem?.skinFraction ?? 0, sem?.subjectFraction ?? 0, sem?.skyFraction ?? 0,
+                                     sc.backlitWeight, sc.lowKeyWeight))
+                        print(String(format: "  CC: logCast=(%+.4f,%+.4f,%+.4f) shCast=(%+.4f,%+.4f,%+.4f) shConf=%.2f wbConf=%.2f statsCast=(%+.4f,%+.4f,%+.4f) stConf=%.2f cct=%.0f",
+                                     cc.logCastR, cc.logCastG, cc.logCastB,
+                                     cc.shadowCast.x, cc.shadowCast.y, cc.shadowCast.z, cc.shadowConfidence, cc.confidence,
+                                     inp.stats.castR, inp.stats.castG, inp.stats.castB, inp.stats.wbConfidence, cc.cctKelvin))
+                        print(String(format: "  SINGLE: br=%+d con=%+d li=%+d dk=%+d wh=%+d bl=%+d sat=%+d RGB=(%+d,%+d,%+d) sh=(%+d,%+d,%+d) hi=(%+d,%+d,%+d)",
+                                     sR.brightness, sR.contrast, sR.lights, sR.darks, sR.whites, sR.blacks, sR.saturation,
+                                     sR.red, sR.green, sR.blue, sR.shadowRed, sR.shadowGreen, sR.shadowBlue,
+                                     sR.highlightRed, sR.highlightGreen, sR.highlightBlue))
+                        print(String(format: "  FULL  : br=%+d con=%+d li=%+d dk=%+d wh=%+d bl=%+d sat=%+d RGB=(%+d,%+d,%+d) sh=(%+d,%+d,%+d) hi=(%+d,%+d,%+d)",
+                                     fR.brightness, fR.contrast, fR.lights, fR.darks, fR.whites, fR.blacks, fR.saturation,
+                                     fR.red, fR.green, fR.blue, fR.shadowRed, fR.shadowGreen, fR.shadowBlue,
+                                     fR.highlightRed, fR.highlightGreen, fR.highlightBlue))
+                    }
+                }
 
                 for idx in chosenIndices {
                     guard let v2 = solved.results[idx] else { continue }
