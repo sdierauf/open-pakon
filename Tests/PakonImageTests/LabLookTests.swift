@@ -181,6 +181,57 @@ struct LabLookTests {
         #expect(carmencitaMid.2 > nlpMid.2)
     }
 
+    @Test("LabLookDNA pastel highlight chroma rolloff and golden skin hue shift behave cleanly")
+    func carmencitaHighlightRolloffAndSkinHueShift() {
+        let base = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0
+        )
+        let rolloff = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
+            highlightChromaRolloff: 0.22
+        )
+        let skinShift = LabLookDNA(
+            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
+            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
+            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
+            skinHueShiftRad: 0.045
+        )
+
+        // Bright highlight pastel rolloff compresses chroma while midtones and pure white stay pinned
+        let brightSky = (L: Float(88.0), a: Float(-8.0), b: Float(-18.0))
+        let midSky = (L: Float(50.0), a: Float(-8.0), b: Float(-18.0))
+        let pureWhite = (L: Float(100.0), a: Float(0.0), b: Float(0.0))
+        let brOut = rolloff.applyLab(brightSky)
+        let midOut = rolloff.applyLab(midSky)
+        let wOut = rolloff.applyLab(pureWhite)
+        #expect(hypotf(brOut.a, brOut.b) < hypotf(brightSky.a, brightSky.b) * 0.90)
+        #expect(abs(midOut.a - midSky.a) < 1e-4 && abs(midOut.b - midSky.b) < 1e-4)
+        #expect(wOut.L == 100.0 && wOut.a == 0.0 && wOut.b == 0.0)
+
+        // Skin hue shift rotates Fitzpatrick skin slightly golden (~+2.5 deg), leaves neutrals and saturated orange untouched
+        let skin = (L: Float(62.0), a: Float(16.0), b: Float(19.0))
+        let skinOut = skinShift.applyLab(skin)
+        let h0 = atan2f(skin.b, skin.a) * 180.0 / .pi
+        let h1 = atan2f(skinOut.b, skinOut.a) * 180.0 / .pi
+        #expect(h1 > h0 + 1.5 && h1 < h0 + 3.2)
+
+        let neutral = (L: Float(50.0), a: Float(0.0), b: Float(0.0))
+        let satOrange = (L: Float(62.0), a: Float(50.0), b: Float(60.0)) // C* > 62
+        #expect(skinShift.applyLab(neutral) == base.applyLab(neutral))
+        #expect(skinShift.applyLab(satOrange) == base.applyLab(satOrange))
+
+        // Verify FlavorProfile carries data-driven Carmencita knobs
+        let carm = AutoGrade.profile(for: .carmencita)
+        #expect(carm.maxBlacksLift == 10)
+        for fl in AutoGrade.Flavor.allCases where fl != .carmencita {
+            #expect(AutoGrade.profile(for: fl).maxBlacksLift == 0)
+        }
+    }
+
     @Test func adjustedTableAppliesLabLookDNAWithRealProfile() throws {
         let rpdURL = try TestFixtures.profile("rpd.pf")
 

@@ -22,6 +22,9 @@ frame_*.png
 /backups/
 scratch/
 
+# downloaded reference samples & local analysis (never commit)
+/samples/
+
 # OEM loader driver; only the PknLdr.hex extracted from it is committed
 # (see firmware/README.md)
 /firmware/*.sys

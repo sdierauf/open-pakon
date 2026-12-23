@@ -632,19 +632,7 @@ extension AutoGrade {
                 }
 
                 // Flavor-specific contrast bounds keeping film scans natural and preventing extreme contrast slams.
-                var flavorContrastRange: ClosedRange<Int32>
-                if effectiveGrey {
-                    flavorContrastRange = -60...240
-                } else {
-                    switch options.flavor {
-                    case .noritsu:    flavorContrastRange = -60...55
-                    case .ecn2:       flavorContrastRange = -60...50
-                    case .carmencita: flavorContrastRange = -50...65
-                    case .pakon:      flavorContrastRange = -50...70
-                    case .nlp:        flavorContrastRange = -45...40
-                    case .frontier:   flavorContrastRange = -30...110
-                    }
-                }
+                var flavorContrastRange: ClosedRange<Int32> = effectiveGrey ? -60...240 : p.contrastRange
                 var preferredContrast: Int32?
                 if effectiveGrey {
                     preferredContrast = nil
@@ -670,22 +658,21 @@ extension AutoGrade {
                     minSat = 0
                     maxSat = 1
                 } else {
-                    let flavorBaseC85: Float
+                    let flavorBaseC85: Float = p.baseC85
                     let flavorPrefSat: Int32
                     let flavorMaxSat: Int32
                     switch options.flavor {
                     case .frontier:
-                        flavorBaseC85 = 0.174; flavorPrefSat = 2
+                        flavorPrefSat = 2
                         flavorMaxSat = 2
                     case .pakon, .nlp, .carmencita:
-                        flavorBaseC85 = options.flavor == .nlp ? 0.158 : (options.flavor == .carmencita ? 0.160 : 0.158)
                         flavorPrefSat = s.c85 > 0.34 ? 1 : 2
                         flavorMaxSat = 2
                     case .noritsu:
-                        flavorBaseC85 = 0.142; flavorPrefSat = 1
+                        flavorPrefSat = 1
                         flavorMaxSat = 2
                     case .ecn2:
-                        flavorBaseC85 = 0.125; flavorPrefSat = 1
+                        flavorPrefSat = 1
                         flavorMaxSat = 1
                     }
                     let stockChromaAdj = Float(framePhysics.saturationPriorOffset * 0.025)
@@ -766,9 +753,11 @@ extension AutoGrade {
                 }
                 contrastRangeByFrame[f.index] = flavorContrastRange
 
-                // Separate true-black anchor (`blacks <= 0`) from lower-shadow detail (`darks`)
-                // so blacks stay grounded while jacket/hair texture stays open.
-                let colorBlacksUpper: Int32 = 0
+                // Separate true-black anchor (`blacks <= p.maxBlacksLift`, capped by `maxSafeShadowLift`)
+                // from lower-shadow detail (`darks`) so blacks stay grounded on noisy/thin negatives
+                // while open-toe flavors (e.g., Carmencita) can gently lift deep shadows on healthy rolls.
+                let maxDarkLift = min(120, framePhysics.maxSafeShadowLift)
+                let colorBlacksUpper: Int32 = min(max(p.maxBlacksLift, 0), min(30, maxDarkLift))
                 let colorDarksUpperBase: Int32
                 if sc.backlitWeight >= 0.45 && hasSkin {
                     colorDarksUpperBase = 45
@@ -777,13 +766,7 @@ extension AutoGrade {
                 } else {
                     colorDarksUpperBase = 25
                 }
-                let colorDarksLower: Int32
-                switch options.flavor {
-                case .nlp, .noritsu, .ecn2: colorDarksLower = -20
-                case .pakon, .carmencita:   colorDarksLower = -25
-                case .frontier:             colorDarksLower = -35
-                }
-                let maxDarkLift = min(120, framePhysics.maxSafeShadowLift)
+                let colorDarksLower: Int32 = p.darksLower
                 let colorDarksUpper = min(colorDarksUpperBase, maxDarkLift)
                 let greyDarksUpper = min(Int32(180), maxDarkLift)
                 let darksRange: ClosedRange<Int32> = effectiveGrey
@@ -882,19 +865,7 @@ extension AutoGrade {
         // 3.5. Stage 6.5 — Roll-Level Session Tone Consistency Pass
         if options.useSessionGraph && (scope == .all || scope == .toneOnly) {
             let indexToPos = Dictionary(uniqueKeysWithValues: frames.enumerated().map { ($0.element.index, $0.offset) })
-            let fallbackConRange: ClosedRange<Int32>
-            if effectiveGrey {
-                fallbackConRange = -60...240
-            } else {
-                switch options.flavor {
-                case .noritsu:    fallbackConRange = -60...55
-                case .ecn2:       fallbackConRange = -60...50
-                case .carmencita: fallbackConRange = -50...65
-                case .pakon:      fallbackConRange = -50...70
-                case .nlp:        fallbackConRange = -45...40
-                case .frontier:   fallbackConRange = -30...110
-                }
-            }
+            let fallbackConRange: ClosedRange<Int32> = effectiveGrey ? -60...240 : p.contrastRange
 
             for session in graph.sessions where session.frameIndices.count >= 2 {
                 let validIndices = session.frameIndices.filter { outResults[$0] != nil && indexToPos[$0] != nil }

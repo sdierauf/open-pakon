@@ -448,7 +448,7 @@ Weight
 | `.frontier` | `136` | `238` | `5.0` | `247` | `470` | `(+10, 0, -10)` | `(+4,0,-4)` / `(0,0,0)` | `-12 / -12 / 0 / -12` | `236` | `+42 / 175` | `2` | `0.48 / 0.30` |
 | `.noritsu` | `144` | `236` | `7.5` | `245` | `485` | `(+8, 0, -8)` | `(0,0,0)` / `(0,0,0)` | `-10 / +4 / -8 / 0` | `224` | `-5 / 130` | `1` | `0.42 / 0.23` |
 | `.nlp` | `143` | `231` | `5.0` | `239` | `475` | `(+8, 0, -8)` | `(0,0,0)` / `(0,0,0)` | `-16 / 0 / -18 / -4` | `218` | `-20 / 140` | `1` | `0.45 / 0.26` |
-| `.carmencita` | `145` | `236` | `6.0` | `245` | `490` | `(+14, 0, -14)` | `(+6,0,-6)` / `(+2,0,-2)` | `-10 / 0 / -6 / -4` | `228` | `+5 / 145` | `2` | `0.46 / 0.26` |
+| `.carmencita` | `144` | `232` | `9.0` | `242` | `490` | `(+14, 0, -14)` | `(+6,0,-6)` / `(+2,0,-2)` | `-10 / 0 / -10 / 0` | `218` | `0 / 135` | `2` | `0.46 / 0.26` |
 | `.ecn2` | `135` | `229` | `9.0` | `242` | `465` | `(+8, 0, -8)` | `(+8,0,-8)` / `(-6,0,+6)` | `-14 / +2 / -10 / 0` | `222` | `-5 / 125` | `1` | `0.44 / 0.25` |
 
 ---
@@ -506,7 +506,7 @@ Factor B (strong-warm unclamp):  strongWarmT = clamp((warmProj - 0.018) / 0.022,
 - **V3.6 Shadow Detail vs. True-Black Separation:**
   - `estPostY25` only pulls `s.y25` downward when `s.y02 > targetBlack + 4.0 && (s.y25 > 65.0 || s.y02 > targetBlack + 12.0)` (genuinely hazy/lifted shadows). On already-dark shadow frames (`!effectiveGrey && !isSlide && s.y25 in 12...55`), it preserves `s.y25` (and for `.nlp` when `bLK < 0.55`, applies `max(0, min(52, s.y25 + 6) - s.y25)` so it never shifts downward).
   - `colorBlacksUpper = 0` (`blacksRange = -85...0`).
-  - `colorDarksLower`: `.nlp`/`.noritsu`/`.ecn2` = `-20`, `.pakon`/`.carmencita` = `-25`, `.frontier` = `-35`.
+  - `colorDarksLower`: driven by `FlavorProfile.darksLower` (`.nlp`/`.noritsu`/`.ecn2`/`.carmencita` = `-20`, `.pakon` = `-25`, `.frontier` = `-35`); `colorBlacksUpper`: driven by `FlavorProfile.maxBlacksLift` (capped by `min(30, maxDarkLift)`; `.carmencita` = `10`, others = `0`).
   - `colorDarksUpperBase`: `45` (`backlitWeight >= 0.45 && hasSkin`), `20` (dark/backlit/low-key no-face for non-Frontier; `15` for `.frontier`), or `25` (standard), capped by `framePhysics.maxSafeShadowLift`.
 - **V3.6 Face-Only `subjectMinL`:** `hasFaces` requires `semantic.hasFaces == true && semantic.skinFraction >= 0.015`. `subjectMinL = 0.42` only when `hasFaces`; `0.0` otherwise (never lifts dark jackets, hair, or silhouettes via Vision's generic `subjectMask`).
 - **Contrast Prior Note:** V2 overrides `FlavorProfile.baseContrastBoost` with restrained RA-4 LUT `preferredContrast` targets (`.nlp/.noritsu/.ecn2: -10`, `.pakon/.carmencita: 0`, `.frontier: +25`), while `AutoGradeWarmStart` and `LabDirectorTools` still read `p.baseContrastBoost`.
@@ -568,7 +568,7 @@ Chromatic stages apply `blackSafe`/`paperSafe` edge tapers, zoned `shMask`/`midM
 | `.frontier` | `+0.06` | `-0.02` | `+0.12` | `0.000` | `(-0.7, -0.8)` | `(+0.5, +1.8)` | `(+0.1, +0.5)` | `+0.14` | `(+0.5, +0.8)` | `+0.06` | `0.20` | `0.15` |
 | `.noritsu` | `-0.18` | `+0.14` | `+0.14` | `+0.025` | `(+0.3, +0.5)` | `(+0.5, +0.7)` | `(+0.2, +0.3)` | `+0.06` | `(+1.1, +0.9)` | `-0.02` | `0.15` | `0.08` |
 | `.nlp` | `-0.14` | `-0.06` | `+0.24` | `+0.020` | `(0.0, 0.0)` | `(-0.2, 0.0)` | `(-0.2, -0.2)` | `+0.08` | `(+0.3, +0.4)` | `+0.01` | `0.16` | `0.10` |
-| `.carmencita` | `-0.12` | `+0.08` | `+0.20` | `+0.022` | `(+0.3, +0.8)` | `(+1.1, +2.2)` | `(+0.6, +1.4)` | `+0.09` | `(+0.9, +1.0)` | `+0.01` | `0.14` | `0.10` |
+| `.carmencita` | `-0.14` | `+0.10` | `+0.23` | `+0.022` | `(+0.1, +1.1)` | `(+0.4, +2.4)` | `(+0.5, +1.6)` | `+0.08` | `(+0.8, +1.0)` | `+0.01` | `0.14` | `0.10` | *(+ `highlightChromaRolloff: 0.22`, `skinHueShiftRad: 0.045`)*
 | `.ecn2Cinema` | `-0.16` | `+0.12` | `+0.24` | `+0.010` | `(-2.4, -3.0)` | `(+0.1, +0.3)` | `(+1.4, +2.4)` | `-0.05` | `(+0.6, +0.7)` | `-0.04` | `0.00` | `0.06` |
 
 ### `redPurityBoost` vs. Skin Hue Angles (`LabLookDNA.swift:109-156`)
@@ -639,7 +639,7 @@ Each of the 4 multi-scale passes optimizes the same parameter set (up to 2 inner
 | `.frontier` | `-30...110` | `+25` | `-35` | `0.174` | `2` | `-1...2` |
 | `.noritsu` | `-60...55` | `-10` | `-20` | `0.142` | `1` | `-1...2` |
 | `.nlp` | `-45...40` | `-10` | `-20` | `0.158` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
-| `.carmencita` | `-50...65` | `0` | `-25` | `0.160` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
+| `.carmencita` | `-50...65` | `0` | `-20` | `0.155` | `2` (`1` if `c85 > 0.34`) | `-1...2` |
 | `.ecn2` | `-60...50` | `-10` | `-20` | `0.125` | `1` | `-1...1` |
 | B&W (`effectiveGrey`) | `-60...240` | `nil` (free) | `-180` | `0.000` | `0` | `0...0` |
 

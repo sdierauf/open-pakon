@@ -19,6 +19,8 @@ public struct LabLookDNA: Sendable, Equatable {
     public let greenTwist: Float
     public let cyanSkyShift: Float
     public let redPurityBoost: Float
+    public let highlightChromaRolloff: Float
+    public let skinHueShiftRad: Float
 
     public init(
         contrast: Float,
@@ -36,7 +38,9 @@ public struct LabLookDNA: Sendable, Equatable {
         skinPeachB: Float,
         greenTwist: Float,
         cyanSkyShift: Float = 0.0,
-        redPurityBoost: Float = 0.0
+        redPurityBoost: Float = 0.0,
+        highlightChromaRolloff: Float = 0.0,
+        skinHueShiftRad: Float = 0.0
     ) {
         self.contrast = contrast
         self.toe = toe
@@ -54,6 +58,8 @@ public struct LabLookDNA: Sendable, Equatable {
         self.greenTwist = greenTwist
         self.cyanSkyShift = cyanSkyShift
         self.redPurityBoost = redPurityBoost
+        self.highlightChromaRolloff = highlightChromaRolloff
+        self.skinHueShiftRad = skinHueShiftRad
     }
 
     /// Strictly monotonic print-paper lightness curve mapping CIE `L*/100` in `[0, 1]` -> `[0, 1]`,
@@ -115,6 +121,15 @@ public struct LabLookDNA: Sendable, Equatable {
                 * Self.smoothstepRange(95.0, 78.0, rawL)
                 * Self.smoothstepRange(4.0, 14.0, c)
                 * Self.smoothstepRange(62.0, 38.0, c)
+            if skinHueShiftRad != 0.0 && skinW > 0.0 {
+                let theta = min(max(skinHueShiftRad, -0.15), 0.15) * skinW
+                let cs = cosf(theta)
+                let sn = sinf(theta)
+                let rotA = outA * cs - outB * sn
+                let rotB = outA * sn + outB * cs
+                outA = rotA
+                outB = rotB
+            }
             outA += skinPeachA * skinW
             outB += skinPeachB * skinW
         }
@@ -160,6 +175,14 @@ public struct LabLookDNA: Sendable, Equatable {
                 outA *= (1.0 + redPurityBoost * wRed)
                 outB *= (1.0 + redPurityBoost * 0.45 * wRed)
             }
+        }
+
+        // Pastel highlight chroma rolloff (softens bright skies, clouds, and overexposed highlights toward paper white).
+        if highlightChromaRolloff > 0.0 {
+            let hiChromaW = Self.smoothstepRange(72.0, 94.0, rawL)
+            let rolloff = 1.0 - min(highlightChromaRolloff, 0.60) * hiChromaW
+            outA *= rolloff
+            outB *= rolloff
         }
 
         let clampedA = min(max(outA, -128.0), 127.0)
@@ -286,10 +309,12 @@ public struct LabLookDNA: Sendable, Equatable {
             )
         case .carmencita:
             return LabLookDNA(
-                contrast: -0.12, toe: 0.08, shoulder: 0.20, midLift: 0.022,
-                shA: 0.3, shB: 0.8, midA: 1.1, midB: 2.2, hiA: 0.6, hiB: 1.4,
-                chromaScale: 0.09, skinPeachA: 0.9, skinPeachB: 1.0, greenTwist: 0.01,
-                cyanSkyShift: 0.14, redPurityBoost: 0.10
+                contrast: -0.14, toe: 0.10, shoulder: 0.23, midLift: 0.022,
+                shA: 0.1, shB: 1.1, midA: 0.4, midB: 2.4, hiA: 0.5, hiB: 1.6,
+                chromaScale: 0.08, skinPeachA: 0.8, skinPeachB: 1.0, greenTwist: 0.01,
+                cyanSkyShift: 0.14, redPurityBoost: 0.10,
+                highlightChromaRolloff: 0.22,
+                skinHueShiftRad: 0.045
             )
         case .ecn2Cinema:
             return LabLookDNA(

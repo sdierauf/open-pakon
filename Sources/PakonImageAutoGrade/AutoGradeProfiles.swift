@@ -25,6 +25,10 @@ extension AutoGrade {
         public let baseSaturation: Int32
         public let vividSaturationThreshold: Double
         public let mutedSaturationThreshold: Double
+        public let contrastRange: ClosedRange<Int32>
+        public let baseC85: Float
+        public let darksLower: Int32
+        public let maxBlacksLift: Int32
     }
 
     public static func profile(for flavor: Flavor) -> FlavorProfile {
@@ -48,7 +52,11 @@ extension AutoGrade {
                 maxContrast: 155.0,
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.44,
-                mutedSaturationThreshold: 0.27
+                mutedSaturationThreshold: 0.27,
+                contrastRange: -50...70,
+                baseC85: 0.158,
+                darksLower: -25,
+                maxBlacksLift: 0
             )
         case .frontier:
             return FlavorProfile(
@@ -69,7 +77,11 @@ extension AutoGrade {
                 maxContrast: 175.0,
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.48,
-                mutedSaturationThreshold: 0.30
+                mutedSaturationThreshold: 0.30,
+                contrastRange: -30...110,
+                baseC85: 0.174,
+                darksLower: -35,
+                maxBlacksLift: 0
             )
         case .noritsu:
             return FlavorProfile(
@@ -90,7 +102,11 @@ extension AutoGrade {
                 maxContrast: 130.0,
                 baseSaturation: 1,
                 vividSaturationThreshold: 0.42,
-                mutedSaturationThreshold: 0.23
+                mutedSaturationThreshold: 0.23,
+                contrastRange: -60...55,
+                baseC85: 0.142,
+                darksLower: -20,
+                maxBlacksLift: 0
             )
         case .nlp:
             return FlavorProfile(
@@ -111,28 +127,36 @@ extension AutoGrade {
                 maxContrast: 140.0,
                 baseSaturation: 1,
                 vividSaturationThreshold: 0.45,
-                mutedSaturationThreshold: 0.26
+                mutedSaturationThreshold: 0.26,
+                contrastRange: -45...40,
+                baseC85: 0.158,
+                darksLower: -20,
+                maxBlacksLift: 0
             )
         case .carmencita:
             return FlavorProfile(
-                targetMid: 145.0,
-                targetWhite: 236.0,
-                targetBlack: 6.0,
-                hiCeiling: 245.0,
+                targetMid: 144.0,
+                targetWhite: 232.0,
+                targetBlack: 9.0,
+                hiCeiling: 242.0,
                 brightGain: 490.0,
                 warmBias: (r: 14.0, g: 0.0, b: -14.0),
                 highlightBias: (r: 6.0, g: 0.0, b: -6.0),
                 shadowBias: (r: 2.0, g: 0.0, b: -2.0),
                 lightsBias: -10.0,
                 darksBias: 0.0,
-                whitesBias: -6.0,
-                blacksBias: -4.0,
-                targetSpan: 228.0,
-                baseContrastBoost: 5.0,
-                maxContrast: 145.0,
+                whitesBias: -10.0,
+                blacksBias: 0.0,
+                targetSpan: 218.0,
+                baseContrastBoost: 0.0,
+                maxContrast: 135.0,
                 baseSaturation: 2,
                 vividSaturationThreshold: 0.46,
-                mutedSaturationThreshold: 0.26
+                mutedSaturationThreshold: 0.26,
+                contrastRange: -50...65,
+                baseC85: 0.155,
+                darksLower: -20,
+                maxBlacksLift: 10
             )
         case .ecn2:
             return FlavorProfile(
@@ -153,7 +177,11 @@ extension AutoGrade {
                 maxContrast: 125.0,
                 baseSaturation: 1,
                 vividSaturationThreshold: 0.44,
-                mutedSaturationThreshold: 0.25
+                mutedSaturationThreshold: 0.25,
+                contrastRange: -60...50,
+                baseC85: 0.125,
+                darksLower: -20,
+                maxBlacksLift: 0
             )
         }
     }
