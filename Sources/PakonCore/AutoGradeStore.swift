@@ -188,7 +188,8 @@ public final class AutoGradeStore: ObservableObject {
         self.runtime = AutoGradeRuntimeState(tasteStore: tasteStore)
         self.services = services
         self.flavor = settings.resolvedAutoGradeFlavor
-        self.moodMode = settings.resolvedAutoGradeMoodMode
+        self.moodMode = .natural
+        self.scope = .all
         self.bwGrade = settings.resolvedAutoGradeBWGrade
         self.useVision = settings.autoGradeUseVision
         self.useLabDirector = settings.autoGradeUseLabDirector

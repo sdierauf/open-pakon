@@ -505,8 +505,6 @@ public struct AdjustView: View {
             guard roll.canAutoGrade else { return .ignored }
             roll.autoGradeSelectedFrames(
                 flavor: autoGrade.flavor,
-                scope: autoGrade.scope,
-                moodMode: autoGrade.moodMode,
                 bwGrade: autoGrade.bwGrade
             )
             return .handled

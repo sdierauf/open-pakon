@@ -349,8 +349,6 @@ private struct PakonCommands: Commands {
                 if app.space == .adjust {
                     roll.autoGradeSelectedFrames(
                         flavor: autoGrade.flavor,
-                        scope: autoGrade.scope,
-                        moodMode: autoGrade.moodMode,
                         bwGrade: autoGrade.bwGrade
                     )
                 }

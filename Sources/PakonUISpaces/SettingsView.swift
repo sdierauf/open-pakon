@@ -487,7 +487,6 @@ public struct SettingsView: View {
 
     private var autoGradeUnifiedCard: some View {
         let activeFlavor = AutoGrade.Flavor.fromStored(app.settings.autoGradeFlavor)
-        let activeMood = app.settings.resolvedAutoGradeMoodMode
         let activeBWGrade = app.settings.resolvedAutoGradeBWGrade
         let taste = autoGrade.learnedTasteSummary
 
@@ -569,25 +568,6 @@ public struct SettingsView: View {
                     isExpanded: $local.advancedAutoGradeExpanded
                 ) {
                     VStack(alignment: .leading, spacing: 10) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text("DEFAULT MOOD MODE")
-                                .font(.system(size: 10, weight: .bold, design: .monospaced))
-                                .foregroundColor(palette.muted)
-                            BrutalSegmentedControl(
-                                options: AutoGrade.MoodMode.uiCases.map { ($0, $0.displayName) },
-                                selection: Binding(
-                                    get: { AutoGrade.MoodMode.uiCases.contains(activeMood) ? activeMood : .natural },
-                                    set: { mood in
-                                        app.settings.autoGradeMoodMode = mood.rawValue
-                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
-                                        app.roll.setAutoGradeSettings(moodMode: mood, persist: false)
-                                        app.saveSettings()
-                                    }
-                                ),
-                                compact: true
-                            )
-                        }
-
                         VStack(alignment: .leading, spacing: 6) {
                             Text("DEFAULT B&W GRADE")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))

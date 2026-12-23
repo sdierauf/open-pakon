@@ -31,8 +31,6 @@ extension RollManager {
         let activeMood = moodMode ?? autoGrade.moodMode
         let activeBWGrade = bwGrade ?? autoGrade.bwGrade
         if autoGrade.flavor != activeFlavor { autoGrade.flavor = activeFlavor }
-        if autoGrade.scope != activeScope { autoGrade.scope = activeScope }
-        if autoGrade.moodMode != activeMood { autoGrade.moodMode = activeMood }
         if autoGrade.bwGrade != activeBWGrade { autoGrade.bwGrade = activeBWGrade }
 
         let useVision = autoGrade.useVision
@@ -342,9 +340,8 @@ extension RollManager {
 
                     let elapsedStr = String(format: "%.2fs", dt)
                     let lookLabel = (enableLabLookDNA && !isGrey && !isSlide) ? " · \(activeFlavor.displayName) DNA" : ""
-                    let scopeLabel = activeScope == .all ? "" : " · \(activeScope.displayName)"
                     let sessionLabel = sessionSummary.sessions.count > 1 ? " · \(sessionSummary.sessions.count) sessions" : ""
-                    self.autoGrade.statusText = "Graded \(rawResults.count) frame\(rawResults.count == 1 ? "" : "s")\(scopeLabel)\(lookLabel)\(sessionLabel) in \(elapsedStr)"
+                    self.autoGrade.statusText = "Graded \(rawResults.count) frame\(rawResults.count == 1 ? "" : "s")\(lookLabel)\(sessionLabel) in \(elapsedStr)"
                     AppLogger.shared.info(
                         String(
                             format: "autoGradeV2 solved %d frames in %.3fs (sessions=%d, vision=%@, batch=%@)",
@@ -544,7 +541,6 @@ extension RollManager {
                 baseAdjust: baseEdit.adjust,
                 isGrey: isGrey,
                 isSlide: isSlide,
-                activeFlavor: activeFlavor,
                 enableLabLookDNA: enableLabLookDNA
             )
             autoGrade.isGeneratingRingAround = false
@@ -885,7 +881,6 @@ extension RollManager {
                 if next != old {
                     if !firstStyleApplied {
                         if let flavor = directive.suggestedFlavor { autoGrade.flavor = flavor }
-                        if let mood = directive.suggestedMoodMode { autoGrade.moodMode = mood }
                         if let bw = directive.suggestedBWGrade { autoGrade.bwGrade = bw }
                         firstStyleApplied = true
                     }
@@ -1072,7 +1067,6 @@ extension RollManager {
                         }
                         if !alreadyAppliedStyle {
                             if let flavor = result.appliedDelta.suggestedFlavor { self.autoGrade.flavor = flavor }
-                            if let mood = result.appliedDelta.suggestedMoodMode { self.autoGrade.moodMode = mood }
                             if let bw = result.appliedDelta.suggestedBWGrade { self.autoGrade.bwGrade = bw }
                             didApplyStyle = true
                         }
@@ -2049,9 +2043,6 @@ extension RollManager {
         if let flavor = directive.suggestedFlavor {
             autoGrade.flavor = flavor
         }
-        if let mood = directive.suggestedMoodMode {
-            autoGrade.moodMode = mood
-        }
         if let bw = directive.suggestedBWGrade {
             autoGrade.bwGrade = bw
         }
@@ -2302,7 +2293,6 @@ extension RollManager {
         baseAdjust: Adjust,
         isGrey: Bool,
         isSlide: Bool = false,
-        activeFlavor: AutoGrade.Flavor,
         enableLabLookDNA: Bool
     ) -> [AutoGrade.RingAroundCandidate] {
         var out: [AutoGrade.RingAroundCandidate] = [
@@ -2345,20 +2335,6 @@ extension RollManager {
                     adjust: adj
                 ))
             }
-            out.append(AutoGrade.RingAroundCandidate(
-                title: "Neutral WB",
-                subtitle: "\(activeFlavor.displayName) · 100% neutral",
-                flavor: activeFlavor,
-                labLook: allowLabLook ? activeFlavor.labLookKind : .none,
-                adjust: baseAdjust
-            ))
-            out.append(AutoGrade.RingAroundCandidate(
-                title: "Preserve Mood",
-                subtitle: "\(activeFlavor.displayName) · ambient cast kept",
-                flavor: activeFlavor,
-                labLook: allowLabLook ? activeFlavor.labLookKind : .none,
-                adjust: baseAdjust
-            ))
         }
         return out
     }
@@ -2379,7 +2355,6 @@ extension RollManager {
                 baseAdjust: baseAdjust,
                 isGrey: isGrey,
                 isSlide: isSlide,
-                activeFlavor: activeFlavor,
                 enableLabLookDNA: enableLabLookDNA
             )
         }
@@ -2412,20 +2387,18 @@ extension RollManager {
                 ))
             }
         } else if isSlide {
-            for moodVariant in [AutoGrade.MoodMode.neutral, .natural, .preserveMood] {
-                let v2 = SlideAutoGrade.solve(
-                    stats: stats,
-                    moodMode: moodVariant,
-                    scope: .all,
-                    tasteBias: tasteBias
-                )
-                out.append(AutoGrade.RingAroundCandidate(
-                    title: "Slide · \(moodVariant.displayName)",
-                    subtitle: v2.diagnosis.summary,
-                    labLook: LabLookKind.none,
-                    adjust: adjustFromResult(v2.result, preserving: baseAdjust, labLook: .none)
-                ))
-            }
+            let v2 = SlideAutoGrade.solve(
+                stats: stats,
+                moodMode: activeMood,
+                scope: .all,
+                tasteBias: tasteBias
+            )
+            out.append(AutoGrade.RingAroundCandidate(
+                title: "Slide",
+                subtitle: v2.diagnosis.summary,
+                labLook: LabLookKind.none,
+                adjust: adjustFromResult(v2.result, preserving: baseAdjust, labLook: .none)
+            ))
             let input = AutoGrade.FrameInputV2(index: 0, stats: stats, image: image)
             for flavor in AutoGrade.Flavor.allCases {
                 let solved = AutoGrade.solveV2(
@@ -2463,41 +2436,16 @@ extension RollManager {
                         moodMode: activeMood,
                         useClosedLoop: true,
                         useSessionGraph: false,
-                        useLabLookDNA: false,
-                        tasteBias: tasteBias
-                    )
-                ).results[0]
-                let res = solved?.result ?? AutoGrade.Result()
-                // Never attach C-41 LabLookKind DNA to E-6 slide rolls.
-                let look: LabLookKind = .none
-                out.append(AutoGrade.RingAroundCandidate(
-                    title: flavor.displayName,
-                    subtitle: flavor.subtitle,
-                    flavor: flavor,
-                    labLook: look,
-                    adjust: adjustFromResult(res, preserving: baseAdjust, labLook: look)
-                ))
-            }
-
-            for moodVariant in [AutoGrade.MoodMode.neutral, .preserveMood] {
-                let solved = AutoGrade.solveV2(
-                    frames: [input],
-                    options: AutoGrade.SolveOptions(
-                        flavor: activeFlavor,
-                        isGrey: false,
-                        moodMode: moodVariant,
-                        useClosedLoop: true,
-                        useSessionGraph: false,
                         useLabLookDNA: enableLabLookDNA,
                         tasteBias: tasteBias
                     )
                 ).results[0]
                 let res = solved?.result ?? AutoGrade.Result()
-                let look: LabLookKind = enableLabLookDNA ? activeFlavor.labLookKind : .none
+                let look: LabLookKind = enableLabLookDNA ? flavor.labLookKind : .none
                 out.append(AutoGrade.RingAroundCandidate(
-                    title: moodVariant.displayName,
-                    subtitle: "\(activeFlavor.displayName) · \(moodVariant.displayName)",
-                    flavor: activeFlavor,
+                    title: flavor.displayName,
+                    subtitle: flavor.subtitle,
+                    flavor: flavor,
                     labLook: look,
                     adjust: adjustFromResult(res, preserving: baseAdjust, labLook: look)
                 ))

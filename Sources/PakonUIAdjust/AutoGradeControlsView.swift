@@ -76,7 +76,7 @@ public struct AutoGradeControlsView: View {
     }
 
     private var hasNonDefaultMode: Bool {
-        autoGrade.scope != .all || (!roll.film.isGrey && autoGrade.moodMode != .natural) || (roll.film.isGrey && autoGrade.bwGrade != .classic25)
+        roll.film.isGrey && autoGrade.bwGrade != .classic25
     }
 
     public var body: some View {
@@ -119,8 +119,6 @@ public struct AutoGradeControlsView: View {
                 Button {
                     roll.autoGradeSelectedFrames(
                         flavor: autoGrade.flavor,
-                        scope: autoGrade.scope,
-                        moodMode: autoGrade.moodMode,
                         bwGrade: autoGrade.bwGrade
                     )
                     onFocusCanvas()
@@ -183,25 +181,9 @@ public struct AutoGradeControlsView: View {
                         }
                         .disabled(selCount == 0 || roll.isBusy)
 
-                        Divider()
-
-                        Menu("Scope") {
-                            ForEach(AutoGrade.AutoGradeScope.uiCases) { scope in
-                                Button {
-                                    autoGrade.scope = scope
-                                    onFocusCanvas()
-                                } label: {
-                                    HStack {
-                                        Text(scope.displayName)
-                                        if autoGrade.scope == scope {
-                                            Image(systemName: "checkmark")
-                                        }
-                                    }
-                                }
-                            }
-                        }
-
                         if roll.film.isGrey {
+                            Divider()
+
                             Menu("B&W Paper Grade") {
                                 ForEach(BWGrade.allCases) { grade in
                                     Button {
@@ -211,22 +193,6 @@ public struct AutoGradeControlsView: View {
                                         HStack {
                                             Text(grade.displayName)
                                             if autoGrade.bwGrade == grade {
-                                                Image(systemName: "checkmark")
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        } else {
-                            Menu("Mood") {
-                                ForEach(AutoGrade.MoodMode.uiCases) { mood in
-                                    Button {
-                                        autoGrade.moodMode = mood
-                                        onFocusCanvas()
-                                    } label: {
-                                        HStack {
-                                            Text(mood.displayName)
-                                            if autoGrade.moodMode == mood {
                                                 Image(systemName: "checkmark")
                                             }
                                         }
@@ -288,10 +254,10 @@ public struct AutoGradeControlsView: View {
                     }
                 }
                 .fixedSize()
-                .help("More Auto Grade tools (Ring-Around, Lab Director, Auto-Orient, Scope, Mood, Anchor)")
+                .help("More Auto Grade tools (Ring-Around, Lab Director, Auto-Orient, Anchor)")
             }
 
-            // Compact active-mode chip only when non-default Scope/Mood/B&W Grade is active
+            // Compact active-mode chip only when a non-default B&W Paper Grade is active
             if hasNonDefaultMode {
                 HStack(spacing: 4) {
                     Text(nonDefaultModeLabel)
@@ -299,8 +265,6 @@ public struct AutoGradeControlsView: View {
                         .foregroundColor(palette.accentInk)
                         .lineLimit(1)
                     Button {
-                        autoGrade.scope = .all
-                        autoGrade.moodMode = .natural
                         autoGrade.bwGrade = .classic25
                         onFocusCanvas()
                     } label: {
@@ -311,8 +275,8 @@ public struct AutoGradeControlsView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset Auto Grade scope and mood to defaults")
-                    .help("Reset Scope and Mood back to defaults")
+                    .accessibilityLabel("Reset B&W paper grade to default")
+                    .help("Reset B&W paper grade back to default")
                 }
                 .padding(.leading, 6)
                 .padding(.trailing, 2)
@@ -336,11 +300,8 @@ public struct AutoGradeControlsView: View {
     }
 
     private var nonDefaultModeLabel: String {
-        var parts: [String] = []
-        if autoGrade.scope != .all { parts.append(autoGrade.scope.displayName) }
-        if !roll.film.isGrey && autoGrade.moodMode != .natural { parts.append(autoGrade.moodMode.displayName) }
-        if roll.film.isGrey && autoGrade.bwGrade != .classic25 { parts.append(autoGrade.bwGrade.displayName) }
-        return parts.joined(separator: " · ")
+        guard roll.film.isGrey && autoGrade.bwGrade != .classic25 else { return "" }
+        return autoGrade.bwGrade.displayName
     }
 }
 
