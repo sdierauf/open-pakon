@@ -24,7 +24,7 @@ extension RollManager {
 
     public func currentPreviewSignature() -> String {
         let boxStr = boxes.map { "\($0.r0),\($0.c0),\($0.r1),\($0.c1)" }.joined(separator: ";")
-        return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(export.rawBorders)|\(blackPoint)|\(boxStr)"
+        return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(rpdOutputCurve.rawValue)|\(useICE)|\(export.rawBorders)|\(blackPoint)|\(boxStr)"
     }
 
     var activePreviewerIfMatching: (any RollPreviewing)? {

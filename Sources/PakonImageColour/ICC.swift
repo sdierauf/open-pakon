@@ -380,6 +380,59 @@ public enum ICC {
         return built
     }
 
+    /// Applies saturation, `LabLookDNA`, and optional tone ICC links directly onto an sRGB-valued
+    /// base 3D LUT (e.g., `RpdLinearTable.shared`) without invoking `rpd.pf`.
+    public static func adjustedTableFromSrgbBase(
+        base: Table3D,
+        baseTag: String,
+        folder: URL,
+        saturation: Int32,
+        tone: Tone,
+        labLook: LabLookKind = .none
+    ) throws -> Table3D {
+        let s = min(max(saturation, -5), 5)
+        var steps: [String] = []
+        if let tp = tone.profileFilename { steps.append(tp) }
+        if s == 0 && steps.isEmpty && labLook == .none { return base }
+
+        let cacheKey = "adj_srgb_base_v1|\(baseTag)|\(folder.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        tableCacheLock.lock()
+        if let hit = adjustedTableCache.get(cacheKey) {
+            tableCacheLock.unlock()
+            return hit
+        }
+        tableCacheLock.unlock()
+
+        let links = try steps.map { try ICCLink.read(url: folder.appendingPathComponent($0)) }
+        let n = base.n
+        var data = [Float](repeating: 0, count: n * n * n * 3)
+        data.withUnsafeMutableBufferPointer { buf in
+            parallelRows(n) { rIdx in
+                for gIdx in 0..<n {
+                    for bIdx in 0..<n {
+                        let idx = 3 * ((rIdx * n + gIdx) * n + bIdx)
+                        let s0 = min(max(base.data[idx], 0), 1)
+                        let s1 = min(max(base.data[idx + 1], 0), 1)
+                        let s2 = min(max(base.data[idx + 2], 0), 1)
+                        var cur = srgbToLab((s0, s1, s2))
+                        if s != 0 { cur = applyLabColorPunch(cur, saturation: s) }
+                        if labLook != .none { cur = applyLabLookDNA(cur, kind: labLook) }
+                        for l in links { cur = l.apply(cur) }
+                        let out = labToSrgb(cur)
+                        buf[idx] = min(max(out.0, 0), 1)
+                        buf[idx + 1] = min(max(out.1, 0), 1)
+                        buf[idx + 2] = min(max(out.2, 0), 1)
+                    }
+                }
+            }
+        }
+        let built = Table3D(n: n, data: data)
+        tableCacheLock.lock()
+        adjustedTableCache.put(cacheKey, built)
+        tableCacheLock.unlock()
+        return built
+    }
+
     public static func unsharp(_ v: inout ImageF32, amount: Float) {
         let h = v.rows
         let w = v.cols

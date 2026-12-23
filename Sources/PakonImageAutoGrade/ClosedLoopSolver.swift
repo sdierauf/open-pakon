@@ -121,6 +121,8 @@ public enum ClosedLoopSolver {
         public var preferredContrast: Int32?
         /// Post-RPD `LabLookDNA` tone curve so the solver accounts for it instead of double-stacking contrast.
         public var labLook: LabLookKind
+        /// Output density-to-display transfer curve (`kodakRA4` vs `linearDensity`).
+        public var rpdOutputCurve: RpdOutputCurve = .kodakRA4
         /// Optional soft floor for face/subject Oklab `L` (activated when `> 0`).
         public var subjectMinL: Float = 0.0
         /// Soft ceiling for face/subject Oklab `L`.
@@ -160,6 +162,7 @@ public enum ClosedLoopSolver {
             maxToneDeltaFromInitial: Int32? = nil,
             preferredContrast: Int32? = nil,
             labLook: LabLookKind = .none,
+            rpdOutputCurve: RpdOutputCurve = .kodakRA4,
             subjectMinL: Float = 0.0,
             subjectMaxL: Float = 0.88,
             allowPostSatTonePolish: Bool = true
@@ -195,6 +198,7 @@ public enum ClosedLoopSolver {
             self.maxToneDeltaFromInitial = maxToneDeltaFromInitial
             self.preferredContrast = preferredContrast
             self.labLook = labLook
+            self.rpdOutputCurve = rpdOutputCurve
             self.subjectMinL = subjectMinL
             self.subjectMaxL = subjectMaxL
             self.allowPostSatTonePolish = allowPostSatTonePolish
@@ -462,17 +466,24 @@ public enum ClosedLoopSolver {
     private static let cachedRpdTable: Table3D? = try? ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
 
     /// Predicts the post-`Adjust` Oklab color of a sampled pixel using the exact `Colour.rpdUser`
-    /// and `Colour.applyZoneAdjust` math (plus the real `rpd.srgb52.u8` LUT when `sample.hasExactRpd` is true).
+    /// and `Colour.applyZoneAdjust` math (plus the real `rpd.srgb52.u8` LUT or `RpdLinearTable`
+    /// when `sample.hasExactRpd` is true).
     @inline(__always)
-    public static func predictOklab(_ sample: SamplePixel, adjust: Adjust, labLook: LabLookKind = .none) -> OklabColor {
-        predictOklabDetailed(sample, adjust: adjust, labLook: labLook).labSat
+    public static func predictOklab(
+        _ sample: SamplePixel,
+        adjust: Adjust,
+        labLook: LabLookKind = .none,
+        rpdOutputCurve: RpdOutputCurve = .kodakRA4
+    ) -> OklabColor {
+        predictOklabDetailed(sample, adjust: adjust, labLook: labLook, rpdOutputCurve: rpdOutputCurve).labSat
     }
 
     @inline(__always)
     private static func predictOklabDetailed(
         _ sample: SamplePixel,
         adjust: Adjust,
-        labLook: LabLookKind = .none
+        labLook: LabLookKind = .none,
+        rpdOutputCurve: RpdOutputCurve = .kodakRA4
     ) -> (labBase: OklabColor, labSat: OklabColor, linOverflow: Float, linUnderflow: Float) {
         let contrastSlope = adjust.contrastSlope
         let offsets = adjust.offsets
@@ -482,7 +493,8 @@ public enum ClosedLoopSolver {
         var clampedLin: SIMD3<Float>
         let linOverflow: Float
 
-        if sample.hasExactRpd, let tbl = Self.cachedRpdTable {
+        let activeTable: Table3D? = (rpdOutputCurve == .linearDensity) ? RpdLinearTable.shared : Self.cachedRpdTable
+        if sample.hasExactRpd, let tbl = activeTable {
             let s = tbl.lookup(rpdOut.0 / 4095.0, rpdOut.1 / 4095.0, rpdOut.2 / 4095.0)
             clampedLin = Oklab.srgbToLinear(SIMD3<Float>(
                 min(max(s.0, 0.0), 1.0),
@@ -491,7 +503,7 @@ public enum ClosedLoopSolver {
             ))
             let origMaxRpd = max(sample.rpd.0, max(sample.rpd.1, sample.rpd.2))
             let predMaxRpd = max(rpdOut.0, max(rpdOut.1, rpdOut.2))
-            let clipKnee: Float = 2300.0
+            let clipKnee: Float = (rpdOutputCurve == .linearDensity) ? 2650.0 : 2300.0
             if predMaxRpd > clipKnee {
                 if origMaxRpd < clipKnee {
                     linOverflow = (predMaxRpd - clipKnee) / 220.0
@@ -607,7 +619,7 @@ public enum ClosedLoopSolver {
 
         if optimizeTone || optimizeSat || evalSkin || optimizeWB || optimizeCrossover {
             for px in samples {
-                let detailed = predictOklabDetailed(px, adjust: adjust, labLook: target.labLook)
+                let detailed = predictOklabDetailed(px, adjust: adjust, labLook: target.labLook, rpdOutputCurve: target.rpdOutputCurve)
                 let pred = detailed.labBase
                 if optimizeTone {
                     lumas.append(pred.L)
@@ -930,7 +942,7 @@ public enum ClosedLoopSolver {
         baseLabs.reserveCapacity(samples.count)
         var nonSkyCount = 0
         for px in samples {
-            let det = predictOklabDetailed(px, adjust: baseAdjust, labLook: target.labLook)
+            let det = predictOklabDetailed(px, adjust: baseAdjust, labLook: target.labLook, rpdOutputCurve: target.rpdOutputCurve)
             let base = det.labBase
             let inc = base.L >= 0.12 && base.L <= 0.95 && px.skinWeight < 0.6 && px.skyWeight < 0.5
             let inGamut = Oklab.isInSrgbGamut(Oklab.oklabToLinear(base), epsilon: 0.015)
@@ -1044,7 +1056,7 @@ public enum ClosedLoopSolver {
         var subjLSum: Double = 0, subjWSum: Double = 0
 
         for px in samples {
-            let detailed = predictOklabDetailed(px, adjust: adjust, labLook: target.labLook)
+            let detailed = predictOklabDetailed(px, adjust: adjust, labLook: target.labLook, rpdOutputCurve: target.rpdOutputCurve)
             let pred = detailed.labSat
             lumas.append(pred.L)
             if detailed.linOverflow > 0.0 {

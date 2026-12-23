@@ -411,7 +411,9 @@ public enum RollEngine {
         film: FilmKind,
         redDensityScale: Double = 1.0
     ) throws -> ImageU8 {
-        let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+        let rpdTable = (env.rpdOutputCurve == .linearDensity)
+            ? RpdLinearTable.shared
+            : try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
         if film.isNegative {
             let eepromNegMatrix: Matrix3x10? = env.eepromDir.flatMap { dir in
                 let dec = EepromLayout.decode(EepromLayout.loadDir(dir))

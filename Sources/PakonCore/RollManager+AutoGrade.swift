@@ -62,6 +62,7 @@ extension RollManager {
             useClosedLoop: true,
             useSessionGraph: true,
             useLabLookDNA: enableLabLookDNA,
+            rpdOutputCurve: rpdOutputCurve,
             filmPhysics: AutoGrade.FilmPhysicsInput(
                 filmStockName: stock.displayName,
                 nominalISO: nominalISO,
@@ -529,6 +530,7 @@ extension RollManager {
         let activeFlavor = autoGrade.flavor
         let activeMood = autoGrade.moodMode
         let enableLabLookDNA = autoGrade.enableLabLookDNA
+        let activeRpdCurve = rpdOutputCurve
         let sessionGen = rollSessionGen
         let stock = resolvedStockIdentity()
         let tasteBias: AutoGrade.TasteBias? = autoGrade.personalTasteEnabled
@@ -572,6 +574,7 @@ extension RollManager {
                 activeFlavor: activeFlavor,
                 activeMood: activeMood,
                 enableLabLookDNA: enableLabLookDNA,
+                rpdOutputCurve: activeRpdCurve,
                 tasteBias: tasteBias
             )
 
@@ -2354,6 +2357,7 @@ extension RollManager {
         activeFlavor: AutoGrade.Flavor,
         activeMood: AutoGrade.MoodMode,
         enableLabLookDNA: Bool,
+        rpdOutputCurve: RpdOutputCurve = .kodakRA4,
         tasteBias: AutoGrade.TasteBias?
     ) -> [AutoGrade.RingAroundCandidate] {
         guard let stats else {
@@ -2417,6 +2421,7 @@ extension RollManager {
                         useClosedLoop: true,
                         useSessionGraph: false,
                         useLabLookDNA: false,
+                        rpdOutputCurve: rpdOutputCurve,
                         tasteBias: tasteBias
                     )
                 ).results[0]
@@ -2443,6 +2448,7 @@ extension RollManager {
                         useClosedLoop: true,
                         useSessionGraph: false,
                         useLabLookDNA: enableLabLookDNA,
+                        rpdOutputCurve: rpdOutputCurve,
                         tasteBias: tasteBias
                     )
                 ).results[0]
