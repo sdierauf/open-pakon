@@ -1551,5 +1551,190 @@ extension MetalEngine {
         if (outRgb[p + 2u] < 300) outRgb[p + 2u] = 300;
         if (u.writeDone != 0u) outDone[idx] = 0;
     }
+
+    // MARK: - CLAHE (L*-only 8x8 tile local contrast enhancement on sRGB U16)
+
+    struct ClaheUniforms {
+        uint w;
+        uint h;
+        float strength;
+        float clipLimit;
+    };
+
+    inline float claheSrgbToLin(float s) {
+        float v = clamp(s, 0.0f, 1.0f);
+        return (v <= 0.04045f) ? (v * (1.0f / 12.92f)) : pow((v + 0.055f) * (1.0f / 1.055f), 2.4f);
+    }
+
+    inline float claheLinToSrgb(float lin) {
+        float v = clamp(lin, 0.0f, 1.0f);
+        return (v <= 0.0031308f) ? (12.92f * v) : (1.055f * pow(v, 1.0f / 2.4f) - 0.055f);
+    }
+
+    inline float claheLabF(float t) {
+        return (t > 0.00885645168f) ? pow(t, 1.0f / 3.0f) : (7.787037037f * t + (16.0f / 116.0f));
+    }
+
+    inline float claheLabFInv(float t) {
+        const float thresh = 6.0f / 29.0f;
+        const float k = 3.0f * (6.0f / 29.0f) * (6.0f / 29.0f);
+        return (t > thresh) ? (t * t * t) : (k * (t - (4.0f / 29.0f)));
+    }
+
+    inline float claheLabLFromY(float y) {
+        return 116.0f * claheLabF(max(y, 0.0f)) - 16.0f;
+    }
+
+    inline float3 claheLinearSrgbToLab(float3 rgb) {
+        float x = (rgb.x * 0.4124564f + rgb.y * 0.3575761f + rgb.z * 0.1804375f) * (1.0f / 0.95047f);
+        float y =  rgb.x * 0.2126729f + rgb.y * 0.7151522f + rgb.z * 0.0721750f;
+        float z = (rgb.x * 0.0193339f + rgb.y * 0.1191920f + rgb.z * 0.9503041f) * (1.0f / 1.08883f);
+        float fx = claheLabF(max(x, 0.0f));
+        float fy = claheLabF(max(y, 0.0f));
+        float fz = claheLabF(max(z, 0.0f));
+        return float3(116.0f * fy - 16.0f, 500.0f * (fx - fy), 200.0f * (fy - fz));
+    }
+
+    inline float3 claheLabToLinearSrgb(float3 lab) {
+        float fy = (lab.x + 16.0f) * (1.0f / 116.0f);
+        float fx = fy + lab.y * (1.0f / 500.0f);
+        float fz = fy - lab.z * (1.0f / 200.0f);
+        float x = 0.95047f * claheLabFInv(fx);
+        float y = claheLabFInv(fy);
+        float z = 1.08883f * claheLabFInv(fz);
+        float r =  3.2404542f * x - 1.5371385f * y - 0.4985314f * z;
+        float g = -0.9692660f * x + 1.8760108f * y + 0.0415560f * z;
+        float b =  0.0556434f * x - 0.2040259f * y + 1.0572252f * z;
+        return clamp(float3(r, g, b), 0.0f, 1.0f);
+    }
+
+    kernel void claheHistKernel(
+        device const ushort* rgb [[buffer(0)]],
+        device uint* histograms [[buffer(1)]],
+        constant ClaheUniforms& u [[buffer(2)]],
+        uint2 tgPos [[threadgroup_position_in_grid]],
+        uint2 tid [[thread_position_in_threadgroup]])
+    {
+        threadgroup atomic_uint localHist[256];
+        uint lid = tid.y * 16u + tid.x;
+        atomic_store_explicit(&localHist[lid], 0u, memory_order_relaxed);
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint tsx = (u.w + 7u) / 8u;
+        uint tsy = (u.h + 7u) / 8u;
+        uint xStart = tgPos.x * tsx;
+        uint yStart = tgPos.y * tsy;
+        uint xEnd = min(xStart + tsx, u.w);
+        uint yEnd = min(yStart + tsy, u.h);
+        const float inv65535 = 1.0f / 65535.0f;
+
+        for (uint y = yStart + tid.y; y < yEnd; y += 16u) {
+            uint rowBase = y * u.w;
+            for (uint x = xStart + tid.x; x < xEnd; x += 16u) {
+                uint p = (rowBase + x) * 3u;
+                float r = claheSrgbToLin(float(rgb[p])      * inv65535);
+                float g = claheSrgbToLin(float(rgb[p + 1u]) * inv65535);
+                float b = claheSrgbToLin(float(rgb[p + 2u]) * inv65535);
+                float yLum = r * 0.2126729f + g * 0.7151522f + b * 0.0721750f;
+                float l = claheLabLFromY(yLum);
+                uint bin = uint(clamp(l * (255.0f / 100.0f), 0.0f, 255.0f));
+                atomic_fetch_add_explicit(&localHist[bin], 1u, memory_order_relaxed);
+            }
+        }
+        threadgroup_barrier(mem_flags::mem_threadgroup);
+
+        uint tileIdx = tgPos.y * 8u + tgPos.x;
+        histograms[tileIdx * 256u + lid] = atomic_load_explicit(&localHist[lid], memory_order_relaxed);
+    }
+
+    kernel void claheCdfKernel(
+        device const uint* histograms [[buffer(0)]],
+        device float* cdfs [[buffer(1)]],
+        constant ClaheUniforms& u [[buffer(2)]],
+        uint tileIdx [[thread_position_in_grid]])
+    {
+        if (tileIdx >= 64u) return;
+        uint offset = tileIdx * 256u;
+        uint total = 0u;
+        for (uint i = 0u; i < 256u; ++i) {
+            total += histograms[offset + i];
+        }
+        if (total == 0u) {
+            for (uint i = 0u; i < 256u; ++i) {
+                cdfs[offset + i] = float(i + 1u) * (1.0f / 256.0f);
+            }
+            return;
+        }
+        uint limit = max(1u, uint(u.clipLimit * float(total) * (1.0f / 256.0f)));
+        uint excess = 0u;
+        for (uint i = 0u; i < 256u; ++i) {
+            uint count = histograms[offset + i];
+            if (count > limit) {
+                excess += (count - limit);
+            }
+        }
+        uint inc = excess / 256u;
+        uint rem = excess % 256u;
+        uint run = 0u;
+        float invTotal = 1.0f / float(total);
+        for (uint i = 0u; i < 256u; ++i) {
+            uint count = min(histograms[offset + i], limit) + inc + (i < rem ? 1u : 0u);
+            run += count;
+            cdfs[offset + i] = float(run) * invTotal;
+        }
+    }
+
+    inline float claheSampleTileCdf(device const float* cdfs, uint tx, uint ty, uint bin, float bFrac) {
+        uint base = (ty * 8u + tx) * 256u;
+        float cPrev = (bin == 0u) ? 0.0f : cdfs[base + bin - 1u];
+        float cCurr = cdfs[base + bin];
+        return cPrev + (cCurr - cPrev) * bFrac;
+    }
+
+    kernel void claheApplyKernel(
+        device ushort* rgb [[buffer(0)]],
+        device const float* cdfs [[buffer(1)]],
+        constant ClaheUniforms& u [[buffer(2)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint p = (pos.y * u.w + pos.x) * 3u;
+        const float inv65535 = 1.0f / 65535.0f;
+        float3 lin = float3(
+            claheSrgbToLin(float(rgb[p])      * inv65535),
+            claheSrgbToLin(float(rgb[p + 1u]) * inv65535),
+            claheSrgbToLin(float(rgb[p + 2u]) * inv65535)
+        );
+        float3 lab = claheLinearSrgbToLab(lin);
+        float binF = clamp(lab.x * (256.0f / 100.0f), 0.0f, 256.0f);
+        uint bin = min(uint(binF), 255u);
+        float bFrac = binF - float(bin);
+
+        float txPos = (float(pos.x) / float(u.w)) * 8.0f - 0.5f;
+        float tyPos = (float(pos.y) / float(u.h)) * 8.0f - 0.5f;
+        float txFl = floor(txPos);
+        float tyFl = floor(tyPos);
+        float rx = txPos - txFl;
+        float ry = tyPos - tyFl;
+        float fx = rx * rx * (3.0f - 2.0f * rx);
+        float fy = ry * ry * (3.0f - 2.0f * ry);
+
+        uint x0 = uint(max(int(txFl), 0));
+        uint x1 = uint(min(int(txFl) + 1, 7));
+        uint y0 = uint(max(int(tyFl), 0));
+        uint y1 = uint(min(int(tyFl) + 1, 7));
+
+        float v00 = claheSampleTileCdf(cdfs, x0, y0, bin, bFrac);
+        float v10 = claheSampleTileCdf(cdfs, x1, y0, bin, bFrac);
+        float v01 = claheSampleTileCdf(cdfs, x0, y1, bin, bFrac);
+        float v11 = claheSampleTileCdf(cdfs, x1, y1, bin, bFrac);
+        float cdfL = mix(mix(v00, v10, fx), mix(v01, v11, fx), fy);
+        float lNew = clamp(mix(lab.x, cdfL * 100.0f, u.strength), 0.0f, 100.0f);
+
+        float3 linOut = claheLabToLinearSrgb(float3(lNew, lab.y, lab.z));
+        rgb[p]      = ushort(clamp(claheLinToSrgb(linOut.x) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgb[p + 1u] = ushort(clamp(claheLinToSrgb(linOut.y) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgb[p + 2u] = ushort(clamp(claheLinToSrgb(linOut.z) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+    }
     """#
 }

@@ -70,6 +70,7 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var brightness: Int32
     public var contrast: Int32
     public var sharpness: Int32
+    public var clahe: Int32
     public var saturation: Int32
     public var tone: Tone
     public var labLook: LabLookKind
@@ -91,6 +92,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         brightness: Int32 = 0,
         contrast: Int32 = 0,
         sharpness: Int32 = 0,
+        clahe: Int32 = 0,
         saturation: Int32 = 0,
         tone: Tone = .none,
         labLook: LabLookKind = .none,
@@ -111,6 +113,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.brightness = brightness
         self.contrast = contrast
         self.sharpness = sharpness
+        self.clahe = clahe
         self.saturation = saturation
         self.tone = tone
         self.labLook = labLook
@@ -127,7 +130,7 @@ public struct Adjust: Codable, Hashable, Sendable {
     }
 
     private enum CodingKeys: String, CodingKey {
-        case red, green, blue, brightness, contrast, sharpness, saturation, tone, labLook
+        case red, green, blue, brightness, contrast, sharpness, clahe, saturation, tone, labLook
         case lights, darks, whites, blacks
         case highlightRed, highlightGreen, highlightBlue
         case shadowRed, shadowGreen, shadowBlue
@@ -141,6 +144,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.brightness = (try? c.decodeIfPresent(Int32.self, forKey: .brightness)) ?? 0
         self.contrast = (try? c.decodeIfPresent(Int32.self, forKey: .contrast)) ?? 0
         self.sharpness = (try? c.decodeIfPresent(Int32.self, forKey: .sharpness)) ?? 0
+        self.clahe = (try? c.decodeIfPresent(Int32.self, forKey: .clahe)) ?? 0
         self.saturation = (try? c.decodeIfPresent(Int32.self, forKey: .saturation)) ?? 0
         self.tone = (try? c.decodeIfPresent(String.self, forKey: .tone)).flatMap(Tone.init(rawValue:)) ?? .none
         self.labLook = (try? c.decodeIfPresent(String.self, forKey: .labLook)).flatMap(LabLookKind.init(rawValue:)) ?? .none
@@ -165,6 +169,7 @@ public struct Adjust: Codable, Hashable, Sendable {
             brightness: c(brightness),
             contrast: c(contrast),
             sharpness: c(sharpness),
+            clahe: min(max(clahe, 0), 100),
             saturation: min(max(saturation, -5), 5),
             tone: tone,
             labLook: labLook,
@@ -214,5 +219,9 @@ public struct Adjust: Codable, Hashable, Sendable {
 
     public var sharpAmount: Float {
         sharpness != 0 ? Float(Double(sharpness) * 0.01) : 0.0
+    }
+
+    public var claheStrength: Float {
+        clahe > 0 ? min(max(Float(Double(clahe) * 0.01), 0.0), 1.0) : 0.0
     }
 }

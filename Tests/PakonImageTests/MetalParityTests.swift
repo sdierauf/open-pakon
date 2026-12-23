@@ -75,6 +75,7 @@ struct MetalParityTests {
     @Test("Swift and MSL uniform struct layouts stay synchronized")
     func uniformLayoutParity() throws {
         #expect(MemoryLayout<MetalEngine.UnsharpLutUniforms>.stride == 32)
+        #expect(MemoryLayout<MetalEngine.ClaheUniforms>.stride == 16)
         let shadersURL = TestFixtures.repoRoot.appendingPathComponent("Sources/PakonImageMetal/MetalShaders.swift")
         let src = try String(contentsOf: shadersURL, encoding: .utf8)
         for structName in [
@@ -88,6 +89,7 @@ struct MetalParityTests {
             "IceMaskUniforms",
             "IceDimUniforms",
             "IceRebuildUniforms",
+            "ClaheUniforms",
         ] {
             #expect(src.contains("struct \(structName)"), "Missing MSL struct \(structName)")
         }

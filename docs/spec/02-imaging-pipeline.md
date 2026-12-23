@@ -440,6 +440,7 @@ Inputs are clamped to `[-1000, +1000]` (saturation `[-5, +5]`). One TLX click = 
 | R/G/B + Brightness | `clamp(x + (channel + brightness) * 4096 / 4000, 0, 4095)` | 1 click = 25.6 RPD (~0.025 D) |
 | Unsharp Mask | `clamp(x + (sharpness * 0.01) * (x - blur(x)), 0, 4095)` | Separable 3×3 `[1/4, 1/2, 1/4]` blur (vertical then horizontal, edge-replicated) |
 | Saturation (`-5…+5`) | Perceptual Lab Vibrance + RA-4 dye density (`ICC.applyLabColorPunch`) | Smooth chroma-weighted boost with neutral gate, ~50° skin-tone protection, and Helmholtz–Kohlrausch `L*` darkening; linear desaturation for `< 0` |
+| Local Contrast / CLAHE (`0…100`) | L*-only 8×8 tile CLAHE (`CLAHE.apply`, default `20` = `0.20` on new `FrameEdit`) | Runs post-LUT on 16-bit sRGB across all engines (PSI 3, 3P, 2.4, Slide, B&W, Fallback); `clipLimit = strength * 2.5`, continuous piecewise-linear CDF with smoothstep bilinear tile blending; CPU + 3-kernel single-command-buffer Metal parity (`<= 2` LSB) |
 | B&W Tone | `warm_bw_ld0_1_4-5.pf`, `cold_bw.pf`, `sepia_ld0_9_22.pf` | Chained after saturation in Lab |
 
 Saturation and tone chains are applied as **delta corrections** (`base + (lab_to_srgb(chain(lab)) - lab_to_srgb(lab))`, D50 Bradford matrix) onto the 52³ input table (PSI 3 / Slide) or 33³ sRGB table (PSI 2.4), guaranteeing bit-exact identity when `saturation == 0 && tone == none`.

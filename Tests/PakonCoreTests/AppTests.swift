@@ -408,13 +408,16 @@ struct AppTests {
         #expect(snap.image.width >= 4 && snap.image.height > 0)
     }
 
-    @Test("FrameEdit defaults to Low sharpness (67) and preserves it in cleaned crops")
+    @Test("FrameEdit defaults to Low sharpness (67) and CLAHE (20) and preserves them in cleaned crops")
     @MainActor
     func frameEditDefaultSharpnessIsLow() throws {
         let edit = FrameEdit()
         #expect(edit.adjust.sharpness == 67)
         #expect(edit.adjust.cleaned?.sharpness == 67)
         #expect(edit.adjust.cleaned?.sharpAmount == 0.67)
+        #expect(edit.adjust.clahe == FrameEdit.defaultClahe)
+        #expect(edit.adjust.cleaned?.clahe == 20)
+        #expect(edit.adjust.cleaned?.claheStrength == 0.20)
 
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -424,6 +427,7 @@ struct AppTests {
         let crops = app.roll.makeFrameCrops(forAll: true)
         #expect(crops.count == 1)
         #expect(crops[0].adj?.sharpness == 67)
+        #expect(crops[0].adj?.clahe == 20)
     }
 
     @Test("Command-deselect updates primarySelectedFrameIndex")

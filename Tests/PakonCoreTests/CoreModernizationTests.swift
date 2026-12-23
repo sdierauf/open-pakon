@@ -105,10 +105,14 @@ struct CoreModernizationTests {
         #expect(b.adjust.whites == -500)
         AdjustFieldOps.nudge(.sharpness, by: -999, in: &b)
         #expect(b.adjust.sharpness == 0)
+        AdjustFieldOps.nudge(.clahe, by: 999, in: &b)
+        #expect(b.adjust.clahe == 100)
         let diffs = AdjustFieldOps.changedFields(from: a, to: b)
-        #expect(Set(diffs) == Set([.saturation, .whites, .sharpness]))
+        #expect(Set(diffs) == Set([.saturation, .whites, .sharpness, .clahe]))
         AdjustFieldOps.reset(.sharpness, in: &b)
         #expect(b.adjust.sharpness == FrameEdit.defaultSharpness)
+        AdjustFieldOps.reset(.clahe, in: &b)
+        #expect(b.adjust.clahe == FrameEdit.defaultClahe)
         AdjustFieldOps.reset(.saturation, in: &a)
         #expect(a.adjust.saturation == 0)
     }
@@ -1403,7 +1407,7 @@ struct CoreModernizationTests {
         #expect(decoded.frames[6] == FrameEdit())
 
         // Object with corrupt adjust field keeps valid orient/skip and defaults adjust
-        #expect(decoded.frames[7].adjust == Adjust(sharpness: FrameEdit.defaultSharpness))
+        #expect(decoded.frames[7].adjust == Adjust(sharpness: FrameEdit.defaultSharpness, clahe: FrameEdit.defaultClahe))
         #expect(decoded.frames[7].orient.rotate == 180)
         #expect(decoded.frames[7].skip == true)
 
@@ -1467,10 +1471,11 @@ struct CoreModernizationTests {
         #expect(f0.orient == Orient(rotate: 0, flipH: false, flipV: true))
         #expect(f0.skip == false)
 
-        // Frame 1: adjust object present with missing sharpness decodes sharpness as 0 (not defaultSharpness)
+        // Frame 1: adjust object present with missing sharpness/clahe decodes them as 0 (not workflow defaults)
         let f1 = decoded.frames[1]
         #expect(f1.adjust.red == 15)
         #expect(f1.adjust.sharpness == 0)
+        #expect(f1.adjust.clahe == 0)
         #expect(f1.orient == Orient())
         #expect(f1.skip == false)
 
@@ -1499,7 +1504,9 @@ struct CoreModernizationTests {
         let roundTripped = try JSONDecoder().decode(PersistedRollEdits.self, from: encoded)
         #expect(roundTripped == original)
         #expect(roundTripped.frames[0].adjust.sharpness == 0)
+        #expect(roundTripped.frames[0].adjust.clahe == 0)
         #expect(roundTripped.frames[1].adjust.sharpness == FrameEdit.defaultSharpness)
+        #expect(roundTripped.frames[1].adjust.clahe == FrameEdit.defaultClahe)
 
         // 4. loadPersistedEdits handles non-object and missing sections cleanly
         let dummyURL = URL(fileURLWithPath: "/tmp/dummy.raw")

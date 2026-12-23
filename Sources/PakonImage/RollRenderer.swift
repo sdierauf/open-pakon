@@ -367,6 +367,9 @@ final class RollRenderer {
             } else {
                 out = part
             }
+            if let cs = cleanedAdj?.claheStrength, cs > 0 {
+                CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
+            }
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
             }
@@ -407,6 +410,9 @@ final class RollRenderer {
                 if a.saturation != 0 || a.tone != .none || a.labLook != .none {
                     let tbl = try srgbTableFor(adj: a)
                     ICC.applySrgbTable(&pos, table: tbl, preferGPU: preferGPU)
+                }
+                if a.claheStrength > 0 {
+                    CLAHE.apply(&pos, strength: a.claheStrength, preferGPU: preferGPU)
                 }
             }
             let keepColour = (cleanedAdj?.tone ?? .none) != .none
@@ -473,6 +479,9 @@ final class RollRenderer {
             if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
                 let tbl = try srgbTableFor(adj: a)
                 ICC.applySrgbTable(&img, table: tbl, preferGPU: preferGPU)
+            }
+            if let cs = cleanedAdj?.claheStrength, cs > 0 {
+                CLAHE.apply(&img, strength: cs, preferGPU: preferGPU)
             }
             if blackPoint {
                 Output.autoBlackPointWithin(&img, inset: measureInset)
@@ -596,6 +605,9 @@ final class RollRenderer {
         var out = initialOut
         if psi3Ebp && !grey {
             _ = EBP.applyToSrgb16(&out, gamma: .auto(cap: PSI24.gammaCap))
+            if let cs = cleanedAdj?.claheStrength, cs > 0 {
+                CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
+            }
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
             }
@@ -603,6 +615,9 @@ final class RollRenderer {
                 return (.rgb(out), Self.u16ToU8Rounded(out))
             }
             return (.rgb(out), emptyU8)
+        }
+        if let cs = cleanedAdj?.claheStrength, cs > 0 {
+            CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
         }
         let keepColour = (cleanedAdj?.tone ?? .none) != Tone.none
         let pic: Picture16

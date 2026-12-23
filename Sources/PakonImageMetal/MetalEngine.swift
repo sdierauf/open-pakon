@@ -27,6 +27,9 @@ public final class MetalEngine {
         "iceLevel2TentKernel",
         "iceRebuildF32Kernel",
         "iceRebuildU16Kernel",
+        "claheHistKernel",
+        "claheCdfKernel",
+        "claheApplyKernel",
     ]
 
     public let device: MTLDevice
@@ -1327,6 +1330,101 @@ public final class MetalEngine {
         let ptr = dstBuf.contents().bindMemory(to: UInt16.self, capacity: count * 3)
         rgb.withUnsafeMutableBufferPointer { dst in
             _ = memcpy(dst.baseAddress!, ptr, byteCount)
+        }
+        return true
+    }
+
+    public struct ClaheUniforms {
+        public var w: UInt32
+        public var h: UInt32
+        public var strength: Float
+        public var clipLimit: Float
+
+        public init(w: UInt32, h: UInt32, strength: Float, clipLimit: Float) {
+            self.w = w
+            self.h = h
+            self.strength = strength
+            self.clipLimit = clipLimit
+        }
+    }
+
+    public func applyClahe(_ img: inout ImageU16, strength: Float) -> Bool {
+        let w = img.cols
+        let h = img.rows
+        let count = w * h
+        let n3 = count * 3
+        let u16Bytes = n3 * 2
+        guard strength > 0, w > 0, h > 0, img.channels == 3, img.data.count == n3,
+              let histPSO = pso("claheHistKernel"),
+              let cdfPSO = pso("claheCdfKernel"),
+              let applyPSO = pso("claheApplyKernel"),
+              let imgBuf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
+              let histBuf = acquireBuffer(minLength: 64 * 256 * 4, privateStorage: true),
+              let cdfBuf = acquireBuffer(minLength: 64 * 256 * 4, privateStorage: true),
+              let cb = queue.makeCommandBuffer(),
+              let enc = cb.makeComputeCommandEncoder() else {
+            Self.logFallbackOnce("applyClahe: resource allocation or PSO unavailable")
+            return false
+        }
+        defer {
+            releaseBuffer(imgBuf, privateStorage: false)
+            releaseBuffer(histBuf, privateStorage: true)
+            releaseBuffer(cdfBuf, privateStorage: true)
+        }
+
+        img.data.withUnsafeBytes { raw in
+            _ = memcpy(imgBuf.contents(), raw.baseAddress!, u16Bytes)
+        }
+
+        let clampedStrength = min(max(strength, 0.0), 1.0)
+        var uni = ClaheUniforms(
+            w: UInt32(w),
+            h: UInt32(h),
+            strength: clampedStrength,
+            clipLimit: clampedStrength * 2.5
+        )
+
+        // Pass 1: 8x8 tile histograms in threadgroup shared memory
+        enc.setComputePipelineState(histPSO)
+        enc.setBuffer(imgBuf, offset: 0, index: 0)
+        enc.setBuffer(histBuf, offset: 0, index: 1)
+        enc.setBytes(&uni, length: MemoryLayout<ClaheUniforms>.stride, index: 2)
+        enc.dispatchThreadgroups(
+            MTLSize(width: 8, height: 8, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
+        )
+
+        // Pass 2: 64 clipped tile CDFs
+        enc.setComputePipelineState(cdfPSO)
+        enc.setBuffer(histBuf, offset: 0, index: 0)
+        enc.setBuffer(cdfBuf, offset: 0, index: 1)
+        enc.setBytes(&uni, length: MemoryLayout<ClaheUniforms>.stride, index: 2)
+        enc.dispatchThreads(
+            MTLSize(width: 64, height: 1, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 64, height: 1, depth: 1)
+        )
+
+        // Pass 3: smoothstep bilinear continuous-CDF L*-only remap
+        enc.setComputePipelineState(applyPSO)
+        enc.setBuffer(imgBuf, offset: 0, index: 0)
+        enc.setBuffer(cdfBuf, offset: 0, index: 1)
+        enc.setBytes(&uni, length: MemoryLayout<ClaheUniforms>.stride, index: 2)
+        enc.dispatchThreads(
+            MTLSize(width: w, height: h, depth: 1),
+            threadsPerThreadgroup: MTLSize(width: 16, height: 16, depth: 1)
+        )
+
+        enc.endEncoding()
+        cb.commit()
+        cb.waitUntilCompleted()
+        guard cb.status == .completed else {
+            Self.logFallbackOnce("applyClahe: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            return false
+        }
+
+        let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
+        img.data.withUnsafeMutableBufferPointer { dst in
+            _ = memcpy(dst.baseAddress!, ptr, u16Bytes)
         }
         return true
     }

@@ -311,6 +311,17 @@ extension AdjustView {
                                 negativeTint: palette.muted
                             )
                             bipolarFieldSlider(
+                                title: "LOCAL CONTRAST",
+                                shortcut: nil,
+                                field: .clahe,
+                                range: 0...100,
+                                step: 1,
+                                scaleToInternal: 1,
+                                nudgeInternalDelta: 5,
+                                isBipolar: false,
+                                tint: palette.ink
+                            )
+                            bipolarFieldSlider(
                                 title: "SATURATION",
                                 shortcut: "h/y",
                                 field: .saturation,

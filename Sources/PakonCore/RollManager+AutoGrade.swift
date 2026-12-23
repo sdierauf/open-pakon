@@ -2475,6 +2475,7 @@ extension RollManager {
             brightness: clamp500(grade.brightness),
             contrast: clamp500(grade.contrast),
             sharpness: base.sharpness,
+            clahe: base.clahe,
             saturation: clampSat(grade.saturation),
             tone: toneOverride ?? base.tone,
             labLook: labLook,

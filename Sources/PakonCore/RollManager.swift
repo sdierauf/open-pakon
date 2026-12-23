@@ -11,12 +11,13 @@ import PakonSidecar
 
 public struct FrameEdit: Codable, Equatable, Sendable {
     public static let defaultSharpness: Int32 = 67
+    public static let defaultClahe: Int32 = 20
 
     public var adjust: Adjust
     public var orient: Orient
     public var skip: Bool
 
-    public init(adjust: Adjust = Adjust(sharpness: FrameEdit.defaultSharpness), orient: Orient = Orient(), skip: Bool = false) {
+    public init(adjust: Adjust = Adjust(sharpness: FrameEdit.defaultSharpness, clahe: FrameEdit.defaultClahe), orient: Orient = Orient(), skip: Bool = false) {
         self.adjust = adjust
         self.orient = orient
         self.skip = skip
@@ -28,7 +29,7 @@ public struct FrameEdit: Codable, Equatable, Sendable {
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        self.adjust = (try? c.decodeIfPresent(Adjust.self, forKey: .adjust)) ?? Adjust(sharpness: FrameEdit.defaultSharpness)
+        self.adjust = (try? c.decodeIfPresent(Adjust.self, forKey: .adjust)) ?? Adjust(sharpness: FrameEdit.defaultSharpness, clahe: FrameEdit.defaultClahe)
         self.orient = (try? c.decodeIfPresent(Orient.self, forKey: .orient)) ?? Orient()
         self.skip = (try? c.decodeIfPresent(Bool.self, forKey: .skip)) ?? false
     }
@@ -249,6 +250,7 @@ public enum AdjustField: String, CaseIterable, Sendable {
     case whites
     case blacks
     case contrast
+    case clahe
     case saturation
     case sharpness
 }
@@ -1107,6 +1109,7 @@ public final class RollManager: ObservableObject {
             hasher.combine(e.adjust.lights); hasher.combine(e.adjust.darks)
             hasher.combine(e.adjust.whites); hasher.combine(e.adjust.blacks)
             hasher.combine(e.adjust.sharpness)
+            hasher.combine(e.adjust.clahe)
             hasher.combine(e.adjust.highlightRed); hasher.combine(e.adjust.highlightGreen); hasher.combine(e.adjust.highlightBlue)
             hasher.combine(e.adjust.shadowRed); hasher.combine(e.adjust.shadowGreen); hasher.combine(e.adjust.shadowBlue)
         }
@@ -1332,7 +1335,7 @@ public final class RollManager: ObservableObject {
             next.adjust.shadowRed = min(max(grade.shadowRed, -500), 500)
             next.adjust.shadowGreen = min(max(grade.shadowGreen, -500), 500)
             next.adjust.shadowBlue = min(max(grade.shadowBlue, -500), 500)
-            // Preserve sharpness, tone, orient, and skip untouched.
+            // Preserve sharpness, clahe, tone, orient, and skip untouched.
             if next != old {
                 edits[idx] = next
                 editsChanged = true

@@ -132,7 +132,7 @@ public enum LabDirector {
         out.darks = addClamped(out.darks, directive.darksDelta, range: DirectorDeltaLimits.appliedStandard)
         out.whites = addClamped(out.whites, directive.whitesDelta, range: DirectorDeltaLimits.appliedEndpoint)
         out.blacks = addClamped(out.blacks, directive.blacksDelta, range: DirectorDeltaLimits.appliedEndpoint)
-        // Sharpness, tone, and labLook are intentionally preserved.
+        // Sharpness, clahe, tone, and labLook are intentionally preserved.
         return out
     }
 

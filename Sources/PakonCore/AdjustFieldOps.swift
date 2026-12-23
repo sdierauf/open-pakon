@@ -12,13 +12,19 @@ public enum AdjustFieldOps {
             return -500...500
         case .saturation:
             return -5...5
+        case .clahe:
+            return 0...100
         case .sharpness:
             return 0...200
         }
     }
 
     public static func defaultValue(for field: AdjustField) -> Int {
-        field == .sharpness ? Int(FrameEdit.defaultSharpness) : 0
+        switch field {
+        case .sharpness: return Int(FrameEdit.defaultSharpness)
+        case .clahe: return Int(FrameEdit.defaultClahe)
+        default: return 0
+        }
     }
 
     public static func clamp(_ value: Int32, for field: AdjustField) -> Int32 {
@@ -43,6 +49,7 @@ public enum AdjustFieldOps {
         case .whites: return Int(edit.adjust.whites)
         case .blacks: return Int(edit.adjust.blacks)
         case .contrast: return Int(edit.adjust.contrast)
+        case .clahe: return Int(edit.adjust.clahe)
         case .saturation: return Int(edit.adjust.saturation)
         case .sharpness: return Int(edit.adjust.sharpness)
         }
@@ -66,6 +73,7 @@ public enum AdjustFieldOps {
         case .whites: edit.adjust.whites = clamped
         case .blacks: edit.adjust.blacks = clamped
         case .contrast: edit.adjust.contrast = clamped
+        case .clahe: edit.adjust.clahe = clamped
         case .saturation: edit.adjust.saturation = clamped
         case .sharpness: edit.adjust.sharpness = clamped
         }
