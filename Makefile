@@ -1,10 +1,18 @@
 VERSION ?= 0.1.0
-CONFIG  ?= fast
+CONFIG  ?= release
 APP     := dist/macos/Pakon.app
+
+# If `make release run` or `make debug run` is invoked, keep `run`/`install`
+# aligned with that requested build config instead of rebuilding with the default.
+ifneq ($(filter release,$(MAKECMDGOALS)),)
+CONFIG := release
+else ifneq ($(filter debug,$(MAKECMDGOALS)),)
+CONFIG := debug
+endif
 
 .PHONY: build release debug run install test test-unit test-ui test-e2e test-release clean help
 
-## Build optimized Pakon.app bundle (default: fast incremental -O)
+## Build Pakon.app bundle (default: release; override with CONFIG=debug|fast)
 build:
 	@PAKON_BUILD_CONFIG="$(CONFIG)" packaging/macos/build.sh "$(VERSION)"
 
@@ -12,7 +20,7 @@ build:
 release:
 	@PAKON_BUILD_CONFIG=release packaging/macos/build.sh "$(VERSION)"
 
-## Build unoptimized debug Pakon.app bundle
+## Build unoptimized debug Pakon.app bundle (for agents / local debugging)
 debug:
 	@PAKON_BUILD_CONFIG=debug packaging/macos/build.sh "$(VERSION)"
 
@@ -52,9 +60,9 @@ clean:
 
 help:
 	@echo "Targets:"
-	@echo "  make               Build dist/macos/Pakon.app (VERSION=$(VERSION), CONFIG=$(CONFIG); fast incremental -O)"
+	@echo "  make               Build dist/macos/Pakon.app (VERSION=$(VERSION), CONFIG=$(CONFIG))"
 	@echo "  make release       Build full WMO release dist/macos/Pakon.app"
-	@echo "  make debug         Build unoptimized debug dist/macos/Pakon.app"
+	@echo "  make debug         Build unoptimized debug dist/macos/Pakon.app (for agents / debugging)"
 	@echo "  make run           Build and launch Pakon.app"
 	@echo "  make install       Build and copy Pakon.app to /Applications"
 	@echo "  make test          Run all 8 Swift test targets (debug)"
