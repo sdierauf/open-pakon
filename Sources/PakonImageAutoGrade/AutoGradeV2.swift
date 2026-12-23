@@ -763,7 +763,23 @@ extension AutoGrade {
                 // from lower-shadow detail (`darks`) so blacks stay grounded on noisy/thin negatives
                 // while open-toe flavors (e.g., Carmencita) can gently lift deep shadows on healthy rolls.
                 let maxDarkLift = min(120, framePhysics.maxSafeShadowLift)
-                let colorBlacksUpper: Int32 = min(max(p.maxBlacksLift, 0), min(30, maxDarkLift))
+                var colorBlacksUpper: Int32 = min(max(p.maxBlacksLift, 0), min(30, maxDarkLift))
+                // Density-aware (evShift) highlight/shadow adaptation for open-toe flavors (e.g., Carmencita):
+                // - Dense/overexposed frames (ev > +0.35): let midtones breathe and soften highlight shoulder.
+                // - Thin/underexposed frames (ev < -0.35): hold blacks firmer and damp chroma grain.
+                if p.maxBlacksLift > 0 && !effectiveGrey && !options.isSlide {
+                    if ev > 0.35 {
+                        let denseT = Float(min(max((ev - 0.35) / 1.15, 0.0), 1.0))
+                        midL = min(0.88, midL + 0.018 * denseT)
+                        whtL = max(midL + 0.08, whtL - 0.012 * denseT)
+                        hiL = max(midL + 0.05, hiL - 0.010 * denseT)
+                    } else if ev < -0.35 {
+                        let thinT = Float(min(max((-ev - 0.35) / 1.15, 0.0), 1.0))
+                        blkL = max(0.03, blkL - 0.022 * thinT)
+                        colorBlacksUpper = Int32((Float(colorBlacksUpper) * (1.0 - thinT)).rounded())
+                        baseC85 = max(0.10, baseC85 * (1.0 - 0.08 * thinT))
+                    }
+                }
                 let colorDarksUpperBase: Int32
                 if sc.backlitWeight >= 0.45 && hasSkin {
                     colorDarksUpperBase = 45

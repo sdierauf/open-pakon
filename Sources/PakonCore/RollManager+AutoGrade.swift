@@ -686,6 +686,9 @@ extension RollManager {
                 next.adjust.tone = BWZoneSystem.recommendedTone(for: bwGrade)
             }
             next.adjust.labLook = (autoGrade.enableLabLookDNA && !isGrey && !isSlide) ? candidate.adjust.labLook : .none
+            if !isGrey && !isSlide {
+                next.adjust.clahe = min(max(candidate.adjust.clahe, 0), 100)
+            }
             if next != old {
                 edits[idx] = next
                 editsChanged = true
@@ -2241,6 +2244,9 @@ extension RollManager {
                     next.adjust.tone = BWZoneSystem.recommendedTone(for: bwGrade)
                 }
                 next.adjust.labLook = (enableLabLookDNA && !isGrey && !isSlide) ? v2.labLook : .none
+                if !isGrey && !isSlide {
+                    next.adjust.clahe = AutoGrade.profile(for: autoGrade.flavor).recommendedClahe
+                }
 
             case .colorOnly:
                 next.adjust.red = Self.clamp500(grade.red)
@@ -2447,7 +2453,12 @@ extension RollManager {
                     subtitle: flavor.subtitle,
                     flavor: flavor,
                     labLook: look,
-                    adjust: adjustFromResult(res, preserving: baseAdjust, labLook: look)
+                    adjust: adjustFromResult(
+                        res,
+                        preserving: baseAdjust,
+                        labLook: look,
+                        claheOverride: AutoGrade.profile(for: flavor).recommendedClahe
+                    )
                 ))
             }
         }
@@ -2466,7 +2477,8 @@ extension RollManager {
         _ grade: AutoGrade.Result,
         preserving base: Adjust,
         labLook: LabLookKind,
-        toneOverride: Tone? = nil
+        toneOverride: Tone? = nil,
+        claheOverride: Int32? = nil
     ) -> Adjust {
         Adjust(
             red: clamp500(grade.red),
@@ -2475,7 +2487,7 @@ extension RollManager {
             brightness: clamp500(grade.brightness),
             contrast: clamp500(grade.contrast),
             sharpness: base.sharpness,
-            clahe: base.clahe,
+            clahe: claheOverride ?? base.clahe,
             saturation: clampSat(grade.saturation),
             tone: toneOverride ?? base.tone,
             labLook: labLook,

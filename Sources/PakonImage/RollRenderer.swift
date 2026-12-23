@@ -414,6 +414,9 @@ final class RollRenderer {
                 if a.claheStrength > 0 {
                     CLAHE.apply(&pos, strength: a.claheStrength, preferGPU: preferGPU)
                 }
+                if let denoise = LabLookDNA.preset(for: a.labLook)?.shadowChromaDenoise, denoise > 0 {
+                    ChromaDenoise.apply(&pos, strength: denoise)
+                }
             }
             let keepColour = (cleanedAdj?.tone ?? .none) != .none
             let pic: Picture16
@@ -482,6 +485,10 @@ final class RollRenderer {
             }
             if let cs = cleanedAdj?.claheStrength, cs > 0 {
                 CLAHE.apply(&img, strength: cs, preferGPU: preferGPU)
+            }
+            if let look = cleanedAdj?.labLook,
+               let denoise = LabLookDNA.preset(for: look)?.shadowChromaDenoise, denoise > 0 {
+                ChromaDenoise.apply(&img, strength: denoise)
             }
             if blackPoint {
                 Output.autoBlackPointWithin(&img, inset: measureInset)
@@ -608,6 +615,10 @@ final class RollRenderer {
             if let cs = cleanedAdj?.claheStrength, cs > 0 {
                 CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
             }
+            if let look = cleanedAdj?.labLook,
+               let denoise = LabLookDNA.preset(for: look)?.shadowChromaDenoise, denoise > 0 {
+                ChromaDenoise.apply(&out, strength: denoise)
+            }
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
             }
@@ -618,6 +629,10 @@ final class RollRenderer {
         }
         if let cs = cleanedAdj?.claheStrength, cs > 0 {
             CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
+        }
+        if let look = cleanedAdj?.labLook,
+           let denoise = LabLookDNA.preset(for: look)?.shadowChromaDenoise, denoise > 0 {
+            ChromaDenoise.apply(&out, strength: denoise)
         }
         let keepColour = (cleanedAdj?.tone ?? .none) != Tone.none
         let pic: Picture16

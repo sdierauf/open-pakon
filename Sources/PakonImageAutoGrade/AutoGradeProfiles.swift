@@ -29,6 +29,7 @@ extension AutoGrade {
         public let baseC85: Float
         public let darksLower: Int32
         public let maxBlacksLift: Int32
+        public let recommendedClahe: Int32
     }
 
     public static func profile(for flavor: Flavor) -> FlavorProfile {
@@ -56,7 +57,8 @@ extension AutoGrade {
                 contrastRange: -50...70,
                 baseC85: 0.158,
                 darksLower: -25,
-                maxBlacksLift: 0
+                maxBlacksLift: 0,
+                recommendedClahe: 20
             )
         case .frontier:
             return FlavorProfile(
@@ -81,7 +83,8 @@ extension AutoGrade {
                 contrastRange: -30...110,
                 baseC85: 0.174,
                 darksLower: -35,
-                maxBlacksLift: 0
+                maxBlacksLift: 0,
+                recommendedClahe: 26
             )
         case .noritsu:
             return FlavorProfile(
@@ -106,7 +109,8 @@ extension AutoGrade {
                 contrastRange: -60...55,
                 baseC85: 0.142,
                 darksLower: -20,
-                maxBlacksLift: 0
+                maxBlacksLift: 0,
+                recommendedClahe: 12
             )
         case .nlp:
             return FlavorProfile(
@@ -131,7 +135,8 @@ extension AutoGrade {
                 contrastRange: -50...25,
                 baseC85: 0.158,
                 darksLower: -5,
-                maxBlacksLift: 0
+                maxBlacksLift: 0,
+                recommendedClahe: 16
             )
         case .carmencita:
             return FlavorProfile(
@@ -156,7 +161,8 @@ extension AutoGrade {
                 contrastRange: -50...65,
                 baseC85: 0.155,
                 darksLower: -20,
-                maxBlacksLift: 10
+                maxBlacksLift: 10,
+                recommendedClahe: 8
             )
         case .ecn2:
             return FlavorProfile(
@@ -181,7 +187,8 @@ extension AutoGrade {
                 contrastRange: -60...50,
                 baseC85: 0.125,
                 darksLower: -20,
-                maxBlacksLift: 0
+                maxBlacksLift: 0,
+                recommendedClahe: 10
             )
         }
     }

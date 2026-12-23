@@ -22,6 +22,7 @@ public struct LabLookDNA: Sendable, Equatable {
     public let highlightChromaRolloff: Float
     public let skinHueShiftRad: Float
     public let blackPin: Float
+    public let shadowChromaDenoise: Float
 
     public init(
         contrast: Float,
@@ -42,7 +43,8 @@ public struct LabLookDNA: Sendable, Equatable {
         redPurityBoost: Float = 0.0,
         highlightChromaRolloff: Float = 0.0,
         skinHueShiftRad: Float = 0.0,
-        blackPin: Float = 0.0
+        blackPin: Float = 0.0,
+        shadowChromaDenoise: Float = 0.0
     ) {
         self.contrast = contrast
         self.toe = toe
@@ -63,6 +65,7 @@ public struct LabLookDNA: Sendable, Equatable {
         self.highlightChromaRolloff = highlightChromaRolloff
         self.skinHueShiftRad = skinHueShiftRad
         self.blackPin = blackPin
+        self.shadowChromaDenoise = shadowChromaDenoise
     }
 
     /// Strictly monotonic print-paper lightness curve mapping CIE `L*/100` in `[0, 1]` -> `[0, 1]`,
@@ -295,7 +298,8 @@ public struct LabLookDNA: Sendable, Equatable {
                 contrast: 0.06, toe: -0.02, shoulder: 0.12, midLift: 0.000,
                 shA: -0.7, shB: -0.8, midA: 0.5, midB: 1.8, hiA: 0.1, hiB: 0.5,
                 chromaScale: 0.14, skinPeachA: 0.5, skinPeachB: 0.8, greenTwist: 0.06,
-                cyanSkyShift: 0.20, redPurityBoost: 0.15
+                cyanSkyShift: 0.20, redPurityBoost: 0.15,
+                shadowChromaDenoise: 0.35
             )
         case .noritsu:
             return LabLookDNA(
@@ -318,7 +322,9 @@ public struct LabLookDNA: Sendable, Equatable {
                 chromaScale: 0.08, skinPeachA: 0.8, skinPeachB: 1.0, greenTwist: 0.01,
                 cyanSkyShift: 0.14, redPurityBoost: 0.10,
                 highlightChromaRolloff: 0.22,
-                skinHueShiftRad: 0.045
+                skinHueShiftRad: 0.045,
+                blackPin: 0.45,
+                shadowChromaDenoise: 0.45
             )
         case .ecn2Cinema:
             return LabLookDNA(

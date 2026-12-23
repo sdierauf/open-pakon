@@ -227,9 +227,83 @@ struct LabLookTests {
         // Verify FlavorProfile carries data-driven Carmencita knobs
         let carm = AutoGrade.profile(for: .carmencita)
         #expect(carm.maxBlacksLift == 10)
+        #expect(carm.recommendedClahe == 8)
+        #expect(AutoGrade.profile(for: .frontier).recommendedClahe > carm.recommendedClahe)
+        #expect(AutoGrade.profile(for: .pakon).recommendedClahe == 20)
         for fl in AutoGrade.Flavor.allCases where fl != .carmencita {
             #expect(AutoGrade.profile(for: fl).maxBlacksLift == 0)
         }
+
+        // Verify Carmencita blackPin stays strictly monotonic with deep anchor
+        let carmDNA = LabLookDNA.preset(for: .carmencita)!
+        #expect(carmDNA.blackPin == 0.45)
+        #expect(carmDNA.shadowChromaDenoise > 0.0)
+        var prevL: Float = -1.0
+        for step in 0...200 {
+            let t = Float(step) / 200.0
+            let y = carmDNA.applyToneL(t)
+            #expect(y.isFinite && y >= 0.0 && y <= 1.0 && y > prevL)
+            prevL = y
+        }
+    }
+
+    @Test("ChromaDenoise reduces shadow chroma grain while preserving luminance and sharp edges")
+    func chromaDenoisePreservesLumaAndEdges() {
+        let rows = 16, cols = 16
+        var img = ImageU16(rows: rows, cols: cols, channels: 3)
+        // Checkerboard chroma noise in shadows at constant luma (Y ~ 0.18)
+        let baseY: Double = 0.18 * 65535.0
+        for y in 0..<rows {
+            for x in 0..<cols {
+                let sign: Double = ((x + y) % 2 == 0) ? 1.0 : -1.0
+                let cr = sign * 2800.0
+                let cb = -sign * 2200.0
+                let r = baseY + cr
+                let b = baseY + cb
+                let g = (baseY - 0.2126 * r - 0.0722 * b) / 0.7152
+                let off = (y * cols + x) * 3
+                img.data[off] = UInt16(min(max(r.rounded(), 0), 65535))
+                img.data[off + 1] = UInt16(min(max(g.rounded(), 0), 65535))
+                img.data[off + 2] = UInt16(min(max(b.rounded(), 0), 65535))
+            }
+        }
+
+        // strength <= 0 is an exact no-op
+        var noop = img
+        ChromaDenoise.apply(&noop, strength: 0.0)
+        #expect(noop == img)
+
+        // Denoising reduces chroma variance in shadows while keeping luminance unchanged
+        var denoised = img
+        ChromaDenoise.apply(&denoised, strength: 0.65)
+        func stats(_ im: ImageU16) -> (maxLumaErr: Double, chromaVar: Double) {
+            var maxErr = 0.0
+            var cSum = 0.0
+            var cSq = 0.0
+            let n = im.rows * im.cols
+            for i in 0..<n {
+                let p = i * 3
+                let r = Double(im.data[p]) / 65535.0
+                let g = Double(im.data[p + 1]) / 65535.0
+                let b = Double(im.data[p + 2]) / 65535.0
+                let yv = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                maxErr = max(maxErr, abs(yv - 0.18))
+                let cr = r - yv
+                cSum += cr
+                cSq += cr * cr
+            }
+            let mean = cSum / Double(n)
+            return (maxErr, cSq / Double(n) - mean * mean)
+        }
+        let sBefore = stats(img)
+        let sAfter = stats(denoised)
+        #expect(sAfter.maxLumaErr < 1e-3, "Expected strict luminance preservation, got \(sAfter.maxLumaErr)")
+        #expect(sAfter.chromaVar < sBefore.chromaVar * 0.55, "Expected shadow chroma noise reduction")
+
+        // Tiny image guard (< 3x3) is a safe no-op
+        var tiny = ImageU16(rows: 2, cols: 2, channels: 3, data: [UInt16](repeating: 10000, count: 12))
+        ChromaDenoise.apply(&tiny, strength: 1.0)
+        #expect(tiny.data.allSatisfy { $0 == 10000 })
     }
 
     @Test func adjustedTableAppliesLabLookDNAWithRealProfile() throws {
