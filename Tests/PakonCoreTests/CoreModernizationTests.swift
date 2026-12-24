@@ -2540,4 +2540,277 @@ struct CoreModernizationTests {
         #expect(await waitUntil { roll.frameEdits[3].orient.rotate == 90 && roll.autoGrade.runtime.hasAutoOrientedBox(box3.id) })
         #expect(roll.frameEdits[0].orient.rotate == 0)
     }
+
+    @MainActor
+    @Test("Auto-orient persists across relaunch, respects legacy sidecars, and never overwrites in-flight manual rotations")
+    func autoOrientPersistsAcrossReloadAndRespectsManualRotations() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-auto-orient-persist")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = root.appendingPathComponent("previous_scan.raw")
+        try Data([0, 1, 2, 3]).write(to: rawURL)
+        let dummyRibbon = root.appendingPathComponent("ribbon.bin")
+        let dummyPreview = root.appendingPathComponent("preview.png")
+        let meta = RollMeta(
+            ribbon: dummyRibbon,
+            rows: 400,
+            cols: 64,
+            previewRows: 100,
+            previewCols: 16,
+            preview: dummyPreview
+        )
+
+        func waitUntil(_ condition: @MainActor () -> Bool, timeout: TimeInterval = 5.0) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 15_000_000)
+            }
+            return condition()
+        }
+
+        let rotateServices = AutoGradeServices(
+            autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(
+                quarterTurnsCW: 1,
+                confidence: 0.95,
+                reason: "Mock upright"
+            ))
+        )
+
+        // 1. Session 1: auto-orient rotates frame 0 to 90°, user manually rotates it back to 0°, and quits.
+        do {
+            let sidecarStore = SidecarStore()
+            let roll = RollManager(
+                paths: paths,
+                settingsStore: SettingsStore(paths: paths),
+                sidecarStore: sidecarStore,
+                autoGradeServices: rotateServices
+            )
+            let box0 = FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)
+            let box1 = FrameBox(r0: 70, c0: 0, r1: 134, c1: 64)
+            roll.applyMockState(
+                openedURL: rawURL,
+                meta: meta,
+                previewStripImage: nil,
+                boxes: [box0, box1],
+                frameEdits: [FrameEdit(), FrameEdit(orient: Orient(rotate: 180))],
+                adjustImages: [:]
+            )
+            roll.previewer = FakeRollPreviewer()
+            roll.setAutoGradeSettings(autoOrientOnAdjust: true, persist: false)
+            roll.autoOrientFramesOnEnterAdjust()
+            #expect(await waitUntil { roll.frameEdits[0].orient.rotate == 90 && roll.autoGrade.runtime.hasAutoOrientedBox(box0.id) })
+
+            // User manually rotates frame 0 back to 0°
+            roll.selectedFrameIndices = [0]
+            roll.applyEditToSelection { $0.orient.rotate = 0 }
+            #expect(roll.frameEdits[0].orient.rotate == 0)
+            #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+            let snap = sidecarStore.readSnapshot(for: rawURL)
+            let saved = try #require(RollManager.loadPersistedEdits(from: snap))
+            #expect(saved.frames[0].orient.rotate == 0)
+            #expect(saved.frames[1].orient.rotate == 180)
+            #expect(saved.autoOrientedFrames == [true, true])
+
+            // Frame undo preserves auto-oriented box state
+            roll.addDefaultBox()
+            #expect(roll.boxes.count == 3)
+            roll.undoFrames()
+            #expect(roll.boxes.count == 2)
+            #expect(roll.autoGrade.runtime.hasAutoOrientedBox(box0.id))
+        }
+
+        // 2. Session 2 (fresh RollManager & new FrameBox UUIDs): reload previous scan and enter Adjust.
+        //    Manual rotation back to 0° MUST NOT be undone; only a newly added frame is auto-oriented.
+        do {
+            let sidecarStore = SidecarStore()
+            let snap = sidecarStore.readSnapshot(for: rawURL)
+            let loaded = try #require(RollManager.loadPersistedEdits(from: snap))
+
+            let roll2 = RollManager(
+                paths: paths,
+                settingsStore: SettingsStore(paths: paths),
+                sidecarStore: sidecarStore,
+                autoGradeServices: rotateServices
+            )
+            let freshBox0 = FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)
+            let freshBox1 = FrameBox(r0: 70, c0: 0, r1: 134, c1: 64)
+            roll2.applyMockState(
+                openedURL: rawURL,
+                meta: meta,
+                previewStripImage: nil,
+                boxes: [freshBox0, freshBox1],
+                frameEdits: [],
+                adjustImages: [:]
+            )
+            roll2.restoreEditsAfterPrescan(loaded)
+            roll2.previewer = FakeRollPreviewer()
+            roll2.setAutoGradeSettings(autoOrientOnAdjust: true, persist: false)
+
+            roll2.autoOrientFramesOnEnterAdjust()
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            #expect(roll2.frameEdits[0].orient.rotate == 0)
+            #expect(roll2.frameEdits[1].orient.rotate == 180)
+            #expect(roll2.autoGrade.runtime.hasAutoOrientedBox(freshBox0.id))
+            #expect(roll2.autoGrade.runtime.hasAutoOrientedBox(freshBox1.id))
+
+            // Adding a brand-new box still auto-orients only the new box
+            let newBox2 = FrameBox(r0: 140, c0: 0, r1: 204, c1: 64)
+            roll2.boxes.append(newBox2)
+            roll2.frameEdits.append(FrameEdit())
+            roll2.autoOrientFramesOnEnterAdjust()
+            #expect(await waitUntil { roll2.frameEdits[2].orient.rotate == 90 && roll2.autoGrade.runtime.hasAutoOrientedBox(newBox2.id) })
+            #expect(roll2.frameEdits[0].orient.rotate == 0)
+            #expect(roll2.frameEdits[1].orient.rotate == 180)
+        }
+
+        // 3. Legacy sidecar (no autoOrientedFrames field): reloading must not undo manual 0° orientation.
+        do {
+            let legacyJSON = """
+            {
+              "colorEngine": "psi3",
+              "colourLock": false,
+              "anchorBlackPoint": false,
+              "frames": [
+                { "orient": { "rotate": 0, "flipH": false, "flipV": false }, "skip": false },
+                { "orient": { "rotate": 270, "flipH": false, "flipV": false }, "skip": false }
+              ]
+            }
+            """
+            let legacyEdits = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(legacyJSON.utf8))
+            #expect(legacyEdits.autoOrientedFrames == nil)
+
+            let roll3 = RollManager(
+                paths: paths,
+                settingsStore: SettingsStore(paths: paths),
+                autoGradeServices: rotateServices
+            )
+            let box0 = FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)
+            let box1 = FrameBox(r0: 70, c0: 0, r1: 134, c1: 64)
+            roll3.boxes = [box0, box1]
+            roll3.restoreEditsAfterPrescan(legacyEdits)
+            roll3.previewer = FakeRollPreviewer()
+            roll3.setAutoGradeSettings(autoOrientOnAdjust: true, persist: false)
+
+            roll3.autoOrientFramesOnEnterAdjust()
+            try? await Task.sleep(nanoseconds: 80_000_000)
+            #expect(roll3.frameEdits[0].orient.rotate == 0)
+            #expect(roll3.frameEdits[1].orient.rotate == 270)
+        }
+
+        // 4. All-upright pass still persists autoOrientedFrames to sidecar so reload does not re-check.
+        do {
+            let uprightRaw = root.appendingPathComponent("upright_scan.raw")
+            try Data([4, 5, 6, 7]).write(to: uprightRaw)
+            let sidecarStore = SidecarStore()
+            let uprightServices = AutoGradeServices(
+                autoOrienter: MockAutoOrienter(suggestion: AutoOrientSuggestion(
+                    quarterTurnsCW: 0,
+                    confidence: 0.9,
+                    reason: "Already upright"
+                ))
+            )
+            let roll4 = RollManager(
+                paths: paths,
+                settingsStore: SettingsStore(paths: paths),
+                sidecarStore: sidecarStore,
+                autoGradeServices: uprightServices
+            )
+            let box0 = FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)
+            roll4.applyMockState(
+                openedURL: uprightRaw,
+                meta: meta,
+                previewStripImage: nil,
+                boxes: [box0],
+                frameEdits: [FrameEdit()],
+                adjustImages: [:]
+            )
+            roll4.previewer = FakeRollPreviewer()
+            roll4.setAutoGradeSettings(autoOrientOnAdjust: true, persist: false)
+            roll4.autoOrientFramesOnEnterAdjust()
+            #expect(await waitUntil { roll4.autoGrade.runtime.hasAutoOrientedBox(box0.id) })
+            #expect(roll4.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+            let snap = sidecarStore.readSnapshot(for: uprightRaw)
+            let saved = try #require(RollManager.loadPersistedEdits(from: snap))
+            #expect(saved.autoOrientedFrames == [true])
+        }
+
+        // 5. Manual rotation while auto-orient is in-flight is never overwritten.
+        do {
+            actor OrientGate {
+                private var startedCount = 0
+                private var startWaiters: [CheckedContinuation<Void, Never>] = []
+                private var released = false
+                private var releaseWaiters: [CheckedContinuation<Void, Never>] = []
+
+                func enterAndWait() async {
+                    startedCount += 1
+                    if startedCount >= 2 {
+                        let waiters = startWaiters
+                        startWaiters.removeAll()
+                        for w in waiters { w.resume() }
+                    }
+                    if !released {
+                        await withCheckedContinuation { cont in
+                            releaseWaiters.append(cont)
+                        }
+                    }
+                }
+
+                func waitUntilStarted() async {
+                    if startedCount >= 2 { return }
+                    await withCheckedContinuation { cont in
+                        startWaiters.append(cont)
+                    }
+                }
+
+                func release() {
+                    released = true
+                    let waiters = releaseWaiters
+                    releaseWaiters.removeAll()
+                    for w in waiters { w.resume() }
+                }
+            }
+
+            struct GatedAutoOrienter: AutoOrienting {
+                let gate: OrientGate
+                func detect(image: ImageU8) async -> AutoOrientSuggestion {
+                    await gate.enterAndWait()
+                    return AutoOrientSuggestion(quarterTurnsCW: 1, confidence: 0.95, reason: "Delayed mock")
+                }
+            }
+
+            let gate = OrientGate()
+            let roll5 = RollManager(
+                paths: paths,
+                settingsStore: SettingsStore(paths: paths),
+                autoGradeServices: AutoGradeServices(autoOrienter: GatedAutoOrienter(gate: gate))
+            )
+            let box0 = FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)
+            let box1 = FrameBox(r0: 70, c0: 0, r1: 134, c1: 64)
+            let box2 = FrameBox(r0: 140, c0: 0, r1: 204, c1: 64)
+            roll5.boxes = [box0, box1, box2]
+            roll5.frameEdits = [FrameEdit(), FrameEdit(), FrameEdit()]
+            roll5.previewer = FakeRollPreviewer()
+            roll5.setAutoGradeSettings(autoOrientOnAdjust: true, persist: false)
+
+            roll5.autoOrientFramesOnEnterAdjust()
+            await gate.waitUntilStarted()
+
+            // User manually rotates frame 0 to 270° and rotates frame 1 to 90° then back to 0°
+            roll5.selectedFrameIndices = [0]
+            roll5.applyEditToSelection { $0.orient.rotate = 270 }
+            roll5.selectedFrameIndices = [1]
+            roll5.applyEditToSelection { $0.orient.rotate = 90 }
+            roll5.applyEditToSelection { $0.orient.rotate = 0 }
+
+            await gate.release()
+            #expect(await waitUntil { roll5.autoGrade.runtime.hasAutoOrientedBox(box2.id) && roll5.frameEdits[2].orient.rotate == 90 })
+            #expect(roll5.frameEdits[0].orient.rotate == 270)
+            #expect(roll5.frameEdits[1].orient.rotate == 0)
+            #expect(roll5.frameEdits[2].orient.rotate == 90)
+        }
+    }
 }

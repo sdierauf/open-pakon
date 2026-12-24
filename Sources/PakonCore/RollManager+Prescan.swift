@@ -288,7 +288,11 @@ extension RollManager {
         _ = visualsGen.next()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
+        let preservedAutoOriented = polarityFlipped ? Set<UUID>() : autoGrade.runtime.autoOrientedBoxIDsSnapshot()
         resetAutoGradeSessionState()
+        if !preservedAutoOriented.isEmpty {
+            autoGrade.runtime.markAutoOrientedBoxes(Array(preservedAutoOriented))
+        }
 
         guard let m = meta else { return }
 

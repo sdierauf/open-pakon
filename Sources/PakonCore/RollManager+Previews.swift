@@ -627,6 +627,7 @@ extension RollManager {
         var editsChanged = false
         var dirtyIndices: Set<Int> = []
         var invalidatedOriginal = false
+        var orientedBoxIDs: [UUID] = []
         let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
         for i in selectedFrameIndices where i < edits.count {
             let old = edits[i]
@@ -636,12 +637,18 @@ extension RollManager {
                 editsChanged = true
             }
             if new.orient != old.orient {
+                if boxes.indices.contains(i) {
+                    orientedBoxIDs.append(boxes[i].id)
+                }
                 origImages.removeValue(forKey: i)
                 invalidatedOriginal = true
                 dirtyIndices.insert(i)
             } else if new.adjust != old.adjust {
                 dirtyIndices.insert(i)
             }
+        }
+        if !orientedBoxIDs.isEmpty {
+            autoGrade.runtime.markAutoOrientedBoxes(orientedBoxIDs)
         }
         if editsChanged {
             clearLabDirectorCompare()

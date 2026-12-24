@@ -20,7 +20,8 @@ extension RollManager {
             frameEdits: frameEdits,
             selectedBoxIndex: selectedBoxIndex,
             format: format,
-            rollEdgeInset: rollEdgeInset
+            rollEdgeInset: rollEdgeInset,
+            autoOrientedBoxIDs: autoGrade.runtime.autoOrientedBoxIDsSnapshot()
         )
     }
 
@@ -147,6 +148,9 @@ extension RollManager {
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
+        if !snap.autoOrientedBoxIDs.isEmpty {
+            autoGrade.runtime.markAutoOrientedBoxes(Array(snap.autoOrientedBoxIDs))
+        }
         persistBoxes()
         scheduleSidecarEditsSave()
     }

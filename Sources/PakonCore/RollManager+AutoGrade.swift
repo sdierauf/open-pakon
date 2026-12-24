@@ -1280,7 +1280,7 @@ extension RollManager {
         let indices = selectedFrameIndices
             .filter { boxes.indices.contains($0) && $0 < frameEdits.count }
             .sorted()
-        runAutoOrient(for: indices, markChecked: true, emptyStatusText: nil)
+        runAutoOrient(for: indices, markChecked: true, skipAlreadyChecked: false, emptyStatusText: nil)
     }
 
     public func autoOrientFramesOnEnterAdjust(force: Bool = false) {
@@ -1295,12 +1295,13 @@ extension RollManager {
             return force || !runtime.hasAutoOrientedBox(boxes[idx].id)
         }
         guard !indices.isEmpty else { return }
-        runAutoOrient(for: indices, markChecked: true, emptyStatusText: nil)
+        runAutoOrient(for: indices, markChecked: true, skipAlreadyChecked: !force, emptyStatusText: nil)
     }
 
     private func runAutoOrient(
         for indices: [Int],
         markChecked: Bool,
+        skipAlreadyChecked: Bool,
         emptyStatusText: String?
     ) {
         guard !isBusy, let prev = previewer, !boxes.isEmpty else { return }
@@ -1407,11 +1408,26 @@ extension RollManager {
                         }
                     }
 
+                    var safeUpdates: [Int: Orient] = [:]
+                    for item in items {
+                        guard self.frameEdits.indices.contains(item.index) else { continue }
+                        guard self.frameEdits[item.index].orient == item.baseOrient else { continue }
+                        if skipAlreadyChecked && runtime.hasAutoOrientedBox(item.expectedBox.id) {
+                            continue
+                        }
+                        if let updated = finalUpdates[item.index] {
+                            safeUpdates[item.index] = updated
+                        }
+                    }
+
                     if markChecked {
                         runtime.markAutoOrientedBoxes(items.map(\.expectedBox.id))
                     }
 
-                    let rotatedCount = self.applyOrientations(finalUpdates)
+                    let rotatedCount = self.applyOrientations(safeUpdates)
+                    if markChecked && rotatedCount == 0 {
+                        self.scheduleSidecarEditsSave()
+                    }
                     if rotatedCount > 0 {
                         self.autoGrade.statusText = "Auto-oriented \(rotatedCount) frame\(rotatedCount == 1 ? "" : "s")"
                     } else if items.count == 1 {

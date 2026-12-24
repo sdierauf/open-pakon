@@ -102,6 +102,12 @@ public final class AutoGradeRuntimeState: @unchecked Sendable {
         return _autoOrientedBoxIDs.contains(id)
     }
 
+    public func autoOrientedBoxIDsSnapshot() -> Set<UUID> {
+        lock.lock()
+        defer { lock.unlock() }
+        return _autoOrientedBoxIDs
+    }
+
     public func resetForNewSession() {
         _ = ringAroundGen.next()
         _ = labDirectorGen.next()

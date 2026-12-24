@@ -98,6 +98,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public var dxFilmOverride: String?
     public var dxIsoOverride: String?
     public var frames: [FrameEdit]
+    public var autoOrientedFrames: [Bool]?
 
     public init(
         colorEngine: String = ColorEngineKind.psi3.rawValue,
@@ -105,7 +106,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         anchorBlackPoint: Bool = false,
         dxFilmOverride: String? = nil,
         dxIsoOverride: String? = nil,
-        frames: [FrameEdit] = []
+        frames: [FrameEdit] = [],
+        autoOrientedFrames: [Bool]? = nil
     ) {
         self.colorEngine = colorEngine
         self.colourLock = colourLock
@@ -113,6 +115,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.dxFilmOverride = dxFilmOverride
         self.dxIsoOverride = dxIsoOverride
         self.frames = frames
+        self.autoOrientedFrames = autoOrientedFrames
     }
 
     public init(from decoder: Decoder) throws {
@@ -145,6 +148,15 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         } else {
             self.frames = []
         }
+        if c.contains(.autoOrientedFrames), (try? c.decodeNil(forKey: .autoOrientedFrames)) != true {
+            if let flags = try? c.decode([Bool].self, forKey: .autoOrientedFrames) {
+                self.autoOrientedFrames = flags
+            } else {
+                self.autoOrientedFrames = nil
+            }
+        } else {
+            self.autoOrientedFrames = nil
+        }
     }
 }
 
@@ -161,19 +173,22 @@ public struct FrameUndoSnapshot: Equatable, Sendable {
     public var selectedBoxIndex: Int?
     public var format: FrameFormat?
     public var rollEdgeInset: Int?
+    public var autoOrientedBoxIDs: Set<UUID>
 
     public init(
         boxes: [FrameBox],
         frameEdits: [FrameEdit],
         selectedBoxIndex: Int?,
         format: FrameFormat? = nil,
-        rollEdgeInset: Int? = nil
+        rollEdgeInset: Int? = nil,
+        autoOrientedBoxIDs: Set<UUID> = []
     ) {
         self.boxes = boxes
         self.frameEdits = frameEdits
         self.selectedBoxIndex = selectedBoxIndex
         self.format = format
         self.rollEdgeInset = rollEdgeInset
+        self.autoOrientedBoxIDs = autoOrientedBoxIDs
     }
 }
 
@@ -802,13 +817,20 @@ public final class RollManager: ObservableObject {
         guard !isRestoringEdits, !isPlanarRoll, meta != nil, let url = openedURL else { return }
         let filmOvr = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let isoOvr = dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let defaultOrient = Orient()
+        let autoOrientedFlags: [Bool] = boxes.indices.map { idx in
+            if autoGrade.runtime.hasAutoOrientedBox(boxes[idx].id) { return true }
+            if frameEdits.indices.contains(idx), frameEdits[idx].orient != defaultOrient { return true }
+            return false
+        }
         let payload = PersistedRollEdits(
             colorEngine: engine.rawValue,
             colourLock: colourLock,
             anchorBlackPoint: blackPoint,
             dxFilmOverride: filmOvr.isEmpty ? nil : filmOvr,
             dxIsoOverride: isoOvr.isEmpty ? nil : isoOvr,
-            frames: frameEdits
+            frames: frameEdits,
+            autoOrientedFrames: autoOrientedFlags
         )
         sidecarStore.scheduleEdits(url: url, payload: payload, debounceSeconds: 0.3)
     }
@@ -1303,6 +1325,25 @@ public final class RollManager: ObservableObject {
             dxFilmOverride = saved.dxFilmOverride ?? ""
             dxIsoOverride = saved.dxIsoOverride ?? ""
             frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)
+            let restoredCount = min(saved.frames.count, boxes.count)
+            if restoredCount > 0 {
+                let defaultOrient = Orient()
+                let orientedBoxIDs: [UUID]
+                if let savedFlags = saved.autoOrientedFrames {
+                    orientedBoxIDs = (0..<restoredCount).compactMap { idx in
+                        let flagged = idx < savedFlags.count && savedFlags[idx]
+                        let nonDefaultOrient = frameEdits[idx].orient != defaultOrient
+                        return (flagged || nonDefaultOrient) ? boxes[idx].id : nil
+                    }
+                } else {
+                    // Legacy sidecar saved before autoOrientedFrames existed:
+                    // treat all restored frames as already orientation-settled so reloading
+                    // a previously edited scan never re-runs auto-orient and undoes manual
+                    // rotations (including rotations back to 0°).
+                    orientedBoxIDs = (0..<restoredCount).map { boxes[$0].id }
+                }
+                autoGrade.runtime.markAutoOrientedBoxes(orientedBoxIDs)
+            }
         } else {
             frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
         }
