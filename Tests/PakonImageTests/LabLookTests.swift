@@ -170,35 +170,31 @@ struct LabLookTests {
         ]
 
         for (label, r, g, b) in skinSamples {
+            let ok0 = Oklab.srgbToOklab(SIMD3(r, g, b))
             let lab = ICC.srgbToLab((r, g, b))
-            let a0 = lab.1 * (65535.0 / 256.0) - 128.0
-            let b0 = lab.2 * (65535.0 / 256.0) - 128.0
-            let c0 = hypotf(a0, b0)
-            let hue0 = atan2f(b0, a0)
 
-            let boosted = ICC.applyLabColorPunch(lab, saturation: 4)
-            let a1 = boosted.1 * (65535.0 / 256.0) - 128.0
-            let b1 = boosted.2 * (65535.0 / 256.0) - 128.0
-            let c1 = hypotf(a1, b1)
-            let hue1 = atan2f(b1, a1)
+            let boostedLab = ICC.applyLabColorPunch(lab, saturation: 4)
+            let boostedSrgb = ICC.labToSrgb(boostedLab)
+            let ok1 = Oklab.srgbToOklab(SIMD3(boostedSrgb.0, boostedSrgb.1, boostedSrgb.2))
 
-            // Hue angle must remain identical (zero yellowing shift)
-            #expect(abs(hue1 - hue0) < 1e-4, "\(label) yellowed/shifted hue from \(hue0) to \(hue1)")
+            // Perceptual Oklab hue angle must remain strictly invariant (zero yellowing shift)
+            let hueDiff = abs(Oklab.hueAngleDiffRadians(ok1.hueRadians, ok0.hueRadians))
+            #expect(hueDiff < 2e-3, "\(label) yellowed/shifted Oklab hue from \(ok0.hueDegrees)° to \(ok1.hueDegrees)°")
 
-            // Compare chroma ratio against a non-skin hue (blue-cyan) at the exact same L* and chroma C*
-            let nonSkinLab: (Float, Float, Float) = (
-                lab.0,
-                Float((-a0 + 128.0) * 256.0 / 65535.0),
-                Float((-b0 + 128.0) * 256.0 / 65535.0)
+            // Compare unclamped chroma gain against an opposite non-skin hue at identical Oklab L and C
+            let okSkin = SaturationModel.applyOklabPunch(
+                OklabTriplet(L: ok0.L, a: ok0.a, b: ok0.b),
+                saturation: 4,
+                applyGamutKnee: false
             )
-            let nonSkinBoosted = ICC.applyLabColorPunch(nonSkinLab, saturation: 4)
-            let na1 = nonSkinBoosted.1 * (65535.0 / 256.0) - 128.0
-            let nb1 = nonSkinBoosted.2 * (65535.0 / 256.0) - 128.0
-            let nc1 = hypotf(na1, nb1)
-
-            let skinRatio = c1 / c0
-            let nonSkinRatio = nc1 / c0
-            #expect(skinRatio < nonSkinRatio - 0.01, "\(label) should receive nonzero skin damping (skin=\(skinRatio), nonSkin=\(nonSkinRatio))")
+            let okNonSkin = SaturationModel.applyOklabPunch(
+                OklabTriplet(L: ok0.L, a: -ok0.a, b: -ok0.b),
+                saturation: 4,
+                applyGamutKnee: false
+            )
+            let skinRatio = okSkin.chroma / ok0.chroma
+            let nonSkinRatio = okNonSkin.chroma / ok0.chroma
+            #expect(skinRatio < nonSkinRatio - 0.01, "\(label) should receive clear skin damping (skin=\(skinRatio), nonSkin=\(nonSkinRatio))")
         }
     }
 

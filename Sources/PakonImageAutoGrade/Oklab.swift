@@ -500,39 +500,17 @@ public enum Oklab {
         return wHue * wL * wC
     }
 
-    /// Predicts `ICC.applyLabColorPunch` in Oklab coordinates (neutral protection, highlight roll-off,
-    /// skin protection, and RA-4 subtractive dye-density darkening).
+    /// Predicts `ICC` / `SaturationModel` saturation in Oklab coordinates (neutral protection,
+    /// highlight roll-off, equalized Fitzpatrick I–VI skin protection + soft chroma rein,
+    /// RA-4 subtractive darkening, and NegPy-style 10-step gamut-headroom soft knee).
     @inline(__always)
     public static func applyVibrancePunch(_ lab: OklabColor, saturation rawSat: Int32, externalSkinWeight: Float = 0.0) -> OklabColor {
-        let s = min(max(rawSat, -5), 5)
-        guard s != 0 else { return lab }
-        let c = hypotf(lab.a, lab.b)
-        guard c > 0.002 else { return lab }
-
-        var L = lab.L
-        var a = lab.a
-        var b = lab.b
-
-        if s > 0 {
-            let step = Float(s)
-            let neutralGate = 0.12 + 0.88 * smoothstepRange(0.012, 0.045, c)
-            let hiRoll = 1.0 - smoothstepRange(0.76, 0.94, L) * (1.0 - smoothstepRange(0.035, 0.105, c))
-            let vibWeight = 1.0 / (1.0 + (c / 0.16) * (c / 0.16))
-            let boost = step * (0.105 + 0.085 * vibWeight) * neutralGate * hiRoll
-
-            let skinW = max(skinLocusWeight(lab), min(max(externalSkinWeight, 0.0), 1.0))
-            let aNew = a * (1.0 + boost * (1.0 - 0.32 * skinW))
-            let bNew = b * (1.0 + boost * (1.0 - 0.14 * skinW))
-            let dC = max(0.0, hypotf(aNew, bNew) - c)
-            let lMask = smoothstepRange(0.22, 0.56, L) * (1.0 - smoothstepRange(0.72, 0.97, L))
-            L = min(max(L - dC * 0.24 * lMask, 0.0), 1.0)
-            a = aNew
-            b = bNew
-        } else {
-            let scale = max(0.0, 1.0 + Float(s) * 0.16)
-            a *= scale
-            b *= scale
-        }
-        return OklabColor(L: L, a: a, b: b)
+        let out = SaturationModel.applyOklabPunch(
+            OklabTriplet(L: lab.L, a: lab.a, b: lab.b),
+            saturation: rawSat,
+            externalSkinWeight: externalSkinWeight,
+            applyGamutKnee: true
+        )
+        return OklabColor(L: out.L, a: out.a, b: out.b)
     }
 }

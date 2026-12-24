@@ -180,60 +180,30 @@ public enum ICC {
     }
 
     @inline(__always)
-    private static func smoothstepRange(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
-        let t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)
-        return t * t * (3.0 - 2.0 * t)
+    private static func linearSrgbToMft2Lab(_ lin: SIMD3<Float>) -> (Float, Float, Float) {
+        let inv = d50Inv
+        let l0 = Double(lin.x), l1 = Double(lin.y), l2 = Double(lin.z)
+        let xyz = (
+            inv.0 * l0 + inv.1 * l1 + inv.2 * l2,
+            inv.3 * l0 + inv.4 * l1 + inv.5 * l2,
+            inv.6 * l0 + inv.7 * l1 + inv.8 * l2
+        )
+        return xyzToMft2Lab(xyz)
     }
 
+    /// Applies Oklab vibrance/punch with neutral/highlight gating, equalized Fitzpatrick I–VI skin
+    /// protection + soft chroma rein, RA-4 subtractive darkening, and NegPy-style 10-step gamut-headroom
+    /// soft knee in MFT2 CIELAB coordinates.
     public static func applyLabColorPunch(_ lab: (Float, Float, Float), saturation rawSat: Int32) -> (Float, Float, Float) {
         let s = min(max(rawSat, -5), 5)
         guard s != 0 else { return lab }
-        var L = lab.0 * (65535.0 / 65280.0 * 100.0)
-        var a = lab.1 * (65535.0 / 256.0) - 128.0
-        var b = lab.2 * (65535.0 / 256.0) - 128.0
-        let C = hypotf(a, b)
-        guard C > 0.2 else { return lab }
-
-        if s > 0 {
-            let step = Float(s)
-            // Keep near-neutral greys and bright paper-white highlights clean while giving full vibrance to real colors.
-            let neutralGate = 0.12 + 0.88 * smoothstepRange(2.5, 10.0, C)
-            let hiRoll = 1.0 - smoothstepRange(74.0, 94.0, L) * (1.0 - smoothstepRange(8.0, 24.0, C))
-            let vibWeight = 1.0 / (1.0 + (C / 44.0) * (C / 44.0))
-            let boost = step * (0.105 + 0.085 * vibWeight) * neutralGate * hiRoll
-
-            // Fitzpatrick I–VI skin-tone protection around hue ~50 deg (cos 50 = 0.6427876, sin 50 = 0.7660444)
-            let skinW: Float
-            if a > 0.0 && b > 0.0 {
-                let cosSim = (a * 0.6427876 + b * 0.7660444) / C
-                skinW = smoothstepRange(0.86, 0.98, cosSim)
-                    * smoothstepRange(15.0, 32.0, L)
-                    * smoothstepRange(95.0, 78.0, L)
-            } else {
-                skinW = 0.0
-            }
-
-            // Equalized a*/b* damping preserves skin hue angle without yellowing under saturation boost.
-            let satGain = 1.0 + boost * (1.0 - 0.28 * skinW)
-            let aNew = a * satGain
-            let bNew = b * satGain
-            let dC = max(0.0, hypotf(aNew, bNew) - C)
-            // Helmholtz-Kohlrausch / RA-4 subtractive dye-density darkening
-            let lMask = smoothstepRange(18.0, 52.0, L) * smoothstepRange(97.0, 68.0, L)
-            L = min(max(L - dC * 0.11 * lMask, 0.0), 100.0)
-            a = min(max(aNew, -128.0), 127.0)
-            b = min(max(bNew, -128.0), 127.0)
-        } else {
-            let scale = max(0.0, 1.0 + Float(s) * 0.16)
-            a *= scale
-            b *= scale
-        }
-
-        return (
-            min(max(L / 100.0 * 65280.0 / 65535.0, 0.0), 1.0),
-            min(max((a + 128.0) * 256.0 / 65535.0, 0.0), 1.0),
-            min(max((b + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
-        )
+        let lin = labToLinearSrgbUnclamped(lab)
+        let linVec = SIMD3<Float>(lin.0, lin.1, lin.2)
+        let inSrgb = SaturationModel.isInSrgbGamut(linVec, epsilon: 1e-3)
+        let ok = SaturationModel.linearToOklab(linVec)
+        let punched = SaturationModel.applyOklabPunch(ok, saturation: s, applyGamutKnee: inSrgb)
+        let outLin = SaturationModel.oklabToLinear(punched)
+        return linearSrgbToMft2Lab(outLin)
     }
 
     public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
@@ -241,7 +211,7 @@ public enum ICC {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v7|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "srgb_v8|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -260,15 +230,34 @@ public enum ICC {
                     let x1 = Float(gIdx) / denom
                     for bIdx in 0..<n {
                         let x2 = Float(bIdx) / denom
-                        let lab = srgbToLab((x0, x1, x2))
-                        var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
-                        for l in links { cur = l.apply(cur) }
-                        let a = labToSrgb(cur)
-                        let b = labToSrgb(lab)
                         let baseIdx = 3 * ((rIdx * n + gIdx) * n + bIdx)
-                        buf[baseIdx] = min(max(x0 + (a.0 - b.0), 0), 1)
-                        buf[baseIdx + 1] = min(max(x1 + (a.1 - b.1), 0), 1)
-                        buf[baseIdx + 2] = min(max(x2 + (a.2 - b.2), 0), 1)
+                        if s == 0 && links.isEmpty {
+                            buf[baseIdx] = x0
+                            buf[baseIdx + 1] = x1
+                            buf[baseIdx + 2] = x2
+                            continue
+                        }
+                        var srgb = SIMD3<Float>(x0, x1, x2)
+                        if s != 0 {
+                            let ok = SaturationModel.srgbToOklab(srgb)
+                            let punched = SaturationModel.applyOklabPunch(ok, saturation: s, applyGamutKnee: true)
+                            srgb = SaturationModel.linearToSrgb(SaturationModel.oklabToLinear(punched))
+                        }
+                        if !links.isEmpty {
+                            let labIn = srgbToLab((srgb.x, srgb.y, srgb.z))
+                            var cur = labIn
+                            for l in links { cur = l.apply(cur) }
+                            let a = labToSrgb(cur)
+                            let b = labToSrgb(labIn)
+                            srgb = SIMD3<Float>(
+                                min(max(srgb.x + (a.0 - b.0), 0), 1),
+                                min(max(srgb.y + (a.1 - b.1), 0), 1),
+                                min(max(srgb.z + (a.2 - b.2), 0), 1)
+                            )
+                        }
+                        buf[baseIdx] = srgb.x
+                        buf[baseIdx + 1] = srgb.y
+                        buf[baseIdx + 2] = srgb.z
                     }
                 }
             }
@@ -321,7 +310,7 @@ public enum ICC {
         if let tp = tone.profileFilename { steps.append(tp) }
         if s == 0 && steps.isEmpty { return base }
 
-        let cacheKey = "adj_v8|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "adj_v9|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -330,8 +319,10 @@ public enum ICC {
         tableCacheLock.unlock()
 
         let folder = input.deletingLastPathComponent()
-        let src = try ICCInput.read(url: input)
         let links = try steps.map { try ICCLink.read(url: folder.appendingPathComponent($0)) }
+        let profileName = input.lastPathComponent.lowercased()
+        let isRpdProfile = (profileName == "rpd.pf" || profileName == "rpd_24.pf")
+        let src: ICCInput? = (!isRpdProfile || !links.isEmpty) ? try ICCInput.read(url: input) : nil
         let n = base.n
         @inline(__always) func node(_ i: Int) -> Float {
             i == n - 1 ? 1.0 : Float(Double(i) * (1.0 / Double(n - 1)))
@@ -344,16 +335,70 @@ public enum ICC {
                     let x1 = node(gIdx)
                     for bIdx in 0..<n {
                         let x2 = node(bIdx)
-                        let lab = src.toLab((x0, x1, x2))
-                        var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
-                        for l in links { cur = l.apply(cur) }
-                        let linA = labToLinearSrgbUnclamped(cur)
-                        let linB = labToLinearSrgbUnclamped(lab)
                         let idx = 3 * ((rIdx * n + gIdx) * n + bIdx)
-                        // Apply unclamped linear-space delta before final gamut clamp to avoid zeroing wide-gamut nodes.
-                        buf[idx] = linearToSrgb(srgbToLinear(base.data[idx]) + (linA.0 - linB.0))
-                        buf[idx + 1] = linearToSrgb(srgbToLinear(base.data[idx + 1]) + (linA.1 - linB.1))
-                        buf[idx + 2] = linearToSrgb(srgbToLinear(base.data[idx + 2]) + (linA.2 - linB.2))
+                        let baseSrgb = (base.data[idx], base.data[idx + 1], base.data[idx + 2])
+
+                        if isRpdProfile {
+                            // Hybrid pre-LUT RPD dye separation + Oklab gamut soft knee + skin chroma rein.
+                            var outSrgb = s != 0
+                                ? SaturationModel.applyHybridRpdNode(
+                                    rpd01: (x0, x1, x2),
+                                    baseSrgb: baseSrgb,
+                                    baseTable: base,
+                                    saturation: s
+                                )
+                                : SIMD3<Float>(baseSrgb.0, baseSrgb.1, baseSrgb.2)
+
+                            if !links.isEmpty {
+                                let labIn = srgbToLab((outSrgb.x, outSrgb.y, outSrgb.z))
+                                var cur = labIn
+                                for l in links { cur = l.apply(cur) }
+                                let linA = labToLinearSrgbUnclamped(cur)
+                                let linB = labToLinearSrgbUnclamped(labIn)
+                                outSrgb = SIMD3<Float>(
+                                    linearToSrgb(srgbToLinear(outSrgb.x) + (linA.0 - linB.0)),
+                                    linearToSrgb(srgbToLinear(outSrgb.y) + (linA.1 - linB.1)),
+                                    linearToSrgb(srgbToLinear(outSrgb.z) + (linA.2 - linB.2))
+                                )
+                            }
+                            buf[idx] = outSrgb.x
+                            buf[idx + 1] = outSrgb.y
+                            buf[idx + 2] = outSrgb.z
+                        } else if let src {
+                            // Non-RPD profile (e.g., romm.pf for E-6 slides): Oklab delta with soft gamut headroom.
+                            let lab = src.toLab((x0, x1, x2))
+                            let linB = labToLinearSrgbUnclamped(lab)
+                            let linBVec = SIMD3<Float>(linB.0, linB.1, linB.2)
+                            var linAVec = linBVec
+                            if s != 0 {
+                                let ok = SaturationModel.linearToOklab(linBVec)
+                                let inGamut = SaturationModel.isInSrgbGamut(linBVec, epsilon: 1e-3)
+                                let punched = SaturationModel.applyOklabPunch(ok, saturation: s, applyGamutKnee: inGamut)
+                                linAVec = SaturationModel.oklabToLinear(punched)
+                            }
+                            if !links.isEmpty {
+                                var cur = linearSrgbToMft2Lab(linAVec)
+                                for l in links { cur = l.apply(cur) }
+                                let linked = labToLinearSrgbUnclamped(cur)
+                                linAVec = SIMD3<Float>(linked.0, linked.1, linked.2)
+                            }
+                            let combined = SIMD3<Float>(
+                                srgbToLinear(baseSrgb.0) + (linAVec.x - linBVec.x),
+                                srgbToLinear(baseSrgb.1) + (linAVec.y - linBVec.y),
+                                srgbToLinear(baseSrgb.2) + (linAVec.z - linBVec.z)
+                            )
+                            let outLin: SIMD3<Float>
+                            if SaturationModel.isInSrgbGamut(combined, epsilon: 0.0) {
+                                outLin = combined
+                            } else {
+                                let cOk = SaturationModel.linearToOklab(combined)
+                                let mapped = SaturationModel.softGamutClipOklab(cOk)
+                                outLin = SaturationModel.oklabToLinear(mapped)
+                            }
+                            buf[idx] = linearToSrgb(outLin.x)
+                            buf[idx + 1] = linearToSrgb(outLin.y)
+                            buf[idx + 2] = linearToSrgb(outLin.z)
+                        }
                     }
                 }
             }
