@@ -2357,6 +2357,119 @@ struct CoreModernizationTests {
     }
 
     @MainActor
+    @Test("Original (Space) preview upgrades from small proxy to full-res big in 1-up, respects ICE, and invalidates on colourLock")
+    func originalPreviewUpgradesToHighResAndTracksRollSettings() async throws {
+        final class OriginalRecordingPreviewer: RollPreviewing, @unchecked Sendable {
+            private let lock = NSLock()
+            var recorded: [(index: Int, size: String, original: Bool, icePreview: Bool)] = []
+            var hasIR: Bool { true }
+            func setColourLock(_ on: Bool) {}
+            func frameJpeg(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> Data { Data() }
+            func frameCGImage(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> CGImage? {
+                lock.lock()
+                recorded.append((i, size, original, icePreview))
+                lock.unlock()
+                let px = (size == "big") ? 64 : 16
+                return Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: px, height: px, r: 90, g: 110, b: 130))
+            }
+            func frameImageU8(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> ImageU8 {
+                let px = (size == "big") ? 64 : 16
+                return FakeRollPreviewer.solidImage(width: px, height: px, r: 90, g: 110, b: 130)
+            }
+            func snapshot() -> [(index: Int, size: String, original: Bool, icePreview: Bool)] {
+                lock.lock()
+                defer { lock.unlock() }
+                return recorded
+            }
+            func clear() {
+                lock.lock()
+                recorded.removeAll()
+                lock.unlock()
+            }
+        }
+
+        let (root, paths) = try makeTempPaths(prefix: "pakon-original-hires")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+        let rec = OriginalRecordingPreviewer()
+        roll.film = .c41
+        roll.useICE = true
+        roll.applyMockState(
+            openedURL: root.appendingPathComponent("roll.raw"),
+            meta: RollMeta(
+                ribbon: root.appendingPathComponent("rib.npy"),
+                irRibbon: root.appendingPathComponent("ir.npy"),
+                irNoise: nil,
+                ir: true,
+                rows: 220,
+                cols: 64,
+                previewScale: 1,
+                previewRows: 220,
+                previewCols: 64,
+                dmin: [60000, 60000, 60000],
+                boxes: [[0, 0, 64, 64], [70, 0, 134, 64], [140, 0, 204, 64]],
+                oem: false,
+                preview: root.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [
+                FrameBox(r0: 0, c0: 0, r1: 64, c1: 64),
+                FrameBox(r0: 70, c0: 0, r1: 134, c1: 64),
+                FrameBox(r0: 140, c0: 0, r1: 204, c1: 64),
+            ],
+            frameEdits: [FrameEdit(), FrameEdit(), FrameEdit()],
+            adjustImages: [:]
+        )
+        roll.previewer = rec
+
+        func waitUntil(_ condition: @MainActor () -> Bool, timeout: TimeInterval = 3.0) async -> Bool {
+            let deadline = Date().addingTimeInterval(timeout)
+            while Date() < deadline {
+                if condition() { return true }
+                try? await Task.sleep(nanoseconds: 10_000_000)
+            }
+            return condition()
+        }
+
+        // 1. Toggle Original in Roll view: populates small proxies with active ICE setting
+        roll.adjustViewMode = .roll
+        roll.setShowOriginal(true)
+        #expect(await waitUntil { roll.originalAdjustImages.count == 3 })
+        let rollSnap = rec.snapshot()
+        #expect(rollSnap.count == 3)
+        #expect(rollSnap.allSatisfy { $0.original && $0.size == "small" && $0.icePreview })
+        #expect(roll.originalAdjustImages[0]?.width == 16)
+        #expect(roll.originalAdjustImages[1]?.width == 16)
+
+        // 2. Exit Original, switch to 1-up on frame 1, toggle Original back on:
+        //    frame 1 MUST upgrade from cached 16px small thumbnail to 64px big image.
+        roll.setShowOriginal(false)
+        rec.clear()
+        roll.adjustViewMode = .one
+        roll.primarySelectedFrameIndex = 1
+        roll.selectedFrameIndices = [1]
+        roll.setShowOriginal(true)
+        #expect(await waitUntil { roll.originalAdjustImages[1]?.width == 64 })
+        let oneUpSnap = rec.snapshot()
+        #expect(oneUpSnap.contains { $0.index == 1 && $0.original && $0.size == "big" && $0.icePreview })
+
+        // 3. Navigate to frame 2 while Original is on and refresh focused preview:
+        //    frame 2 MUST upgrade from 16px small thumbnail to 64px big image.
+        rec.clear()
+        roll.primarySelectedFrameIndex = 2
+        roll.selectedFrameIndices = [2]
+        roll.refreshSelectedPreviews(focused: true)
+        #expect(await waitUntil { roll.originalAdjustImages[2]?.width == 64 })
+        let navSnap = rec.snapshot()
+        #expect(navSnap.contains { $0.index == 2 && $0.original && $0.size == "big" })
+
+        // 4. Toggling colourLock while Original is on invalidates and re-renders active frame at big.
+        rec.clear()
+        roll.setColourLock(true)
+        #expect(await waitUntil { roll.originalAdjustImages[2]?.width == 64 && rec.snapshot().contains { $0.index == 2 && $0.original && $0.size == "big" } })
+    }
+
+    @MainActor
     @Test("Auto-orient on enter Adjust: checks default non-skipped frames once, preserves manual edits, respects setting")
     func autoOrientOnEnterAdjustBehavior() async throws {
         // Legacy JSON without autoOrientOnAdjust defaults to true.

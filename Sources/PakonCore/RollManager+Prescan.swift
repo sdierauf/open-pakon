@@ -457,6 +457,12 @@ extension RollManager {
         }
         adjustImages = newAdjust
 
+        var newHighResOrig = Set<Int>()
+        for oldIdx in highResOriginalIndices {
+            if let ni = oldToNew[oldIdx] { newHighResOrig.insert(ni) }
+        }
+        highResOriginalIndices = newHighResOrig
+
         var newOrig: [Int: CGImage] = [:]
         for (oldIdx, img) in originalAdjustImages {
             if let ni = oldToNew[oldIdx] { newOrig[ni] = img }
@@ -572,6 +578,16 @@ extension RollManager {
             }
         }
         adjustImages = newAdjust
+
+        var newHighResOrig = Set<Int>()
+        for k in highResOriginalIndices {
+            if k < idx {
+                newHighResOrig.insert(k)
+            } else if k > idx {
+                newHighResOrig.insert(k - 1)
+            }
+        }
+        highResOriginalIndices = newHighResOrig
 
         var newOrig: [Int: CGImage] = [:]
         newOrig.reserveCapacity(originalAdjustImages.count)

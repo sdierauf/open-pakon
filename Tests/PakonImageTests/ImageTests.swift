@@ -2251,11 +2251,27 @@ struct ImageTests {
         let loupeU8 = try prev.renderFullResForLoupe(index: 0, crop: crop)
         #expect(loupeU8 == bigU8)
 
+        var unadjustedCrop = crop
+        unadjustedCrop.adj = nil
+        let unadjustedBigU8 = try prev.frameImageU8(index: 0, size: "big", crop: unadjustedCrop, original: false)
         let origBigU8 = try prev.frameImageU8(index: 0, size: "big", crop: crop, original: true)
         #expect(origBigU8.rows == cropH && origBigU8.cols == cropW)
+        #expect(bigU8 != unadjustedBigU8)
+        #expect(origBigU8 == unadjustedBigU8)
+
+        // Default non-zero adjustments (sharpness = 67, clahe = 20) are also zeroed out in original view.
+        var defaultAdjCrop = crop
+        defaultAdjCrop.adj = Adjust(sharpness: 67, clahe: 20)
+        let defaultAdjBigU8 = try prev.frameImageU8(index: 0, size: "big", crop: defaultAdjCrop, original: false)
+        let origFromDefaultBigU8 = try prev.frameImageU8(index: 0, size: "big", crop: defaultAdjCrop, original: true)
+        #expect(defaultAdjBigU8 != unadjustedBigU8)
+        #expect(origFromDefaultBigU8 == unadjustedBigU8)
 
         let smallU8 = try prev.frameImageU8(index: 0, size: "small", crop: crop)
+        let unadjustedSmallU8 = try prev.frameImageU8(index: 0, size: "small", crop: unadjustedCrop, original: false)
         #expect(smallU8.rows == 400 && smallU8.cols == 600)
+        let origSmallU8 = try prev.frameImageU8(index: 0, size: "small", crop: crop, original: true)
+        #expect(origSmallU8 == unadjustedSmallU8)
     }
 
     @Test(.enabled(if: MetalEngine.shared != nil))

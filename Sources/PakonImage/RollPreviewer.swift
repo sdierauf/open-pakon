@@ -80,7 +80,6 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let c1: Int
         let adj: Adjust?
         let colourLocked: Bool
-        let original: Bool
         let icePreview: Bool
     }
 
@@ -152,7 +151,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
 
     public func frameImageU8(index i: Int, size: String, crop: FrameCrop, original: Bool = false, icePreview: Bool = false) throws -> ImageU8 {
         let isBig = (size == "big" || size == "full")
-        let effectiveICE = !original && icePreview && meta.ir && irRibbonURL != nil && film != .bw
+        let effectiveICE = icePreview && meta.ir && irRibbonURL != nil && film != .bw
         let colourLocked = renderer.isColourLocked()
         let cleanedAdj = original ? nil : crop.adj?.cleaned
         let u8Key = UnorientedCacheKey(
@@ -163,8 +162,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             r1: crop.r1,
             c1: crop.c1,
             adj: cleanedAdj,
-            colourLocked: original ? false : colourLocked,
-            original: original,
+            colourLocked: colourLocked,
             icePreview: effectiveICE
         )
         lock.lock()
@@ -175,10 +173,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         lock.unlock()
 
         let unoriented: ImageU8
-        if original {
-            let part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
-            unoriented = Output.toU8(.rgb(part))
-        } else if renderer.oem != nil && renderer.engine != .psi24 && film != .slide {
+        if renderer.oem != nil && renderer.engine != .psi24 && film != .slide {
             let pfdEntry = try loadPostPfdEntry(
                 index: i,
                 crop: crop,

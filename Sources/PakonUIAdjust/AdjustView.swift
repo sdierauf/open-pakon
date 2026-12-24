@@ -377,6 +377,9 @@ public struct AdjustView: View {
         } else {
             roll.reprioritizeVisiblePreviewsIfDirty()
         }
+        if roll.showOriginal {
+            roll.ensureOriginalPreviewsLoaded()
+        }
         syncActiveFrameVisuals()
     }
 
@@ -385,6 +388,9 @@ public struct AdjustView: View {
         snapPageStart(to: newIdx)
         if roll.adjustViewMode == .one {
             roll.refreshSelectedPreviews(focused: true)
+        }
+        if roll.showOriginal {
+            roll.ensureOriginalPreviewsLoaded()
         }
         syncActiveFrameVisuals()
     }
@@ -771,6 +777,9 @@ private struct AdjustObserversModifier: ViewModifier {
             }
             .onChange(of: roll.adjustPageStart) { _, _ in
                 roll.reprioritizeVisiblePreviewsIfDirty()
+                if roll.showOriginal {
+                    roll.ensureOriginalPreviewsLoaded()
+                }
             }
             .onChange(of: roll.engine) { _, _ in
                 roll.ensurePreviewerReady()

@@ -424,7 +424,12 @@ public final class RollManager: ObservableObject {
     @Published public var useICE: Bool = true {
         didSet {
             if useICE != oldValue && !isRestoringEdits && previewer != nil {
+                originalAdjustImages = [:]
+                _ = originalGen.next()
                 refreshAllPreviews()
+                if showOriginal {
+                    ensureOriginalPreviewsLoaded()
+                }
             }
         }
     }
@@ -530,6 +535,11 @@ public final class RollManager: ObservableObject {
     }
     @Published public internal(set) var originalAdjustImages: [Int: CGImage] = [:] {
         didSet {
+            if originalAdjustImages.isEmpty {
+                highResOriginalIndices.removeAll()
+            } else if !highResOriginalIndices.isEmpty {
+                highResOriginalIndices = highResOriginalIndices.filter { originalAdjustImages[$0] != nil }
+            }
             syncImageRevisions(old: oldValue, new: originalAdjustImages)
         }
     }
@@ -648,6 +658,7 @@ public final class RollManager: ObservableObject {
     var previewRenderInFlight: Bool = false
     var dirtyPreviewIndices: Set<Int> = []
     var inFlightDirtyIndices: Set<Int> = []
+    var highResOriginalIndices: Set<Int> = []
     var focusedPreviewRequest: FocusedPreviewRequest?
     let previewQueue = DispatchQueue(label: "pakon.roll.preview", qos: .userInitiated, attributes: .concurrent)
     let rollJobQueue = DispatchQueue(label: "pakon.roll.jobs", qos: .userInitiated)
@@ -1373,6 +1384,7 @@ public final class RollManager: ObservableObject {
         self.selectedFrameIndices = boxes.isEmpty ? [] : [0]
         self.primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
         self.adjustImages = adjustImages
+        self.highResOriginalIndices.removeAll()
         self.originalAdjustImages = originalAdjustImages
         self.showOriginal = false
         self.lastError = lastError

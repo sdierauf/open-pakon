@@ -276,12 +276,24 @@ extension RollManager {
 
     public func ensureOriginalPreviewsLoaded() {
         guard let prev = previewer, !boxes.isEmpty else { return }
-        let missingSet = Set((0..<boxes.count).filter { originalAdjustImages[$0] == nil })
-        guard !missingSet.isEmpty else { return }
+        let visible = priorityVisibleIndices()
+        let isOneUp = (adjustViewMode == .one)
+        let activeFocusIndex = isOneUp ? visible.first : nil
 
-        let priorityOrder = priorityVisibleIndices().filter { missingSet.contains($0) }
-        let prioritySet = Set(priorityOrder)
-        let remainingOrder = missingSet.subtracting(prioritySet).sorted()
+        let missingSet = Set((0..<boxes.count).filter { originalAdjustImages[$0] == nil })
+        let needsHighResActive = activeFocusIndex.map { !highResOriginalIndices.contains($0) } ?? false
+        guard !missingSet.isEmpty || needsHighResActive else { return }
+
+        var priorityOrder: [Int] = []
+        var seenPriority = Set<Int>()
+        if let activeFocusIndex, needsHighResActive || missingSet.contains(activeFocusIndex) {
+            priorityOrder.append(activeFocusIndex)
+            seenPriority.insert(activeFocusIndex)
+        }
+        for idx in visible where missingSet.contains(idx) && seenPriority.insert(idx).inserted {
+            priorityOrder.append(idx)
+        }
+        let remainingOrder = missingSet.subtracting(seenPriority).sorted()
 
         let priorityItems: [(Int, FrameCrop)] = priorityOrder.map { ($0, makeFrameCrop(at: $0)) }
         let remainingItems: [(Int, FrameCrop)] = remainingOrder.map { ($0, makeFrameCrop(at: $0)) }
@@ -289,15 +301,15 @@ extension RollManager {
         let sessionGen = rollSessionGen
         let counter = originalGen
         let gen = counter.next()
+        let useIce = effectivePreviewICE
 
-        let isOneUp = (adjustViewMode == .one)
-        let activeFocusIndex = priorityOrder.first
         let prioritySizes: [(Int, FrameCrop, String)] = priorityItems.map { item in
             (item.0, item.1, (isOneUp && item.0 == activeFocusIndex) ? "big" : "small")
         }
         let remainingSizes: [(Int, FrameCrop, String)] = remainingItems.map { item in
             (item.0, item.1, "small")
         }
+        let highResTargets = Set(prioritySizes.filter { $0.2 == "big" }.map(\.0))
 
         previewQueue.async { [weak self] in
             let streamer = TileBatchStreamer { batch in
@@ -307,6 +319,9 @@ extension RollManager {
                         var updated = self.originalAdjustImages
                         for (k, v) in batch {
                             updated[k] = v
+                            if highResTargets.contains(k) {
+                                self.highResOriginalIndices.insert(k)
+                            }
                         }
                         self.originalAdjustImages = updated
                     }
@@ -317,7 +332,7 @@ extension RollManager {
                 items: prioritySizes,
                 prev: prev,
                 original: true,
-                icePreview: false,
+                icePreview: useIce,
                 counter: counter,
                 gen: gen,
                 streamer: streamer,
@@ -327,7 +342,7 @@ extension RollManager {
                 items: remainingSizes,
                 prev: prev,
                 original: true,
-                icePreview: false,
+                icePreview: useIce,
                 counter: counter,
                 gen: gen,
                 streamer: streamer,
@@ -405,6 +420,9 @@ extension RollManager {
             _ = previewGen.next()
             focusedPreviewRequest = FocusedPreviewRequest(indices: targetIndices)
             drainPendingPreviewRender()
+            if showOriginal {
+                ensureOriginalPreviewsLoaded()
+            }
         } else {
             guard !validSelected.isEmpty else { return }
             refreshEditedPreviews(editedIndices: Set(validSelected))
@@ -545,7 +563,12 @@ extension RollManager {
     public func setColourLock(_ on: Bool) {
         colourLock = on
         previewer?.setColourLock(on)
+        originalAdjustImages = [:]
+        _ = originalGen.next()
         refreshAllPreviews()
+        if showOriginal {
+            ensureOriginalPreviewsLoaded()
+        }
     }
 
     public func selectFrame(index i: Int, shift: Bool, command: Bool) {
