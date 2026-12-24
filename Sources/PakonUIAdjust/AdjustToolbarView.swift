@@ -161,20 +161,20 @@ extension AdjustView {
                     }
                     .help(isGrey ? "WB Dropper is disabled for B&W film" : "Click a neutral area to balance color (1-Up mode, I)")
 
-                    compactToolButton("Tap Bal (B)", active: local.isTapToBalanceArmed, disabled: frameCount == 0 || roll.isBusy || isGrey) {
+                    compactToolButton("Region WB (B)", active: local.isTapToBalanceArmed, disabled: frameCount == 0 || roll.isBusy || isGrey) {
                         if !local.isTapToBalanceArmed && roll.showOriginal {
                             roll.setShowOriginal(false)
                         }
                         toggleTapToBalance()
                     }
-                    .help(isGrey ? "Tap-to-balance is disabled for B&W film" : "Click a subject or neutral region to segment and balance (1-Up mode, B)")
+                    .help(isGrey ? "Region WB is disabled for B&W film" : "Click a neutral object or surface to segment the region and balance color (1-Up mode, B)")
                 } else {
-                    Text("1-Up (↩): Clip (J) · Loupe (Z) · WB (I) · Tap Bal (B)")
+                    Text("1-Up (↩): Clip (J) · Loupe (Z) · WB (I) · Region WB (B)")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .padding(.vertical, 4)
-                        .help("Switch to 1-Up view (press Return, 1, or double-click a frame) to use Clip, Loupe, WB Dropper, and Tap Bal")
+                        .help("Switch to 1-Up view (press Return, 1, or double-click a frame) to use Clip, Loupe, WB Dropper, and Region WB")
                 }
 
                 Spacer()
@@ -230,7 +230,7 @@ extension AdjustView {
                     KeyHintChip("J", "Clip")
                     KeyHintChip("Z", "100%")
                     KeyHintChip("I", "WB")
-                    KeyHintChip("B", "Tap")
+                    KeyHintChip("B", "Region WB")
                     KeyHintChip("X", "Skip")
                     KeyHintChip("⌘Z", "Undo")
                 } else {

@@ -140,7 +140,8 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 - **1-Up tools:**
   - **Clip (`J`):** Highlights clipped shadows (blue) and blown-out highlights (red) in **1**-Up view.
   - **Loupe 100% (`Z`):** Inspect native 1:1 pixels (click and drag to pan).
-  - **WB Dropper (`I`):** Click any neutral gray/white area in the image to auto-balance colour casts.
+  - **WB Dropper (`I`):** Click any neutral gray/white area in the image to auto-balance colour casts (samples a 5×5 point across selected frames).
+  - **Region WB (`B`):** Click a neutral object or surface to segment the whole region and auto-balance colour casts on the active frame.
 - **Neutral Dark Gray Stage:** Both **Frames** and **Adjust** surround your film with a dark neutral gray backdrop (`#2E2E2E` / `#212121`) for accurate perceptual colour and exposure grading across all themes.
 - **Always-on Scratch Removal Previews:** Digital ICE dust & scratch removal runs automatically in **Adjust** previews whenever the scan has an IR channel and **Scratch Removal** is enabled (cached at post-NRA stage so slider drags stay responsive).
 
@@ -272,6 +273,7 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | `J` | Toggle clipping overlay (1-Up) |
 | `Z` | Toggle 100% Loupe (1-Up) |
 | `I` | Toggle WB Dropper (1-Up) |
+| `B` | Toggle Region WB (1-Up) |
 | `X` | Toggle Skip frame on export |
 | `A` / `Q` | Cyan – Red for active Color Balance zone (`a` −2.5 Cyan / `q` +2.5 Red UI; ±25 internal) |
 | `S` / `W` | Magenta – Green for active Color Balance zone (`s` −2.5 Magenta / `w` +2.5 Green UI; ±25 internal) |

@@ -542,7 +542,7 @@ extension AdjustView {
                         .background(palette.accent)
                         .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                     } else if local.isTapToBalanceArmed {
-                        stageBadge("CLICK REGION TO BALANCE", bg: palette.accent, fg: palette.accentInk)
+                        stageBadge("CLICK REGION FOR WB", bg: palette.accent, fg: palette.accentInk)
                     }
                     if let tapText = autoGrade.tapBalanceOverlayText, !tapText.isEmpty, !autoGrade.isSegmentingTapTarget {
                         stageBadge(tapText, bg: palette.surface, fg: palette.ink)

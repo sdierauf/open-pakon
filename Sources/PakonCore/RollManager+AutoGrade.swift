@@ -1168,11 +1168,11 @@ extension RollManager {
             return
         }
         guard !film.isGrey else {
-            autoGrade.tapBalanceOverlayText = "Tap-to-balance disabled for B&W film"
+            autoGrade.tapBalanceOverlayText = "Region WB disabled for B&W film"
             return
         }
         guard let prev = previewer else {
-            autoGrade.tapBalanceOverlayText = "Load a frame preview before tap-to-balance"
+            autoGrade.tapBalanceOverlayText = "Load a frame preview before using Region WB"
             return
         }
 
