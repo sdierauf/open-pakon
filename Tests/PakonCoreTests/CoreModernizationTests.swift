@@ -2813,4 +2813,100 @@ struct CoreModernizationTests {
             #expect(roll5.frameEdits[2].orient.rotate == 90)
         }
     }
+
+    @Test("computeHistogram(from: CGImage) matches ImageU8 for packed RGB, grayscale, and fallback RGBA images")
+    func directCGImageHistogramParity() throws {
+        // 1. Packed 24-bit RGB CGImage from Output.cgImage(fromRGB8:)
+        var rgbData = [UInt8](repeating: 0, count: 32 * 24 * 3)
+        for i in 0..<(32 * 24) {
+            if i == 0 {
+                rgbData[i * 3] = 0; rgbData[i * 3 + 1] = 0; rgbData[i * 3 + 2] = 0
+            } else if i == 1 {
+                rgbData[i * 3] = 255; rgbData[i * 3 + 1] = 255; rgbData[i * 3 + 2] = 255
+            } else {
+                rgbData[i * 3] = UInt8((i * 7) % 256)
+                rgbData[i * 3 + 1] = UInt8((i * 13 + 40) % 256)
+                rgbData[i * 3 + 2] = UInt8((i * 19 + 80) % 256)
+            }
+        }
+        let rgbU8 = ImageU8(rows: 24, cols: 32, channels: 3, data: rgbData)
+        let rgbCG = try #require(Output.cgImage(fromRGB8: rgbU8))
+        #expect(RollManager.computeHistogram(from: rgbCG) == RollManager.computeHistogram(from: rgbU8))
+
+        // 2. Packed 8-bit grayscale CGImage
+        var greyData = [UInt8](repeating: 0, count: 32 * 24)
+        for i in 0..<(32 * 24) {
+            greyData[i] = UInt8((i * 11) % 256)
+        }
+        let greyU8 = ImageU8(rows: 24, cols: 32, channels: 1, data: greyData)
+        let greyCG = try #require(Output.cgImage(fromRGB8: greyU8))
+        #expect(RollManager.computeHistogram(from: greyCG) == RollManager.computeHistogram(from: greyU8))
+
+        // 3. Fallback 32-bit premultiplied RGBA CGImage (hits CGContext fallback path)
+        var rgba = [UInt8](repeating: 0, count: 16 * 16 * 4)
+        for i in 0..<(16 * 16) {
+            rgba[i * 4] = 200
+            rgba[i * 4 + 1] = 100
+            rgba[i * 4 + 2] = 40
+            rgba[i * 4 + 3] = 255
+        }
+        let ctx = try #require(rgba.withUnsafeMutableBytes { raw -> CGContext? in
+            CGContext(
+                data: raw.baseAddress,
+                width: 16,
+                height: 16,
+                bitsPerComponent: 8,
+                bytesPerRow: 16 * 4,
+                space: CGColorSpaceCreateDeviceRGB(),
+                bitmapInfo: CGBitmapInfo.byteOrder32Big.rawValue | CGImageAlphaInfo.premultipliedLast.rawValue
+            )
+        })
+        let rgbaCG = try #require(ctx.makeImage())
+        let hist = RollManager.computeHistogram(from: rgbaCG)
+        #expect(hist.r[200 >> 2] == 1.0)
+        #expect(hist.g[100 >> 2] == 1.0)
+        #expect(hist.b[40 >> 2] == 1.0)
+        #expect(hist.clippedLowPct == 0)
+        #expect(hist.clippedHighPct == 0)
+    }
+
+    @MainActor
+    @Test("requestActiveVisuals coalesces rapid updates onto the latest histogram and cancelActiveVisuals drops stale work")
+    func requestActiveVisualsCoalescingAndCancel() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-visuals-coalesce")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+
+        let darkCG = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 64, r: 20, g: 20, b: 20)))
+        let midCG = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 64, r: 128, g: 128, b: 128)))
+        let brightCG = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 64, height: 64, r: 240, g: 240, b: 240)))
+
+        var received: [HistogramData] = []
+        roll.requestActiveVisuals(image: darkCG, computeHistogram: true, computeClipping: false) { hist, _ in
+            if let hist { received.append(hist) }
+        }
+        roll.requestActiveVisuals(image: midCG, computeHistogram: true, computeClipping: false) { hist, _ in
+            if let hist { received.append(hist) }
+        }
+        roll.requestActiveVisuals(image: brightCG, computeHistogram: true, computeClipping: false) { hist, _ in
+            if let hist { received.append(hist) }
+        }
+
+        let expectedBright = RollManager.computeHistogram(from: brightCG)
+        let deadline = Date().addingTimeInterval(3.0)
+        while received.last != expectedBright && Date() < deadline {
+            try await Task.sleep(nanoseconds: 10_000_000)
+        }
+        #expect(received.last == expectedBright)
+        #expect(received.count <= 2)
+
+        // Cancelling immediately after queueing must prevent stale completion delivery.
+        var cancelledFired = false
+        roll.requestActiveVisuals(image: darkCG, computeHistogram: true, computeClipping: false) { _, _ in
+            cancelledFired = true
+        }
+        roll.cancelActiveVisuals()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!cancelledFired)
+    }
 }

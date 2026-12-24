@@ -34,6 +34,37 @@ public enum ImageVisuals {
     public static func computeHistogram(from img: ImageU8, stride: Int = 1) -> HistogramStats? {
         let w = img.cols, h = img.rows, ch = img.channels
         guard w > 0, h > 0, ch >= 1, img.data.count >= w * h * ch else { return nil }
+        return img.data.withUnsafeBufferPointer { buf -> HistogramStats? in
+            guard let ptr = buf.baseAddress else { return nil }
+            return computeHistogram(
+                bytes: ptr,
+                byteCount: buf.count,
+                width: w,
+                height: h,
+                bytesPerRow: w * ch,
+                bytesPerPixel: ch,
+                isGrey: ch < 3,
+                stride: stride
+            )
+        }
+    }
+
+    /// Computes 64-bin RGB/luma histograms and exact `0`/`255` shadow/highlight clip percentages
+    /// directly from a raw 8-bit pixel buffer (Grayscale or RGB/RGBX with R,G,B in bytes 0,1,2).
+    public static func computeHistogram(
+        bytes ptr: UnsafePointer<UInt8>,
+        byteCount: Int,
+        width w: Int,
+        height h: Int,
+        bytesPerRow: Int,
+        bytesPerPixel bpp: Int,
+        isGrey: Bool,
+        stride: Int = 1
+    ) -> HistogramStats? {
+        let minBpp = isGrey ? 1 : 3
+        guard w > 0, h > 0, bpp >= minBpp, bytesPerRow >= w * bpp else { return nil }
+        let requiredBytes = (h - 1) * bytesPerRow + w * bpp
+        guard byteCount >= requiredBytes else { return nil }
         let step = max(1, stride)
         var hr = [Int](repeating: 0, count: 64)
         var hg = [Int](repeating: 0, count: 64)
@@ -43,44 +74,41 @@ public enum ImageVisuals {
         var hiClip = 0
         var samples = 0
 
-        img.data.withUnsafeBufferPointer { buf in
-            guard let ptr = buf.baseAddress else { return }
-            var y = 0
-            while y < h {
-                let rowOff = y * w * ch
-                var x = 0
-                while x < w {
-                    let off = rowOff + x * ch
-                    let r: Int
-                    let g: Int
-                    let b: Int
-                    let luma: Int
-                    if ch >= 3 {
-                        r = Int(ptr[off])
-                        g = Int(ptr[off + 1])
-                        b = Int(ptr[off + 2])
-                        luma = min(255, (54 * r + 183 * g + 19 * b) >> 8)
-                    } else {
-                        let v = Int(ptr[off])
-                        r = v; g = v; b = v; luma = v
-                    }
-                    hr[r >> 2] += 1
-                    hg[g >> 2] += 1
-                    hb[b >> 2] += 1
-                    hy[luma >> 2] += 1
-                    if r == 0 && g == 0 && b == 0 { loClip += 1 }
-                    if r == 255 && g == 255 && b == 255 { hiClip += 1 }
-                    samples += 1
-                    x += step
+        var y = 0
+        while y < h {
+            let rowOff = y * bytesPerRow
+            var x = 0
+            while x < w {
+                let off = rowOff + x * bpp
+                let r: Int
+                let g: Int
+                let b: Int
+                let luma: Int
+                if !isGrey {
+                    r = Int(ptr[off])
+                    g = Int(ptr[off + 1])
+                    b = Int(ptr[off + 2])
+                    luma = min(255, (54 * r + 183 * g + 19 * b) >> 8)
+                } else {
+                    let v = Int(ptr[off])
+                    r = v; g = v; b = v; luma = v
                 }
-                y += step
+                hr[r >> 2] += 1
+                hg[g >> 2] += 1
+                hb[b >> 2] += 1
+                hy[luma >> 2] += 1
+                if r == 0 && g == 0 && b == 0 { loClip += 1 }
+                if r == 255 && g == 255 && b == 255 { hiClip += 1 }
+                samples += 1
+                x += step
             }
+            y += step
         }
         guard samples > 0 else { return nil }
         let inv = 100.0 / Double(samples)
         return HistogramStats(
             r: hr, g: hg, b: hb, luma: hy,
-            isGrey: ch == 1,
+            isGrey: isGrey,
             shadowClipPct: Double(loClip) * inv,
             highlightClipPct: Double(hiClip) * inv
         )

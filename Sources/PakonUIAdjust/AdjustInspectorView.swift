@@ -758,7 +758,6 @@ extension AdjustView {
                 onEditingChanged: { editing in
                     local.isScrubbing = editing
                     if editing {
-                        roll.cancelActiveVisuals()
                         roll.beginContinuousEdit()
                     } else {
                         roll.commitContinuousEdit()

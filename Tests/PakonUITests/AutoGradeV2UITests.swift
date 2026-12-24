@@ -5,6 +5,7 @@ import CoreGraphics
 import Testing
 import PakonTestFixtures
 @testable import PakonCore
+@testable import PakonUIAdjust
 import PakonUI
 import PakonImage
 import PakonProto
@@ -304,5 +305,28 @@ struct AutoGradeV2UITests {
                 #expect(settings.meanLuminance > 0.65)
             }
         }
+    }
+
+    @Test("AdjustView keeps histogram updates active while dragging sliders and defers clipping overlay until release")
+    func adjustViewVisualsPlanWhileScrubbing() {
+        let whileDragging = AdjustView.visualsComputationPlan(
+            key: "0|one|false|false|true|rev:5",
+            histogramCacheKey: "0|one|false|false|true|rev:4",
+            clippingCacheKey: "0|one|false|false|true|rev:4",
+            wantClipping: true,
+            isScrubbing: true
+        )
+        #expect(whileDragging.needHistogram)
+        #expect(!whileDragging.needClipping)
+
+        let afterRelease = AdjustView.visualsComputationPlan(
+            key: "0|one|false|false|true|rev:5",
+            histogramCacheKey: "0|one|false|false|true|rev:5",
+            clippingCacheKey: "0|one|false|false|true|rev:4",
+            wantClipping: true,
+            isScrubbing: false
+        )
+        #expect(!afterRelease.needHistogram)
+        #expect(afterRelease.needClipping)
     }
 }

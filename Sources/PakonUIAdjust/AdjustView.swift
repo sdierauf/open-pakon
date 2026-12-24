@@ -680,6 +680,18 @@ public struct AdjustView: View {
         return Self.medianAspectRatio(of: aspects)
     }
 
+    static func visualsComputationPlan(
+        key: String,
+        histogramCacheKey: String,
+        clippingCacheKey: String,
+        wantClipping: Bool,
+        isScrubbing: Bool
+    ) -> (needHistogram: Bool, needClipping: Bool) {
+        let needHist = (histogramCacheKey != key)
+        let needClip = wantClipping && !isScrubbing && (clippingCacheKey != key)
+        return (needHist, needClip)
+    }
+
     func syncActiveFrameVisuals() {
         guard let idx = activeFrameIndex else {
             roll.cancelActiveVisuals()
@@ -706,21 +718,24 @@ public struct AdjustView: View {
             }
         }
 
-        if local.isScrubbing {
-            roll.cancelActiveVisuals()
-            return
-        }
-
         if local.lastVisualFrameIndex != idx {
+            roll.cancelActiveVisuals()
             local.lastVisualFrameIndex = idx
             local.clippingOverlayCG = nil
             local.clippingCacheKey = ""
         }
 
         let key = activeVisualKey
-        let needHist = (local.histogramCacheKey != key)
         let wantClip = (roll.adjustViewMode == .one && roll.showClippingOverlay)
-        let needClip = wantClip && (local.clippingCacheKey != key)
+        let plan = Self.visualsComputationPlan(
+            key: key,
+            histogramCacheKey: local.histogramCacheKey,
+            clippingCacheKey: local.clippingCacheKey,
+            wantClipping: wantClip,
+            isScrubbing: local.isScrubbing
+        )
+        let needHist = plan.needHistogram
+        let needClip = plan.needClipping
         if !wantClip {
             local.clippingOverlayCG = nil
             local.clippingCacheKey = ""
@@ -737,6 +752,7 @@ public struct AdjustView: View {
             computeHistogram: needHist,
             computeClipping: needClip
         ) { hist, clip in
+            guard activeFrameIndex == idx else { return }
             if needHist, let hist {
                 local.histogram = hist
                 local.histogramCacheKey = key

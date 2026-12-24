@@ -639,6 +639,13 @@ public final class RollManager: ObservableObject {
         var indices: [Int]
     }
 
+    struct PendingVisualsRequest {
+        var image: CGImage
+        var computeHistogram: Bool
+        var computeClipping: Bool
+        var completion: @MainActor (HistogramData?, CGImage?) -> Void
+    }
+
     var rollSessionGen: UInt64 = 0
     var userModifiedFilm: Bool = false
     var userModifiedFormat: Bool = false
@@ -689,6 +696,8 @@ public final class RollManager: ObservableObject {
     var inFlightDirtyIndices: Set<Int> = []
     var highResOriginalIndices: Set<Int> = []
     var focusedPreviewRequest: FocusedPreviewRequest?
+    var visualsInFlight: Bool = false
+    var pendingVisualsRequest: PendingVisualsRequest?
     let previewQueue = DispatchQueue(label: "pakon.roll.preview", qos: .userInitiated, attributes: .concurrent)
     let rollJobQueue = DispatchQueue(label: "pakon.roll.jobs", qos: .userInitiated)
 
@@ -935,7 +944,7 @@ public final class RollManager: ObservableObject {
         focusedPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
-        _ = visualsGen.next()
+        cancelActiveVisuals()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
@@ -1084,7 +1093,7 @@ public final class RollManager: ObservableObject {
         focusedPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
-        _ = visualsGen.next()
+        cancelActiveVisuals()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
@@ -1198,7 +1207,7 @@ public final class RollManager: ObservableObject {
         focusedPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
-        _ = visualsGen.next()
+        cancelActiveVisuals()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
@@ -1460,7 +1469,7 @@ public final class RollManager: ObservableObject {
         self.focusedPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
-        _ = visualsGen.next()
+        cancelActiveVisuals()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         isRestoringEdits = false

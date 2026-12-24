@@ -144,7 +144,7 @@ extension RollManager {
         focusedPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
-        _ = visualsGen.next()
+        cancelActiveVisuals()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
@@ -313,13 +313,7 @@ extension RollManager {
 
     // MARK: - Histogram & Neutral WB Eyedropper
 
-    nonisolated public static func computeHistogram(from img: ImageU8) -> HistogramData {
-        let totalPx = img.rows * img.cols
-        guard totalPx > 0 else { return HistogramData() }
-        let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
-        guard let stats = ImageVisuals.computeHistogram(from: img, stride: strideStep) else {
-            return HistogramData()
-        }
+    private nonisolated static func normalizeHistogram(_ stats: ImageVisuals.HistogramStats) -> HistogramData {
         var peak = 1
         for i in 0..<64 {
             peak = max(peak, stats.r[i], stats.g[i], stats.b[i], stats.luma[i])
@@ -333,6 +327,64 @@ extension RollManager {
             clippedLowPct: stats.shadowClipPct,
             clippedHighPct: stats.highlightClipPct
         )
+    }
+
+    nonisolated public static func computeHistogram(from img: ImageU8) -> HistogramData {
+        let totalPx = img.rows * img.cols
+        guard totalPx > 0 else { return HistogramData() }
+        let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
+        guard let stats = ImageVisuals.computeHistogram(from: img, stride: strideStep) else {
+            return HistogramData()
+        }
+        return normalizeHistogram(stats)
+    }
+
+    nonisolated public static func computeHistogram(from cg: CGImage) -> HistogramData {
+        let w = cg.width
+        let h = cg.height
+        let totalPx = w * h
+        guard totalPx > 0 else { return HistogramData() }
+        let strideStep = max(1, Int(sqrt(Double(totalPx) / 250_000.0)))
+
+        // Fast zero-copy path for packed 8-bit Grayscale / RGB / RGBX CGImages (matches Output.cgImage(fromRGB8:)).
+        if cg.bitsPerComponent == 8,
+           !cg.bitmapInfo.contains(.floatComponents),
+           cg.bitsPerPixel % 8 == 0,
+           let cfData = cg.dataProvider?.data,
+           let basePtr = CFDataGetBytePtr(cfData) {
+            let bpp = cg.bitsPerPixel / 8
+            let alpha = cg.alphaInfo
+            let byteOrder = cg.byteOrderInfo
+            let isDefaultOrder = (byteOrder == .orderDefault || byteOrder == .order32Big)
+            let directIsGrey: Bool?
+            if bpp == 1 && alpha == .none {
+                directIsGrey = true
+            } else if bpp == 3 && alpha == .none && isDefaultOrder {
+                directIsGrey = false
+            } else if bpp == 4 && alpha == .noneSkipLast && isDefaultOrder {
+                directIsGrey = false
+            } else {
+                directIsGrey = nil
+            }
+            if let isGrey = directIsGrey,
+               let stats = ImageVisuals.computeHistogram(
+                   bytes: basePtr,
+                   byteCount: CFDataGetLength(cfData),
+                   width: w,
+                   height: h,
+                   bytesPerRow: cg.bytesPerRow,
+                   bytesPerPixel: bpp,
+                   isGrey: isGrey,
+                   stride: strideStep
+               ) {
+                return normalizeHistogram(stats)
+            }
+        }
+
+        guard let u8 = Self.imageU8(from: cg, maxSide: 640) else {
+            return HistogramData()
+        }
+        return computeHistogram(from: u8)
     }
 
     nonisolated public static func makeClippingOverlay(from img: ImageU8) -> CGImage? {
@@ -356,6 +408,7 @@ extension RollManager {
 
     public func cancelActiveVisuals() {
         _ = visualsGen.next()
+        pendingVisualsRequest = nil
     }
 
     public func requestActiveVisuals(
@@ -364,31 +417,52 @@ extension RollManager {
         computeClipping needClipping: Bool,
         completion: @escaping @MainActor (HistogramData?, CGImage?) -> Void
     ) {
+        guard let cg, needHistogram || needClipping else {
+            cancelActiveVisuals()
+            return
+        }
+        pendingVisualsRequest = PendingVisualsRequest(
+            image: cg,
+            computeHistogram: needHistogram,
+            computeClipping: needClipping,
+            completion: completion
+        )
+        drainPendingVisuals()
+    }
+
+    private func drainPendingVisuals() {
+        guard !visualsInFlight, let req = pendingVisualsRequest else { return }
+        pendingVisualsRequest = nil
+        visualsInFlight = true
         let counter = visualsGen
-        let gen = counter.next()
+        let gen = counter.current()
         let sessionGen = rollSessionGen
-        guard let cg, needHistogram || needClipping else { return }
+        let cg = req.image
+        let needHistogram = req.computeHistogram
+        let needClipping = req.computeClipping
+        let completion = req.completion
 
         previewQueue.async { [weak self] in
-            guard counter.current() == gen else { return }
-            guard let u8 = Self.imageU8(from: cg, maxSide: needClipping ? 1200 : 640) else {
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
-                        completion(needHistogram ? HistogramData() : nil, nil)
+            var hist: HistogramData? = nil
+            var clip: CGImage? = nil
+            if counter.current() == gen {
+                if needHistogram {
+                    hist = Self.computeHistogram(from: cg)
+                }
+                if needClipping && counter.current() == gen {
+                    if let u8 = Self.imageU8(from: cg, maxSide: 1200), counter.current() == gen {
+                        clip = Self.makeClippingOverlay(from: u8)
                     }
                 }
-                return
             }
-            guard counter.current() == gen else { return }
-            let hist = needHistogram ? Self.computeHistogram(from: u8) : nil
-            guard counter.current() == gen else { return }
-            let clip = needClipping ? Self.makeClippingOverlay(from: u8) : nil
-            guard counter.current() == gen else { return }
             DispatchQueue.main.async {
                 MainActor.assumeIsolated {
-                    guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
-                    completion(hist, clip)
+                    guard let self else { return }
+                    self.visualsInFlight = false
+                    if self.rollSessionGen == sessionGen, counter.current() == gen {
+                        completion(hist, clip)
+                    }
+                    self.drainPendingVisuals()
                 }
             }
         }

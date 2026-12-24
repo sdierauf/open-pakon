@@ -55,7 +55,7 @@ extension RollManager {
         isRestoringEdits = false
         _ = previewGen.next()
         _ = originalGen.next()
-        _ = visualsGen.next()
+        cancelActiveVisuals()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         resetAutoGradeSessionState()
@@ -223,7 +223,7 @@ extension RollManager {
                     self.focusedPreviewRequest = nil
                     _ = self.previewGen.next()
                     _ = self.originalGen.next()
-                    _ = self.visualsGen.next()
+                    self.cancelActiveVisuals()
                     _ = self.loupeGen.next()
                     _ = self.eyedropperGen.next()
                     self.resetAutoGradeSessionState()
@@ -285,7 +285,7 @@ extension RollManager {
         focusedPreviewRequest = nil
         _ = previewGen.next()
         _ = originalGen.next()
-        _ = visualsGen.next()
+        cancelActiveVisuals()
         _ = loupeGen.next()
         _ = eyedropperGen.next()
         let preservedAutoOriented = polarityFlipped ? Set<UUID>() : autoGrade.runtime.autoOrientedBoxIDsSnapshot()
@@ -411,7 +411,7 @@ extension RollManager {
                     self.focusedPreviewRequest = nil
                     _ = self.previewGen.next()
                     _ = self.originalGen.next()
-                    _ = self.visualsGen.next()
+                    self.cancelActiveVisuals()
                     _ = self.loupeGen.next()
                     _ = self.eyedropperGen.next()
                     self.resetAutoGradeSessionState()
