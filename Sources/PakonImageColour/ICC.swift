@@ -236,25 +236,12 @@ public enum ICC {
         )
     }
 
-    public static func applyLabLookDNA(_ lab: (Float, Float, Float), kind: LabLookKind) -> (Float, Float, Float) {
-        guard let dna = LabLookDNA.preset(for: kind) else { return lab }
-        let rawL = lab.0 * (65535.0 / 65280.0 * 100.0)
-        let rawA = lab.1 * (65535.0 / 256.0) - 128.0
-        let rawB = lab.2 * (65535.0 / 256.0) - 128.0
-        let (outL, outA, outB) = dna.applyLab((L: rawL, a: rawA, b: rawB))
-        return (
-            min(max(outL / 100.0 * 65280.0 / 65535.0, 0.0), 1.0),
-            min(max((outA + 128.0) * 256.0 / 65535.0, 0.0), 1.0),
-            min(max((outB + 128.0) * 256.0 / 65535.0, 0.0), 1.0)
-        )
-    }
-
-    public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33, labLook: LabLookKind = .none) throws -> Table3D {
+    public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
         guard n >= 2 else {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v6|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        let cacheKey = "srgb_v7|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -275,7 +262,6 @@ public enum ICC {
                         let x2 = Float(bIdx) / denom
                         let lab = srgbToLab((x0, x1, x2))
                         var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
-                        if labLook != .none { cur = applyLabLookDNA(cur, kind: labLook) }
                         for l in links { cur = l.apply(cur) }
                         let a = labToSrgb(cur)
                         let b = labToSrgb(lab)
@@ -329,13 +315,13 @@ public enum ICC {
     private static let tableCacheLock = NSLock()
     private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
 
-    public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone, labLook: LabLookKind = .none) throws -> Table3D {
+    public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone) throws -> Table3D {
         let s = min(max(saturation, -5), 5)
         var steps: [String] = []
         if let tp = tone.profileFilename { steps.append(tp) }
-        if s == 0 && steps.isEmpty && labLook == .none { return base }
+        if s == 0 && steps.isEmpty { return base }
 
-        let cacheKey = "adj_v7|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)|\(labLook.rawValue)"
+        let cacheKey = "adj_v8|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -360,7 +346,6 @@ public enum ICC {
                         let x2 = node(bIdx)
                         let lab = src.toLab((x0, x1, x2))
                         var cur = s != 0 ? applyLabColorPunch(lab, saturation: s) : lab
-                        if labLook != .none { cur = applyLabLookDNA(cur, kind: labLook) }
                         for l in links { cur = l.apply(cur) }
                         let linA = labToLinearSrgbUnclamped(cur)
                         let linB = labToLinearSrgbUnclamped(lab)

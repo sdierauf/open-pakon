@@ -20,12 +20,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var audioCuesEnabled: Bool
     public var batchScanStayInScan: Bool
     public var theme: String
-    public var autoGradeFlavor: String
     public var autoGradeMoodMode: String
     public var autoGradeBWGrade: String
     public var autoGradeUseVision: Bool
     public var autoGradeUseLabDirector: Bool
-    public var autoGradeEnableLabLookDNA: Bool
     public var autoGradePersonalTasteEnabled: Bool
     public var autoOrientOnAdjust: Bool
 
@@ -45,12 +43,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         audioCuesEnabled: Bool = true,
         batchScanStayInScan: Bool = false,
         theme: String = AppTheme.defaultTheme.rawValue,
-        autoGradeFlavor: String = AutoGrade.Flavor.pakon.rawValue,
         autoGradeMoodMode: String = AutoGrade.MoodMode.natural.rawValue,
         autoGradeBWGrade: String = BWGrade.classic25.rawValue,
         autoGradeUseVision: Bool = true,
         autoGradeUseLabDirector: Bool = true,
-        autoGradeEnableLabLookDNA: Bool = false,
         autoGradePersonalTasteEnabled: Bool = true,
         autoOrientOnAdjust: Bool = true
     ) {
@@ -69,12 +65,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.audioCuesEnabled = audioCuesEnabled
         self.batchScanStayInScan = batchScanStayInScan
         self.theme = theme
-        self.autoGradeFlavor = autoGradeFlavor
         self.autoGradeMoodMode = autoGradeMoodMode
         self.autoGradeBWGrade = autoGradeBWGrade
         self.autoGradeUseVision = autoGradeUseVision
         self.autoGradeUseLabDirector = autoGradeUseLabDirector
-        self.autoGradeEnableLabLookDNA = autoGradeEnableLabLookDNA
         self.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
         self.autoOrientOnAdjust = autoOrientOnAdjust
     }
@@ -96,18 +90,12 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.audioCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioCuesEnabled) ?? true
         self.batchScanStayInScan = try c.decodeIfPresent(Bool.self, forKey: .batchScanStayInScan) ?? false
         self.theme = try c.decodeIfPresent(String.self, forKey: .theme) ?? AppTheme.defaultTheme.rawValue
-        self.autoGradeFlavor = try c.decodeIfPresent(String.self, forKey: .autoGradeFlavor) ?? AutoGrade.Flavor.pakon.rawValue
         self.autoGradeMoodMode = try c.decodeIfPresent(String.self, forKey: .autoGradeMoodMode) ?? AutoGrade.MoodMode.natural.rawValue
         self.autoGradeBWGrade = try c.decodeIfPresent(String.self, forKey: .autoGradeBWGrade) ?? BWGrade.classic25.rawValue
         self.autoGradeUseVision = try c.decodeIfPresent(Bool.self, forKey: .autoGradeUseVision) ?? true
         self.autoGradeUseLabDirector = try c.decodeIfPresent(Bool.self, forKey: .autoGradeUseLabDirector) ?? true
-        self.autoGradeEnableLabLookDNA = try c.decodeIfPresent(Bool.self, forKey: .autoGradeEnableLabLookDNA) ?? false
         self.autoGradePersonalTasteEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoGradePersonalTasteEnabled) ?? true
         self.autoOrientOnAdjust = try c.decodeIfPresent(Bool.self, forKey: .autoOrientOnAdjust) ?? true
-    }
-
-    public var resolvedAutoGradeFlavor: AutoGrade.Flavor {
-        AutoGrade.Flavor.fromStored(autoGradeFlavor)
     }
 
     public var resolvedAutoGradeMoodMode: AutoGrade.MoodMode {

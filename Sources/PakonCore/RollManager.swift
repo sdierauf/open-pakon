@@ -1299,16 +1299,6 @@ public final class RollManager: ObservableObject {
 
     // MARK: - Auto Grade (V2 Pooled + Closed-Loop Analysis)
 
-    public func autoGradeSelectedFrames(flavor: AutoGrade.Flavor? = nil, onComplete: (() -> Void)? = nil) {
-        autoGradeSelectedFrames(
-            flavor: flavor,
-            scope: nil,
-            moodMode: nil,
-            bwGrade: nil,
-            onComplete: onComplete
-        )
-    }
-
     public func applyAutoGradeResults(_ grades: [Int: AutoGrade.Result]) {
         guard !grades.isEmpty else { return }
         var edits = frameEdits
@@ -1335,6 +1325,7 @@ public final class RollManager: ObservableObject {
             next.adjust.shadowRed = min(max(grade.shadowRed, -500), 500)
             next.adjust.shadowGreen = min(max(grade.shadowGreen, -500), 500)
             next.adjust.shadowBlue = min(max(grade.shadowBlue, -500), 500)
+            next.adjust.shadowToe = grade.shadowToe
             // Preserve sharpness, clahe, tone, orient, and skip untouched.
             if next != old {
                 edits[idx] = next

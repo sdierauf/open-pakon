@@ -1,5 +1,4 @@
 import SwiftUI
-import AppKit
 import CoreGraphics
 import PakonCore
 import PakonProto
@@ -17,7 +16,7 @@ public enum AutoGradeUIHelpers {
         "Warmer editorial",
         "Open shadows",
         "Cooler tungsten fix",
-        "Punchy Frontier",
+        "Punchier contrast",
         "Protect highlights",
         "High-key B&W"
     ]
@@ -37,19 +36,16 @@ public struct AutoGradeControlsView: View {
     @ObservedObject private var autoGrade: AutoGradeStore
     private let activeFrameIndex: Int?
     private let onFocusCanvas: () -> Void
-    private let onSaveFlavor: ((AutoGrade.Flavor) -> Void)?
 
     public init(
         roll: RollManager,
         activeFrameIndex: Int?,
-        onFocusCanvas: @escaping () -> Void = {},
-        onSaveFlavor: ((AutoGrade.Flavor) -> Void)? = nil
+        onFocusCanvas: @escaping () -> Void = {}
     ) {
         self._roll = ObservedObject(wrappedValue: roll)
         self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
         self.activeFrameIndex = activeFrameIndex
         self.onFocusCanvas = onFocusCanvas
-        self.onSaveFlavor = onSaveFlavor
     }
 
     private var selCount: Int { roll.selectedFrameIndices.count }
@@ -81,46 +77,10 @@ public struct AutoGradeControlsView: View {
 
     public var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            // Single clean darkroom row: Flavor Menu + primary Auto button + compact `⋯` tools menu
-            // Styling is applied OUTSIDE Menu so macOS borderlessButton NSPopUpButton never strips borders/fills.
+            // Single clean darkroom row: primary Auto button + compact `⋯` tools menu
             HStack(spacing: 5) {
-                HStack(spacing: 4) {
-                    Text(autoGrade.flavor.menuDisplayName)
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(palette.ink)
-                        .lineLimit(1)
-                    Spacer(minLength: 2)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.system(size: 8.5, weight: .bold))
-                        .foregroundColor(palette.muted)
-                }
-                .padding(.horizontal, 7)
-                .padding(.vertical, 3.5)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(palette.surface2)
-                .overlay(
-                    RoundedRectangle(cornerRadius: 3)
-                        .stroke(palette.border, lineWidth: 1.5)
-                )
-                .accessibilityHidden(true)
-                .overlay {
-                    FlavorPopUpOverlay(
-                        selectedFlavor: autoGrade.flavor,
-                        accessibilityText: "Auto Grade flavor: \(autoGrade.flavor.menuDisplayName)"
-                    ) { flavor in
-                        autoGrade.flavor = flavor
-                        onSaveFlavor?(flavor)
-                        onFocusCanvas()
-                    }
-                }
-                .contentShape(Rectangle())
-                .help(autoGrade.flavor.subtitle)
-
                 Button {
-                    roll.autoGradeSelectedFrames(
-                        flavor: autoGrade.flavor,
-                        bwGrade: autoGrade.bwGrade
-                    )
+                    roll.autoGradeSelectedFrames(bwGrade: autoGrade.bwGrade)
                     onFocusCanvas()
                 } label: {
                     HStack(spacing: 4) {
@@ -136,7 +96,7 @@ public struct AutoGradeControlsView: View {
                     }
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
-                    .fixedSize()
+                    .frame(maxWidth: .infinity)
                     .background(autoDisabled ? palette.surface2 : palette.accent)
                     .overlay(
                         RoundedRectangle(cornerRadius: BrutalTheme.radius)
@@ -153,8 +113,8 @@ public struct AutoGradeControlsView: View {
                 .disabled(autoDisabled)
                 .transaction { $0.animation = nil }
                 .help(selCount > 1
-                    ? "Auto-grade \(selCount) selected frames with \(autoGrade.flavor.menuDisplayName) (⌥⌘A or ⇧A)"
-                    : "Auto-grade selected frame with \(autoGrade.flavor.menuDisplayName) (⌥⌘A or ⇧A)")
+                    ? "Auto-grade \(selCount) selected frames (⌥⌘A or ⇧A)"
+                    : "Auto-grade selected frame (⌥⌘A or ⇧A)")
 
                 ZStack(alignment: .topTrailing) {
                     Menu {
@@ -302,55 +262,5 @@ public struct AutoGradeControlsView: View {
     private var nonDefaultModeLabel: String {
         guard roll.film.isGrey && autoGrade.bwGrade != .classic25 else { return "" }
         return autoGrade.bwGrade.displayName
-    }
-}
-
-private struct FlavorPopUpOverlay: NSViewRepresentable {
-    let selectedFlavor: AutoGrade.Flavor
-    let accessibilityText: String
-    let onSelect: (AutoGrade.Flavor) -> Void
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator(onSelect: onSelect)
-    }
-
-    func makeNSView(context: Context) -> NSPopUpButton {
-        let button = NSPopUpButton(frame: .zero, pullsDown: false)
-        button.isBordered = false
-        button.alphaValue = 0.001
-        button.setContentHuggingPriority(.defaultLow, for: .horizontal)
-        button.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        button.addItems(withTitles: AutoGrade.Flavor.allCases.map(\.menuDisplayName))
-        button.target = context.coordinator
-        button.action = #selector(Coordinator.selectionChanged(_:))
-        if let idx = AutoGrade.Flavor.allCases.firstIndex(of: selectedFlavor) {
-            button.selectItem(at: idx)
-        }
-        button.setAccessibilityLabel(accessibilityText)
-        return button
-    }
-
-    func updateNSView(_ button: NSPopUpButton, context: Context) {
-        context.coordinator.onSelect = onSelect
-        if let idx = AutoGrade.Flavor.allCases.firstIndex(of: selectedFlavor),
-           button.indexOfSelectedItem != idx {
-            button.selectItem(at: idx)
-        }
-        button.setAccessibilityLabel(accessibilityText)
-    }
-
-    @MainActor
-    final class Coordinator: NSObject {
-        var onSelect: (AutoGrade.Flavor) -> Void
-
-        init(onSelect: @escaping (AutoGrade.Flavor) -> Void) {
-            self.onSelect = onSelect
-        }
-
-        @objc func selectionChanged(_ sender: NSPopUpButton) {
-            let idx = sender.indexOfSelectedItem
-            guard AutoGrade.Flavor.allCases.indices.contains(idx) else { return }
-            onSelect(AutoGrade.Flavor.allCases[idx])
-        }
     }
 }

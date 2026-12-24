@@ -103,14 +103,10 @@ struct AutoGradeV2UITests {
             "Warmer editorial",
             "Open shadows",
             "Cooler tungsten fix",
-            "Punchy Frontier",
+            "Punchier contrast",
             "Protect highlights",
             "High-key B&W"
         ])
-
-        let menuNames = AutoGrade.Flavor.allCases.map(\.menuDisplayName)
-        #expect(menuNames.count == 6)
-        #expect(menuNames.contains("ECN-2 Cinema"))
     }
 
     @Test("UI actions wire cleanly to RollManager V2 stubs and preserve Diagnosis Codable defaults")
@@ -138,8 +134,6 @@ struct AutoGradeV2UITests {
         let candidate = AutoGrade.RingAroundCandidate(
             title: "ECN-2 Soft",
             subtitle: "Balanced teal shadows",
-            flavor: .ecn2,
-            labLook: .ecn2Cinema,
             adjust: Adjust(brightness: 20, sharpness: FrameEdit.defaultSharpness, whites: 15, blacks: -10),
             isCurrentBaseline: false
         )
@@ -170,14 +164,12 @@ struct AutoGradeV2UITests {
             bwGrade: .seleniumSplit,
             useVision: false,
             useLabDirector: false,
-            enableLabLookDNA: false,
             personalTasteEnabled: false
         )
         #expect(roll.autoGrade.moodMode == .preserveMood)
         #expect(roll.autoGrade.bwGrade == .seleniumSplit)
         #expect(roll.autoGrade.useVision == false)
         #expect(roll.autoGrade.useLabDirector == false)
-        #expect(roll.autoGrade.enableLabLookDNA == false)
         #expect(roll.autoGrade.personalTasteEnabled == false)
 
         // Learned taste reset
@@ -233,8 +225,6 @@ struct AutoGradeV2UITests {
             AutoGrade.RingAroundCandidate(
                 title: "Current Baseline",
                 subtitle: "Active frame edit",
-                flavor: .pakon,
-                labLook: .pakon,
                 adjust: Adjust(sharpness: FrameEdit.defaultSharpness),
                 image: nil,
                 isCurrentBaseline: true
@@ -242,8 +232,6 @@ struct AutoGradeV2UITests {
             AutoGrade.RingAroundCandidate(
                 title: "ECN-2 Cinema",
                 subtitle: "Soft highlight shoulder",
-                flavor: .ecn2,
-                labLook: .ecn2Cinema,
                 bwGrade: .highKey,
                 adjust: Adjust(brightness: 15, contrast: -10, sharpness: FrameEdit.defaultSharpness),
                 image: nil,

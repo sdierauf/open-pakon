@@ -9,8 +9,23 @@ import Testing
 @Suite("ClosedLoop V2 Upgrade Tests")
 struct ClosedLoopV2UpgradeTests {
 
-    @Test("Forward model parity with real rpd.srgb52.u8 LUT and full LabLookDNA")
-    func forwardModelParityWithRealLutAndLabLookDNA() throws {
+    private func shadowSpacing(_ result: AutoGrade.Result, low: Float, high: Float) -> Float {
+        let adjust = Adjust(
+            red: result.red, green: result.green, blue: result.blue,
+            brightness: result.brightness, contrast: result.contrast, saturation: result.saturation,
+            lights: result.lights, darks: result.darks, whites: result.whites, blacks: result.blacks,
+            highlightRed: result.highlightRed, highlightGreen: result.highlightGreen,
+            highlightBlue: result.highlightBlue, shadowRed: result.shadowRed,
+            shadowGreen: result.shadowGreen, shadowBlue: result.shadowBlue
+        )
+        func lightness(_ code: Float) -> Float {
+            ClosedLoopSolver.predictOklab(.init(srgb: SIMD3(repeating: code / 255)), adjust: adjust).L
+        }
+        return lightness(high) - lightness(low)
+    }
+
+    @Test("Forward model parity with real rpd.srgb52.u8 LUT")
+    func forwardModelParityWithRealLut() throws {
         let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
 
         // Representative post-PFD RPD patches covering shadows, mids, highlights, skin, foliage, sky.
@@ -42,7 +57,7 @@ struct ClosedLoopV2UpgradeTests {
         let adjust = Adjust(
             red: 12, green: -6, blue: -6,
             brightness: 15, contrast: 20, sharpness: 0,
-            saturation: 0, tone: .none, labLook: .none,
+            saturation: 0, tone: .none,
             lights: -10, darks: 15, whites: -8, blacks: 6
         )
 
@@ -57,7 +72,7 @@ struct ClosedLoopV2UpgradeTests {
             preferGPU: false
         )
 
-        // Verify raw LUT parity first (proves cachedRpdTable loaded non-nil inside ClosedLoopSolver).
+        // Verify raw LUT parity (proves cachedRpdTable loaded non-nil inside ClosedLoopSolver).
         var rawDeltaESum: Double = 0
         for i in 0..<cols {
             let p = rpdPatches[i]
@@ -66,7 +81,7 @@ struct ClosedLoopV2UpgradeTests {
                 rpd: p,
                 srgb: SIMD3<Float>(s0.0, s0.1, s0.2)
             )
-            let pred = ClosedLoopSolver.predictOklab(sample, adjust: adjust, labLook: .none)
+            let pred = ClosedLoopSolver.predictOklab(sample, adjust: adjust)
 
             let off = i * 3
             let gtSrgb = SIMD3<Float>(
@@ -78,36 +93,7 @@ struct ClosedLoopV2UpgradeTests {
             rawDeltaESum += Double(Oklab.deltaE(pred, gtLab))
         }
         let rawMeanDE = rawDeltaESum / Double(cols)
-        #expect(rawMeanDE < 0.005, "Expected near-exact LUT parity for labLook=.none, got mean ΔE OK = \(rawMeanDE)")
-
-        // Now verify parity across full LabLookDNA presets using ICC.applyLabLookDNA.
-        let looks: [LabLookKind] = [.pakon, .nlp, .frontier, .ecn2Cinema]
-        for look in looks {
-            var deltaESum: Double = 0
-            for i in 0..<cols {
-                let p = rpdPatches[i]
-                let s0 = rpdTable.lookup(p.0 / 4095.0, p.1 / 4095.0, p.2 / 4095.0)
-                let sample = ClosedLoopSolver.SamplePixel(
-                    rpd: p,
-                    srgb: SIMD3<Float>(s0.0, s0.1, s0.2)
-                )
-                let pred = ClosedLoopSolver.predictOklab(sample, adjust: adjust, labLook: look)
-
-                let off = i * 3
-                let gtR = Float(renderedU16.data[off]) / 65535.0
-                let gtG = Float(renderedU16.data[off + 1]) / 65535.0
-                let gtB = Float(renderedU16.data[off + 2]) / 65535.0
-                let iccLabIn = ICC.srgbToLab((gtR, gtG, gtB))
-                let iccLabOut = ICC.applyLabLookDNA(iccLabIn, kind: look)
-                let gtSrgbTuple = ICC.labToSrgb(iccLabOut)
-                let gtLab = Oklab.linearToOklab(Oklab.srgbToLinear(
-                    SIMD3<Float>(gtSrgbTuple.0, gtSrgbTuple.1, gtSrgbTuple.2)
-                ))
-                deltaESum += Double(Oklab.deltaE(pred, gtLab))
-            }
-            let meanDE = deltaESum / Double(cols)
-            #expect(meanDE < 0.018, "Expected mean ΔE OK < 0.018 for \(look.rawValue), got \(meanDE)")
-        }
+        #expect(rawMeanDE < 0.005, "Expected near-exact LUT parity, got mean ΔE OK = \(rawMeanDE)")
     }
 
     @Test("Highlight headroom recovery sees exact pre-LUT RPD difference on clipped sRGB pixels")
@@ -147,6 +133,9 @@ struct ClosedLoopV2UpgradeTests {
         #expect(!samplesLow.isEmpty)
         #expect(samplesLow.allSatisfy { $0.hasExactRpd })
         #expect(samplesHigh.allSatisfy { $0.hasExactRpd })
+        #expect(samplesLow.count == samplesHigh.count
+                    && zip(samplesLow, samplesHigh).allSatisfy { $0.srgb == $1.srgb },
+                "Changing only exact RPD must preserve paired sampled image coordinates")
 
         // Verify the solver sees higher highlight luminance on RPD=2900 when pulled down vs RPD=2450.
         let sample2450 = ClosedLoopSolver.SamplePixel(rpd: (2450, 2450, 2450), srgb: SIMD3<Float>(1, 1, 1))
@@ -312,7 +301,8 @@ struct ClosedLoopV2UpgradeTests {
             preferredSaturation: 2,
             minSaturation: 2,
             maxSaturation: 2,
-            allowPostSatTonePolish: false
+            allowPostSatTonePolish: false,
+            targetUpperMidL: 0.68
         )
         let targetWithPolish = ClosedLoopSolver.TargetSpec(
             targetMidL: 0.56,
@@ -323,7 +313,8 @@ struct ClosedLoopV2UpgradeTests {
             preferredSaturation: 2,
             minSaturation: 2,
             maxSaturation: 2,
-            allowPostSatTonePolish: true
+            allowPostSatTonePolish: true,
+            targetUpperMidL: 0.68
         )
 
         let solNoPolish = ClosedLoopSolver.solve(samples: samples, target: targetNoPolish)
@@ -331,17 +322,40 @@ struct ClosedLoopV2UpgradeTests {
 
         #expect(solNoPolish.result.saturation == 2)
         #expect(solWithPolish.result.saturation == 2)
-        #expect(
-            solWithPolish.result.brightness != solNoPolish.result.brightness
-                || solWithPolish.result.lights != solNoPolish.result.lights,
-            "Expected Stage 4 post-sat tone polish to adjust brightness or lights"
-        )
-        let liftedWithPolish = solWithPolish.result.brightness + solWithPolish.result.lights
-        let liftedNoPolish = solNoPolish.result.brightness + solNoPolish.result.lights
-        #expect(
-            liftedWithPolish > liftedNoPolish,
-            "Expected Stage 4 to lift brightness+lights on HK-darkened frame (got \(liftedWithPolish) vs \(liftedNoPolish))"
-        )
+        func renderedPostSatToneObjective(_ result: AutoGrade.Result) -> Double {
+            let adjust = Adjust(brightness: result.brightness, contrast: result.contrast,
+                                saturation: result.saturation,
+                                lights: result.lights, darks: result.darks,
+                                whites: result.whites, blacks: result.blacks)
+            let predicted = samples.map { ClosedLoopSolver.predictOklab($0, adjust: adjust).L }.sorted()
+            func percentile(_ p: Float) -> Float {
+                let x = min(max(p / 100, 0), 1) * Float(predicted.count - 1)
+                let lo = Int(x), hi = min(predicted.count - 1, lo + 1)
+                return predicted[lo] + (x - Float(lo)) * (predicted[hi] - predicted[lo])
+            }
+            // Match the solver's tone loss: p50/p98/p02/p95/p25 targets and
+            // explicit gamut and newly crushed shadow penalties after saturation.
+            let p02 = percentile(2), p25 = percentile(25), p50 = percentile(50)
+            let p75 = percentile(75), p95 = percentile(95), p98 = percentile(98)
+            let tone = 2.6 * pow(Double(p50 - 0.56), 2)
+                + 2.4 * pow(Double(p98 - 0.85), 2)
+                + 2.2 * pow(Double(p02 - 0.25), 2)
+                + 1.3 * pow(Double(p95 - 0.72), 2)
+                + 1.1 * pow(Double(p25 - 0.48), 2)
+                + 0.9 * pow(Double(p75 - 0.68), 2)
+            let protection = samples.reduce(0.0) { sum, sample in
+                let lab = ClosedLoopSolver.predictOklab(sample, adjust: adjust)
+                let linear = Oklab.oklabToLinear(lab)
+                let outOfGamut = Oklab.isInSrgbGamut(linear, epsilon: 1e-3) ? 0.0 : 0.30
+                let crushed = lab.L < 0.016 && sample.oklab.L > 0.065 ? 8 * pow(Double(0.016 - lab.L), 2) : 0
+                return sum + outOfGamut + crushed
+            } / Double(samples.count)
+            return tone + protection
+        }
+        let errorNoPolish = renderedPostSatToneObjective(solNoPolish.result)
+        let errorWithPolish = renderedPostSatToneObjective(solWithPolish.result)
+        #expect(errorWithPolish < errorNoPolish,
+                "Post-saturation polish should reduce the solver's rendered post-sat tone objective (p50/p98/p02/p95/p25 targets plus gamut and crush penalties: \(errorWithPolish) vs \(errorNoPolish))")
     }
 
     @Test("Backlit silhouette protects exact-RPD highlights from deeper clipping")
@@ -410,7 +424,6 @@ struct ClosedLoopV2UpgradeTests {
             sharpness: 0,
             saturation: sol.result.saturation,
             tone: .none,
-            labLook: .none,
             lights: sol.result.lights,
             darks: sol.result.darks,
             whites: sol.result.whites,
@@ -505,7 +518,7 @@ struct ClosedLoopV2UpgradeTests {
         let goldenImg = ImageU8(rows: rows, cols: cols, channels: 3, data: goldenData)
         let goldenOut = AutoGrade.solveV2(
             images: [(index: 0, image: goldenImg, semantic: nil)],
-            options: AutoGrade.SolveOptions(flavor: .pakon)
+            options: AutoGrade.SolveOptions()
         )
         let goldenRes = goldenOut.results[0]!.result
         #expect(
@@ -533,7 +546,7 @@ struct ClosedLoopV2UpgradeTests {
         let greenCastImg = ImageU8(rows: rows, cols: cols, channels: 3, data: greenCastData)
         let greenCastOut = AutoGrade.solveV2(
             images: [(index: 0, image: greenCastImg, semantic: nil)],
-            options: AutoGrade.SolveOptions(flavor: .pakon)
+            options: AutoGrade.SolveOptions()
         )
         let greenCastRes = greenCastOut.results[0]!.result
         #expect(
@@ -569,7 +582,7 @@ struct ClosedLoopV2UpgradeTests {
         let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
         let out = AutoGrade.solveV2(
             images: [(index: 0, image: img, semantic: nil)],
-            options: AutoGrade.SolveOptions(flavor: .pakon)
+            options: AutoGrade.SolveOptions()
         )
         let res = out.results[0]!.result
         #expect(
@@ -604,12 +617,12 @@ struct ClosedLoopV2UpgradeTests {
         let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
         let out = AutoGrade.solveV2(
             images: [(index: 0, image: img, semantic: nil)],
-            options: AutoGrade.SolveOptions(flavor: .nlp)
+            options: AutoGrade.SolveOptions()
         )
         let res = out.results[0]!.result
-        #expect(res.blacks <= 0, "Expected NLP dark foreground blacks <= 0, got \(res.blacks)")
-        #expect(res.darks >= -5 && res.darks <= 30, "Expected NLP dark foreground darks in -5...30, got \(res.darks)")
-        #expect(res.contrast >= -50 && res.contrast <= 25, "Expected NLP contrast in -50...25, got \(res.contrast)")
+        #expect(res.blacks <= 0, "Expected dark foreground blacks <= 0, got \(res.blacks)")
+        #expect(shadowSpacing(res, low: 18, high: 26) >= 0.8 * shadowSpacing(.init(), low: 18, high: 26))
+        #expect(res.contrast >= -50 && res.contrast <= 50, "Expected contrast in -50...50, got \(res.contrast)")
     }
 
     @Test("Backlit dark non-face subjectMask does not lift shadows or slam NLP contrast")
@@ -660,12 +673,12 @@ struct ClosedLoopV2UpgradeTests {
         let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
         let out = AutoGrade.solveV2(
             images: [(index: 0, image: img, semantic: sem)],
-            options: AutoGrade.SolveOptions(flavor: .nlp, useClosedLoop: true, useSessionGraph: false)
+            options: AutoGrade.SolveOptions(useClosedLoop: true, useSessionGraph: false)
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected non-face backlit silhouette blacks <= 0, got \(res.blacks)")
-        #expect(res.contrast >= -50 && res.contrast <= 25,
-                "Expected NLP contrast bounded in -50...25 without Vision subject slam, got \(res.contrast)")
+        #expect(res.contrast >= -50 && res.contrast <= 35,
+                "Expected contrast bounded in -50...35 without Vision subject slam, got \(res.contrast)")
         #expect(res.brightness < 115,
                 "Expected no massive grey-mud brightness lift on dark jacket silhouette, got \(res.brightness)")
         #expect(res.green >= 0,
@@ -696,16 +709,16 @@ struct ClosedLoopV2UpgradeTests {
         let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
         let out = AutoGrade.solveV2(
             images: [(index: 0, image: img, semantic: nil)],
-            options: AutoGrade.SolveOptions(flavor: .nlp, useClosedLoop: true, useSessionGraph: false)
+            options: AutoGrade.SolveOptions(useClosedLoop: true, useSessionGraph: false)
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected blacks anchored (<= 0) on lifted floor, got \(res.blacks)")
-        #expect(res.darks >= -5, "Expected darks lower bound >= -5 to preserve NLP shadow detail, got \(res.darks)")
-        #expect(res.contrast >= -50 && res.contrast <= 25, "Expected NLP contrast in -50...25, got \(res.contrast)")
+        #expect(shadowSpacing(res, low: 34, high: 49) >= 0.8 * shadowSpacing(.init(), low: 34, high: 49))
+        #expect(res.contrast >= -50 && res.contrast <= 50, "Expected contrast in -50...50, got \(res.contrast)")
     }
 
-    @Test("NLP dark frame with y25 in (52, 55] never produces negative nlpGentleOpen shift")
-    func nlpGentleOpenNeverNegativeOnMidDarkShadows() {
+    @Test("NLP preserves spacing between black and a dark foreground")
+    func nlpPreservesMidDarkForegroundSpacing() {
         let rows = 64
         let cols = 64
         var data = [UInt8](repeating: 0, count: rows * cols * 3)
@@ -728,12 +741,12 @@ struct ClosedLoopV2UpgradeTests {
         let img = ImageU8(rows: rows, cols: cols, channels: 3, data: data)
         let out = AutoGrade.solveV2(
             images: [(index: 0, image: img, semantic: nil)],
-            options: AutoGrade.SolveOptions(flavor: .nlp, useClosedLoop: true, useSessionGraph: false)
+            options: AutoGrade.SolveOptions(useClosedLoop: true, useSessionGraph: false)
         )
         let res = out.results[0]!.result
         #expect(res.blacks <= 0, "Expected blacks <= 0, got \(res.blacks)")
-        #expect(res.darks >= -5, "Expected darks bounded at NLP floor >= -5, got \(res.darks)")
-        #expect(res.contrast >= -50 && res.contrast <= 25, "Expected NLP contrast in -50...25, got \(res.contrast)")
+        #expect(shadowSpacing(res, low: 6, high: 54) >= 0.8 * shadowSpacing(.init(), low: 6, high: 54))
+        #expect(res.contrast >= -50 && res.contrast <= 50, "Expected contrast in -50...50, got \(res.contrast)")
     }
 
     @Test("Near-neutral cool white wall under sky sliver stays in ColorConstancy pool")
@@ -834,7 +847,7 @@ struct ClosedLoopV2UpgradeTests {
 
         let out = AutoGrade.solveV2(
             images: [(index: 0, image: img, semantic: nil)],
-            options: AutoGrade.SolveOptions(flavor: .pakon)
+            options: AutoGrade.SolveOptions()
         )
         let res = out.results[0]!.result
         #expect(res.green >= 0, "Expected no global magenta shift (green >= 0), got R=\(res.red), G=\(res.green), B=\(res.blue)")

@@ -73,7 +73,6 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var clahe: Int32
     public var saturation: Int32
     public var tone: Tone
-    public var labLook: LabLookKind
     public var lights: Int32
     public var darks: Int32
     public var whites: Int32
@@ -84,6 +83,7 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var shadowRed: Int32
     public var shadowGreen: Int32
     public var shadowBlue: Int32
+    public var shadowToe: ShadowToe?
 
     public init(
         red: Int32 = 0,
@@ -95,7 +95,6 @@ public struct Adjust: Codable, Hashable, Sendable {
         clahe: Int32 = 0,
         saturation: Int32 = 0,
         tone: Tone = .none,
-        labLook: LabLookKind = .none,
         lights: Int32 = 0,
         darks: Int32 = 0,
         whites: Int32 = 0,
@@ -105,7 +104,8 @@ public struct Adjust: Codable, Hashable, Sendable {
         highlightBlue: Int32 = 0,
         shadowRed: Int32 = 0,
         shadowGreen: Int32 = 0,
-        shadowBlue: Int32 = 0
+        shadowBlue: Int32 = 0,
+        shadowToe: ShadowToe? = nil
     ) {
         self.red = red
         self.green = green
@@ -116,7 +116,6 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.clahe = clahe
         self.saturation = saturation
         self.tone = tone
-        self.labLook = labLook
         self.lights = lights
         self.darks = darks
         self.whites = whites
@@ -127,13 +126,15 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.shadowRed = shadowRed
         self.shadowGreen = shadowGreen
         self.shadowBlue = shadowBlue
+        self.shadowToe = shadowToe
     }
 
     private enum CodingKeys: String, CodingKey {
-        case red, green, blue, brightness, contrast, sharpness, clahe, saturation, tone, labLook
+        case red, green, blue, brightness, contrast, sharpness, clahe, saturation, tone
         case lights, darks, whites, blacks
         case highlightRed, highlightGreen, highlightBlue
         case shadowRed, shadowGreen, shadowBlue
+        case shadowToe
     }
 
     public init(from decoder: Decoder) throws {
@@ -147,7 +148,6 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.clahe = (try? c.decodeIfPresent(Int32.self, forKey: .clahe)) ?? 0
         self.saturation = (try? c.decodeIfPresent(Int32.self, forKey: .saturation)) ?? 0
         self.tone = (try? c.decodeIfPresent(String.self, forKey: .tone)).flatMap(Tone.init(rawValue:)) ?? .none
-        self.labLook = (try? c.decodeIfPresent(String.self, forKey: .labLook)).flatMap(LabLookKind.init(rawValue:)) ?? .none
         self.lights = (try? c.decodeIfPresent(Int32.self, forKey: .lights)) ?? 0
         self.darks = (try? c.decodeIfPresent(Int32.self, forKey: .darks)) ?? 0
         self.whites = (try? c.decodeIfPresent(Int32.self, forKey: .whites)) ?? 0
@@ -158,6 +158,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.shadowRed = (try? c.decodeIfPresent(Int32.self, forKey: .shadowRed)) ?? 0
         self.shadowGreen = (try? c.decodeIfPresent(Int32.self, forKey: .shadowGreen)) ?? 0
         self.shadowBlue = (try? c.decodeIfPresent(Int32.self, forKey: .shadowBlue)) ?? 0
+        self.shadowToe = try? c.decodeIfPresent(ShadowToe.self, forKey: .shadowToe)
     }
 
     public var cleaned: Adjust? {
@@ -172,7 +173,6 @@ public struct Adjust: Codable, Hashable, Sendable {
             clahe: min(max(clahe, 0), 100),
             saturation: min(max(saturation, -5), 5),
             tone: tone,
-            labLook: labLook,
             lights: c(lights),
             darks: c(darks),
             whites: c(whites),
@@ -182,7 +182,15 @@ public struct Adjust: Codable, Hashable, Sendable {
             highlightBlue: c(highlightBlue),
             shadowRed: c(shadowRed),
             shadowGreen: c(shadowGreen),
-            shadowBlue: c(shadowBlue)
+            shadowBlue: c(shadowBlue),
+            shadowToe: shadowToe.flatMap { toe in
+                let cleaned = ShadowToe(
+                    floor: min(max(toe.floor, 0), 255),
+                    ceiling: min(max(toe.ceiling, 0), 255),
+                    lift: min(max(toe.lift, 0), 255)
+                )
+                return cleaned.lift > 0 && cleaned.ceiling > cleaned.floor ? cleaned : nil
+            }
         )
         return a == Adjust() ? nil : a
     }

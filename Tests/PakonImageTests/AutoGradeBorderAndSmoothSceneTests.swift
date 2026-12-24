@@ -137,7 +137,7 @@ struct AutoGradeBorderAndSmoothSceneTests {
                 lowerHalfMeanY: 148,
                 centerMeanY: 156
             )
-            let res = AutoGrade.solve(frames: [(index: 0, stats: s)], isGrey: false, flavor: .pakon)[0]!
+            let res = AutoGrade.solve(frames: [(index: 0, stats: s)], isGrey: false)[0]!
             bnResults.append(res)
         }
         for i in 1..<bnResults.count {
@@ -165,7 +165,7 @@ struct AutoGradeBorderAndSmoothSceneTests {
                 lowerHalfMeanY: 70,
                 centerMeanY: y50
             )
-            let res = AutoGrade.solve(frames: [(index: 0, stats: s)], isGrey: false, flavor: .pakon)[0]!
+            let res = AutoGrade.solve(frames: [(index: 0, stats: s)], isGrey: false)[0]!
             y50Results.append(res)
         }
         for i in 1..<y50Results.count {

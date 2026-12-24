@@ -356,7 +356,6 @@ public final class AppState: ObservableObject {
         roll.autoGrade.$labDirectorBarVisible.removeDuplicates().sink { [weak self] v in self?.commandMenu.labDirectorBarVisible = v }.store(in: &cancellables)
         roll.autoGrade.$showRingAroundSheet.removeDuplicates().sink { [weak self] v in self?.commandMenu.showRingAroundSheet = v }.store(in: &cancellables)
         roll.$openedURL.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasOpenedRoll = v }.store(in: &cancellables)
-        roll.autoGrade.$flavor.removeDuplicates().sink { [weak self] v in self?.commandMenu.autoGradeFlavor = v }.store(in: &cancellables)
         roll.autoGrade.$isAutoGrading.combineLatest(roll.$isBusy, roll.$hasPreviewer, roll.$boxes.map { !$0.isEmpty })
             .map { isGrading, busy, hasPrev, hasBoxes in !isGrading && !busy && hasPrev && hasBoxes }
             .removeDuplicates()

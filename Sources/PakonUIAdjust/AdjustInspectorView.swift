@@ -82,11 +82,7 @@ extension AdjustView {
                         AutoGradeControlsView(
                             roll: roll,
                             activeFrameIndex: activeFrameIndex,
-                            onFocusCanvas: { canvasFocused = true },
-                            onSaveFlavor: { flavor in
-                                app.settings.autoGradeFlavor = flavor.rawValue
-                                app.saveSettings()
-                            }
+                            onFocusCanvas: { canvasFocused = true }
                         )
                     }
 

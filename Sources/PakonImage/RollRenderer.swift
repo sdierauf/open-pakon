@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import PakonProto
 import PakonSidecar
+import PakonImageContracts
 
 
 
@@ -245,7 +246,7 @@ final class RollRenderer {
     }
 
     func tableFor(base: Table3D, profileURL: URL, adj: Adjust) throws -> Table3D {
-        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
+        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)"
         lock.lock()
         if let cached = tablesCache.get(key) {
             lock.unlock()
@@ -253,7 +254,7 @@ final class RollRenderer {
         }
         lock.unlock()
 
-        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone, labLook: adj.labLook)
+        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone)
         lock.lock()
         tablesCache.put(key, built)
         lock.unlock()
@@ -261,7 +262,7 @@ final class RollRenderer {
     }
 
     func srgbTableFor(adj: Adjust) throws -> Table3D {
-        let key = "srgb_\(adj.saturation)_\(adj.tone.rawValue)_\(adj.labLook.rawValue)"
+        let key = "srgb_\(adj.saturation)_\(adj.tone.rawValue)"
         lock.lock()
         if let cached = srgbTablesCache.get(key) {
             lock.unlock()
@@ -269,7 +270,7 @@ final class RollRenderer {
         }
         lock.unlock()
 
-        let built = try ICC.srgbAdjustTable(folder: profilesDir, saturation: adj.saturation, tone: adj.tone, n: 33, labLook: adj.labLook)
+        let built = try ICC.srgbAdjustTable(folder: profilesDir, saturation: adj.saturation, tone: adj.tone, n: 33)
         lock.lock()
         srgbTablesCache.put(key, built)
         lock.unlock()
@@ -349,6 +350,30 @@ final class RollRenderer {
         return ImageU8(rows: h, cols: w, channels: ch, data: data)
     }
 
+    /// Applies the display-code toe in place to the final gamma sRGB image.
+    private static func applyShadowToe(_ toe: ShadowToe?, to image: inout ImageU16) {
+        guard let toe, image.channels == 3, image.rows > 0, image.cols > 0 else { return }
+        let applicator = ShadowToe.Applicator(toe)
+        let rows = image.rows
+        let rowLen = image.cols * 3
+        image.data.withUnsafeMutableBufferPointer { buffer in
+            guard let pixels = buffer.baseAddress else { return }
+            parallelRows(rows) { y in
+                let start = y * rowLen
+                for p in stride(from: start, to: start + rowLen, by: 3) {
+                    let adjusted = applicator.applying(to: SIMD3<Float>(
+                        Float(pixels[p]) / 65535,
+                        Float(pixels[p + 1]) / 65535,
+                        Float(pixels[p + 2]) / 65535
+                    ))
+                    pixels[p] = UInt16(min(65535, max(0, adjusted.x * 65535 + 0.5)))
+                    pixels[p + 1] = UInt16(min(65535, max(0, adjusted.y * 65535 + 0.5)))
+                    pixels[p + 2] = UInt16(min(65535, max(0, adjusted.z * 65535 + 0.5)))
+                }
+            }
+        }
+    }
+
     func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind, needU8: Bool = true) throws -> (Picture16, ImageU8) {
         let cleanedAdj = adj?.cleaned
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
@@ -357,7 +382,7 @@ final class RollRenderer {
             if let sp = slide {
                 if let a = cleanedAdj {
                     let rommProfile = profilesDir.appendingPathComponent("romm.pf")
-                    let tbl = (a.saturation != 0 || a.tone != .none || a.labLook != .none)
+                    let tbl = (a.saturation != 0 || a.tone != .none)
                         ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
                         : sp.romm
                     out = Slide.renderSlideAdjusted(rgb: part, slidePath: sp, flare: flare, adj: a, table: tbl, preferGPU: preferGPU)
@@ -370,6 +395,7 @@ final class RollRenderer {
             if let cs = cleanedAdj?.claheStrength, cs > 0 {
                 CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
             }
+            Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
             }
@@ -407,16 +433,14 @@ final class RollRenderer {
                         }
                     }
                 }
-                if a.saturation != 0 || a.tone != .none || a.labLook != .none {
+                if a.saturation != 0 || a.tone != .none {
                     let tbl = try srgbTableFor(adj: a)
                     ICC.applySrgbTable(&pos, table: tbl, preferGPU: preferGPU)
                 }
                 if a.claheStrength > 0 {
                     CLAHE.apply(&pos, strength: a.claheStrength, preferGPU: preferGPU)
                 }
-                if let denoise = LabLookDNA.preset(for: a.labLook)?.shadowChromaDenoise, denoise > 0 {
-                    ChromaDenoise.apply(&pos, strength: denoise)
-                }
+                Self.applyShadowToe(film.isNegative && !film.isGrey ? a.shadowToe : nil, to: &pos)
             }
             let keepColour = (cleanedAdj?.tone ?? .none) != .none
             let pic: Picture16
@@ -479,17 +503,14 @@ final class RollRenderer {
             if let c = cleanedAdj?.contrast, c != 0 {
                 PSI24.applyContrast(&img, contrast: c)
             }
-            if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+            if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
                 let tbl = try srgbTableFor(adj: a)
                 ICC.applySrgbTable(&img, table: tbl, preferGPU: preferGPU)
             }
             if let cs = cleanedAdj?.claheStrength, cs > 0 {
                 CLAHE.apply(&img, strength: cs, preferGPU: preferGPU)
             }
-            if let look = cleanedAdj?.labLook,
-               let denoise = LabLookDNA.preset(for: look)?.shadowChromaDenoise, denoise > 0 {
-                ChromaDenoise.apply(&img, strength: denoise)
-            }
+            Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &img)
             if blackPoint {
                 Output.autoBlackPointWithin(&img, inset: measureInset)
             }
@@ -501,7 +522,7 @@ final class RollRenderer {
 
         // PSI 3 / PSI 3 Premium / B&W table render
         let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
             tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
         } else {
             tbl = o.table
@@ -520,7 +541,7 @@ final class RollRenderer {
             grey: grey,
             preferGPU: preferGPU
         )
-        return finishOemRender(out, cleanedAdj: cleanedAdj, needU8: needU8)
+        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8)
     }
 
     func computePostPfdBase(
@@ -554,7 +575,7 @@ final class RollRenderer {
             return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
         }
         let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
             tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
         } else {
             tbl = o.table
@@ -568,7 +589,7 @@ final class RollRenderer {
             grey: grey,
             preferGPU: preferGPU
         )
-        return finishOemRender(out, cleanedAdj: cleanedAdj, needU8: needU8)
+        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8)
     }
 
     func renderFromPostNraBase(
@@ -586,7 +607,7 @@ final class RollRenderer {
             return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
         }
         let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none || a.labLook != .none) {
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
             tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
         } else {
             tbl = o.table
@@ -604,10 +625,10 @@ final class RollRenderer {
             grey: grey,
             preferGPU: preferGPU
         )
-        return finishOemRender(out, cleanedAdj: cleanedAdj, needU8: needU8)
+        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8)
     }
 
-    private func finishOemRender(_ initialOut: ImageU16, cleanedAdj: Adjust?, needU8: Bool) -> (Picture16, ImageU8) {
+    private func finishOemRender(_ initialOut: ImageU16, cleanedAdj: Adjust?, film: FilmKind, needU8: Bool) -> (Picture16, ImageU8) {
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
         var out = initialOut
         if psi3Ebp && !grey {
@@ -615,10 +636,7 @@ final class RollRenderer {
             if let cs = cleanedAdj?.claheStrength, cs > 0 {
                 CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
             }
-            if let look = cleanedAdj?.labLook,
-               let denoise = LabLookDNA.preset(for: look)?.shadowChromaDenoise, denoise > 0 {
-                ChromaDenoise.apply(&out, strength: denoise)
-            }
+            Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
             }
@@ -630,10 +648,7 @@ final class RollRenderer {
         if let cs = cleanedAdj?.claheStrength, cs > 0 {
             CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
         }
-        if let look = cleanedAdj?.labLook,
-           let denoise = LabLookDNA.preset(for: look)?.shadowChromaDenoise, denoise > 0 {
-            ChromaDenoise.apply(&out, strength: denoise)
-        }
+        Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
         let keepColour = (cleanedAdj?.tone ?? .none) != Tone.none
         let pic: Picture16
         if grey && !keepColour {

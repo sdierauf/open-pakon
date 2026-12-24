@@ -115,7 +115,6 @@ public final class CommandMenuStore: ObservableObject {
     @Published public var showRingAroundSheet: Bool = false
     @Published public var hasOpenedRoll: Bool = false
     @Published public var labDirectorBarVisible: Bool = false
-    @Published public var autoGradeFlavor: AutoGrade.Flavor = .pakon
     @Published public var canAccessAdjust: Bool = false
     @Published public var canAccessExport: Bool = false
 

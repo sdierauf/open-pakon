@@ -2,7 +2,7 @@ import Foundation
 import simd
 import Testing
 import PakonImageCore
-import PakonImageAutoGrade
+@testable import PakonImageAutoGrade
 import PakonImageColour
 import PakonImage
 
@@ -173,7 +173,6 @@ import PakonImage
         )
         #expect(fresh.emulsionClass == .c41ColorNegative)
         #expect(fresh.agingScore < 0.20)
-        #expect(fresh.preferredLabLook == .noritsu)
 
         let expired = FilmPhysics.analyze(
             input: AutoGrade.FilmPhysicsInput(
@@ -198,7 +197,6 @@ import PakonImage
         #expect(ecn2.emulsionClass == .ecn2CinemaNegative)
         #expect(ecn2.isTungstenBalanced)
         #expect(ecn2.contrastPriorScale < 0.95)
-        #expect(ecn2.preferredLabLook == .ecn2Cinema)
         #expect(ecn2.recommendedCCTKelvin == 3200.0)
 
         let bw = FilmPhysics.analyze(
@@ -402,12 +400,10 @@ import PakonImage
         }
 
         let opts = AutoGrade.SolveOptions(
-            flavor: .frontier,
             moodMode: .natural,
             scope: .all,
             useClosedLoop: true,
             useSessionGraph: true,
-            useLabLookDNA: true,
             filmPhysics: AutoGrade.FilmPhysicsInput(
                 filmStockName: "Kodak Gold 200",
                 nominalISO: 200,
@@ -427,7 +423,6 @@ import PakonImage
         #expect(out.rollSummary != nil)
         let r0 = out.results[0]!
         let r1 = out.results[1]!
-        #expect(r0.labLook == .frontier)
         #expect(r0.diagnosis.closedLoopResidualDeltaE != nil)
         #expect(r0.diagnosis.estimatedCCTKelvin != nil)
         #expect(r0.diagnosis.filmAgingScore > 0.45)
@@ -551,20 +546,16 @@ import PakonImage
         }
         let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
 
-        for flavor in AutoGrade.Flavor.allCases {
-            let out = AutoGrade.solveV2(
-                images: [(0, alpine, noFaces)],
-                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural)
-            )
-            let res = out.results[0]!
-            #expect(res.result.saturation >= 0, "Flavor \(flavor.rawValue) must never emit negative saturation")
-            if flavor == .frontier || flavor == .pakon {
-                #expect(res.result.saturation >= 1, "Flavor \(flavor.rawValue) should keep lively saturation on alpine scene")
-            }
-            #expect(!res.diagnosis.skinProtected, "Vision reported zero faces; golden foliage must not trigger skin protection")
-            #expect(!res.diagnosis.summary.contains("brightCloudOrSnow"))
-            #expect(res.diagnosis.summary.contains("Bright Cloud / Snow"))
-        }
+        let out = AutoGrade.solveV2(
+            images: [(0, alpine, noFaces)],
+            options: AutoGrade.SolveOptions(moodMode: .natural)
+        )
+        let res = out.results[0]!
+        #expect(res.result.saturation >= 0, "Auto Grade must never emit negative saturation")
+        #expect(res.result.saturation >= 1, "Auto Grade should keep lively saturation on alpine scene")
+        #expect(!res.diagnosis.skinProtected, "Vision reported zero faces; golden foliage must not trigger skin protection")
+        #expect(!res.diagnosis.summary.contains("brightCloudOrSnow"))
+        #expect(res.diagnosis.summary.contains("Bright Cloud / Snow"))
 
         // Ultra-vivid neon frame backs off cleanly (allowing -1 gentle desaturation in V3)
         var neon = ImageU8(rows: 48, cols: 64, channels: 3)
@@ -581,7 +572,7 @@ import PakonImage
         }
         let neonRes = AutoGrade.solveV2(
             images: [(0, neon, noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .frontier, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         ).results[0]!.result
         #expect(neonRes.saturation >= -1 && neonRes.saturation <= 1)
 
@@ -589,21 +580,20 @@ import PakonImage
         let biasedRes = AutoGrade.solveV2(
             images: [(0, alpine, noFaces)],
             options: AutoGrade.SolveOptions(
-                flavor: .pakon,
                 moodMode: .natural,
                 tasteBias: AutoGrade.TasteBias(saturationOffset: -2)
             )
         ).results[0]!.result
         let unbiasedRes = AutoGrade.solveV2(
             images: [(0, alpine, noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         ).results[0]!.result
         #expect(biasedRes.saturation < unbiasedRes.saturation)
     }
 
     // MARK: - 9. Pass 1 Audit Regression Tests
 
-    @Test func pass1AuditRegressions_clampedRangeShadowZeroSumSatFallbackFogAndFlavors() {
+    @Test func pass1AuditRegressions_clampedRangeShadowZeroSumSatFallbackFogAndMonotonicity() throws {
         // 1. clampedRange must NOT collapse to a locked zero-width point when initial exceeds bounds.
         let brightSamples = (0..<32).map { i in
             let v = Float(0.15 + 0.70 * Double(i) / 31.0)
@@ -662,7 +652,7 @@ import PakonImage
         }
         let fogOut = AutoGrade.solveV2(
             images: [(0, fog, AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0))],
-            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         )
         let fogRes = fogOut.results[0]!.result
         #expect(fogRes.saturation <= 1, "Overcast fog frame must cap auto saturation at <= +1, got \(fogRes.saturation)")
@@ -689,33 +679,56 @@ import PakonImage
         let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
         let autumnRes = AutoGrade.solveV2(
             images: [(0, autumn, noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         ).results[0]!.result
         #expect(autumnRes.red >= -10 && autumnRes.blue <= 10,
                 "Autumn foliage with blue sky must not cool strongly (got R=\(autumnRes.red), B=\(autumnRes.blue))")
 
-        // 5. Distinct flavor separation across Frontier, Noritsu, Carmencita, and ECN-2.
+        // 5. Monotonic tone response on full-DR frame (pseudo-RPD and scanner RPD LUT).
         var fullDR = autumn
         for y in 46..<64 {
             for x in 0..<24 {
                 fullDR[y, x, 0] = 8; fullDR[y, x, 1] = 8; fullDR[y, x, 2] = 10
             }
         }
-        let flavorRes: [AutoGrade.Flavor: AutoGrade.Result] = Dictionary(uniqueKeysWithValues: [AutoGrade.Flavor.frontier, .noritsu, .carmencita, .ecn2].map { fl in
-            let r = AutoGrade.solveV2(
-                images: [(0, fullDR, noFaces)],
-                options: AutoGrade.SolveOptions(flavor: fl, moodMode: .natural)
-            ).results[0]!.result
-            return (fl, r)
-        })
-        let fr = flavorRes[.frontier]!
-        let nr = flavorRes[.noritsu]!
-        let ca = flavorRes[.carmencita]!
-        let ec = flavorRes[.ecn2]!
-        #expect(fr.contrast > nr.contrast, "Frontier must have higher contrast than Noritsu (\(fr.contrast) vs \(nr.contrast))")
-        #expect(ca.red > ec.red || ca.brightness > ec.brightness, "Carmencita should render warmer/brighter than ECN-2")
-        #expect(fr.blacks < nr.blacks, "Frontier should anchor deeper blacks than Noritsu (\(fr.blacks) vs \(nr.blacks))")
-        #expect(ec.whites <= fr.whites, "ECN-2 should roll whites softer than Frontier (\(ec.whites) vs \(fr.whites))")
+        let defaultRes = AutoGrade.solveV2(
+            images: [(0, fullDR, noFaces)],
+            options: AutoGrade.SolveOptions(moodMode: .natural)
+        ).results[0]!.result
+        func renderAdjust(_ result: AutoGrade.Result) -> Adjust {
+            Adjust(red: result.red, green: result.green, blue: result.blue,
+                   brightness: result.brightness, contrast: result.contrast,
+                   saturation: result.saturation, lights: result.lights, darks: result.darks,
+                   whites: result.whites, blacks: result.blacks,
+                   highlightRed: result.highlightRed, highlightGreen: result.highlightGreen,
+                   highlightBlue: result.highlightBlue, shadowRed: result.shadowRed,
+                   shadowGreen: result.shadowGreen, shadowBlue: result.shadowBlue)
+        }
+        func renderedNeutralRamp(_ result: AutoGrade.Result) -> [Float] {
+            let adjust = renderAdjust(result)
+            return (0...255).map { code in
+                let value = Float(code) / 255
+                let lab = ClosedLoopSolver.predictOklab(
+                    ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(repeating: value)), adjust: adjust)
+                return lab.L
+            }
+        }
+        let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+        func renderedExactRpdRamp(_ result: AutoGrade.Result) -> [Float] {
+            let adjust = renderAdjust(result)
+            return (0...255).map { code in
+                let rpdCode = 700.0 + Float(code) * (1600.0 / 255.0)
+                let srgb = rpdTable.lookup(rpdCode / 4095, rpdCode / 4095, rpdCode / 4095)
+                let sample = ClosedLoopSolver.SamplePixel(
+                    rpd: (rpdCode, rpdCode, rpdCode), srgb: SIMD3<Float>(srgb.0, srgb.1, srgb.2))
+                return ClosedLoopSolver.predictOklab(sample, adjust: adjust).L
+            }
+        }
+        let defaultRamp = renderedNeutralRamp(defaultRes)
+        let defaultExactRamp = renderedExactRpdRamp(defaultRes)
+        #expect(zip(defaultRamp, defaultRamp.dropFirst()).allSatisfy { $0 <= $1 }, "Neutral print response must remain monotone")
+        #expect(zip(defaultExactRamp, defaultExactRamp.dropFirst()).allSatisfy { $0 <= $1 },
+                "Response through the scanner RPD LUT must remain monotone")
 
         // 6. Vision reporting hasFaces=true with skinFraction=0.0 and skinMask=nil on a foggy brown landscape
         // must NOT trigger skinProtected or salmon-pink WB shifts (R <= 15).
@@ -735,7 +748,7 @@ import PakonImage
         let tinySilhouetteFace = AutoGrade.SemanticFrameContext(hasFaces: true, faceCount: 1, skinFraction: 0.0, skinMask: nil)
         let foggyRes = AutoGrade.solveV2(
             images: [(0, foggyBrown, tinySilhouetteFace)],
-            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         ).results[0]!
         #expect(!foggyRes.diagnosis.skinProtected, "Tiny silhouette face (skinFraction=0, skinMask=nil) must not falsely protect landscape skin")
         #expect(foggyRes.result.red <= 15, "Foggy landscape must not shift pink (got R=\(foggyRes.result.red))")
@@ -771,32 +784,28 @@ import PakonImage
                 }
             }
         }
-        let sunlitPakon = AutoGrade.solveV2(
+        let sunlitRes = AutoGrade.solveV2(
             images: [(0, sunlitScene, noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         ).results[0]!.result
-        let sunlitCarm = AutoGrade.solveV2(
-            images: [(0, sunlitScene, noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .carmencita, moodMode: .natural)
-        ).results[0]!.result
-        #expect(sunlitPakon.highlightBlue <= 10, "Warm sunlit highlights must not get blasted cold blue (got HiB=\(sunlitPakon.highlightBlue))")
-        #expect(sunlitCarm.shadowGreen == 0, "Carmencita must not inject green shadows on sub-deadzone crossover (got ShG=\(sunlitCarm.shadowGreen))")
-        #expect(sunlitCarm.lights % 5 == 0 && sunlitCarm.darks % 5 == 0 && sunlitCarm.whites % 5 == 0 && sunlitCarm.blacks % 5 == 0,
-                "Backlit tone sliders must snap to multiples of 5 (got L=\(sunlitCarm.lights), D=\(sunlitCarm.darks), W=\(sunlitCarm.whites), Bk=\(sunlitCarm.blacks))")
+        #expect(sunlitRes.highlightBlue <= 10, "Warm sunlit highlights must not get blasted cold blue (got HiB=\(sunlitRes.highlightBlue))")
+        #expect(sunlitRes.shadowGreen == 0, "Must not inject green shadows on sub-deadzone crossover (got ShG=\(sunlitRes.shadowGreen))")
+        #expect(sunlitRes.lights % 5 == 0 && sunlitRes.darks % 5 == 0 && sunlitRes.whites % 5 == 0 && sunlitRes.blacks % 5 == 0,
+                "Backlit tone sliders must snap to multiples of 5 (got L=\(sunlitRes.lights), D=\(sunlitRes.darks), W=\(sunlitRes.whites), Bk=\(sunlitRes.blacks))")
 
         // 9. Fresh ECN-2 keeps warm highlights and green-free shadows on sunlit daylight; aged film keeps crossover priors.
         let sunlitECN2 = AutoGrade.solveV2(
             images: [(0, sunlitScene, noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .ecn2, moodMode: .natural, filmPhysics: .init(isECN2: true))
+            options: AutoGrade.SolveOptions(moodMode: .natural, filmPhysics: .init(isECN2: true))
         ).results[0]!.result
-        #expect(sunlitECN2.highlightRed >= 0 && sunlitECN2.highlightBlue <= 0,
-                "Fresh ECN-2 must preserve warm highlights (got Hi=\(sunlitECN2.highlightRed)/\(sunlitECN2.highlightGreen)/\(sunlitECN2.highlightBlue))")
+        let warmHighlight = ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(244, 228, 198) / 255)
+        let renderedECN2Highlight = ClosedLoopSolver.predictOklab(warmHighlight, adjust: renderAdjust(sunlitECN2))
+        #expect(renderedECN2Highlight.b > 0, "Fresh ECN-2 retains warm sunlight in the rendered highlight")
         #expect(sunlitECN2.shadowGreen == 0,
                 "Fresh ECN-2 must not leak green shadow noise (got ShG=\(sunlitECN2.shadowGreen))")
         let agedPhysics = FilmPhysics.analyze(
             input: .init(dmin: [20000, 16000, 8000]),
-            stats: AutoGrade.analyze(image: sunlitScene),
-            fallbackFlavor: .pakon
+            stats: AutoGrade.analyze(image: sunlitScene)
         )
         #expect(agedPhysics.agingScore > 0.5)
         #expect(simd_length(agedPhysics.highlightCrossoverPrior) > 0 || simd_length(agedPhysics.shadowCrossoverPrior) > 0)
@@ -804,7 +813,7 @@ import PakonImage
 
     // MARK: - 10. Shadow & Contrast Calibration Regressions
 
-    @Test func shadowContrastCalibration_landscapeHighDRSaturatedShadowAndAllFlavors() {
+    @Test func shadowContrastCalibration_landscapeHighDRSaturatedShadow() {
         let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
 
         // 1. Outdoor sky-over-ground landscape (upper - lower = 60, darkFrac = 0.25) stays .standard
@@ -816,45 +825,42 @@ import PakonImage
         #expect(AutoGrade.understandScene(landscapeStats).kind == .standard)
         let landscapeRes = AutoGrade.solveV2(
             frames: [AutoGrade.FrameInputV2(index: 0, stats: landscapeStats, semantic: noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         ).results[0]!.result
         #expect(landscapeRes.darks <= 20, "Outdoor landscape must not lift darks aggressively (got \(landscapeRes.darks))")
         #expect(landscapeRes.blacks <= 0, "Outdoor landscape must keep blacks grounded (got \(landscapeRes.blacks))")
 
         // 2. High-DR sunset / moody low-key frame keeps warm-start grounded (Bk <= 0, D <= 25)
-        // and Closed-Loop restrained (no D=+75 / Bk=+35 pinning) across all 6 flavors.
+        // and Closed-Loop restrained (no D=+75 / Bk=+35 pinning).
         let sunsetStats = AutoGrade.FrameStats(
             y01: 6, y02: 8, y05: 10, y10: 14, y25: 26, y50: 76, y75: 152, y90: 215, y95: 236, y98: 248, y99: 252,
             darkFrac: 0.42, upperHalfMeanY: 165, lowerHalfMeanY: 72
         )
-        for flavor in AutoGrade.Flavor.allCases {
-            let ws = AutoGrade.solveV2(
-                frames: [AutoGrade.FrameInputV2(index: 0, stats: sunsetStats, semantic: noFaces)],
-                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural, useClosedLoop: false)
-            ).results[0]!.result
-            #expect(ws.blacks <= 0, "\(flavor.rawValue) warm-start must keep blacks grounded on moody sunset (got Bk=\(ws.blacks))")
-            #expect(ws.darks <= 30, "\(flavor.rawValue) warm-start must not over-lift darks on moody sunset (got D=\(ws.darks))")
+        let ws = AutoGrade.solveV2(
+            frames: [AutoGrade.FrameInputV2(index: 0, stats: sunsetStats, semantic: noFaces)],
+            options: AutoGrade.SolveOptions(moodMode: .natural, useClosedLoop: false)
+        ).results[0]!.result
+        #expect(ws.blacks <= 0, "Warm-start must keep blacks grounded on moody sunset (got Bk=\(ws.blacks))")
+        #expect(ws.darks <= 30, "Warm-start must not over-lift darks on moody sunset (got D=\(ws.darks))")
 
-            let cl = AutoGrade.solveV2(
-                frames: [AutoGrade.FrameInputV2(index: 0, stats: sunsetStats, semantic: noFaces)],
-                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural, useClosedLoop: true)
-            ).results[0]!.result
-            #expect(cl.darks <= 35 && cl.blacks <= 15, "\(flavor.rawValue) exceeded restrained bounds on moody sunset (D=\(cl.darks), Bk=\(cl.blacks))")
-            #expect(!(cl.darks >= 70 && cl.blacks >= 30), "\(flavor.rawValue) must not pin D=+75/Bk=+35")
-        }
-        // Very deep sunset (y02=3) must also stay within restrained bounds across all 6 flavors.
+        let cl = AutoGrade.solveV2(
+            frames: [AutoGrade.FrameInputV2(index: 0, stats: sunsetStats, semantic: noFaces)],
+            options: AutoGrade.SolveOptions(moodMode: .natural, useClosedLoop: true)
+        ).results[0]!.result
+        #expect(cl.darks <= 35 && cl.blacks <= 15, "Exceeded restrained bounds on moody sunset (D=\(cl.darks), Bk=\(cl.blacks))")
+        #expect(!(cl.darks >= 70 && cl.blacks >= 30), "Must not pin D=+75/Bk=+35")
+
+        // Very deep sunset (y02=3) must also stay within restrained bounds.
         let deepSunsetStats = AutoGrade.FrameStats(
             y01: 2, y02: 3, y05: 6, y10: 12, y25: 28, y50: 76, y75: 152, y90: 215, y95: 236, y98: 248, y99: 252,
             darkFrac: 0.42, upperHalfMeanY: 165, lowerHalfMeanY: 72
         )
-        for flavor in AutoGrade.Flavor.allCases {
-            let r = AutoGrade.solveV2(
-                frames: [AutoGrade.FrameInputV2(index: 0, stats: deepSunsetStats, semantic: noFaces)],
-                options: AutoGrade.SolveOptions(flavor: flavor, moodMode: .natural)
-            ).results[0]!.result
-            #expect(r.darks <= 35 && r.blacks <= 15, "\(flavor.rawValue) exceeded restrained bounds on deep sunset (D=\(r.darks), Bk=\(r.blacks))")
-            #expect(!(r.darks >= 70 && r.blacks >= 30), "\(flavor.rawValue) must not pin D=+75/Bk=+35")
-        }
+        let r = AutoGrade.solveV2(
+            frames: [AutoGrade.FrameInputV2(index: 0, stats: deepSunsetStats, semantic: noFaces)],
+            options: AutoGrade.SolveOptions(moodMode: .natural)
+        ).results[0]!.result
+        #expect(r.darks <= 35 && r.blacks <= 15, "Exceeded restrained bounds on deep sunset (D=\(r.darks), Bk=\(r.blacks))")
+        #expect(!(r.darks >= 70 && r.blacks >= 30), "Must not pin D=+75/Bk=+35")
 
         // 3. ClosedLoopSolver must NOT lift blacks/darks just because a saturated dark shadow pixel has min(R,G,B) < 13.
         // Saturated deep blue shadow: R=6, G=8, B=55 (min < 13/255, luma > 18/255).
@@ -892,7 +898,7 @@ import PakonImage
         #expect(AutoGrade.understandScene(dustSpeckStandard).kind == .standard)
         let dustRes = AutoGrade.solveV2(
             frames: [AutoGrade.FrameInputV2(index: 0, stats: dustSpeckStandard, semantic: noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .pakon, moodMode: .natural)
+            options: AutoGrade.SolveOptions(moodMode: .natural)
         ).results[0]!.result
         #expect(dustRes.blacks >= -15, "Dust speck y02=0.5 with y05=12 must not crush blacks (got Bk=\(dustRes.blacks))")
     }
@@ -954,9 +960,7 @@ import PakonImage
         let out500T = AutoGrade.solveV2(
             images: [(0, tungstenImg, noFaces)],
             options: AutoGrade.SolveOptions(
-                flavor: .ecn2,
                 moodMode: .natural,
-                useLabLookDNA: true,
                 filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 500T", nominalISO: 500, isECN2: true)
             )
         ).results[0]!
@@ -964,9 +968,7 @@ import PakonImage
         let out250D = AutoGrade.solveV2(
             images: [(0, tungstenImg, noFaces)],
             options: AutoGrade.SolveOptions(
-                flavor: .ecn2,
                 moodMode: .natural,
-                useLabLookDNA: true,
                 filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 250D", nominalISO: 250, isECN2: true)
             )
         ).results[0]!
@@ -978,39 +980,6 @@ import PakonImage
         #expect(out500T.result.red > out250D.result.red || out500T.result.blue < out250D.result.blue,
                 "500T must preserve more tungsten warmth than 250D (500T R=\(out500T.result.red)/B=\(out500T.result.blue) vs 250D R=\(out250D.result.red)/B=\(out250D.result.blue))")
 
-        // No double split-toning: neutral daylight frame with .ecn2 + .ecn2Cinema DNA keeps highlight/shadow bias at zero,
-        // while useLabLookDNA=false still applies FlavorProfile(.ecn2) warm highlights / cool shadows.
-        let neutralImg = Self.makeImage(width: 64, height: 64) { x, y in
-            let v = UInt8(min(240, max(20, 30 + (x + y) * 180 / 126)))
-            return (v, v, v)
-        }
-        let ecn2WithDNA = AutoGrade.solveV2(
-            images: [(0, neutralImg, noFaces)],
-            options: AutoGrade.SolveOptions(
-                flavor: .ecn2,
-                moodMode: .natural,
-                useLabLookDNA: true,
-                filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 250D", isECN2: true)
-            )
-        ).results[0]!
-        let ecn2NoDNA = AutoGrade.solveV2(
-            images: [(0, neutralImg, noFaces)],
-            options: AutoGrade.SolveOptions(
-                flavor: .ecn2,
-                moodMode: .natural,
-                useLabLookDNA: false,
-                filmPhysics: AutoGrade.FilmPhysicsInput(filmStockName: "Kodak Vision3 250D", isECN2: true)
-            )
-        ).results[0]!
-        #expect(ecn2WithDNA.labLook == .ecn2Cinema)
-        #expect(ecn2NoDNA.labLook == .none)
-        #expect(ecn2WithDNA.result.highlightRed == 0 && ecn2WithDNA.result.highlightBlue == 0,
-                "ECN-2 with .ecn2Cinema DNA must not double-stack highlightBias (got Hi=\(ecn2WithDNA.result.highlightRed)/\(ecn2WithDNA.result.highlightGreen)/\(ecn2WithDNA.result.highlightBlue))")
-        #expect(ecn2WithDNA.result.shadowRed == 0 && ecn2WithDNA.result.shadowBlue == 0,
-                "ECN-2 with .ecn2Cinema DNA must not double-stack shadowBias (got Sh=\(ecn2WithDNA.result.shadowRed)/\(ecn2WithDNA.result.shadowGreen)/\(ecn2WithDNA.result.shadowBlue))")
-        #expect(ecn2NoDNA.result.highlightRed >= ecn2WithDNA.result.highlightRed,
-                "ECN-2 without DNA should retain flavor highlight bias")
-
         // BWZoneSystem selenium split recommends Tone.cold; other grades recommend .none.
         #expect(BWZoneSystem.recommendedTone(for: .seleniumSplit) == .cold)
         for grade in BWGrade.allCases where grade != .seleniumSplit {
@@ -1018,70 +987,198 @@ import PakonImage
         }
     }
 
-    // MARK: - 12. NLP Calibration & ClosedLoopSolver LabLookDNA Awareness
+    // MARK: - 12. Phase 2: Predictor vs ICC/RollRenderer Probe Parity
 
-    @Test func labLookDNAMonotonicitySolverAwarenessAndHighDRRelaxation() {
-        // 1. All active LabLookDNA presets are strictly monotonic on [0, 1] and pin 0 -> 0, 1 -> 1.
-        #expect(LabLookDNA.preset(for: .none) == nil)
-        for kind in LabLookKind.allCases where kind != .none {
-            guard let dna = LabLookDNA.preset(for: kind) else {
-                Issue.record("Missing LabLookDNA preset for \(kind.rawValue)")
-                continue
+    @Test func predictorVsIccProbeParityReport() throws {
+        let rpdTable = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+        let folder = FileManager.default.temporaryDirectory
+
+        // Neutral and colored post-PFD RPD probes covering shadow, mid, highlight, skin, foliage, sky.
+        let rpdProbes: [(Float, Float, Float)] = [
+            (720, 720, 720),
+            (1050, 1050, 1050),
+            (1380, 1380, 1380),
+            (1720, 1720, 1720),
+            (2050, 2050, 2050),
+            (2260, 2260, 2260),
+            (1680, 1460, 1280), // warm skin-like
+            (1260, 1520, 1180), // foliage-like
+            (1320, 1560, 1860), // sky-like
+            (1840, 1300, 1160), // warm terracotta
+            (1200, 1240, 1580), // cool slate
+            (1500, 1500, 1340), // warm cream
+        ]
+
+        var postPfd: [Float] = []
+        postPfd.reserveCapacity(rpdProbes.count * 3)
+        for p in rpdProbes {
+            postPfd.append(p.0); postPfd.append(p.1); postPfd.append(p.2)
+        }
+
+        for sat: Int32 in [0, 2] {
+            let adj = Adjust(
+                red: 10, green: -5, blue: -5,
+                brightness: 15, contrast: 20, sharpness: 0,
+                saturation: sat, tone: .none,
+                lights: -10, darks: 15, whites: -8, blacks: 6
+            )
+            // Render through actual production RPD -> LUT + ICC srgbAdjustTable path.
+            var rendered = Colour.renderFromPostPfdBase(
+                postPfd: postPfd, rows: 1, cols: rpdProbes.count,
+                table: rpdTable, adj: adj, grey: false, preferGPU: false
+            )
+            if adj.saturation != 0 {
+                let iccTbl = try ICC.srgbAdjustTable(
+                    folder: folder, saturation: adj.saturation, tone: .none, n: 33
+                )
+                ICC.applySrgbTable(&rendered, table: iccTbl, preferGPU: false)
             }
-            #expect(abs(dna.applyToneL(0.0) - 0.0) < 1e-6, "\(kind.rawValue) must pin 0 -> 0")
-            #expect(abs(dna.applyToneL(1.0) - 1.0) < 1e-6, "\(kind.rawValue) must pin 1 -> 1")
-            var prev: Float = -1.0
-            for step in 0...100 {
-                let t = Float(step) / 100.0
-                let out = dna.applyToneL(t)
-                #expect(out.isFinite && out >= 0.0 && out <= 1.0)
-                #expect(out > prev, "\(kind.rawValue) applyToneL non-monotonic at t=\(t): \(out) <= \(prev)")
-                prev = out
+
+            var sumDE = 0.0
+            var maxDE = 0.0
+            for i in 0..<rpdProbes.count {
+                let p = rpdProbes[i]
+                let s0 = rpdTable.lookup(p.0 / 4095, p.1 / 4095, p.2 / 4095)
+                let sample = ClosedLoopSolver.SamplePixel(
+                    rpd: p, srgb: SIMD3<Float>(s0.0, s0.1, s0.2)
+                )
+                let pred = ClosedLoopSolver.predictOklab(sample, adjust: adj)
+                let off = i * 3
+                let gtSrgb = SIMD3<Float>(
+                    Float(rendered.data[off]) / 65535.0,
+                    Float(rendered.data[off + 1]) / 65535.0,
+                    Float(rendered.data[off + 2]) / 65535.0
+                )
+                let gt = Oklab.srgbToOklab(gtSrgb)
+                let de = Double(Oklab.deltaE(pred, gt))
+                sumDE += de
+                maxDE = max(maxDE, de)
+                #expect(de.isFinite)
+            }
+            let meanDE = sumDE / Double(rpdProbes.count)
+            print(String(format: "[probeParity] sat=%d meanDE=%.5f (%.2f x100) maxDE=%.5f (%.2f x100)",
+                         sat, meanDE, meanDE * 100.0, maxDE, maxDE * 100.0))
+            if sat == 0 {
+                #expect(meanDE < 0.005, "Expected tight parity for sat=0, got \(meanDE)")
+            }
+        }
+    }
+
+    // MARK: - 13. Default Profile Monotonicity & Saved Legacy Sidecar Round-Trip
+
+    @Test func defaultProfilePrintToneCurveIsMonotone() {
+        let profile = AutoGrade.defaultProfile
+        #expect(profile.blackPoint.isFinite && profile.shadowOpenness.isFinite
+                    && profile.midtoneBrightness.isFinite && profile.highlightRolloff.isFinite
+                    && profile.whitePoint.isFinite)
+        #expect(profile.blackPoint == 6.0)
+        #expect(profile.shadowOpenness == 0.0)
+
+        let sceneStats: [(String, AutoGrade.FrameStats)] = [
+            ("standard", AutoGrade.FrameStats(y02: 8, y05: 14, y10: 24, y25: 56, y50: 126, y75: 184, y90: 218, y95: 232, y98: 244)),
+            ("backlit", AutoGrade.FrameStats(y01: 4, y02: 6, y05: 10, y10: 18, y25: 32, y50: 84, y75: 162, y90: 224, y95: 240, y98: 249, darkFrac: 0.42, upperHalfMeanY: 170, lowerHalfMeanY: 70)),
+            ("highKey", AutoGrade.FrameStats(y02: 24, y05: 36, y10: 54, y25: 96, y50: 174, y75: 218, y90: 238, y95: 246, y98: 251, brightNeutralFrac: 0.35)),
+        ]
+        for (name, stats) in sceneStats {
+            let scene = AutoGrade.understandScene(stats)
+            let pt = AutoGrade.PrintTone(stats: stats, scene: scene, profile: profile)
+            #expect(pt.curve.evaluate(0.0) == 0.0, "\(name) must pin 0 -> 0")
+            #expect(pt.curve.evaluate(1.0) == 1.0, "\(name) must pin 1 -> 1")
+            var prev = -1.0
+            for step in 0...255 {
+                let y = pt.curve.evaluate(Double(step) / 255.0)
+                #expect(y.isFinite && y >= 0.0 && y <= 1.0)
+                #expect(y >= prev, "\(name) non-monotonic at step \(step): \(y) < \(prev)")
+                prev = y
+            }
+        }
+    }
+
+    @Test func phase4_savedLegacySidecarRoundTripAndPixelIdentity() throws {
+        let folder = FileManager.default.temporaryDirectory
+        let width = 32, height = 32
+        var base = ImageU16(rows: height, cols: width, channels: 3)
+        for y in 0..<height {
+            for x in 0..<width {
+                let off = (y * width + x) * 3
+                if y < 24 {
+                    let fx = Double(x) / Double(width - 1)
+                    let fy = Double(y) / 23.0
+                    base.data[off] = UInt16((fx * 60000.0 + fy * 4000.0).rounded())
+                    base.data[off + 1] = UInt16((fy * 58000.0 + (1.0 - fx) * 6000.0).rounded())
+                    base.data[off + 2] = UInt16(((1.0 - fx) * 52000.0 + (1.0 - fy) * 10000.0).rounded())
+                } else {
+                    let patch = x / 4
+                    let rgb: (UInt16, UInt16, UInt16) = switch patch {
+                    case 0: (4096, 4096, 4096)
+                    case 1: (16384, 16384, 16384)
+                    case 2: (32768, 32768, 32768)
+                    case 3: (57344, 57344, 57344)
+                    case 4: (52400, 40500, 32800)
+                    case 5: (24600, 39200, 18400)
+                    case 6: (19600, 34200, 52400)
+                    default: (58000, 26000, 16000)
+                    }
+                    base.data[off] = rgb.0
+                    base.data[off + 1] = rgb.1
+                    base.data[off + 2] = rgb.2
+                }
             }
         }
 
-        // 2. ClosedLoopSolver sees LabLookDNA.nlp and produces a meaningfully different tone solution vs .none.
-        var samples: [ClosedLoopSolver.SamplePixel] = []
-        for i in 0..<64 {
-            let v = Float(0.05 + 0.90 * Double(i) / 63.0)
-            samples.append(ClosedLoopSolver.SamplePixel(srgb: SIMD3<Float>(v, v, v)))
-        }
-        let targetNone = ClosedLoopSolver.TargetSpec(
-            targetMidL: 0.56, targetWhiteL: 0.92, targetBlackL: 0.09,
-            targetHighL: 0.87, targetShadowL: 0.36,
-            contrastRange: -140...120, lightsRange: -95...45,
-            darksRange: -60...35, whitesRange: -100...55, blacksRange: -85...0,
-            labLook: .none
-        )
-        var targetNLP = targetNone
-        targetNLP.labLook = .nlp
-        let solNone = ClosedLoopSolver.solve(samples: samples, initial: AutoGrade.Result(), target: targetNone).result
-        let solNLP = ClosedLoopSolver.solve(samples: samples, initial: AutoGrade.Result(), target: targetNLP).result
-        #expect(solNLP != solNone, "ClosedLoopSolver with labLook=.nlp must differ from labLook=.none")
-        #expect(
-            solNLP.contrast != solNone.contrast
-                || solNLP.lights != solNone.lights
-                || solNLP.darks != solNone.darks
-                || solNLP.whites != solNone.whites
-                || solNLP.blacks != solNone.blacks,
-            "Expected LabLookDNA.nlp awareness to shift tone parameters (none=\(solNone), nlp=\(solNLP))"
-        )
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        let decoder = JSONDecoder()
 
-        // 3. High-DR frame under .nlp allows relaxed contrast, keeps blacks grounded, and recovers highlights.
-        let highDR = AutoGrade.FrameStats(
-            y01: 6, y02: 10, y05: 18, y10: 28, y25: 50, y50: 125,
-            y75: 196, y90: 234, y95: 244, y98: 248, y99: 251,
-            brightNeutralFrac: 0.14, darkFrac: 0.18
+        // Legacy JSON containing unknown labLook and lacking clahe/whites/blacks must decode cleanly.
+        let minimalLegacy = Data(#"{"red":10,"green":-5,"blue":-5,"brightness":15,"contrast":20,"labLook":"frontier"}"#.utf8)
+        let decodedLegacy = try decoder.decode(Adjust.self, from: minimalLegacy)
+        #expect(decodedLegacy.clahe == 0 && decodedLegacy.whites == 0 && decodedLegacy.blacks == 0)
+        #expect(decodedLegacy.red == 10 && decodedLegacy.green == -5 && decodedLegacy.blue == -5)
+        #expect(decodedLegacy.brightness == 15 && decodedLegacy.contrast == 20)
+
+        func renderWithoutAuto(_ adj: Adjust) throws -> [UInt16] {
+            var img = base
+            let tbl = try ICC.srgbAdjustTable(
+                folder: folder,
+                saturation: adj.saturation,
+                tone: adj.tone,
+                n: 33
+            )
+            ICC.applySrgbTable(&img, table: tbl, preferGPU: false)
+            return img.data
+        }
+
+        let saved = Adjust(
+            red: 10,
+            green: -5,
+            blue: -5,
+            brightness: 15,
+            contrast: 20,
+            sharpness: 5,
+            clahe: 12,
+            saturation: 2,
+            tone: .none,
+            lights: -10,
+            darks: 5,
+            whites: -8,
+            blacks: -4,
+            highlightRed: 4,
+            highlightGreen: -2,
+            highlightBlue: -2,
+            shadowRed: -3,
+            shadowGreen: 1,
+            shadowBlue: 2
         )
-        let noFaces = AutoGrade.SemanticFrameContext(hasFaces: false, faceCount: 0, skinFraction: 0.0)
-        let nlpOut = AutoGrade.solveV2(
-            frames: [AutoGrade.FrameInputV2(index: 0, stats: highDR, semantic: noFaces)],
-            options: AutoGrade.SolveOptions(flavor: .nlp, moodMode: .natural, useLabLookDNA: true)
-        ).results[0]!
-        #expect(nlpOut.labLook == .nlp)
-        #expect(nlpOut.result.contrast <= 15, "High-DR .nlp must allow relaxed contrast (got Ct=\(nlpOut.result.contrast))")
-        #expect(nlpOut.result.blacks <= 0, "High-DR .nlp must keep blacks grounded (got Bk=\(nlpOut.result.blacks))")
-        #expect(nlpOut.result.lights < 0 || nlpOut.result.whites < 0,
-                "High-DR .nlp must apply highlight recovery (got Li=\(nlpOut.result.lights), Wh=\(nlpOut.result.whites))")
+        let encoded = try encoder.encode(saved)
+        let decoded = try decoder.decode(Adjust.self, from: encoded)
+        #expect(decoded == saved)
+        #expect(decoded.clahe == saved.clahe)
+
+        let pxA = try renderWithoutAuto(saved)
+        let pxB = try renderWithoutAuto(saved)
+        let pxDecoded = try renderWithoutAuto(decoded)
+        #expect(pxA == pxB)
+        #expect(pxA == pxDecoded)
     }
 }

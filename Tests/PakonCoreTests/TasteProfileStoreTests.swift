@@ -50,7 +50,6 @@ struct TasteProfileStoreTests {
             sharpness: 67,
             saturation: 2,                          // delta: +1
             tone: .none,
-            labLook: .pakon,
             lights: -25, darks: 35,                 // delta: -15, +20
             whites: 25, blacks: -30,                // delta: +20, -20
             highlightRed: 15, highlightGreen: -5, highlightBlue: -10, // delta: +10, -5, -5

@@ -29,7 +29,6 @@ public enum DirectorDeltaLimits {
 // Identical guided-generation schema and runtime behavior work on both CLT and Xcode.
 public struct DirectorDirectiveOutput: Generable, Sendable {
     public var summary: String
-    public var suggestedFlavor: String?
     public var suggestedMoodMode: String?
     public var suggestedBWGrade: String?
     public var redDelta: Int
@@ -57,7 +56,6 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
             description: "Structured darkroom grading adjustments and rationale for a film roll.",
             properties: [
                 .init(name: "summary", description: "Concise one-sentence summary of the darkroom grade change.", type: String.self),
-                .init(name: "suggestedFlavor", description: "Optional lab flavor key: pakon, frontier, noritsu, nlp, carmencita, ecn2, or nil to keep current.", type: String?.self),
                 .init(name: "suggestedMoodMode", description: "Optional mood mode key: neutral, natural, preserveMood, exactMatch, or nil to keep current.", type: String?.self),
                 .init(name: "suggestedBWGrade", description: "Optional B&W paper grade key: soft15, classic25, punch35, highKey, seleniumSplit, or nil to keep current.", type: String?.self),
                 .init(name: "redDelta", description: "Global cyan-red balance delta (-200 to 200; POSITIVE adds red/warmer/less cyan; NEGATIVE adds cyan/cooler/less red). 10 units = 1 slider step. Zero if not requested or B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
@@ -85,7 +83,6 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
     public var generatedContent: GeneratedContent {
         GeneratedContent(properties: [
             "summary": summary,
-            "suggestedFlavor": suggestedFlavor,
             "suggestedMoodMode": suggestedMoodMode,
             "suggestedBWGrade": suggestedBWGrade,
             "redDelta": redDelta,
@@ -111,7 +108,6 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
 
     public init(_ content: GeneratedContent) throws {
         self.summary = try content.value(String.self, forProperty: "summary")
-        self.suggestedFlavor = try content.value(String?.self, forProperty: "suggestedFlavor")
         self.suggestedMoodMode = try content.value(String?.self, forProperty: "suggestedMoodMode")
         self.suggestedBWGrade = try content.value(String?.self, forProperty: "suggestedBWGrade")
         self.redDelta = try content.value(Int.self, forProperty: "redDelta")
@@ -136,7 +132,6 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
 
     public init(
         summary: String,
-        suggestedFlavor: String? = nil,
         suggestedMoodMode: String? = nil,
         suggestedBWGrade: String? = nil,
         redDelta: Int = 0,
@@ -159,7 +154,6 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
         confidence: Double = 0.5
     ) {
         self.summary = summary
-        self.suggestedFlavor = suggestedFlavor
         self.suggestedMoodMode = suggestedMoodMode
         self.suggestedBWGrade = suggestedBWGrade
         self.redDelta = redDelta
@@ -187,7 +181,6 @@ public struct DirectorDirectiveOutput: Generable, Sendable {
 /// Intentionally omits macro attributes (@Generable/@Guide) for CLT-only Swift 6.0 builds.
 public struct FrameDirectiveOutput: Generable, Sendable {
     public var note: String
-    public var suggestedFlavor: String?
     public var suggestedMoodMode: String?
     public var suggestedBWGrade: String?
     public var redDelta: Int
@@ -214,7 +207,6 @@ public struct FrameDirectiveOutput: Generable, Sendable {
             description: "Per-frame relative darkroom delta adjustments for a single film frame.",
             properties: [
                 .init(name: "note", description: "Concise 5 to 12 word darkroom note describing the change for this frame.", type: String.self),
-                .init(name: "suggestedFlavor", description: "Optional lab flavor key: pakon, frontier, noritsu, nlp, carmencita, ecn2, or nil to keep current.", type: String?.self),
                 .init(name: "suggestedMoodMode", description: "Optional mood mode key: neutral, natural, preserveMood, exactMatch, or nil to keep current.", type: String?.self),
                 .init(name: "suggestedBWGrade", description: "Optional B&W paper grade key: soft15, classic25, punch35, highKey, seleniumSplit, or nil to keep current.", type: String?.self),
                 .init(name: "redDelta", description: "Global cyan-red delta. 0 = keep current. POSITIVE adds red/warmer/less cyan; NEGATIVE adds cyan/cooler/less red. Zero for B&W.", type: Int.self, guides: [.range(DirectorDeltaLimits.globalRGB)]),
@@ -241,7 +233,6 @@ public struct FrameDirectiveOutput: Generable, Sendable {
     public var generatedContent: GeneratedContent {
         GeneratedContent(properties: [
             "note": note,
-            "suggestedFlavor": suggestedFlavor,
             "suggestedMoodMode": suggestedMoodMode,
             "suggestedBWGrade": suggestedBWGrade,
             "redDelta": redDelta,
@@ -266,7 +257,6 @@ public struct FrameDirectiveOutput: Generable, Sendable {
 
     public init(_ content: GeneratedContent) throws {
         self.note = try content.value(String.self, forProperty: "note")
-        self.suggestedFlavor = try content.value(String?.self, forProperty: "suggestedFlavor")
         self.suggestedMoodMode = try content.value(String?.self, forProperty: "suggestedMoodMode")
         self.suggestedBWGrade = try content.value(String?.self, forProperty: "suggestedBWGrade")
         self.redDelta = try content.value(Int.self, forProperty: "redDelta")
@@ -290,7 +280,6 @@ public struct FrameDirectiveOutput: Generable, Sendable {
 
     public init(
         note: String,
-        suggestedFlavor: String? = nil,
         suggestedMoodMode: String? = nil,
         suggestedBWGrade: String? = nil,
         redDelta: Int = 0,
@@ -312,7 +301,6 @@ public struct FrameDirectiveOutput: Generable, Sendable {
         confidence: Double = 0.5
     ) {
         self.note = note
-        self.suggestedFlavor = suggestedFlavor
         self.suggestedMoodMode = suggestedMoodMode
         self.suggestedBWGrade = suggestedBWGrade
         self.redDelta = redDelta
@@ -338,7 +326,6 @@ public struct FrameDirectiveOutput: Generable, Sendable {
         let trimmed = note.trimmingCharacters(in: .whitespacesAndNewlines)
         return DirectorDirectiveOutput(
             summary: trimmed,
-            suggestedFlavor: suggestedFlavor,
             suggestedMoodMode: suggestedMoodMode,
             suggestedBWGrade: suggestedBWGrade,
             redDelta: redDelta,
@@ -413,7 +400,7 @@ public struct InspectRollStatsTool: Tool {
         case "exposure", "tone":
             let toneDiag = LabDirectorTools.describeLiveTone(context)
             var line = String(
-                format: "Roll exposure (%@): %d frames (%@), y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, currentFlavor=%@, currentMood=%@. Tone: %@",
+                format: "Roll exposure (%@): %d frames (%@), y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, currentMood=%@. Tone: %@",
                 context.hasLivePreviewTelemetry ? "LIVE rendered frames" : "pre-edit stats",
                 context.frameCount,
                 filmKind,
@@ -424,7 +411,6 @@ public struct InspectRollStatsTool: Tool {
                 context.medianSpan,
                 context.highlightClipPct,
                 context.shadowClipPct,
-                context.currentFlavor.rawValue,
                 context.currentMoodMode.rawValue,
                 toneDiag
             )
@@ -453,13 +439,12 @@ public struct InspectRollStatsTool: Tool {
             let castDiag = context.isGrey ? "monochrome" : LabDirectorTools.describeLiveCast(context)
             let toneDiag = LabDirectorTools.describeLiveTone(context)
             var summary = String(
-                format: "Roll summary (%@): %d frames, %@, %@, %@, flavor=%@, mood=%@, y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, toneDiag=%@, cast=(R %.3f, G %.3f, B %.3f), hiCast=(R %.3f, G %.3f, B %.3f), shCast=(R %.3f, G %.3f, B %.3f), diag=%@, faceFrames=%d, sessions=%d, aesthetics=%@, scenes=[%@]",
+                format: "Roll summary (%@): %d frames, %@, %@, %@, mood=%@, y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%, toneDiag=%@, cast=(R %.3f, G %.3f, B %.3f), hiCast=(R %.3f, G %.3f, B %.3f), shCast=(R %.3f, G %.3f, B %.3f), diag=%@, faceFrames=%d, sessions=%d, aesthetics=%@, scenes=[%@]",
                 context.hasLivePreviewTelemetry ? "LIVE rendered frames" : "pre-edit stats",
                 context.frameCount,
                 stockLabel,
                 isoLabel,
                 filmKind,
-                context.currentFlavor.rawValue,
                 context.currentMoodMode.rawValue,
                 context.medianY02,
                 context.medianY25,
@@ -486,81 +471,9 @@ public struct InspectRollStatsTool: Tool {
     }
 }
 
-public struct LookupFlavorSpecTool: Tool {
-    public let name = "lookup_flavor_spec"
-    public let description = "Returns target tonal balance, highlight/shadow crossover character, and saturation posture for a lab flavor."
-
-    public struct Arguments: Generable, Sendable {
-        public var flavor: String
-
-        public static var generationSchema: GenerationSchema {
-            GenerationSchema(
-                type: Self.self,
-                description: "Selects a lab flavor to look up.",
-                properties: [
-                    .init(name: "flavor", description: "Flavor name: pakon, frontier, noritsu, nlp, carmencita, or ecn2.", type: String.self),
-                ]
-            )
-        }
-
-        public var generatedContent: GeneratedContent {
-            GeneratedContent(properties: ["flavor": flavor])
-        }
-
-        public init(_ content: GeneratedContent) throws {
-            self.flavor = try content.value(String.self, forProperty: "flavor")
-        }
-
-        public init(flavor: String) {
-            self.flavor = flavor
-        }
-    }
-
-    public init() {}
-
-    public func call(arguments: Arguments) async throws -> String {
-        guard let flavor = LabDirectorTools.parseFlavor(arguments.flavor) else {
-            return "Unknown flavor '\(arguments.flavor)'. Valid flavors: pakon, frontier, noritsu, nlp, carmencita, ecn2."
-        }
-        return LabDirectorTools.flavorSpecification(for: flavor)
-    }
-}
-
 // MARK: - Validation, Clamping & Spec Helpers
 
 public enum LabDirectorTools {
-    public static func flavorSpecification(for flavor: AutoGrade.Flavor) -> String {
-        let p = AutoGrade.profile(for: flavor)
-        func fmt(_ v: Double) -> String {
-            let i = Int(v.rounded())
-            return i >= 0 ? "+\(i)" : "\(i)"
-        }
-        let warm = "(\(fmt(p.warmBias.r)),\(fmt(p.warmBias.g)),\(fmt(p.warmBias.b)))"
-        let hi = "(\(fmt(p.highlightBias.r)),\(fmt(p.highlightBias.g)),\(fmt(p.highlightBias.b)))"
-        let sh = "(\(fmt(p.shadowBias.r)),\(fmt(p.shadowBias.g)),\(fmt(p.shadowBias.b)))"
-        return "\(flavor.rawValue): \(flavor.subtitle). targetMid=\(Int(p.targetMid.rounded())), targetSpan=\(Int(p.targetSpan.rounded())), lightsBias=\(fmt(p.lightsBias)), darksBias=\(fmt(p.darksBias)), whitesBias=\(fmt(p.whitesBias)), blacksBias=\(fmt(p.blacksBias)), contrastBoost=\(Int(p.baseContrastBoost.rounded())), warmBias=\(warm), highlightBias=\(hi), shadowBias=\(sh)."
-    }
-
-    public static func parseFlavor(_ raw: String?) -> AutoGrade.Flavor? {
-        guard let normalized = normalizeEnumToken(raw) else { return nil }
-        switch normalized {
-        case "pakon":
-            return .pakon
-        case "frontier", "sp3000", "fuji", "fujifrontier":
-            return .frontier
-        case "noritsu", "hs1800":
-            return .noritsu
-        case "nlp", "negativelab", "negativelabpro":
-            return .nlp
-        case "carmencita", "carmencitafilmlab":
-            return .carmencita
-        case "ecn2", "ecn2cinema", "cinema":
-            return .ecn2
-        default:
-            return AutoGrade.Flavor(rawValue: normalized)
-        }
-    }
-
     public static func parseMoodMode(_ raw: String?) -> AutoGrade.MoodMode? {
         guard let normalized = normalizeEnumToken(raw) else { return nil }
         switch normalized {
@@ -1212,7 +1125,6 @@ public enum LabDirectorTools {
         let trimmedSummary = output.summary.trimmingCharacters(in: .whitespacesAndNewlines)
         let summary = trimmedSummary.isEmpty ? "Adjusted roll look per Lab Director." : trimmedSummary
 
-        let flavor = parseFlavor(output.suggestedFlavor)
         let moodMode = parseMoodMode(output.suggestedMoodMode)
         let bwGrade = parseBWGrade(output.suggestedBWGrade)
 
@@ -1249,7 +1161,6 @@ public enum LabDirectorTools {
 
         return AutoGrade.DirectorRollDirective(
             summary: summary,
-            suggestedFlavor: flavor,
             suggestedMoodMode: moodMode,
             suggestedBWGrade: bwGrade,
             redDelta: red,

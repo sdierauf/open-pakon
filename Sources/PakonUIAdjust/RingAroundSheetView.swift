@@ -163,7 +163,7 @@ public struct RingAroundSheetView: View {
             Text("No Ring-Around candidates available yet.")
                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                 .foregroundColor(palette.ink)
-            Text("Select a graded frame with an active previewer to compare lab flavors, Lab Look DNA, and B&W grades.")
+            Text("Select a graded frame with an active previewer to compare tonal and color variations around Auto Grade.")
                 .font(.system(size: 11))
                 .foregroundColor(palette.muted)
                 .multilineTextAlignment(.center)
@@ -268,12 +268,6 @@ public struct RingAroundSheetView: View {
 
             // Metadata badges
             HStack(spacing: 4) {
-                if let flavor = candidate.flavor {
-                    badge(flavor.menuDisplayName, bg: palette.surface2, fg: palette.ink)
-                }
-                if let labLook = candidate.labLook, labLook != .none {
-                    badge(labLook.displayName, bg: palette.surface2, fg: palette.ink)
-                }
                 if let bwGrade = candidate.bwGrade {
                     badge(bwGrade.displayName, bg: palette.surface2, fg: palette.ink)
                 }

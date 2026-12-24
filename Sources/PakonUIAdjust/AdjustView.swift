@@ -503,10 +503,7 @@ public struct AdjustView: View {
         }
         if press.modifiers.contains(.shift) && ch == "a" {
             guard roll.canAutoGrade else { return .ignored }
-            roll.autoGradeSelectedFrames(
-                flavor: autoGrade.flavor,
-                bwGrade: autoGrade.bwGrade
-            )
+            roll.autoGradeSelectedFrames(bwGrade: autoGrade.bwGrade)
             return .handled
         }
         switch ch {

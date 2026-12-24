@@ -420,7 +420,6 @@ extension AutoGrade {
     // MARK: - V2 Options & Output
 
     public struct SolveOptions: Codable, Equatable, Sendable {
-        public var flavor: Flavor
         public var isGrey: Bool
         public var isSlide: Bool
         public var moodMode: MoodMode
@@ -428,13 +427,11 @@ extension AutoGrade {
         public var scope: AutoGradeScope
         public var useClosedLoop: Bool
         public var useSessionGraph: Bool
-        public var useLabLookDNA: Bool
         public var filmPhysics: FilmPhysicsInput?
         public var tasteBias: TasteBias?
         public var anchorFrameIndices: [Int]
 
         public init(
-            flavor: Flavor = .pakon,
             isGrey: Bool = false,
             isSlide: Bool = false,
             moodMode: MoodMode = .natural,
@@ -442,12 +439,10 @@ extension AutoGrade {
             scope: AutoGradeScope = .all,
             useClosedLoop: Bool = true,
             useSessionGraph: Bool = true,
-            useLabLookDNA: Bool = false,
             filmPhysics: FilmPhysicsInput? = nil,
             tasteBias: TasteBias? = nil,
             anchorFrameIndices: [Int] = []
         ) {
-            self.flavor = flavor
             self.isGrey = isGrey
             self.isSlide = isSlide
             self.moodMode = moodMode
@@ -455,7 +450,6 @@ extension AutoGrade {
             self.scope = scope
             self.useClosedLoop = useClosedLoop
             self.useSessionGraph = useSessionGraph
-            self.useLabLookDNA = useLabLookDNA
             self.filmPhysics = filmPhysics
             self.tasteBias = tasteBias
             self.anchorFrameIndices = anchorFrameIndices
@@ -539,12 +533,10 @@ extension AutoGrade {
 
     public struct AutoGradeResultV2: Equatable, Sendable {
         public var result: Result
-        public var labLook: LabLookKind
         public var diagnosis: AutoGradeDiagnosis
 
-        public init(result: Result, labLook: LabLookKind = .none, diagnosis: AutoGradeDiagnosis) {
+        public init(result: Result, diagnosis: AutoGradeDiagnosis) {
             self.result = result
-            self.labLook = labLook
             self.diagnosis = diagnosis
         }
     }
@@ -579,7 +571,6 @@ extension AutoGrade {
         public var iso: UInt32?
         public var isGrey: Bool
         public var isSlide: Bool
-        public var currentFlavor: Flavor
         public var currentMoodMode: MoodMode
         public var medianY02: Double
         public var medianY25: Double
@@ -610,7 +601,6 @@ extension AutoGrade {
             iso: UInt32? = nil,
             isGrey: Bool = false,
             isSlide: Bool = false,
-            currentFlavor: Flavor = .pakon,
             currentMoodMode: MoodMode = .natural,
             medianY02: Double = 8,
             medianY25: Double = 42,
@@ -640,7 +630,6 @@ extension AutoGrade {
             self.iso = iso
             self.isGrey = isGrey
             self.isSlide = isSlide
-            self.currentFlavor = currentFlavor
             self.currentMoodMode = currentMoodMode
             self.medianY02 = medianY02
             self.medianY25 = medianY25
@@ -673,7 +662,6 @@ extension AutoGrade {
             self.iso = try c.decodeIfPresent(UInt32.self, forKey: .iso)
             self.isGrey = try c.decodeIfPresent(Bool.self, forKey: .isGrey) ?? false
             self.isSlide = try c.decodeIfPresent(Bool.self, forKey: .isSlide) ?? false
-            self.currentFlavor = try c.decodeIfPresent(Flavor.self, forKey: .currentFlavor) ?? .pakon
             self.currentMoodMode = try c.decodeIfPresent(MoodMode.self, forKey: .currentMoodMode) ?? .natural
             self.medianY02 = try c.decodeIfPresent(Double.self, forKey: .medianY02) ?? 8
             self.medianY25 = try c.decodeIfPresent(Double.self, forKey: .medianY25) ?? 42
@@ -702,7 +690,6 @@ extension AutoGrade {
 
     public struct DirectorRollDirective: Codable, Equatable, Sendable {
         public var summary: String
-        public var suggestedFlavor: Flavor?
         public var suggestedMoodMode: MoodMode?
         public var suggestedBWGrade: BWGrade?
         public var redDelta: Int
@@ -728,7 +715,6 @@ extension AutoGrade {
 
         public init(
             summary: String,
-            suggestedFlavor: Flavor? = nil,
             suggestedMoodMode: MoodMode? = nil,
             suggestedBWGrade: BWGrade? = nil,
             redDelta: Int = 0,
@@ -753,7 +739,6 @@ extension AutoGrade {
             confidence: Double = 0.0
         ) {
             self.summary = summary
-            self.suggestedFlavor = suggestedFlavor
             self.suggestedMoodMode = suggestedMoodMode
             self.suggestedBWGrade = suggestedBWGrade
             self.redDelta = redDelta
@@ -781,7 +766,6 @@ extension AutoGrade {
         public init(from decoder: Decoder) throws {
             let c = try decoder.container(keyedBy: CodingKeys.self)
             self.summary = try c.decodeIfPresent(String.self, forKey: .summary) ?? ""
-            self.suggestedFlavor = try c.decodeIfPresent(Flavor.self, forKey: .suggestedFlavor)
             self.suggestedMoodMode = try c.decodeIfPresent(MoodMode.self, forKey: .suggestedMoodMode)
             self.suggestedBWGrade = try c.decodeIfPresent(BWGrade.self, forKey: .suggestedBWGrade)
             self.redDelta = try c.decodeIfPresent(Int.self, forKey: .redDelta) ?? 0

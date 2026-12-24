@@ -385,7 +385,7 @@ public enum BWZoneSystem {
                 filmAgingScore: 0.0,
                 crossoverCorrected: false
             )
-            return AutoGrade.AutoGradeResultV2(result: AutoGrade.Result(), labLook: .none, diagnosis: diag)
+            return AutoGrade.AutoGradeResultV2(result: AutoGrade.Result(), diagnosis: diag)
         }
 
         let sp = spec(for: grade)
@@ -527,7 +527,7 @@ public enum BWZoneSystem {
             crossoverCorrected: false
         )
 
-        return AutoGrade.AutoGradeResultV2(result: result, labLook: .none, diagnosis: diagnosis)
+        return AutoGrade.AutoGradeResultV2(result: result, diagnosis: diagnosis)
     }
 
     public static func solveBatch(

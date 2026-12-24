@@ -138,13 +138,11 @@ public struct AutoGradeServices: Sendable {
 /// Tap Balance, and learned taste UI state. Owned by `RollManager` with NO `objectWillChange` relay.
 @MainActor
 public final class AutoGradeStore: ObservableObject {
-    @Published public var flavor: AutoGrade.Flavor = .pakon
     @Published public var moodMode: AutoGrade.MoodMode = .natural
     @Published public var bwGrade: BWGrade = .classic25
     @Published public var scope: AutoGrade.AutoGradeScope = .all
     @Published public var useVision: Bool = true
     @Published public var useLabDirector: Bool = true
-    @Published public var enableLabLookDNA: Bool = false
     @Published public var personalTasteEnabled: Bool = true
     @Published public var autoOrientOnAdjust: Bool = true
     public var pendingAutoOrientOnAdjust: Bool = false
@@ -187,13 +185,11 @@ public final class AutoGradeStore: ObservableObject {
     ) {
         self.runtime = AutoGradeRuntimeState(tasteStore: tasteStore)
         self.services = services
-        self.flavor = settings.resolvedAutoGradeFlavor
         self.moodMode = .natural
         self.scope = .all
         self.bwGrade = settings.resolvedAutoGradeBWGrade
         self.useVision = settings.autoGradeUseVision
         self.useLabDirector = settings.autoGradeUseLabDirector
-        self.enableLabLookDNA = settings.autoGradeEnableLabLookDNA
         self.personalTasteEnabled = settings.autoGradePersonalTasteEnabled
         self.autoOrientOnAdjust = settings.autoOrientOnAdjust
         self.learnedTasteSummary = tasteStore.summary()

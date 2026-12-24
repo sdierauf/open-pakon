@@ -347,10 +347,7 @@ private struct PakonCommands: Commands {
             Button("Auto Grade") {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
                 if app.space == .adjust {
-                    roll.autoGradeSelectedFrames(
-                        flavor: autoGrade.flavor,
-                        bwGrade: autoGrade.bwGrade
-                    )
+                    roll.autoGradeSelectedFrames(bwGrade: autoGrade.bwGrade)
                 }
             }
             .keyboardShortcut("a", modifiers: [.command, .option])
@@ -372,23 +369,6 @@ private struct PakonCommands: Commands {
             }
             .keyboardShortcut("l", modifiers: .command)
             .disabled(!canToggleLabDirector)
-
-            Menu("Auto Grade Flavor") {
-                ForEach(AutoGrade.Flavor.allCases) { flavor in
-                    Toggle(
-                        flavor.menuDisplayName,
-                        isOn: Binding(
-                            get: { menu.autoGradeFlavor == flavor },
-                            set: { isOn in
-                                guard isOn else { return }
-                                autoGrade.flavor = flavor
-                                app.settings.autoGradeFlavor = flavor.rawValue
-                                app.saveSettings()
-                            }
-                        )
-                    )
-                }
-            }
 
             Divider()
 

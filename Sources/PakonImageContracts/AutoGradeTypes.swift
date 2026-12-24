@@ -3,62 +3,6 @@ import Foundation
 /// Namespace for Auto Grade contracts, profiles, analyzers, and solvers.
 /// Pure Foundation contracts live in `PakonImageContracts`; math/solvers live in `PakonImageAutoGrade`.
 public enum AutoGrade {
-    public enum Flavor: String, CaseIterable, Identifiable, Codable, Sendable {
-        case pakon
-        case frontier
-        case noritsu
-        case nlp
-        case carmencita
-        case ecn2
-
-        public var id: String { rawValue }
-
-        public var displayName: String {
-            switch self {
-            case .pakon: return "Pakon"
-            case .frontier: return "Frontier"
-            case .noritsu: return "Noritsu"
-            case .nlp: return "NLP"
-            case .carmencita: return "Carmencita"
-            case .ecn2: return "ECN-2 Cinema"
-            }
-        }
-
-        public var menuDisplayName: String {
-            displayName
-        }
-
-        public var labLookKind: LabLookKind {
-            switch self {
-            case .pakon: return .pakon
-            case .frontier: return .frontier
-            case .noritsu: return .noritsu
-            case .nlp: return .nlp
-            case .carmencita: return .carmencita
-            case .ecn2: return .ecn2Cinema
-            }
-        }
-
-        public var subtitle: String {
-            switch self {
-            case .pakon: return "Clean, punchy modern lab standard — rich color density & creamy highlights"
-            case .frontier: return "Fuji SP-3000 punchy contrast & golden-green pop"
-            case .noritsu: return "Noritsu HS-1800 airy open shadows & clean peach"
-            case .nlp: return "Negative Lab Pro crisp stretch & Auto-Warm"
-            case .carmencita: return "Carmencita Film Lab luminous warm editorial"
-            case .ecn2: return "Motion picture ECN-2 soft shoulder & balanced teal-warm shadows"
-            }
-        }
-
-        public static func fromStored(_ raw: String?) -> Flavor {
-            guard let raw = raw?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(),
-                  let found = Flavor(rawValue: raw) else {
-                return .pakon
-            }
-            return found
-        }
-    }
-
     public enum SceneKind: String, Codable, Equatable, Sendable {
         case standard
         case brightCloudOrSnow
@@ -137,6 +81,7 @@ public enum AutoGrade {
         public var shadowRed: Int32
         public var shadowGreen: Int32
         public var shadowBlue: Int32
+        public var shadowToe: ShadowToe?
 
         public init(
             red: Int32 = 0,
@@ -154,7 +99,8 @@ public enum AutoGrade {
             highlightBlue: Int32 = 0,
             shadowRed: Int32 = 0,
             shadowGreen: Int32 = 0,
-            shadowBlue: Int32 = 0
+            shadowBlue: Int32 = 0,
+            shadowToe: ShadowToe? = nil
         ) {
             self.red = red
             self.green = green
@@ -172,6 +118,7 @@ public enum AutoGrade {
             self.shadowRed = shadowRed
             self.shadowGreen = shadowGreen
             self.shadowBlue = shadowBlue
+            self.shadowToe = shadowToe
         }
     }
 }

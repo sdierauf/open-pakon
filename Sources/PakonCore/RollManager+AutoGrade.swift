@@ -12,7 +12,6 @@ extension RollManager {
     }
 
     public func autoGradeSelectedFrames(
-        flavor: AutoGrade.Flavor? = nil,
         scope: AutoGrade.AutoGradeScope? = nil,
         moodMode: AutoGrade.MoodMode? = nil,
         bwGrade: BWGrade? = nil,
@@ -26,15 +25,12 @@ extension RollManager {
             .sorted()
         guard !indices.isEmpty else { return }
 
-        let activeFlavor = flavor ?? autoGrade.flavor
         let activeScope = scope ?? autoGrade.scope
         let activeMood = moodMode ?? autoGrade.moodMode
         let activeBWGrade = bwGrade ?? autoGrade.bwGrade
-        if autoGrade.flavor != activeFlavor { autoGrade.flavor = activeFlavor }
         if autoGrade.bwGrade != activeBWGrade { autoGrade.bwGrade = activeBWGrade }
 
         let useVision = autoGrade.useVision
-        let enableLabLookDNA = autoGrade.enableLabLookDNA
         let personalTasteEnabled = autoGrade.personalTasteEnabled
         let isGrey = film.isGrey
         let isSlide = (film == .slide)
@@ -53,7 +49,6 @@ extension RollManager {
             : .zero
 
         let options = AutoGrade.SolveOptions(
-            flavor: activeFlavor,
             isGrey: isGrey,
             isSlide: isSlide,
             moodMode: activeMood,
@@ -61,7 +56,6 @@ extension RollManager {
             scope: activeScope,
             useClosedLoop: true,
             useSessionGraph: true,
-            useLabLookDNA: enableLabLookDNA,
             filmPhysics: AutoGrade.FilmPhysicsInput(
                 filmStockName: stock.displayName,
                 nominalISO: nominalISO,
@@ -92,7 +86,7 @@ extension RollManager {
         autoGrade.statusText = "Analyzing \(items.count) frame\(items.count == 1 ? "" : "s")…"
         let t0 = Date()
         AppLogger.shared.info(
-            "autoGradeV2 start count=\(items.count) grey=\(isGrey) slide=\(isSlide) vision=\(useVision) flavor=\(activeFlavor.rawValue) scope=\(activeScope.rawValue) mood=\(activeMood.rawValue) bw=\(activeBWGrade.rawValue)",
+            "autoGradeV2 start count=\(items.count) grey=\(isGrey) slide=\(isSlide) vision=\(useVision) scope=\(activeScope.rawValue) mood=\(activeMood.rawValue) bw=\(activeBWGrade.rawValue)",
             category: "image"
         )
 
@@ -252,7 +246,6 @@ extension RollManager {
                             zoneMetrics: zoneMetrics
                         )
                         v2.diagnosis.sessionID = sessionByFrame[input.index] ?? 0
-                        v2.labLook = .none
                         solvedResults[input.index] = v2
                     }
                 } else if isSlide {
@@ -332,16 +325,14 @@ extension RollManager {
                     self.applyAutoGradeOutputV2(
                         finalResults,
                         scope: activeScope,
-                        enableLabLookDNA: enableLabLookDNA,
                         isGrey: isGrey,
                         isSlide: isSlide,
                         bwGrade: activeBWGrade
                     )
 
                     let elapsedStr = String(format: "%.2fs", dt)
-                    let lookLabel = (enableLabLookDNA && !isGrey && !isSlide) ? " · \(activeFlavor.displayName) DNA" : ""
                     let sessionLabel = sessionSummary.sessions.count > 1 ? " · \(sessionSummary.sessions.count) sessions" : ""
-                    self.autoGrade.statusText = "Graded \(rawResults.count) frame\(rawResults.count == 1 ? "" : "s")\(lookLabel)\(sessionLabel) in \(elapsedStr)"
+                    self.autoGrade.statusText = "Graded \(rawResults.count) frame\(rawResults.count == 1 ? "" : "s")\(sessionLabel) in \(elapsedStr)"
                     AppLogger.shared.info(
                         String(
                             format: "autoGradeV2 solved %d frames in %.3fs (sessions=%d, vision=%@, batch=%@)",
@@ -409,8 +400,6 @@ extension RollManager {
         let anchorAdj = frameEdits[index].adjust
         let baseAuto = autoGrade.lastResults[index]
         let isGrey = film.isGrey
-        let isSlide = (film == .slide)
-        let applyLook = autoGrade.enableLabLookDNA && !isGrey && !isSlide
 
         var edits = frameEdits
         var editsChanged = false
@@ -480,12 +469,6 @@ extension RollManager {
                 next.adjust.blacks = Self.clamp500(anchorAdj.blacks)
             }
 
-            if applyLook {
-                next.adjust.labLook = anchorAdj.labLook
-            } else if isGrey || isSlide {
-                next.adjust.labLook = .none
-            }
-
             if next != old {
                 edits[targetIdx] = next
                 editsChanged = true
@@ -526,9 +509,7 @@ extension RollManager {
         let box = boxes[targetIdx]
         let isGrey = film.isGrey
         let isSlide = (film == .slide)
-        let activeFlavor = autoGrade.flavor
         let activeMood = autoGrade.moodMode
-        let enableLabLookDNA = autoGrade.enableLabLookDNA
         let sessionGen = rollSessionGen
         let stock = resolvedStockIdentity()
         let tasteBias: AutoGrade.TasteBias? = autoGrade.personalTasteEnabled
@@ -539,9 +520,7 @@ extension RollManager {
             // No previewer loaded: provide instant metadata-only candidates without hanging.
             autoGrade.ringAroundCandidates = Self.buildStaticRingAroundCandidates(
                 baseAdjust: baseEdit.adjust,
-                isGrey: isGrey,
-                isSlide: isSlide,
-                enableLabLookDNA: enableLabLookDNA
+                isGrey: isGrey
             )
             autoGrade.isGeneratingRingAround = false
             return
@@ -569,9 +548,7 @@ extension RollManager {
                 stats: stats,
                 isGrey: isGrey,
                 isSlide: isSlide,
-                activeFlavor: activeFlavor,
                 activeMood: activeMood,
-                enableLabLookDNA: enableLabLookDNA,
                 tasteBias: tasteBias
             )
 
@@ -649,9 +626,6 @@ extension RollManager {
             return
         }
 
-        if let flavor = candidate.flavor {
-            autoGrade.flavor = flavor
-        }
         if let bwGrade = candidate.bwGrade {
             autoGrade.bwGrade = bwGrade
         }
@@ -682,10 +656,10 @@ extension RollManager {
             next.adjust.shadowRed = Self.clamp500(candidate.adjust.shadowRed)
             next.adjust.shadowGreen = Self.clamp500(candidate.adjust.shadowGreen)
             next.adjust.shadowBlue = Self.clamp500(candidate.adjust.shadowBlue)
+            next.adjust.shadowToe = (isGrey || isSlide) ? nil : candidate.adjust.shadowToe
             if isGrey, let bwGrade = candidate.bwGrade {
                 next.adjust.tone = BWZoneSystem.recommendedTone(for: bwGrade)
             }
-            next.adjust.labLook = (autoGrade.enableLabLookDNA && !isGrey && !isSlide) ? candidate.adjust.labLook : .none
             if !isGrey && !isSlide {
                 next.adjust.clahe = min(max(candidate.adjust.clahe, 0), 100)
             }
@@ -826,8 +800,6 @@ extension RollManager {
         let sampleImages = Self.evenlySampleImages(from: beforeImgs, targetIndices: targetIndices, maxFrames: 9)
         let basePacket = buildRollContextPacket(targetIndices: targetIndices)
         let isGrey = film.isGrey
-        let isSlide = (film == .slide)
-        let enableLabLookDNA = autoGrade.enableLabLookDNA
         let sessionGen = rollSessionGen
         let runtime = autoGrade.runtime
         let gen = runtime.labDirectorGen.next()
@@ -873,17 +845,9 @@ extension RollManager {
                 let old = edits[idx]
                 var next = old
                 next.adjust = updatedAdjust
-                if !isGrey && !isSlide {
-                    if let flavor = directive.suggestedFlavor, enableLabLookDNA {
-                        next.adjust.labLook = flavor.labLookKind
-                    }
-                } else {
-                    next.adjust.labLook = .none
-                }
 
                 if next != old {
                     if !firstStyleApplied {
-                        if let flavor = directive.suggestedFlavor { autoGrade.flavor = flavor }
                         if let bw = directive.suggestedBWGrade { autoGrade.bwGrade = bw }
                         firstStyleApplied = true
                     }
@@ -1045,13 +1009,6 @@ extension RollManager {
                     let old = self.frameEdits[idx]
                     var next = old
                     next.adjust = result.updatedAdjust
-                    if !isGrey && !isSlide {
-                        if let flavor = result.appliedDelta.suggestedFlavor, enableLabLookDNA {
-                            next.adjust.labLook = flavor.labLookKind
-                        }
-                    } else {
-                        next.adjust.labLook = .none
-                    }
 
                     var didChange = false
                     var nextUndoEpoch = expectedUndoEpoch
@@ -1069,7 +1026,6 @@ extension RollManager {
                             self.setShowOriginal(false)
                         }
                         if !alreadyAppliedStyle {
-                            if let flavor = result.appliedDelta.suggestedFlavor { self.autoGrade.flavor = flavor }
                             if let bw = result.appliedDelta.suggestedBWGrade { self.autoGrade.bwGrade = bw }
                             didApplyStyle = true
                         }
@@ -1536,7 +1492,6 @@ extension RollManager {
         bwGrade: BWGrade? = nil,
         useVision: Bool? = nil,
         useLabDirector: Bool? = nil,
-        enableLabLookDNA: Bool? = nil,
         personalTasteEnabled: Bool? = nil,
         autoOrientOnAdjust: Bool? = nil,
         persist: Bool = true
@@ -1545,18 +1500,15 @@ extension RollManager {
         if let bwGrade { autoGrade.bwGrade = bwGrade }
         if let useVision { autoGrade.useVision = useVision }
         if let useLabDirector { autoGrade.useLabDirector = useLabDirector }
-        if let enableLabLookDNA { autoGrade.enableLabLookDNA = enableLabLookDNA }
         if let personalTasteEnabled { autoGrade.personalTasteEnabled = personalTasteEnabled }
         if let autoOrientOnAdjust { autoGrade.autoOrientOnAdjust = autoOrientOnAdjust }
 
         if persist {
             settingsController.update(persist: true) { s in
-                s.autoGradeFlavor = autoGrade.flavor.rawValue
                 s.autoGradeMoodMode = autoGrade.moodMode.rawValue
                 s.autoGradeBWGrade = autoGrade.bwGrade.rawValue
                 s.autoGradeUseVision = autoGrade.useVision
                 s.autoGradeUseLabDirector = autoGrade.useLabDirector
-                s.autoGradeEnableLabLookDNA = autoGrade.enableLabLookDNA
                 s.autoGradePersonalTasteEnabled = autoGrade.personalTasteEnabled
                 s.autoOrientOnAdjust = autoGrade.autoOrientOnAdjust
             }
@@ -1652,7 +1604,6 @@ extension RollManager {
             iso: nominalISO,
             isGrey: film.isGrey,
             isSlide: film == .slide,
-            currentFlavor: autoGrade.flavor,
             currentMoodMode: autoGrade.moodMode,
             medianY02: medY02,
             medianY25: medY25,
@@ -2017,7 +1968,6 @@ extension RollManager {
         let meanConf = directives.reduce(0.0) { $0 + $1.confidence } / n
         return AutoGrade.DirectorRollDirective(
             summary: summary,
-            suggestedFlavor: directives.compactMap(\.suggestedFlavor).first,
             suggestedMoodMode: directives.compactMap(\.suggestedMoodMode).first,
             suggestedBWGrade: directives.compactMap(\.suggestedBWGrade).first,
             redDelta: meanInt(\.redDelta),
@@ -2043,9 +1993,6 @@ extension RollManager {
     }
 
     private func applyLabDirectorDirective(_ directive: AutoGrade.DirectorRollDirective, prompt: String) {
-        if let flavor = directive.suggestedFlavor {
-            autoGrade.flavor = flavor
-        }
         if let bw = directive.suggestedBWGrade {
             autoGrade.bwGrade = bw
         }
@@ -2072,19 +2019,11 @@ extension RollManager {
         var dirtyIndices: Set<Int> = []
         let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
         let isGrey = film.isGrey
-        let isSlide = (film == .slide)
 
         for idx in targetIndices {
             let old = edits[idx]
             var next = old
             next.adjust = LabDirector.applyDirective(directive, to: old.adjust, isGrey: isGrey)
-            if !isGrey && !isSlide {
-                if let flavor = directive.suggestedFlavor, autoGrade.enableLabLookDNA {
-                    next.adjust.labLook = flavor.labLookKind
-                }
-            } else {
-                next.adjust.labLook = .none
-            }
 
             if next != old {
                 edits[idx] = next
@@ -2206,7 +2145,6 @@ extension RollManager {
     private func applyAutoGradeOutputV2(
         _ results: [Int: AutoGrade.AutoGradeResultV2],
         scope: AutoGrade.AutoGradeScope,
-        enableLabLookDNA: Bool,
         isGrey: Bool,
         isSlide: Bool = false,
         bwGrade: BWGrade? = nil
@@ -2240,12 +2178,9 @@ extension RollManager {
                 next.adjust.shadowRed = Self.clamp500(grade.shadowRed)
                 next.adjust.shadowGreen = Self.clamp500(grade.shadowGreen)
                 next.adjust.shadowBlue = Self.clamp500(grade.shadowBlue)
+                next.adjust.shadowToe = (isGrey || isSlide) ? nil : grade.shadowToe
                 if isGrey, let bwGrade {
                     next.adjust.tone = BWZoneSystem.recommendedTone(for: bwGrade)
-                }
-                next.adjust.labLook = (enableLabLookDNA && !isGrey && !isSlide) ? v2.labLook : .none
-                if !isGrey && !isSlide {
-                    next.adjust.clahe = AutoGrade.profile(for: autoGrade.flavor).recommendedClahe
                 }
 
             case .colorOnly:
@@ -2261,6 +2196,7 @@ extension RollManager {
                 next.adjust.darks = Self.clamp500(grade.darks)
                 next.adjust.whites = Self.clamp500(grade.whites)
                 next.adjust.blacks = Self.clamp500(grade.blacks)
+                next.adjust.shadowToe = (isGrey || isSlide) ? nil : grade.shadowToe
 
             case .crossoverOnly:
                 next.adjust.highlightRed = Self.clamp500(grade.highlightRed)
@@ -2295,11 +2231,64 @@ extension RollManager {
         }
     }
 
+    private nonisolated static func darkroomRingAroundVariations(
+        around base: Adjust
+    ) -> [AutoGrade.RingAroundCandidate] {
+        var warmer = base
+        warmer.red = clamp500(base.red + 25)
+        warmer.blue = clamp500(base.blue - 25)
+
+        var cooler = base
+        cooler.red = clamp500(base.red - 25)
+        cooler.blue = clamp500(base.blue + 25)
+
+        var brighter = base
+        brighter.brightness = clamp500(base.brightness + 25)
+
+        var darker = base
+        darker.brightness = clamp500(base.brightness - 25)
+
+        var moreContrast = base
+        moreContrast.contrast = clamp500(base.contrast + 25)
+        moreContrast.blacks = clamp500(base.blacks - 15)
+
+        return [
+            AutoGrade.RingAroundCandidate(
+                title: "Base Auto",
+                subtitle: "Solved Auto Grade",
+                adjust: base
+            ),
+            AutoGrade.RingAroundCandidate(
+                title: "Warmer",
+                subtitle: "+25 R / −25 B",
+                adjust: warmer
+            ),
+            AutoGrade.RingAroundCandidate(
+                title: "Cooler",
+                subtitle: "−25 R / +25 B",
+                adjust: cooler
+            ),
+            AutoGrade.RingAroundCandidate(
+                title: "Brighter",
+                subtitle: "+25 Density",
+                adjust: brighter
+            ),
+            AutoGrade.RingAroundCandidate(
+                title: "Darker",
+                subtitle: "−25 Density",
+                adjust: darker
+            ),
+            AutoGrade.RingAroundCandidate(
+                title: "More Contrast",
+                subtitle: "+25 Contrast / −15 Blacks",
+                adjust: moreContrast
+            )
+        ]
+    }
+
     private nonisolated static func buildStaticRingAroundCandidates(
         baseAdjust: Adjust,
-        isGrey: Bool,
-        isSlide: Bool = false,
-        enableLabLookDNA: Bool
+        isGrey: Bool
     ) -> [AutoGrade.RingAroundCandidate] {
         var out: [AutoGrade.RingAroundCandidate] = [
             AutoGrade.RingAroundCandidate(
@@ -2325,22 +2314,11 @@ extension RollManager {
                     title: grade.displayName,
                     subtitle: "B&W Zone grade",
                     bwGrade: grade,
-                    adjust: adjustFromResult(v2.result, preserving: baseAdjust, labLook: .none, toneOverride: tone)
+                    adjust: adjustFromResult(v2.result, preserving: baseAdjust, toneOverride: tone, includeShadowToe: false)
                 ))
             }
         } else {
-            let allowLabLook = enableLabLookDNA && !isSlide
-            for flavor in AutoGrade.Flavor.allCases {
-                var adj = baseAdjust
-                adj.labLook = allowLabLook ? flavor.labLookKind : .none
-                out.append(AutoGrade.RingAroundCandidate(
-                    title: flavor.displayName,
-                    subtitle: flavor.subtitle,
-                    flavor: flavor,
-                    labLook: adj.labLook,
-                    adjust: adj
-                ))
-            }
+            out.append(contentsOf: darkroomRingAroundVariations(around: baseAdjust))
         }
         return out
     }
@@ -2351,17 +2329,13 @@ extension RollManager {
         stats: AutoGrade.FrameStats?,
         isGrey: Bool,
         isSlide: Bool,
-        activeFlavor: AutoGrade.Flavor,
         activeMood: AutoGrade.MoodMode,
-        enableLabLookDNA: Bool,
         tasteBias: AutoGrade.TasteBias?
     ) -> [AutoGrade.RingAroundCandidate] {
         guard let stats else {
             return buildStaticRingAroundCandidates(
                 baseAdjust: baseAdjust,
-                isGrey: isGrey,
-                isSlide: isSlide,
-                enableLabLookDNA: enableLabLookDNA
+                isGrey: isGrey
             )
         }
         var out: [AutoGrade.RingAroundCandidate] = [
@@ -2389,7 +2363,7 @@ extension RollManager {
                     title: grade.displayName,
                     subtitle: "B&W Zone grade",
                     bwGrade: grade,
-                    adjust: adjustFromResult(v2.result, preserving: baseAdjust, labLook: .none, toneOverride: tone)
+                    adjust: adjustFromResult(v2.result, preserving: baseAdjust, toneOverride: tone, includeShadowToe: false)
                 ))
             }
         } else if isSlide {
@@ -2399,68 +2373,23 @@ extension RollManager {
                 scope: .all,
                 tasteBias: tasteBias
             )
-            out.append(AutoGrade.RingAroundCandidate(
-                title: "Slide",
-                subtitle: v2.diagnosis.summary,
-                labLook: LabLookKind.none,
-                adjust: adjustFromResult(v2.result, preserving: baseAdjust, labLook: .none)
-            ))
-            let input = AutoGrade.FrameInputV2(index: 0, stats: stats, image: image)
-            for flavor in AutoGrade.Flavor.allCases {
-                let solved = AutoGrade.solveV2(
-                    frames: [input],
-                    options: AutoGrade.SolveOptions(
-                        flavor: flavor,
-                        isGrey: false,
-                        isSlide: true,
-                        moodMode: activeMood,
-                        useClosedLoop: true,
-                        useSessionGraph: false,
-                        useLabLookDNA: false,
-                        tasteBias: tasteBias
-                    )
-                ).results[0]
-                let res = solved?.result ?? AutoGrade.Result()
-                // Never attach C-41 LabLookKind DNA to E-6 slide rolls.
-                let look: LabLookKind = .none
-                out.append(AutoGrade.RingAroundCandidate(
-                    title: flavor.displayName,
-                    subtitle: flavor.subtitle,
-                    flavor: flavor,
-                    labLook: look,
-                    adjust: adjustFromResult(res, preserving: baseAdjust, labLook: look)
-                ))
-            }
+            let baseSolved = adjustFromResult(v2.result, preserving: baseAdjust, includeShadowToe: false)
+            out.append(contentsOf: darkroomRingAroundVariations(around: baseSolved))
         } else {
             let input = AutoGrade.FrameInputV2(index: 0, stats: stats, image: image)
-            for flavor in AutoGrade.Flavor.allCases {
-                let solved = AutoGrade.solveV2(
-                    frames: [input],
-                    options: AutoGrade.SolveOptions(
-                        flavor: flavor,
-                        isGrey: false,
-                        moodMode: activeMood,
-                        useClosedLoop: true,
-                        useSessionGraph: false,
-                        useLabLookDNA: enableLabLookDNA,
-                        tasteBias: tasteBias
-                    )
-                ).results[0]
-                let res = solved?.result ?? AutoGrade.Result()
-                let look: LabLookKind = enableLabLookDNA ? flavor.labLookKind : .none
-                out.append(AutoGrade.RingAroundCandidate(
-                    title: flavor.displayName,
-                    subtitle: flavor.subtitle,
-                    flavor: flavor,
-                    labLook: look,
-                    adjust: adjustFromResult(
-                        res,
-                        preserving: baseAdjust,
-                        labLook: look,
-                        claheOverride: AutoGrade.profile(for: flavor).recommendedClahe
-                    )
-                ))
-            }
+            let solved = AutoGrade.solveV2(
+                frames: [input],
+                options: AutoGrade.SolveOptions(
+                    isGrey: false,
+                    moodMode: activeMood,
+                    useClosedLoop: true,
+                    useSessionGraph: false,
+                    tasteBias: tasteBias
+                )
+            ).results[0]
+            let res = solved?.result ?? AutoGrade.Result()
+            let baseSolved = adjustFromResult(res, preserving: baseAdjust)
+            out.append(contentsOf: darkroomRingAroundVariations(around: baseSolved))
         }
 
         return out
@@ -2476,9 +2405,8 @@ extension RollManager {
     private nonisolated static func adjustFromResult(
         _ grade: AutoGrade.Result,
         preserving base: Adjust,
-        labLook: LabLookKind,
         toneOverride: Tone? = nil,
-        claheOverride: Int32? = nil
+        includeShadowToe: Bool = true
     ) -> Adjust {
         Adjust(
             red: clamp500(grade.red),
@@ -2487,10 +2415,9 @@ extension RollManager {
             brightness: clamp500(grade.brightness),
             contrast: clamp500(grade.contrast),
             sharpness: base.sharpness,
-            clahe: claheOverride ?? base.clahe,
+            clahe: base.clahe,
             saturation: clampSat(grade.saturation),
             tone: toneOverride ?? base.tone,
-            labLook: labLook,
             lights: clamp500(grade.lights),
             darks: clamp500(grade.darks),
             whites: clamp500(grade.whites),
@@ -2500,7 +2427,8 @@ extension RollManager {
             highlightBlue: clamp500(grade.highlightBlue),
             shadowRed: clamp500(grade.shadowRed),
             shadowGreen: clamp500(grade.shadowGreen),
-            shadowBlue: clamp500(grade.shadowBlue)
+            shadowBlue: clamp500(grade.shadowBlue),
+            shadowToe: includeShadowToe ? grade.shadowToe : nil
         )
     }
 
@@ -2521,6 +2449,7 @@ extension RollManager {
             || adj.shadowRed != base.shadowRed
             || adj.shadowGreen != base.shadowGreen
             || adj.shadowBlue != base.shadowBlue
+            || adj.shadowToe != base.shadowToe
     }
 
     private nonisolated static func clamp500(_ v: Int32) -> Int32 {

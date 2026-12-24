@@ -742,6 +742,22 @@ struct ImageTests {
         let exportedLocked = try RollEngine.exportFrames(env: env, req: reqLocked)
         #expect(exportedLocked.count == 2)
 
+        // Both ordinary full previews and TIFF exports must apply the saved toe.
+        var toeRequest = reqLocked
+        toeRequest.outDir = dir.appendingPathComponent("out_toe")
+        toeRequest.frames[0].adj = Adjust(shadowToe: ShadowToe(floor: 0, ceiling: 200, lift: 10))
+        let toePreviewer = try RollEngine.previewer(env: env, req: toeRequest, meta: meta)
+        let preview = try toePreviewer.frameImageU8(index: 0, size: "full", crop: toeRequest.frames[0])
+        let unadjusted = try toePreviewer.frameImageU8(index: 0, size: "full", crop: crops[0])
+        #expect(preview != unadjusted)
+        let toeFiles = try RollEngine.exportFrames(env: env, req: toeRequest)
+        let tiff = try Output.readTiff16RGB(url: #require(toeFiles.first?.tiffURL))
+        #expect(tiff.rows == preview.rows && tiff.cols == preview.cols)
+        let largestDifference = zip(tiff.data, preview.data).map {
+            abs((Int($0) + 128) / 257 - Int($1))
+        }.max() ?? 256
+        #expect(largestDifference <= 1)
+
         // Also verify lockRollColour works through RollRenderer directly
         let cropsImg = [rib.sliceRows(0..<64), rib.sliceRows(76..<140)]
         let rLocked = try RollRenderer(env: env, req: reqLocked, crops: cropsImg, rollFrames: cropsImg)
@@ -2499,33 +2515,23 @@ struct ImageTests {
         }
     }
 
-    @Test func autoGradeFlavorsProduceDistinctLabSignatures() {
+    @Test func autoGradeDefaultProfileProducesBalancedZeroSumGrade() {
         let img = Self.makeAutoGradeImage { x, y in
             let t = Double(x + y) / 198.0
             let v = UInt8(min(255, max(0, Int((45.0 + 165.0 * t).rounded()))))
             return (v, v, v)
         }
         let stats = AutoGrade.analyze(image: img)
+        let res = AutoGrade.solve(frames: [(index: 0, stats: stats)], isGrey: false)[0]!
+        #expect(res.red + res.green + res.blue == 0)
+        #expect(res.red % 5 == 0 && res.green % 5 == 0 && res.blue % 5 == 0)
+        #expect(res.brightness % 5 == 0 && res.contrast % 5 == 0)
+        #expect(res.saturation >= 1 && res.saturation <= 3)
+        #expect(res.red >= 0 && res.blue <= 0)
 
-        var byFlavor: [AutoGrade.Flavor: AutoGrade.Result] = [:]
-        for flavor in AutoGrade.Flavor.allCases {
-            let res = AutoGrade.solve(frames: [(index: 0, stats: stats)], isGrey: false, flavor: flavor)[0]!
-            #expect(res.red + res.green + res.blue == 0)
-            #expect(res.red % 5 == 0 && res.green % 5 == 0 && res.blue % 5 == 0)
-            #expect(res.brightness % 5 == 0 && res.contrast % 5 == 0)
-            #expect(res.saturation >= 1 && res.saturation <= 3)
-            #expect(res.red > 0) // warm bias on neutral image
-            byFlavor[flavor] = res
-
-            let bwRes = AutoGrade.solve(frames: [(index: 0, stats: stats)], isGrey: true, flavor: flavor)[0]!
-            #expect(bwRes.red == 0 && bwRes.green == 0 && bwRes.blue == 0)
-            #expect(bwRes.saturation == 0)
-        }
-
-        // Verify distinct lab signatures
-        #expect(byFlavor[.frontier]!.contrast > byFlavor[.noritsu]!.contrast)
-        #expect(byFlavor[.carmencita]!.brightness >= byFlavor[.nlp]!.brightness)
-        #expect(Set(byFlavor.values).count >= 4)
+        let bwRes = AutoGrade.solve(frames: [(index: 0, stats: stats)], isGrey: true)[0]!
+        #expect(bwRes.red == 0 && bwRes.green == 0 && bwRes.blue == 0)
+        #expect(bwRes.saturation == 0)
     }
 
     @Test func rollPreviewerIcePostNraCacheConsistency() throws {
@@ -2857,7 +2863,7 @@ struct ImageTests {
         }
         let cloudStats = AutoGrade.analyze(image: cloudImg)
         #expect(AutoGrade.understandScene(cloudStats).kind == .brightCloudOrSnow)
-        let cloudRes = AutoGrade.solve(frames: [(index: 11, stats: cloudStats)], isGrey: false, flavor: .nlp)[11]!
+        let cloudRes = AutoGrade.solve(frames: [(index: 11, stats: cloudStats)], isGrey: false)[11]!
         #expect(cloudRes.brightness > 0)
         #expect(cloudRes.lights > 0)
         #expect(cloudRes.whites > 0)
@@ -2873,7 +2879,7 @@ struct ImageTests {
             brightNeutralFrac: 0.55, darkFrac: 0.05
         )
         #expect(AutoGrade.understandScene(snowStats).kind == .brightCloudOrSnow)
-        let snowRes = AutoGrade.solve(frames: [(index: 0, stats: snowStats)], isGrey: false, flavor: .pakon)[0]!
+        let snowRes = AutoGrade.solve(frames: [(index: 0, stats: snowStats)], isGrey: false)[0]!
         #expect(snowRes.brightness >= -30) // no harsh midtone crush
 
         // 3. Low-key shadow scene (grounded mood preservation — no automatic shadow/black lift)
@@ -2882,7 +2888,7 @@ struct ImageTests {
             darkFrac: 0.52
         )
         #expect(AutoGrade.understandScene(lowKeyStats).kind == .lowKeyShadow)
-        let lowKeyRes = AutoGrade.solve(frames: [(index: 0, stats: lowKeyStats)], isGrey: false, flavor: .noritsu)[0]!
+        let lowKeyRes = AutoGrade.solve(frames: [(index: 0, stats: lowKeyStats)], isGrey: false)[0]!
         #expect(lowKeyRes.darks <= 20)
         #expect(lowKeyRes.blacks >= 0 && lowKeyRes.blacks <= 20)
         #expect(lowKeyRes.whites > 0)
@@ -2893,30 +2899,28 @@ struct ImageTests {
             darkFrac: 0.34, upperHalfMeanY: 170, lowerHalfMeanY: 55
         )
         #expect(AutoGrade.understandScene(backlitStats).kind == .backlitSilhouette)
-        let backlitRes = AutoGrade.solve(frames: [(index: 0, stats: backlitStats)], isGrey: false, flavor: .nlp)[0]!
-        #expect(backlitRes.darks > 0 && backlitRes.darks <= 25)
-        #expect(backlitRes.lights < 0)
+        let backlitRes = AutoGrade.solve(frames: [(index: 0, stats: backlitStats)], isGrey: false)[0]!
+        #expect(backlitRes.darks >= 0 && backlitRes.darks <= 25)
+        #expect(backlitRes.lights <= 0)
         #expect(backlitRes.blacks <= 0)
 
-        // 5. All 5 flavors remain anti-magenta (green >= 0) on a neutral image, and B&W zeros all 9 color fields
+        // 5. Default profile remains anti-magenta (green >= 0) on a neutral image, and B&W zeros all 9 color fields
         let neutralImg = Self.makeAutoGradeImage { x, y in
             let v = UInt8(45 + ((x + y) * 165) / 198)
             return (v, v, v)
         }
         let nStats = AutoGrade.analyze(image: neutralImg)
-        for flavor in AutoGrade.Flavor.allCases {
-            let res = AutoGrade.solve(frames: [(index: 0, stats: nStats)], isGrey: false, flavor: flavor)[0]!
-            #expect(res.red > 0)
-            #expect(res.green >= 0)
-            #expect(res.highlightRed + res.highlightGreen + res.highlightBlue == 0)
-            #expect(res.shadowRed + res.shadowGreen + res.shadowBlue == 0)
+        let res = AutoGrade.solve(frames: [(index: 0, stats: nStats)], isGrey: false)[0]!
+        #expect(res.red >= 0 && res.blue <= 0)
+        #expect(res.green >= 0)
+        #expect(res.highlightRed + res.highlightGreen + res.highlightBlue == 0)
+        #expect(res.shadowRed + res.shadowGreen + res.shadowBlue == 0)
 
-            let bw = AutoGrade.solve(frames: [(index: 0, stats: nStats)], isGrey: true, flavor: flavor)[0]!
-            #expect(bw.red == 0 && bw.green == 0 && bw.blue == 0)
-            #expect(bw.highlightRed == 0 && bw.highlightGreen == 0 && bw.highlightBlue == 0)
-            #expect(bw.shadowRed == 0 && bw.shadowGreen == 0 && bw.shadowBlue == 0)
-            #expect(bw.saturation == 0)
-        }
+        let bw = AutoGrade.solve(frames: [(index: 0, stats: nStats)], isGrey: true)[0]!
+        #expect(bw.red == 0 && bw.green == 0 && bw.blue == 0)
+        #expect(bw.highlightRed == 0 && bw.highlightGreen == 0 && bw.highlightBlue == 0)
+        #expect(bw.shadowRed == 0 && bw.shadowGreen == 0 && bw.shadowBlue == 0)
+        #expect(bw.saturation == 0)
 
         // 6. Warm sunlit golden-foliage outdoor frame stays .standard (not misclassified as brightCloudOrSnow)
         // Account for 6% border inset so dark foreground (~y02=24) and bright edge (~y98=252) are inside the ROI.
@@ -2934,7 +2938,7 @@ struct ImageTests {
         }
         let foliageStats = AutoGrade.analyze(image: foliageImg)
         #expect(AutoGrade.understandScene(foliageStats).kind == .standard)
-        let foliageRes = AutoGrade.solve(frames: [(index: 0, stats: foliageStats)], isGrey: false, flavor: .pakon)[0]!
+        let foliageRes = AutoGrade.solve(frames: [(index: 0, stats: foliageStats)], isGrey: false)[0]!
         #expect(foliageRes.lights < 0)
         #expect(foliageRes.darks < 0)
         #expect(foliageRes.whites < 0)
@@ -2954,7 +2958,7 @@ struct ImageTests {
             }
         }
         let crossStats = AutoGrade.analyze(image: crossoverImg)
-        let crossRes = AutoGrade.solve(frames: [(index: 0, stats: crossStats)], isGrey: false, flavor: .pakon)[0]!
+        let crossRes = AutoGrade.solve(frames: [(index: 0, stats: crossStats)], isGrey: false)[0]!
         #expect(crossRes.highlightRed > 0)
         #expect(crossRes.highlightGreen < 0)
         #expect(crossRes.highlightRed + crossRes.highlightGreen + crossRes.highlightBlue == 0)

@@ -25,6 +25,9 @@ scratch/
 # downloaded reference samples & local analysis (never commit)
 /samples/
 
+# local auto-grade planning docs
+/docs/auto-grade-plan/
+
 # OEM loader driver; only the PknLdr.hex extracted from it is committed
 # (see firmware/README.md)
 /firmware/*.sys

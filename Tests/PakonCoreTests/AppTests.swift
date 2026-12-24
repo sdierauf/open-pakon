@@ -1768,34 +1768,6 @@ struct AppTests {
         #expect(app.roll.useICE == true)
     }
 
-    @Test("AppSettings autoGradeFlavor defaults to .pakon and round-trips all 6 flavors")
-    func autoGradeFlavorSettingsRoundTrip() throws {
-        let (root, paths) = try makeTempPaths()
-        defer { try? FileManager.default.removeItem(at: root) }
-        let store = SettingsStore(paths: paths)
-
-        // Missing key defaults to .pakon
-        let partial = Data(#"{"lastFilm":"c41"}"#.utf8)
-        let decodedPartial = try JSONDecoder().decode(AppSettings.self, from: partial)
-        #expect(decodedPartial.autoGradeFlavor == "pakon")
-        #expect(decodedPartial.resolvedAutoGradeFlavor == .pakon)
-
-        // Unknown value falls back to .pakon
-        let invalid = Data(#"{"autoGradeFlavor":"nonexistent_lab"}"#.utf8)
-        let decodedInvalid = try JSONDecoder().decode(AppSettings.self, from: invalid)
-        #expect(decodedInvalid.resolvedAutoGradeFlavor == .pakon)
-
-        #expect(AutoGrade.Flavor.allCases.count == 6)
-        for flavor in AutoGrade.Flavor.allCases {
-            var s = store.loadSettings()
-            s.autoGradeFlavor = flavor.rawValue
-            try store.saveSettings(s)
-            let reloaded = store.loadSettings()
-            #expect(reloaded.autoGradeFlavor == flavor.rawValue)
-            #expect(reloaded.resolvedAutoGradeFlavor == flavor)
-        }
-    }
-
     @Test("refreshDevices prefers warm over cold when multiple Pakon devices are connected")
     @MainActor
     func refreshDevicesPrefersWarmOverCold() async throws {

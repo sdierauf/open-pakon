@@ -14,7 +14,6 @@ struct LabDirectorTests {
             iso: 400,
             isGrey: false,
             isSlide: false,
-            currentFlavor: .pakon,
             currentMoodMode: .natural,
             medianY50: 132,
             medianSpan: 214,
@@ -35,7 +34,6 @@ struct LabDirectorTests {
             iso: 400,
             isGrey: true,
             isSlide: false,
-            currentFlavor: .pakon,
             currentMoodMode: .neutral,
             medianY50: 124,
             medianSpan: 205,
@@ -110,15 +108,8 @@ struct LabDirectorTests {
         #expect(soft.whitesDelta < 0)
     }
 
-    @Test func deterministicFlavorMoodAndBWGradeParsing() {
+    @Test func deterministicMoodAndBWGradeParsing() {
         let ctx = sampleColorContext()
-        #expect(LabDirector.parseDeterministicDirective(prompt: "frontier vibe", context: ctx).suggestedFlavor == .frontier)
-        #expect(LabDirector.parseDeterministicDirective(prompt: "noritsu look", context: ctx).suggestedFlavor == .noritsu)
-        #expect(LabDirector.parseDeterministicDirective(prompt: "pakon", context: ctx).suggestedFlavor == .pakon)
-        #expect(LabDirector.parseDeterministicDirective(prompt: "nlp stretch", context: ctx).suggestedFlavor == .nlp)
-        #expect(LabDirector.parseDeterministicDirective(prompt: "carmencita editorial", context: ctx).suggestedFlavor == .carmencita)
-        #expect(LabDirector.parseDeterministicDirective(prompt: "ecn-2 cinema", context: ctx).suggestedFlavor == .ecn2)
-
         #expect(LabDirector.parseDeterministicDirective(prompt: "keep it moody", context: ctx).suggestedMoodMode == .preserveMood)
         #expect(LabDirector.parseDeterministicDirective(prompt: "preserve mood", context: ctx).suggestedMoodMode == .preserveMood)
         #expect(LabDirector.parseDeterministicDirective(prompt: "neutral wb", context: ctx).suggestedMoodMode == .neutral)
@@ -171,7 +162,6 @@ struct LabDirectorTests {
     @Test func validateDirectiveOutputClampsOutOfRangeAndInvalidEnums() {
         let wild = DirectorDirectiveOutput(
             summary: "   ",
-            suggestedFlavor: "not-a-flavor",
             suggestedMoodMode: "bogus",
             suggestedBWGrade: "grade 99",
             redDelta: 999,
@@ -196,7 +186,6 @@ struct LabDirectorTests {
 
         let clampedColor = LabDirectorTools.validateDirectiveOutput(wild, isGrey: false, usedAppleIntelligence: true)
         #expect(!clampedColor.summary.isEmpty)
-        #expect(clampedColor.suggestedFlavor == nil)
         #expect(clampedColor.suggestedMoodMode == nil)
         #expect(clampedColor.suggestedBWGrade == nil)
         #expect(clampedColor.redDelta == DirectorDeltaLimits.globalRGB.upperBound)
@@ -241,24 +230,12 @@ struct LabDirectorTests {
         let bwCast = try await bwStatsTool.call(arguments: InspectRollStatsTool.Arguments(aspect: "color_cast"))
         #expect(bwCast.localizedCaseInsensitiveContains("monochrome"))
 
-        let flavorTool = LookupFlavorSpecTool()
-        let frontier = try await flavorTool.call(arguments: LookupFlavorSpecTool.Arguments(flavor: "frontier"))
-        #expect(frontier.contains("SP-3000"))
-
-        let ecn2 = try await flavorTool.call(arguments: LookupFlavorSpecTool.Arguments(flavor: "ecn-2"))
-        #expect(ecn2.contains("ECN-2"))
-
-        let unknown = try await flavorTool.call(arguments: LookupFlavorSpecTool.Arguments(flavor: "mystery"))
-        #expect(unknown.contains("Unknown flavor"))
-
         #expect(statsTool.parameters.debugDescription.contains("aspect"))
-        #expect(flavorTool.parameters.debugDescription.contains("flavor"))
     }
 
     @Test func directorDirectiveOutputGenerableRoundTripAndSchema() throws {
         let original = DirectorDirectiveOutput(
             summary: "Warmed midtones with crisper whites.",
-            suggestedFlavor: "frontier",
             suggestedMoodMode: nil,
             suggestedBWGrade: "punch35",
             redDelta: 24,
@@ -282,7 +259,6 @@ struct LabDirectorTests {
         )
         let decoded = try DirectorDirectiveOutput(original.generatedContent)
         #expect(decoded.summary == original.summary)
-        #expect(decoded.suggestedFlavor == "frontier")
         #expect(decoded.suggestedMoodMode == nil)
         #expect(decoded.suggestedBWGrade == "punch35")
         #expect(decoded.redDelta == 24)
@@ -307,7 +283,6 @@ struct LabDirectorTests {
             sharpness: 42,
             saturation: 4,
             tone: .sepia,
-            labLook: .frontier,
             lights: 0,
             darks: 0,
             whites: 400,
@@ -340,7 +315,6 @@ struct LabDirectorTests {
         #expect(updated.shadowGreen == 25)
         #expect(updated.sharpness == 42)
         #expect(updated.tone == .sepia)
-        #expect(updated.labLook == .frontier)
 
         let greyUpdated = LabDirector.applyDirective(directive, to: base, isGrey: true)
         #expect(greyUpdated.red == base.red)
@@ -350,7 +324,6 @@ struct LabDirectorTests {
         #expect(greyUpdated.blacks == -500)
         #expect(greyUpdated.sharpness == 42)
         #expect(greyUpdated.tone == .sepia)
-        #expect(greyUpdated.labLook == .frontier)
     }
 
     @Test func directCompletesRapidlyOfflineAndReportsSourceAccurately() async {
@@ -372,18 +345,6 @@ struct LabDirectorTests {
         )
         #expect(!empty.usedAppleIntelligence)
         #expect(empty.contrastDelta == 0)
-    }
-
-    @Test func flavorSpecificationDerivesFromAutoGradeProfilesAcrossAllSixFlavors() {
-        #expect(AutoGrade.Flavor.allCases.count == 6)
-        for flavor in AutoGrade.Flavor.allCases {
-            let p = AutoGrade.profile(for: flavor)
-            let spec = LabDirectorTools.flavorSpecification(for: flavor)
-            #expect(spec.contains(flavor.rawValue))
-            #expect(spec.contains("targetMid=\(Int(p.targetMid.rounded()))"))
-            #expect(spec.contains("targetSpan=\(Int(p.targetSpan.rounded()))"))
-            #expect(spec.contains("contrastBoost=\(Int(p.baseContrastBoost.rounded()))"))
-        }
     }
 
     @Test func userScreenshotPromptFixesMagentaWarmDirectionScopeAndStrength() {
@@ -471,7 +432,6 @@ struct LabDirectorTests {
         let schema = FrameDirectiveOutput.generationSchema
         let original = FrameDirectiveOutput(
             note: "Cut magenta highlight cast cleanly",
-            suggestedFlavor: "frontier",
             suggestedMoodMode: "natural",
             suggestedBWGrade: nil,
             redDelta: -30,
@@ -496,7 +456,6 @@ struct LabDirectorTests {
         let decoded = try FrameDirectiveOutput(content)
         #expect(!schema.debugDescription.isEmpty)
         #expect(decoded.note == original.note)
-        #expect(decoded.suggestedFlavor == "frontier")
         #expect(decoded.suggestedMoodMode == "natural")
         #expect(decoded.suggestedBWGrade == nil)
         #expect(decoded.redDelta == -30)
@@ -527,7 +486,6 @@ struct LabDirectorTests {
             iso: 400,
             isGrey: false,
             isSlide: false,
-            currentFlavor: .pakon,
             currentMoodMode: .natural,
             hasLivePreviewTelemetry: true
         )
@@ -535,7 +493,6 @@ struct LabDirectorTests {
         let baseAdjust1 = Adjust(
             sharpness: 37,
             tone: .warm,
-            labLook: .noritsu,
             whites: 40,
             blacks: -25
         )
@@ -562,7 +519,7 @@ struct LabDirectorTests {
             frameNumber: 2,
             positionInBatch: 2,
             totalTargets: 2,
-            currentAdjust: Adjust(sharpness: 12, tone: .none, labLook: .pakon, whites: 15, blacks: -10),
+            currentAdjust: Adjust(sharpness: 12, tone: .none, whites: 15, blacks: -10),
             y50: 128,
             span: 205,
             midCastR: 0.0,
@@ -598,10 +555,9 @@ struct LabDirectorTests {
         #expect(abs(res2.appliedDelta.greenDelta) < abs(res1.appliedDelta.greenDelta))
         #expect(res2.appliedDelta.greenDelta == 0)
 
-        // Preserves untouched sharpness, tone, labLook, whites, and blacks.
+        // Preserves untouched sharpness, tone, whites, and blacks.
         #expect(res1.updatedAdjust.sharpness == 37)
         #expect(res1.updatedAdjust.tone == .warm)
-        #expect(res1.updatedAdjust.labLook == .noritsu)
         #expect(res1.updatedAdjust.whites == 40)
         #expect(res1.updatedAdjust.blacks == -25)
 
@@ -667,7 +623,7 @@ struct LabDirectorTests {
             frameNumber: 1,
             positionInBatch: 1,
             totalTargets: 1,
-            currentAdjust: Adjust(sharpness: 25, tone: .cold, labLook: .none, whites: 30, blacks: -20),
+            currentAdjust: Adjust(sharpness: 25, tone: .cold, whites: 30, blacks: -20),
             y50: 122,
             span: 195,
             midCastR: 0.04,

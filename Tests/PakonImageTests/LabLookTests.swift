@@ -5,12 +5,8 @@ import PakonTestFixtures
 @testable import PakonImageAutoGrade
 @testable import PakonImageMetal
 
-@Suite("LabLook, B&W Zone System, Slide CP & Metal Auto Batch")
+@Suite("B&W Zone System, Slide CP & Metal Auto Batch")
 struct LabLookTests {
-    private static let activeLooks: [LabLookKind] = [
-        .pakon, .frontier, .noritsu, .nlp, .carmencita, .ecn2Cinema,
-    ]
-
     private static let dummyProfilesURL = URL(fileURLWithPath: "/nonexistent-profiles-dir")
 
     private static func makeGradientRGB(rows: Int, cols: Int, tint: (Int, Int, Int) = (0, 0, 0)) -> ImageU8 {
@@ -55,25 +51,11 @@ struct LabLookTests {
         return ImageU8(rows: rows, cols: cols, channels: 3, data: data)
     }
 
-    // MARK: - 3D Print-Paper Lab DNA
+    // MARK: - sRGB Adjust Table Identity
 
-    @Test func labLookNoneIsExactIdentity() throws {
-        let samples: [(Float, Float, Float)] = [
-            (0.0, 0.5, 0.5),
-            (0.18, 0.52, 0.49),
-            (0.5, 0.5, 0.5),
-            (0.72, 0.58, 0.62),
-            (1.0, 0.5, 0.5),
-        ]
-        for lab in samples {
-            let out = ICC.applyLabLookDNA(lab, kind: .none)
-            #expect(out.0 == lab.0)
-            #expect(out.1 == lab.1)
-            #expect(out.2 == lab.2)
-        }
-
+    @Test func srgbAdjustTableZeroIsExactIdentity() throws {
         let n = 9
-        let tbl = try ICC.srgbAdjustTable(folder: Self.dummyProfilesURL, saturation: 0, tone: .none, n: n, labLook: .none)
+        let tbl = try ICC.srgbAdjustTable(folder: Self.dummyProfilesURL, saturation: 0, tone: .none, n: n)
         #expect(tbl.n == n)
         let denom = Float(n - 1)
         for r in 0..<n {
@@ -89,162 +71,8 @@ struct LabLookTests {
 
         let base = tbl
         let rpdURL = TestFixtures.repoRoot.appendingPathComponent("profiles/rpd.pf")
-        let returned = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none, labLook: .none)
+        let returned = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none)
         #expect(returned == base)
-    }
-
-    @Test func allActiveLabLooksProduceDistinctFiniteBoundedMonotonicLUTs() throws {
-        let n = 13
-        let identity = try ICC.srgbAdjustTable(folder: Self.dummyProfilesURL, saturation: 0, tone: .none, n: n, labLook: .none)
-        var tables: [LabLookKind: Table3D] = [:]
-
-        for look in Self.activeLooks {
-            let tbl = try ICC.srgbAdjustTable(folder: Self.dummyProfilesURL, saturation: 0, tone: .none, n: n, labLook: look)
-            tables[look] = tbl
-            #expect(tbl.n == n)
-
-            // Finite and strictly bounded in [0, 1]
-            for v in tbl.data {
-                #expect(v.isFinite)
-                #expect(v >= 0.0 && v <= 1.0)
-            }
-
-            // Pure black and pure white remain safe
-            let blackOut = tbl.lookup(0.0, 0.0, 0.0)
-            let whiteOut = tbl.lookup(1.0, 1.0, 1.0)
-            #expect(blackOut.0 <= 1e-4 && blackOut.1 <= 1e-4 && blackOut.2 <= 1e-4)
-            #expect(whiteOut.0 >= 1.0 - 1e-3 && whiteOut.1 >= 1.0 - 1e-3 && whiteOut.2 >= 1.0 - 1e-3)
-
-            // Strictly monotonic Lab L' curve
-            var prevL: Float = -1.0
-            for step in 0...100 {
-                let lNorm = (Float(step) / 100.0) * (65280.0 / 65535.0)
-                let out = ICC.applyLabLookDNA((lNorm, 128.0 * 256.0 / 65535.0, 128.0 * 256.0 / 65535.0), kind: look)
-                #expect(out.0.isFinite && out.1.isFinite && out.2.isFinite)
-                #expect(out.0 > prevL)
-                prevL = out.0
-            }
-
-            // Monotonic luma along neutral diagonal of the 3D LUT
-            var prevY: Float = -1.0
-            for i in 0..<n {
-                let idx = 3 * ((i * n + i) * n + i)
-                let y = 0.2126 * tbl.data[idx] + 0.7152 * tbl.data[idx + 1] + 0.0722 * tbl.data[idx + 2]
-                #expect(y > prevY)
-                prevY = y
-            }
-
-            // Distinct from identity
-            var maxDiff: Float = 0
-            for i in 0..<tbl.data.count {
-                maxDiff = max(maxDiff, abs(tbl.data[i] - identity.data[i]))
-            }
-            #expect(maxDiff > 0.008, "Expected \(look.rawValue) to differ meaningfully from identity, got \(maxDiff)")
-        }
-
-        // Pairwise distinctness across all 6 looks
-        for i in 0..<Self.activeLooks.count {
-            for j in (i + 1)..<Self.activeLooks.count {
-                let aKind = Self.activeLooks[i]
-                let bKind = Self.activeLooks[j]
-                let a = tables[aKind]!
-                let b = tables[bKind]!
-                var diff: Float = 0
-                for k in 0..<a.data.count {
-                    diff = max(diff, abs(a.data[k] - b.data[k]))
-                }
-                #expect(diff > 0.005, "Expected \(aKind.rawValue) and \(bKind.rawValue) to be distinct, got \(diff)")
-            }
-        }
-
-        // Spot-check signature Lab DNA traits
-        let midNeutral = ICC.srgbToLab((0.5, 0.5, 0.5))
-        let shNeutral = ICC.srgbToLab((0.20, 0.20, 0.20))
-        let hiNeutral = ICC.srgbToLab((0.80, 0.80, 0.80))
-
-        let frontierSh = ICC.applyLabLookDNA(shNeutral, kind: .frontier)
-        let noritsuSh = ICC.applyLabLookDNA(shNeutral, kind: .noritsu)
-        // Frontier shadows are cooler/cyan-green (-a, -b) than Noritsu open shadows
-        #expect(frontierSh.1 < noritsuSh.1)
-        #expect(frontierSh.2 < noritsuSh.2)
-        #expect(noritsuSh.0 > frontierSh.0)
-
-        let ecn2Sh = ICC.applyLabLookDNA(shNeutral, kind: .ecn2Cinema)
-        let ecn2Hi = ICC.applyLabLookDNA(hiNeutral, kind: .ecn2Cinema)
-        // ECN-2 teal shadows (-b) paired with warm tungsten highlights (+b)
-        #expect(ecn2Sh.2 < shNeutral.2)
-        #expect(ecn2Hi.2 > hiNeutral.2)
-
-        let carmencitaMid = ICC.applyLabLookDNA(midNeutral, kind: .carmencita)
-        let nlpMid = ICC.applyLabLookDNA(midNeutral, kind: .nlp)
-        // Carmencita carries warmer editorial midtones than NLP
-        #expect(carmencitaMid.2 > nlpMid.2)
-    }
-
-    @Test("LabLookDNA pastel highlight chroma rolloff and golden skin hue shift behave cleanly")
-    func carmencitaHighlightRolloffAndSkinHueShift() {
-        let base = LabLookDNA(
-            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
-            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
-            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0
-        )
-        let rolloff = LabLookDNA(
-            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
-            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
-            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
-            highlightChromaRolloff: 0.22
-        )
-        let skinShift = LabLookDNA(
-            contrast: 0, toe: 0, shoulder: 0, midLift: 0,
-            shA: 0, shB: 0, midA: 0, midB: 0, hiA: 0, hiB: 0,
-            chromaScale: 0, skinPeachA: 0, skinPeachB: 0, greenTwist: 0,
-            skinHueShiftRad: 0.045
-        )
-
-        // Bright highlight pastel rolloff compresses chroma while midtones and pure white stay pinned
-        let brightSky = (L: Float(88.0), a: Float(-8.0), b: Float(-18.0))
-        let midSky = (L: Float(50.0), a: Float(-8.0), b: Float(-18.0))
-        let pureWhite = (L: Float(100.0), a: Float(0.0), b: Float(0.0))
-        let brOut = rolloff.applyLab(brightSky)
-        let midOut = rolloff.applyLab(midSky)
-        let wOut = rolloff.applyLab(pureWhite)
-        #expect(hypotf(brOut.a, brOut.b) < hypotf(brightSky.a, brightSky.b) * 0.90)
-        #expect(abs(midOut.a - midSky.a) < 1e-4 && abs(midOut.b - midSky.b) < 1e-4)
-        #expect(wOut.L == 100.0 && wOut.a == 0.0 && wOut.b == 0.0)
-
-        // Skin hue shift rotates Fitzpatrick skin slightly golden (~+2.5 deg), leaves neutrals and saturated orange untouched
-        let skin = (L: Float(62.0), a: Float(16.0), b: Float(19.0))
-        let skinOut = skinShift.applyLab(skin)
-        let h0 = atan2f(skin.b, skin.a) * 180.0 / .pi
-        let h1 = atan2f(skinOut.b, skinOut.a) * 180.0 / .pi
-        #expect(h1 > h0 + 1.5 && h1 < h0 + 3.2)
-
-        let neutral = (L: Float(50.0), a: Float(0.0), b: Float(0.0))
-        let satOrange = (L: Float(62.0), a: Float(50.0), b: Float(60.0)) // C* > 62
-        #expect(skinShift.applyLab(neutral) == base.applyLab(neutral))
-        #expect(skinShift.applyLab(satOrange) == base.applyLab(satOrange))
-
-        // Verify FlavorProfile carries data-driven Carmencita knobs
-        let carm = AutoGrade.profile(for: .carmencita)
-        #expect(carm.maxBlacksLift == 10)
-        #expect(carm.recommendedClahe == 8)
-        #expect(AutoGrade.profile(for: .frontier).recommendedClahe > carm.recommendedClahe)
-        #expect(AutoGrade.profile(for: .pakon).recommendedClahe == 20)
-        for fl in AutoGrade.Flavor.allCases where fl != .carmencita {
-            #expect(AutoGrade.profile(for: fl).maxBlacksLift == 0)
-        }
-
-        // Verify Carmencita blackPin stays strictly monotonic with deep anchor
-        let carmDNA = LabLookDNA.preset(for: .carmencita)!
-        #expect(carmDNA.blackPin == 0.45)
-        #expect(carmDNA.shadowChromaDenoise > 0.0)
-        var prevL: Float = -1.0
-        for step in 0...200 {
-            let t = Float(step) / 200.0
-            let y = carmDNA.applyToneL(t)
-            #expect(y.isFinite && y >= 0.0 && y <= 1.0 && y > prevL)
-            prevL = y
-        }
     }
 
     @Test("ChromaDenoise reduces shadow chroma grain while preserving luminance and sharp edges")
@@ -324,11 +152,11 @@ struct LabLookTests {
         }
         let base = Table3D(n: n, data: baseData)
 
-        let noneTbl = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none, labLook: .none)
-        let frontierTbl = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none, labLook: .frontier)
+        let noneTbl = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 0, tone: .none)
+        let satTbl = try ICC.adjustedTable(base: base, inputProfileURL: rpdURL, saturation: 2, tone: .none)
         #expect(noneTbl == base)
-        #expect(frontierTbl != base)
-        for v in frontierTbl.data {
+        #expect(satTbl != base)
+        for v in satTbl.data {
             #expect(v.isFinite && v >= 0.0 && v <= 1.0)
         }
     }
@@ -392,7 +220,7 @@ struct LabLookTests {
             }
         }
         let base = Table3D(n: n, data: baseData)
-        let satTbl = try ICC.adjustedTable(base: base, inputProfileURL: rommURL, saturation: 3, tone: .none, labLook: .none)
+        let satTbl = try ICC.adjustedTable(base: base, inputProfileURL: rommURL, saturation: 3, tone: .none)
 
         // Saturated ROMM primaries (1, 0, 0), (0, 1, 0), (0, 0, 1) lie well outside sRGB gamut
         var nonzeroCount = 0
@@ -437,7 +265,6 @@ struct LabLookTests {
             #expect(r.shadowGreen == 0)
             #expect(r.shadowBlue == 0)
             #expect(r.saturation == 0)
-            #expect(solved.labLook == .none)
             #expect(solved.diagnosis.summary.contains("Zone"))
             #expect(solved.diagnosis.summary.contains(grade.displayName))
             #expect(solved.diagnosis.tags.contains("bw"))
@@ -492,7 +319,6 @@ struct LabLookTests {
         #expect(neutralSolved.result.saturation == 0)
         #expect(neutralSolved.result.whites < 0)
         #expect(neutralSolved.result.lights < 0)
-        #expect(neutralSolved.labLook == .none)
 
         // Rich CP diagnosis
         #expect(neutralSolved.diagnosis.summary.hasPrefix("Slide CP"))

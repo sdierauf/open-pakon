@@ -332,8 +332,12 @@ public enum BalanceEngine {
             rollSamples.append(contentsOf: samples)
         }
 
-        // 2. Roll-level zero-pivot grey-axis SCP LUTs (IRLS chroma-weighted, geom-mean = 1).
+        // 2. Roll-level affine grey-axis SCP (IRLS chroma-weighted, slope geom-mean = 1).
+        //    Fits n = a_c * x_c + b_c so the additive C-41 orange-mask intercepts in negMatrix
+        //    are removed via rollOffset while scpGain corrects only per-channel slope mismatch
+        //    (keeping scpLuts[c][0] == 0 strictly invariant).
         var scpGain: [Float] = [1.0, 1.0, 1.0]
+        var rollOffset: [Float] = [0.0, 0.0, 0.0]
         if rollSamples.count >= 64 {
             var rollLums = rollSamples.map { Stats.mean3($0.0, $0.1, $0.2) }
             let lum20 = Stats.percentile(&rollLums, 20.0)
@@ -350,41 +354,86 @@ public enum BalanceEngine {
                 var a2 = active.map(\.2)
                 let med0 = [Stats.median(&a0), Stats.median(&a1), Stats.median(&a2)]
                 let medMean = Stats.mean3(med0[0], med0[1], med0[2])
-                var k = [
-                    medMean / max(med0[0], 100.0),
-                    medMean / max(med0[1], 100.0),
-                    medMean / max(med0[2], 100.0),
+                var a: [Double] = [1.0, 1.0, 1.0]
+                var b: [Double] = [
+                    Double(medMean - med0[0]),
+                    Double(medMean - med0[1]),
+                    Double(medMean - med0[2]),
                 ]
 
-                let invSigmaSq: Float = 1.0 / (150.0 * 150.0)
-                for _ in 0..<3 {
-                    var num0: Double = 0, num1: Double = 0, num2: Double = 0
-                    var den0: Double = 0, den1: Double = 0, den2: Double = 0
-                    for s in active {
-                        let rr = s.0 * k[0], gg = s.1 * k[1], bb = s.2 * k[2]
-                        let n = Double((rr + gg + bb) / 3.0)
+                let invSigmaSq: Double = 1.0 / (150.0 * 150.0)
+                var lastMx0: Double = 0, lastMx1: Double = 0, lastMx2: Double = 0
+                var lastMn: Double = 0
+                var weights = [Double](repeating: 0, count: active.count)
+                var targets = [Double](repeating: 0, count: active.count)
+
+                for _ in 0..<4 {
+                    var wSum: Double = 0
+                    var sx0: Double = 0, sx1: Double = 0, sx2: Double = 0
+                    var sn: Double = 0
+                    for idx in 0..<active.count {
+                        let s = active[idx]
+                        let rD = Double(s.0), gD = Double(s.1), bD = Double(s.2)
+                        let rr = a[0] * rD + b[0]
+                        let gg = a[1] * gD + b[1]
+                        let bb = a[2] * bD + b[2]
+                        let n = (rr + gg + bb) / 3.0
                         let c1 = (rr - bb) * 0.70710678
                         let c2 = (2.0 * gg - rr - bb) * 0.40824829
                         let chromaSq = c1 * c1 + c2 * c2
-                        let w = Double(1.0 / (1.0 + chromaSq * invSigmaSq))
-                        let rD = Double(s.0), gD = Double(s.1), bD = Double(s.2)
-                        num0 += w * rD * n; den0 += w * rD * rD
-                        num1 += w * gD * n; den1 += w * gD * gD
-                        num2 += w * bD * n; den2 += w * bD * bD
+                        let w = 1.0 / (1.0 + chromaSq * invSigmaSq)
+                        weights[idx] = w
+                        targets[idx] = n
+                        wSum += w
+                        sx0 += w * rD
+                        sx1 += w * gD
+                        sx2 += w * bD
+                        sn += w * n
                     }
-                    let raw0 = num0 / max(den0, 1.0)
-                    let raw1 = num1 / max(den1, 1.0)
-                    let raw2 = num2 / max(den2, 1.0)
+                    guard wSum > 1e-6 else { break }
+                    let mx0 = sx0 / wSum, mx1 = sx1 / wSum, mx2 = sx2 / wSum
+                    let mn = sn / wSum
+                    lastMx0 = mx0; lastMx1 = mx1; lastMx2 = mx2; lastMn = mn
+
+                    var cov0: Double = 0, cov1: Double = 0, cov2: Double = 0
+                    var vx0: Double = 0, vx1: Double = 0, vx2: Double = 0
+                    for idx in 0..<active.count {
+                        let s = active[idx]
+                        let w = weights[idx]
+                        let dn = targets[idx] - mn
+                        let dx0 = Double(s.0) - mx0
+                        let dx1 = Double(s.1) - mx1
+                        let dx2 = Double(s.2) - mx2
+                        cov0 += w * dx0 * dn; vx0 += w * dx0 * dx0
+                        cov1 += w * dx1 * dn; vx1 += w * dx1 * dx1
+                        cov2 += w * dx2 * dn; vx2 += w * dx2 * dx2
+                    }
+
+                    let raw0 = vx0 >= 1e-6 ? max(cov0 / vx0, 1e-3) : 1.0
+                    let raw1 = vx1 >= 1e-6 ? max(cov1 / vx1, 1e-3) : 1.0
+                    let raw2 = vx2 >= 1e-6 ? max(cov2 / vx2, 1e-3) : 1.0
                     let gm = pow(max(raw0 * raw1 * raw2, 1e-6), 1.0 / 3.0)
-                    k = [Float(raw0 / gm), Float(raw1 / gm), Float(raw2 / gm)]
+                    a = [raw0 / gm, raw1 / gm, raw2 / gm]
+                    b = [mn - a[0] * mx0, mn - a[1] * mx1, mn - a[2] * mx2]
                 }
 
-                // Proportional correction (0.85) with safe optical bounds
-                let prop: Float = 0.85
+                // Full roll neutral slope correction (prop = 1.0) with safe optical bounds
+                let prop: Float = 1.0
                 for c in 0..<3 {
-                    let g = 1.0 + prop * (k[c] - 1.0)
+                    let g = 1.0 + prop * (Float(a[c]) - 1.0)
                     scpGain[c] = min(max(g, 0.72), 1.38)
                 }
+
+                // Zero-centered additive roll intercept removing orange-mask offset mismatch
+                let b0 = lastMn - Double(scpGain[0]) * lastMx0
+                let b1 = lastMn - Double(scpGain[1]) * lastMx1
+                let b2 = lastMn - Double(scpGain[2]) * lastMx2
+                let bMean = (b0 + b1 + b2) / 3.0
+                rollOffset = [
+                    min(max(Float(b0 - bMean), -500.0), 500.0),
+                    min(max(Float(b1 - bMean), -500.0), 500.0),
+                    min(max(Float(b2 - bMean), -500.0), 500.0),
+                ]
             }
         }
 
@@ -392,9 +441,9 @@ public enum BalanceEngine {
         if let d = validSceneDmin {
             let bT = Colour.rpd((d[0], d[1], d[2]), matrix, lut)
             let bArr = [
-                min(bT.0 * scpGain[0], 4095.0),
-                min(bT.1 * scpGain[1], 4095.0),
-                min(bT.2 * scpGain[2], 4095.0),
+                min(max(bT.0 * scpGain[0] + rollOffset[0], 0.0), 4095.0),
+                min(max(bT.1 * scpGain[1] + rollOffset[1], 0.0), 4095.0),
+                min(max(bT.2 * scpGain[2] + rollOffset[2], 0.0), 4095.0),
             ]
             let bMean = Stats.mean3(bArr[0], bArr[1], bArr[2])
             let maxSpread = max(abs(bArr[0] - bMean), max(abs(bArr[1] - bMean), abs(bArr[2] - bMean)))
@@ -439,7 +488,7 @@ public enum BalanceEngine {
 
         let hiCap: Float = 2090.0
         let expStrength: Float = 0.50
-        let colStrength: Float = 0.28
+        let colStrength: Float = 0.45
         let invColSigmaSq: Float = 1.0 / (135.0 * 135.0)
 
         for samples in frameSamples {
@@ -458,9 +507,12 @@ public enum BalanceEngine {
             var wR: Double = 0, wG: Double = 0, wB: Double = 0
 
             for s in samples {
-                let rr = min(s.0 * scpGain[0], 4095.0)
-                let gg = min(s.1 * scpGain[1], 4095.0)
-                let bb = min(s.2 * scpGain[2], 4095.0)
+                let ri = min(max(Int(s.0), 0), 4095)
+                let gi = min(max(Int(s.1), 0), 4095)
+                let bi = min(max(Int(s.2), 0), 4095)
+                let rr = min(max(Float(scpLuts[0][ri]) + rollOffset[0], 0.0), 4095.0)
+                let gg = min(max(Float(scpLuts[1][gi]) + rollOffset[1], 0.0), 4095.0)
+                let bb = min(max(Float(scpLuts[2][bi]) + rollOffset[2], 0.0), 4095.0)
                 let n = (rr + gg + bb) / 3.0
                 lums.append(n)
                 if n > 750.0 && max(rr, max(gg, bb)) < 3600.0 {
@@ -493,9 +545,9 @@ public enum BalanceEngine {
                 let mb = Float(wB / wSum)
                 let mMean = Stats.mean3(mr, mg, mb)
                 colShift = [
-                    min(max(colStrength * (mMean - mr), -110.0), 110.0),
-                    min(max(colStrength * (mMean - mg), -110.0), 110.0),
-                    min(max(colStrength * (mMean - mb), -110.0), 110.0),
+                    min(max(colStrength * (mMean - mr), -200.0), 200.0),
+                    min(max(colStrength * (mMean - mg), -200.0), 200.0),
+                    min(max(colStrength * (mMean - mb), -200.0), 200.0),
                 ]
                 let colMean = Stats.mean3(colShift[0], colShift[1], colShift[2])
                 colShift[0] -= colMean
@@ -503,7 +555,11 @@ public enum BalanceEngine {
                 colShift[2] -= colMean
             }
 
-            let shift = [expShift + colShift[0], expShift + colShift[1], expShift + colShift[2]]
+            let shift = [
+                expShift + rollOffset[0] + colShift[0],
+                expShift + rollOffset[1] + colShift[1],
+                expShift + rollOffset[2] + colShift[2],
+            ]
             shifts.append(shift)
 
             if premium {

@@ -486,37 +486,11 @@ public struct SettingsView: View {
     }
 
     private var autoGradeUnifiedCard: some View {
-        let activeFlavor = AutoGrade.Flavor.fromStored(app.settings.autoGradeFlavor)
         let activeBWGrade = app.settings.resolvedAutoGradeBWGrade
         let taste = autoGrade.learnedTasteSummary
 
         return BrutalCard("Auto Grade") {
             VStack(alignment: .leading, spacing: 10) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("AUTO GRADE PROFILE")
-                        .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(palette.muted)
-                    BrutalSegmentedControl(
-                        options: AutoGrade.Flavor.allCases.map { ($0, $0.menuDisplayName) },
-                        selection: Binding(
-                            get: { activeFlavor },
-                            set: { flavor in
-                                app.settings.autoGradeFlavor = flavor.rawValue
-                                autoGrade.flavor = flavor
-                                app.saveSettings()
-                            }
-                        ),
-                        compact: true
-                    )
-                    Text(activeFlavor == .pakon
-                        ? "\(activeFlavor.subtitle) (Default)"
-                        : activeFlavor.subtitle)
-                        .font(.system(size: 11))
-                        .foregroundColor(palette.muted)
-                }
-
-                BrutalDivider(thickness: 1, subtle: true)
-
                 HStack(spacing: 10) {
                     BrutalCheckbox(
                         "Personal Lab Tech Taste",
@@ -525,7 +499,6 @@ public struct SettingsView: View {
                             get: { app.settings.autoGradePersonalTasteEnabled },
                             set: { enabled in
                                 app.settings.autoGradePersonalTasteEnabled = enabled
-                                app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                 app.roll.setAutoGradeSettings(personalTasteEnabled: enabled, persist: false)
                                 app.saveSettings()
                             }
@@ -578,7 +551,6 @@ public struct SettingsView: View {
                                     get: { activeBWGrade },
                                     set: { grade in
                                         app.settings.autoGradeBWGrade = grade.rawValue
-                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(bwGrade: grade, persist: false)
                                         app.saveSettings()
                                     }
@@ -595,7 +567,6 @@ public struct SettingsView: View {
                                     get: { app.settings.autoGradeUseVision },
                                     set: { enabled in
                                         app.settings.autoGradeUseVision = enabled
-                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(useVision: enabled, persist: false)
                                         app.saveSettings()
                                     }
@@ -608,7 +579,6 @@ public struct SettingsView: View {
                                     get: { app.settings.autoOrientOnAdjust },
                                     set: { enabled in
                                         app.settings.autoOrientOnAdjust = enabled
-                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(autoOrientOnAdjust: enabled, persist: false)
                                         app.saveSettings()
                                     }
@@ -621,21 +591,7 @@ public struct SettingsView: View {
                                     get: { app.settings.autoGradeUseLabDirector },
                                     set: { enabled in
                                         app.settings.autoGradeUseLabDirector = enabled
-                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
                                         app.roll.setAutoGradeSettings(useLabDirector: enabled, persist: false)
-                                        app.saveSettings()
-                                    }
-                                )
-                            )
-                            BrutalCheckbox(
-                                "3D Lab Look DNA (experimental)",
-                                subtitle: "opt-in print-paper curve outside sliders",
-                                isOn: Binding(
-                                    get: { app.settings.autoGradeEnableLabLookDNA },
-                                    set: { enabled in
-                                        app.settings.autoGradeEnableLabLookDNA = enabled
-                                        app.settings.autoGradeFlavor = autoGrade.flavor.rawValue
-                                        app.roll.setAutoGradeSettings(enableLabLookDNA: enabled, persist: false)
                                         app.saveSettings()
                                     }
                                 )

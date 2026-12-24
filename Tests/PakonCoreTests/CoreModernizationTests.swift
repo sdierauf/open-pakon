@@ -182,7 +182,7 @@ struct CoreModernizationTests {
         roll.previewer = FakeRollPreviewer(gate: { _ in gate.wait() })
 
         // Start Auto Grade on Roll A (blocks on gate)
-        roll.autoGradeSelectedFrames(flavor: .pakon)
+        roll.autoGradeSelectedFrames()
         #expect(roll.autoGrade.isAutoGrading)
         #expect(gate.waitUntilEntered(timeout: 3.0))
 
@@ -370,7 +370,7 @@ struct CoreModernizationTests {
         roll.previewer = FakeRollPreviewer()
 
         // 1. Auto-grade selected frame end-to-end
-        roll.autoGradeSelectedFrames(flavor: .pakon)
+        roll.autoGradeSelectedFrames()
         #expect(await waitUntil { !roll.autoGrade.isAutoGrading && roll.autoGrade.diagnoses[0] != nil })
         #expect(roll.autoGrade.lastResults[0] != nil)
 
@@ -1291,7 +1291,7 @@ struct CoreModernizationTests {
         #expect(abs(rTel.y98 - 251.0) <= 6.0)
     }
 
-    @Test("PersistedRollEdits decodes future unknown Tone/LabLookKind strings without losing frame adjustments")
+    @Test("PersistedRollEdits decodes future unknown Tone strings without losing frame adjustments")
     func persistedEditsUnknownEnumFallback() throws {
         let json = """
         {
@@ -1342,13 +1342,11 @@ struct CoreModernizationTests {
 
         #expect(decoded.frames[0].adjust.red == 12)
         #expect(decoded.frames[0].adjust.tone == .sepia)
-        #expect(decoded.frames[0].adjust.labLook == .frontier)
         #expect(decoded.frames[0].orient == Orient(rotate: 90, flipH: true, flipV: false))
         #expect(decoded.frames[0].skip == false)
 
         let f1 = decoded.frames[1]
         #expect(f1.adjust.tone == .none)
-        #expect(f1.adjust.labLook == .none)
         #expect(f1.adjust.red == 33)
         #expect(f1.adjust.green == -11)
         #expect(f1.adjust.blue == 7)
@@ -1467,7 +1465,6 @@ struct CoreModernizationTests {
         #expect(f0.adjust.contrast == 0)
         #expect(f0.adjust.sharpness == 33)
         #expect(f0.adjust.tone == .none)
-        #expect(f0.adjust.labLook == .none)
         #expect(f0.orient == Orient(rotate: 0, flipH: false, flipV: true))
         #expect(f0.skip == false)
 
@@ -1493,7 +1490,10 @@ struct CoreModernizationTests {
             dxIsoOverride: "200",
             frames: [
                 FrameEdit(
-                    adjust: Adjust(red: -10, brightness: 20, sharpness: 0, tone: .warm, labLook: .noritsu),
+                    adjust: Adjust(
+                        red: -10, brightness: 20, sharpness: 0, tone: .warm,
+                        shadowToe: ShadowToe(floor: 12, ceiling: 74, lift: 8)
+                    ),
                     orient: Orient(rotate: 90, flipH: true, flipV: false),
                     skip: true
                 ),

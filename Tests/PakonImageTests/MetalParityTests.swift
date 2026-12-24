@@ -142,21 +142,6 @@ struct MetalParityTests {
         #expect(metal.pso("renderSlideToF4Kernel") != nil)
     }
 
-    @Test("LabLook .none is identity and active looks produce distinct deterministic outputs")
-    func labLookIdentityAndDistinctness() {
-        let sample: (Float, Float, Float) = (0.55, 0.04, -0.02)
-        let noneOut = ICC.applyLabLookDNA(sample, kind: .none)
-        #expect(noneOut.0 == sample.0 && noneOut.1 == sample.1 && noneOut.2 == sample.2)
-
-        var seen = Set<[Float]>()
-        for look in LabLookKind.allCases where look != .none {
-            let a = ICC.applyLabLookDNA(sample, kind: look)
-            let b = ICC.applyLabLookDNA(sample, kind: look)
-            #expect(a.0 == b.0 && a.1 == b.1 && a.2 == b.2, "LabLook \(look) must be deterministic")
-            #expect(seen.insert([a.0, a.1, a.2]).inserted, "LabLook \(look) should differ from other looks")
-        }
-    }
-
     @Test("Table3D allocates unique monotonic cacheTokens and Metal caches hit by token")
     func table3DTokenAndTextureCache() throws {
         let metal = try #require(MetalEngine.shared)

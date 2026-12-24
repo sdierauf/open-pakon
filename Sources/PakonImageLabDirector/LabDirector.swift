@@ -40,7 +40,7 @@ public enum LabDirector {
         guard !trimmed.isEmpty else {
             return AutoGrade.DirectorRollDirective(
                 summary: "No instruction provided — keeping current grade.",
-                rationale: ["Enter a darkroom instruction such as 'warmer with open shadows' or 'frontier'."],
+                rationale: ["Enter a darkroom instruction such as 'warmer with open shadows' or 'punchier contrast'."],
                 usedAppleIntelligence: false,
                 confidence: 1.0
             )
@@ -132,7 +132,7 @@ public enum LabDirector {
         out.darks = addClamped(out.darks, directive.darksDelta, range: DirectorDeltaLimits.appliedStandard)
         out.whites = addClamped(out.whites, directive.whitesDelta, range: DirectorDeltaLimits.appliedEndpoint)
         out.blacks = addClamped(out.blacks, directive.blacksDelta, range: DirectorDeltaLimits.appliedEndpoint)
-        // Sharpness, clahe, tone, and labLook are intentionally preserved.
+        // Sharpness, clahe, and tone are intentionally preserved.
         return out
     }
 
@@ -158,7 +158,7 @@ public enum LabDirector {
         }
 
         let tools: [any Tool] = supportsToolCalling
-            ? [InspectRollStatsTool(context: context), LookupFlavorSpecTool()]
+            ? [InspectRollStatsTool(context: context)]
             : []
 
         // Always create a fresh LanguageModelSession per call.
@@ -181,7 +181,7 @@ public enum LabDirector {
         - "too green" / "less green" => NEGATIVE greenDelta.
         - "too warm" / "cooler" / "less orange" / "less yellow" => NEGATIVE redDelta and POSITIVE blueDelta.
         - "too cool" / "warmer" / "less blue" => POSITIVE redDelta and NEGATIVE blueDelta.
-        Use nil for flavor, moodMode, or bwGrade when the user did not ask to change them.
+        Use nil for moodMode or bwGrade when the user did not ask to change them.
         """
 
         let builtPrompt = Prompt {
@@ -243,7 +243,6 @@ public enum LabDirector {
             "EXACT SIGN CONVENTIONS: redDelta (+ = red/warmer, - = cyan/cooler), greenDelta (+ = green / REMOVES MAGENTA/PINK, - = magenta / removes green), blueDelta (+ = blue/cooler / removes yellow/warmth, - = yellow/warmer). Same signs apply to highlightRed/Green/BlueDelta and shadowRed/Green/BlueDelta.",
             "Keep RGB triplets near zero-sum so luminance does not jump unintentionally; only adjust brightnessDelta, lightsDelta, darksDelta, whitesDelta, blacksDelta, or contrastDelta when asked or when clipping/exposure clearly requires it.",
             "Aim for balanced dark-to-light contrast; set unrelated tone sliders to 0; do NOT routinely apply negative lightsDelta or blacksDelta when highlights/blacks are not clipped and the user did not ask.",
-            "Valid suggestedFlavor values: pakon, frontier, noritsu, nlp, carmencita, ecn2.",
             "Valid suggestedMoodMode values: neutral, natural, preserveMood, exactMatch.",
             "Valid suggestedBWGrade values: soft15, classic25, punch35, highKey, seleniumSplit."
         ]
@@ -267,13 +266,12 @@ public enum LabDirector {
         let toneDiag = LabDirectorTools.describeLiveTone(context)
         var lines: [String] = [
             String(
-                format: "%@: %d frames | %@ (%@) | %@ | flavor=%@ | mood=%@ | y02=%.1f | y25=%.1f | y50=%.1f | y98=%.1f | span=%.1f | hiClip=%.1f%% | shClip=%.1f%% | faces=%d | sessions=%d | aesthetics=%@",
+                format: "%@: %d frames | %@ (%@) | %@ | mood=%@ | y02=%.1f | y25=%.1f | y50=%.1f | y98=%.1f | span=%.1f | hiClip=%.1f%% | shClip=%.1f%% | faces=%d | sessions=%d | aesthetics=%@",
                 sourceTag,
                 context.frameCount,
                 stock,
                 iso,
                 kind,
-                context.currentFlavor.rawValue,
                 context.currentMoodMode.rawValue,
                 context.medianY02,
                 context.medianY25,
@@ -485,7 +483,7 @@ public enum LabDirector {
         let sourceTag = frameContext.hasLivePreviewTelemetry ? "live preview" : "pre-edit stats"
         let toneDiag = LabDirectorTools.describeLiveTone(framePacket)
         var lines: [String] = [
-            "Frame #\(frameContext.frameNumber) (\(frameContext.positionInBatch)/\(frameContext.totalTargets)) | \(stock) | \(kind) | flavor=\(framePacket.currentFlavor.rawValue) | mood=\(framePacket.currentMoodMode.rawValue)",
+            "Frame #\(frameContext.frameNumber) (\(frameContext.positionInBatch)/\(frameContext.totalTargets)) | \(stock) | \(kind) | mood=\(framePacket.currentMoodMode.rawValue)",
             String(
                 format: "This frame (%@): y02=%.1f, y25=%.1f, y50=%.1f, y98=%.1f, span=%.1f, hiClip=%.1f%%, shClip=%.1f%%",
                 sourceTag,
@@ -529,7 +527,7 @@ public enum LabDirector {
         lines.append("")
         lines.append("User darkroom direction: \"\(prompt)\"")
         lines.append("")
-        lines.append("Return concise note and integer deltas for THIS frame only. Set 0 = keep current for every unrelated control. Use nil for flavor, moodMode, and bwGrade unless requested.")
+        lines.append("Return concise note and integer deltas for THIS frame only. Set 0 = keep current for every unrelated control. Use nil for moodMode and bwGrade unless requested.")
         return lines.joined(separator: "\n")
     }
 
@@ -592,7 +590,6 @@ public enum LabDirector {
         if containsAny(lower, ["reset", "clear grade", "clear tweaks", "default grade", "undo director", "start over"]) {
             return AutoGrade.DirectorRollDirective(
                 summary: "Reset Lab Director adjustments to neutral baseline.",
-                suggestedFlavor: nil,
                 suggestedMoodMode: nil,
                 suggestedBWGrade: nil,
                 rationale: ["Matched reset instruction; returned zero deltas."],
@@ -601,7 +598,6 @@ public enum LabDirector {
             )
         }
 
-        var suggestedFlavor: String?
         var suggestedMoodMode: String?
         var suggestedBWGrade: String?
 
@@ -631,27 +627,6 @@ public enum LabDirector {
             actions.append(action)
             rationale.append(reason)
             matchedRules += 1
-        }
-
-        // --- Flavors ---
-        if containsAny(lower, ["frontier", "sp-3000", "sp3000", "fuji lab"]) {
-            suggestedFlavor = AutoGrade.Flavor.frontier.rawValue
-            record("Frontier flavor", reason: "Switched flavor to Fuji SP-3000 Frontier look.")
-        } else if containsAny(lower, ["noritsu", "hs-1800", "hs1800"]) {
-            suggestedFlavor = AutoGrade.Flavor.noritsu.rawValue
-            record("Noritsu flavor", reason: "Switched flavor to Noritsu HS-1800 open-shadow look.")
-        } else if containsAny(lower, ["pakon"]) {
-            suggestedFlavor = AutoGrade.Flavor.pakon.rawValue
-            record("Pakon flavor", reason: "Switched flavor to Pakon clean modern lab look.")
-        } else if containsAny(lower, ["nlp", "negative lab"]) {
-            suggestedFlavor = AutoGrade.Flavor.nlp.rawValue
-            record("NLP flavor", reason: "Switched flavor to Negative Lab Pro crisp stretch.")
-        } else if containsAny(lower, ["carmencita"]) {
-            suggestedFlavor = AutoGrade.Flavor.carmencita.rawValue
-            record("Carmencita flavor", reason: "Switched flavor to Carmencita luminous editorial warmth.")
-        } else if containsAny(lower, ["ecn-2", "ecn2", "cinema", "cinematic", "motion picture", "vision3"]) {
-            suggestedFlavor = AutoGrade.Flavor.ecn2.rawValue
-            record("ECN-2 flavor", reason: "Switched flavor to ECN-2 Cinema soft-shoulder look.")
         }
 
         // --- Mood Mode ---
@@ -963,7 +938,7 @@ public enum LabDirector {
         let confidence: Double
         if matchedRules == 0 {
             summary = "No specific darkroom adjustment matched '\(trimmed)' — kept current grade."
-            rationale.append("Try instructions like 'warmer', 'punchier', 'open shadows', 'deeper blacks', 'crisper whites', 'frontier', or 'grade 3.5'.")
+            rationale.append("Try instructions like 'warmer', 'punchier', 'open shadows', 'deeper blacks', 'crisper whites', or 'grade 3.5'.")
             confidence = 0.25
         } else {
             let joined = actions.prefix(4).joined(separator: ", ")
@@ -974,7 +949,6 @@ public enum LabDirector {
 
         let rawOutput = DirectorDirectiveOutput(
             summary: summary,
-            suggestedFlavor: suggestedFlavor,
             suggestedMoodMode: suggestedMoodMode,
             suggestedBWGrade: suggestedBWGrade,
             redDelta: red,

@@ -308,7 +308,7 @@ public enum SlideAutoGrade {
             crossoverCorrected: crossoverCorrected
         )
 
-        return AutoGrade.AutoGradeResultV2(result: result, labLook: .none, diagnosis: diagnosis)
+        return AutoGrade.AutoGradeResultV2(result: result, diagnosis: diagnosis)
     }
 
     public static func solveBatch(

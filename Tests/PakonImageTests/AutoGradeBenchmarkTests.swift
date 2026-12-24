@@ -264,11 +264,10 @@ struct AutoGradeBenchmarkTests {
     private static func evaluateScenario(
         name: String,
         frames: [SyntheticFrame],
-        isGrey: Bool,
-        flavor: AutoGrade.Flavor = .pakon
+        isGrey: Bool
     ) -> (metrics: ScenarioMetrics, grades: [Int: AutoGrade.Result]) {
         let analyzed = frames.enumerated().map { (index: $0.offset, stats: AutoGrade.analyze(image: $0.element.image)) }
-        let grades = AutoGrade.solve(frames: analyzed, isGrey: isGrey, flavor: flavor)
+        let grades = AutoGrade.solve(frames: analyzed, isGrey: isGrey)
 
         var preCasts: [Double] = []
         var postCasts: [Double] = []
@@ -323,7 +322,7 @@ struct AutoGradeBenchmarkTests {
             ], false),
         ]
 
-        print("\n=== OpenPakon Auto Grade Benchmark (Pakon Flavor) ===")
+        print("\n=== OpenPakon Auto Grade Benchmark ===")
         print("Scenario             | PreCast | PostCast | MidErr | HiClip% | ShCrush% | CastStd | MidStd")
         print("---------------------+---------+----------+--------+---------+----------+---------+-------")
 
@@ -384,8 +383,7 @@ struct AutoGradeBenchmarkTests {
         let standardRed = outlierGrades[0]!.red
         let outlierSingle = AutoGrade.solve(
             frames: [(index: 5, stats: AutoGrade.analyze(image: scenarios[8].frames[5].image))],
-            isGrey: false,
-            flavor: .pakon
+            isGrey: false
         )[5]!
         #expect(abs(outlierGrades[5]!.red - standardRed) <= abs(outlierSingle.red - standardRed))
 
@@ -394,25 +392,10 @@ struct AutoGradeBenchmarkTests {
         #expect(hazyGrades[0]!.contrast > 0)
     }
 
-    @Test func autoGradeAllFlavorsStayBalancedAndFinite() {
-        let frames = (0..<4).map { Self.makeStandardFrame(castR: 0.90, castG: 1.05, castB: 1.12, seed: $0) }
-        for flavor in AutoGrade.Flavor.allCases {
-            let (m, grades) = Self.evaluateScenario(name: flavor.displayName, frames: frames, isGrey: false, flavor: flavor)
-            #expect(m.postCastResidual.isFinite && m.postCastResidual < 0.09)
-            #expect(m.highlightClipPct < 15.0)
-            for (_, g) in grades {
-                #expect(g.red + g.green + g.blue == 0)
-                #expect(abs(g.whites) <= 180)
-                #expect(abs(g.blacks) <= 180)
-            }
-        }
-    }
-
     @Test func autoGradeV2ContractsDecodeIfPresentCompatibility() throws {
-        // Legacy Adjust JSON without labLook or whites/blacks must decode cleanly.
+        // Legacy Adjust JSON without whites/blacks must decode cleanly.
         let legacyAdjustJSON = #"{"red":10,"green":-5,"blue":-5,"brightness":15,"contrast":20}"#
         let decodedAdj = try JSONDecoder().decode(Adjust.self, from: Data(legacyAdjustJSON.utf8))
-        #expect(decodedAdj.labLook == .none)
         #expect(decodedAdj.whites == 0)
         #expect(decodedAdj.blacks == 0)
 
@@ -437,19 +420,16 @@ struct AutoGradeBenchmarkTests {
         frames: [SyntheticFrame],
         isGrey: Bool,
         isSlide: Bool = false,
-        flavor: AutoGrade.Flavor = .pakon,
         moodMode: AutoGrade.MoodMode = .natural
     ) -> (metrics: ScenarioMetrics, results: [Int: AutoGrade.AutoGradeResultV2]) {
         let options = AutoGrade.SolveOptions(
-            flavor: flavor,
             isGrey: isGrey,
             isSlide: isSlide,
             moodMode: moodMode,
             bwGrade: .classic25,
             scope: .all,
             useClosedLoop: true,
-            useSessionGraph: true,
-            useLabLookDNA: true
+            useSessionGraph: true
         )
 
         let inputTuples = frames.enumerated().map { (index: $0.offset, image: $0.element.image, semantic: AutoGrade.SemanticFrameContext?.none) }
@@ -520,7 +500,6 @@ struct AutoGradeBenchmarkTests {
                 frames: scenario.frames,
                 isGrey: scenario.isGrey,
                 isSlide: scenario.isSlide,
-                flavor: .pakon,
                 moodMode: .natural
             )
             byName[scenario.name] = eval
@@ -570,14 +549,12 @@ struct AutoGradeBenchmarkTests {
             name: "Heavy Tungsten (Neutral)",
             frames: scenarios[2].frames,
             isGrey: false,
-            flavor: .pakon,
             moodMode: .neutral
         ).metrics
         let heavyPreserve = Self.evaluateScenarioV2(
             name: "Heavy Tungsten (Preserve)",
             frames: scenarios[2].frames,
             isGrey: false,
-            flavor: .pakon,
             moodMode: .preserveMood
         ).metrics
         #expect(heavyNeutral.postCastResidual < heavyTungsten.preCastResidual * 0.60)
@@ -587,21 +564,17 @@ struct AutoGradeBenchmarkTests {
         let fluorescent = byName["Green Fluorescent"]!.0
         #expect(fluorescent.postCastResidual < fluorescent.preCastResidual)
 
-        // B&W Zone System keeps zero color and .none labLook.
+        // B&W Zone System keeps zero color.
         let bw = byName["Black & White"]!
         #expect(bw.0.postCastResidual < 1e-12)
         for (_, v2) in bw.1 {
-            #expect(v2.labLook == .none)
             #expect(v2.result.red == 0 && v2.result.green == 0 && v2.result.blue == 0)
             #expect(v2.result.saturation == 0)
         }
 
-        // Slide CP solver preserves reversal .none labLook and reduces UV/cool cast.
+        // Slide CP solver reduces UV/cool cast.
         let slide = byName["Slide Reversal"]!
         #expect(slide.0.postCastResidual < slide.0.preCastResidual)
-        for (_, v2) in slide.1 {
-            #expect(v2.labLook == .none)
-        }
     }
 
     @Test func rollSessionGraphUsesVisionFeaturePrintAndAlignsZeroBasedSessionIDs() async {
