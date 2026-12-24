@@ -293,13 +293,46 @@ public enum ClosedLoopSolver {
         let newlyClipped: Bool
 
         if sample.hasExactRpd, let tbl = cachedRpdTable {
-            let s = tbl.lookup(rpdOut.0 / 4095, rpdOut.1 / 4095, rpdOut.2 / 4095)
+            let rpd01 = (
+                min(max(rpdOut.0 / 4095, 0), 1),
+                min(max(rpdOut.1 / 4095, 0), 1),
+                min(max(rpdOut.2 / 4095, 0), 1)
+            )
+            let s = tbl.lookupTetra(rpd01.0, rpd01.1, rpd01.2)
             let predSrgb = SIMD3(min(max(s.0, 0), 1), min(max(s.1, 0), 1), min(max(s.2, 0), 1))
             clampedLin = Oklab.srgbToLinear(predSrgb)
             let origMax = max(sample.rpd.0, max(sample.rpd.1, sample.rpd.2))
             let predMax = max(rpdOut.0, max(rpdOut.1, rpdOut.2)), knee: Float = 2300
             linOverflow = predMax > knee ? (origMax < knee ? (predMax - knee) : max(0, predMax - origMax)) / 220 : 0
             newlyClipped = predSrgb.max() >= 0.992 && sample.srgb.max() < 0.985
+
+            let labBase = Oklab.linearToOklab(clampedLin)
+            let labSat: OklabColor
+            if adjust.saturation != 0 {
+                let hybSrgb = SaturationModel.applyHybridRpdNode(
+                    rpd01: rpd01,
+                    baseSrgb: (predSrgb.x, predSrgb.y, predSrgb.z),
+                    baseTable: tbl,
+                    saturation: adjust.saturation
+                )
+                var ok = Oklab.srgbToOklab(hybSrgb)
+                // Respect external Vision face-mask skin protection if stronger than color-locus weight.
+                if adjust.saturation > 0 && sample.skinWeight > 0.05 {
+                    let c0 = labBase.chroma
+                    let c1 = ok.chroma
+                    if c1 > c0 + 1e-4 {
+                        let reined = SaturationModel.applySkinChromaRein(
+                            chroma: c1, baseChroma: c0, skinWeight: min(sample.skinWeight, 1.0)
+                        )
+                        let sc = reined / c1
+                        ok = OklabColor(L: ok.L, a: ok.a * sc, b: ok.b * sc)
+                    }
+                }
+                labSat = ok
+            } else {
+                labSat = labBase
+            }
+            return (labBase, labSat, linOverflow, newlyClipped)
         } else {
             let inv: Float = 1.0 / Oklab.rpdPerStop
             let linR = sample.linear.x > 1e-6 && rpdOut.0 > 0.5 ? sample.linear.x * exp2f((rpdOut.0 - sample.rpd.0) * inv) : 0
@@ -535,37 +568,87 @@ public enum ClosedLoopSolver {
         let lo = max(Adjust.saturationRange.lowerBound, min(range.lowerBound, range.upperBound)), hi = min(Adjust.saturationRange.upperBound, max(range.lowerBound, range.upperBound))
         let pref = min(max(target.preferredSaturation, lo), hi)
         guard !samples.isEmpty else { return pref }
+        let tbl = cachedRpdTable
         var nonSkyCount = 0
-        let baseLabs = samples.map { px -> (baseLab: OklabColor, baseChroma: Float?, skinW: Float, skyW: Float, inGamut: Bool) in
+        let baseItems = samples.map { px -> (
+            rpd01: (Float, Float, Float)?,
+            baseSrgb: (Float, Float, Float),
+            baseLab: OklabColor,
+            baseChroma: Float?,
+            skinW: Float,
+            skyW: Float,
+            inGamut: Bool
+        ) in
+            let rpdOut = Oklab.applyRpdUser(px.rpd, contrastSlope: baseAdjust.contrastSlope, offsets: baseAdjust.offsets, zone: baseAdjust.zoneAdjust)
             let d = predictOklabDetailed(px, adjust: baseAdjust)
+            let rpd01: (Float, Float, Float)? = (px.hasExactRpd && tbl != nil)
+                ? (min(max(rpdOut.0 / 4095, 0), 1), min(max(rpdOut.1 / 4095, 0), 1), min(max(rpdOut.2 / 4095, 0), 1))
+                : nil
+            let baseSrgbVec = Oklab.linearToSrgb(Oklab.oklabToLinear(d.labBase))
             if px.skyWeight < 0.5 { nonSkyCount += 1 }
             let inc = d.labBase.L >= 0.12 && d.labBase.L <= 0.95 && px.skinWeight < 0.6 && px.skyWeight < 0.5
-            return (d.labBase,
-                    inc ? d.labBase.chroma : nil, px.skinWeight, px.skyWeight,
-                    Oklab.isInSrgbGamut(Oklab.oklabToLinear(d.labBase), epsilon: 0.015))
+            return (
+                rpd01,
+                (baseSrgbVec.x, baseSrgbVec.y, baseSrgbVec.z),
+                d.labBase,
+                inc ? d.labBase.chroma : nil,
+                px.skinWeight,
+                px.skyWeight,
+                Oklab.isInSrgbGamut(Oklab.oklabToLinear(d.labBase), epsilon: 0.015)
+            )
         }
-        let skyDenom = Double(max(1, baseLabs.count - nonSkyCount)), nonSkyDenom = Double(max(1, nonSkyCount))
-        let preChromas = baseLabs.compactMap(\.baseChroma).sorted()
+        let skyDenom = Double(max(1, baseItems.count - nonSkyCount)), nonSkyDenom = Double(max(1, nonSkyCount))
+        let preChromas = baseItems.compactMap(\.baseChroma).sorted()
         let preC85 = preChromas.isEmpty ? 0 : percentile(preChromas, pct: 85)
         let effHi: Int32
-        if preC85 > 0.185 { if lo < 0 { effHi = 0 } else { return lo } }
-        else { effHi = preC85 < target.targetChroma85 - 0.045 ? min(hi, 3) : min(hi, 2) }
+        if preC85 > 0.185 {
+            if lo < 0 { effHi = 0 } else { return lo }
+        } else if preC85 < target.targetChroma85 - 0.060 {
+            effHi = min(hi, 5)
+        } else if preC85 < target.targetChroma85 - 0.030 {
+            effHi = min(hi, 4)
+        } else {
+            effHi = min(hi, 3)
+        }
         let effPref = min(max(pref, lo), effHi)
 
         var bestSat: Int32?, bestScore = Double.infinity
         var minClipSat = min(max(0, lo), effHi), minClipFrac = Double.infinity
         for s in lo...effHi {
             var chromas: [Float] = []
-            chromas.reserveCapacity(baseLabs.count)
+            chromas.reserveCapacity(baseItems.count)
             var newClip = 0, sevClip = 0, skyBlow = 0
-            for item in baseLabs {
-                let sat = s != 0 ? Oklab.applyVibrancePunch(item.baseLab, saturation: s, externalSkinWeight: item.skinW) : item.baseLab
-                let lin = Oklab.oklabToLinear(sat)
+            for item in baseItems {
+                let sat: OklabColor
+                if s == 0 {
+                    sat = item.baseLab
+                } else if let rpd01 = item.rpd01, let tbl {
+                    let hybSrgb = SaturationModel.applyHybridRpdNode(
+                        rpd01: rpd01, baseSrgb: item.baseSrgb, baseTable: tbl, saturation: s
+                    )
+                    sat = Oklab.srgbToOklab(hybSrgb)
+                } else {
+                    sat = Oklab.applyVibrancePunch(item.baseLab, saturation: s, externalSkinWeight: item.skinW)
+                }
                 if item.baseChroma != nil { chromas.append(sat.chroma) }
-                if item.skyW < 0.5 {
-                    if item.inGamut && !Oklab.isInSrgbGamut(lin, epsilon: 0.015) { newClip += 1 }
-                    if !Oklab.isInSrgbGamut(lin, epsilon: 0.03) { sevClip += 1 }
-                } else if !Oklab.isInSrgbGamut(lin, epsilon: 0.08) { skyBlow += 1 }
+
+                // Measure gamut-compression pressure from the unclamped Oklab target so vivid accents
+                // still provide gentle restraint even though the gamut soft knee keeps outputs in [0, 1].
+                if s > 0 {
+                    let unclamped = SaturationModel.applyOklabPunch(
+                        OklabTriplet(L: item.baseLab.L, a: item.baseLab.a, b: item.baseLab.b),
+                        saturation: s,
+                        externalSkinWeight: item.skinW,
+                        applyGamutKnee: false
+                    )
+                    let linRaw = SaturationModel.oklabToLinear(unclamped)
+                    if item.skyW < 0.5 {
+                        if item.inGamut && !SaturationModel.isInSrgbGamut(linRaw, epsilon: 0.025) { newClip += 1 }
+                        if !SaturationModel.isInSrgbGamut(linRaw, epsilon: 0.06) { sevClip += 1 }
+                    } else if !SaturationModel.isInSrgbGamut(linRaw, epsilon: 0.12) {
+                        skyBlow += 1
+                    }
+                }
             }
             guard !chromas.isEmpty else { return min(max(0, lo), effHi) }
             chromas.sort()
@@ -575,9 +658,9 @@ public enum ClosedLoopSolver {
             if clipM + 1e-9 < minClipFrac || (abs(clipM - minClipFrac) <= 1e-9 && abs(s) < abs(minClipSat)) {
                 minClipFrac = clipM; minClipSat = s
             }
-            if (newF > 0.06 || sevF > 0.14) && s > 0 { continue }
-            if s == 3 && (newF > 0.02 || sevF > 0.05) { continue }
-            let score = 14 * eC * eC + 0.30 * newF + 0.12 * sevF + 0.04 * skyF + 0.0028 * Double((s - effPref) * (s - effPref))
+            if (newF > 0.14 || sevF > 0.28) && s > 0 { continue }
+            if s >= 4 && (newF > 0.08 || sevF > 0.16) { continue }
+            let score = 14 * eC * eC + 0.18 * newF + 0.08 * sevF + 0.03 * skyF + 0.0022 * Double((s - effPref) * (s - effPref))
             if score + 1e-9 < bestScore { bestScore = score; bestSat = s }
         }
         return bestSat ?? (lo <= 0 && 0 <= effHi ? 0 : minClipSat)

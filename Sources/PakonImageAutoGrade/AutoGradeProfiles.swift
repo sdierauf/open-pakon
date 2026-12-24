@@ -12,7 +12,7 @@ extension AutoGrade {
         public let midtoneContrast: Int32
         public let highlightRolloff, whitePoint: Double
         public let warmth, chroma, skinWarmth: Double
-        public var saturationSeed: Int32 { Int32(min(max(((chroma - 0.115) / 0.025).rounded(), 0), 2)) }
+        public var saturationSeed: Int32 { Int32(min(max(((chroma - 0.110) / 0.020).rounded(), 0), 3)) }
 
         public init(
             blackPoint: Double, shadowOpenness: Double, midtoneBrightness: Double, midtoneContrast: Int32,
@@ -39,7 +39,7 @@ extension AutoGrade {
 
     public static let defaultProfile = PrintProfile(
         blackPoint: 6.0, shadowOpenness: 0.0, midtoneBrightness: 139.0, midtoneContrast: 15,
-        highlightRolloff: 10.0, whitePoint: 235.0, warmth: 4.0 / 14.0, chroma: 0.158, skinWarmth: 0.10
+        highlightRolloff: 10.0, whitePoint: 235.0, warmth: 4.0 / 14.0, chroma: 0.168, skinWarmth: 0.10
     )
 
     /// Fritsch-Carlson monotone cubic Hermite spline (PCHIP) over `[0, 1] -> [0, 1]`.

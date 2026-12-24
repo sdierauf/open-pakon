@@ -189,16 +189,18 @@ extension AutoGrade {
                 var targetGlobalAB = bal.targetGlobalAB, targetHiAB = bal.targetHiAB, targetShAB = bal.targetShAB
                 var flavorContrastRange: ClosedRange<Int32> = effectiveGrey ? -60...240 : -60...110
                 var preferredContrast: Int32? = effectiveGrey ? nil : p.midtoneContrast
-                let isFog = s.c85 < 0.14 || s.brightNeutralFrac >= 0.20
+                let isTrueFog = s.c85 < 0.14 && s.brightNeutralFrac >= 0.20
                 var baseC85: Float, prefSat: Int32, minSat: Int32, maxSat: Int32
                 if mood == .exactMatch {
                     baseC85 = Float(max(0.08, s.c85 * 0.35)); prefSat = 0; minSat = 0; maxSat = 1
                 } else {
-                    baseC85 = min(max(Float(p.chroma) + Float(framePhysics.saturationPriorOffset * 0.025), 0.10), 0.21)
-                    maxSat = isFog ? 1 : 2
+                    baseC85 = min(max(Float(p.chroma) + Float(framePhysics.saturationPriorOffset * 0.025), 0.10), 0.22)
+                    // With gamut-safe hybrid RPD dye + Oklab saturation, flat/muted frames can safely push
+                    // up to +4/+5 while true fog stays restrained (<= +1) and vivid scenes are bounded by C85/gamut.
+                    maxSat = isTrueFog ? 1 : 5
                     minSat = -1
                     let styleSat = p.saturationSeed
-                    let rawPref = s.c85 > 0.34 ? min(1, styleSat) : styleSat
+                    let rawPref = s.c85 > 0.34 ? min(1, styleSat) : (s.c85 > 0.24 ? min(2, styleSat) : styleSat)
                     prefSat = min(max(rawPref + Int32(framePhysics.saturationPriorOffset.rounded()), minSat), maxSat)
                 }
 
