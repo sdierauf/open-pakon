@@ -2068,10 +2068,11 @@ struct ImageTests {
 
         let img = makeSyntheticRibbon(cols: 2000, rowValues: rowValues)
         let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .full)
-        #expect((3042...3054).contains(length), "got length \(length)")
+        // With a 6-row optical ramp on each side, 90% ramp clearance trims 5 rows per edge -> 3040
+        #expect((3038...3054).contains(length), "got length \(length)")
         #expect(starts.count == trueStarts.count)
         for (s, p) in zip(starts, trueStarts) {
-            #expect(abs(s - p) <= 4, "got start \(s) expected \(p)")
+            #expect(abs(s - p) <= 6, "got start \(s) expected \(p)")
         }
     }
 
@@ -2124,8 +2125,219 @@ struct ImageTests {
 
         let img = makeSyntheticRibbon(cols: 2000, rowValues: rowValues)
         let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .full)
-        #expect((3042...3054).contains(length), "got length \(length)")
+        #expect((3038...3054).contains(length), "got length \(length)")
         #expect(starts.count == 4)
+    }
+
+    /// Helper that builds a 2D synthetic ribbon where each frame can have arbitrary per-column
+    /// left/right mask boundaries and optional dark-image-edge patches.
+    private func make2DSyntheticRibbon(
+        rows: Int,
+        cols: Int,
+        base: UInt16,
+        gate: UInt16,
+        gateHead: Int,
+        gateTail: Int,
+        frames: [(leftEdge: (Int) -> Int, rightEdge: (Int) -> Int, pic: UInt16, darkPatch: ((Int, Int) -> Bool)?)]
+    ) -> ImageU16 {
+        var img = ImageU16(rows: rows, cols: cols, channels: 3)
+        img.data.withUnsafeMutableBufferPointer { buf in
+            guard let dst = buf.baseAddress else { return }
+            for y in 0..<rows {
+                let bg: UInt16 = (y < gateHead || y >= rows - gateTail) ? gate : base
+                let rowOff = y * cols * 3
+                for k in 0..<(cols * 3) {
+                    dst[rowOff + k] = bg
+                }
+            }
+            for f in frames {
+                for x in 0..<cols {
+                    let l = max(gateHead, f.leftEdge(x))
+                    let r = min(rows - gateTail, f.rightEdge(x))
+                    guard l < r else { continue }
+                    for y in l..<r {
+                        if let dp = f.darkPatch, dp(y, x) { continue }
+                        let off = (y * cols + x) * 3
+                        dst[off] = f.pic
+                        dst[off + 1] = f.pic
+                        dst[off + 2] = f.pic
+                    }
+                }
+            }
+        }
+        return img
+    }
+
+    @Test func autoDetectCropsSlantedMaskToInnermostPoint() {
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (60000, 40000, 15000)
+        let cols = 1000
+        let frameLen = 1520
+        let pitch = 1620
+        let slant = 14 // 14 px monotonic tilt across sensor width
+        let totalRows = 200 + 120 + 5 * pitch + 200
+        var trueInnerL: [Int] = []
+        var trueInnerR: [Int] = []
+        var specs: [(leftEdge: (Int) -> Int, rightEdge: (Int) -> Int, pic: UInt16, darkPatch: ((Int, Int) -> Bool)?)] = []
+
+        for i in 0..<5 {
+            let baseL = 320 + i * pitch
+            let baseR = baseL + frameLen
+            // L(x) goes from baseL + 7 at x=0 to baseL - 7 at x=cols-1 -> innermost L is baseL + 7
+            // R(x) goes from baseR + 7 at x=0 to baseR - 7 at x=cols-1 -> innermost R is baseR - 7
+            trueInnerL.append(baseL + slant / 2)
+            trueInnerR.append(baseR - slant / 2)
+            specs.append((
+                leftEdge: { x in baseL + slant / 2 - Int((Double(slant) * Double(x) / Double(cols - 1)).rounded()) },
+                rightEdge: { x in baseR + slant / 2 - Int((Double(slant) * Double(x) / Double(cols - 1)).rounded()) },
+                pic: pic,
+                darkPatch: nil
+            ))
+        }
+
+        let img = make2DSyntheticRibbon(rows: totalRows, cols: cols, base: base, gate: gate, gateHead: 160, gateTail: 160, frames: specs)
+        let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .full)
+        let expectedInnerLen = frameLen - slant // 1506
+        #expect((expectedInnerLen - 2...expectedInnerLen + 1).contains(length), "got length \(length) expected ~\(expectedInnerLen)")
+        #expect(starts.count == 5)
+        for i in 0..<5 {
+            // No rebate should leak inside the cropped rectangle on either slanted corner
+            #expect(starts[i] >= trueInnerL[i] - 1, "frame \(i) L leak: start \(starts[i]) < innerL \(trueInnerL[i])")
+            #expect(starts[i] + length <= trueInnerR[i] + 1, "frame \(i) R leak: end \(starts[i] + length) > innerR \(trueInnerR[i])")
+        }
+    }
+
+    @Test func autoDetectCropsCurvedBowedMaskToInnermostPoint() {
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (60000, 40000, 15000)
+        let cols = 1000
+        let frameLen = 2780
+        let pitch = 2880
+        let bow = 8 // both corners bow inward by 8 px on L and R
+        let totalRows = 200 + 120 + 4 * pitch + 200
+        var trueInnerL: [Int] = []
+        var trueInnerR: [Int] = []
+        var specs: [(leftEdge: (Int) -> Int, rightEdge: (Int) -> Int, pic: UInt16, darkPatch: ((Int, Int) -> Bool)?)] = []
+
+        for i in 0..<4 {
+            let baseL = 320 + i * pitch
+            let baseR = baseL + frameLen
+            trueInnerL.append(baseL + bow)
+            trueInnerR.append(baseR - bow)
+            specs.append((
+                leftEdge: { x in
+                    let u = 2.0 * Double(x) / Double(cols - 1) - 1.0
+                    return baseL + Int((Double(bow) * u * u).rounded())
+                },
+                rightEdge: { x in
+                    let u = 2.0 * Double(x) / Double(cols - 1) - 1.0
+                    // Include an outward camera-gate notch near x = 850..890 (like Hasselblad XPan)
+                    let notch = (x >= 850 && x < 890) ? 10 : 0
+                    return baseR - Int((Double(bow) * u * u).rounded()) + notch
+                },
+                pic: pic,
+                darkPatch: nil
+            ))
+        }
+
+        let img = make2DSyntheticRibbon(rows: totalRows, cols: cols, base: base, gate: gate, gateHead: 160, gateTail: 160, frames: specs)
+        let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .pano)
+        let expectedInnerLen = frameLen - 2 * bow // 2764
+        #expect((expectedInnerLen - 3...expectedInnerLen + 2).contains(length), "got length \(length) expected ~\(expectedInnerLen)")
+        #expect(starts.count == 4)
+        for i in 0..<4 {
+            #expect(starts[i] >= trueInnerL[i] - 2, "frame \(i) L leak: start \(starts[i]) < innerL \(trueInnerL[i])")
+            #expect(starts[i] + length <= trueInnerR[i] + 2, "frame \(i) R leak: end \(starts[i] + length) > innerR \(trueInnerR[i])")
+        }
+    }
+
+    @Test func autoDetectIgnoresDarkImageEdgesAndRecoversDarkFramesOnSlantedRoll() {
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (60000, 40000, 15000)
+        let cols = 1000
+        let frameLen = 1520
+        let pitch = 1620
+        let slant = 12
+        let totalRows = 200 + 120 + 6 * pitch + 200
+        var trueInnerL: [Int] = []
+        var trueInnerR: [Int] = []
+        var specs: [(leftEdge: (Int) -> Int, rightEdge: (Int) -> Int, pic: UInt16, darkPatch: ((Int, Int) -> Bool)?)] = []
+
+        for i in 0..<6 {
+            let baseL = 320 + i * pitch
+            let baseR = baseL + frameLen
+            trueInnerL.append(baseL + slant / 2)
+            trueInnerR.append(baseR - slant / 2)
+
+            let patch: ((Int, Int) -> Bool)?
+            switch i {
+            case 1:
+                // Dark shadow object covering 30% of the left edge (35 px deep)
+                patch = { y, x in x < 300 && y < baseL + 35 }
+            case 2:
+                // Dark shadow object covering 35% of the right edge (35 px deep)
+                patch = { y, x in x >= 650 && y >= baseR - 35 }
+            case 3:
+                // Entirely dark left edge (40 px deep), crisp bright right edge (like dark trees vs bright sky)
+                patch = { y, _ in y < baseL + 40 }
+            case 4:
+                // Both edges dark (30 px deep on each side) — should still land cleanly on roll pitch grid
+                patch = { y, _ in y < baseL + 30 || y >= baseR - 30 }
+            default:
+                patch = nil
+            }
+
+            specs.append((
+                leftEdge: { x in baseL + slant / 2 - Int((Double(slant) * Double(x) / Double(cols - 1)).rounded()) },
+                rightEdge: { x in baseR + slant / 2 - Int((Double(slant) * Double(x) / Double(cols - 1)).rounded()) },
+                pic: pic,
+                darkPatch: patch
+            ))
+        }
+
+        let img = make2DSyntheticRibbon(rows: totalRows, cols: cols, base: base, gate: gate, gateHead: 160, gateTail: 160, frames: specs)
+        let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: false, format: .full)
+        let expectedInnerLen = frameLen - slant // 1508
+        // Dark edges must NOT shrink the roll frame dimension
+        #expect((expectedInnerLen - 2...expectedInnerLen + 1).contains(length), "got length \(length) expected ~\(expectedInnerLen)")
+        #expect(starts.count == 6)
+        for i in 0..<6 {
+            #expect(abs(starts[i] - trueInnerL[i]) <= 3, "frame \(i): start \(starts[i]) expected ~\(trueInnerL[i])")
+            #expect(starts[i] + length <= trueInnerR[i] + 2, "frame \(i) R leak: end \(starts[i] + length) > innerR \(trueInnerR[i])")
+        }
+    }
+
+    @Test func autoDetectPositiveSlideSlantedMask() {
+        // Positive (E-6 slide): black inter-frame rebate is LOW, exposed image is HIGH
+        let (gate, base, pic): (UInt16, UInt16, UInt16) = (500, 600, 42000)
+        let cols = 1000
+        let frameLen = 1520
+        let pitch = 1620
+        let slant = 12
+        let totalRows = 200 + 120 + 4 * pitch + 200
+        var trueInnerL: [Int] = []
+        var trueInnerR: [Int] = []
+        var specs: [(leftEdge: (Int) -> Int, rightEdge: (Int) -> Int, pic: UInt16, darkPatch: ((Int, Int) -> Bool)?)] = []
+
+        for i in 0..<4 {
+            let baseL = 320 + i * pitch
+            let baseR = baseL + frameLen
+            trueInnerL.append(baseL + slant / 2)
+            trueInnerR.append(baseR - slant / 2)
+            specs.append((
+                leftEdge: { x in baseL + slant / 2 - Int((Double(slant) * Double(x) / Double(cols - 1)).rounded()) },
+                rightEdge: { x in baseR + slant / 2 - Int((Double(slant) * Double(x) / Double(cols - 1)).rounded()) },
+                pic: pic,
+                darkPatch: nil
+            ))
+        }
+
+        let img = make2DSyntheticRibbon(rows: totalRows, cols: cols, base: base, gate: gate, gateHead: 160, gateTail: 160, frames: specs)
+        let (starts, length, _) = Framing.frameGrid(ribbon: img, positive: true, format: .full)
+        let expectedInnerLen = frameLen - slant
+        #expect((expectedInnerLen - 2...expectedInnerLen + 1).contains(length), "got length \(length) expected ~\(expectedInnerLen)")
+        #expect(starts.count == 4)
+        for i in 0..<4 {
+            #expect(starts[i] >= trueInnerL[i] - 1, "slide frame \(i) L leak: start \(starts[i]) < innerL \(trueInnerL[i])")
+            #expect(starts[i] + length <= trueInnerR[i] + 1, "slide frame \(i) R leak: end \(starts[i] + length) > innerR \(trueInnerR[i])")
+        }
     }
 
     @Test func multiStripRollSharesConsistentFrameLength() {

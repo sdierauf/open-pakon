@@ -164,10 +164,31 @@ public enum Strips {
         }
         var allWidths: [Int] = []
         var allPitches: [Int] = []
+        var allRunL: [[Int?]] = []
+        var allRunR: [[Int?]] = []
+        var stripRuns: [(runL: [[Int?]], runR: [[Int?]])] = []
+        var bands = 1
         for r in validRanges {
             let m = Framing.measureSegment(ribbon: rgb, rowRange: r, positive: positive, format: format)
-            allWidths.append(contentsOf: m.widths)
-            allPitches.append(contentsOf: m.pitches)
+            bands = m.bands
+            allRunL.append(contentsOf: m.runLeftEdges)
+            allRunR.append(contentsOf: m.runRightEdges)
+            stripRuns.append((m.runLeftEdges, m.runRightEdges))
+        }
+        let shapeL = Framing.learnRollShape(allRunL, isLeft: true, bands: bands)
+        let shapeR = Framing.learnRollShape(allRunR, isLeft: false, bands: bands)
+        for sr in stripRuns {
+            let (w, p) = Framing.summarizeRuns(
+                runLeftEdges: sr.runL,
+                runRightEdges: sr.runR,
+                shapeL: shapeL,
+                shapeR: shapeR,
+                bands: bands,
+                nomLength: nomLength,
+                nomPitch: nomPitch
+            )
+            allWidths.append(contentsOf: w)
+            allPitches.append(contentsOf: p)
         }
         let (effLength, effPitch) = Framing.consistentGeometry(
             widths: allWidths,
@@ -184,7 +205,9 @@ public enum Strips {
                 positive: positive,
                 format: format,
                 forcedLength: effLength,
-                forcedPitch: effPitch
+                forcedPitch: effPitch,
+                forcedShapeL: shapeL,
+                forcedShapeR: shapeR
             )
             starts.append(contentsOf: s.map { $0 + r.lowerBound })
         }
@@ -215,10 +238,31 @@ public enum Strips {
         }
         var allWidths: [Int] = []
         var allPitches: [Int] = []
+        var allRunL: [[Int?]] = []
+        var allRunR: [[Int?]] = []
+        var stripRuns: [(runL: [[Int?]], runR: [[Int?]])] = []
+        var bands = 1
         for r in validRanges {
             let m = Framing.measureSegment(mapped: mapped, rowRange: r, positive: positive, format: format)
-            allWidths.append(contentsOf: m.widths)
-            allPitches.append(contentsOf: m.pitches)
+            bands = m.bands
+            allRunL.append(contentsOf: m.runLeftEdges)
+            allRunR.append(contentsOf: m.runRightEdges)
+            stripRuns.append((m.runLeftEdges, m.runRightEdges))
+        }
+        let shapeL = Framing.learnRollShape(allRunL, isLeft: true, bands: bands)
+        let shapeR = Framing.learnRollShape(allRunR, isLeft: false, bands: bands)
+        for sr in stripRuns {
+            let (w, p) = Framing.summarizeRuns(
+                runLeftEdges: sr.runL,
+                runRightEdges: sr.runR,
+                shapeL: shapeL,
+                shapeR: shapeR,
+                bands: bands,
+                nomLength: nomLength,
+                nomPitch: nomPitch
+            )
+            allWidths.append(contentsOf: w)
+            allPitches.append(contentsOf: p)
         }
         let (effLength, effPitch) = Framing.consistentGeometry(
             widths: allWidths,
@@ -235,7 +279,9 @@ public enum Strips {
                 positive: positive,
                 format: format,
                 forcedLength: effLength,
-                forcedPitch: effPitch
+                forcedPitch: effPitch,
+                forcedShapeL: shapeL,
+                forcedShapeR: shapeR
             )
             starts.append(contentsOf: s.map { $0 + r.lowerBound })
         }
