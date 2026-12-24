@@ -252,6 +252,51 @@ struct DyeSaturationComparisonTests {
         #expect(okSky10.L <= okSky0.L + 1e-4)
     }
 
+    @Test("AutoGrade.solveV2 applies one uniform roll-wide ideal saturation across all frames")
+    func autoGradeAppliesUniformRollWideSaturation() {
+        func makeFrame(r: UInt8, g: UInt8, b: UInt8, bg: UInt8) -> ImageU8 {
+            var img = ImageU8(rows: 48, cols: 64, channels: 3)
+            for y in 0..<48 {
+                for x in 0..<64 {
+                    let off = (y * 64 + x) * 3
+                    if x >= 16 && x < 48 && y >= 12 && y < 36 {
+                        img.data[off] = r; img.data[off + 1] = g; img.data[off + 2] = b
+                    } else {
+                        let v = UInt8(min(255, max(0, Int(bg) + ((x + y) % 15) - 7)))
+                        img.data[off] = v; img.data[off + 1] = v; img.data[off + 2] = v
+                    }
+                }
+            }
+            return img
+        }
+
+        // Mixed roll: muted scene + moderate scene + vivid scene + misty scene
+        let mixedFrames: [(Int, ImageU8, AutoGrade.SemanticFrameContext?)] = [
+            (0, makeFrame(r: 138, g: 130, b: 120, bg: 128), nil), // muted
+            (1, makeFrame(r: 168, g: 135, b: 92, bg: 132), nil),  // moderate warm
+            (2, makeFrame(r: 225, g: 95, b: 48, bg: 120), nil),   // vivid orange-red
+            (3, makeFrame(r: 185, g: 186, b: 188, bg: 196), nil), // foggy neutral
+        ]
+        let mixedOut = AutoGrade.solveV2(
+            images: mixedFrames,
+            options: AutoGrade.SolveOptions(moodMode: .natural, useClosedLoop: true, useSessionGraph: true)
+        )
+        let mixedSats = (0..<4).compactMap { mixedOut.results[$0]?.result.saturation }
+        #expect(mixedSats.count == 4)
+        #expect(Set(mixedSats).count == 1, "Expected every frame on roll to share one saturation, got \(mixedSats)")
+
+        // Muted roll should pick higher uniform saturation than a vividly saturated roll
+        let mutedRoll: [(Int, ImageU8, AutoGrade.SemanticFrameContext?)] = (0..<3).map { i in
+            (i, makeFrame(r: 142, g: 132, b: 118, bg: 128), nil)
+        }
+        let vividRoll: [(Int, ImageU8, AutoGrade.SemanticFrameContext?)] = (0..<3).map { i in
+            (i, makeFrame(r: 240, g: 45, b: 30, bg: 115), nil)
+        }
+        let mutedSat = AutoGrade.solveV2(images: mutedRoll).results[0]!.result.saturation
+        let vividSat = AutoGrade.solveV2(images: vividRoll).results[0]!.result.saturation
+        #expect(mutedSat > vividSat, "Expected muted roll sat (\(mutedSat)) > vivid roll sat (\(vividSat))")
+    }
+
     @Test func exportSaturationComparison() async throws {
         guard let outDirPath = ProcessInfo.processInfo.environment["PAKON_SAT_COMPARE_DIR"],
               !outDirPath.isEmpty else {

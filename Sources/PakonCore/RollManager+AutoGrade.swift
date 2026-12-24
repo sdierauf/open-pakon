@@ -266,6 +266,16 @@ extension RollManager {
                         v2.diagnosis.sessionID = sessionByFrame[input.index] ?? 0
                         solvedResults[input.index] = v2
                     }
+                    // Apply one consistent roll-wide saturation across all E-6 slide frames.
+                    if frameInputs.count >= 2 && (options.scope == .all || options.scope == .colorOnly) {
+                        let sats = frameInputs.compactMap { solvedResults[$0.index]?.result.saturation }.sorted()
+                        if !sats.isEmpty {
+                            let rollSlideSat = sats[sats.count / 2]
+                            for input in frameInputs {
+                                solvedResults[input.index]?.result.saturation = rollSlideSat
+                            }
+                        }
+                    }
                 } else {
                     let v2Output = AutoGrade.solveV2(frames: frameInputs, options: options)
                     solvedResults = v2Output.results

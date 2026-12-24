@@ -129,6 +129,26 @@ extension AutoGrade {
         var allDeltaEs: [Double] = [], allCCTs: [Double] = []
         var maxAging = basePhysics.agingScore, maxAgingPhysics = basePhysics, skinFrameCount = 0
 
+        // Pass 1: Solve pre-saturation WB, crossover, and tone for every frame so we can
+        // compute one roll-wide ideal saturation before post-saturation tone polish and shadow toe.
+        struct PendingClosedLoopFrame {
+            let pos: Int
+            let frame: FrameInputV2
+            let scene: SceneProfile
+            let illum: ColorConstancy.IlluminantEstimate
+            let physics: FilmPhysics.FilmPhysicsProfile
+            let evShift: Double
+            let sessionID: Int
+            let hasSkin: Bool
+            let isTrueFog: Bool
+            let samples: [ClosedLoopSolver.SamplePixel]
+            let target: ClosedLoopSolver.TargetSpec
+            let preState: ClosedLoopSolver.PreSaturationState
+        }
+
+        var pendingCL: [PendingClosedLoopFrame] = []
+        if options.useClosedLoop { pendingCL.reserveCapacity(n) }
+
         for i in 0..<n {
             let f = frames[i], s = f.stats, sc = scenes[i], illum = illuminants[i], ev = evShifts[i]
             let sid = graph.sessionAssignments[f.index] ?? 0
@@ -168,9 +188,7 @@ extension AutoGrade {
                 warmStart.brightness = snapTo5(Double(warmStart.brightness) + sessionBias, range: -130...155)
             }
 
-            // 4. Validate (ClosedLoopSolver)
-            var finalResult: Result
-            let residualDeltaE: Double?, skinProtected: Bool, crossoverCorrected: Bool
+            // 4. Validate (ClosedLoopSolver — Pass 1 pre-saturation)
             if options.useClosedLoop {
                 let samples = f.image.map {
                     ClosedLoopSolver.samplePixels(from: $0, postPfdRpd: f.postPfdRpd, semantic: f.semantic, maxSamples: 144)
@@ -269,40 +287,96 @@ extension AutoGrade {
                     shadowSeparationScale: printTone.shadowSeparationScale,
                     targetUpperMidL: printTone.upperMid
                 )
-                let sol = ClosedLoopSolver.solve(samples: samples, initial: warmStart, target: target, tasteBias: nil)
-                finalResult = sol.result; residualDeltaE = sol.residualDeltaE
-                skinProtected = sol.skinProtected; crossoverCorrected = sol.crossoverCorrected
-                allDeltaEs.append(sol.residualDeltaE)
+                let pre = ClosedLoopSolver.solvePreSaturation(samples: samples, initial: warmStart, target: target)
+                pendingCL.append(PendingClosedLoopFrame(
+                    pos: i, frame: f, scene: sc, illum: illum, physics: framePhysics,
+                    evShift: ev, sessionID: sid, hasSkin: hasSkin, isTrueFog: isTrueFog,
+                    samples: samples, target: target, preState: pre
+                ))
             } else {
-                finalResult = ClosedLoopSolver.applyTasteBiasAndClamp(warmStart, bias: options.tasteBias, scope: scope, isGrey: effectiveGrey)
-                residualDeltaE = nil; skinProtected = hasSkin
-                crossoverCorrected = finalResult.highlightRed != 0 || finalResult.highlightGreen != 0 || finalResult.highlightBlue != 0
+                var finalResult = ClosedLoopSolver.applyTasteBiasAndClamp(warmStart, bias: options.tasteBias, scope: scope, isGrey: effectiveGrey)
+                let crossoverCorrected = finalResult.highlightRed != 0 || finalResult.highlightGreen != 0 || finalResult.highlightBlue != 0
                     || finalResult.shadowRed != 0 || finalResult.shadowGreen != 0 || finalResult.shadowBlue != 0
-            }
-
-            if !effectiveGrey && !options.isSlide && mood != .exactMatch
-                && (scope == .all || scope == .toneOnly), let image = f.image {
-                let requested = shadowOpennessOverride.flatMap { $0.isFinite ? $0 : nil } ?? p.shadowOpenness
-                let openness = min(max(requested, 0), 20)
-                let noiseDamping = 1 - 0.45 * framePhysics.thinNegativeNoiseFloor
-                let sceneDamping = 1 - 0.30 * max(sc.backlitWeight, sc.lowKeyWeight)
-                let lift = Float(max(0, openness - 7) * 0.65 * noiseDamping * sceneDamping)
-                finalResult.shadowToe = ClosedLoopSolver.fitShadowToe(
-                    image: image, postPfdRpd: f.postPfdRpd, result: finalResult,
-                    lift: lift
+                if !effectiveGrey && !options.isSlide && mood != .exactMatch
+                    && (scope == .all || scope == .toneOnly), let image = f.image {
+                    let requested = shadowOpennessOverride.flatMap { $0.isFinite ? $0 : nil } ?? p.shadowOpenness
+                    let openness = min(max(requested, 0), 20)
+                    let noiseDamping = 1 - 0.45 * framePhysics.thinNegativeNoiseFloor
+                    let sceneDamping = 1 - 0.30 * max(sc.backlitWeight, sc.lowKeyWeight)
+                    let lift = Float(max(0, openness - 7) * 0.65 * noiseDamping * sceneDamping)
+                    finalResult.shadowToe = ClosedLoopSolver.fitShadowToe(
+                        image: image, postPfdRpd: f.postPfdRpd, result: finalResult,
+                        lift: lift
+                    )
+                }
+                if !effectiveGrey { allCCTs.append(illum.cctKelvin) }
+                outResults[f.index] = AutoGradeResultV2(
+                    result: finalResult,
+                    diagnosis: buildFrameDiagnosis(
+                        result: finalResult, scene: sc, illuminant: illum, physics: framePhysics,
+                        evShift: ev, sessionID: sid, mood: mood, scope: scope, bwGrade: options.bwGrade,
+                        isGrey: effectiveGrey, skinProtected: hasSkin, crossoverCorrected: crossoverCorrected,
+                        residualDeltaE: nil, semantic: f.semantic
+                    )
                 )
             }
+        }
 
-            if !effectiveGrey { allCCTs.append(illum.cctKelvin) }
-            outResults[f.index] = AutoGradeResultV2(
-                result: finalResult,
-                diagnosis: buildFrameDiagnosis(
-                    result: finalResult, scene: sc, illuminant: illum, physics: framePhysics,
-                    evShift: ev, sessionID: sid, mood: mood, scope: scope, bwGrade: options.bwGrade,
-                    isGrey: effectiveGrey, skinProtected: skinProtected, crossoverCorrected: crossoverCorrected,
-                    residualDeltaE: residualDeltaE, semantic: f.semantic
+        // Pass 2 (Closed-Loop): Choose ONE ideal saturation for the entire roll so every frame
+        // on the same film emulsion shares identical color richness without frame-to-frame shifts,
+        // then polish post-saturation tone and shadow toe per frame.
+        if !pendingCL.isEmpty {
+            let allowSat = !effectiveGrey && (scope == .all || scope == .colorOnly)
+            let rollSat: Int32
+            if allowSat {
+                let satInputs = pendingCL.map {
+                    ClosedLoopSolver.RollSaturationInput(
+                        samples: $0.samples,
+                        baseResult: $0.preState.result,
+                        target: $0.target,
+                        isTrueFog: $0.isTrueFog
+                    )
+                }
+                rollSat = ClosedLoopSolver.selectRollOptimalSaturation(frames: satInputs)
+            } else {
+                rollSat = 0
+            }
+
+            for item in pendingCL {
+                let sol = ClosedLoopSolver.finalizeWithSaturation(
+                    item.preState,
+                    saturation: rollSat,
+                    samples: item.samples,
+                    target: item.target,
+                    tasteBias: nil
                 )
-            )
+                var finalResult = sol.result
+                allDeltaEs.append(sol.residualDeltaE)
+
+                if !effectiveGrey && !options.isSlide && mood != .exactMatch
+                    && (scope == .all || scope == .toneOnly), let image = item.frame.image {
+                    let requested = shadowOpennessOverride.flatMap { $0.isFinite ? $0 : nil } ?? p.shadowOpenness
+                    let openness = min(max(requested, 0), 20)
+                    let noiseDamping = 1 - 0.45 * item.physics.thinNegativeNoiseFloor
+                    let sceneDamping = 1 - 0.30 * max(item.scene.backlitWeight, item.scene.lowKeyWeight)
+                    let lift = Float(max(0, openness - 7) * 0.65 * noiseDamping * sceneDamping)
+                    finalResult.shadowToe = ClosedLoopSolver.fitShadowToe(
+                        image: image, postPfdRpd: item.frame.postPfdRpd, result: finalResult,
+                        lift: lift
+                    )
+                }
+
+                if !effectiveGrey { allCCTs.append(item.illum.cctKelvin) }
+                outResults[item.frame.index] = AutoGradeResultV2(
+                    result: finalResult,
+                    diagnosis: buildFrameDiagnosis(
+                        result: finalResult, scene: item.scene, illuminant: item.illum, physics: item.physics,
+                        evShift: item.evShift, sessionID: item.sessionID, mood: mood, scope: scope, bwGrade: options.bwGrade,
+                        isGrey: effectiveGrey, skinProtected: sol.skinProtected, crossoverCorrected: sol.crossoverCorrected,
+                        residualDeltaE: sol.residualDeltaE, semantic: item.frame.semantic
+                    )
+                )
+            }
         }
 
         // Preserve the existing non-color fallback behavior.
