@@ -15,6 +15,7 @@ public struct CommandMenuState: Equatable, Sendable {
     public let hasBoxes: Bool
     public let hasSelectedFrames: Bool
     public let hasFrameEdits: Bool
+    public let hasSelectedEditsToReset: Bool
     public let hasCopiedGrade: Bool
     public let showRingAroundSheet: Bool
     public let hasOpenedRoll: Bool
@@ -31,6 +32,7 @@ public struct CommandMenuState: Equatable, Sendable {
         hasBoxes: Bool,
         hasSelectedFrames: Bool,
         hasFrameEdits: Bool,
+        hasSelectedEditsToReset: Bool = false,
         hasCopiedGrade: Bool,
         showRingAroundSheet: Bool = false,
         hasOpenedRoll: Bool = false
@@ -46,6 +48,7 @@ public struct CommandMenuState: Equatable, Sendable {
         self.hasBoxes = hasBoxes
         self.hasSelectedFrames = hasSelectedFrames
         self.hasFrameEdits = hasFrameEdits
+        self.hasSelectedEditsToReset = hasSelectedEditsToReset
         self.hasCopiedGrade = hasCopiedGrade
         self.showRingAroundSheet = showRingAroundSheet
         self.hasOpenedRoll = hasOpenedRoll
@@ -81,6 +84,14 @@ public struct CommandMenuState: Equatable, Sendable {
         space == .adjust
     }
 
+    public var canAutoOrient: Bool {
+        !isEditingText && space == .adjust && hasSelectedFrames && !isBusy
+    }
+
+    public var canResetSelection: Bool {
+        !isEditingText && space == .adjust && hasSelectedFrames && hasSelectedEditsToReset && !isBusy
+    }
+
     public var canCopyGrade: Bool {
         !isEditingText && space == .adjust && hasSelectedFrames && hasFrameEdits
     }
@@ -110,6 +121,7 @@ public final class CommandMenuStore: ObservableObject {
     @Published public var hasBoxes: Bool = false
     @Published public var hasSelectedFrames: Bool = false
     @Published public var hasFrameEdits: Bool = false
+    @Published public var hasSelectedEditsToReset: Bool = false
     @Published public var hasCopiedGrade: Bool = false
     @Published public var isEditingText: Bool = false
     @Published public var showRingAroundSheet: Bool = false
@@ -137,6 +149,7 @@ public final class CommandMenuStore: ObservableObject {
             hasBoxes: hasBoxes,
             hasSelectedFrames: hasSelectedFrames,
             hasFrameEdits: hasFrameEdits,
+            hasSelectedEditsToReset: hasSelectedEditsToReset,
             hasCopiedGrade: hasCopiedGrade,
             showRingAroundSheet: showRingAroundSheet,
             hasOpenedRoll: hasOpenedRoll

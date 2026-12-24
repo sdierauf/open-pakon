@@ -137,6 +137,21 @@ public struct SpaceBarView: View {
             if state.activeRollURL != nil {
                 ActiveRollPill(app: app, state: state)
             }
+
+            Button {
+                app.showShortcutsSheet.toggle()
+            } label: {
+                Text("?")
+                    .font(.system(size: 11, weight: .black, design: .monospaced))
+                    .foregroundColor(palette.ink)
+                    .frame(width: 24, height: 24)
+                    .background(palette.surface)
+                    .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Keyboard Shortcuts (\(AppShortcuts.shortcutsSheetQuick) or \(AppShortcuts.shortcutsSheet))")
+            .accessibilityLabel("Keyboard Shortcuts")
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 9)

@@ -150,8 +150,6 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
 
 public enum AdjustViewMode: String, Codable, CaseIterable, Identifiable, Sendable {
     case one
-    case two
-    case four
     case roll
 
     public var id: String { rawValue }
@@ -275,6 +273,22 @@ public enum ColorBalanceZone: String, CaseIterable, Identifiable, Sendable {
         case .global: return (.cyan, .magenta, .yellow)
         case .highlights: return (.highlightCyan, .highlightMagenta, .highlightYellow)
         case .shadows: return (.shadowCyan, .shadowMagenta, .shadowYellow)
+        }
+    }
+
+    public var next: ColorBalanceZone {
+        switch self {
+        case .global: return .highlights
+        case .highlights: return .shadows
+        case .shadows: return .global
+        }
+    }
+
+    public var previous: ColorBalanceZone {
+        switch self {
+        case .global: return .shadows
+        case .highlights: return .global
+        case .shadows: return .highlights
         }
     }
 }

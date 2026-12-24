@@ -176,7 +176,7 @@ extension AdjustView {
                             viewMode: roll.adjustViewMode,
                             medianAspect: medianAspect
                         )
-                        let spacing: CGFloat = roll.adjustViewMode == .roll ? 8 : 14
+                        let spacing: CGFloat = 8
                         let pad: CGFloat = 14
                         let cellW = max(40, (geo.size.width - pad * 2 - spacing * CGFloat(layout.cols - 1)) / CGFloat(layout.cols))
                         let cellH = max(40, (geo.size.height - pad * 2 - spacing * CGFloat(layout.rows - 1)) / CGFloat(layout.rows))
@@ -233,10 +233,17 @@ extension AdjustView {
                                     roll.toggleLabDirectorBefore()
                                     canvasFocused = true
                                 } label: {
-                                    stageBadge("BEFORE LAB DIRECTOR  ·  PRESS \\ TO RETURN", bg: palette.accent, fg: palette.accentInk)
+                                    stageBadge("BEFORE LAB DIRECTOR  ·  PRESS \(AppShortcuts.toggleLabBefore) TO RETURN", bg: palette.accent, fg: palette.accentInk)
                                 }
                                 .buttonStyle(.plain)
                                 .padding(.top, 10)
+                            }
+                        }
+                        .overlay(alignment: .topLeading) {
+                            if local.colorZone != .global {
+                                stageBadge(local.colorZone == .highlights ? "ZONE: HI" : "ZONE: SH", bg: palette.accent, fg: palette.accentInk)
+                                    .padding(12)
+                                    .allowsHitTesting(false)
                             }
                         }
                         .overlay(alignment: .topTrailing) {

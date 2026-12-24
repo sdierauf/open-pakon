@@ -249,15 +249,6 @@ extension RollManager {
         case .one:
             let idx = min(max(0, primarySelectedFrameIndex ?? adjustPageStart), boxes.count - 1)
             return [idx]
-        case .two, .four:
-            let per = (adjustViewMode == .two) ? 2 : 4
-            let start = min(max(0, adjustPageStart), max(0, boxes.count - 1))
-            let end = min(boxes.count, start + per)
-            var list = Array(start..<end)
-            if let p = primarySelectedFrameIndex, boxes.indices.contains(p), !list.contains(p) {
-                list.insert(p, at: 0)
-            }
-            return list
         case .roll:
             if let p = primarySelectedFrameIndex, boxes.indices.contains(p) {
                 return [p]

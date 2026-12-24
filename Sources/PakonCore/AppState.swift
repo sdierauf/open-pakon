@@ -167,6 +167,7 @@ public final class AppState: ObservableObject {
     @Published public var lastCompletedScanURL: URL? = nil
     @Published public var completedScanNotice: URL? = nil
     @Published public var isQuittingHardwareTeardown: Bool = false
+    @Published public var showShortcutsSheet: Bool = false
     @Published public private(set) var eepromSummaries: [EepromArchiveSummary] = []
     @Published public private(set) var metalDeviceName: String = "Detecting..."
 
@@ -352,6 +353,14 @@ public final class AppState: ObservableObject {
         roll.$boxes.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasBoxes = v }.store(in: &cancellables)
         roll.$selectedFrameIndices.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasSelectedFrames = v }.store(in: &cancellables)
         roll.$frameEdits.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasFrameEdits = v }.store(in: &cancellables)
+        roll.$selectedFrameIndices.combineLatest(roll.$frameEdits)
+            .map { indices, edits in
+                let def = FrameEdit()
+                return indices.contains { idx in idx < edits.count && edits[idx] != def }
+            }
+            .removeDuplicates()
+            .sink { [weak self] v in self?.commandMenu.hasSelectedEditsToReset = v }
+            .store(in: &cancellables)
         roll.$copiedGrade.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasCopiedGrade = v }.store(in: &cancellables)
         roll.autoGrade.$labDirectorBarVisible.removeDuplicates().sink { [weak self] v in self?.commandMenu.labDirectorBarVisible = v }.store(in: &cancellables)
         roll.autoGrade.$showRingAroundSheet.removeDuplicates().sink { [weak self] v in self?.commandMenu.showRingAroundSheet = v }.store(in: &cancellables)

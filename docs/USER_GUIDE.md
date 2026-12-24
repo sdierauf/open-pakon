@@ -130,13 +130,13 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 **Adjust** (`⌘4`) renders **full native scanner resolution previews** with **Metal GPU acceleration** (post-NRA base caching + Metal unsharp/LUT finishing for images ≥ 500k pixels) so fine grain, focus, and subtle color shifts match export closely.
 
 ### Views & Selection
-- **View modes:** Switch between **Roll** (`0`), **4**-Up (`4`), **2**-Up (`2`), and **1**-Up (`1`) using the top bar or number keys. The **Roll** grid is aspect-aware—panoramic rolls automatically choose fewer columns so wide frames stay large and legible.
-- **Multi-frame selection:** Click a frame, **`⇧`-Click** a range, **`⌘`-Click** to toggle, **`⌘A`** to select all, or press **`↩` (Return)** / double-click any frame to jump into **1**-Up. Navigate with `←` / `→` / `↑` / `↓`, or hold **`⇧`** with arrow keys in grid views to extend/contract a contiguous range.
-- **Copy / Paste Grade:** Click **Copy** / **Paste** (or **`⌘C`** / **`⌘V`**). To copy only colour/density/tone/contrast/saturation/sharpness adjustments without overwriting orientation, use **Roll → Paste Colour Only (`⌥⌘V`)**.
+- **View modes:** Switch between **Roll** (`0`) and **1**-Up (`1`) using the top bar or number keys, or press **`Space`** to Quick Look toggle **1**-Up ↔ **Roll**. The **Roll** grid is aspect-aware—panoramic rolls automatically choose fewer columns so wide frames stay large and legible.
+- **Multi-frame selection:** Click a frame, **`⇧`-Click** a range, **`⌘`-Click** to toggle, **`⌘A`** to select all, or press **`Space`** / **`↩` (Return)** / double-click any frame to jump into **1**-Up. Navigate with `←` / `→` / `↑` / `↓`, or hold **`⇧`** with arrow keys in grid views to extend/contract a contiguous range.
+- **Copy / Paste Grade:** Click **Copy** / **Paste** (or **`⇧⌘C`** / **`⇧⌘V`**). To copy only colour/density/tone/contrast/saturation/sharpness adjustments without overwriting orientation, use **Roll → Paste Color Only (`⌥⇧⌘V`)**.
 - **Badges:** Edited frames display an **EDITED** dot badge; skipped frames dim and display a red **SKIP** badge.
 
 ### Stage Inspection Tools
-- **Original (`Space` or `\`):** Instant before/after toggle using pre-cached unadjusted previews. OpenPakon supports **both** keys so muscle memory works naturally: **`\`** matches **Adobe Lightroom**, while **`Space`** matches **macOS Quick Look / Negative Lab Pro**.
+- **Before / After (`\` and `⇧\`):** Press **`\`** anytime to toggle the **Original** unadjusted scan (matching Lightroom), and press **`⇧\`** to toggle **Before / After Lab Director** when a Lab Director edit is active.
 - **1-Up tools:**
   - **Clip (`J`):** Highlights clipped shadows (blue) and blown-out highlights (red) in **1**-Up view.
   - **Loupe 100% (`Z`):** Inspect native 1:1 pixels (click and drag to pan).
@@ -147,23 +147,24 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
-- **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons and double-click reset on each row or slider. On a QWERTY keyboard, the **upper row (`Q W E R T Y O P`) always increases (`+`, slider right)** and the **lower row (`A S D F G H L ;`) always decreases (`−`, slider left)**; every row displays `(lower/upper)` to match left-to-right labels:
-  - **Auto (`⇧A` / `⌥⌘A`):** Click **Auto** in the **Adjustments** header to grade selected frames using the active lab profile configured in **Settings → Auto Grade** (or **Roll → Auto Grade Flavor**; defaults to **`Pakon`**, tuned as a clean, punchy modern lab standard alongside **`Frontier`**, **`Noritsu`**, **`NLP`**, and **`Carmencita`**). Auto Grade runs a **scene understanding** pass (distinguishing bright cloud/snow scenes, backlit silhouettes, low-key shadow frames, flat hazy frames, and standard scenes), protects bright neutral whites and sky hues from pulling midtones dark or magenta, solves **Lights**, **Darks**, **Whites**, **Blacks**, and **Highlight/Shadow color balance** alongside global WB/density/contrast/saturation, remains idempotent on repeat clicks, preserves **Sharpness**, **B&W Tone**, **Orientation**, and **Skip**, and commits as a single `⌘Z` undo step.
-  - **Color Balance (`Global` | `Highlights` | `Shadows`):** Framed visually above **Tone & Detail** so it is clear that the zone tabs scope only the 3 RGB sliders inside it. A small indicator dot marks zones with active offsets; double-click a zone tab to reset that zone. Keyboard shortcuts `a/q`, `s/w`, `d/e` adjust whichever color zone is currently active:
+- **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons (`⌥`-click for fine step) and double-click reset on each row or slider. The **Left-Hand Lab Grading Pad** puts the 6 primary sliders on two contiguous rows where **upper (`Q W E R T Y`) increases (`+`)**, **lower (`A S D F G H`) decreases (`−`)**, **`⇧` (Shift)** steps coarse (`±5.0` / `±2`), **`⌥` (Option)** steps fine (`±0.5` / `±1`), and **`Tab` / `⇧Tab`** cycles the active Color Balance zone:
+  - **Auto (`⇧⌘A`):** Click **Auto** in the **Auto Grade** card (or press `⇧⌘A`) to grade selected frames; use **`⇧⌘R`** for **Ring-Around** proofs, **`⌘L`** for **Lab Director**, and **`⌥⌘O`** for **Auto-Orient**.
+  - **Color Balance (`Global` | `Highlights` | `Shadows`, `Tab` / `⇧Tab`):** Framed visually above **Tone & Detail** so it is clear that the zone tabs scope only the 3 RGB sliders inside it. A small indicator dot marks zones with active offsets. Keyboard shortcuts `a/q`, `s/w`, `d/e` adjust whichever color zone is currently active:
     - **CYAN – RED** (`a` / `q`)
     - **MAGENTA – GREEN** (`s` / `w`)
     - **YELLOW – BLUE** (`d` / `e`)
   - **Tone & Detail:**
     - **DENSITY** (`f` / `r`)
-    - **LIGHTS** (`l` / `o` — independent highlight density)
-    - **DARKS** (`;` / `p` — independent shadow density)
-    - **WHITES** (`-` / `=` — white point endpoint)
-    - **BLACKS** (`,` / `.` — black point floor)
+    - **LIGHTS** (independent highlight density)
+    - **DARKS** (independent shadow density)
+    - **WHITES** (white point endpoint)
+    - **BLACKS** (black point floor)
     - **CONTRAST** (`g` / `t`)
+    - **LOCAL CONTRAST** (CLAHE `0…100`)
     - **SATURATION** (`h` / `y`)
     - **SHARPNESS** (`0…100`)
     - **B&W TONE** *(B&W rolls only)*: `None`, `Warm`, `Cold`, `Sepia`
-- **Orientation & Frame Options:** `↺ −90°` (`[`), `↻ +90°` (`]`), `Flip H` (`m`), `Flip V` (`v`), **Skip frame on export (`X`)**, and **Reset Selected Frame(s)**.
+- **Orientation & Frame Options:** `↺ −90°` (`[`), `↻ +90°` (`]`), `Flip H` (`m`), `Flip V` (`v`), **Skip frame on export (`X`)**, and **Reset Selected Frame(s) (`⇧⌘⌫`)**.
 - **Roll Settings (`ENTIRE ROLL`):**
   - **Colour Engine:** Switch between **PSI 3**, **PSI 3 Premium**, and **PSI 2.4** (65³ CMM + EBP).
   - **Roll Colour Lock:** Locks scene balance across the entire roll for consistent lighting series (e.g., studio or overcast sequences).
@@ -232,18 +233,22 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 
 ## 8. Keyboard Shortcuts Reference
 
+Press **`?`** or **`⌘/`** anytime in OpenPakon to open the interactive **Keyboard Shortcuts** cheat sheet.
+
 ### Global / Menu Bar
 | Shortcut | Action |
 |---|---|
 | `⌘O` | Open Roll or Folder… |
 | `⇧⌘O` | Open Planar Folder… |
+| `⇧⌘W` | Close Active Roll |
 | `⌥⌘L` | Reveal Debug Log in Finder |
 | `⌘,` | Settings… |
+| `⌘/` or `?` | Keyboard Shortcuts Cheat Sheet |
 | `⌘1` – `⌘6` | Switch to Home / Scan / Frames / Adjust / Export / Settings (when available) |
 | `⌘R` | Refresh Work Folder (when on Home) |
 | `⌘Z` / `⇧⌘Z` | Undo / Redo (Frames & Adjust; passes through when editing text) |
-| `⌘C` / `⌘V` | Copy Grade / Paste Grade (Adjust; passes through when editing text) |
-| `⌥⌘V` | Paste Colour Only (Adjust; **Roll → Paste Colour Only**) |
+| `⇧⌘C` / `⇧⌘V` | Copy Grade / Paste Grade (Adjust; keeps `⌘C`/`⌘V` native in text fields) |
+| `⌥⇧⌘V` | Paste Color Only (Adjust; **Roll → Paste Color Only**) |
 
 ### Frames
 | Shortcut | Action |
@@ -251,10 +256,11 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 | `←` / `→` | Select previous / next frame |
 | `⇧←` / `⇧→` | Nudge selected frame ±10 rows |
 | `⇧⌥←` / `⇧⌥→` | Nudge selected frame ±1 row |
-| `,` / `.` | Nudge selected frame ±10 rows |
-| `⌥,` / `⌥.` | Nudge selected frame ±1 row |
+| `,` / `.` | Nudge selected frame ±10 rows (add `⌥` for ±1 row) |
 | `⌥`-Drag | Ripple shift (moves selected frame and all subsequent frames) |
 | `=` / `+`, `-`, `0` *(or with `⌘`)* | Zoom strip in / out / reset to 100% |
+| `N` | Add a new frame crop box |
+| `L` | Toggle Show Leader |
 | `⌫` / Forward Delete | Delete selected frame |
 | `↩` / Enter | Save crops and proceed to Adjust |
 | `⌘Z` / `⇧⌘Z` | Undo / Redo crop changes |
@@ -262,36 +268,43 @@ Switch themes from the **3×2 swatch grid** in **Settings** or anytime via **Vie
 ### Adjust
 | Shortcut | Action |
 |---|---|
-| `1` / `2` / `4` / `0` | Switch view to 1-Up / 2-Up / 4-Up / Roll |
-| `↩` / Double-Click | Open selected frame in 1-Up view (from Roll / 2-Up / 4-Up) |
-| `Esc` | Cancel WB Dropper → exit Loupe → return to Roll view |
+| `Space` | Quick Look toggle between 1-Up and Roll view |
+| `1` / `0` | Switch directly to 1-Up / Roll |
+| `↩` / Double-Click | Open selected frame in 1-Up view (from Roll) |
+| `Esc` | Cancel active tool → close Lab Director → return to Roll view |
 | `←` / `→` / `↑` / `↓` | Navigate frames |
 | `⇧←` / `⇧→` / `⇧↑` / `⇧↓` | Extend/contract contiguous range selection (grid views) |
 | Click / `⇧`-Click / `⌘`-Click / `⌘A` | Select single / range / toggle / all frames |
-| `Space` or `\` | Toggle Original before/after (`\` matches Lightroom; `Space` matches Quick Look / NLP) |
-| `⇧A` / `⌥⌘A` | Auto-grade selected frame(s) using pooled roll analysis (**Roll → Auto Grade**) |
+| `\` | Toggle Original before/after (unadjusted scan) |
+| `⇧\` | Toggle Before / After Lab Director (when available) |
+| `⇧⌘A` | Auto-grade selected frame(s) (**Roll → Auto Grade**) |
+| `⇧⌘R` | Open Ring-Around contact proofs (**Roll → Ring-Around…**) |
+| `⌘L` | Show / hide Lab Director (**Roll → Lab Director**) |
+| `⌥⌘O` | Auto-orient selected frame(s) (**Roll → Auto-Orient Selected**) |
+| `⇧⌘⌫` | Reset selected frame(s) to defaults (**Roll → Reset Selected Frame(s)**) |
+| `Tab` / `⇧Tab` | Cycle Color Balance zone (`Global` ↔ `Highlights` ↔ `Shadows`) |
 | `J` | Toggle clipping overlay (1-Up) |
 | `Z` | Toggle 100% Loupe (1-Up) |
 | `I` | Toggle WB Dropper (1-Up) |
 | `B` | Toggle Region WB (1-Up) |
 | `X` | Toggle Skip frame on export |
-| `A` / `Q` | Cyan – Red for active Color Balance zone (`a` −2.5 Cyan / `q` +2.5 Red UI; ±25 internal) |
-| `S` / `W` | Magenta – Green for active Color Balance zone (`s` −2.5 Magenta / `w` +2.5 Green UI; ±25 internal) |
-| `D` / `E` | Yellow – Blue for active Color Balance zone (`d` −2.5 Yellow / `e` +2.5 Blue UI; ±25 internal) |
-| `F` / `R` | Density (`f` −2.5 / `r` +2.5 UI; ±25 internal) |
-| `L` / `O` | Lights (`l` −2.5 / `o` +2.5 UI; ±25 internal) |
-| `;` / `P` | Darks (`;` −2.5 / `p` +2.5 UI; ±25 internal) |
-| `-` / `=` | Whites (`-` −2.5 / `=` +2.5 UI; ±25 internal) |
-| `,` / `.` | Blacks (`,` −2.5 / `.` +2.5 UI; ±25 internal) |
-| `G` / `T` | Contrast (`g` −2.5 / `t` +2.5 UI; ±25 internal) |
-| `H` / `Y` | Saturation (`h` −1 / `y` +1) |
+| `A` / `Q` | Cyan – Red for active Color Balance zone (`a` − / `q` +; `⇧` coarse, `⌥` fine) |
+| `S` / `W` | Magenta – Green for active Color Balance zone (`s` − / `w` +; `⇧` coarse, `⌥` fine) |
+| `D` / `E` | Yellow – Blue for active Color Balance zone (`d` − / `e` +; `⇧` coarse, `⌥` fine) |
+| `F` / `R` | Density (`f` − / `r` +; `⇧` coarse, `⌥` fine) |
+| `G` / `T` | Contrast (`g` − / `t` +; `⇧` coarse, `⌥` fine) |
+| `H` / `Y` | Saturation (`h` −1 / `y` +1; `⇧` ±2, `⌥` ±1) |
 | `[` / `]` | Rotate −90° / +90° |
 | `M` / `V` | Flip Horizontal / Flip Vertical |
 
-### Export
+### Export & Ring-Around
 | Shortcut | Action |
 |---|---|
-| `⌘↩` | Start exporting selected formats |
+| `⌘↩` | Start exporting selected formats (Export space) |
+| `1` – `9` | Apply Ring-Around proof 1–9 (Ring-Around sheet) |
+| `←` / `→` / `↑` / `↓` | Move focus in Ring-Around sheet |
+| `↩` / `⇧↩` | Apply focused proof / Apply to entire selection (Ring-Around sheet) |
+| `Esc` | Close active sheet |
 
 ---
 

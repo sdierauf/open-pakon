@@ -5,19 +5,45 @@ import PakonProto
 import PakonImage
 import PakonUITheme
 
+public enum AdjustNudgeStep: Equatable, Sendable {
+    case fine
+    case normal
+    case coarse
+
+    public var standardDelta: Int {
+        switch self {
+        case .fine: return 5
+        case .normal: return 25
+        case .coarse: return 50
+        }
+    }
+
+    public var saturationDelta: Int {
+        switch self {
+        case .fine: return 1
+        case .normal: return 1
+        case .coarse: return 2
+        }
+    }
+}
+
 public enum AdjustShortcut {
-    public static let handledCharacters = CharacterSet(charactersIn: "qQwWeErRtTyYoOpPaAsSdDfFgGhHlL;-=,.[]mMvV")
+    public static let handledCharacters = CharacterSet(charactersIn: "qQwWeErRtTyYaAsSdDfFgGhH[]mMvV")
 
     public static func handles(_ key: String) -> Bool {
         switch key.lowercased() {
-        case "q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "o", "l", "p", ";", "=", "-", ".", ",", "[", "]", "m", "v":
+        case "q", "a", "w", "s", "e", "d", "r", "f", "t", "g", "y", "h", "[", "]", "m", "v":
             return true
         default:
             return false
         }
     }
 
-    public static func fieldDelta(for key: String, colorZone: ColorBalanceZone = .global) -> (field: AdjustField, delta: Int)? {
+    public static func fieldDelta(
+        for key: String,
+        colorZone: ColorBalanceZone = .global,
+        step: AdjustNudgeStep = .normal
+    ) -> (field: AdjustField, delta: Int)? {
         func zoneField(global: AdjustField, hi: AdjustField, sh: AdjustField) -> AdjustField {
             switch colorZone {
             case .global: return global
@@ -25,34 +51,40 @@ public enum AdjustShortcut {
             case .shadows: return sh
             }
         }
+        let d = step.standardDelta
+        let sat = step.saturationDelta
         switch key.lowercased() {
-        case "q": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), 25)
-        case "a": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), -25)
-        case "w": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), 25)
-        case "s": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), -25)
-        case "e": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), 25)
-        case "d": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), -25)
-        case "r": return (.density, 25)
-        case "f": return (.density, -25)
-        case "o": return (.lights, 25)
-        case "l": return (.lights, -25)
-        case "p": return (.darks, 25)
-        case ";": return (.darks, -25)
-        case "=": return (.whites, 25)
-        case "-": return (.whites, -25)
-        case ".": return (.blacks, 25)
-        case ",": return (.blacks, -25)
-        case "t": return (.contrast, 25)
-        case "g": return (.contrast, -25)
-        case "y": return (.saturation, 1)
-        case "h": return (.saturation, -1)
+        case "q": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), d)
+        case "a": return (zoneField(global: .cyan, hi: .highlightCyan, sh: .shadowCyan), -d)
+        case "w": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), d)
+        case "s": return (zoneField(global: .magenta, hi: .highlightMagenta, sh: .shadowMagenta), -d)
+        case "e": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), d)
+        case "d": return (zoneField(global: .yellow, hi: .highlightYellow, sh: .shadowYellow), -d)
+        case "r": return (.density, d)
+        case "f": return (.density, -d)
+        case "t": return (.contrast, d)
+        case "g": return (.contrast, -d)
+        case "y": return (.saturation, sat)
+        case "h": return (.saturation, -sat)
         default: return nil
         }
     }
 
     @discardableResult
-    public static func applyKey(_ key: String, to edit: inout FrameEdit, colorZone: ColorBalanceZone = .global) -> Bool {
-        if let fd = fieldDelta(for: key, colorZone: colorZone) {
+    public static func applyKey(
+        _ key: String,
+        to edit: inout FrameEdit,
+        colorZone: ColorBalanceZone = .global,
+        step: AdjustNudgeStep? = nil
+    ) -> Bool {
+        let resolvedStep: AdjustNudgeStep = {
+            if let step { return step }
+            if key.count == 1, let scalar = key.unicodeScalars.first, CharacterSet.uppercaseLetters.contains(scalar) {
+                return .coarse
+            }
+            return .normal
+        }()
+        if let fd = fieldDelta(for: key, colorZone: colorZone, step: resolvedStep) {
             AdjustFieldOps.nudge(fd.field, by: fd.delta, in: &edit)
             return true
         }
@@ -63,6 +95,26 @@ public enum AdjustShortcut {
         case "v": edit.orient.flipV.toggle(); return true
         default: return false
         }
+    }
+}
+
+final class AdjustKeyMonitor {
+    private var monitor: Any?
+
+    func start(handler: @escaping (NSEvent) -> NSEvent?) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handler)
+    }
+
+    func stop() {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+    }
+
+    deinit {
+        stop()
     }
 }
 
@@ -122,13 +174,12 @@ final class AdjustLocalState: ObservableObject {
     var lastVisualFrameIndex: Int? = nil
     var lastGridCols: Int = 1
     var shiftSelectionAnchor: Int? = nil
+    let keyMonitor = AdjustKeyMonitor()
 }
 
 public struct AdjustView: View {
     @Environment(\.brutalPalette) var palette
     static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
-    static let viewShortcutCharacters = AdjustShortcut.handledCharacters
-        .union(CharacterSet(charactersIn: "\\1240xXjJzZiIbBåÅ"))
     static let defaultEdit = FrameEdit()
 
     let app: AppState
@@ -226,10 +277,6 @@ public struct AdjustView: View {
         switch viewMode {
         case .one:
             return (1, 1)
-        case .two:
-            return (2, 1)
-        case .four:
-            return (2, 2)
         case .roll:
             if count <= 1 { return (1, 1) }
             let safeAspect = (medianAspect.isFinite && medianAspect > 0.05) ? medianAspect : 1.5
@@ -288,12 +335,6 @@ public struct AdjustView: View {
             .focusable()
             .focused($canvasFocused)
             .focusEffectDisabled()
-            .onKeyPress(keys: [.leftArrow, .rightArrow, .upArrow, .downArrow, .escape, .space, .return]) { press in
-                handleSpecialKey(press)
-            }
-            .onKeyPress(characters: Self.viewShortcutCharacters) { press in
-                handleCharacterKey(press)
-            }
             .sheet(isPresented: $autoGrade.showRingAroundSheet, onDismiss: {
                 roll.dismissRingAroundSheet()
                 canvasFocused = true
@@ -336,12 +377,14 @@ public struct AdjustView: View {
 
     func handleOnAppear() {
         canvasFocused = true
+        installKeyMonitor()
         snapPageStart(to: roll.primarySelectedFrameIndex)
         roll.ensurePreviewerReady()
         syncActiveFrameVisuals()
     }
 
     func handleOnDisappear() {
+        local.keyMonitor.stop()
         if local.isScrubbing {
             local.isScrubbing = false
             roll.commitContinuousEdit()
@@ -394,204 +437,222 @@ public struct AdjustView: View {
         syncActiveFrameVisuals()
     }
 
-    func handleSpecialKey(_ press: KeyPress) -> KeyPress.Result {
-        guard !isEditingText else { return .ignored }
-        if press.key == .escape {
-            return handleEscapeKey()
+    func installKeyMonitor() {
+        let appRef = app
+        let rollRef = roll
+        let autoGradeRef = autoGrade
+        let localRef = local
+        local.keyMonitor.start { [weak appRef, weak rollRef, weak autoGradeRef, weak localRef] event in
+            guard let appRef, let rollRef, let autoGradeRef, let localRef else { return event }
+            return handleKeyDownEvent(
+                event,
+                app: appRef,
+                roll: rollRef,
+                autoGrade: autoGradeRef,
+                local: localRef
+            )
         }
-        guard !hasSystemModifiers(press.modifiers) else { return .ignored }
-        let extendSelection = press.modifiers.contains(.shift) && roll.adjustViewMode != .one
-        switch press.key {
-        case .leftArrow:
-            stepPrimarySelection(delta: -1, extendSelection: extendSelection)
-            return .handled
-        case .rightArrow:
-            stepPrimarySelection(delta: 1, extendSelection: extendSelection)
-            return .handled
-        case .upArrow:
-            stepGridVertical(up: true, extendSelection: extendSelection)
-            return .handled
-        case .downArrow:
-            stepGridVertical(up: false, extendSelection: extendSelection)
-            return .handled
-        case .return:
-            guard roll.adjustViewMode != .one, frameCount > 0, let idx = activeFrameIndex else {
-                return .ignored
+    }
+
+    func handleKeyDownEvent(
+        _ event: NSEvent,
+        app: AppState,
+        roll: RollManager,
+        autoGrade: AutoGradeStore,
+        local: AdjustLocalState
+    ) -> NSEvent? {
+        guard app.space == .adjust else { return event }
+        guard NSApp.modalWindow == nil, NSApp.keyWindow?.isMainWindow == true else { return event }
+        guard !app.showShortcutsSheet, !autoGrade.showRingAroundSheet else { return event }
+        if NSApp.keyWindow?.firstResponder is NSTextView {
+            return event
+        }
+
+        let mods = event.modifierFlags.intersection([.shift, .option, .command, .control])
+        let ch = event.charactersIgnoringModifiers?.lowercased() ?? ""
+
+        // Command shortcuts handled directly on canvas (all other ⌘ shortcuts flow to PakonCommands)
+        if mods.contains(.command) {
+            if mods == [.command] && ch == "a" {
+                local.shiftSelectionAnchor = nil
+                roll.selectAllFrames()
+                return nil
+            }
+            return event
+        }
+        if mods.contains(.control) {
+            return event
+        }
+
+        // Special keyCodes (unaffected by Shift/Option character substitution)
+        switch event.keyCode {
+        case 53: // Escape
+            if handleEscapeKey() {
+                return nil
+            }
+            return event
+        case 48: // Tab / Shift+Tab -> Cycle Color Balance zone
+            if mods.isEmpty {
+                local.colorZone = local.colorZone.next
+                return nil
+            } else if mods == [.shift] {
+                local.colorZone = local.colorZone.previous
+                return nil
+            }
+            return event
+        case 49: // Space -> Quick Look toggle 1-Up <-> Grid
+            guard mods.isEmpty, frameCount > 0 else { return event }
+            toggleQuickOneUp()
+            return nil
+        case 36, 76: // Return / Keypad Enter -> Open 1-Up from grid
+            guard mods.isEmpty, roll.adjustViewMode != .one, frameCount > 0, let idx = activeFrameIndex else {
+                return event
             }
             local.shiftSelectionAnchor = nil
             roll.selectFrame(index: idx, shift: false, command: false)
             roll.adjustViewMode = .one
             roll.adjustPageStart = idx
-            return .handled
-        case .space:
-            roll.setShowOriginal(!roll.showOriginal)
-            return .handled
+            return nil
+        case 123: // Left Arrow
+            guard mods.isEmpty || mods == [.shift] else { return event }
+            stepPrimarySelection(delta: -1, extendSelection: mods == [.shift] && roll.adjustViewMode != .one)
+            return nil
+        case 124: // Right Arrow
+            guard mods.isEmpty || mods == [.shift] else { return event }
+            stepPrimarySelection(delta: 1, extendSelection: mods == [.shift] && roll.adjustViewMode != .one)
+            return nil
+        case 126: // Up Arrow
+            guard mods.isEmpty || mods == [.shift] else { return event }
+            stepGridVertical(up: true, extendSelection: mods == [.shift] && roll.adjustViewMode != .one)
+            return nil
+        case 125: // Down Arrow
+            guard mods.isEmpty || mods == [.shift] else { return event }
+            stepGridVertical(up: false, extendSelection: mods == [.shift] && roll.adjustViewMode != .one)
+            return nil
         default:
-            return .ignored
+            break
+        }
+
+        // Backslash (\): Original; Shift+Backslash (⇧\): Before / After Lab Director
+        if event.keyCode == 42 || ch == "\\" || ch == "|" {
+            if mods.isEmpty {
+                roll.setShowOriginal(!roll.showOriginal)
+                return nil
+            } else if mods == [.shift], autoGrade.hasLabDirectorCompare {
+                roll.toggleLabDirectorBefore()
+                return nil
+            }
+            return event
+        }
+
+        // Left-hand Lab Grading Pad (Q/A, W/S, E/D, R/F, T/G, Y/H):
+        // Bare = normal (±2.5 / ±1), ⇧ = coarse (±5.0 / ±2), ⌥ = fine (±0.5 / ±1)
+        if mods.isSubset(of: [.shift, .option]) {
+            let step: AdjustNudgeStep = mods.contains(.option) ? .fine : (mods.contains(.shift) ? .coarse : .normal)
+            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: local.colorZone, step: step) {
+                guard !roll.selectedFrameIndices.isEmpty else { return event }
+                roll.nudgeSelectedFrames(field: fd.field, delta: fd.delta)
+                return nil
+            }
+        }
+
+        // Bare view, tool, and orientation shortcuts
+        guard mods.isEmpty else { return event }
+        switch ch {
+        case "1":
+            roll.adjustViewMode = .one
+            return nil
+        case "0":
+            roll.adjustViewMode = .roll
+            return nil
+        case "x":
+            guard !roll.selectedFrameIndices.isEmpty else { return event }
+            roll.setSkipForSelection(!primaryEdit.skip)
+            return nil
+        case "j":
+            guard roll.adjustViewMode == .one else { return event }
+            roll.showClippingOverlay.toggle()
+            return nil
+        case "z":
+            guard roll.adjustViewMode == .one else { return event }
+            toggleLoupeMode()
+            return nil
+        case "i":
+            guard roll.adjustViewMode == .one, frameCount > 0, !roll.film.isGrey else { return event }
+            if !local.isEyedropperMode && roll.showOriginal {
+                roll.setShowOriginal(false)
+            }
+            local.isEyedropperMode.toggle()
+            return nil
+        case "b":
+            guard roll.adjustViewMode == .one, frameCount > 0, !roll.isBusy, !roll.film.isGrey else { return event }
+            if !local.isTapToBalanceArmed && roll.showOriginal {
+                roll.setShowOriginal(false)
+            }
+            toggleTapToBalance()
+            return nil
+        case "[", "]", "m", "v":
+            guard !roll.selectedFrameIndices.isEmpty else { return event }
+            let activeZone = local.colorZone
+            roll.applyEditToSelection { edit in
+                _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
+            }
+            return nil
+        default:
+            return event
         }
     }
 
-    func handleEscapeKey() -> KeyPress.Result {
-        guard !isEditingText else { return .ignored }
+    func toggleQuickOneUp() {
+        guard frameCount > 0 else { return }
+        if roll.adjustViewMode == .one {
+            roll.adjustViewMode = .roll
+        } else if let idx = activeFrameIndex {
+            local.shiftSelectionAnchor = nil
+            roll.selectFrame(index: idx, shift: false, command: false)
+            roll.adjustViewMode = .one
+            roll.adjustPageStart = idx
+        }
+    }
+
+    @discardableResult
+    func handleEscapeKey() -> Bool {
         if autoGrade.tapBalanceOverlayText != nil {
             autoGrade.tapBalanceOverlayText = nil
         }
         if local.isEyedropperMode {
             local.isEyedropperMode = false
-            return .handled
+            return true
         }
         if local.isTapToBalanceArmed {
             local.isTapToBalanceArmed = false
-            return .handled
+            return true
         }
         if local.isLoupeMode {
             exitLoupeMode()
-            return .handled
+            return true
         }
         if autoGrade.isShowingLabDirectorBefore {
             roll.setLabDirectorBefore(false)
             canvasFocused = true
-            return .handled
+            return true
         }
         if autoGrade.labDirectorBarVisible {
             roll.toggleLabDirectorBar()
             canvasFocused = true
-            return .handled
+            return true
         }
         if roll.adjustViewMode != .roll {
             roll.adjustViewMode = .roll
-            return .handled
+            return true
         }
-        return .ignored
-    }
-
-    func handleCharacterKey(_ press: KeyPress) -> KeyPress.Result {
-        guard !isEditingText else { return .ignored }
-        let ch = press.characters.lowercased()
-        if press.modifiers.contains(.command) {
-            if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
-                return .ignored
-            }
-            let hasShift = press.modifiers.contains(.shift)
-            if ch == "a" && !hasShift {
-                local.shiftSelectionAnchor = nil
-                roll.selectAllFrames()
-                return .handled
-            }
-            if ch == "l" && !hasShift {
-                roll.toggleLabDirectorBar()
-                return .handled
-            }
-            if ch == "z" && !hasShift {
-                if !roll.isBusy && roll.canUndoAdjust {
-                    roll.undoAdjust()
-                }
-                return .handled
-            }
-            if ch == "z" && hasShift {
-                if !roll.isBusy && roll.canRedoAdjust {
-                    roll.redoAdjust()
-                }
-                return .handled
-            }
-            return .ignored
-        }
-        if press.modifiers.contains(.control) || press.modifiers.contains(.option) {
-            if !press.modifiers.contains(.control),
-               press.modifiers.contains(.option),
-               (ch == "a" || ch == "å") {
-                guard frameCount > 0, !roll.isBusy else { return .ignored }
-                roll.openRingAroundSheet(for: activeFrameIndex)
-                return .handled
-            }
-            return .ignored
-        }
-        if press.modifiers.contains(.shift) && ch == "a" {
-            guard roll.canAutoGrade else { return .ignored }
-            roll.autoGradeSelectedFrames(bwGrade: autoGrade.bwGrade)
-            return .handled
-        }
-        switch ch {
-        case "\\":
-            if autoGrade.hasLabDirectorCompare {
-                roll.toggleLabDirectorBefore()
-            } else {
-                roll.setShowOriginal(!roll.showOriginal)
-            }
-            return .handled
-        case "1":
-            roll.adjustViewMode = .one
-            return .handled
-        case "2":
-            roll.adjustViewMode = .two
-            return .handled
-        case "4":
-            roll.adjustViewMode = .four
-            return .handled
-        case "0":
-            roll.adjustViewMode = .roll
-            return .handled
-        case "x":
-            guard !roll.selectedFrameIndices.isEmpty else { return .ignored }
-            roll.setSkipForSelection(!primaryEdit.skip)
-            return .handled
-        case "j":
-            guard roll.adjustViewMode == .one else { return .ignored }
-            roll.showClippingOverlay.toggle()
-            return .handled
-        case "z":
-            guard roll.adjustViewMode == .one else { return .ignored }
-            toggleLoupeMode()
-            return .handled
-        case "i":
-            guard roll.adjustViewMode == .one, frameCount > 0, !roll.film.isGrey else { return .ignored }
-            if !local.isEyedropperMode && roll.showOriginal {
-                roll.setShowOriginal(false)
-            }
-            local.isEyedropperMode.toggle()
-            return .handled
-        case "b":
-            guard roll.adjustViewMode == .one, frameCount > 0, !roll.isBusy, !roll.film.isGrey else { return .ignored }
-            if !local.isTapToBalanceArmed && roll.showOriginal {
-                roll.setShowOriginal(false)
-            }
-            toggleTapToBalance()
-            return .handled
-        default:
-            guard !roll.selectedFrameIndices.isEmpty, AdjustShortcut.handles(ch) else {
-                return .ignored
-            }
-            let activeZone = local.colorZone
-            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: activeZone) {
-                roll.nudgeSelectedFrames(field: fd.field, delta: fd.delta)
-            } else {
-                roll.applyEditToSelection { edit in
-                    _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
-                }
-            }
-            return .handled
-        }
-    }
-
-    func hasSystemModifiers(_ modifiers: EventModifiers) -> Bool {
-        modifiers.contains(.command) || modifiers.contains(.control) || modifiers.contains(.option)
+        return false
     }
 
     static func modeLabel(_ mode: AdjustViewMode) -> String {
         switch mode {
-        case .one: return "1"
-        case .two: return "2"
-        case .four: return "4"
+        case .one: return "1-Up"
         case .roll: return "Roll"
-        }
-    }
-
-    var perPageCount: Int {
-        switch roll.adjustViewMode {
-        case .roll: return max(frameCount, 1)
-        case .four: return 4
-        case .two: return 2
-        case .one: return 1
         }
     }
 
@@ -603,10 +664,6 @@ public struct AdjustView: View {
         case .one:
             let idx = min(max(0, roll.primarySelectedFrameIndex ?? roll.adjustPageStart), frameCount - 1)
             return [idx]
-        case .two, .four:
-            let start = min(max(0, roll.adjustPageStart), max(0, frameCount - 1))
-            let end = min(frameCount, start + perPageCount)
-            return Array(start..<end)
         }
     }
 
@@ -692,23 +749,15 @@ public struct AdjustView: View {
     }
 
     func snapPageStart(to index: Int?) {
-        guard frameCount > 0, roll.adjustViewMode != .roll else {
+        guard frameCount > 0, roll.adjustViewMode == .one else {
             if roll.adjustPageStart != 0 {
                 roll.adjustPageStart = 0
             }
             return
         }
         let target = min(max(0, index ?? roll.adjustPageStart), frameCount - 1)
-        let per = perPageCount
-        let snapped: Int
-        if roll.adjustViewMode == .one {
-            snapped = target
-        } else {
-            let maxStart = max(0, frameCount - per)
-            snapped = min((target / per) * per, maxStart)
-        }
-        if roll.adjustPageStart != snapped {
-            roll.adjustPageStart = snapped
+        if roll.adjustPageStart != target {
+            roll.adjustPageStart = target
         }
     }
 
@@ -731,10 +780,8 @@ public struct AdjustView: View {
         guard frameCount > 0 else { return }
         let cols: Int
         switch roll.adjustViewMode {
-        case .one, .two:
+        case .one:
             cols = 1
-        case .four:
-            cols = 2
         case .roll:
             cols = max(1, local.lastGridCols)
         }

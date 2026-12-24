@@ -227,6 +227,8 @@ private struct PakonCommands: Commands {
     private var canAutoGrade: Bool { menuState.canAutoGrade }
     private var canOpenRingAround: Bool { menuState.canOpenRingAround }
     private var canToggleLabDirector: Bool { menuState.canToggleLabDirector }
+    private var canAutoOrient: Bool { menuState.canAutoOrient }
+    private var canResetSelection: Bool { menuState.canResetSelection }
     private var canCopyGrade: Bool { menuState.canCopyGrade }
     private var canPasteGrade: Bool { menuState.canPasteGrade }
 
@@ -260,6 +262,7 @@ private struct PakonCommands: Commands {
             Button("Close Roll") {
                 app.closeActiveRoll()
             }
+            .keyboardShortcut("w", modifiers: [.command, .shift])
             .disabled(!menu.hasOpenedRoll || menu.isBusy || menu.isExporting)
 
             Divider()
@@ -350,7 +353,7 @@ private struct PakonCommands: Commands {
                     roll.autoGradeSelectedFrames(bwGrade: autoGrade.bwGrade)
                 }
             }
-            .keyboardShortcut("a", modifiers: [.command, .option])
+            .keyboardShortcut("a", modifiers: [.command, .shift])
             .disabled(!canAutoGrade)
 
             Button("Ring-Around…") {
@@ -359,7 +362,7 @@ private struct PakonCommands: Commands {
                     roll.openRingAroundSheet(for: roll.primarySelectedFrameIndex)
                 }
             }
-            .keyboardShortcut("a", modifiers: .option)
+            .keyboardShortcut("r", modifiers: [.command, .shift])
             .disabled(!canOpenRingAround)
 
             Button(menu.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
@@ -369,6 +372,15 @@ private struct PakonCommands: Commands {
             }
             .keyboardShortcut("l", modifiers: .command)
             .disabled(!canToggleLabDirector)
+
+            Button("Auto-Orient Selected") {
+                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+                if app.space == .adjust {
+                    roll.autoOrientSelectedFrames()
+                }
+            }
+            .keyboardShortcut("o", modifiers: [.command, .option])
+            .disabled(!canAutoOrient)
 
             Divider()
 
@@ -395,7 +407,40 @@ private struct PakonCommands: Commands {
             }
             .keyboardShortcut("v", modifiers: [.command, .option, .shift])
             .disabled(!canPasteGrade)
+
+            Divider()
+
+            Button("Reset Selected Frame(s)") {
+                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+                guard app.space == .adjust, confirmResetSelectionIfNeeded(roll: roll) else { return }
+                roll.resetSelectedEdits()
+            }
+            .keyboardShortcut(.delete, modifiers: [.command, .shift])
+            .disabled(!canResetSelection)
         }
+
+        CommandGroup(replacing: .help) {
+            Button("Keyboard Shortcuts…") {
+                guard !autoGrade.showRingAroundSheet else { return }
+                app.showShortcutsSheet.toggle()
+            }
+            .keyboardShortcut("/", modifiers: .command)
+        }
+    }
+
+    private func confirmResetSelectionIfNeeded(roll: RollManager) -> Bool {
+        let def = FrameEdit()
+        let editedCount = roll.selectedFrameIndices.filter { idx in
+            idx < roll.frameEdits.count && roll.frameEdits[idx] != def
+        }.count
+        guard editedCount > 1 else { return true }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = "Reset \(editedCount) Edited Frames?"
+        alert.informativeText = "Resets color, tone, orientation, and skip flags to defaults. You can undo with ⌘Z."
+        alert.addButton(withTitle: "Reset Frames")
+        alert.addButton(withTitle: "Cancel")
+        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func confirmCancelExportIfNeeded(app: AppState, targetName: String) -> Bool {

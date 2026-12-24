@@ -4,11 +4,53 @@ import AppKit
 import UniformTypeIdentifiers
 import PakonCore
 
+private final class RootShortcutMonitor {
+    private var monitor: Any?
+
+    func start(handler: @escaping (NSEvent) -> NSEvent?) {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handler)
+    }
+
+    func stop() {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+    }
+
+    deinit {
+        stop()
+    }
+}
+
 @MainActor
 private final class ContentRootLocalState: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var dropNotice: String? = nil
     private var clearTask: Task<Void, Never>?
+    private let shortcutMonitor = RootShortcutMonitor()
+
+    func startShortcutMonitor(onToggleShortcuts: @escaping () -> Bool) {
+        shortcutMonitor.start { event in
+            guard NSApp.modalWindow == nil else { return event }
+            if NSApp.keyWindow?.firstResponder is NSTextView {
+                return event
+            }
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let chars = event.charactersIgnoringModifiers ?? ""
+            if chars == "?" && mods.isDisjoint(with: [.command, .option, .control]) {
+                if onToggleShortcuts() {
+                    return nil
+                }
+            }
+            return event
+        }
+    }
+
+    func stopShortcutMonitor() {
+        shortcutMonitor.stop()
+    }
 
     func showNotice(_ message: String) {
         clearTask?.cancel()
@@ -203,6 +245,21 @@ public struct ContentRootView: View {
         .foregroundColor(palette.ink)
         .environment(\.brutalPalette, palette)
         .preferredColorScheme(palette.isDark ? .dark : .light)
+        .onAppear {
+            local.startShortcutMonitor {
+                guard !app.roll.autoGrade.showRingAroundSheet else { return false }
+                app.showShortcutsSheet.toggle()
+                return true
+            }
+        }
+        .onDisappear {
+            local.stopShortcutMonitor()
+        }
+        .sheet(isPresented: $app.showShortcutsSheet) {
+            KeyboardShortcutsSheetView(isPresented: $app.showShortcutsSheet)
+                .environment(\.brutalPalette, palette)
+                .preferredColorScheme(palette.isDark ? .dark : .light)
+        }
         .onDrop(of: [.fileURL], isTargeted: $local.isDropTargeted) { providers in
             guard let first = providers.first else { return false }
             _ = first.loadObject(ofClass: URL.self) { url, _ in

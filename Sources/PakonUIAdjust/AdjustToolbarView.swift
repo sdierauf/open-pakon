@@ -25,57 +25,33 @@ extension AdjustView {
                     ),
                     compact: true
                 )
-                .frame(width: 180)
+                .frame(width: 120)
 
-                if roll.adjustViewMode != .roll && frameCount > perPageCount {
+                if roll.adjustViewMode == .one && frameCount > 1 {
                     let curOneIdx = roll.primarySelectedFrameIndex ?? roll.adjustPageStart
-                    let canPrev = roll.adjustViewMode == .one ? curOneIdx > 0 : roll.adjustPageStart > 0
-                    let canNext = roll.adjustViewMode == .one
-                        ? curOneIdx + 1 < frameCount
-                        : roll.adjustPageStart + perPageCount < frameCount
+                    let canPrev = curOneIdx > 0
+                    let canNext = curOneIdx + 1 < frameCount
                     HStack(spacing: 4) {
                         compactToolButton("◀", disabled: !canPrev) {
-                            if roll.adjustViewMode == .one {
-                                stepPrimarySelection(delta: -1)
-                            } else {
-                                let nextStart = max(0, roll.adjustPageStart - perPageCount)
-                                roll.adjustPageStart = nextStart
-                                let visible = nextStart..<min(frameCount, nextStart + perPageCount)
-                                if let p = roll.primarySelectedFrameIndex, !visible.contains(p) {
-                                    roll.selectFrame(index: nextStart, shift: false, command: false)
-                                }
-                            }
+                            stepPrimarySelection(delta: -1)
                         }
-                        .accessibilityLabel("Previous page")
-                        .help("Previous frame or page")
-                        Text(
-                            roll.adjustViewMode == .one
-                                ? "\(curOneIdx + 1) / \(frameCount)"
-                                : "\(roll.adjustPageStart + 1)…\(min(frameCount, roll.adjustPageStart + perPageCount)) / \(frameCount)"
-                        )
-                        .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(palette.ink)
-                        .frame(minWidth: 50)
+                        .accessibilityLabel("Previous frame")
+                        .help("Previous frame (←)")
+                        Text("\(curOneIdx + 1) / \(frameCount)")
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.ink)
+                            .frame(minWidth: 50)
                         compactToolButton("▶", disabled: !canNext) {
-                            if roll.adjustViewMode == .one {
-                                stepPrimarySelection(delta: 1)
-                            } else {
-                                let nextStart = min(max(0, frameCount - perPageCount), roll.adjustPageStart + perPageCount)
-                                roll.adjustPageStart = nextStart
-                                let visible = nextStart..<min(frameCount, nextStart + perPageCount)
-                                if let p = roll.primarySelectedFrameIndex, !visible.contains(p) {
-                                    roll.selectFrame(index: nextStart, shift: false, command: false)
-                                }
-                            }
+                            stepPrimarySelection(delta: 1)
                         }
-                        .accessibilityLabel("Next page")
-                        .help("Next frame or page")
+                        .accessibilityLabel("Next frame")
+                        .help("Next frame (→)")
                     }
                 }
 
                 Spacer(minLength: 4)
 
-                Text(roll.adjustViewMode != .roll && frameCount > perPageCount
+                Text(roll.adjustViewMode == .one && frameCount > 1
                     ? "\(roll.selectedFrameIndices.count)/\(frameCount) sel"
                     : "\(roll.selectedFrameIndices.count) of \(frameCount) sel")
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -114,24 +90,24 @@ extension AdjustView {
             HStack(spacing: 6) {
                 let isOneUp = roll.adjustViewMode == .one
                 compactToolButton(
-                    roll.showOriginal ? "ORIGINAL" : "Original (Space)",
+                    roll.showOriginal ? "ORIGINAL (\(AppShortcuts.toggleOriginal))" : "Original (\(AppShortcuts.toggleOriginal))",
                     active: roll.showOriginal,
                     disabled: frameCount == 0
                 ) {
                     roll.setShowOriginal(!roll.showOriginal)
                 }
-                .help("Toggle before/after original preview (Space)")
+                .help("Toggle before/after original preview (\(AppShortcuts.toggleOriginal))")
 
                 if autoGrade.hasLabDirectorCompare {
                     compactToolButton(
-                        autoGrade.isShowingLabDirectorBefore ? "BEFORE LAB (\\)" : "Before Lab (\\)",
+                        autoGrade.isShowingLabDirectorBefore ? "BEFORE LAB (\(AppShortcuts.toggleLabBefore))" : "Before Lab (\(AppShortcuts.toggleLabBefore))",
                         active: autoGrade.isShowingLabDirectorBefore,
                         disabled: frameCount == 0
                     ) {
                         roll.toggleLabDirectorBefore()
                         canvasFocused = true
                     }
-                    .help("Toggle Before / After last Lab Director edit (\\)")
+                    .help("Toggle Before / After last Lab Director edit (\(AppShortcuts.toggleLabBefore))")
                 }
 
                 BrutalDivider(axis: .vertical, thickness: 1, subtle: true)
@@ -169,12 +145,12 @@ extension AdjustView {
                     }
                     .help(isGrey ? "Region WB is disabled for B&W film" : "Click a neutral object or surface to segment the region and balance color (1-Up mode, B)")
                 } else {
-                    Text("1-Up (↩): Clip (J) · Loupe (Z) · WB (I) · Region WB (B)")
+                    Text("1-Up (Space / ↩): Clip (J) · Loupe (Z) · WB (I) · Region WB (B)")
                         .font(.system(size: 10, design: .monospaced))
                         .foregroundColor(palette.muted)
                         .lineLimit(1)
                         .padding(.vertical, 4)
-                        .help("Switch to 1-Up view (press Return, 1, or double-click a frame) to use Clip, Loupe, WB Dropper, and Region WB")
+                        .help("Switch to 1-Up view (press Space, Return, 1, or double-click a frame) to use Clip, Loupe, WB Dropper, and Region WB")
                 }
 
                 Spacer()
@@ -219,34 +195,36 @@ extension AdjustView {
             HStack(spacing: 7) {
                 if roll.adjustViewMode == .one {
                     KeyHintChip("←→", "Nav")
+                    KeyHintChip("Space", "Roll")
                     KeyHintChip("Esc", local.toolMode != .none ? "Cancel Tool" : (autoGrade.labDirectorBarVisible ? "Close Lab" : "Roll"))
-                    KeyHintChip("Space", "Orig")
-                    KeyHintChip("⌥⌘A", "Auto")
-                    KeyHintChip("⌥A", "Ring")
-                    KeyHintChip("⌘L", "Lab")
+                    KeyHintChip(AppShortcuts.toggleOriginal, "Orig")
                     if autoGrade.hasLabDirectorCompare {
-                        KeyHintChip("\\", "Before/After")
+                        KeyHintChip(AppShortcuts.toggleLabBefore, "Lab B/A")
                     }
-                    KeyHintChip("J", "Clip")
-                    KeyHintChip("Z", "100%")
-                    KeyHintChip("I", "WB")
-                    KeyHintChip("B", "Region WB")
-                    KeyHintChip("X", "Skip")
-                    KeyHintChip("⌘Z", "Undo")
+                    KeyHintChip(AppShortcuts.cycleColorZone, "Zone")
+                    KeyHintChip(AppShortcuts.autoGrade, "Auto")
+                    KeyHintChip(AppShortcuts.ringAround, "Ring")
+                    KeyHintChip(AppShortcuts.labDirector, "Lab")
+                    KeyHintChip(AppShortcuts.clipOverlay, "Clip")
+                    KeyHintChip(AppShortcuts.loupe, "100%")
+                    KeyHintChip(AppShortcuts.wbDropper, "WB")
+                    KeyHintChip(AppShortcuts.regionWB, "Region WB")
+                    KeyHintChip(AppShortcuts.skipFrame, "Skip")
+                    KeyHintChip(AppShortcuts.shortcutsSheetQuick, "Keys")
                 } else {
                     KeyHintChip("←→↑↓", "Nav")
                     KeyHintChip("⇧←→", "Range")
-                    KeyHintChip("↩", "1-Up")
-                    KeyHintChip("Space", "Orig")
-                    KeyHintChip("⌥⌘A", "Auto")
-                    KeyHintChip("⌥A", "Ring")
-                    KeyHintChip("⌘L", "Lab")
+                    KeyHintChip("Space", "1-Up")
+                    KeyHintChip(AppShortcuts.toggleOriginal, "Orig")
                     if autoGrade.hasLabDirectorCompare {
-                        KeyHintChip("\\", "Before/After")
+                        KeyHintChip(AppShortcuts.toggleLabBefore, "Lab B/A")
                     }
-                    KeyHintChip("X", "Skip")
-                    KeyHintChip("1/2/4/0", "View")
-                    KeyHintChip("⌘Z", "Undo")
+                    KeyHintChip(AppShortcuts.cycleColorZone, "Zone")
+                    KeyHintChip(AppShortcuts.autoGrade, "Auto")
+                    KeyHintChip(AppShortcuts.ringAround, "Ring")
+                    KeyHintChip(AppShortcuts.labDirector, "Lab")
+                    KeyHintChip(AppShortcuts.skipFrame, "Skip")
+                    KeyHintChip(AppShortcuts.shortcutsSheetQuick, "Keys")
                 }
                 Spacer(minLength: 0)
             }

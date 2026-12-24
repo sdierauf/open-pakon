@@ -105,7 +105,7 @@ public struct LabDirectorBarView: View {
                         roll.toggleLabDirectorBefore()
                         onDismissFocus?()
                     } label: {
-                        Text(isBefore ? "Showing Before (\\)" : "Before / After (\\)")
+                        Text(isBefore ? "Showing Before (\(AppShortcuts.toggleLabBefore))" : "Before / After (\(AppShortcuts.toggleLabBefore))")
                             .font(.system(size: 9.5, weight: .bold, design: .monospaced))
                             .foregroundColor(isBefore ? palette.accentInk : palette.ink)
                             .lineLimit(1)
@@ -120,7 +120,7 @@ public struct LabDirectorBarView: View {
                     .layoutPriority(1)
                     .accessibilityLabel(isBefore ? "Showing before Lab Director grade" : "Toggle before and after Lab Director grade")
                     .accessibilityAddTraits(isBefore ? .isSelected : [])
-                    .help("Toggle Before / After Lab Director (\\)")
+                    .help("Toggle Before / After Lab Director (\(AppShortcuts.toggleLabBefore))")
                 }
 
                 Button {

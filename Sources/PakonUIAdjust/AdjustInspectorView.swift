@@ -96,6 +96,10 @@ extension AdjustView {
                                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                                         .tracking(0.7)
                                         .foregroundColor(palette.muted)
+                                    Text("(\(AppShortcuts.cycleColorZone))")
+                                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                        .foregroundColor(palette.muted)
+                                        .help("Cycle Color Balance zone (\(AppShortcuts.cycleColorZone) / ⇧\(AppShortcuts.cycleColorZone))")
                                     Spacer(minLength: 4)
                                     if isZoneScoped {
                                         Text(local.colorZone.displayName.uppercased())
@@ -236,7 +240,7 @@ extension AdjustView {
                             )
                             bipolarFieldSlider(
                                 title: "LIGHTS",
-                                shortcut: "l/o",
+                                shortcut: nil,
                                 field: .lights,
                                 range: -50...50,
                                 step: 0.5,
@@ -250,7 +254,7 @@ extension AdjustView {
                             )
                             bipolarFieldSlider(
                                 title: "DARKS",
-                                shortcut: ";/p",
+                                shortcut: nil,
                                 field: .darks,
                                 range: -50...50,
                                 step: 0.5,
@@ -266,7 +270,7 @@ extension AdjustView {
                             )
                             bipolarFieldSlider(
                                 title: "WHITES",
-                                shortcut: "-/=",
+                                shortcut: nil,
                                 field: .whites,
                                 range: -50...50,
                                 step: 0.5,
@@ -280,7 +284,7 @@ extension AdjustView {
                             )
                             bipolarFieldSlider(
                                 title: "BLACKS",
-                                shortcut: ",/.",
+                                shortcut: nil,
                                 field: .blacks,
                                 range: -50...50,
                                 step: 0.5,
@@ -419,6 +423,7 @@ extension AdjustView {
                             }
                             .buttonStyle(.plain)
                             .disabled(resetDisabled)
+                            .help("Reset selected frame(s) to defaults (\(AppShortcuts.resetSelection))")
                         }
                     }
 
@@ -679,7 +684,9 @@ extension AdjustView {
                     }
                 }
                 .contentShape(Rectangle())
-                .help("Double-click to reset \(title.lowercased())")
+                .help(shortcut != nil
+                    ? "Double-click to reset \(title.lowercased()) · Hold ⇧ for coarse step, ⌥ for fine step"
+                    : "Double-click to reset \(title.lowercased())")
                 .onTapGesture(count: 2) {
                     roll.resetSelectedField(field)
                     canvasFocused = true

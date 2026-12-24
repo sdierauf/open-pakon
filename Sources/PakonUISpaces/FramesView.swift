@@ -235,7 +235,7 @@ public struct FramesView: View {
                     local.clearPendingNudge()
                     roll.addDefaultBox()
                 }
-                .help("Add a new frame crop box")
+                .help("Add a new frame crop box (N)")
 
                 BrutalButton("Delete", kind: .danger, disabled: roll.selectedBoxID == nil || roll.isBusy) {
                     local.clearPendingNudge()
@@ -340,7 +340,7 @@ public struct FramesView: View {
                 BrutalCheckbox("Show Leader", isOn: $local.showLeader)
                     .fixedSize()
                     .disabled(meta == nil || roll.isPlanarRoll)
-                    .help("Include unexposed film leader rows at the start of the strip")
+                    .help("Include unexposed film leader rows at the start of the strip (L)")
 
                 if roll.isPlanarRoll {
                     BrutalPill("Planar — session only (export to save)", fill: palette.surface, foreground: palette.warn)
@@ -392,9 +392,10 @@ public struct FramesView: View {
                     KeyHintChip("⇧←/→", "10px")
                     KeyHintChip("⌥⇧←/→", "1px")
                     KeyHintChip("⌥-Drag", "Ripple")
-                    KeyHintChip("⌘Z", "Undo")
+                    KeyHintChip("N", "Add")
                     KeyHintChip("⌫", "Delete")
                     KeyHintChip("↩", "Adjust")
+                    KeyHintChip("?", "Keys")
                 }
                 .fixedSize()
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -403,9 +404,10 @@ public struct FramesView: View {
                         KeyHintChip("⇧←/→", "10px")
                         KeyHintChip("⌥⇧←/→", "1px")
                         KeyHintChip("⌥-Drag", "Ripple")
-                        KeyHintChip("⌘Z", "Undo")
+                        KeyHintChip("N", "Add")
                         KeyHintChip("⌫", "Delete")
                         KeyHintChip("↩", "Adjust")
+                        KeyHintChip("?", "Keys")
                     }
                 }
             }
@@ -480,6 +482,7 @@ private enum FramesKeyRouter {
     static func handle(_ event: NSEvent, app: AppState, roll: RollManager, local: FramesLocalState) -> NSEvent? {
         guard app.space == .frames else { return event }
         guard NSApp.modalWindow == nil, NSApp.keyWindow?.isMainWindow == true else { return event }
+        guard !app.showShortcutsSheet else { return event }
         if NSApp.keyWindow?.firstResponder is NSTextView {
             return event
         }
@@ -583,6 +586,17 @@ private enum FramesKeyRouter {
             }
         default:
             break
+        }
+
+        if mods.isEmpty {
+            if chars == "n", roll.meta != nil {
+                local.clearPendingNudge()
+                roll.addDefaultBox()
+                return nil
+            } else if chars == "l", roll.meta != nil, !roll.isPlanarRoll {
+                local.showLeader.toggle()
+                return nil
+            }
         }
 
         if mods.isDisjoint(with: [.command, .control]) {

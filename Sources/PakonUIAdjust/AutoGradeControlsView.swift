@@ -6,10 +6,11 @@ import PakonImage
 import PakonUITheme
 
 public enum AutoGradeUIHelpers {
-    public static let ringAroundShortcutLabel = "⌥A"
-    public static let labDirectorShortcutLabel = "⌘L"
-    public static let autoGradeShortcutLabel = "⌥⌘A"
-    public static let debugLogShortcutLabel = "⌥⌘L"
+    public static let ringAroundShortcutLabel = AppShortcuts.ringAround
+    public static let labDirectorShortcutLabel = AppShortcuts.labDirector
+    public static let autoGradeShortcutLabel = AppShortcuts.autoGrade
+    public static let autoOrientShortcutLabel = AppShortcuts.autoOrient
+    public static let debugLogShortcutLabel = AppShortcuts.debugLog
 
     public static let labDirectorPresets: [String] = [
         "Even contrast",
@@ -113,8 +114,8 @@ public struct AutoGradeControlsView: View {
                 .disabled(autoDisabled)
                 .transaction { $0.animation = nil }
                 .help(selCount > 1
-                    ? "Auto-grade \(selCount) selected frames (⌥⌘A or ⇧A)"
-                    : "Auto-grade selected frame (⌥⌘A or ⇧A)")
+                    ? "Auto-grade \(selCount) selected frames (\(AppShortcuts.autoGrade))"
+                    : "Auto-grade selected frame (\(AppShortcuts.autoGrade))")
 
                 ZStack(alignment: .topTrailing) {
                     Menu {
@@ -137,7 +138,7 @@ public struct AutoGradeControlsView: View {
                             roll.autoOrientSelectedFrames()
                             onFocusCanvas()
                         } label: {
-                            Text("Auto-Orient Selected")
+                            Text("Auto-Orient Selected (\(AppShortcuts.autoOrient))")
                         }
                         .disabled(selCount == 0 || roll.isBusy)
 

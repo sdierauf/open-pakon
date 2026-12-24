@@ -27,12 +27,15 @@ struct CoreModernizationTests {
             hasBoxes: true,
             hasSelectedFrames: true,
             hasFrameEdits: true,
+            hasSelectedEditsToReset: true,
             hasCopiedGrade: true
         )
         #expect(editing.canUndo)
         #expect(editing.canRedo)
         #expect(!editing.canAutoGrade)
         #expect(!editing.canOpenRingAround)
+        #expect(!editing.canAutoOrient)
+        #expect(!editing.canResetSelection)
         #expect(!editing.canCopyGrade)
         #expect(!editing.canPasteGrade)
         #expect(editing.canToggleLabDirector)
@@ -50,12 +53,15 @@ struct CoreModernizationTests {
             hasBoxes: true,
             hasSelectedFrames: true,
             hasFrameEdits: true,
+            hasSelectedEditsToReset: true,
             hasCopiedGrade: true
         )
         #expect(adjustReady.canUndo)
         #expect(!adjustReady.canRedo)
         #expect(adjustReady.canAutoGrade)
         #expect(adjustReady.canOpenRingAround)
+        #expect(adjustReady.canAutoOrient)
+        #expect(adjustReady.canResetSelection)
         #expect(adjustReady.canCopyGrade)
         #expect(adjustReady.canPasteGrade)
 
