@@ -2276,7 +2276,7 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("Preview size policy uses small proxy for Roll Grid / background / scrubbing and big only for idle 1-up active frame")
+    @Test("Preview size policy uses small proxy for Roll Grid / background and full-res big for 1-up active frame including live edits")
     func previewSizePolicyProxiesAndScrubbing() async throws {
         final class SizeRecordingPreviewer: RollPreviewing, @unchecked Sendable {
             private let lock = NSLock()
@@ -2337,19 +2337,19 @@ struct CoreModernizationTests {
         #expect(rollSnap.count == 3)
         #expect(rollSnap.allSatisfy { $0.size == "small" })
 
-        // 2. 1-up scrubbing: active frame requests "small" proxy
+        // 2. 1-up continuous slider drag: active frame stays full-res "big"
         rec.clear()
         roll.adjustViewMode = .one
-        roll.isScrubbingPreviews = true
-        roll.refreshSelectedPreviews(focused: true)
+        roll.beginContinuousEdit()
+        roll.applyEditToSelection { $0.adjust.brightness = 50 }
         await waitIdle()
-        let scrubSnap = rec.snapshot()
-        #expect(scrubSnap.contains { $0.index == 0 && $0.size == "small" })
-        #expect(!scrubSnap.contains { $0.size == "big" })
+        roll.commitContinuousEdit()
+        let dragSnap = rec.snapshot()
+        #expect(dragSnap.contains { $0.index == 0 && $0.size == "big" })
+        #expect(!dragSnap.contains { $0.index == 0 && $0.size == "small" })
 
-        // 3. 1-up idle: active frame refines to "big"
+        // 3. 1-up idle focus: active frame requests "big"
         rec.clear()
-        roll.isScrubbingPreviews = false
         roll.refreshSelectedPreviews(focused: true)
         await waitIdle()
         let idleSnap = rec.snapshot()

@@ -2,7 +2,6 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import Combine
-import ObjectiveC
 import PakonProto
 @preconcurrency import PakonImage
 import PakonImageVision
@@ -11,16 +10,9 @@ import PakonScan
 import PakonSidecar
 
 
-private nonisolated(unsafe) var isScrubbingPreviewsKey: UInt8 = 0
-
 @MainActor
 extension RollManager {
     // MARK: - Previewer & Convenience Image Accessors
-
-    public var isScrubbingPreviews: Bool {
-        get { (objc_getAssociatedObject(self, &isScrubbingPreviewsKey) as? Bool) ?? false }
-        set { objc_setAssociatedObject(self, &isScrubbingPreviewsKey, newValue, .OBJC_ASSOCIATION_RETAIN_NONATOMIC) }
-    }
 
     public func currentPreviewSignature() -> String {
         let boxStr = boxes.map { "\($0.r0),\($0.c0),\($0.r1),\($0.c1)" }.joined(separator: ";")
@@ -492,7 +484,7 @@ extension RollManager {
 
         let remainingDirty = dirty.filter { !seenPriority.contains($0) }.sorted()
 
-        let isActiveHighRes = (adjustViewMode == .one && !isScrubbingPreviews)
+        let isActiveHighRes = (adjustViewMode == .one)
         let activeIdx = priorityOrder.first
         let priorityItems: [(index: Int, crop: FrameCrop, size: String)] = priorityOrder.map { i in
             (i, makeFrameCrop(at: i), (isActiveHighRes && i == activeIdx) ? "big" : "small")

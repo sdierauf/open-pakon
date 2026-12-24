@@ -750,18 +750,14 @@ extension AdjustView {
                 accessibilityLabel: title,
                 onEditingChanged: { editing in
                     local.isScrubbing = editing
-                    roll.isScrubbingPreviews = editing
                     if editing {
                         roll.cancelActiveVisuals()
                         roll.beginContinuousEdit()
                     } else {
                         roll.commitContinuousEdit()
                         canvasFocused = true
-                        if roll.adjustViewMode == .one {
-                            roll.refreshSelectedPreviews(focused: true)
-                            if local.isLoupeMode {
-                                refreshLoupeImage()
-                            }
+                        if roll.adjustViewMode == .one && local.isLoupeMode {
+                            refreshLoupeImage()
                         }
                         syncActiveFrameVisuals()
                     }
