@@ -193,7 +193,7 @@ struct AutoGradeRegressionHarnessTests {
         for v in intSliders {
             #expect(v >= -500 && v <= 500, "Slider value \(v) outside [-500, 500]")
         }
-        #expect(r.saturation >= -5 && r.saturation <= 5, "Saturation \(r.saturation) outside [-5, 5]")
+        #expect(r.saturation >= Adjust.saturationRange.lowerBound && r.saturation <= Adjust.saturationRange.upperBound, "Saturation \(r.saturation) outside [-10, 10]")
         #expect(abs(r.red + r.green + r.blue) <= 1, "RGB triplet not zero-sum: \(r.red), \(r.green), \(r.blue)")
         #expect(abs(r.highlightRed + r.highlightGreen + r.highlightBlue) <= 1,
                 "Highlight RGB triplet not zero-sum: \(r.highlightRed), \(r.highlightGreen), \(r.highlightBlue)")

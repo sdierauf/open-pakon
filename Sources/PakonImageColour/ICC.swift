@@ -195,7 +195,7 @@ public enum ICC {
     /// protection + soft chroma rein, RA-4 subtractive darkening, and NegPy-style 10-step gamut-headroom
     /// soft knee in MFT2 CIELAB coordinates.
     public static func applyLabColorPunch(_ lab: (Float, Float, Float), saturation rawSat: Int32) -> (Float, Float, Float) {
-        let s = min(max(rawSat, -5), 5)
+        let s = min(max(rawSat, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
         guard s != 0 else { return lab }
         let lin = labToLinearSrgbUnclamped(lab)
         let linVec = SIMD3<Float>(lin.0, lin.1, lin.2)
@@ -210,8 +210,8 @@ public enum ICC {
         guard n >= 2 else {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
-        let s = min(max(saturation, -5), 5)
-        let cacheKey = "srgb_v8|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
+        let s = min(max(saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
+        let cacheKey = "srgb_v9|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -305,12 +305,12 @@ public enum ICC {
     private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
 
     public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone) throws -> Table3D {
-        let s = min(max(saturation, -5), 5)
+        let s = min(max(saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
         var steps: [String] = []
         if let tp = tone.profileFilename { steps.append(tp) }
         if s == 0 && steps.isEmpty { return base }
 
-        let cacheKey = "adj_v9|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "adj_v10|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()

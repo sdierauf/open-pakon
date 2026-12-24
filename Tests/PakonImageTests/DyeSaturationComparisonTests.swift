@@ -221,6 +221,35 @@ struct DyeSaturationComparisonTests {
         #expect(abs(grey3.0 - grey0.0) < 1e-4)
         #expect(abs(grey3.1 - grey0.1) < 1e-4)
         #expect(abs(grey3.2 - grey0.2) < 1e-4)
+
+        // 5. Extended scale (-10...10): +10 pushes non-skin muted chroma well beyond +5 without purple bend,
+        //    keeps warm skin tones protected under the soft skin ceiling, and -10 reaches pure monochrome.
+        let sat5 = try ICC.adjustedTable(base: baseTable, inputProfileURL: rpdURL, saturation: 5, tone: .none)
+        let sat10 = try ICC.adjustedTable(base: baseTable, inputProfileURL: rpdURL, saturation: 10, tone: .none)
+        let satNeg10 = try ICC.adjustedTable(base: baseTable, inputProfileURL: rpdURL, saturation: -10, tone: .none)
+
+        let mutedFoliageRpd: (Float, Float, Float) = (0.35, 0.38, 0.36)
+        let f0 = baseTable.lookupTetra(mutedFoliageRpd.0, mutedFoliageRpd.1, mutedFoliageRpd.2)
+        let f5 = sat5.lookupTetra(mutedFoliageRpd.0, mutedFoliageRpd.1, mutedFoliageRpd.2)
+        let f10 = sat10.lookupTetra(mutedFoliageRpd.0, mutedFoliageRpd.1, mutedFoliageRpd.2)
+        let fNeg10 = satNeg10.lookupTetra(mutedFoliageRpd.0, mutedFoliageRpd.1, mutedFoliageRpd.2)
+        let okF0 = Oklab.srgbToOklab(SIMD3(f0.0, f0.1, f0.2))
+        let okF5 = Oklab.srgbToOklab(SIMD3(f5.0, f5.1, f5.2))
+        let okF10 = Oklab.srgbToOklab(SIMD3(f10.0, f10.1, f10.2))
+        let okFNeg10 = Oklab.srgbToOklab(SIMD3(fNeg10.0, fNeg10.1, fNeg10.2))
+        #expect(okF5.chroma > okF0.chroma + 0.015, "Expected sat=+5 to boost muted foliage over sat=0")
+        #expect(okF10.chroma > okF5.chroma + 0.008, "Expected sat=+10 to push muted foliage beyond sat=+5")
+        #expect(okFNeg10.chroma < 0.002, "Expected sat=-10 to fully desaturate to monochrome, got C=\(okFNeg10.chroma)")
+
+        let warmSkinRpd: (Float, Float, Float) = (0.43, 0.41, 0.37)
+        let sk10 = sat10.lookupTetra(warmSkinRpd.0, warmSkinRpd.1, warmSkinRpd.2)
+        let okSk10 = Oklab.srgbToOklab(SIMD3(sk10.0, sk10.1, sk10.2))
+        #expect(okSk10.chroma < 0.14, "Expected warm skin chroma to remain bounded by soft skin ceiling at sat=+10, got C=\(okSk10.chroma)")
+
+        let sky10 = sat10.lookupTetra(skyRpd.0, skyRpd.1, skyRpd.2)
+        let okSky10 = Oklab.srgbToOklab(SIMD3(sky10.0, sky10.1, sky10.2))
+        #expect(abs(Self.hueDiffDeg(okSky10.hueDegrees, okSky0.hueDegrees)) < 1.5, "Expected sat=+10 sky hue drift < 1.5°")
+        #expect(okSky10.L <= okSky0.L + 1e-4)
     }
 
     @Test func exportSaturationComparison() async throws {

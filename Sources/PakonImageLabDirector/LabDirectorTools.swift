@@ -19,7 +19,7 @@ public enum DirectorDeltaLimits {
 
     public static let appliedStandard: ClosedRange<Int32> = -1000...1000
     public static let appliedEndpoint: ClosedRange<Int32> = -500...500
-    public static let appliedSaturation: ClosedRange<Int32> = -5...5
+    public static let appliedSaturation: ClosedRange<Int32> = Adjust.saturationRange
 }
 
 // MARK: - Guided Generation Schema

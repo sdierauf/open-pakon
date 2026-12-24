@@ -281,7 +281,7 @@ struct LabDirectorTests {
             brightness: 20,
             contrast: 30,
             sharpness: 42,
-            saturation: 4,
+            saturation: 9,
             tone: .sepia,
             lights: 0,
             darks: 0,
@@ -309,7 +309,7 @@ struct LabDirectorTests {
         #expect(updated.red == 60)
         #expect(updated.brightness == 120)
         #expect(updated.contrast == 110)
-        #expect(updated.saturation == 5)
+        #expect(updated.saturation == 10)
         #expect(updated.whites == 500)
         #expect(updated.blacks == -500)
         #expect(updated.shadowGreen == 25)

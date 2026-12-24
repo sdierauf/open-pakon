@@ -83,10 +83,10 @@ struct ShortcutContractTests {
         #expect(AdjustShortcut.applyKey("Q", to: &edit) && edit.adjust.red == 500)
         edit.adjust.red = -480
         #expect(AdjustShortcut.applyKey("A", to: &edit) && edit.adjust.red == -500)
-        edit.adjust.saturation = -4
-        #expect(AdjustShortcut.applyKey("H", to: &edit) && edit.adjust.saturation == -5)
-        edit.adjust.saturation = 4
-        #expect(AdjustShortcut.applyKey("Y", to: &edit) && edit.adjust.saturation == 5)
+        edit.adjust.saturation = -9
+        #expect(AdjustShortcut.applyKey("H", to: &edit) && edit.adjust.saturation == -10)
+        edit.adjust.saturation = 9
+        #expect(AdjustShortcut.applyKey("Y", to: &edit) && edit.adjust.saturation == 10)
     }
 
     @Test("AdjustView.gridLayout gives panoramic 2.7:1 rolls fewer columns and larger tile area than 4x4/square")

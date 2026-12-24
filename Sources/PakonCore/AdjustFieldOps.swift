@@ -11,7 +11,7 @@ public enum AdjustFieldOps {
              .density, .lights, .darks, .whites, .blacks, .contrast:
             return -500...500
         case .saturation:
-            return -5...5
+            return Adjust.saturationRange
         case .clahe:
             return 0...100
         case .sharpness:

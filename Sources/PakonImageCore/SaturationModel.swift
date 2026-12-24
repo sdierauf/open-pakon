@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import PakonImageContracts
 
 /// Perceptual color triplet in Björn Ottosson's Oklab space (`L` in `[0, 1]`, `a`/`b` roughly `[-0.4, 0.4]`).
 public struct OklabTriplet: Equatable, Hashable, Sendable {
@@ -235,13 +236,26 @@ public enum SaturationModel {
     /// - `ICC.adjustedTable` for non-RPD profiles (e.g. `romm.pf` Slides)
     /// - `Oklab.applyVibrancePunch` (AutoGrade `ClosedLoopSolver` predictor)
     @inline(__always)
+    private static func clampSaturation(_ rawSat: Int32) -> Int32 {
+        min(max(rawSat, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
+    }
+
+    /// Smooth desaturation scale for `s < 0` on `-10...-1`: preserves the familiar `-1...-4`
+    /// gentle steps (`-3 ≈ 0.52`) while smoothly reaching exact monochrome (`0.0`) at `-10`.
+    @inline(__always)
+    private static func negativeChromaScale(_ s: Int32) -> Float {
+        let t = min(max(Float(-s) / Float(-Adjust.saturationRange.lowerBound), 0.0), 1.0)
+        return t >= 1.0 ? 0.0 : powf(1.0 - t, 1.85)
+    }
+
+    @inline(__always)
     public static func applyOklabPunch(
         _ lab: OklabTriplet,
         saturation rawSat: Int32,
         externalSkinWeight: Float = 0.0,
         applyGamutKnee: Bool = true
     ) -> OklabTriplet {
-        let s = min(max(rawSat, -5), 5)
+        let s = clampSaturation(rawSat)
         guard s != 0 else { return lab }
         let c = hypotf(lab.a, lab.b)
         guard c > 0.002 else { return lab }
@@ -263,7 +277,7 @@ public enum SaturationModel {
             let dC = max(0.0, reinedChroma - c)
             // RA-4 subtractive dye-density darkening (attenuated slightly on skin to keep portraits luminous).
             let lMask = smoothstepRange(0.22, 0.56, lab.L) * (1.0 - smoothstepRange(0.72, 0.97, lab.L))
-            let targetL = min(max(lab.L - dC * 0.24 * lMask * (1.0 - 0.30 * skinW), 0.0), 1.0)
+            let targetL = min(max(lab.L - min(0.11, dC * 0.24 * lMask * (1.0 - 0.30 * skinW)), 0.0), 1.0)
 
             if applyGamutKnee {
                 return scaleOklabChromaGamutSafe(
@@ -276,7 +290,7 @@ public enum SaturationModel {
             }
             return OklabTriplet(L: targetL, a: lab.a * targetGain, b: lab.b * targetGain)
         } else {
-            let scale = max(0.0, 1.0 + Float(s) * 0.16)
+            let scale = negativeChromaScale(s)
             return OklabTriplet(L: lab.L, a: lab.a * scale, b: lab.b * scale)
         }
     }
@@ -292,7 +306,7 @@ public enum SaturationModel {
         baseOk: OklabTriplet,
         saturation rawSat: Int32
     ) -> (Float, Float, Float) {
-        let s = min(max(rawSat, -5), 5)
+        let s = clampSaturation(rawSat)
         guard s != 0 else { return rpd01 }
 
         let mean = (rpd01.0 + rpd01.1 + rpd01.2) * (1.0 / 3.0)
@@ -332,7 +346,7 @@ public enum SaturationModel {
                 kEff = min(kBase, max(1.0, kMax))
             }
         } else {
-            kEff = max(0.0, 1.0 + Float(s) * 0.16)
+            kEff = negativeChromaScale(s)
         }
 
         return (
@@ -349,7 +363,7 @@ public enum SaturationModel {
     ///    sRGB channel clipping and hue bends on saturated skies, reds, and golds) plus equalized
     ///    Fitzpatrick I–VI skin damping and soft skin chroma ceiling.
     /// 3. For negative saturation (`s < 0`), blends RPD dye desaturation with Oklab constant-hue
-    ///    desaturation so deep cobalt blues never drift purple when desaturated.
+    ///    desaturation so deep cobalt blues never drift purple when desaturated (reaching pure mono at -10).
     @inline(__always)
     public static func applyHybridRpdNode(
         rpd01: (Float, Float, Float),
@@ -357,7 +371,7 @@ public enum SaturationModel {
         baseTable: Table3D,
         saturation rawSat: Int32
     ) -> SIMD3<Float> {
-        let s = min(max(rawSat, -5), 5)
+        let s = clampSaturation(rawSat)
         let baseVec = SIMD3<Float>(baseSrgb.0, baseSrgb.1, baseSrgb.2)
         guard s != 0 else { return baseVec }
 
@@ -374,7 +388,11 @@ public enum SaturationModel {
 
         if s < 0 {
             // Preserve Oklab hue strictly during desaturation while keeping the dye's subtle L trajectory.
-            let scale = max(0.0, 1.0 + Float(s) * 0.16)
+            let scale = negativeChromaScale(s)
+            if scale <= 1e-6 {
+                let targetL = min(max(0.5 * baseOk.L + 0.5 * dyeOk.L, 0.0), 1.0)
+                return linearToSrgb(oklabToLinear(OklabTriplet(L: targetL, a: 0.0, b: 0.0)))
+            }
             let dyeRatio = min(max(dyeOk.chroma / c0, 0.0), 1.0)
             let effScale = 0.65 * scale + 0.35 * dyeRatio
             let targetL = min(max(0.5 * baseOk.L + 0.5 * dyeOk.L, 0.0), 1.0)
@@ -410,7 +428,8 @@ public enum SaturationModel {
         let rawDyeDeltaL = min(0.0, dyeOk.L - baseOk.L)
         let floorDarken = -max(0.0, reinedChroma - c0) * 0.22 * lMask
         let chosenDeltaL = (inGamutWeight * rawDyeDeltaL + (1.0 - inGamutWeight) * min(rawDyeDeltaL, floorDarken))
-        let clampedDeltaL = max(-0.080 * (step / 5.0 + 0.4), chosenDeltaL) * (1.0 - 0.38 * skinW)
+        let maxDarken = -min(0.125, 0.032 + 0.011 * step)
+        let clampedDeltaL = max(maxDarken, chosenDeltaL) * (1.0 - 0.38 * skinW)
         let targetL = min(max(baseOk.L + clampedDeltaL, 0.0), 1.0)
 
         // Hue: keep rpd.pf's natural dye hue well inside gamut on non-skin colors (subtle filmic character),

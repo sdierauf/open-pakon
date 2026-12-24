@@ -106,7 +106,7 @@ struct CoreModernizationTests {
         var b = FrameEdit()
         #expect(AdjustFieldOps.changedFields(from: a, to: b).isEmpty)
         AdjustFieldOps.nudge(.saturation, by: 99, in: &b)
-        #expect(b.adjust.saturation == 5)
+        #expect(b.adjust.saturation == 10)
         AdjustFieldOps.nudge(.whites, by: -999, in: &b)
         #expect(b.adjust.whites == -500)
         AdjustFieldOps.nudge(.sharpness, by: -999, in: &b)

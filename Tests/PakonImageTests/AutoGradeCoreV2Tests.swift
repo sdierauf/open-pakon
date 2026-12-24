@@ -315,7 +315,7 @@ import PakonImage
         #expect(wbOnly.highlightRed == 0 && wbOnly.shadowRed == 0 && wbOnly.saturation == 0)
         #expect(wbOnly.red + wbOnly.green + wbOnly.blue == 0)
 
-        // TasteBias (all 16 fields incl. whitesOffset & blacksOffset) + hard clamps (-500...500, sat -5...5)
+        // TasteBias (all 16 fields incl. whitesOffset & blacksOffset) + hard clamps (-500...500, sat -10...10)
         let bias = AutoGrade.TasteBias(
             redOffset: 25, greenOffset: -10, blueOffset: -15,
             brightnessOffset: 15, contrastOffset: 20, saturationOffset: 2,
@@ -336,12 +336,12 @@ import PakonImage
         #expect(biased.shadowRed + biased.shadowGreen + biased.shadowBlue == 0)
 
         let extreme = ClosedLoopSolver.applyTasteBiasAndClamp(
-            AutoGrade.Result(brightness: 490, saturation: 5, whites: 490, blacks: -490),
+            AutoGrade.Result(brightness: 490, saturation: 8, whites: 490, blacks: -490),
             bias: AutoGrade.TasteBias(brightnessOffset: 200, saturationOffset: 10, whitesOffset: 200, blacksOffset: -200),
             scope: .all,
             isGrey: false
         )
-        #expect(extreme.brightness == 500 && extreme.whites == 500 && extreme.blacks == -500 && extreme.saturation == 5)
+        #expect(extreme.brightness == 500 && extreme.whites == 500 && extreme.blacks == -500 && extreme.saturation == 10)
 
         // Skin mask protection
         let skinImg = Self.makeImage(width: 64, height: 64) { x, y in

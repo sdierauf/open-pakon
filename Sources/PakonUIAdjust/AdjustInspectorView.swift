@@ -325,7 +325,7 @@ extension AdjustView {
                                 title: "SATURATION",
                                 shortcut: "h/y",
                                 field: .saturation,
-                                range: -5...5,
+                                range: -10...10,
                                 step: 1,
                                 scaleToInternal: 1,
                                 nudgeInternalDelta: 1,

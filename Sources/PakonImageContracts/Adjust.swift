@@ -64,6 +64,8 @@ public struct ZoneAdjust: Equatable, Sendable {
 }
 
 public struct Adjust: Codable, Hashable, Sendable {
+    public static let saturationRange: ClosedRange<Int32> = -10...10
+
     public var red: Int32
     public var green: Int32
     public var blue: Int32
@@ -171,7 +173,7 @@ public struct Adjust: Codable, Hashable, Sendable {
             contrast: c(contrast),
             sharpness: c(sharpness),
             clahe: min(max(clahe, 0), 100),
-            saturation: min(max(saturation, -5), 5),
+            saturation: min(max(saturation, Self.saturationRange.lowerBound), Self.saturationRange.upperBound),
             tone: tone,
             lights: c(lights),
             darks: c(darks),

@@ -2473,6 +2473,6 @@ extension RollManager {
     }
 
     private nonisolated static func clampSat(_ v: Int32) -> Int32 {
-        min(max(v, -5), 5)
+        min(max(v, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
     }
 }

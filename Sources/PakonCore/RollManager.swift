@@ -1380,7 +1380,7 @@ public final class RollManager: ObservableObject {
             next.adjust.blue = min(max(grade.blue, -500), 500)
             next.adjust.brightness = min(max(grade.brightness, -500), 500)
             next.adjust.contrast = min(max(grade.contrast, -500), 500)
-            next.adjust.saturation = min(max(grade.saturation, -5), 5)
+            next.adjust.saturation = min(max(grade.saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
             next.adjust.lights = min(max(grade.lights, -500), 500)
             next.adjust.darks = min(max(grade.darks, -500), 500)
             next.adjust.whites = min(max(grade.whites, -500), 500)

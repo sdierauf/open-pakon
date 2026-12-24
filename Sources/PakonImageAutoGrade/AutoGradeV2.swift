@@ -228,9 +228,11 @@ extension AutoGrade {
                         fold(tb.shadowRedOffset, tb.shadowGreenOffset, tb.shadowBlueOffset, scale: 1860.0, base: 0.0467, into: &targetShAB)
                     }
                     if !effectiveGrey && (scope == .all || scope == .colorOnly) && tb.saturationOffset != 0 {
-                        let shifted = min(max(Int32((Double(prefSat) + tb.saturationOffset).rounded()), -5), 5)
-                        prefSat = shifted; minSat = max(-5, min(minSat, shifted))
-                        maxSat = tb.saturationOffset < 0 ? max(-5, min(maxSat, shifted)) : min(5, max(maxSat, shifted))
+                        let satLo = Adjust.saturationRange.lowerBound
+                        let satHi = Adjust.saturationRange.upperBound
+                        let shifted = min(max(Int32((Double(prefSat) + tb.saturationOffset).rounded()), satLo), satHi)
+                        prefSat = shifted; minSat = max(satLo, min(minSat, shifted))
+                        maxSat = tb.saturationOffset < 0 ? max(satLo, min(maxSat, shifted)) : min(satHi, max(maxSat, shifted))
                         baseC85 = min(max(baseC85 + Float(tb.saturationOffset * 0.025), 0.02), 0.32)
                     }
                 }

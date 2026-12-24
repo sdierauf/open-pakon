@@ -502,7 +502,7 @@ public enum ClosedLoopSolver {
                 r.lights = clamp500(Double(r.lights) + b.lightsOffset); r.darks = clamp500(Double(r.darks) + b.darksOffset)
                 r.whites = clamp500(Double(r.whites) + b.whitesOffset); r.blacks = clamp500(Double(r.blacks) + b.blacksOffset)
             }
-            if a.sat { r.saturation = min(max(Int32((Double(r.saturation) + b.saturationOffset).rounded()), -5), 5) }
+            if a.sat { r.saturation = min(max(Int32((Double(r.saturation) + b.saturationOffset).rounded()), Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound) }
             if a.cross {
                 (r.highlightRed, r.highlightGreen, r.highlightBlue) = centeredZeroSum(Double(r.highlightRed) + b.highlightRedOffset, Double(r.highlightGreen) + b.highlightGreenOffset, Double(r.highlightBlue) + b.highlightBlueOffset)
                 (r.shadowRed, r.shadowGreen, r.shadowBlue) = centeredZeroSum(Double(r.shadowRed) + b.shadowRedOffset, Double(r.shadowGreen) + b.shadowGreenOffset, Double(r.shadowBlue) + b.shadowBlueOffset)
@@ -519,7 +519,7 @@ public enum ClosedLoopSolver {
         return AutoGrade.Result(
             red: a.wb ? c(i.red) : 0, green: a.wb ? c(i.green) : 0, blue: a.wb ? c(i.blue) : 0,
             brightness: a.tone ? c(i.brightness) : 0, contrast: a.tone ? c(i.contrast) : 0,
-            saturation: a.sat ? min(max(i.saturation, -5), 5) : 0,
+            saturation: a.sat ? min(max(i.saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound) : 0,
             lights: a.tone ? c(i.lights) : 0, darks: a.tone ? c(i.darks) : 0,
             whites: a.tone ? c(i.whites) : 0, blacks: a.tone ? c(i.blacks) : 0,
             highlightRed: a.cross ? c(i.highlightRed) : 0, highlightGreen: a.cross ? c(i.highlightGreen) : 0, highlightBlue: a.cross ? c(i.highlightBlue) : 0,
@@ -532,7 +532,7 @@ public enum ClosedLoopSolver {
     private static func selectOptimalSaturation(
         samples: [SamplePixel], baseAdjust: Adjust, target: TargetSpec, range: ClosedRange<Int32>
     ) -> Int32 {
-        let lo = max(-5, min(range.lowerBound, range.upperBound)), hi = min(5, max(range.lowerBound, range.upperBound))
+        let lo = max(Adjust.saturationRange.lowerBound, min(range.lowerBound, range.upperBound)), hi = min(Adjust.saturationRange.upperBound, max(range.lowerBound, range.upperBound))
         let pref = min(max(target.preferredSaturation, lo), hi)
         guard !samples.isEmpty else { return pref }
         var nonSkyCount = 0
