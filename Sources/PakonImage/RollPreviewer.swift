@@ -276,23 +276,54 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             return hit
         }
 
-        let postKey = PostNraKey(
-            index: i,
-            r0: crop.r0,
-            c0: crop.c0,
-            r1: crop.r1,
-            c1: crop.c1,
-            useNra: renderer.nra != nil,
-            isBig: isBig,
-            useICE: effectiveICE
-        )
-        lock.lock()
-        let cachedBase = postNraCache.get(postKey)
-        lock.unlock()
+        let pfdEntry: (rpd: [Float], rows: Int, cols: Int)
+        if renderer.nra != nil {
+            let postKey = PostNraKey(
+                index: i,
+                r0: crop.r0,
+                c0: crop.c0,
+                r1: crop.r1,
+                c1: crop.c1,
+                useNra: true,
+                isBig: isBig,
+                useICE: effectiveICE
+            )
+            lock.lock()
+            let cachedBase = postNraCache.get(postKey)
+            lock.unlock()
 
-        let entry: (base: [UInt16], rows: Int, cols: Int)
-        if let hit = cachedBase {
-            entry = hit
+            let entry: (base: [UInt16], rows: Int, cols: Int)
+            if let hit = cachedBase {
+                entry = hit
+            } else {
+                let part: ImageU16
+                if effectiveICE {
+                    let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
+                    part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
+                } else {
+                    part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
+                }
+                let oem = renderer.oem!
+                let base = Colour.computePostNraBase(
+                    rgb: part,
+                    matrix: oem.negMatrix,
+                    lut: oem.lut,
+                    nra: renderer.nra,
+                    preferGPU: renderer.preferGPU
+                )
+                entry = (base: base, rows: part.rows, cols: part.cols)
+                let cost = entry.base.count * MemoryLayout<UInt16>.stride
+                lock.lock()
+                postNraCache.put(postKey, entry, cost: cost)
+                lock.unlock()
+            }
+            let rpd = renderer.computePostPfdBase(
+                frameIndex: i,
+                base: entry.base,
+                rows: entry.rows,
+                cols: entry.cols
+            )
+            pfdEntry = (rpd: rpd, rows: entry.rows, cols: entry.cols)
         } else {
             let part: ImageU16
             if effectiveICE {
@@ -301,28 +332,10 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             } else {
                 part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
             }
-            let oem = renderer.oem!
-            let base = Colour.computePostNraBase(
-                rgb: part,
-                matrix: oem.negMatrix,
-                lut: oem.lut,
-                nra: renderer.nra,
-                preferGPU: renderer.preferGPU
-            )
-            entry = (base: base, rows: part.rows, cols: part.cols)
-            let cost = entry.base.count * MemoryLayout<UInt16>.stride
-            lock.lock()
-            postNraCache.put(postKey, entry, cost: cost)
-            lock.unlock()
+            let rpd = renderer.computePostPfdBase(frameIndex: i, rgb: part)
+            pfdEntry = (rpd: rpd, rows: part.rows, cols: part.cols)
         }
-        let rpd = renderer.computePostPfdBase(
-            frameIndex: i,
-            base: entry.base,
-            rows: entry.rows,
-            cols: entry.cols
-        )
-        let pfdEntry = (rpd: rpd, rows: entry.rows, cols: entry.cols)
-        let pfdCost = rpd.count * MemoryLayout<Float>.stride
+        let pfdCost = pfdEntry.rpd.count * MemoryLayout<Float>.stride
         lock.lock()
         postPfdCache.put(pfdKey, pfdEntry, cost: pfdCost)
         lock.unlock()

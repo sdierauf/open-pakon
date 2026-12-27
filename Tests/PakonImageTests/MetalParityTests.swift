@@ -76,6 +76,10 @@ struct MetalParityTests {
     func uniformLayoutParity() throws {
         #expect(MemoryLayout<MetalEngine.UnsharpLutUniforms>.stride == 32)
         #expect(MemoryLayout<MetalEngine.ClaheUniforms>.stride == 16)
+        #expect(MemoryLayout<MetalEngine.FilmDimUniforms>.stride == 16)
+        #expect(MemoryLayout<MetalEngine.FilmRlUniforms>.stride == 32)
+        #expect(MemoryLayout<MetalEngine.FilmPyrDimUniforms>.stride == 16)
+        #expect(MemoryLayout<MetalEngine.FilmLapUniforms>.stride == 32)
         let shadersURL = TestFixtures.repoRoot.appendingPathComponent("Sources/PakonImageMetal/MetalShaders.swift")
         let src = try String(contentsOf: shadersURL, encoding: .utf8)
         for structName in [
@@ -90,6 +94,10 @@ struct MetalParityTests {
             "IceDimUniforms",
             "IceRebuildUniforms",
             "ClaheUniforms",
+            "FilmDimUniforms",
+            "FilmRlUniforms",
+            "FilmPyrDimUniforms",
+            "FilmLapUniforms",
         ] {
             #expect(src.contains("struct \(structName)"), "Missing MSL struct \(structName)")
         }

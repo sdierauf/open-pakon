@@ -307,6 +307,7 @@ final class RollRenderer {
         guard let o = oem else { return nil }
         var a = adj ?? Adjust()
         a.contrast = 0
+        a.sharpness = 0
         return Colour.rpdField(rgb: part, matrix: o.negMatrix, lut: o.lut, scpF: scpSmooth, bal: balanceOf(frameIndex: i), adj: a.cleaned)
     }
 
@@ -374,13 +375,37 @@ final class RollRenderer {
         }
     }
 
+    /// Returns a copy of `adj` with post-LUT fields (`sharpness`, `clahe`, `shadowToe`) cleared
+    /// so pre-LUT OEM/Slide/PSI24 stages do not run legacy 3x3 USM and default post-only edits
+    /// hit fast `adj == nil` render paths.
+    private static func preLutAdjust(_ adj: Adjust?) -> Adjust? {
+        guard var a = adj else { return nil }
+        a.sharpness = 0
+        a.clahe = 0
+        a.shadowToe = nil
+        return a.cleaned
+    }
+
+    /// Applies post-LUT Balanced Film Sharpness (RL deconv + edge-masked dye-cloud chroma)
+    /// followed by halo-free Fast Local Laplacian local contrast.
+    private func applyFilmPostProcess(_ img: inout ImageU16, cleanedAdj: Adjust?, isGrey: Bool) {
+        if let sharp = cleanedAdj?.sharpAmount, sharp > 0 {
+            FilmSharpness.apply(&img, amount: sharp, isGrey: isGrey, preferGPU: preferGPU)
+        }
+        if let lc = cleanedAdj?.claheStrength, lc > 0 {
+            LocalLaplacian.apply(&img, sliderStrength: lc, preferGPU: preferGPU)
+        }
+    }
+
     func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind, needU8: Bool = true) throws -> (Picture16, ImageU8) {
         let cleanedAdj = adj?.cleaned
+        let preLutAdj = Self.preLutAdjust(cleanedAdj)
+        let isToned = (cleanedAdj?.tone ?? .none) != .none
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
         if film == .slide {
             var out: ImageU16
             if let sp = slide {
-                if let a = cleanedAdj {
+                if let a = preLutAdj {
                     let rommProfile = profilesDir.appendingPathComponent("romm.pf")
                     let tbl = (a.saturation != 0 || a.tone != .none)
                         ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
@@ -392,9 +417,7 @@ final class RollRenderer {
             } else {
                 out = part
             }
-            if let cs = cleanedAdj?.claheStrength, cs > 0 {
-                CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
-            }
+            applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: isToned)
             Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
@@ -437,9 +460,7 @@ final class RollRenderer {
                     let tbl = try srgbTableFor(adj: a)
                     ICC.applySrgbTable(&pos, table: tbl, preferGPU: preferGPU)
                 }
-                if a.claheStrength > 0 {
-                    CLAHE.apply(&pos, strength: a.claheStrength, preferGPU: preferGPU)
-                }
+                applyFilmPostProcess(&pos, cleanedAdj: a, isGrey: grey || isToned)
                 Self.applyShadowToe(film.isNegative && !film.isGrey ? a.shadowToe : nil, to: &pos)
             }
             let keepColour = (cleanedAdj?.tone ?? .none) != .none
@@ -461,7 +482,7 @@ final class RollRenderer {
         }
 
         if engine == .psi24 && !grey {
-            let f = field(frameIndex: i, part: part, adj: cleanedAdj) ?? []
+            let f = field(frameIndex: i, part: part, adj: preLutAdj) ?? []
             let w = part.cols, h = part.rows
             let opts = HqOptions(lossModel: true, noiseFilter: ebpNoise)
             var img: ImageU16
@@ -470,7 +491,7 @@ final class RollRenderer {
             } else {
                 let decisionAdj = Self.psi24DecisionAdjust(cleanedAdj)
                 let df: [Float]
-                if decisionAdj == cleanedAdj {
+                if decisionAdj == preLutAdj {
                     df = f
                 } else {
                     df = field(frameIndex: i, part: part, adj: decisionAdj) ?? f
@@ -507,9 +528,7 @@ final class RollRenderer {
                 let tbl = try srgbTableFor(adj: a)
                 ICC.applySrgbTable(&img, table: tbl, preferGPU: preferGPU)
             }
-            if let cs = cleanedAdj?.claheStrength, cs > 0 {
-                CLAHE.apply(&img, strength: cs, preferGPU: preferGPU)
-            }
+            applyFilmPostProcess(&img, cleanedAdj: cleanedAdj, isGrey: isToned)
             Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &img)
             if blackPoint {
                 Output.autoBlackPointWithin(&img, inset: measureInset)
@@ -537,11 +556,28 @@ final class RollRenderer {
             falloff: falloff,
             tone: toneOf(frameIndex: i),
             nra: nra,
-            adj: cleanedAdj,
+            adj: preLutAdj,
             grey: grey,
             preferGPU: preferGPU
         )
         return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8)
+    }
+
+    func computePostPfdBase(
+        frameIndex i: Int,
+        rgb: ImageU16
+    ) -> [Float] {
+        guard let o = oem else { return [] }
+        return Colour.computePostPfdBase(
+            rgb: rgb,
+            matrix: o.negMatrix,
+            lut: o.lut,
+            scpU: scpLuts,
+            bal: balanceOf(frameIndex: i),
+            falloff: falloff,
+            tone: toneOf(frameIndex: i),
+            preferGPU: preferGPU
+        )
     }
 
     func computePostPfdBase(
@@ -570,6 +606,7 @@ final class RollRenderer {
         needU8: Bool = true
     ) throws -> (Picture16, ImageU8) {
         let cleanedAdj = adj?.cleaned
+        let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
         guard let o = oem else {
             return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
@@ -585,7 +622,7 @@ final class RollRenderer {
             rows: rows,
             cols: cols,
             table: tbl,
-            adj: cleanedAdj,
+            adj: preLutAdj,
             grey: grey,
             preferGPU: preferGPU
         )
@@ -602,6 +639,7 @@ final class RollRenderer {
         needU8: Bool = true
     ) throws -> (Picture16, ImageU8) {
         let cleanedAdj = adj?.cleaned
+        let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
         guard let o = oem else {
             return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
@@ -621,7 +659,7 @@ final class RollRenderer {
             bal: balanceOf(frameIndex: i),
             falloff: falloff,
             tone: toneOf(frameIndex: i),
-            adj: cleanedAdj,
+            adj: preLutAdj,
             grey: grey,
             preferGPU: preferGPU
         )
@@ -630,12 +668,11 @@ final class RollRenderer {
 
     private func finishOemRender(_ initialOut: ImageU16, cleanedAdj: Adjust?, film: FilmKind, needU8: Bool) -> (Picture16, ImageU8) {
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
+        let isToned = (cleanedAdj?.tone ?? .none) != Tone.none
         var out = initialOut
         if psi3Ebp && !grey {
             _ = EBP.applyToSrgb16(&out, gamma: .auto(cap: PSI24.gammaCap))
-            if let cs = cleanedAdj?.claheStrength, cs > 0 {
-                CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
-            }
+            applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: isToned)
             Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
@@ -645,13 +682,10 @@ final class RollRenderer {
             }
             return (.rgb(out), emptyU8)
         }
-        if let cs = cleanedAdj?.claheStrength, cs > 0 {
-            CLAHE.apply(&out, strength: cs, preferGPU: preferGPU)
-        }
+        applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: grey || isToned)
         Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
-        let keepColour = (cleanedAdj?.tone ?? .none) != Tone.none
         let pic: Picture16
-        if grey && !keepColour {
+        if grey && !isToned {
             var g = Colour.toGrey(out)
             if blackPoint {
                 Output.autoBlackPointWithin(&g, inset: measureInset)

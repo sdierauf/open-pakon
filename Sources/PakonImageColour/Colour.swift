@@ -420,8 +420,8 @@ extension Colour {
         let fallField = falloff?.field(width: w, height: h)
         let contrast = adj?.contrastSlope ?? 0
         let off = adj?.offsets
-        let hasOff = off != nil
         let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let hasOff = off0 != 0 || off1 != 0 || off2 != 0
         let zone = adj?.zoneAdjust ?? .zero
         let sharp = adj?.sharpAmount ?? 0
         let fm = FastMatrix3x10(matrix)
@@ -824,6 +824,126 @@ extension Colour {
         return base
     }
 
+    /// Computes the adjustment-invariant RPD base directly from raw sensor RGB when NRA is disabled,
+    /// preserving full unrounded Float precision after matrix evaluation to match `renderOemScp`.
+    public static func computePostPfdBase(
+        rgb: ImageU16,
+        matrix: Matrix3x10,
+        lut: [Float],
+        scpF: [[Float]]? = nil,
+        scpU: [[UInt16]]? = nil,
+        bal: Balance? = nil,
+        falloff: Falloff? = nil,
+        tone: ToneScale? = nil,
+        preferGPU: Bool = true
+    ) -> [Float] {
+        let h = rgb.rows, w = rgb.cols
+        let n3 = h * w * 3
+        guard h > 0, w > 0, rgb.channels == 3, rgb.data.count == n3 else { return [] }
+        let fm = FastMatrix3x10(matrix)
+        let fallField = falloff?.field(width: w, height: h)
+
+        let bakedScp = bakeScpAndBal(scpF: scpF, scpU: scpU, bal: bal)
+        let hasBakedScp = bakedScp != nil
+        let hasBalOnly = !hasBakedScp && bal != nil
+        let balG0 = bal?.gain[0] ?? 1, balG1 = bal?.gain[1] ?? 1, balG2 = bal?.gain[2] ?? 1
+        let balO0 = bal?.offset[0] ?? 0, balO1 = bal?.offset[1] ?? 0, balO2 = bal?.offset[2] ?? 0
+
+        let pointTone: [Float]? = if case .point(let t) = tone { t } else { nil }
+        let deferTone: Bool
+        switch tone {
+        case .citras, .ast, .pfd: deferTone = true
+        default: deferTone = false
+        }
+
+        var rpdBuf: [Float]
+        if deferTone && preferGPU && w * h >= 500_000,
+           let metal = MetalEngine.shared,
+           let front = metal.renderRpdFrontHalf(
+               rgb: rgb,
+               matrix: matrix,
+               lut: lut,
+               bakedScp: bakedScp,
+               bal: bal,
+               fallField: fallField,
+               nraSigma: nil
+           ) {
+            rpdBuf = front
+        } else {
+            let fallMax = fallField?.maxVal ?? 4095
+            let fallCx = fallField?.cx ?? 0
+            let fallCy = fallField?.cy ?? 0
+            let fallMaxIdx = (fallField?.byRadius.count ?? 1) - 1
+
+            rpdBuf = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
+                rgb.data.withUnsafeBufferPointer { srcBuf in
+                    lut.withUnsafeBufferPointer { lutBuf in
+                        let scp0Arr = bakedScp?[0] ?? []
+                        let scp1Arr = bakedScp?[1] ?? []
+                        let scp2Arr = bakedScp?[2] ?? []
+                        let fallArr = fallField?.byRadius ?? []
+                        let toneArr = (!deferTone ? pointTone : nil) ?? []
+                        scp0Arr.withUnsafeBufferPointer { s0B in
+                            scp1Arr.withUnsafeBufferPointer { s1B in
+                                scp2Arr.withUnsafeBufferPointer { s2B in
+                                    fallArr.withUnsafeBufferPointer { fB in
+                                        toneArr.withUnsafeBufferPointer { tB in
+                                            guard let src = srcBuf.baseAddress,
+                                                  let lutPtr = lutBuf.baseAddress,
+                                                  let dst = dstBuf.baseAddress else { return }
+                                            let s0Ptr = hasBakedScp ? s0B.baseAddress : nil
+                                            let s1Ptr = hasBakedScp ? s1B.baseAddress : nil
+                                            let s2Ptr = hasBakedScp ? s2B.baseAddress : nil
+                                            let fallPtr = fallField != nil ? fB.baseAddress : nil
+                                            let tonePtr = (!deferTone && pointTone != nil) ? tB.baseAddress : nil
+                                            parallelRows(h) { y in
+                                                let rOff = y * w * 3
+                                                let dy = Float(y - fallCy)
+                                                let dy2 = dy * dy
+                                                for x in 0..<w {
+                                                    let p = rOff + x * 3
+                                                    let bVal = fm.eval(
+                                                        densityLutFast(src[p], lutPtr),
+                                                        densityLutFast(src[p + 1], lutPtr),
+                                                        densityLutFast(src[p + 2], lutPtr)
+                                                    )
+                                                    let fVal: Float = fallPtr != nil ? fallField!.atFast(ptr: fallPtr!, maxIdx: fallMaxIdx, dx: Float(x - fallCx), dy2: dy2) : 0
+                                                    let v = applyAfterFast(
+                                                        bVal,
+                                                        hasBakedScp: hasBakedScp, scp0: s0Ptr, scp1: s1Ptr, scp2: s2Ptr,
+                                                        hasBalOnly: hasBalOnly, balG0: balG0, balG1: balG1, balG2: balG2, balO0: balO0, balO1: balO1, balO2: balO2,
+                                                        fallVal: fVal, fallMax: fallMax,
+                                                        tonePtr: tonePtr,
+                                                        contrast: 0, hasOff: false, off0: 0, off1: 0, off2: 0,
+                                                        zone: .zero
+                                                    )
+                                                    dst[p] = v.0
+                                                    dst[p + 1] = v.1
+                                                    dst[p + 2] = v.2
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                initializedCount = n3
+            }
+        }
+
+        if deferTone {
+            switch tone {
+            case .citras(let t): citrasTone(&rpdBuf, width: w, height: h, tone: t)
+            case .ast(let t): astTone(&rpdBuf, width: w, height: h, tone: t)
+            case .pfd(let t): pfdTone(&rpdBuf, width: w, height: h, tone: t)
+            default: break
+            }
+        }
+        return rpdBuf
+    }
+
     /// Computes the adjustment-invariant RPD base after SCP, balance, falloff, and tone scale
     /// (including deferred CITRAS/AST/PFD tone passes).
     /// Caching this allows interactive slider drags to skip SCP/balance/falloff/PFD completely.
@@ -934,8 +1054,8 @@ extension Colour {
         guard h > 0, w > 0, postPfd.count == n3 else { return ImageU16(rows: h, cols: w, channels: 3) }
         let contrast = adj?.contrastSlope ?? 0
         let off = adj?.offsets
-        let hasOff = off != nil
         let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let hasOff = off0 != 0 || off1 != 0 || off2 != 0
         let zone = adj?.zoneAdjust ?? .zero
         let sharp = adj?.sharpAmount ?? 0
 
@@ -1104,8 +1224,8 @@ extension Colour {
         if h == 0 || w == 0 { return [] }
         let contrast = adj?.contrastSlope ?? 0
         let off = adj?.offsets
-        let hasOff = off != nil
         let off0 = off?.0 ?? 0, off1 = off?.1 ?? 0, off2 = off?.2 ?? 0
+        let hasOff = off0 != 0 || off1 != 0 || off2 != 0
         let zone = adj?.zoneAdjust ?? .zero
         let sharp = adj?.sharpAmount ?? 0
         let fm = FastMatrix3x10(matrix)

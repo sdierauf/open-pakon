@@ -1736,5 +1736,557 @@ extension MetalEngine {
         rgb[p + 1u] = ushort(clamp(claheLinToSrgb(linOut.y) * 65535.0f + 0.5f, 0.0f, 65535.0f));
         rgb[p + 2u] = ushort(clamp(claheLinToSrgb(linOut.z) * 65535.0f + 0.5f, 0.0f, 65535.0f));
     }
+
+    // MARK: - Balanced Film Sharpness (RL Deconv + Dye-Cloud Chroma) & Fast Local Laplacian
+
+    struct FilmDimUniforms {
+        uint w;
+        uint h;
+        uint radius;
+        uint pad0;
+    };
+
+    struct FilmRlUniforms {
+        uint w;
+        uint h;
+        float damping;
+        float thr2;
+        float maxOver;
+        float chromaAmt;
+        float maxOverC;
+        float pad0;
+    };
+
+    struct FilmPyrDimUniforms {
+        uint sw;
+        uint sh;
+        uint dw;
+        uint dh;
+    };
+
+    struct FilmLapUniforms {
+        uint w;
+        uint h;
+        uint k;
+        uint numLevels;
+        float strength;
+        float invTwoSigmaR2;
+        float fineWeight;
+        float gk;
+    };
+
+    inline float filmSmoothstep(float e0, float e1, float x) {
+        float denom = e1 - e0;
+        if (fabs(denom) <= 1e-12f) return x >= e1 ? 1.0f : 0.0f;
+        float t = clamp((x - e0) / denom, 0.0f, 1.0f);
+        return t * t * (3.0f - 2.0f * t);
+    }
+
+    inline float3 filmLinearSrgbToOklab(float3 rgb) {
+        float l = 0.4122214708f * rgb.x + 0.5363325363f * rgb.y + 0.0514459929f * rgb.z;
+        float m = 0.2119034982f * rgb.x + 0.6806995451f * rgb.y + 0.1073969566f * rgb.z;
+        float s = 0.0883024619f * rgb.x + 0.2817188376f * rgb.y + 0.6299787005f * rgb.z;
+        float l_ = (l > 0.0f) ? pow(l, 1.0f / 3.0f) : 0.0f;
+        float m_ = (m > 0.0f) ? pow(m, 1.0f / 3.0f) : 0.0f;
+        float s_ = (s > 0.0f) ? pow(s, 1.0f / 3.0f) : 0.0f;
+        return float3(
+            0.2104542553f * l_ + 0.7936177850f * m_ - 0.0040720468f * s_,
+            1.9779984951f * l_ - 2.4285922050f * m_ + 0.4505937099f * s_,
+            0.0259040371f * l_ + 0.7827717662f * m_ - 0.8086757660f * s_
+        );
+    }
+
+    inline float4 filmEvalOklabLinear(float Lc, float a, float b) {
+        float l_ = Lc + 0.3963377774f * a + 0.2158037573f * b;
+        float m_ = Lc - 0.1055613458f * a - 0.0638541728f * b;
+        float s_ = Lc - 0.0894841775f * a - 1.2914855480f * b;
+        float l = l_ * l_ * l_;
+        float m = m_ * m_ * m_;
+        float s = s_ * s_ * s_;
+        float r  = +4.0767416621f * l - 3.3077115913f * m + 0.2309699292f * s;
+        float g  = -1.2684380046f * l + 2.6097574011f * m - 0.3413193965f * s;
+        float bl = -0.0041960863f * l - 0.7034186147f * m + 1.7076147010f * s;
+        return float4(r, g, bl, min(l_, min(m_, s_)));
+    }
+
+    inline float3 filmOklabToLinearSrgbGamutSafe(float L, float a, float b) {
+        float Lc = clamp(L, 0.0f, 1.0f);
+        if (Lc <= 0.0f) return float3(0.0f);
+        if (Lc >= 1.0f) return float3(1.0f);
+
+        float4 full = filmEvalOklabLinear(Lc, a, b);
+        if (full.w >= 0.0f &&
+            full.x >= 0.0f && full.x <= 1.0f &&
+            full.y >= 0.0f && full.y <= 1.0f &&
+            full.z >= 0.0f && full.z <= 1.0f) {
+            return full.xyz;
+        }
+
+        float dl = +0.3963377774f * a + 0.2158037573f * b;
+        float dm = -0.1055613458f * a - 0.0638541728f * b;
+        float ds = -0.0894841775f * a - 1.2914855480f * b;
+        float hi = 1.0f;
+        if (dl < 0.0f) hi = min(hi, -Lc / dl);
+        if (dm < 0.0f) hi = min(hi, -Lc / dm);
+        if (ds < 0.0f) hi = min(hi, -Lc / ds);
+        hi = clamp(hi, 0.0f, 1.0f);
+
+        float lo = 0.0f;
+        float gray = Lc * Lc * Lc;
+        float3 best = float3(gray, gray, gray);
+        for (int iter = 0; iter < 10; ++iter) {
+            float mid = 0.5f * (lo + hi);
+            float4 c = filmEvalOklabLinear(Lc, a * mid, b * mid);
+            if (c.w >= 0.0f &&
+                c.x >= 0.0f && c.x <= 1.0f &&
+                c.y >= 0.0f && c.y <= 1.0f &&
+                c.z >= 0.0f && c.z <= 1.0f) {
+                lo = mid;
+                best = c.xyz;
+            } else {
+                hi = mid;
+            }
+        }
+        return clamp(best, 0.0f, 1.0f);
+    }
+
+    kernel void filmSeparableBlurHKernel(
+        device const float* src [[buffer(0)]],
+        device float* dst [[buffer(1)]],
+        device const float* weights [[buffer(2)]],
+        constant FilmDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        int r = int(u.radius);
+        int maxX = int(u.w) - 1;
+        uint rowBase = pos.y * u.w;
+        float acc = 0.0f;
+        for (int d = -r; d <= r; ++d) {
+            int sx = clamp(int(pos.x) + d, 0, maxX);
+            acc += src[rowBase + uint(sx)] * weights[d + r];
+        }
+        dst[rowBase + pos.x] = acc;
+    }
+
+    kernel void filmSeparableBlurVKernel(
+        device const float* src [[buffer(0)]],
+        device float* dst [[buffer(1)]],
+        device const float* weights [[buffer(2)]],
+        constant FilmDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        int r = int(u.radius);
+        int maxY = int(u.h) - 1;
+        float acc = 0.0f;
+        for (int d = -r; d <= r; ++d) {
+            int sy = clamp(int(pos.y) + d, 0, maxY);
+            acc += src[uint(sy) * u.w + pos.x] * weights[d + r];
+        }
+        dst[pos.y * u.w + pos.x] = acc;
+    }
+
+    kernel void filmRlExtractKernel(
+        device const ushort* rgb [[buffer(0)]],
+        device float4* linRgbY [[buffer(1)]],
+        device float* sqrtY [[buffer(2)]],
+        constant FilmDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        uint off = idx * 3u;
+        const float inv65535 = 1.0f / 65535.0f;
+        float r = claheSrgbToLin(float(rgb[off])      * inv65535);
+        float g = claheSrgbToLin(float(rgb[off + 1u]) * inv65535);
+        float b = claheSrgbToLin(float(rgb[off + 2u]) * inv65535);
+        float lum = 0.2126729f * r + 0.7151522f * g + 0.0721750f * b;
+        linRgbY[idx] = float4(r, g, b, max(lum, 1e-4f));
+        sqrtY[idx] = sqrt(max(lum, 0.0f));
+    }
+
+    kernel void filmRlAbsDiffKernel(
+        device const float* sqrtY [[buffer(0)]],
+        device const float* blurSqrt [[buffer(1)]],
+        device float* rawEnergy [[buffer(2)]],
+        constant FilmDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        rawEnergy[idx] = fabs(sqrtY[idx] - blurSqrt[idx]);
+    }
+
+    kernel void filmRlMaskBoundsKernel(
+        device const float4* linRgbY [[buffer(0)]],
+        device const float* sqrtY [[buffer(1)]],
+        device const float* smoothEnergy [[buffer(2)]],
+        device float* maskOut [[buffer(3)]],
+        device float* loBoundOut [[buffer(4)]],
+        device float* hiBoundOut [[buffer(5)]],
+        device float* uInitOut [[buffer(6)]],
+        constant FilmRlUniforms& u [[buffer(7)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        int ix = int(pos.x), iy = int(pos.y);
+        int maxX = int(u.w) - 1, maxY = int(u.h) - 1;
+
+        float e = smoothEnergy[idx];
+        float e2 = e * e;
+        float mContrast = e2 / (e2 + u.thr2);
+        float sVal = sqrtY[idx];
+        float mTone = filmSmoothstep(0.04f, 0.14f, sVal) * filmSmoothstep(0.995f, 0.92f, sVal);
+        maskOut[idx] = mContrast * mTone;
+
+        float c = linRgbY[idx].w;
+        float lo3 = c, hi3 = c;
+        for (int dy = -1; dy <= 1; ++dy) {
+            uint rOff = uint(clamp(iy + dy, 0, maxY)) * u.w;
+            for (int dx = -1; dx <= 1; ++dx) {
+                float v = linRgbY[rOff + uint(clamp(ix + dx, 0, maxX))].w;
+                lo3 = min(lo3, v);
+                hi3 = max(hi3, v);
+            }
+        }
+        float lo5 = lo3, hi5 = hi3;
+        for (int dy = -2; dy <= 2; ++dy) {
+            uint rOff = uint(clamp(iy + dy, 0, maxY)) * u.w;
+            for (int dx = -2; dx <= 2; ++dx) {
+                if (dy >= -1 && dy <= 1 && dx >= -1 && dx <= 1) continue;
+                float v = linRgbY[rOff + uint(clamp(ix + dx, 0, maxX))].w;
+                lo5 = min(lo5, v);
+                hi5 = max(hi5, v);
+            }
+        }
+        float edgeFrac = filmSmoothstep(0.06f, 0.22f, sqrt(hi5) - sqrt(lo5));
+        float allowS = u.maxOver * (1.0f - edgeFrac);
+        float bLo = max(sqrt(lo3) - allowS, 0.0f);
+        float bHi = min(sqrt(hi3) + allowS, 1.0f);
+        float loB = max(1e-4f, bLo * bLo);
+        loBoundOut[idx] = loB;
+        hiBoundOut[idx] = max(loB, min(1.0f, bHi * bHi));
+        uInitOut[idx] = c;
+    }
+
+    kernel void filmRlRatioKernel(
+        device const float4* linRgbY [[buffer(0)]],
+        device const float* est [[buffer(1)]],
+        device float* ratio [[buffer(2)]],
+        constant FilmDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        ratio[idx] = linRgbY[idx].w / max(est[idx], 1e-4f);
+    }
+
+    kernel void filmRlUpdateKernel(
+        device float* uBuf [[buffer(0)]],
+        device const float* corr [[buffer(1)]],
+        device const float* maskBuf [[buffer(2)]],
+        device const float* loBound [[buffer(3)]],
+        device const float* hiBound [[buffer(4)]],
+        constant FilmRlUniforms& u [[buffer(5)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float delta = u.damping * maskBuf[idx] * (corr[idx] - 1.0f);
+        float step = clamp(1.0f + delta, 0.5f, 1.8f);
+        uBuf[idx] = clamp(uBuf[idx] * step, loBound[idx], hiBound[idx]);
+    }
+
+    inline float3 filmScaleRgbHighlightSafe(float4 origY, float yNew) {
+        float scale = yNew / origY.w;
+        float3 rgb = origY.xyz * scale;
+        float mx = max(rgb.x, max(rgb.y, rgb.z));
+        if (mx > 1.0f) {
+            float yClamp = min(yNew, 1.0f);
+            float t = (mx > yClamp) ? (1.0f - yClamp) / (mx - yClamp) : 0.0f;
+            rgb = yClamp + t * (rgb - yClamp);
+        }
+        return clamp(rgb, 0.0f, 1.0f);
+    }
+
+    kernel void filmRlWriteSrgbKernel(
+        device const float4* linRgbY [[buffer(0)]],
+        device const float* uBuf [[buffer(1)]],
+        device ushort* rgbOut [[buffer(2)]],
+        constant FilmDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float3 lin = filmScaleRgbHighlightSafe(linRgbY[idx], uBuf[idx]);
+        uint off = idx * 3u;
+        rgbOut[off]      = ushort(clamp(claheLinToSrgb(lin.x) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgbOut[off + 1u] = ushort(clamp(claheLinToSrgb(lin.y) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgbOut[off + 2u] = ushort(clamp(claheLinToSrgb(lin.z) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+    }
+
+    kernel void filmRlToOklabKernel(
+        device const float4* linRgbY [[buffer(0)]],
+        device const float* uBuf [[buffer(1)]],
+        device float* LOut [[buffer(2)]],
+        device float* aOut [[buffer(3)]],
+        device float* bOut [[buffer(4)]],
+        constant FilmDimUniforms& u [[buffer(5)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float3 lin = filmScaleRgbHighlightSafe(linRgbY[idx], uBuf[idx]);
+        float3 lab = filmLinearSrgbToOklab(lin);
+        LOut[idx] = lab.x;
+        aOut[idx] = lab.y;
+        bOut[idx] = lab.z;
+    }
+
+    kernel void filmDyeChromaApplyKernel(
+        device const float* LBuf [[buffer(0)]],
+        device const float* aBuf [[buffer(1)]],
+        device const float* bBuf [[buffer(2)]],
+        device const float* aBlur [[buffer(3)]],
+        device const float* bBlur [[buffer(4)]],
+        device ushort* rgbOut [[buffer(5)]],
+        constant FilmRlUniforms& u [[buffer(6)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        int ix = int(pos.x), iy = int(pos.y);
+        int maxX = int(u.w) - 1, maxY = int(u.h) - 1;
+
+        float cL = LBuf[idx], cA = aBuf[idx], cB = bBuf[idx];
+        float loL5 = cL, hiL5 = cL;
+        float loA5 = cA, hiA5 = cA;
+        float loB5 = cB, hiB5 = cB;
+        float loA3 = cA, hiA3 = cA;
+        float loB3 = cB, hiB3 = cB;
+        for (int dy = -2; dy <= 2; ++dy) {
+            uint rOff = uint(clamp(iy + dy, 0, maxY)) * u.w;
+            bool in3Y = (dy >= -1 && dy <= 1);
+            for (int dx = -2; dx <= 2; ++dx) {
+                uint j = rOff + uint(clamp(ix + dx, 0, maxX));
+                float vl = LBuf[j], va = aBuf[j], vb = bBuf[j];
+                loL5 = min(loL5, vl); hiL5 = max(hiL5, vl);
+                loA5 = min(loA5, va); hiA5 = max(hiA5, va);
+                loB5 = min(loB5, vb); hiB5 = max(hiB5, vb);
+                if (in3Y && dx >= -1 && dx <= 1) {
+                    loA3 = min(loA3, va); hiA3 = max(hiA3, va);
+                    loB3 = min(loB3, vb); hiB3 = max(hiB3, vb);
+                }
+            }
+        }
+        float wLumaEdge = 1.0f - filmSmoothstep(0.06f, 0.20f, hiL5 - loL5);
+        float wChromaEdge = 1.0f - filmSmoothstep(0.035f, 0.11f, max(hiA5 - loA5, hiB5 - loB5));
+        float wEdge = wLumaEdge * wChromaEdge;
+        float taper = filmSmoothstep(0.18f, 0.35f, cL) * filmSmoothstep(0.99f, 0.90f, cL);
+        float gain = u.chromaAmt * wEdge * taper;
+
+        float outA = cA, outB = cB;
+        if (gain > 1e-4f) {
+            float allowC = u.maxOverC * wEdge;
+            outA = clamp(cA + gain * (cA - aBlur[idx]), loA3 - allowC, hiA3 + allowC);
+            outB = clamp(cB + gain * (cB - bBlur[idx]), loB3 - allowC, hiB3 + allowC);
+        }
+        float3 lin = filmOklabToLinearSrgbGamutSafe(cL, outA, outB);
+        uint off = idx * 3u;
+        rgbOut[off]      = ushort(clamp(claheLinToSrgb(lin.x) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgbOut[off + 1u] = ushort(clamp(claheLinToSrgb(lin.y) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgbOut[off + 2u] = ushort(clamp(claheLinToSrgb(lin.z) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+    }
+
+    kernel void filmSrgbToOklabKernel(
+        device const ushort* rgb [[buffer(0)]],
+        device float* LOut [[buffer(1)]],
+        device float* aOut [[buffer(2)]],
+        device float* bOut [[buffer(3)]],
+        constant FilmDimUniforms& u [[buffer(4)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        uint off = idx * 3u;
+        const float inv65535 = 1.0f / 65535.0f;
+        float3 lin = float3(
+            claheSrgbToLin(float(rgb[off])      * inv65535),
+            claheSrgbToLin(float(rgb[off + 1u]) * inv65535),
+            claheSrgbToLin(float(rgb[off + 2u]) * inv65535)
+        );
+        float3 lab = filmLinearSrgbToOklab(lin);
+        LOut[idx] = lab.x;
+        aOut[idx] = lab.y;
+        bOut[idx] = lab.z;
+    }
+
+    kernel void filmPyrDownHKernel(
+        device const float* src [[buffer(0)]],
+        device float* tmp [[buffer(1)]],
+        constant FilmPyrDimUniforms& u [[buffer(2)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.dw || pos.y >= u.sh) return;
+        int maxX = int(u.sw) - 1;
+        int cx = int(pos.x) * 2;
+        uint sRow = pos.y * u.sw;
+        float v = 0.0625f * src[sRow + uint(clamp(cx - 2, 0, maxX))]
+                + 0.25f   * src[sRow + uint(clamp(cx - 1, 0, maxX))]
+                + 0.375f  * src[sRow + uint(clamp(cx,     0, maxX))]
+                + 0.25f   * src[sRow + uint(clamp(cx + 1, 0, maxX))]
+                + 0.0625f * src[sRow + uint(clamp(cx + 2, 0, maxX))];
+        tmp[pos.y * u.dw + pos.x] = v;
+    }
+
+    kernel void filmPyrDownVKernel(
+        device const float* tmp [[buffer(0)]],
+        device float* dst [[buffer(1)]],
+        constant FilmPyrDimUniforms& u [[buffer(2)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.dw || pos.y >= u.dh) return;
+        int maxY = int(u.sh) - 1;
+        int cy = int(pos.y) * 2;
+        float v = 0.0625f * tmp[uint(clamp(cy - 2, 0, maxY)) * u.dw + pos.x]
+                + 0.25f   * tmp[uint(clamp(cy - 1, 0, maxY)) * u.dw + pos.x]
+                + 0.375f  * tmp[uint(clamp(cy,     0, maxY)) * u.dw + pos.x]
+                + 0.25f   * tmp[uint(clamp(cy + 1, 0, maxY)) * u.dw + pos.x]
+                + 0.0625f * tmp[uint(clamp(cy + 2, 0, maxY)) * u.dw + pos.x];
+        dst[pos.y * u.dw + pos.x] = v;
+    }
+
+    kernel void filmPyrUpHKernel(
+        device const float* src [[buffer(0)]],
+        device float* tmp [[buffer(1)]],
+        constant FilmPyrDimUniforms& u [[buffer(2)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.dw || pos.y >= u.sh) return;
+        int maxX = int(u.sw) - 1;
+        int hx = int(pos.x >> 1u);
+        uint sRow = pos.y * u.sw;
+        float v;
+        if ((pos.x & 1u) == 0u) {
+            int xm = max(hx - 1, 0);
+            int xc = min(hx, maxX);
+            int xp = min(hx + 1, maxX);
+            v = 0.125f * src[sRow + uint(xm)] + 0.75f * src[sRow + uint(xc)] + 0.125f * src[sRow + uint(xp)];
+        } else {
+            int xc = min(hx, maxX);
+            int xp = min(hx + 1, maxX);
+            v = 0.5f * src[sRow + uint(xc)] + 0.5f * src[sRow + uint(xp)];
+        }
+        tmp[pos.y * u.dw + pos.x] = v;
+    }
+
+    kernel void filmPyrUpVKernel(
+        device const float* tmp [[buffer(0)]],
+        device float* dst [[buffer(1)]],
+        constant FilmPyrDimUniforms& u [[buffer(2)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.dw || pos.y >= u.dh) return;
+        int maxY = int(u.sh) - 1;
+        int hy = int(pos.y >> 1u);
+        float v;
+        if ((pos.y & 1u) == 0u) {
+            int ym = max(hy - 1, 0);
+            int yc = min(hy, maxY);
+            int yp = min(hy + 1, maxY);
+            v = 0.125f * tmp[uint(ym) * u.dw + pos.x] + 0.75f * tmp[uint(yc) * u.dw + pos.x] + 0.125f * tmp[uint(yp) * u.dw + pos.x];
+        } else {
+            int yc = min(hy, maxY);
+            int yp = min(hy + 1, maxY);
+            v = 0.5f * tmp[uint(yc) * u.dw + pos.x] + 0.5f * tmp[uint(yp) * u.dw + pos.x];
+        }
+        dst[pos.y * u.dw + pos.x] = v;
+    }
+
+    kernel void filmLapRemapKernel(
+        device const float* LBuf [[buffer(0)]],
+        device float* remapped [[buffer(1)]],
+        constant FilmLapUniforms& u [[buffer(2)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float v = LBuf[idx];
+        float d = v - u.gk;
+        float boost = u.strength * d * exp(-d * d * u.invTwoSigmaR2);
+        float taper = filmSmoothstep(0.03f, 0.15f, v) * filmSmoothstep(0.99f, 0.88f, v);
+        remapped[idx] = v + boost * taper;
+    }
+
+    kernel void filmLapAccumKernel(
+        device const float* gaussL [[buffer(0)]],
+        device const float* remapCur [[buffer(1)]],
+        device const float* remapUp [[buffer(2)]],
+        device float* outLap [[buffer(3)]],
+        constant FilmLapUniforms& u [[buffer(4)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float kScale = float(u.numLevels - 1u);
+        float p = clamp(gaussL[idx], 0.0f, 1.0f) * kScale;
+        uint k0 = min(uint(p), u.numLevels - 2u);
+        float frac = p - float(k0);
+        float w = (u.k == k0) ? (1.0f - frac) : ((u.k == k0 + 1u) ? frac : 0.0f);
+        float lr = remapCur[idx] - remapUp[idx];
+        if (u.k == 0u) {
+            outLap[idx] = w * lr;
+        } else if (w > 0.0f) {
+            outLap[idx] += w * lr;
+        }
+    }
+
+    kernel void filmLapBlendFineKernel(
+        device const float* gaussL0 [[buffer(0)]],
+        device const float* gaussUp1 [[buffer(1)]],
+        device float* outLap0 [[buffer(2)]],
+        constant FilmLapUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float baseLap0 = gaussL0[idx] - gaussUp1[idx];
+        if (u.fineWeight <= 0.0f) {
+            outLap0[idx] = baseLap0;
+        } else {
+            outLap0[idx] = baseLap0 * (1.0f - u.fineWeight) + outLap0[idx] * u.fineWeight;
+        }
+    }
+
+    kernel void filmPyrAddKernel(
+        device const float* up [[buffer(0)]],
+        device const float* lap [[buffer(1)]],
+        device float* dst [[buffer(2)]],
+        constant FilmDimUniforms& u [[buffer(3)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        dst[idx] = up[idx] + lap[idx];
+    }
+
+    kernel void filmOklabToSrgbKernel(
+        device const float* LBuf [[buffer(0)]],
+        device const float* aBuf [[buffer(1)]],
+        device const float* bBuf [[buffer(2)]],
+        device ushort* rgbOut [[buffer(3)]],
+        constant FilmDimUniforms& u [[buffer(4)]],
+        uint2 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h) return;
+        uint idx = pos.y * u.w + pos.x;
+        float3 lin = filmOklabToLinearSrgbGamutSafe(LBuf[idx], aBuf[idx], bBuf[idx]);
+        uint off = idx * 3u;
+        rgbOut[off]      = ushort(clamp(claheLinToSrgb(lin.x) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgbOut[off + 1u] = ushort(clamp(claheLinToSrgb(lin.y) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+        rgbOut[off + 2u] = ushort(clamp(claheLinToSrgb(lin.z) * 65535.0f + 0.5f, 0.0f, 65535.0f));
+    }
     """#
 }

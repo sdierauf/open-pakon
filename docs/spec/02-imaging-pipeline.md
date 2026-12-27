@@ -298,6 +298,7 @@ In Swift (`MetalEngine.runICEPipeline`), calibration (`reduce4` + `ICE.calibrate
 9. `rpd.pf` 52³ trilinear LUT (with optional saturation/tone delta) → 16-bit sRGB `round(v * 65535)`.
 
 #### NRA (40-Tap Star Bilateral Noise Reduction)
+- **Default:** Disabled by default (`RollEnv.useNra = false`) to preserve fine shadow grain and architectural detail; explicit `useNra: true` callers remain supported. See [SHARPNESS_AND_LOCAL_CONTRAST.md](../SHARPNESS_AND_LOCAL_CONTRAST.md).
 - **Data table:** `oem/ansel/noiseTable/negative35-0100.tbl` (4096 rows × 3 bands, σ per 12-bit RPD code).
 - **Shadow falloff (`FUN_10255c20`):** Below per-band knee `[700, 1000, 1300]` (R/G/B), decrement σ per code value by IEEE-754 float slopes `[0x3D1E54EA (0.038655), 0x3D17689D (0.036965), 0x3D2BB08D (0.041916)]`, clamped at 0. Quantize `sigma[b][i] = round_ties_even(scale * tbl[b][i])` (`scale = 1.0`).
 - **Kernel (`WINDOW = 11`, edge-replicated border):** For center pixel $c$, look up $s = \sigma[b][c]$. If $s = 0$, leave unchanged. Otherwise inspect the 40 non-center taps on the 4 lines through the center (row, column, main diagonal, anti-diagonal, distance $d \in 1 \dots 5$). Include every tap $v$ satisfying strict $|v - c| < s$ (`c - s < v < c + s`). Output uses the OEM MMX reciprocal mean with count $n \in [0, 40]$ of accepted neighbors:
@@ -438,9 +439,9 @@ Inputs are clamped to `[-1000, +1000]` (saturation `[-5, +5]`). One TLX click = 
 |---|---|---|
 | Contrast | `clamp((x - 1550) * (1000 + contrast / 2) / 1000 + 1550, 0, 4095)` | Pivot `CONTRAST_PIVOT = 1550.0` (0x60E); 1 click = 1.25% slope |
 | R/G/B + Brightness | `clamp(x + (channel + brightness) * 4096 / 4000, 0, 4095)` | 1 click = 25.6 RPD (~0.025 D) |
-| Unsharp Mask | `clamp(x + (sharpness * 0.01) * (x - blur(x)), 0, 4095)` | Separable 3×3 `[1/4, 1/2, 1/4]` blur (vertical then horizontal, edge-replicated) |
+| Unsharp Mask / Film Sharpness | Post-LUT `FilmSharpness.apply` (default `67` = `0.67`); legacy 3×3 RPD USM retained on low-level `Colour`/`Slide` APIs | Damped, contrast-masked linear-luminance Richardson-Lucy deconvolution + edge-masked 3×3 Oklab dye-cloud chroma sharpening (skipped on B&W / toned monochrome); CPU + Metal GPU parity (`≤ 4` LSB). See [SHARPNESS_AND_LOCAL_CONTRAST.md](../SHARPNESS_AND_LOCAL_CONTRAST.md) |
 | Saturation (`-5…+5`) | Perceptual Lab Vibrance + RA-4 dye density (`ICC.applyLabColorPunch`) | Smooth chroma-weighted boost with neutral gate, ~50° skin-tone protection, and Helmholtz–Kohlrausch `L*` darkening; linear desaturation for `< 0` |
-| Local Contrast / CLAHE (`0…100`) | L*-only 8×8 tile CLAHE (`CLAHE.apply`, default `20` = `0.20` on new `FrameEdit`) | Runs post-LUT on 16-bit sRGB across all engines (PSI 3, 3P, 2.4, Slide, B&W, Fallback); `clipLimit = strength * 2.5`, continuous piecewise-linear CDF with smoothstep bilinear tile blending; CPU + 3-kernel single-command-buffer Metal parity (`<= 2` LSB) |
+| Local Contrast (`0…100`) | Post-LUT `LocalLaplacian.apply` (default `20` = `0.20` → strength `0.24`); legacy `CLAHE` retained | Halo-free Fast Local Laplacian (Aubry et al. 2014) in Oklab `L` (`sigmaR = 0.13`, `numLevels = 12`, `fineLevelWeight = 0.55`, scale-invariant pyramid depth) with gamut-safe projection; CPU + Metal GPU parity (`≤ 4` LSB). See [SHARPNESS_AND_LOCAL_CONTRAST.md](../SHARPNESS_AND_LOCAL_CONTRAST.md) |
 | B&W Tone | `warm_bw_ld0_1_4-5.pf`, `cold_bw.pf`, `sepia_ld0_9_22.pf` | Chained after saturation in Lab |
 
 Saturation and tone chains are applied as **delta corrections** (`base + (lab_to_srgb(chain(lab)) - lab_to_srgb(lab))`, D50 Bradford matrix) onto the 52³ input table (PSI 3 / Slide) or 33³ sRGB table (PSI 2.4), guaranteeing bit-exact identity when `saturation == 0 && tone == none`.

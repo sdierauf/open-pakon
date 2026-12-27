@@ -1126,7 +1126,7 @@ struct ImageTests {
 
         let prev = try RollEngine.previewer(env: env, req: req, meta: meta)
         let renderer = prev.cachedRenderer
-        let oem = try #require(renderer.oem)
+        _ = try #require(renderer.oem)
 
         // 1. Warm postNraCache and unorientedCache
         let baseU8 = try prev.frameImageU8(index: 0, size: "small", crop: crops[0])
@@ -1147,27 +1147,19 @@ struct ImageTests {
             #expect(cachedOriented == directOriented)
         }
 
-        // 3. Slider edit after warming postNraCache must match Colour.renderOemScp bit-for-bit
+        // 3. Slider edit after warming postNraCache must match direct RollRenderer.render bit-for-bit
         var adjCrop = crops[0]
         adjCrop.orient = Orient(rotate: 90, flipH: false, flipV: true)
         adjCrop.adj = Adjust(red: 25, green: -15, blue: 10, brightness: 20, contrast: 80, sharpness: 60)
         let cachedAdjU8 = try prev.frameImageU8(index: 0, size: "small", crop: adjCrop)
 
-        let direct16 = Colour.renderOemScp(
-            rgb: part0,
-            matrix: oem.negMatrix,
-            lut: oem.lut,
-            table: oem.table,
-            scpU: renderer.scpLuts,
-            bal: renderer.balanceOf(frameIndex: 0),
-            falloff: renderer.falloff,
-            tone: renderer.toneOf(frameIndex: 0),
-            nra: renderer.nra,
-            adj: adjCrop.adj?.cleaned,
-            grey: renderer.grey,
-            preferGPU: false
+        let (_, directUnorientedU8) = try renderer.render(
+            frameIndex: 0,
+            part: part0,
+            adj: adjCrop.adj,
+            film: .c41
         )
-        let directAdjU8 = adjCrop.orient.applyU8(Output.toU8(.rgb(direct16)), baseK: req.baseK)
+        let directAdjU8 = adjCrop.orient.applyU8(directUnorientedU8, baseK: req.baseK)
         #expect(cachedAdjU8 == directAdjU8)
 
         // 4. Loupe helper and on-demand ICE preview path

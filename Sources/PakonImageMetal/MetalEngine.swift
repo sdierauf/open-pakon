@@ -30,6 +30,26 @@ public final class MetalEngine {
         "claheHistKernel",
         "claheCdfKernel",
         "claheApplyKernel",
+        "filmSeparableBlurHKernel",
+        "filmSeparableBlurVKernel",
+        "filmRlExtractKernel",
+        "filmRlAbsDiffKernel",
+        "filmRlMaskBoundsKernel",
+        "filmRlRatioKernel",
+        "filmRlUpdateKernel",
+        "filmRlWriteSrgbKernel",
+        "filmRlToOklabKernel",
+        "filmDyeChromaApplyKernel",
+        "filmSrgbToOklabKernel",
+        "filmPyrDownHKernel",
+        "filmPyrDownVKernel",
+        "filmPyrUpHKernel",
+        "filmPyrUpVKernel",
+        "filmLapRemapKernel",
+        "filmLapAccumKernel",
+        "filmLapBlendFineKernel",
+        "filmPyrAddKernel",
+        "filmOklabToSrgbKernel",
     ]
 
     public let device: MTLDevice
@@ -53,6 +73,7 @@ public final class MetalEngine {
     private var privatePool: [MTLBuffer] = []
 
     private let iceSemaphore = DispatchSemaphore(value: 2)
+    internal let filmPostSemaphore = DispatchSemaphore(value: 2)
     private let icePoolLock = NSLock()
     private var icePool: [IceScratch] = []
     private var iceIdleWorkItem: DispatchWorkItem?
@@ -264,7 +285,7 @@ public final class MetalEngine {
     public func releaseBuffer(_ buf: MTLBuffer, privateStorage: Bool) {
         bufPoolLock.lock()
         if privateStorage {
-            Self.insertIntoPool(&privatePool, buf: buf, cap: 6)
+            Self.insertIntoPool(&privatePool, buf: buf, cap: 12)
         } else {
             Self.insertIntoPool(&sharedPool, buf: buf, cap: 4)
         }

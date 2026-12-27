@@ -68,7 +68,7 @@ public struct RollEnv: Sendable {
         noFlat: Bool = false,
         useSba: Bool = true,
         useFalloff: Bool = false,
-        useNra: Bool = true,
+        useNra: Bool = false,
         useCitras: Bool = true,
         usePfd: Bool = true,
         psi3Ebp: Bool = false,
