@@ -270,7 +270,7 @@ let package = Package(
         ),
         .testTarget(
             name: "PakonUSBTests",
-            dependencies: ["PakonUSB", "PakonProto", "PakonTestFixtures"],
+            dependencies: ["CPakonIOKit", "PakonUSB", "PakonProto", "PakonTestFixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

@@ -2,6 +2,7 @@
 
 #include <CoreFoundation/CoreFoundation.h>
 #include <IOKit/IOCFPlugIn.h>
+#include <IOKit/IOKitKeys.h>
 #include <IOKit/IOKitLib.h>
 #include <IOKit/usb/IOUSBLib.h>
 #include <errno.h>
@@ -157,18 +158,55 @@ static bool fill_dev_info(IOUSBDeviceInterface650 **dev, pakon_usb_dev_info_t *i
     return true;
 }
 
-int32_t pakon_usb_list(pakon_usb_dev_info_t *out_list, size_t max_count) {
+// On macOS, IOUSBHostDevice::matchPropertyTable() enforces USB Common Class
+// matching rules when idVendor is placed at the top level of an
+// IOServiceMatching(kIOUSBDeviceClassName) dictionary: top-level idVendor
+// without idProduct is rejected and matches 0 devices. Nesting idVendor (and
+// optional idProduct) under kIOPropertyMatchKey matches the IORegistry
+// property table directly for both enumeration and hotplug notifications.
+CFMutableDictionaryRef pakon_usb_create_match_dict(uint16_t vid, bool filter_pid, uint16_t pid) {
     CFMutableDictionaryRef match = IOServiceMatching(kIOUSBDeviceClassName);
-    if (!match) return -1;
-    int vid = PAKON_VID;
-    CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid);
-    if (vid_num) {
-        CFDictionarySetValue(match, CFSTR(kUSBVendorID), vid_num);
-        CFRelease(vid_num);
+    if (!match) return NULL;
+    CFMutableDictionaryRef props = CFDictionaryCreateMutable(
+        kCFAllocatorDefault, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    if (!props) {
+        CFRelease(match);
+        return NULL;
     }
+    int vid_int = (int)vid;
+    CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid_int);
+    if (!vid_num) {
+        CFRelease(props);
+        CFRelease(match);
+        return NULL;
+    }
+    CFDictionarySetValue(props, CFSTR(kUSBVendorID), vid_num);
+    CFRelease(vid_num);
+
+    if (filter_pid) {
+        int pid_int = (int)pid;
+        CFNumberRef pid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &pid_int);
+        if (!pid_num) {
+            CFRelease(props);
+            CFRelease(match);
+            return NULL;
+        }
+        CFDictionarySetValue(props, CFSTR(kUSBProductID), pid_num);
+        CFRelease(pid_num);
+    }
+
+    CFDictionarySetValue(match, CFSTR(kIOPropertyMatchKey), props);
+    CFRelease(props);
+    return match;
+}
+
+int32_t pakon_usb_list(pakon_usb_dev_info_t *out_list, size_t max_count) {
+    CFMutableDictionaryRef match = pakon_usb_create_match_dict(PAKON_VID, false, 0);
+    if (!match) return -1;
     io_iterator_t iter = IO_OBJECT_NULL;
     kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, match, &iter);
     if (kr != KERN_SUCCESS) return -1;
+    if (iter == IO_OBJECT_NULL) return 0;
 
     int32_t found = 0;
     io_service_t service;
@@ -232,16 +270,10 @@ pakon_usb_status_t pakon_usb_open(
     if (!out_handle) return PAKON_USB_ERROR;
     *out_handle = NULL;
 
-    CFMutableDictionaryRef match = IOServiceMatching(kIOUSBDeviceClassName);
+    CFMutableDictionaryRef match = pakon_usb_create_match_dict(vid, true, pid);
     if (!match) {
-        set_err(err_buf, err_len, "IOServiceMatching failed");
+        set_err(err_buf, err_len, "failed to create USB matching dictionary");
         return PAKON_USB_ERROR;
-    }
-    int vid_int = (int)vid;
-    CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid_int);
-    if (vid_num) {
-        CFDictionarySetValue(match, CFSTR(kUSBVendorID), vid_num);
-        CFRelease(vid_num);
     }
     io_iterator_t iter = IO_OBJECT_NULL;
     kern_return_t kr = IOServiceGetMatchingServices(kIOMainPortDefault, match, &iter);
@@ -249,11 +281,17 @@ pakon_usb_status_t pakon_usb_open(
         set_err(err_buf, err_len, "IOServiceGetMatchingServices failed: 0x%08x", kr);
         return PAKON_USB_ERROR;
     }
+    if (iter == IO_OBJECT_NULL) {
+        set_err(err_buf, err_len, "no Pakon scanner found (0x%04x:0x%04x)", vid, pid);
+        return PAKON_USB_NO_DEVICE;
+    }
 
     io_service_t service;
     IOUSBDeviceInterface650 **matched_dev = NULL;
     pakon_usb_dev_info_t matched_info;
     memset(&matched_info, 0, sizeof(matched_info));
+    bool saw_candidate = false;
+    IOReturn last_open_ret = kIOReturnSuccess;
 
     while ((service = IOIteratorNext(iter)) != IO_OBJECT_NULL) {
         IOUSBDeviceInterface650 **dev = query_device_interface(service);
@@ -261,8 +299,22 @@ pakon_usb_status_t pakon_usb_open(
         if (!dev) continue;
         pakon_usb_dev_info_t info;
         if (fill_dev_info(dev, &info) && info.vid == vid && info.pid == pid) {
-            matched_dev = dev;
-            matched_info = info;
+            saw_candidate = true;
+            IOReturn open_ret = (*dev)->USBDeviceOpen(dev);
+            if (open_ret == kIOReturnSuccess) {
+                matched_dev = dev;
+                matched_info = info;
+                break;
+            }
+            last_open_ret = open_ret;
+            (*dev)->Release(dev);
+            // If another process holds this node or a stale node is terminating during
+            // re-enumeration, keep scanning for another matching candidate.
+            if (open_ret == kIOReturnExclusiveAccess ||
+                open_ret == kIOReturnNoDevice ||
+                open_ret == kIOReturnNotAttached) {
+                continue;
+            }
             break;
         }
         (*dev)->Release(dev);
@@ -270,12 +322,17 @@ pakon_usb_status_t pakon_usb_open(
     IOObjectRelease(iter);
 
     if (!matched_dev) {
+        if (saw_candidate && last_open_ret != kIOReturnSuccess) {
+            set_err(err_buf, err_len, "USBDeviceOpen failed: 0x%08x", last_open_ret);
+            return map_ioreturn(last_open_ret);
+        }
         set_err(err_buf, err_len, "no Pakon scanner found (0x%04x:0x%04x)", vid, pid);
         return PAKON_USB_NO_DEVICE;
     }
 
     pakon_usb_handle_t *h = (pakon_usb_handle_t *)calloc(1, sizeof(pakon_usb_handle_t));
     if (!h) {
+        (*matched_dev)->USBDeviceClose(matched_dev);
         (*matched_dev)->Release(matched_dev);
         return PAKON_USB_ERROR;
     }
@@ -283,14 +340,8 @@ pakon_usb_status_t pakon_usb_open(
     pthread_cond_init(&h->async_cv, NULL);
     h->refcount = 1;
     h->dev = matched_dev;
-
-    IOReturn ret = (*h->dev)->USBDeviceOpen(h->dev);
-    if (ret != kIOReturnSuccess) {
-        set_err(err_buf, err_len, "USBDeviceOpen failed: 0x%08x", ret);
-        pakon_usb_close(h);
-        return map_ioreturn(ret);
-    }
     h->dev_open = true;
+    IOReturn ret = kIOReturnSuccess;
 
     // Following libpakon PakonDevice.cpp: check active config and set config 1 if needed.
     // Tolerate failure on cold boot (claim_interface == false) since EP0 works unconfigured.
@@ -867,44 +918,39 @@ static void *monitor_thread_main(void *arg) {
     CFRunLoopSourceRef src = IONotificationPortGetRunLoopSource(m->port);
     CFRunLoopAddSource(rl, src, kCFRunLoopDefaultMode);
 
-    int vid = PAKON_VID;
-    CFNumberRef vid_num = CFNumberCreate(kCFAllocatorDefault, kCFNumberIntType, &vid);
-
     kern_return_t kr_match = kIOReturnError;
-    CFMutableDictionaryRef match1 = IOServiceMatching(kIOUSBDeviceClassName);
+    CFMutableDictionaryRef match1 = pakon_usb_create_match_dict(PAKON_VID, false, 0);
     if (match1) {
-        if (vid_num) {
-            CFDictionarySetValue(match1, CFSTR(kUSBVendorID), vid_num);
-            kr_match = IOServiceAddMatchingNotification(
-                m->port, kIOMatchedNotification, match1, drain_iter_and_notify, m, &m->match_iter);
-            if (m->match_iter) {
-                io_service_t obj;
-                while ((obj = IOIteratorNext(m->match_iter)) != IO_OBJECT_NULL) IOObjectRelease(obj);
-            }
-        } else {
-            CFRelease(match1);
+        kr_match = IOServiceAddMatchingNotification(
+            m->port, kIOMatchedNotification, match1, drain_iter_and_notify, m, &m->match_iter);
+        if (kr_match == KERN_SUCCESS && m->match_iter != IO_OBJECT_NULL) {
+            io_service_t obj;
+            while ((obj = IOIteratorNext(m->match_iter)) != IO_OBJECT_NULL) IOObjectRelease(obj);
         }
     }
 
     kern_return_t kr_term = kIOReturnError;
-    CFMutableDictionaryRef match2 = IOServiceMatching(kIOUSBDeviceClassName);
+    CFMutableDictionaryRef match2 = pakon_usb_create_match_dict(PAKON_VID, false, 0);
     if (match2) {
-        if (vid_num) {
-            CFDictionarySetValue(match2, CFSTR(kUSBVendorID), vid_num);
-            kr_term = IOServiceAddMatchingNotification(
-                m->port, kIOTerminatedNotification, match2, drain_iter_and_notify, m, &m->term_iter);
-            if (m->term_iter) {
-                io_service_t obj;
-                while ((obj = IOIteratorNext(m->term_iter)) != IO_OBJECT_NULL) IOObjectRelease(obj);
-            }
-        } else {
-            CFRelease(match2);
+        kr_term = IOServiceAddMatchingNotification(
+            m->port, kIOTerminatedNotification, match2, drain_iter_and_notify, m, &m->term_iter);
+        if (kr_term == KERN_SUCCESS && m->term_iter != IO_OBJECT_NULL) {
+            io_service_t obj;
+            while ((obj = IOIteratorNext(m->term_iter)) != IO_OBJECT_NULL) IOObjectRelease(obj);
         }
     }
-    if (vid_num) CFRelease(vid_num);
 
+    CFRunLoopObserverContext obs_ctx = {0, m, NULL, NULL, NULL};
+    CFRunLoopObserverRef obs = NULL;
     bool ok = (kr_match == KERN_SUCCESS && kr_term == KERN_SUCCESS &&
                m->match_iter != IO_OBJECT_NULL && m->term_iter != IO_OBJECT_NULL);
+    if (ok) {
+        obs = CFRunLoopObserverCreate(
+            kCFAllocatorDefault, kCFRunLoopEntry, false, 0, monitor_rl_entry_observer, &obs_ctx);
+        if (!obs) {
+            ok = false;
+        }
+    }
     if (!ok) {
         CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
         if (m->match_iter) { IOObjectRelease(m->match_iter); m->match_iter = IO_OBJECT_NULL; }
@@ -919,12 +965,7 @@ static void *monitor_thread_main(void *arg) {
         return NULL;
     }
 
-    CFRunLoopObserverContext obs_ctx = {0, m, NULL, NULL, NULL};
-    CFRunLoopObserverRef obs = CFRunLoopObserverCreate(
-        kCFAllocatorDefault, kCFRunLoopEntry, false, 0, monitor_rl_entry_observer, &obs_ctx);
-    if (obs) {
-        CFRunLoopAddObserver(rl, obs, kCFRunLoopDefaultMode);
-    }
+    CFRunLoopAddObserver(rl, obs, kCFRunLoopDefaultMode);
 
     pthread_mutex_lock(&m->mu);
     m->rl = rl;
@@ -932,7 +973,7 @@ static void *monitor_thread_main(void *arg) {
     m->init_done = true;
     m->init_ok = true;
     bool early_stop = m->stop_requested;
-    if (!obs || early_stop) {
+    if (early_stop) {
         m->ready = true;
         pthread_cond_broadcast(&m->cv);
     }
@@ -942,10 +983,8 @@ static void *monitor_thread_main(void *arg) {
         CFRunLoopRun();
     }
 
-    if (obs) {
-        CFRunLoopRemoveObserver(rl, obs, kCFRunLoopDefaultMode);
-        CFRelease(obs);
-    }
+    CFRunLoopRemoveObserver(rl, obs, kCFRunLoopDefaultMode);
+    CFRelease(obs);
 
     pthread_mutex_lock(&m->mu);
     if (!m->ready) {
@@ -958,6 +997,7 @@ static void *monitor_thread_main(void *arg) {
     }
     pthread_mutex_unlock(&m->mu);
 
+    CFRunLoopRemoveSource(rl, src, kCFRunLoopDefaultMode);
     if (m->match_iter) { IOObjectRelease(m->match_iter); m->match_iter = IO_OBJECT_NULL; }
     if (m->term_iter) { IOObjectRelease(m->term_iter); m->term_iter = IO_OBJECT_NULL; }
     if (m->port) { IONotificationPortDestroy(m->port); m->port = NULL; }

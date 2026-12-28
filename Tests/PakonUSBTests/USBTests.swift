@@ -1,5 +1,8 @@
 import Foundation
+import IOKit
+import IOKit.usb
 import Testing
+import CPakonIOKit
 import PakonUSB
 import PakonProto
 
@@ -325,5 +328,75 @@ struct USBTests {
         #expect(USBDevice.hasNewWarmDevice(in: [warm1, warm2], excludingKeys: preExisting))
         #expect(USBDevice.hasNewWarmDevice(in: [warm1], excludingKeys: []))
         #expect(!USBDevice.hasNewWarmDevice(in: [cold, f235], excludingKeys: []))
+    }
+
+    @Test("IOKit matching dictionary nests idVendor/idProduct under IOPropertyMatch")
+    func iokitMatchingDictionaryStructureAndLiveRoundTrip() throws {
+        // VID-only dictionary (used by pakon_usb_list and hotplug notifications)
+        let vidOnly = try #require(pakon_usb_create_match_dict(PakonUSBIDs.vid, false, 0) as NSDictionary?)
+        #expect(vidOnly[kIOProviderClassKey] as? String == kIOUSBDeviceClassName)
+        #expect(vidOnly[kUSBVendorID] == nil)
+        #expect(vidOnly[kUSBProductID] == nil)
+        let vidOnlyProps = try #require(vidOnly[kIOPropertyMatchKey] as? NSDictionary)
+        #expect((vidOnlyProps[kUSBVendorID] as? NSNumber)?.intValue == Int(PakonUSBIDs.vid))
+        #expect(vidOnlyProps[kUSBProductID] == nil)
+
+        // VID+PID dictionaries (used by pakon_usb_open) — verify high-bit uint16 PIDs do not sign-extend
+        for pid in [PakonUSBIDs.coldPid, PakonUSBIDs.warmPid] {
+            let vidPid = try #require(pakon_usb_create_match_dict(PakonUSBIDs.vid, true, pid) as NSDictionary?)
+            #expect(vidPid[kIOProviderClassKey] as? String == kIOUSBDeviceClassName)
+            #expect(vidPid[kUSBVendorID] == nil)
+            #expect(vidPid[kUSBProductID] == nil)
+            let props = try #require(vidPid[kIOPropertyMatchKey] as? NSDictionary)
+            #expect((props[kUSBVendorID] as? NSNumber)?.intValue == Int(PakonUSBIDs.vid))
+            #expect((props[kUSBProductID] as? NSNumber)?.intValue == Int(pid))
+        }
+
+        // If any IOUSBDevice exists on this host, verify pakon_usb_create_match_dict actually
+        // matches it via IOServiceGetMatchingServices for both VID-only and VID+PID queries.
+        var allIter: io_iterator_t = IO_OBJECT_NULL
+        if IOServiceGetMatchingServices(kIOMainPortDefault, IOServiceMatching(kIOUSBDeviceClassName), &allIter) == KERN_SUCCESS,
+           allIter != IO_OBJECT_NULL {
+            defer { IOObjectRelease(allIter) }
+            while case let svc = IOIteratorNext(allIter), svc != IO_OBJECT_NULL {
+                defer { IOObjectRelease(svc) }
+                guard let vidNum = IORegistryEntryCreateCFProperty(svc, kUSBVendorID as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
+                      let pidNum = IORegistryEntryCreateCFProperty(svc, kUSBProductID as CFString, kCFAllocatorDefault, 0)?.takeRetainedValue() as? NSNumber,
+                      (0...Int(UInt16.max)).contains(vidNum.intValue),
+                      (0...Int(UInt16.max)).contains(pidNum.intValue) else {
+                    continue
+                }
+                let vid = UInt16(vidNum.intValue)
+                let pid = UInt16(pidNum.intValue)
+
+                for filterPid in [false, true] {
+                    let match = try #require(pakon_usb_create_match_dict(vid, filterPid, pid))
+                    var matchIter: io_iterator_t = IO_OBJECT_NULL
+                    let kr = IOServiceGetMatchingServices(kIOMainPortDefault, match, &matchIter)
+                    #expect(kr == KERN_SUCCESS)
+                    #expect(matchIter != IO_OBJECT_NULL)
+                    var count = 0
+                    if matchIter != IO_OBJECT_NULL {
+                        defer { IOObjectRelease(matchIter) }
+                        while case let m = IOIteratorNext(matchIter), m != IO_OBJECT_NULL {
+                            count += 1
+                            IOObjectRelease(m)
+                        }
+                    }
+                    #expect(count >= 1)
+                }
+                break
+            }
+        }
+    }
+
+    @Test("IOKit USBDevice.list() and USBHotplugMonitor succeed cleanly")
+    func iokitEnumerateAndMonitorLifecycle() throws {
+        let devices = try USBDevice.list()
+        for dev in devices {
+            #expect(dev.vid == PakonUSBIDs.vid)
+        }
+        let monitor = USBHotplugMonitor {}
+        #expect(monitor.isActive)
     }
 }

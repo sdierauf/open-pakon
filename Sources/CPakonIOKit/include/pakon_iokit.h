@@ -1,6 +1,7 @@
 #ifndef PAKON_IOKIT_H
 #define PAKON_IOKIT_H
 
+#include <CoreFoundation/CoreFoundation.h>
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
@@ -34,6 +35,11 @@ typedef struct pakon_usb_monitor pakon_usb_monitor_t;
 
 typedef void (*pakon_async_read_cb)(void *ctx, int32_t status, uint32_t actual_len, void *buf_ctx);
 typedef void (*pakon_hotplug_cb)(void *ctx);
+
+/// Create an IOKit matching dictionary for `kIOUSBDeviceClassName` with `idVendor`
+/// (and optional `idProduct`) nested under `kIOPropertyMatchKey`.
+/// Caller owns the returned reference (`CFRelease` or pass to a consuming IOKit API).
+CFMutableDictionaryRef pakon_usb_create_match_dict(uint16_t vid, bool filter_pid, uint16_t pid) CF_RETURNS_RETAINED;
 
 /// Enumerate all USB devices with Pakon VID (0x0F05). Returns count (>= 0) or negative on error.
 int32_t pakon_usb_list(pakon_usb_dev_info_t *out_list, size_t max_count);

@@ -136,7 +136,8 @@ public final class LiveUSBTransport: ScannerTransport, @unchecked Sendable {
     }
 
     public func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? {
-        USBHotplugMonitor(onChange: onEvent)
+        let monitor = USBHotplugMonitor(onChange: onEvent)
+        return monitor.isActive ? monitor : nil
     }
 }
 

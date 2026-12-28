@@ -345,6 +345,10 @@ public final class USBDevice: @unchecked Sendable {
         for x in xfers {
             try USBPolicy.checkRequest(bmRequestType: x.requestType, request: x.request)
         }
+        // Snapshot already-warm scanners before resetting the cold FX2; otherwise the
+        // scanner we are booting can finish warm re-enumeration while the final CPUCS=0
+        // control transfer winds down and get mistakenly excluded by waitForWarm().
+        let preExistingWarmKeys = (try? Self.warmDeviceKeys(in: Self.list())) ?? []
         let dev = try open(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.coldPid, claimInterface: false)
         var closed = false
         defer {
@@ -377,7 +381,6 @@ public final class USBDevice: @unchecked Sendable {
         guard personalityVerified else {
             throw USBError.firmware("firmware sequence completed without verifying scanner personality")
         }
-        let preExistingWarmKeys = (try? Self.warmDeviceKeys(in: Self.list())) ?? []
         closed = true
         dev.close()
         try waitForWarm(timeoutSeconds: 5.0, excludingKeys: preExistingWarmKeys)
