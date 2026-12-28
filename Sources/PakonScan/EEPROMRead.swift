@@ -148,4 +148,19 @@ public enum EEPROMReader {
     public static func sha256Hex(_ data: Data) -> String {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
+
+    public static func sha256Hex(fileAt url: URL) -> String? {
+        guard let fh = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? fh.close() }
+        var hasher = SHA256()
+        do {
+            while true {
+                guard let chunk = try fh.read(upToCount: 1 << 20), !chunk.isEmpty else { break }
+                hasher.update(data: chunk)
+            }
+        } catch {
+            return nil
+        }
+        return hasher.finalize().map { String(format: "%02x", $0) }.joined()
+    }
 }

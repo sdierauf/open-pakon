@@ -24,6 +24,15 @@ struct ScannerE2ETests {
         return predicate()
     }
 
+    private func parseFilmKind(_ name: String?) -> FilmKind {
+        switch name?.lowercased() {
+        case "bw": return .bw
+        case "slide": return .slide
+        case "bwc41": return .bwc41
+        default: return .c41
+        }
+    }
+
     @Test("Headless virtual F-135+ lifecycle: cold -> firmware -> warm -> EEPROM -> scan -> prescan -> autoframe -> preview -> adjust -> export")
     func fullAppLifecycleVirtualScannerE2E() async throws {
         let (root, paths) = try makeTempPaths(prefix: "pakon-e2e")
@@ -103,13 +112,28 @@ struct ScannerE2ETests {
         let scannedURL = try #require(app.lastCompletedScanURL)
         #expect(FileManager.default.fileExists(atPath: scannedURL.path))
         #expect(FileManager.default.fileExists(atPath: Sidecar.path(for: scannedURL).path))
+        #expect(Sidecar.get(scannedURL, section: .dx) != nil)
         #expect(audio.played.contains("Glass"))
         recorder.flush()
 
-        // 3b. Replay the exact recorded trace strictly through ReplayScannerTransport and verify identical raw byte count & content
+        // Verify manifest metadata recorded during live/virtual session
         let scannedBytes = try Data(contentsOf: scannedURL)
+        let scannedSha = EEPROMReader.sha256Hex(scannedBytes)
+        let recordedManifest = recorder.currentManifest()
+        #expect(recordedManifest.coldDetected)
+        #expect(recordedManifest.firmwareLoaded)
+        #expect(recordedManifest.scannerModel == ScannerModel.f135Plus.name)
+        #expect(recordedManifest.serial == eeprom.serial)
+        #expect(recordedManifest.eepromArchived == true)
+        #expect(recordedManifest.actions?.count == 1)
+        #expect(recordedManifest.actions?.first?.kind == "scan")
+        #expect(recordedManifest.actions?.first?.succeeded == true)
+        #expect(recordedManifest.actions?.first?.expectedRawBytes == UInt64(scannedBytes.count))
+        #expect(recordedManifest.actions?.first?.expectedRawSha256 == scannedSha)
+
+        // 3b. Replay the exact recorded trace strictly through ReplayScannerTransport and verify identical raw byte count & content
         let replayer = try LinkTraceReplayer(directory: traceDir)
-        let replayTransport = ReplayScannerTransport(replayer: replayer)
+        let replayTransport = ReplayScannerTransport(replayer: replayer, strictCommandMatch: true)
         let (replayRoot, replayPaths) = try makeTempPaths(prefix: "pakon-e2e-replay")
         defer { try? FileManager.default.removeItem(at: replayRoot) }
         let replayApp = AppState(paths: replayPaths, configureSharedLogger: false, transport: replayTransport)
@@ -151,6 +175,8 @@ struct ScannerE2ETests {
         let replayBytes = try Data(contentsOf: replayURL)
         #expect(replayBytes.count == scannedBytes.count)
         #expect(replayBytes == scannedBytes)
+        #expect(replayer.isExhausted)
+        #expect(replayer.mismatchError == nil)
 
         // 4. Open, prescan, autoframe
         app.openRawAndProcess(scannedURL, startPrescan: true)
@@ -165,11 +191,24 @@ struct ScannerE2ETests {
             app.roll.hasPreviewer && !app.roll.adjustImages.isEmpty
         })
 
-        // 6. Adjust frame 0 & persist sidecar
+        // 6. Auto Grade, adjust frame 0, persist sidecar, and verify close + reload round-trip
         app.roll.selectFrame(index: 0, shift: false, command: false)
+        app.roll.autoGradeSelectedFrames()
+        #expect(await waitUntil(timeout: 30.0) {
+            !app.roll.autoGrade.isAutoGrading
+        })
+        let beforeBrightness = app.roll.frameEdits[0].adjust.brightness
         app.roll.nudgeSelectedFrames(field: .density, delta: 15)
-        #expect(app.roll.frameEdits[0].adjust.brightness == 15)
+        let expectedBrightness = beforeBrightness + 15
+        #expect(app.roll.frameEdits[0].adjust.brightness == expectedBrightness)
         #expect(app.roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+        app.closeActiveRoll()
+        app.openRawAndProcess(scannedURL, startPrescan: true)
+        #expect(await waitUntil(timeout: 30.0) {
+            !app.roll.isBusy && app.roll.meta != nil && app.roll.boxes.count >= 2 && app.roll.frameEdits.count >= 2
+        })
+        #expect(app.roll.frameEdits[0].adjust.brightness == expectedBrightness)
 
         // 7. Export JPEG + contact sheet
         app.roll.export.exportOrderName = "e2e-order"
@@ -178,38 +217,354 @@ struct ScannerE2ETests {
             !app.roll.export.isExporting && app.roll.export.exportedOrderDir != nil
         })
         let orderDir = try #require(app.roll.export.exportedOrderDir)
-        #expect(!app.roll.export.exportedFrames.isEmpty)
-        #expect(FileManager.default.fileExists(atPath: orderDir.appendingPathComponent("contact_sheet.jpg").path))
+        #expect(app.roll.export.exportedFrames.count >= 2)
+        let contactSheetURL = orderDir.appendingPathComponent("contact_sheet.jpg")
+        #expect(FileManager.default.fileExists(atPath: contactSheetURL.path))
+        #expect(((try? Data(contentsOf: contactSheetURL).count) ?? 0) > 0)
         let jpegDir = orderDir.appendingPathComponent("jpeg")
         let jpegs = (try? FileManager.default.contentsOfDirectory(at: jpegDir, includingPropertiesForKeys: nil)) ?? []
         #expect(jpegs.count == app.roll.export.exportedFrames.count)
+        for jpeg in jpegs {
+            #expect(((try? Data(contentsOf: jpeg).count) ?? 0) > 0)
+        }
     }
 
     @Test(
-        "Real recorded scanner session E2E (runs only when PAKON_REAL_CAPTURE_DIR is set)",
-        .enabled(if: ProcessInfo.processInfo.environment["PAKON_REAL_CAPTURE_DIR"] != nil)
+        "Real recorded scanner session E2E (runs only when PAKON_REAL_CAPTURE_DIR is non-empty)",
+        .enabled(if: !(ProcessInfo.processInfo.environment["PAKON_REAL_CAPTURE_DIR"]?.isEmpty ?? true))
     )
     func realRecordedScannerSessionE2E() async throws {
         let dirPath = try #require(ProcessInfo.processInfo.environment["PAKON_REAL_CAPTURE_DIR"])
         let captureDir = URL(fileURLWithPath: dirPath)
         let manifestURL = captureDir.appendingPathComponent("manifest.json")
         try #require(FileManager.default.fileExists(atPath: manifestURL.path))
+
         let replayer = try LinkTraceReplayer(directory: captureDir)
-        let transport = ReplayScannerTransport(replayer: replayer)
+        let manifest = replayer.manifest
+        #expect(manifest.imageTruncated != true, "Capture image.bin was truncated (PAKON_RECORD_MAX_IMAGE_MB) and cannot be replayed")
+
+        let transport = ReplayScannerTransport(replayer: replayer, strictCommandMatch: true)
         let (root, paths) = try makeTempPaths(prefix: "pakon-replay-e2e")
         defer { try? FileManager.default.removeItem(at: root) }
         let app = AppState(paths: paths, configureSharedLogger: false, transport: transport)
+        app.setWorkDir(paths.defaultWorkDir)
+        app.settings.batchScanStayInScan = true
+        app.saveSettings()
+
+        // 1. Initial device presence + optional cold -> firmware -> warm transition
         app.scanner.refreshDevices(verbose: true)
-        #expect(await waitUntil(timeout: 15.0) { app.scanner.presence != .disconnected })
+        if manifest.coldDetected {
+            #expect(await waitUntil(timeout: 15.0) {
+                if case .cold = app.scanner.presence { return true }
+                return false
+            })
+            if manifest.firmwareLoaded {
+                app.scanner.loadDefaultFirmware()
+            } else {
+                #expect(replayer.isExhausted)
+                return
+            }
+        }
+
+        // Wait for warm probe + autoCheck + EEPROM archive to finish cleanly
+        #expect(await waitUntil(timeout: 30.0) {
+            guard case .warm = app.scanner.presence, app.scanner.operation == .idle else { return false }
+            if let expectedSerial = manifest.serial, app.scanner.connectedWarmSerial != UInt64(expectedSerial) {
+                return false
+            }
+            if manifest.eepromArchived == true && app.scanner.eepromArchives.isEmpty {
+                return false
+            }
+            return true
+        })
+
+        if let expectedSerial = manifest.serial {
+            #expect(app.scanner.connectedWarmSerial == UInt64(expectedSerial))
+        }
+        if manifest.eepromArchived == true {
+            #expect(!app.scanner.eepromArchives.isEmpty)
+        }
+
+        // 2. Replay all recorded scanner actions in exact order (or fallback to 1 default scan for v1 manifests)
+        let actions: [LinkSessionAction]
+        if let recordedActions = manifest.actions {
+            actions = recordedActions
+        } else if replayer.events.contains(where: { $0.op == "startImageStream" }) {
+            actions = [LinkSessionAction(kind: "scan", film: "c41", base: 16, ir: true, strips: false, recalibrate: false, ignoreLamp: false, succeeded: true)]
+        } else {
+            actions = []
+        }
+
+        var lastScannedURL: URL? = nil
+        for (idx, action) in actions.enumerated() {
+            switch action.kind {
+            case "readEeprom":
+                app.scanner.readEEPROM()
+                #expect(await waitUntil(timeout: 30.0) { app.scanner.operation == .idle })
+
+            case "calibrate":
+                app.scanner.calibrate(
+                    film: parseFilmKind(action.film),
+                    base: action.base ?? 16,
+                    ir: action.ir ?? true,
+                    ignoreLamp: action.ignoreLamp ?? false
+                )
+                #expect(await waitUntil(timeout: 60.0) { app.scanner.operation == .idle })
+
+            case "eject":
+                app.scanner.ejectFilm()
+                #expect(await waitUntil(timeout: 30.0) { app.scanner.operation == .idle })
+
+            case "scan":
+                app.lastCompletedScanURL = nil
+                let dest = paths.defaultWorkDir.appendingPathComponent("real-replay-\(idx).raw")
+                app.scanner.startScan(
+                    film: parseFilmKind(action.film),
+                    base: action.base ?? 16,
+                    ir: action.ir ?? true,
+                    strips: action.strips ?? false,
+                    recalibrate: action.recalibrate ?? false,
+                    ignoreLamp: action.ignoreLamp ?? false,
+                    maxBytes: action.maxBytes ?? (4096 << 20),
+                    outputURL: dest
+                ) { url in
+                    app.completeScan(url)
+                }
+                #expect(await waitUntil(timeout: 120.0) {
+                    app.scanner.operation == .idle && (action.succeeded == false || app.lastCompletedScanURL != nil)
+                })
+                if action.succeeded != false {
+                    let scannedURL = try #require(app.lastCompletedScanURL)
+                    #expect(FileManager.default.fileExists(atPath: scannedURL.path))
+                    #expect(FileManager.default.fileExists(atPath: Sidecar.path(for: scannedURL).path))
+                    if let expectedBytes = action.expectedRawBytes {
+                        let attrs = try FileManager.default.attributesOfItem(atPath: scannedURL.path)
+                        let actualBytes = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+                        #expect(actualBytes == expectedBytes)
+                    }
+                    if let expectedSha = action.expectedRawSha256 {
+                        let actualSha = EEPROMReader.sha256Hex(fileAt: scannedURL)
+                        #expect(actualSha == expectedSha)
+                    }
+                    lastScannedURL = scannedURL
+                }
+
+            default:
+                Issue.record("Unknown recorded action kind '\(action.kind)' in manifest.json")
+            }
+        }
+
+        // Verify the entire recorded wire trace was consumed cleanly with zero mismatches
+        #expect(replayer.mismatchError == nil)
+        #expect(replayer.isExhausted)
+
+        // 3. Drive full headless imaging + export pipeline on the replayed real scan
+        if let scannedURL = lastScannedURL {
+            app.openRawAndProcess(scannedURL, startPrescan: true)
+            #expect(await waitUntil(timeout: 60.0) {
+                !app.roll.isBusy && app.roll.meta != nil && !app.roll.boxes.isEmpty
+            })
+            app.roll.preparePreviewer()
+            #expect(await waitUntil(timeout: 60.0) {
+                app.roll.hasPreviewer && !app.roll.adjustImages.isEmpty
+            })
+            app.roll.selectFrame(index: 0, shift: false, command: false)
+            app.roll.nudgeSelectedFrames(field: .density, delta: 10)
+            #expect(app.roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+
+            app.roll.export.exportOrderName = "real-replay-order"
+            app.roll.runExport(requestedOrderName: "real-replay-order", formats: [.jpeg, .contact])
+            #expect(await waitUntil(timeout: 120.0) {
+                !app.roll.export.isExporting && app.roll.export.exportedOrderDir != nil
+            })
+            let orderDir = try #require(app.roll.export.exportedOrderDir)
+            #expect(app.roll.export.exportedFrames.count == app.roll.boxes.count)
+            let contactURL = orderDir.appendingPathComponent("contact_sheet.jpg")
+            #expect(FileManager.default.fileExists(atPath: contactURL.path))
+            #expect(((try? Data(contentsOf: contactURL).count) ?? 0) > 0)
+            let jpegDir = orderDir.appendingPathComponent("jpeg")
+            let jpegs = (try? FileManager.default.contentsOfDirectory(at: jpegDir, includingPropertiesForKeys: nil)) ?? []
+            #expect(jpegs.count == app.roll.export.exportedFrames.count)
+        }
     }
 
-    @Test("Partial copy 2 or truncated copy 4 EEPROM read does not crash and writes no archive")
+    @Test("Multi-poll lamp warmup and eject tail record/replay deterministically without wall-clock drift")
+    func lampWarmupAndEjectTailRecordReplayDeterminism() async throws {
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-e2e-lamp-eject-det")
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let eepromFixture = try TestFixtures.eepromDir("F135plus-16402")
+        let eeprom = try #require(SessionOps.loadEepromArchive(eepromFixture))
+        let eepromSections = VirtualScannerConfig.loadEepromSections(from: eepromFixture)
+
+        // Custom link that takes 6 lamp-warmup polls (crossing the 5-poll lampFlags/lampTemps boundary)
+        // and 15 eject polls (crossing minPolls = 12) with artificial USB latency during recording.
+        final class SlowLampEjectLink: PakonLink {
+            let inner: VirtualPakonLink
+            let lowAddr = BusAddress.picLPlus.rawValue
+            var lampFlagsPolls = 0
+            var lastReg: UInt8 = 0
+            var lastType: UInt8 = 0
+
+            init(sections: [(String, [UInt8])]) {
+                let cfg = VirtualScannerConfig(
+                    model: .f135Plus,
+                    eepromSections: sections,
+                    filmRawData: Data(),
+                    ejectClearAfterPolls: 10
+                )
+                self.inner = VirtualPakonLink(config: cfg)
+            }
+
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                // Inject simulated USB latency during recording only
+                usleep(2000)
+                if let f = try? Frame.parse([UInt8](wire)) {
+                    lastType = f.rawType
+                    lastReg = f.data.count >= 3 ? f.data[2] : 0
+                }
+                return try inner.sendCmd(wire, timeoutMs: timeoutMs)
+            }
+
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                if lastType == PacketType.read.rawValue && lastReg == 0x83 {
+                    lampFlagsPolls += 1
+                    // Return warming (0x00) on first poll (iter 0), stable on second poll (iter 5)
+                    let flags: UInt8 = lampFlagsPolls >= 2 ? PakonConstants.lampStable : 0x00
+                    return Data([PacketType.read.rawValue, 3, lowAddr, 0x00, flags])
+                }
+                return try inner.recvCmd(maxLength: maxLength, timeoutMs: timeoutMs)
+            }
+
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data {
+                try inner.control(xfer, timeoutMs: timeoutMs)
+            }
+        }
+
+        let recorder = try LinkTraceRecorder(directory: dir)
+        let slowLink = SlowLampEjectLink(sections: eepromSections)
+        let recLink = RecordingPakonLink(inner: slowLink, recorder: recorder)
+
+        let session = try SessionOps.setupSession(recLink, eeprom: eeprom, base: 16, ir: true, timeoutMs: 2000, out: { _ in })
+        try ScanCommand.waitLampWithStop(
+            recLink,
+            low: session.st.low,
+            scn: session.st.scn,
+            timeoutMs: 2000,
+            limitSeconds: 30.0,
+            ignoreFault: false,
+            stop: AtomicFlag(false),
+            progress: { _, _ in }
+        )
+        let recEnd = try Transport.ejectTailWith(
+            recLink,
+            st: session.st,
+            eeprom: eeprom,
+            timeoutMs: 2000,
+            minRun: 0.12,
+            maxRun: 0.60,
+            pollInterval: 0.01,
+            stop: AtomicFlag(false),
+            out: { _ in }
+        )
+        #expect(recEnd == .stripOut)
+        #expect(slowLink.lampFlagsPolls == 2)
+        recorder.flush()
+
+        // Replay at 0 ms speed with strict command matching — must complete fast and consume every event identically.
+        let t0 = Date()
+        let replayer = try LinkTraceReplayer(directory: dir)
+        let replayLink = ReplayingPakonLink(replayer: replayer, strictCommandMatch: true)
+        let replaySession = try SessionOps.setupSession(replayLink, eeprom: eeprom, base: 16, ir: true, timeoutMs: 2000, out: { _ in })
+        try ScanCommand.waitLampWithStop(
+            replayLink,
+            low: replaySession.st.low,
+            scn: replaySession.st.scn,
+            timeoutMs: 2000,
+            limitSeconds: 30.0,
+            ignoreFault: false,
+            stop: AtomicFlag(false),
+            progress: { _, _ in }
+        )
+        let replayEnd = try Transport.ejectTailWith(
+            replayLink,
+            st: replaySession.st,
+            eeprom: eeprom,
+            timeoutMs: 2000,
+            minRun: 0.12,
+            maxRun: 0.60,
+            pollInterval: 0.01,
+            stop: AtomicFlag(false),
+            out: { _ in }
+        )
+        let replayElapsed = Date().timeIntervalSince(t0)
+        #expect(replayEnd == .stripOut)
+        #expect(replayElapsed < 0.5)
+        #expect(replayer.isExhausted)
+        #expect(replayer.mismatchError == nil)
+    }
+
+    @Test("ReplayScannerTransport cold-only state and AppPaths live env isolation")
+    func replayTransportAndPathsIsolationContracts() throws {
+        // 1. Cold-only capture (coldDetected == true, firmwareLoaded == false) must start cold, not warm
+        let dir = try TestFixtures.makeTempDir(prefix: "pakon-cold-only")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let rec = try LinkTraceRecorder(directory: dir)
+        rec.updateManifest {
+            $0.coldDetected = true
+            $0.firmwareLoaded = false
+        }
+        rec.flush()
+        let transport = try ReplayScannerTransport(directory: dir)
+        let devs = try transport.listDevices()
+        #expect(devs.count == 1)
+        #expect(devs[0].isCold)
+        #expect(!devs[0].isWarm)
+
+        // 2. AppPaths.live(environment:) isolates appSupportDir for record, replay, and explicit PAKON_APP_SUPPORT_DIR
+        let defaultPaths = AppPaths.live(environment: [:])
+        let recPaths = AppPaths.live(environment: ["PAKON_RECORD_DIR": "/tmp/cap"])
+        #expect(recPaths.appSupportDir != defaultPaths.appSupportDir)
+        #expect(recPaths.defaultWorkDir == defaultPaths.defaultWorkDir)
+
+        let recLivePaths = AppPaths.live(environment: ["PAKON_RECORD_DIR": "/tmp/cap", "PAKON_RECORD_USE_LIVE_STATE": "1"])
+        #expect(recLivePaths.appSupportDir == defaultPaths.appSupportDir)
+
+        let replayPaths = AppPaths.live(environment: ["PAKON_REPLAY_DIR": "/tmp/cap"])
+        #expect(replayPaths.appSupportDir != defaultPaths.appSupportDir)
+        #expect(replayPaths.defaultWorkDir != defaultPaths.defaultWorkDir)
+
+        let customSupport = "/tmp/pakon-custom-support-test"
+        let customPaths = AppPaths.live(environment: ["PAKON_APP_SUPPORT_DIR": customSupport])
+        #expect(customPaths.appSupportDir.standardizedFileURL.path == customSupport)
+
+        // Tilde expansion works for env-var paths
+        let tildePaths = AppPaths.live(environment: ["PAKON_APP_SUPPORT_DIR": "~/pakon-tilde-test"])
+        #expect(!tildePaths.appSupportDir.path.contains("~"))
+        #expect(tildePaths.appSupportDir.path.hasPrefix(FileManager.default.homeDirectoryForCurrentUser.path))
+
+        // 3. Invalid PAKON_REPLAY_DIR returns FailedTraceTransport with visible .failed traceMode instead of live USB
+        let failedTransport = LiveUSBTransport.fromEnvironment(environment: ["PAKON_REPLAY_DIR": "/nonexistent-pakon-replay-dir-xyz"])
+        if case .failed = failedTransport.traceMode {
+            // expected
+        } else {
+            Issue.record("expected .failed traceMode for missing PAKON_REPLAY_DIR, got \(String(describing: failedTransport.traceMode))")
+        }
+        #expect(try failedTransport.listDevices().isEmpty)
+        #expect(throws: ScanError.self) {
+            _ = try failedTransport.openWarm()
+        }
+    }
+
+    @Test("Partial copy 2 or truncated copy 4 EEPROM read does not crash and writes no archive (manual and autoCheck)")
     func partialAndTruncatedEepromReadsDoNotArchive() async throws {
         final class FaultyEepromLink: PakonLink {
             let rom: [UInt8]
             var selected = false
             let failAt: UInt16?
             let shortAt: UInt16?
+            var lastReply: [UInt8] = []
 
             init(sections: [(String, [UInt8])], failAt: UInt16? = nil, shortAt: UInt16? = nil) {
                 var buf = [UInt8](repeating: 0xFF, count: 0xC00)
@@ -224,8 +579,23 @@ struct ScannerE2ETests {
                 self.shortAt = shortAt
             }
 
-            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int { wire.count }
-            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data { Data() }
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                if let f = try? Frame.parse([UInt8](wire)) {
+                    let addr = f.addr
+                    if f.rawType == PacketType.command.rawValue && f.data == [addr, 0, 0] {
+                        let present = (addr == BusAddress.picM.rawValue)
+                        lastReply = [PacketType.response.rawValue, 2, addr, present ? 0x00 : 0x01]
+                    } else if f.rawType == PacketType.readStatus.rawValue {
+                        lastReply = [PacketType.readStatus.rawValue, 2, addr, 0x00]
+                    } else {
+                        lastReply = [PacketType.response.rawValue, 2, addr, 0x00]
+                    }
+                }
+                return wire.count
+            }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                lastReply.isEmpty ? Data() : Data(lastReply.prefix(maxLength))
+            }
             func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
             func control(_ x: ControlXfer, timeoutMs: UInt32) throws -> Data {
                 if x.requestType == 0x40 && x.request == 0xA4 {
@@ -266,7 +636,7 @@ struct ScannerE2ETests {
 
         let fixtureSections = VirtualScannerConfig.loadEepromSections(from: try TestFixtures.eepromDir("F135-2233"))
 
-        // Case 1: fail on copy 2 (sectionA_backup + 8)
+        // Case 1: manual readEEPROM fails on copy 2 (sectionA_backup + 8)
         let (root1, paths1) = try makeTempPaths(prefix: "pakon-eeprom-partial")
         defer { try? FileManager.default.removeItem(at: root1) }
         let manager1 = ScannerManager(
@@ -279,7 +649,7 @@ struct ScannerE2ETests {
         let entries1 = (try? FileManager.default.contentsOfDirectory(atPath: paths1.eepromDir.path)) ?? []
         #expect(entries1.isEmpty)
 
-        // Case 2: short/truncated copy 4 (sectionB_backup + 8)
+        // Case 2: manual readEEPROM short/truncated copy 4 (sectionB_backup + 8)
         let (root2, paths2) = try makeTempPaths(prefix: "pakon-eeprom-trunc")
         defer { try? FileManager.default.removeItem(at: root2) }
         let manager2 = ScannerManager(
@@ -291,6 +661,22 @@ struct ScannerE2ETests {
         #expect(manager2.eepromArchives.isEmpty)
         let entries2 = (try? FileManager.default.contentsOfDirectory(atPath: paths2.eepromDir.path)) ?? []
         #expect(entries2.isEmpty)
+
+        // Case 3: automatic warm probe (autoCheckAndArchiveWarmDevice) fails on copy 2 -> writes no archive, leaves serial nil
+        let (root3, paths3) = try makeTempPaths(prefix: "pakon-eeprom-autocheck-partial")
+        defer { try? FileManager.default.removeItem(at: root3) }
+        let manager3 = ScannerManager(
+            paths: paths3,
+            transport: SingleLinkTransport(link: FaultyEepromLink(sections: fixtureSections, failAt: 0x408))
+        )
+        manager3.refreshDevices(verbose: true)
+        #expect(await waitUntil {
+            manager3.presence.isWarm && manager3.operation == .idle && manager3.logs.contains { $0.contains("archive not written") }
+        })
+        #expect(manager3.eepromArchives.isEmpty)
+        #expect(manager3.connectedWarmSerial == nil)
+        let entries3 = (try? FileManager.default.contentsOfDirectory(atPath: paths3.eepromDir.path)) ?? []
+        #expect(entries3.isEmpty)
     }
 
     @Test("Multi-scanner swap archives second scanner separately and selects archive per serial")
@@ -655,7 +1041,7 @@ struct ScannerE2ETests {
         #expect(h.app.scanner.logs.contains { $0.contains("ERROR: no scanner") })
     }
 
-    @Test("stopActiveOperation invokes stopImageStream immediately and terminates scan cleanly")
+    @Test("stopActiveOperation invokes stopImageStream immediately, runs motor stop, and terminates scan cleanly")
     func stopActiveOperationInvokesStopImageStream() async throws {
         let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 4)
         let h = try await makeWarmF135PlusHarness(
@@ -687,9 +1073,18 @@ struct ScannerE2ETests {
         #expect(await waitUntil(timeout: 15.0) {
             h.app.scanner.operation == .idle
         })
+        #expect(h.app.scanner.activeScanURL == nil)
+        let scnAddr = BusAddress.picMPlus.rawValue
+        let motorStopSent = link.sentFrames.contains { frame in
+            frame.rawType == PacketType.command.rawValue
+                && frame.addr == scnAddr
+                && frame.data.count >= 3
+                && frame.data[2] == 0xA2
+        }
+        #expect(motorStopSent)
     }
 
-    @Test("Runaway scan stops at maxBytes safety cap")
+    @Test("Runaway scan stops at maxBytes safety cap with motor stop teardown")
     func runawayScanStopsAtMaxBytesCap() async throws {
         let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 4)
         let cap: UInt64 = 128 * 1024
@@ -720,5 +1115,15 @@ struct ScannerE2ETests {
         let written = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
         #expect(written >= cap)
         #expect(written < UInt64(rawData.count))
+        #expect(h.app.scanner.logs.contains { $0.contains("hit safety cap") })
+        let link = try #require(h.transport.lastOpenedLink)
+        let scnAddr = BusAddress.picMPlus.rawValue
+        let motorStopSent = link.sentFrames.contains { frame in
+            frame.rawType == PacketType.command.rawValue
+                && frame.addr == scnAddr
+                && frame.data.count >= 3
+                && frame.data[2] == 0xA2
+        }
+        #expect(motorStopSent)
     }
 }

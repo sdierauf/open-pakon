@@ -291,7 +291,9 @@ public enum ScanCommand {
         progress: (Double, UInt64) -> Void
     ) throws {
         let start = Date()
-        var nextFlagsMs: UInt64 = 0
+        let replaying = link.isReplaying
+        let maxIters = max(1, UInt64(ceil(max(limitSeconds, 0.2) / 0.2)))
+        var iter: UInt64 = 0
         var recent: [Double] = []
         var faultLogged = false
 
@@ -305,9 +307,12 @@ public enum ScanCommand {
                 ScanLogger.log(1, String(format: "lamp: stable (event status 0x%02x)", ev.lowStatus))
                 return
             }
-            let ms = UInt64(max(0, Date().timeIntervalSince(start) * 1000.0))
-            if ms >= nextFlagsMs {
-                nextFlagsMs = ms + 1000
+            // Poll lampFlags/lampTemps deterministically every 5 iterations (~1.0 s at 200 ms/iter)
+            // so wire traces recorded over real USB replay identically without wall-clock drift.
+            let elapsedMs: UInt64 = replaying
+                ? (iter * 200)
+                : UInt64(max(0, Date().timeIntervalSince(start) * 1000.0))
+            if iter % 5 == 0 {
                 let fr = try cmdReply(link, frame: Setup.lampFlagsFrame(low: low), timeoutMs: timeoutMs)
                 guard let flags = Setup.lampFlagsParse(fr, low: low) else {
                     throw ScanError.proto("lamp flags: reply \(fr)")
@@ -315,7 +320,7 @@ public enum ScanCommand {
                 let temps = try? lampTemps(link, low: low, timeoutMs: timeoutMs)
                 if let (lamp, board) = temps {
                     ScanLogger.log(1, String(format: "lamp: %.2f degC, board %.2f degC, flags 0x%02x", lamp, board, flags))
-                    progress(lamp, ms)
+                    progress(lamp, elapsedMs)
                 }
                 if (flags & PakonConstants.lampFault) != 0 {
                     let cold = temps.map { $0.0 < lampIgnoreMax } ?? false
@@ -346,16 +351,19 @@ public enum ScanCommand {
                     }
                 }
             }
-            if Double(ms) >= limitSeconds * 1000.0 {
+            iter += 1
+            if iter >= maxIters {
                 if ignoreFault {
                     ScanLogger.log(0, "lamp: time limit; going on without the lamp check")
                     return
                 }
                 throw ScanError.lamp(nil)
             }
-            for _ in 0..<4 {
-                if stop.value { throw ScanError.proto("stopped") }
-                Thread.sleep(forTimeInterval: 0.05)
+            if !replaying {
+                for _ in 0..<4 {
+                    if stop.value { throw ScanError.proto("stopped") }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
             }
         }
     }

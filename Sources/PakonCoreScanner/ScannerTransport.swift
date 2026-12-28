@@ -4,6 +4,23 @@ import PakonUSB
 import PakonScan
 import PakonCoreBase
 
+public enum ScannerTraceMode: Equatable, Sendable {
+    case recording(directory: URL)
+    case replaying(directory: URL)
+    case failed(String)
+
+    public var description: String {
+        switch self {
+        case .recording(let dir):
+            return "Recording USB trace → \(dir.path)"
+        case .replaying(let dir):
+            return "Replaying USB trace ← \(dir.path)"
+        case .failed(let message):
+            return message
+        }
+    }
+}
+
 public protocol ScannerLinkHandle: AnyObject, Sendable {
     var link: PakonLink { get }
     func close()
@@ -15,6 +32,50 @@ public protocol ScannerTransport: AnyObject, Sendable {
     func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws
     func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws
     func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject?
+
+    var traceMode: ScannerTraceMode? { get }
+    var isRecordingTrace: Bool { get }
+    var traceModeDescription: String? { get }
+    func recordScannerIdentity(model: ScannerModel?, serial: UInt32?, eepromArchived: Bool?)
+    func recordActionStarted(_ action: LinkSessionAction)
+    func recordActionCompleted(succeeded: Bool, bytesWritten: UInt64?, rawSha256: String?)
+    func flushTrace()
+}
+
+public extension ScannerTransport {
+    var traceMode: ScannerTraceMode? { nil }
+    var isRecordingTrace: Bool { false }
+    var traceModeDescription: String? { traceMode?.description }
+    func recordScannerIdentity(model: ScannerModel?, serial: UInt32?, eepromArchived: Bool?) {}
+    func recordActionStarted(_ action: LinkSessionAction) {}
+    func recordActionCompleted(succeeded: Bool, bytesWritten: UInt64?, rawSha256: String?) {}
+    func flushTrace() {}
+}
+
+public final class FailedTraceTransport: ScannerTransport, @unchecked Sendable {
+    public let errorMessage: String
+
+    public init(errorMessage: String) {
+        self.errorMessage = errorMessage
+    }
+
+    public var traceMode: ScannerTraceMode? { .failed(errorMessage) }
+
+    public func listDevices() throws -> [DevInfo] { [] }
+
+    public func openWarm() throws -> ScannerLinkHandle {
+        throw ScanError.param(errorMessage)
+    }
+
+    public func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws {
+        throw ScanError.param(errorMessage)
+    }
+
+    public func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws {
+        throw ScanError.param(errorMessage)
+    }
+
+    public func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
 }
 
 private final class LiveLinkHandle: ScannerLinkHandle, @unchecked Sendable {
@@ -58,42 +119,68 @@ private final class LiveLinkHandle: ScannerLinkHandle, @unchecked Sendable {
 
 public final class LiveUSBTransport: ScannerTransport, @unchecked Sendable {
     public let recorder: LinkTraceRecorder?
+    public let traceSetupError: String?
 
-    public init(recorder: LinkTraceRecorder? = nil) {
+    public init(recorder: LinkTraceRecorder? = nil, traceSetupError: String? = nil) {
         self.recorder = recorder
+        self.traceSetupError = traceSetupError
     }
 
-    public static func fromEnvironment() -> ScannerTransport {
-        let env = ProcessInfo.processInfo.environment
-        if let replayDir = env["PAKON_REPLAY_DIR"], !replayDir.isEmpty {
-            let url = URL(fileURLWithPath: replayDir)
-            if FileManager.default.fileExists(atPath: url.appendingPathComponent("manifest.json").path),
-               let transport = try? ReplayScannerTransport(directory: url) {
+    public var traceMode: ScannerTraceMode? {
+        if let recorder {
+            return .recording(directory: recorder.directory)
+        }
+        if let err = traceSetupError {
+            return .failed("USB recording FAILED: \(err)")
+        }
+        return nil
+    }
+
+    public var isRecordingTrace: Bool { recorder != nil }
+
+    public static func fromEnvironment(
+        environment env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> ScannerTransport {
+        if let rawReplayDir = env["PAKON_REPLAY_DIR"], !rawReplayDir.isEmpty {
+            let expanded = (rawReplayDir as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded, isDirectory: true)
+            do {
+                let transport = try ReplayScannerTransport(directory: url)
                 AppLogger.shared.info("replay transport enabled from \(url.path)", category: "usb")
                 return transport
+            } catch {
+                let msg = "PAKON_REPLAY_DIR failed (\(url.path)): \(error.localizedDescription)"
+                AppLogger.shared.error(msg, category: "usb")
+                fputs("ERROR: \(msg)\n", stderr)
+                return FailedTraceTransport(errorMessage: msg)
             }
-            AppLogger.shared.warn("PAKON_REPLAY_DIR set to \(url.path) but manifest.json missing or unreadable; falling back to live USB", category: "usb")
         }
-        if let recordDir = env["PAKON_RECORD_DIR"], !recordDir.isEmpty {
-            let url = URL(fileURLWithPath: recordDir)
+        if let rawRecordDir = env["PAKON_RECORD_DIR"], !rawRecordDir.isEmpty {
+            let expanded = (rawRecordDir as NSString).expandingTildeInPath
+            let url = URL(fileURLWithPath: expanded, isDirectory: true)
             let maxBytes: UInt64?
             if let mbStr = env["PAKON_RECORD_MAX_IMAGE_MB"], let mb = UInt64(mbStr), mb > 0 {
                 maxBytes = mb * 1024 * 1024
             } else {
                 maxBytes = nil
             }
-            if let recorder = try? LinkTraceRecorder(directory: url, maxImageBytes: maxBytes) {
+            do {
+                let recorder = try LinkTraceRecorder(directory: url, maxImageBytes: maxBytes)
                 AppLogger.shared.info("recording USB wire trace to \(url.path)", category: "usb")
                 return LiveUSBTransport(recorder: recorder)
+            } catch {
+                let msg = "failed to initialize LinkTraceRecorder at \(url.path): \(error.localizedDescription)"
+                AppLogger.shared.error(msg, category: "usb")
+                fputs("ERROR: \(msg)\n", stderr)
+                return LiveUSBTransport(recorder: nil, traceSetupError: msg)
             }
-            AppLogger.shared.warn("failed to initialize LinkTraceRecorder at \(url.path); falling back to unrecorded USB", category: "usb")
         }
         return LiveUSBTransport()
     }
 
     public func listDevices() throws -> [DevInfo] {
         let devs = try USBDevice.list()
-        if let recorder, let first = devs.first, first.isCold {
+        if let recorder, devs.contains(where: { $0.isCold }) {
             recorder.updateManifest { $0.coldDetected = true }
         }
         return devs
@@ -139,6 +226,41 @@ public final class LiveUSBTransport: ScannerTransport, @unchecked Sendable {
         let monitor = USBHotplugMonitor(onChange: onEvent)
         return monitor.isActive ? monitor : nil
     }
+
+    public func recordScannerIdentity(model: ScannerModel?, serial: UInt32?, eepromArchived: Bool?) {
+        guard let recorder else { return }
+        recorder.updateManifest { m in
+            if let model { m.scannerModel = model.name }
+            if let serial { m.serial = serial }
+            if let eepromArchived { m.eepromArchived = eepromArchived }
+        }
+    }
+
+    public func recordActionStarted(_ action: LinkSessionAction) {
+        guard let recorder else { return }
+        recorder.updateManifest { m in
+            var list = m.actions ?? []
+            list.append(action)
+            m.actions = list
+        }
+        recorder.flush()
+    }
+
+    public func recordActionCompleted(succeeded: Bool, bytesWritten: UInt64?, rawSha256: String?) {
+        guard let recorder else { return }
+        recorder.updateManifest { m in
+            guard var list = m.actions, !list.isEmpty else { return }
+            list[list.count - 1].succeeded = succeeded
+            if let bytesWritten { list[list.count - 1].expectedRawBytes = bytesWritten }
+            if let rawSha256 { list[list.count - 1].expectedRawSha256 = rawSha256 }
+            m.actions = list
+        }
+        recorder.flush()
+    }
+
+    public func flushTrace() {
+        recorder?.flush()
+    }
 }
 
 private final class WrappedLinkHandle: ScannerLinkHandle, @unchecked Sendable {
@@ -177,6 +299,10 @@ public final class ReplayScannerTransport: ScannerTransport, @unchecked Sendable
     private let bus: String
     private let address: UInt8
 
+    public var traceMode: ScannerTraceMode? {
+        .replaying(directory: replayer.directory)
+    }
+
     public init(
         replayer: LinkTraceReplayer,
         strictCommandMatch: Bool = true,
@@ -185,7 +311,8 @@ public final class ReplayScannerTransport: ScannerTransport, @unchecked Sendable
     ) {
         self.replayer = replayer
         self.strictCommandMatch = strictCommandMatch
-        self.isWarm = !(replayer.manifest.coldDetected && replayer.manifest.firmwareLoaded)
+        // Start cold whenever coldDetected is true (even if firmware was never loaded in the trace).
+        self.isWarm = !replayer.manifest.coldDetected
         self.bus = bus
         self.address = address
     }
@@ -211,11 +338,21 @@ public final class ReplayScannerTransport: ScannerTransport, @unchecked Sendable
         guard warm else {
             throw USBError.noDevice
         }
-        return WrappedLinkHandle(link: ReplayingPakonLink(replayer: replayer, strictCommandMatch: strictCommandMatch))
+        try replayer.expectBoundary(op: "open")
+        let strictBounds = replayer.hasSessionBoundaries
+        let link = ReplayingPakonLink(
+            replayer: replayer,
+            strictCommandMatch: strictCommandMatch,
+            strictBoundaries: strictBounds
+        )
+        return WrappedLinkHandle(link: link) { [replayer] in
+            replayer.consumeOptionalBoundary(op: "close")
+        }
     }
 
     public func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws {
         log("firmware: replaying load from \(url.lastPathComponent)")
+        replayer.consumeOptionalBoundary(op: "firmware")
         lock.lock()
         isWarm = true
         lock.unlock()
@@ -223,6 +360,7 @@ public final class ReplayScannerTransport: ScannerTransport, @unchecked Sendable
 
     public func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws {
         log("firmware: replaying HEX load (\(stage1URL.lastPathComponent)+\(mainURL.lastPathComponent))")
+        replayer.consumeOptionalBoundary(op: "firmware")
         lock.lock()
         isWarm = true
         lock.unlock()

@@ -110,6 +110,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
         let tempDir = app.paths.tempDir
         let sidecarStore = roll.sidecarStore
         let tasteStore = roll.tasteProfileStore
+        let transport = app.scanner.transport
         if let group = app.scanner.beginTeardownWait() {
             AppLogger.shared.warn("waiting up to 120s for hardware teardown on quit", category: "app")
             app.isQuittingHardwareTeardown = true
@@ -125,6 +126,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
                     AppLogger.shared.warn("rollJobQueue did not drain within 5.0s; skipping tempDir cleanup on quit", category: "app")
                 }
                 AppLogger.shared.info("hardware teardown finished; terminating", category: "app")
+                transport.flushTrace()
                 AppLogger.shared.flush()
                 DispatchQueue.main.async {
                     app.isQuittingHardwareTeardown = false
@@ -146,6 +148,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
                     AppLogger.shared.warn("rollJobQueue did not drain within 5.0s; skipping tempDir cleanup on quit", category: "app")
                 }
                 AppLogger.shared.info("roll job drain finished; terminating", category: "app")
+                transport.flushTrace()
                 AppLogger.shared.flush()
                 DispatchQueue.main.async {
                     NSApp.reply(toApplicationShouldTerminate: true)
@@ -162,6 +165,7 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
             AppLogger.shared.warn("rollJobQueue did not drain within 1.0s; skipping tempDir cleanup on quit", category: "app")
         }
         AppLogger.shared.info("terminating cleanly", category: "app")
+        transport.flushTrace()
         AppLogger.shared.flush()
         return .terminateNow
     }
@@ -169,6 +173,9 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
 
 private struct AppKitAudioCuePlayer: AudioCuePlaying {
     func playCue(named name: String) {
+        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil else {
+            return
+        }
         DispatchQueue.main.async {
             guard NSApp != nil else { return }
             NSSound(named: NSSound.Name(name))?.play()

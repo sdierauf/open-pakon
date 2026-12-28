@@ -491,7 +491,7 @@ public final class ScannerManager: ObservableObject {
             lock.lock()
             let current = link
             lock.unlock()
-            current?.stopImageStream()
+            current?.abortImageStream()
         }
     }
 
@@ -963,8 +963,7 @@ public final class ScannerManager: ObservableObject {
     }
 
     func playCueIfEnabled(_ soundName: String) {
-        guard ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil,
-              (audioCuesEnabledProvider?() ?? false) else {
+        guard audioCuesEnabledProvider?() ?? false else {
             return
         }
         audioCuePlayer.playCue(named: soundName)

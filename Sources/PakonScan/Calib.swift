@@ -18,7 +18,9 @@ public enum Calib {
         if stop.value { throw ScanError.proto("stopped") }
     }
 
-    private static func sleepStop(ms: UInt64, stop: AtomicFlag) throws {
+    private static func sleepStop(ms: UInt64, stop: AtomicFlag, replaying: Bool = false) throws {
+        try checkStop(stop)
+        if replaying { return }
         var left = ms
         while left > 0 {
             try checkStop(stop)
@@ -309,7 +311,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.afe(&seq, state: st, gain: gain, offset: off)
             }
-            try sleepStop(ms: afeSettleMs, stop: stop)
+            try sleepStop(ms: afeSettleMs, stop: stop, replaying: link.isReplaying)
             let (black, _): (CalStats, CalStats)
             if it == 1 {
                 try rearm(link, st: st, t: t)
@@ -360,7 +362,7 @@ public enum Calib {
                 try runSetup { seq in
                     try Setup.leds(&seq, state: st, enable: litEn, current: try leds(curv), duty: duty, period: period)
                 }
-                try sleepStop(ms: 100, stop: stop)
+                try sleepStop(ms: 100, stop: stop, replaying: link.isReplaying)
                 let (_, active) = try measure(link, st: st, t: t, g: res, stop: stop, out: out)
                 out("current \(pass): R\(curv[0]) G\(curv[1]) B\(curv[2]) IR\(curv[3]) -> peaks \(active.peak[0])/\(active.peak[1])/\(active.peak[2])/\(active.peak[3])")
                 var all = true
@@ -387,7 +389,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.leds(&seq, state: st, enable: litEn, current: try leds(curv), duty: duty, period: period)
             }
-            try sleepStop(ms: converged > 0 ? 200 : 100, stop: stop)
+            try sleepStop(ms: converged > 0 ? 200 : 100, stop: stop, replaying: link.isReplaying)
             let (_, active) = try measure(link, st: st, t: t, g: res, stop: stop, out: out)
             out("refine \(it): duties \(duty[0])/\(duty[1])/\(duty[2])/\(duty[3]) -> peaks \(active.peak[0])/\(active.peak[1])/\(active.peak[2])/\(active.peak[3])")
             var ok = true
@@ -422,7 +424,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.leds(&seq, state: st, enable: darkEn, current: irOnly, duty: darkDuty, period: period)
             }
-            try sleepStop(ms: 200, stop: stop)
+            try sleepStop(ms: 200, stop: stop, replaying: link.isReplaying)
             let darkRes: ([Double], Int)
             do {
                 darkRes = try captureColumns(link, st: st, ir: ir, t: t, linePx: linePx, blackPx: res.blackPx, stop: stop, out: out)
@@ -433,7 +435,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.leds(&seq, state: st, enable: litEn, current: try leds(curv), duty: duty, period: period)
             }
-            try sleepStop(ms: 200, stop: stop)
+            try sleepStop(ms: 200, stop: stop, replaying: link.isReplaying)
             let brightRes: ([Double], Int)
             do {
                 brightRes = try captureColumns(link, st: st, ir: ir, t: t, linePx: linePx, blackPx: res.blackPx, stop: stop, out: out)
@@ -518,7 +520,7 @@ public enum Calib {
                 out("calibration: saved calibration rejected (\(msg)), calibrating from scratch")
             }
             if reuseApplied {
-                try sleepStop(ms: 200, stop: stop)
+                try sleepStop(ms: 200, stop: stop, replaying: link.isReplaying)
                 return res
             }
         }

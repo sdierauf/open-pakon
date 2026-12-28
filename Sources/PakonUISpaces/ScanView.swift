@@ -135,9 +135,51 @@ public struct ScanView: View {
         return lower.contains("failed") || lower.contains("error") || lower.contains("aborted") || lower.contains("no eeprom")
     }
 
+    private func traceModeBanner(_ mode: ScannerTraceMode) -> some View {
+        let iconName: String
+        let fg: Color
+        let textFg: Color
+        let border: Color
+        switch mode {
+        case .recording:
+            iconName = "record.circle.fill"
+            fg = palette.dangerText
+            textFg = palette.dangerText
+            border = palette.danger
+        case .failed:
+            iconName = "exclamationmark.triangle.fill"
+            fg = palette.dangerText
+            textFg = palette.dangerText
+            border = palette.danger
+        case .replaying:
+            iconName = "play.circle.fill"
+            fg = palette.ink
+            textFg = palette.ink
+            border = palette.border
+        }
+        return HStack(spacing: 10) {
+            Image(systemName: iconName)
+                .font(.system(size: 13, weight: .bold))
+                .foregroundColor(fg)
+            Text(mode.description)
+                .font(.system(size: 11, weight: .semibold, design: .monospaced))
+                .foregroundColor(textFg)
+                .lineLimit(2)
+            Spacer(minLength: 8)
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(palette.surface)
+        .overlay(RoundedRectangle(cornerRadius: BrutalTheme.radius).stroke(border, lineWidth: BrutalTheme.borderWidth))
+    }
+
     public var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
+                if let traceMode = scanner.transport.traceMode {
+                    traceModeBanner(traceMode)
+                }
+
                 if case .disconnected = scanner.presence {
                     disconnectedBanner
                 } else if case .cold = scanner.presence {

@@ -83,17 +83,21 @@ public enum ScanLogger {
 }
 
 public protocol PakonLink: AnyObject {
+    var isReplaying: Bool { get }
     func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int
     func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data
     func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int
     func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data
     func startImageStream(chunk: Int, depth: Int) throws
     func stopImageStream()
+    func abortImageStream()
 }
 
 public extension PakonLink {
+    var isReplaying: Bool { false }
     func startImageStream(chunk: Int, depth: Int) throws {}
     func stopImageStream() {}
+    func abortImageStream() { stopImageStream() }
 }
 
 public final class ImageStreamGuard {

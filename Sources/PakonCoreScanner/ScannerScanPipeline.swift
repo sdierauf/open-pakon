@@ -117,6 +117,7 @@ extension ScannerManager {
             }
             tap.setNegMatrix(eep.negMatrix)
             let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: resourceRoot))
+            var recordedAction = false
             do {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
@@ -133,6 +134,17 @@ extension ScannerManager {
                     ignoreLamp: ignoreLamp,
                     timeoutMs: 2000
                 )
+                transport.recordActionStarted(LinkSessionAction(
+                    kind: "scan",
+                    film: film.name,
+                    base: effectiveBase,
+                    ir: ir,
+                    strips: strips,
+                    recalibrate: recalibrate,
+                    ignoreLamp: ignoreLamp,
+                    maxBytes: maxBytes
+                ))
+                recordedAction = true
                 try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let stats = try Scanner.scanCodeWithTap(
                     link,
@@ -175,6 +187,8 @@ extension ScannerManager {
                     self?.appendLog(line)
                 }
                 let dt = Date().timeIntervalSince(t0)
+                let recordedSha = transport.isRecordingTrace ? EEPROMReader.sha256Hex(fileAt: targetURL) : nil
+                transport.recordActionCompleted(succeeded: true, bytesWritten: stats.written, rawSha256: recordedSha)
                 AppLogger.shared.info(
                     String(format: "scan finished in %.2fs written=%llu reads=%llu cmds=%llu errors=%llu strips=%d",
                            dt, stats.written, stats.reads, stats.cmds, stats.errors, stats.strips.count),
@@ -200,6 +214,9 @@ extension ScannerManager {
                     onComplete?(targetURL)
                 }
             } catch ScanError.noDevice {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 sawNoDevice = true
                 AppLogger.shared.error("scan failed: no scanner", category: "scan")
                 Task { @MainActor [weak self] in
@@ -208,6 +225,9 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                 }
             } catch USBError.noDevice {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 sawNoDevice = true
                 AppLogger.shared.error("scan failed: no scanner", category: "scan")
                 Task { @MainActor [weak self] in
@@ -216,6 +236,9 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                 }
             } catch {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 AppLogger.shared.error("scan failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
                     self?.setStatusText("Scan failed: \(error.localizedDescription)")
@@ -277,12 +300,21 @@ extension ScannerManager {
                 }
                 return
             }
+            var recordedAction = false
             do {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
                 self?.setActiveLink(link)
                 defer { self?.setActiveLink(nil) }
+                transport.recordActionStarted(LinkSessionAction(
+                    kind: "calibrate",
+                    film: film.name,
+                    base: effectiveBase,
+                    ir: ir,
+                    ignoreLamp: ignoreLamp
+                ))
+                recordedAction = true
                 let logOut: ScanOut = { msg in
                     self?.appendLog(msg)
                 }
@@ -295,6 +327,7 @@ extension ScannerManager {
                 try Calib.lampWaitWithStop(link, st: session.st, timeoutMs: 2000, ignoreFault: ignoreLamp, who: "calibrate", stop: flag, out: logOut)
                 let cal = try Calib.scanCalibrateWithStop(link, session: session, timeoutMs: 2000, eepromDir: dir, film: film, force: true, stop: flag, out: logOut)
                 let dt = Date().timeIntervalSince(t0)
+                transport.recordActionCompleted(succeeded: true, bytesWritten: nil, rawSha256: nil)
                 AppLogger.shared.info(
                     String(format: "calibration succeeded in %.2fs gains=%@ offsets=%@ cur=%@ duty=%@",
                            dt, "\(cal.gain)", "\(cal.off)", "\(cal.cur)", "\(cal.duty)"),
@@ -306,6 +339,9 @@ extension ScannerManager {
                     self?.setStatusText("Calibration saved")
                 }
             } catch ScanError.noDevice {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 sawNoDevice = true
                 AppLogger.shared.error("calibration failed: no scanner", category: "scan")
                 Task { @MainActor [weak self] in
@@ -314,6 +350,9 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                 }
             } catch USBError.noDevice {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 sawNoDevice = true
                 AppLogger.shared.error("calibration failed: no scanner", category: "scan")
                 Task { @MainActor [weak self] in
@@ -322,6 +361,9 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                 }
             } catch {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 AppLogger.shared.error("calibration failed: \(error.localizedDescription)", category: "scan")
                 Task { @MainActor [weak self] in
                     self?.setStatusText("Calibration failed: \(error.localizedDescription)")
@@ -386,22 +428,29 @@ extension ScannerManager {
                 }
                 return
             }
+            var recordedAction = false
             do {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
                 self?.setActiveLink(link)
                 defer { self?.setActiveLink(nil) }
+                transport.recordActionStarted(LinkSessionAction(kind: "eject"))
+                recordedAction = true
                 let end = try Transport.transport(link, eeprom: eep, eject: true, limitSeconds: 60.0, timeoutMs: 2000, stop: flag) { msg in
                     self?.appendLog(msg)
                 }
                 let dt = Date().timeIntervalSince(t0)
+                transport.recordActionCompleted(succeeded: true, bytesWritten: nil, rawSha256: nil)
                 AppLogger.shared.info(String(format: "ejectFilm finished in %.2fs: %@", dt, end.text), category: "usb")
                 Task { @MainActor [weak self] in
                     self?.flushPendingLogs()
                     self?.setStatusText("Eject: \(end.text)")
                 }
             } catch ScanError.noDevice {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 sawNoDevice = true
                 AppLogger.shared.error("ejectFilm failed: no scanner", category: "usb")
                 Task { @MainActor [weak self] in
@@ -410,6 +459,9 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                 }
             } catch USBError.noDevice {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 sawNoDevice = true
                 AppLogger.shared.error("ejectFilm failed: no scanner", category: "usb")
                 Task { @MainActor [weak self] in
@@ -418,6 +470,9 @@ extension ScannerManager {
                     self?.flushPendingLogs()
                 }
             } catch {
+                if recordedAction {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
                 AppLogger.shared.error("ejectFilm failed: \(error.localizedDescription)", category: "usb")
                 Task { @MainActor [weak self] in
                     self?.setStatusText("Eject failed: \(error.localizedDescription)")

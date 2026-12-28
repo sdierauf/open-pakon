@@ -124,15 +124,18 @@ public enum Transport {
         out("motor running at \(speed) (\(eject ? "eject" : "advance"), at most \(Int(limitSeconds)) s)")
 
         let t0 = Date()
+        let replaying = link.isReplaying
+        let maxIters = max(1, UInt32(ceil(max(limitSeconds, 0.1) / 0.1)))
         var filmSeen = false, exitSeen = false
         var exitClear: UInt32 = 0, flat: UInt32 = 0, nothing: UInt32 = 0
         var inFilm: UInt32 = 0, outFilm: UInt32 = 0
         var prev: [UInt8] = [0, 0, 0, 0]
         var end = TransportEnd.timeLimit
+        var iter: UInt32 = 0
         var polls: UInt32 = 0
         var lastState: (Bool, Bool)? = nil
 
-        while Date().timeIntervalSince(t0) < limitSeconds {
+        while iter < maxIters {
             if stop.value {
                 end = .stopped
                 break
@@ -159,7 +162,7 @@ public enum Transport {
                     let inClear = Setup.senseClear(v, sensor: .entry)
                     let outClear = Setup.senseClear(v, sensor: .exit)
                     if polls % 10 == 0 || lastState == nil || lastState! != (inClear, outClear) {
-                        let elapsed = Date().timeIntervalSince(t0)
+                        let elapsed = replaying ? Double(iter) * 0.1 : Date().timeIntervalSince(t0)
                         out(String(format: "  sensors %4.1f s: entry %3u %3u (%@), exit %3u %3u (%@)",
                                    elapsed, v[0], v[1], inClear ? "clear" : "film",
                                    v[2], v[3], outClear ? "clear" : "film"))
@@ -180,7 +183,10 @@ public enum Transport {
                     if nothing >= 150 { end = .noFilm; break }
                 }
             }
-            Thread.sleep(forTimeInterval: 0.1)
+            iter += 1
+            if !replaying {
+                Thread.sleep(forTimeInterval: 0.1)
+            }
         }
 
         do {
@@ -244,11 +250,16 @@ public enum Transport {
         out("ejecting film tail at speed \(speed)...")
 
         let t0 = Date()
+        let replaying = link.isReplaying
+        let usePollCounts = pollInterval > 0
+        let minPolls: UInt32 = (usePollCounts && minRun > 0) ? UInt32(ceil(minRun / pollInterval)) : 0
+        let maxPolls: UInt32 = !usePollCounts ? UInt32.max : (maxRun > 0 ? max(1, UInt32(ceil(maxRun / pollInterval))) : 0)
+        var polls: UInt32 = 0
         var exitClear: UInt32 = 0, flat: UInt32 = 0
         var prev: [UInt8] = [0, 0, 0, 0]
         var end = TransportEnd.timeLimit
 
-        while Date().timeIntervalSince(t0) < maxRun {
+        while usePollCounts ? (polls < maxPolls) : (Date().timeIntervalSince(t0) < maxRun) {
             if stop.value {
                 end = .stopped
                 break
@@ -262,7 +273,6 @@ public enum Transport {
                 throw ScanError.noDevice
             } catch {
             }
-            let elapsed = Date().timeIntervalSince(t0)
             let levels: [UInt8]?
             do {
                 levels = try readLevels(link, st: st, timeoutMs: t)
@@ -271,6 +281,8 @@ public enum Transport {
                 out("eject-tail: scanner disconnected")
                 throw ScanError.noDevice
             }
+            polls += 1
+            let pastMin = usePollCounts ? (polls >= minPolls) : (Date().timeIntervalSince(t0) >= minRun)
             if let v = levels {
                 let inClear = Setup.senseClear(v, sensor: .entry)
                 let outClear = Setup.senseClear(v, sensor: .exit)
@@ -278,15 +290,15 @@ public enum Transport {
                 let still = abs(Int(v[2]) - Int(prev[2])) <= 4 && abs(Int(v[3]) - Int(prev[3])) <= 4
                 flat = (inClear && !outClear && still) ? flat + 1 : 0
                 prev = v
-                if elapsed >= minRun {
+                if pastMin {
                     if exitClear >= 5 { end = .stripOut; break }
                     if flat >= 15 { end = .stalled; break }
                 }
-            } else if elapsed >= minRun {
+            } else if pastMin {
                 end = .stripOut
                 break
             }
-            if pollInterval > 0 {
+            if pollInterval > 0 && !replaying {
                 Thread.sleep(forTimeInterval: pollInterval)
             }
         }

@@ -670,7 +670,9 @@ public enum Scanner {
                         fatalErr = err
                         break
                     }
-                    Thread.sleep(forTimeInterval: 0.05)
+                    if !activeLink.isReplaying {
+                        Thread.sleep(forTimeInterval: 0.05)
+                    }
                 }
                 continue
             }

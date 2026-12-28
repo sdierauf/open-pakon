@@ -29,13 +29,63 @@ public struct AppPaths: Equatable, Sendable {
         self.resourceRoot = resourceRoot
     }
 
-    public static func live(bundle: Bundle = .main, fileManager fm: FileManager = .default) -> AppPaths {
+    public static func live(
+        bundle: Bundle = .main,
+        fileManager fm: FileManager = .default,
+        environment env: [String: String] = ProcessInfo.processInfo.environment
+    ) -> AppPaths {
         let home = fm.homeDirectoryForCurrentUser
         let library = fm.urls(for: .libraryDirectory, in: .userDomainMask).first ?? home.appendingPathComponent("Library")
-        let appSupport = library.appendingPathComponent("Application Support/Pakon")
-        let logs = library.appendingPathComponent("Logs/Pakon/pakon.log")
-        let workDir = home.appendingPathComponent("pakon")
-        let tempDir = fm.temporaryDirectory.appendingPathComponent("pakon", isDirectory: true)
+        let defaultAppSupport = library.appendingPathComponent("Application Support/Pakon")
+        let defaultLogs = library.appendingPathComponent("Logs/Pakon/pakon.log")
+        let defaultWork = home.appendingPathComponent("pakon")
+        let tempBase = fm.temporaryDirectory
+
+        func envPath(_ key: String) -> String? {
+            guard let raw = env[key], !raw.isEmpty else { return nil }
+            return (raw as NSString).expandingTildeInPath
+        }
+
+        let replayDir = envPath("PAKON_REPLAY_DIR")
+        let recordDir = envPath("PAKON_RECORD_DIR")
+        let explicitAppSupport = envPath("PAKON_APP_SUPPORT_DIR")
+        let explicitWorkDir = envPath("PAKON_WORK_DIR")
+        let useLiveStateForRecord = env["PAKON_RECORD_USE_LIVE_STATE"] == "1"
+
+        let appSupport: URL
+        let logs: URL
+        let workDir: URL
+        let tempDir: URL
+
+        if let explicitAppSupport {
+            appSupport = URL(fileURLWithPath: explicitAppSupport, isDirectory: true)
+            logs = appSupport.appendingPathComponent("pakon.log")
+            workDir = explicitWorkDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? (replayDir != nil ? appSupport.appendingPathComponent("rolls", isDirectory: true) : defaultWork)
+            tempDir = appSupport.appendingPathComponent("tmp", isDirectory: true)
+        } else if replayDir != nil {
+            // Replay must start from clean EEPROM/CalCache/settings state so it matches the recorded wire trace.
+            let isolated = tempBase.appendingPathComponent("pakon-replay-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            appSupport = isolated
+            logs = isolated.appendingPathComponent("pakon.log")
+            workDir = explicitWorkDir.map { URL(fileURLWithPath: $0, isDirectory: true) }
+                ?? isolated.appendingPathComponent("rolls", isDirectory: true)
+            tempDir = isolated.appendingPathComponent("tmp", isDirectory: true)
+        } else if recordDir != nil && !useLiveStateForRecord {
+            // Live capture defaults to clean app support state so full EEPROM read + calibration are captured in the trace,
+            // while keeping the user's normal roll destination unless PAKON_WORK_DIR is set.
+            let isolated = tempBase.appendingPathComponent("pakon-record-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+            appSupport = isolated
+            logs = isolated.appendingPathComponent("pakon.log")
+            workDir = explicitWorkDir.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultWork
+            tempDir = isolated.appendingPathComponent("tmp", isDirectory: true)
+        } else {
+            appSupport = defaultAppSupport
+            logs = defaultLogs
+            workDir = explicitWorkDir.map { URL(fileURLWithPath: $0, isDirectory: true) } ?? defaultWork
+            tempDir = tempBase.appendingPathComponent("pakon", isDirectory: true)
+        }
+
         let root = discoverResourceRoot(bundle: bundle, fileManager: fm)
         return AppPaths(
             appSupportDir: appSupport,

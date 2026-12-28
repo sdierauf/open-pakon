@@ -282,4 +282,45 @@ public final class VirtualScannerTransport: ScannerTransport, @unchecked Sendabl
             self.lock.unlock()
         }
     }
+
+    public var traceMode: ScannerTraceMode? {
+        recorder.map { .recording(directory: $0.directory) }
+    }
+
+    public var isRecordingTrace: Bool { recorder != nil }
+
+    public func recordScannerIdentity(model: ScannerModel?, serial: UInt32?, eepromArchived: Bool?) {
+        guard let recorder else { return }
+        recorder.updateManifest { m in
+            if let model { m.scannerModel = model.name }
+            if let serial { m.serial = serial }
+            if let eepromArchived { m.eepromArchived = eepromArchived }
+        }
+    }
+
+    public func recordActionStarted(_ action: LinkSessionAction) {
+        guard let recorder else { return }
+        recorder.updateManifest { m in
+            var list = m.actions ?? []
+            list.append(action)
+            m.actions = list
+        }
+        recorder.flush()
+    }
+
+    public func recordActionCompleted(succeeded: Bool, bytesWritten: UInt64?, rawSha256: String?) {
+        guard let recorder else { return }
+        recorder.updateManifest { m in
+            guard var list = m.actions, !list.isEmpty else { return }
+            list[list.count - 1].succeeded = succeeded
+            if let bytesWritten { list[list.count - 1].expectedRawBytes = bytesWritten }
+            if let rawSha256 { list[list.count - 1].expectedRawSha256 = rawSha256 }
+            m.actions = list
+        }
+        recorder.flush()
+    }
+
+    public func flushTrace() {
+        recorder?.flush()
+    }
 }
