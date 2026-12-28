@@ -134,10 +134,9 @@ public struct RingAroundSheetView: View {
                 }
             }
 
-            BrutalButton("Close", kind: .ghost) {
+            BrutalButton("Close", kind: .ghost, shortcut: .cancelAction) {
                 roll.dismissRingAroundSheet()
             }
-            .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

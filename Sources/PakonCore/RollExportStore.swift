@@ -38,6 +38,9 @@ public final class RollExportStore: ObservableObject {
         previewGen &+= 1
         previewDebounceItem?.cancel()
         previewDebounceItem = nil
+        isExporting = false
+        exportProgressStep = ""
+        exportProgressFraction = 0.0
         exportOrderName = defaultOrderName
         exportDestinationRootOverride = nil
         exportedFrames = []

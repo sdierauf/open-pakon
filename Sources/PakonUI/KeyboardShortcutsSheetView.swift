@@ -62,10 +62,9 @@ public struct KeyboardShortcutsSheetView: View {
 
             Spacer()
 
-            BrutalButton("Close", kind: .ghost) {
+            BrutalButton("Close", kind: .ghost, shortcut: .cancelAction) {
                 isPresented = false
             }
-            .keyboardShortcut(.cancelAction)
         }
         .padding(.horizontal, 16)
         .padding(.vertical, 12)

@@ -2909,4 +2909,117 @@ struct CoreModernizationTests {
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(!cancelledFired)
     }
+
+    @MainActor
+    @Test("Opening a new roll (raw or planar) clears active export state and runPrescan ignores active exports")
+    func openRawResetsIsExportingState() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-export-reset-new-roll")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+        let raw1 = paths.defaultWorkDir.appendingPathComponent("roll1.raw")
+        let raw2 = paths.defaultWorkDir.appendingPathComponent("roll2.raw")
+        let planarDir = paths.defaultWorkDir.appendingPathComponent("planar-roll")
+        try Data(repeating: 0x11, count: 512).write(to: raw1)
+        try Data(repeating: 0x22, count: 512).write(to: raw2)
+        try FileManager.default.createDirectory(at: planarDir, withIntermediateDirectories: true)
+        var planarBytes = Data()
+        for val: UInt32 in [16, 2, 2, 48] {
+            var le = val.littleEndian
+            withUnsafeBytes(of: &le) { planarBytes.append(contentsOf: $0) }
+        }
+        planarBytes.append(Data(repeating: 0x33, count: 2 * 2 * 6))
+        try planarBytes.write(to: planarDir.appendingPathComponent("frame_01.raw"))
+
+        // Simulate an active export on roll1: runPrescan must refuse to run so rollSessionGen cannot strand isExporting.
+        roll.openRaw(raw1)
+        roll.export.isExporting = true
+        roll.export.exportProgressStep = "Exporting 1/40"
+        roll.export.exportProgressFraction = 0.25
+        roll.runPrescan()
+        #expect(!roll.isBusy)
+        #expect(roll.export.isExporting)
+
+        // Switching to roll2 via openRaw clears active export state.
+        roll.openRaw(raw2)
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.exportProgressStep.isEmpty)
+        #expect(roll.export.exportProgressFraction == 0.0)
+        #expect(roll.export.exportOrderName == "roll2")
+
+        // Switching to a planar folder also clears active export state.
+        roll.export.isExporting = true
+        roll.export.exportProgressStep = "Exporting 2/40"
+        roll.export.exportProgressFraction = 0.5
+        roll.openPlanarFolder(planarDir)
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.exportProgressStep.isEmpty)
+        #expect(roll.export.exportProgressFraction == 0.0)
+        #expect(roll.export.exportOrderName == "planar-roll")
+    }
+
+    @MainActor
+    @Test("RollManager.runExport surfaces explicit errors instead of silent no-ops on invalid preconditions")
+    func runExportSurfacesPreconditionErrors() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-export-preconditions")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+
+        // 1. No roll loaded
+        roll.runExport(requestedOrderName: "000001", formats: [.jpeg])
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.lastExportError == "Open a roll to export.")
+
+        // Load mock roll
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("000001.raw")
+        try Data(repeating: 0x11, count: 512).write(to: rawURL)
+        let meta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 200,
+            cols: 100,
+            previewRows: 200,
+            previewCols: 100,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [[10, 0, 150, 100]],
+            oem: false,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        roll.applyMockState(
+            openedURL: rawURL,
+            meta: meta,
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 10, c0: 0, r1: 150, c1: 100)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:]
+        )
+
+        // 2. Empty formats
+        roll.runExport(requestedOrderName: "000001", formats: [])
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.lastExportError == "Select at least one output format.")
+
+        // 3. No frame crops
+        let savedBoxes = roll.boxes
+        roll.boxes = []
+        roll.runExport(requestedOrderName: "000001", formats: [.jpeg])
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.lastExportError == "No frame crops to export.")
+        roll.boxes = savedBoxes
+
+        // 4. All frames skipped
+        roll.frameEdits[0].skip = true
+        roll.runExport(requestedOrderName: "000001", formats: [.jpeg])
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.lastExportError == "All frames are skipped.")
+
+        // 5. Busy roll
+        roll.frameEdits[0].skip = false
+        roll.isBusy = true
+        roll.runExport(requestedOrderName: "000001", formats: [.jpeg])
+        #expect(!roll.export.isExporting)
+        #expect(roll.export.lastExportError == "Waiting for roll processing to finish before exporting.")
+        roll.isBusy = false
+    }
 }

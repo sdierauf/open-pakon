@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 import PakonCoreBase
 
 public struct ThemePalette: Equatable, Sendable {
@@ -261,15 +262,17 @@ public struct BrutalCard<Content: View>: View {
         .foregroundColor(palette.ink)
         .padding(padding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface)
+        .background(palette.surface.allowsHitTesting(false))
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
                 .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
+                .allowsHitTesting(false)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
                 .fill(palette.shadow)
                 .offset(x: 3, y: 3)
+                .allowsHitTesting(false)
         )
     }
 }
@@ -281,11 +284,164 @@ public enum BrutalButtonStyleKind {
     case ghost
 }
 
+@MainActor
+private final class BrutalButtonClickNSView: NSView {
+    var isEnabled: Bool = true
+    var onPressedChange: ((Bool) -> Void)?
+    var onTrigger: (() -> Void)?
+    private(set) var isTracking: Bool = false
+    private var trackingGen: UInt64 = 0
+    nonisolated(unsafe) private var windowResignObserver: NSObjectProtocol?
+    nonisolated(unsafe) private var appResignObserver: NSObjectProtocol?
+
+    private static let releaseSlop: CGFloat = 8
+
+    deinit {
+        if let obs = windowResignObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+        if let obs = appResignObserver {
+            NotificationCenter.default.removeObserver(obs)
+        }
+    }
+
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        true
+    }
+
+    override func isAccessibilityElement() -> Bool {
+        false
+    }
+
+    override func accessibilityChildren() -> [Any]? {
+        nil
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        guard isEnabled else { return }
+        trackingGen &+= 1
+        isTracking = true
+        onPressedChange?(true)
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard isTracking else { return }
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.insetBy(dx: -Self.releaseSlop, dy: -Self.releaseSlop).contains(pt)
+        onPressedChange?(inside)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        guard isTracking else { return }
+        trackingGen &+= 1
+        isTracking = false
+        let pt = convert(event.locationInWindow, from: nil)
+        let inside = bounds.insetBy(dx: -Self.releaseSlop, dy: -Self.releaseSlop).contains(pt)
+        onPressedChange?(false)
+        if inside && isEnabled {
+            onTrigger?()
+        }
+    }
+
+    func cancelTrackingAsync() {
+        guard isTracking else { return }
+        trackingGen &+= 1
+        let gen = trackingGen
+        isTracking = false
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.trackingGen == gen else { return }
+            self.onPressedChange?(false)
+        }
+    }
+
+    private func removeResignObservers() {
+        if let obs = windowResignObserver {
+            NotificationCenter.default.removeObserver(obs)
+            windowResignObserver = nil
+        }
+        if let obs = appResignObserver {
+            NotificationCenter.default.removeObserver(obs)
+            appResignObserver = nil
+        }
+    }
+
+    private func installResignObservers(for window: NSWindow?) {
+        removeResignObservers()
+        guard let window else { return }
+        let nc = NotificationCenter.default
+        windowResignObserver = nc.addObserver(
+            forName: NSWindow.didResignKeyNotification,
+            object: window,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.cancelTrackingAsync()
+            }
+        }
+        appResignObserver = nc.addObserver(
+            forName: NSApplication.didResignActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            Task { @MainActor [weak self] in
+                self?.cancelTrackingAsync()
+            }
+        }
+    }
+
+    override func viewWillMove(toWindow newWindow: NSWindow?) {
+        super.viewWillMove(toWindow: newWindow)
+        if newWindow == nil {
+            removeResignObservers()
+            cancelTrackingAsync()
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        installResignObservers(for: window)
+    }
+}
+
+private struct BrutalButtonClickSurface: NSViewRepresentable {
+    let isEnabled: Bool
+    let identifier: String?
+    let onPressedChange: (Bool) -> Void
+    let onTrigger: () -> Void
+
+    func makeNSView(context: Context) -> BrutalButtonClickNSView {
+        let view = BrutalButtonClickNSView()
+        view.isEnabled = isEnabled
+        view.identifier = identifier.map { NSUserInterfaceItemIdentifier(rawValue: $0) }
+        view.onPressedChange = onPressedChange
+        view.onTrigger = onTrigger
+        return view
+    }
+
+    func updateNSView(_ nsView: BrutalButtonClickNSView, context: Context) {
+        nsView.isEnabled = isEnabled
+        nsView.identifier = identifier.map { NSUserInterfaceItemIdentifier(rawValue: $0) }
+        nsView.onPressedChange = onPressedChange
+        nsView.onTrigger = onTrigger
+        if !isEnabled {
+            nsView.cancelTrackingAsync()
+        }
+    }
+}
+
+@MainActor
+private final class BrutalButtonPressState: ObservableObject {
+    @Published var isPressed: Bool = false
+}
+
 private struct BrutalButtonStyleBody: View {
     @Environment(\.brutalPalette) private var palette
-    let configuration: ButtonStyleConfiguration
+    @Environment(\.isEnabled) private var isEnabled
+    @StateObject private var pressState = BrutalButtonPressState()
+    let configuration: PrimitiveButtonStyleConfiguration
     let kind: BrutalButtonStyleKind
     let disabled: Bool
+    let identifier: String?
 
     private var bgColor: Color {
         switch kind {
@@ -305,42 +461,84 @@ private struct BrutalButtonStyleBody: View {
     }
 
     var body: some View {
-        let pressed = configuration.isPressed && !disabled
+        let effectiveDisabled = disabled || !isEnabled
+        let pressed = pressState.isPressed && !effectiveDisabled
         let shift: CGFloat = pressed ? 1.5 : 0
-        let shadowOffset: CGFloat = disabled ? 0 : (pressed ? 0.5 : 2)
+        let shadowOffset: CGFloat = effectiveDisabled ? 0 : (pressed ? 0.5 : 2)
 
-        configuration.label
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundColor(disabled ? palette.muted : fgColor)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 7)
-            .background(disabled ? palette.surface2 : bgColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(disabled ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
+        ZStack {
+            configuration.label
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundColor(effectiveDisabled ? palette.muted : fgColor)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 7)
+                .background((effectiveDisabled ? palette.surface2 : bgColor).allowsHitTesting(false))
+                .overlay(
+                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                        .stroke(effectiveDisabled ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
+                        .allowsHitTesting(false)
+                )
+                .background(
+                    RoundedRectangle(cornerRadius: BrutalTheme.radius)
+                        .fill(effectiveDisabled ? Color.clear : palette.shadow)
+                        .offset(x: shadowOffset, y: shadowOffset)
+                        .allowsHitTesting(false)
+                )
+                .offset(x: shift, y: shift)
+        }
+        .contentShape(Rectangle())
+        .overlay {
+            BrutalButtonClickSurface(
+                isEnabled: !effectiveDisabled,
+                identifier: identifier,
+                onPressedChange: { next in
+                    if pressState.isPressed != next {
+                        pressState.isPressed = next
+                    }
+                },
+                onTrigger: {
+                    configuration.trigger()
+                }
             )
-            .background(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(disabled ? Color.clear : palette.shadow)
-                    .offset(x: shadowOffset, y: shadowOffset)
-            )
-            .offset(x: shift, y: shift)
-            .contentShape(Rectangle())
-            .transaction { $0.animation = nil }
+            .accessibilityHidden(true)
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityAction {
+            if !effectiveDisabled {
+                configuration.trigger()
+            }
+        }
+        .transaction { $0.animation = nil }
     }
 }
 
-public struct BrutalButtonStyle: ButtonStyle {
+public struct BrutalButtonStyle: PrimitiveButtonStyle {
     public let kind: BrutalButtonStyleKind
     public let disabled: Bool
+    public let identifier: String?
 
-    public init(kind: BrutalButtonStyleKind, disabled: Bool) {
+    public init(kind: BrutalButtonStyleKind, disabled: Bool, identifier: String? = nil) {
         self.kind = kind
         self.disabled = disabled
+        self.identifier = identifier
     }
 
     public func makeBody(configuration: Configuration) -> some View {
-        BrutalButtonStyleBody(configuration: configuration, kind: kind, disabled: disabled)
+        BrutalButtonStyleBody(configuration: configuration, kind: kind, disabled: disabled, identifier: identifier)
+    }
+}
+
+private struct OptionalAccessibilityIdentifierModifier: ViewModifier {
+    let identifier: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let identifier, !identifier.isEmpty {
+            content.accessibilityIdentifier(identifier)
+        } else {
+            content
+        }
     }
 }
 
@@ -348,12 +546,23 @@ public struct BrutalButton: View {
     public let title: String
     public let kind: BrutalButtonStyleKind
     public let disabled: Bool
+    public let shortcut: KeyboardShortcut?
+    public let identifier: String?
     public let action: () -> Void
 
-    public init(_ title: String, kind: BrutalButtonStyleKind = .normal, disabled: Bool = false, action: @escaping () -> Void) {
+    public init(
+        _ title: String,
+        kind: BrutalButtonStyleKind = .normal,
+        disabled: Bool = false,
+        shortcut: KeyboardShortcut? = nil,
+        identifier: String? = nil,
+        action: @escaping () -> Void
+    ) {
         self.title = title
         self.kind = kind
         self.disabled = disabled
+        self.shortcut = shortcut
+        self.identifier = identifier
         self.action = action
     }
 
@@ -362,8 +571,10 @@ public struct BrutalButton: View {
             Text(title)
                 .lineLimit(1)
         }
-        .buttonStyle(BrutalButtonStyle(kind: kind, disabled: disabled))
+        .buttonStyle(BrutalButtonStyle(kind: kind, disabled: disabled, identifier: identifier))
         .disabled(disabled)
+        .keyboardShortcut(shortcut)
+        .modifier(OptionalAccessibilityIdentifierModifier(identifier: identifier))
     }
 }
 
@@ -1073,15 +1284,17 @@ public struct BrutalDisclosureCard<Content: View>: View {
         }
         .foregroundColor(palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface)
+        .background(palette.surface.allowsHitTesting(false))
         .overlay(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
                 .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
+                .allowsHitTesting(false)
         )
         .background(
             RoundedRectangle(cornerRadius: BrutalTheme.radius)
                 .fill(palette.shadow)
                 .offset(x: 3, y: 3)
+                .allowsHitTesting(false)
         )
     }
 }

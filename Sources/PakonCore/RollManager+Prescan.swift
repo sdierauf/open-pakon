@@ -13,7 +13,7 @@ import PakonSidecar
 @MainActor
 extension RollManager {
     public func runPrescan(onReady: (() -> Void)? = nil) {
-        guard let url = openedURL, !isBusy else { return }
+        guard let url = openedURL, !isBusy, !export.isExporting else { return }
         rollSessionGen &+= 1
         let sessionGen = rollSessionGen
         let cancelFlag = AtomicFlag(false)

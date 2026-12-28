@@ -221,7 +221,36 @@ extension RollManager {
         destinationRoot: URL? = nil,
         overwriteExisting: Bool = true
     ) {
-        guard let m = meta, !export.isExporting, !isBusy else { return }
+        guard let m = meta else {
+            AppLogger.shared.warn("runExport ignored: no roll loaded", category: "image")
+            export.lastExportError = "Open a roll to export."
+            return
+        }
+        guard !export.isExporting else {
+            AppLogger.shared.warn("runExport ignored: export already in progress", category: "image")
+            return
+        }
+        guard !isBusy else {
+            AppLogger.shared.warn("runExport ignored: roll is busy (\(busyTitle))", category: "image")
+            export.lastExportError = "Waiting for roll processing to finish before exporting."
+            return
+        }
+        guard !formats.isEmpty else {
+            AppLogger.shared.warn("runExport ignored: no output formats selected", category: "image")
+            export.lastExportError = "Select at least one output format."
+            return
+        }
+        guard !boxes.isEmpty else {
+            AppLogger.shared.warn("runExport ignored: no frame crops to export", category: "image")
+            export.lastExportError = "No frame crops to export."
+            return
+        }
+        let crops = makeFrameCrops(forAll: false)
+        guard !crops.isEmpty else {
+            AppLogger.shared.warn("runExport ignored: all frames are skipped", category: "image")
+            export.lastExportError = "All frames are skipped."
+            return
+        }
         flushPendingSidecarSave()
         let sessionGen = rollSessionGen
         export.clearExportError()
@@ -233,7 +262,6 @@ extension RollManager {
         export.exportProgressStep = "Preparing export..."
         export.exportProgressFraction = 0.0
         export.contactSheetImage = nil
-        let crops = makeFrameCrops(forAll: false)
         let env = buildEnv()
         let t0 = Date()
         let dxOverride = parsedDxOverride(meta: m)
@@ -334,6 +362,9 @@ extension RollManager {
                         self.export.exportProgressStep = step
                         self.export.exportProgressFraction = frac
                     }
+                }
+                if cancelFlag.value {
+                    throw PakonImageError.cancelled
                 }
                 commitAttempted = true
                 try OrderManager.commitStagedExport(from: stagingDir, to: outDir, formats: formats)

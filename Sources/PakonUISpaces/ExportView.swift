@@ -5,6 +5,12 @@ import PakonImage
 import PakonProto
 import PakonUITheme
 
+public enum ExportOverwriteChoice: Equatable, Sendable {
+    case overwrite
+    case saveAsNew
+    case cancel
+}
+
 @MainActor
 private final class ExportLocalState: ObservableObject {
     @Published var selectedFormats: Set<ExportFormat> = [.jpeg, .contact]
@@ -19,19 +25,27 @@ public struct ExportView: View {
     @ObservedObject private var roll: RollManager
     @ObservedObject private var export: RollExportStore
     @StateObject private var local = ExportLocalState()
+    private let confirmOverwrite: (@MainActor (ExportDestinationPreview) -> ExportOverwriteChoice)?
 
-    public init(app: AppState) {
+    public init(
+        app: AppState,
+        confirmOverwrite: (@MainActor (ExportDestinationPreview) -> ExportOverwriteChoice)? = nil
+    ) {
         self.app = app
         self._roll = ObservedObject(wrappedValue: app.roll)
         self._export = ObservedObject(wrappedValue: app.roll.export)
+        self.confirmOverwrite = confirmOverwrite
     }
 
     private var activeFrameCount: Int {
-        roll.frameEdits.filter { !$0.skip }.count
+        roll.boxes.indices.reduce(0) { count, idx in
+            let skipped = idx < roll.frameEdits.count ? roll.frameEdits[idx].skip : false
+            return count + (skipped ? 0 : 1)
+        }
     }
 
     private var skippedFrameCount: Int {
-        max(0, roll.frameEdits.count - activeFrameCount)
+        max(0, roll.boxes.count - activeFrameCount)
     }
 
     private var frameSummaryText: String {
@@ -63,6 +77,7 @@ public struct ExportView: View {
         if orderNameValidationError != nil { return "Fix Order Name above." }
         if dxIsoValidationError != nil { return "Fix ISO override above." }
         if local.selectedFormats.isEmpty { return "Select at least one output format." }
+        if roll.boxes.isEmpty { return "No frame crops to export." }
         if activeFrameCount == 0 { return "All frames are skipped." }
         return nil
     }
@@ -371,7 +386,7 @@ public struct ExportView: View {
                                 .foregroundColor(palette.muted)
                                 .lineLimit(1)
                             Spacer(minLength: 8)
-                            BrutalButton("Cancel", kind: .danger) {
+                            BrutalButton("Cancel", kind: .danger, identifier: "export-cancel-button") {
                                 roll.cancelExport()
                             }
                         }
@@ -423,11 +438,12 @@ public struct ExportView: View {
                         BrutalButton(
                             exportCTATitle,
                             kind: destinationPreview.willOverwriteExisting ? .danger : .primary,
-                            disabled: exportDisabledReason != nil || export.isExporting
+                            disabled: exportDisabledReason != nil || export.isExporting,
+                            shortcut: KeyboardShortcut(.return, modifiers: .command),
+                            identifier: "export-cta-button"
                         ) {
                             triggerExport()
                         }
-                        .keyboardShortcut(.return, modifiers: .command)
                         .help("Export selected formats (⌘↩)")
                     }
                 }
@@ -628,32 +644,64 @@ public struct ExportView: View {
     }
 
     private func triggerExport() {
-        guard exportDisabledReason == nil else { return }
+        if let reason = exportDisabledReason {
+            AppLogger.shared.warn("export trigger ignored: \(reason)", category: "ui")
+            return
+        }
+        guard !export.isExporting else {
+            AppLogger.shared.warn("export trigger ignored: export already in progress", category: "ui")
+            return
+        }
+        let baseDir = roll.resolvedExportBaseDir
         let livePreview = roll.previewExportDestination(
-            baseDir: roll.resolvedExportBaseDir,
+            baseDir: baseDir,
             customName: export.exportOrderName,
             selectedFormats: local.selectedFormats
         )
         export.destinationPreview = livePreview
         var overwrite = true
         if livePreview.willOverwriteExisting {
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = "Overwrite Existing Export?"
-            alert.informativeText = livePreview.label
-            alert.addButton(withTitle: "Overwrite")
-            alert.addButton(withTitle: "Save as New")
-            alert.addButton(withTitle: "Cancel")
-            let response = alert.runModal()
-            if response == .alertThirdButtonReturn { return }
-            if response == .alertSecondButtonReturn { overwrite = false }
+            let choice: ExportOverwriteChoice
+            if let confirmOverwrite {
+                choice = confirmOverwrite(livePreview)
+            } else {
+                let alert = NSAlert()
+                alert.alertStyle = .warning
+                alert.messageText = "Overwrite Existing Export?"
+                alert.informativeText = livePreview.label
+                alert.addButton(withTitle: "Overwrite")
+                alert.addButton(withTitle: "Save as New")
+                alert.addButton(withTitle: "Cancel")
+                let response = alert.runModal()
+                if response == .alertThirdButtonReturn {
+                    choice = .cancel
+                } else if response == .alertSecondButtonReturn {
+                    choice = .saveAsNew
+                } else {
+                    choice = .overwrite
+                }
+            }
+            switch choice {
+            case .cancel:
+                AppLogger.shared.info("export cancelled at overwrite prompt", category: "ui")
+                return
+            case .saveAsNew:
+                overwrite = false
+            case .overwrite:
+                overwrite = true
+            }
         }
+        let fmtList = local.selectedFormats.map(\.rawValue).sorted().joined(separator: ",")
+        AppLogger.shared.info(
+            "export triggered order=\"\(export.exportOrderName)\" formats=[\(fmtList)] destRoot=\(baseDir.path) overwrite=\(overwrite)",
+            category: "ui"
+        )
         app.settings.jpegQuality = export.jpegQuality
         app.saveSettings()
         roll.runExport(
             requestedOrderName: export.exportOrderName,
             formats: local.selectedFormats,
-            destinationRoot: roll.resolvedExportBaseDir,
+            destinationRoot: baseDir,
             overwriteExisting: overwrite
         )
     }
