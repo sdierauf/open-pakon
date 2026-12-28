@@ -390,6 +390,45 @@ struct USBTests {
         }
     }
 
+    @Test("IOKit pakon_usb_resolve_bulk_read zeroes actual length on timeout and other errors")
+    func iokitResolveBulkReadZeroesActualOnError() {
+        let usbTransactionTimeout = Int32(bitPattern: 0xe0004051) // kIOUSBTransactionTimeout
+        let usbPipeStalled = Int32(bitPattern: 0xe000404f) // kIOUSBPipeStalled
+        let cases: [(Int32, pakon_usb_status_t)] = [
+            (usbTransactionTimeout, PAKON_USB_TIMEOUT),
+            (kIOReturnTimeout, PAKON_USB_TIMEOUT),
+            (kIOReturnAborted, PAKON_USB_CANCELLED),
+            (usbPipeStalled, PAKON_USB_STALL),
+            (kIOReturnNoDevice, PAKON_USB_DISCONNECTED),
+            (kIOReturnError, PAKON_USB_ERROR),
+        ]
+        for (iokitRet, expectedStatus) in cases {
+            var actual: UInt32 = 999
+            var errBuf = [CChar](repeating: 0, count: 128)
+            // ReadPipeTO leaves `size` equal to the requested buffer length on error.
+            let st = pakon_usb_resolve_bulk_read(iokitRet, PakonUSBIDs.epCmdIn, 512, &actual, &errBuf, errBuf.count)
+            #expect(st == expectedStatus)
+            #expect(actual == 0)
+            #expect(!String(cString: errBuf).isEmpty)
+        }
+
+        // Success propagates the reported transferred byte count and clears any stale error text.
+        var actual: UInt32 = 0
+        var errBuf = [CChar](repeating: CChar(UInt8(ascii: "x")), count: 128)
+        errBuf[127] = 0
+        let ok = pakon_usb_resolve_bulk_read(kIOReturnSuccess, PakonUSBIDs.epCmdIn, 4, &actual, &errBuf, errBuf.count)
+        #expect(ok == PAKON_USB_OK)
+        #expect(actual == 4)
+        #expect(String(cString: errBuf).isEmpty)
+
+        // Null-pointer safety for optional out_actual_len / err_buf and nil handle on pakon_usb_bulk_read.
+        #expect(pakon_usb_resolve_bulk_read(usbTransactionTimeout, PakonUSBIDs.epCmdIn, 512, nil, nil, 0) == PAKON_USB_TIMEOUT)
+        #expect(pakon_usb_resolve_bulk_read(kIOReturnSuccess, PakonUSBIDs.epCmdIn, 4, nil, nil, 0) == PAKON_USB_OK)
+        var nilHandleActual: UInt32 = 77
+        #expect(pakon_usb_bulk_read(nil, PakonUSBIDs.epCmdIn, nil, 64, 100, &nilHandleActual, nil, 0) == PAKON_USB_NO_DEVICE)
+        #expect(nilHandleActual == 0)
+    }
+
     @Test("IOKit USBDevice.list() and USBHotplugMonitor succeed cleanly")
     func iokitEnumerateAndMonitorLifecycle() throws {
         let devices = try USBDevice.list()

@@ -244,12 +244,6 @@ public final class USBDevice: @unchecked Sendable {
             let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
             return pakon_usb_bulk_read(h, PakonUSBIDs.epCmdIn, ptr, UInt32(reqLen), timeoutMs, &actual, &errBuf, errBuf.count)
         }
-        if st == PAKON_USB_TIMEOUT || st == PAKON_USB_CANCELLED {
-            if actual > 0 {
-                return Data(buf.prefix(min(Int(actual), maxLength)))
-            }
-            throw st == PAKON_USB_CANCELLED ? USBError.cancelled : USBError.timeout
-        }
         if st != PAKON_USB_OK { throw Self.mapStatus(st, errBuf: errBuf) }
         if Int(actual) > maxLength {
             throw USBError.usb("cmd IN overflow: got \(actual) > \(maxLength)")
@@ -295,16 +289,6 @@ public final class USBDevice: @unchecked Sendable {
         let st = tmp.withUnsafeMutableBytes { raw -> pakon_usb_status_t in
             let ptr = raw.baseAddress?.assumingMemoryBound(to: UInt8.self)
             return pakon_usb_bulk_read(h, PakonUSBIDs.epImageIn, ptr, UInt32(reqLen), timeoutMs, &actual, &errBuf, errBuf.count)
-        }
-        if st == PAKON_USB_TIMEOUT || st == PAKON_USB_CANCELLED {
-            if actual > 0 {
-                let take = min(Int(actual), dst.count)
-                if let base = dst.baseAddress {
-                    _ = tmp.withUnsafeBytes { memcpy(base, $0.baseAddress!, take) }
-                }
-                return take
-            }
-            throw st == PAKON_USB_CANCELLED ? USBError.cancelled : USBError.timeout
         }
         if st != PAKON_USB_OK { throw Self.mapStatus(st, errBuf: errBuf) }
         if Int(actual) > dst.count {

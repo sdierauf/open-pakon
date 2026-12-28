@@ -100,6 +100,18 @@ pakon_usb_status_t pakon_usb_bulk_read(
     size_t err_len
 );
 
+/// Map a synchronous ReadPipeTO result to pakon_usb_status_t.
+/// Per IOUSBLib.h, ReadPipeTO does not update `size` on error and the buffer
+/// contains no valid data, so `*out_actual_len` is zeroed for any non-success result.
+pakon_usb_status_t pakon_usb_resolve_bulk_read(
+    int32_t iokit_ret,
+    uint8_t ep,
+    uint32_t reported_size,
+    uint32_t *out_actual_len,
+    char *err_buf,
+    size_t err_len
+);
+
 pakon_usb_status_t pakon_usb_clear_halt(pakon_usb_handle_t *h, uint8_t ep);
 pakon_usb_status_t pakon_usb_abort_pipe(pakon_usb_handle_t *h, uint8_t ep);
 

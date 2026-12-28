@@ -100,7 +100,7 @@ extension ScannerManager {
                     }
                     if reloadArch {
                         self.reloadArchives()
-                    } else if refreshCal {
+                    } else if refreshCal || updatedPresence != nil {
                         self.refreshCalibrationStatus()
                     }
                     if let statusToSet {
@@ -124,17 +124,32 @@ extension ScannerManager {
             defer { dev.close() }
             let link = dev.link
             let report = SessionOps.openCheck(link, timeoutMs: 2000) { msg in
-                self?.appendLog(msg)
+                finalLogs.append(msg)
             }
             markCheckedKey = true
             AppLogger.shared.info("openCheck model=\(report.model?.name ?? "nil") failures=\(report.failures)", category: "usb")
             let foreign = report.failures > 0 && report.model == nil
+            let foreignStatus = "Unexpected firmware — reload firmware"
+            let healthyOrWarningStatus: String = {
+                if foreign { return foreignStatus }
+                return report.failures == 0 ? "Ready" : "Scanner ready (handshake warning — see log)"
+            }()
+
+            // Preserve probed model and foreignFirmware even if EEPROM read/archive fails below.
+            nextPresence = .warm(
+                bus: bus,
+                address: address,
+                model: report.model,
+                serial: nil,
+                foreignFirmware: foreign
+            )
 
             let probed: (serial: UInt32, scannerType: UInt16)?
             do {
                 probed = try EEPROMReader.readSerialAndType(link, timeoutMs: 2000)
             } catch ScanError.noDevice, USBError.noDevice {
                 sawNoDevice = true
+                nextPresence = nil
                 AppLogger.shared.error("autoCheck readSerialAndType failed: no scanner", category: "usb")
                 finalLogs.append("ERROR: \(ScanError.noDevice.localizedDescription)")
                 finalStatus = "No scanner connected"
@@ -156,6 +171,7 @@ extension ScannerManager {
                     serial: eep.serial,
                     foreignFirmware: foreign
                 )
+                finalStatus = healthyOrWarningStatus
                 shouldRefreshCalStatus = true
                 return
             }
@@ -164,6 +180,7 @@ extension ScannerManager {
             let sections = EEPROMReader.readSections(link, timeoutMs: 2000)
             if sections.sawNoDevice {
                 sawNoDevice = true
+                nextPresence = nil
             }
             if let err = sections.error {
                 AppLogger.shared.warn("EEPROM read partial/error: \(err)", category: "usb")
@@ -172,6 +189,11 @@ extension ScannerManager {
             guard sections.isComplete else {
                 AppLogger.shared.warn("EEPROM read incomplete; skipping archive", category: "usb")
                 finalLogs.append("ERROR: EEPROM read incomplete; archive not written")
+                if sections.sawNoDevice {
+                    finalStatus = "No scanner connected"
+                } else if foreign {
+                    finalStatus = foreignStatus
+                }
                 return
             }
             let decoded = EepromLayout.decode(sections.data.map { Optional($0.1) })
@@ -190,13 +212,19 @@ extension ScannerManager {
                         serial: decoded.serial,
                         foreignFirmware: foreign
                     )
+                    finalStatus = healthyOrWarningStatus
                     shouldReloadArchives = true
                 } catch {
                     AppLogger.shared.error("failed to archive EEPROM: \(error.localizedDescription)", category: "usb")
                     finalLogs.append("ERROR: failed to archive EEPROM: \(error.localizedDescription)")
+                    if foreign {
+                        finalStatus = foreignStatus
+                    }
                 }
             } else {
                 AppLogger.shared.warn("EEPROM not decodable: \(decoded.warnings.joined(separator: "; "))", category: "usb")
+                finalLogs.append("ERROR: EEPROM not decodable")
+                finalStatus = foreign ? foreignStatus : "EEPROM not decodable"
             }
         }
     }

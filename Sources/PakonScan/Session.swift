@@ -69,10 +69,11 @@ public enum SessionOps {
         func hex(_ b: [UInt8]) -> String {
             b.map { String(format: " %02x", $0) }.joined()
         }
+        let openTimeoutMs = min(timeoutMs, 200)
         for (label, ty, data) in steps {
             let f = try! Frame(type: ty, data: data)
             do {
-                let r = try ScanCommand.cmd(link, frame: f, reply: true, timeoutMs: timeoutMs)
+                let r = try ScanCommand.cmd(link, frame: f, reply: true, timeoutMs: openTimeoutMs)
                 let got = r?.toBytes() ?? []
                 if got == [0x07, 0x02, 0x10, 0x00] {
                     out("[\(label.padding(toLength: 20, withPad: " ", startingAt: 0))] send\(hex(f.toBytes()))  recv\(hex(got))  OK")
@@ -81,6 +82,7 @@ public enum SessionOps {
                     failures += 1
                 }
             } catch ScanError.timeout {
+                ScanCommand.drainPendingReplies(link, timeoutMs: 25, maxPackets: 4)
                 out("[\(label.padding(toLength: 20, withPad: " ", startingAt: 0))] send\(hex(f.toBytes()))  -> no reply (normal after first open)")
             } catch {
                 out("[\(label.padding(toLength: 20, withPad: " ", startingAt: 0))] send\(hex(f.toBytes()))  -> ERROR \(error.localizedDescription)")

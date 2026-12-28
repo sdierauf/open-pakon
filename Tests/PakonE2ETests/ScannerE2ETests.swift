@@ -1278,4 +1278,159 @@ struct ScannerE2ETests {
         #expect(written > 0)
         #expect(FileManager.default.fileExists(atPath: partialURL.deletingLastPathComponent().path))
     }
+
+    @Test("Warm autoCheck sets Ready on timeout re-open and preserves foreignFirmware across EEPROM outcomes")
+    func autoCheckWarmStatusAndForeignFirmwareTransitions() async throws {
+        final class WarmProbeLink: PakonLink {
+            let rom: [UInt8]?
+            let foreignFirmware: Bool
+            let timeoutOpenSteps: Bool
+            var lastAddr: UInt8 = 0
+            var selected = false
+
+            init(sections: [(String, [UInt8])]?, foreignFirmware: Bool, timeoutOpenSteps: Bool) {
+                if let sections {
+                    var buf = [UInt8](repeating: 0xFF, count: 0xC00)
+                    for (idx, item) in sections.enumerated() {
+                        let off = Int(EEPROMReader.sections[idx].1)
+                        buf.replaceSubrange(off..<(off + item.1.count), with: item.1)
+                    }
+                    self.rom = buf
+                } else {
+                    self.rom = nil
+                }
+                self.foreignFirmware = foreignFirmware
+                self.timeoutOpenSteps = timeoutOpenSteps
+            }
+
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                lastAddr = wire.count >= 3 ? wire[2] : 0
+                return wire.count
+            }
+
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                if foreignFirmware {
+                    throw ScanError.timeout
+                }
+                switch lastAddr {
+                case BusAddress.host.rawValue:
+                    if timeoutOpenSteps { throw ScanError.timeout }
+                    return Data([0x07, 0x02, 0x10, 0x00])
+                case BusAddress.picMPlus.rawValue:
+                    return Data([0x07, 0x02, BusAddress.picMPlus.rawValue, 0x00])
+                case BusAddress.bootPicMPlus.rawValue, BusAddress.picM.rawValue:
+                    return Data([0x07, 0x02, lastAddr, 0x01])
+                default:
+                    throw ScanError.timeout
+                }
+            }
+
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+
+            func control(_ x: ControlXfer, timeoutMs: UInt32) throws -> Data {
+                guard let rom else { throw ScanError.timeout }
+                if x.requestType == 0x40 && x.request == 0xA4 {
+                    selected = true
+                    return Data()
+                }
+                if x.requestType == 0xC0 && x.request == 0xA9 {
+                    selected = false
+                    let a = Int(x.value)
+                    let len = Int(x.length)
+                    return Data(rom[a..<(a + len)])
+                }
+                return Data()
+            }
+        }
+
+        final class WarmProbeHandle: ScannerLinkHandle, @unchecked Sendable {
+            let link: PakonLink
+            init(link: PakonLink) { self.link = link }
+            func close() {}
+        }
+
+        final class WarmProbeTransport: ScannerTransport, @unchecked Sendable {
+            let link: PakonLink
+            init(link: PakonLink) { self.link = link }
+            func listDevices() throws -> [DevInfo] {
+                [DevInfo(vid: PakonUSBIDs.vid, pid: PakonUSBIDs.warmPid, bus: "0x01100000", address: 1, devClass: 0, version: 0)]
+            }
+            func openWarm() throws -> ScannerLinkHandle { WarmProbeHandle(link: link) }
+            func loadFirmwareHexFiles(stage1URL: URL, mainURL: URL, log: @escaping (String) -> Void) throws {}
+            func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws {}
+            func startHotplugMonitor(onEvent: @escaping @Sendable () -> Void) -> AnyObject? { nil }
+        }
+
+        let sections = VirtualScannerConfig.loadEepromSections(from: try TestFixtures.eepromDir("F135plus-16402"))
+
+        // 1. Warm re-open with pre-archived EEPROM and open/open-2 timeouts -> Ready, not foreign
+        let (root1, paths1) = try makeTempPaths(prefix: "pakon-autocheck-cached")
+        defer { try? FileManager.default.removeItem(at: root1) }
+        try FileManager.default.copyItem(
+            at: try TestFixtures.eepromDir("F135plus-16402"),
+            to: paths1.eepromDir.appendingPathComponent("F135plus-16402-20261201-000000")
+        )
+        let m1 = ScannerManager(
+            paths: paths1,
+            transport: WarmProbeTransport(link: WarmProbeLink(sections: sections, foreignFirmware: false, timeoutOpenSteps: true))
+        )
+        m1.refreshDevices(verbose: true)
+        #expect(await waitUntil { m1.operation == .idle && m1.logs.contains { $0.contains("open handshake: reached Idle") } })
+        #expect(m1.statusText == "Ready")
+        if case .warm(_, _, let model, let serial, let foreign) = m1.presence {
+            #expect(model == .f135Plus)
+            #expect(serial == 16402)
+            #expect(!foreign)
+        } else {
+            Issue.record("Expected warm presence, got \(m1.presence)")
+        }
+
+        // 2. First-time warm connect (newly archived EEPROM) -> Ready, archive written
+        let (root2, paths2) = try makeTempPaths(prefix: "pakon-autocheck-first")
+        defer { try? FileManager.default.removeItem(at: root2) }
+        let m2 = ScannerManager(
+            paths: paths2,
+            transport: WarmProbeTransport(link: WarmProbeLink(sections: sections, foreignFirmware: false, timeoutOpenSteps: true))
+        )
+        m2.refreshDevices(verbose: true)
+        #expect(await waitUntil { m2.operation == .idle && m2.eepromArchives.count == 1 })
+        #expect(m2.statusText == "Ready")
+        #expect(m2.logs.contains { $0.contains("Archived EEPROM to") })
+
+        // 3. Foreign firmware whose EEPROM reads fail -> preserves foreignFirmware == true and warning status
+        let (root3, paths3) = try makeTempPaths(prefix: "pakon-autocheck-foreign-noeeprom")
+        defer { try? FileManager.default.removeItem(at: root3) }
+        let m3 = ScannerManager(
+            paths: paths3,
+            transport: WarmProbeTransport(link: WarmProbeLink(sections: nil, foreignFirmware: true, timeoutOpenSteps: true))
+        )
+        m3.refreshDevices(verbose: true)
+        #expect(await waitUntil { m3.operation == .idle && m3.logs.contains { $0.contains("archive not written") } })
+        #expect(m3.statusText == "Unexpected firmware — reload firmware")
+        if case .warm(_, _, let model, let serial, let foreign) = m3.presence {
+            #expect(model == nil)
+            #expect(serial == nil)
+            #expect(foreign)
+        } else {
+            Issue.record("Expected warm foreign presence, got \(m3.presence)")
+        }
+
+        // 4. First-time warm connect with foreign firmware + readable EEPROM -> preserves foreignFirmware and warning status
+        let (root4, paths4) = try makeTempPaths(prefix: "pakon-autocheck-foreign-archive")
+        defer { try? FileManager.default.removeItem(at: root4) }
+        let m4 = ScannerManager(
+            paths: paths4,
+            transport: WarmProbeTransport(link: WarmProbeLink(sections: sections, foreignFirmware: true, timeoutOpenSteps: true))
+        )
+        m4.refreshDevices(verbose: true)
+        #expect(await waitUntil { m4.operation == .idle && m4.eepromArchives.count == 1 })
+        #expect(m4.statusText == "Unexpected firmware — reload firmware")
+        if case .warm(_, _, let model, let serial, let foreign) = m4.presence {
+            #expect(model == .f135Plus)
+            #expect(serial == 16402)
+            #expect(foreign)
+        } else {
+            Issue.record("Expected warm foreign presence with serial, got \(m4.presence)")
+        }
+    }
 }

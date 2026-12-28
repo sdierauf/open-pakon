@@ -1461,4 +1461,98 @@ struct ScanTests {
             _ = try EEPROMReader.readSerialAndType(goneLink)
         }
     }
+
+    @Test func openCheckWarmReopenTimeoutsReachIdle() throws {
+        enum RecvStep {
+            case timeout
+            case data(Data)
+        }
+
+        final class WarmReopenLink: PakonLink {
+            var lastAddr: UInt8 = 0
+            var queue: [RecvStep]
+            var recordedCalls: [(UInt8, UInt32)] = []
+
+            init(queue: [RecvStep]) {
+                self.queue = queue
+            }
+
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                lastAddr = wire.count >= 3 ? wire[2] : 0
+                return wire.count
+            }
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                recordedCalls.append((lastAddr, timeoutMs))
+                guard !queue.isEmpty else { throw ScanError.timeout }
+                switch queue.removeFirst() {
+                case .timeout: throw ScanError.timeout
+                case .data(let d): return d
+                }
+            }
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        // Warm re-open: both open and open-2 time out (clamped to <= 200ms),
+        // a late non-matching stale packet after open-2 is drained during the 25ms drain read,
+        // and probePic receives the full 2000ms timeout and succeeds.
+        let stalePacket = Data([0x07, 0x02, 0x10, 0x99])
+        let warmQueue: [RecvStep] = [
+            .timeout, // open (200ms) -> timeout
+            .timeout, // open drain (25ms) -> empty
+            .timeout, // open-2 (200ms) -> timeout
+            .data(stalePacket), // open-2 drain #1 (25ms) -> stale packet drained
+            .timeout, // open-2 drain #2 (25ms) -> empty
+            .data(Data([0x07, 0x02, BusAddress.picMPlus.rawValue, 0x00])), // probe 0x44 present
+            .data(Data([0x07, 0x02, BusAddress.bootPicMPlus.rawValue, 0x01])), // probe 0x46 absent
+            .data(Data([0x07, 0x02, BusAddress.picM.rawValue, 0x01])), // probe 0x24 absent
+        ]
+        let warm = WarmReopenLink(queue: warmQueue)
+        var lines: [String] = []
+        let report = SessionOps.openCheck(warm, timeoutMs: 2000) { lines.append($0) }
+        #expect(report.model == .f135Plus)
+        #expect(report.failures == 0)
+        #expect(warm.queue.isEmpty)
+        let noReplyLines = lines.filter { $0.contains("no reply (normal after first open)") }
+        #expect(noReplyLines.count == 2)
+        #expect(lines.last == "open handshake: reached Idle")
+        let hostTimeouts = warm.recordedCalls.filter { $0.0 == BusAddress.host.rawValue }.map(\.1)
+        #expect(hostTimeouts == [200, 25, 200, 25, 25])
+        let picTimeouts = warm.recordedCalls.filter { $0.0 == BusAddress.picMPlus.rawValue }.map(\.1)
+        #expect(picTimeouts == [2000])
+
+        // Verify RecordingPakonLink -> ReplayingPakonLink round-trip lockstep for openCheck with timeouts + drain.
+        let traceDir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pakon-opencheck-replay-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: traceDir) }
+        let recorder = try LinkTraceRecorder(directory: traceDir)
+        let recLink = RecordingPakonLink(inner: WarmReopenLink(queue: warmQueue), recorder: recorder)
+        var recLines: [String] = []
+        let recReport = SessionOps.openCheck(recLink, timeoutMs: 2000) { recLines.append($0) }
+        recorder.flush()
+        #expect(recReport == OpenReport(model: .f135Plus, failures: 0))
+
+        let replayer = try LinkTraceReplayer(directory: traceDir)
+        let replayLink = ReplayingPakonLink(replayer: replayer, strictCommandMatch: true)
+        var replayLines: [String] = []
+        let replayReport = SessionOps.openCheck(replayLink, timeoutMs: 2000) { replayLines.append($0) }
+        #expect(replayReport == recReport)
+        #expect(replayLines == recLines)
+        #expect(replayer.isExhausted)
+        #expect(replayer.mismatchError == nil)
+
+        // Malformed zero-filled replies (the pre-fix IOKit ReadPipeTO timeout symptom) fail with INCOMPLETE.
+        let malformed = WarmReopenLink(queue: [
+            .data(Data(repeating: 0, count: pakonPacketSize)),
+            .data(Data(repeating: 0, count: pakonPacketSize)),
+            .data(Data([0x07, 0x02, BusAddress.picMPlus.rawValue, 0x00])),
+            .data(Data([0x07, 0x02, BusAddress.bootPicMPlus.rawValue, 0x01])),
+            .data(Data([0x07, 0x02, BusAddress.picM.rawValue, 0x01])),
+        ])
+        var badLines: [String] = []
+        let badReport = SessionOps.openCheck(malformed, timeoutMs: 2000) { badLines.append($0) }
+        #expect(badReport.model == .f135Plus)
+        #expect(badReport.failures == 2)
+        #expect(badLines.last == "open handshake: INCOMPLETE")
+    }
 }

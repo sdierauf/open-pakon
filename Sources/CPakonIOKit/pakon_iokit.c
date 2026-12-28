@@ -454,6 +454,7 @@ pakon_usb_status_t pakon_usb_control(
     char *err_buf,
     size_t err_len
 ) {
+    if (out_actual_len) *out_actual_len = 0;
     if (!h || !h->dev) return PAKON_USB_NO_DEVICE;
     uint8_t ty = (request_type >> 5) & 3;
     if (ty == 3) {
@@ -477,11 +478,11 @@ pakon_usb_status_t pakon_usb_control(
     req.completionTimeout = timeout_ms;
 
     IOReturn ret = (*h->dev)->DeviceRequestTO(h->dev, &req);
-    if (out_actual_len) *out_actual_len = req.wLenDone;
     if (ret != kIOReturnSuccess) {
-        set_err(err_buf, err_len, "DeviceRequestTO failed: 0x%08x", ret);
+        set_err(err_buf, err_len, "DeviceRequestTO failed: 0x%08x", (uint32_t)ret);
         return map_ioreturn(ret);
     }
+    if (out_actual_len) *out_actual_len = req.wLenDone;
     return PAKON_USB_OK;
 }
 
@@ -495,6 +496,7 @@ pakon_usb_status_t pakon_usb_bulk_write(
     char *err_buf,
     size_t err_len
 ) {
+    if (out_actual_len) *out_actual_len = 0;
     if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
     uint8_t pipe = pipe_for_ep(h, ep);
     if (pipe == 0) {
@@ -504,16 +506,37 @@ pakon_usb_status_t pakon_usb_bulk_write(
     IOReturn ret = (*h->intf)->WritePipeTO(h->intf, pipe, (void *)data, length, timeout_ms, timeout_ms);
     if (ret == kIOUSBPipeStalled) {
         (void)(*h->intf)->ClearPipeStallBothEnds(h->intf, pipe);
-        if (out_actual_len) *out_actual_len = 0;
         set_err(err_buf, err_len, "endpoint 0x%02x stalled", ep);
         return PAKON_USB_STALL;
     }
     if (ret != kIOReturnSuccess) {
-        if (out_actual_len) *out_actual_len = 0;
-        set_err(err_buf, err_len, "WritePipeTO(0x%02x) failed: 0x%08x", ep, ret);
+        set_err(err_buf, err_len, "WritePipeTO(0x%02x) failed: 0x%08x", ep, (uint32_t)ret);
         return map_ioreturn(ret);
     }
     if (out_actual_len) *out_actual_len = length;
+    return PAKON_USB_OK;
+}
+
+pakon_usb_status_t pakon_usb_resolve_bulk_read(
+    int32_t iokit_ret,
+    uint8_t ep,
+    uint32_t reported_size,
+    uint32_t *out_actual_len,
+    char *err_buf,
+    size_t err_len
+) {
+    if (out_actual_len) *out_actual_len = 0;
+    IOReturn ret = (IOReturn)iokit_ret;
+    if (ret == kIOUSBPipeStalled) {
+        set_err(err_buf, err_len, "endpoint 0x%02x stalled", ep);
+        return PAKON_USB_STALL;
+    }
+    if (ret != kIOReturnSuccess) {
+        set_err(err_buf, err_len, "ReadPipeTO(0x%02x) failed: 0x%08x", ep, (uint32_t)ret);
+        return map_ioreturn(ret);
+    }
+    if (err_buf && err_len > 0) err_buf[0] = '\0';
+    if (out_actual_len) *out_actual_len = reported_size;
     return PAKON_USB_OK;
 }
 
@@ -527,6 +550,7 @@ pakon_usb_status_t pakon_usb_bulk_read(
     char *err_buf,
     size_t err_len
 ) {
+    if (out_actual_len) *out_actual_len = 0;
     if (!h || !h->intf) return PAKON_USB_NO_DEVICE;
     uint8_t pipe = pipe_for_ep(h, ep);
     if (pipe == 0) {
@@ -535,17 +559,10 @@ pakon_usb_status_t pakon_usb_bulk_read(
     }
     UInt32 size = length;
     IOReturn ret = (*h->intf)->ReadPipeTO(h->intf, pipe, data, &size, timeout_ms, timeout_ms);
-    if (out_actual_len) *out_actual_len = size;
     if (ret == kIOUSBPipeStalled) {
         (void)(*h->intf)->ClearPipeStallBothEnds(h->intf, pipe);
-        set_err(err_buf, err_len, "endpoint 0x%02x stalled", ep);
-        return PAKON_USB_STALL;
     }
-    if (ret != kIOReturnSuccess) {
-        set_err(err_buf, err_len, "ReadPipeTO(0x%02x) failed: 0x%08x", ep, ret);
-        return map_ioreturn(ret);
-    }
-    return PAKON_USB_OK;
+    return pakon_usb_resolve_bulk_read((int32_t)ret, ep, size, out_actual_len, err_buf, err_len);
 }
 
 pakon_usb_status_t pakon_usb_clear_halt(pakon_usb_handle_t *h, uint8_t ep) {
