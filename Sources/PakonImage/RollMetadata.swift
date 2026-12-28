@@ -182,7 +182,6 @@ public struct ExportRequest {
     public var formats: Set<ExportFormat>
     public var useICE: Bool
     public var blackPoint: Bool
-    public var rawBorders: Bool
     public var sharpenRawExports: Bool
     public var measureInset: Float
     public var colourLock: [Float]?
@@ -206,7 +205,6 @@ public struct ExportRequest {
         formats: Set<ExportFormat> = [.jpeg],
         useICE: Bool = true,
         blackPoint: Bool = false,
-        rawBorders: Bool = false,
         sharpenRawExports: Bool = false,
         measureInset: Float = 0.0,
         colourLock: [Float]? = nil,
@@ -229,7 +227,6 @@ public struct ExportRequest {
         self.formats = formats
         self.useICE = useICE
         self.blackPoint = blackPoint
-        self.rawBorders = rawBorders
         self.sharpenRawExports = sharpenRawExports
         self.measureInset = measureInset
         self.colourLock = colourLock

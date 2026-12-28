@@ -146,16 +146,11 @@ Executes full-resolution cropping, ICE dust removal, colour rendering, and file 
      - `needsRendered = !formats.isDisjoint(with: [.jpeg, .tiff, .contact])`
      - `needsU8 = formats.contains(.jpeg) || formats.contains(.contact)`
      - `needsTiff`, `needsRaw`, `needsNlp`, `needsRawTiff`, `needsPlanar`
-     - `useBorderedDng = needsRaw && req.rawBorders && ribbonRows > 0`
-     - `needsFullCrop = needsRendered || needsNlp || needsRawTiff || needsPlanar || (needsRaw && !useBorderedDng)`
-     - `needsTurnedRaw = needsNlp || needsRawTiff || needsPlanar || (needsRaw && !useBorderedDng)`
+     - `needsFullCrop = needsRendered || needsRaw || needsNlp || needsRawTiff || needsPlanar`
+     - `needsTurnedRaw = needsRaw || needsNlp || needsRawTiff || needsPlanar`
    - Skips `RollRenderer` and scene balance entirely when exporting only raw/NLP/planar formats; skips 8-bit conversion when only `.tiff` is selected.
    - *Delta*: Legacy Rust `export_frames` renders all four outputs (`raw_dng`, `tiff`, `jpg`, `thumb`) into `work_dir` unconditionally, and `pakon-web` `api_save` later copies the selected format into the order directory.
-2. **Single-Pass `rawBorders` ±24 px Expansion**:
-   - When `rawBorders` is enabled and Linear DNG (`.raw`) is requested, each worker reads the expanded crop `(r0 - padL ..< r1 + padR)` along the ribbon axis and runs ICE **once** on the expanded image.
-   - The full expanded+cleaned image feeds Linear DNG encoding; the inner `(r0..<r1)` slice is extracted without re-running ICE for positive JPEG/TIFF, NLP TIFF, Raw TIFF, and Planar Raw outputs.
-   - *Delta*: Rust `expanded_raw_rows` clamps `padL`/`padR` to `min(24, half_gap_to_neighbour)` so borders never cross the inter-frame midpoint into adjacent frames. Swift currently clamps to `[0, ribbonRows]` (`max(0, r0 - 24)` / `min(ribbonRows, r1 + 24)`).
-3. **Worker Pool Memory Budget & Nested-Parallelism Suppression**:
+2. **Worker Pool Memory Budget & Nested-Parallelism Suppression**:
    - **Swift**:
      - `memBudget = useICE ? max(400 MiB, framePx * 220) : max(200 MiB, framePx * 90)`
      - `maxWorkers = max(1, min(activeProcessorCount, (physicalMemory / 2) / memBudget))`
@@ -164,7 +159,7 @@ Executes full-resolution cropping, ICE dust removal, colour rendering, and file 
    - **Rust**:
      - Fixed budget `FRAME_RAM = [0.5 GiB (no ICE), 0.75 GiB (ICE)]`; `workers = clamp(floor(physMem / 2 / FRAME_RAM[ice]), 2, cpus)`, overridable via `PAKON_EXPORT_THREADS`.
      - Uses cached per-worker-count Rayon pools (`export_pool`) so thread-local OEM DICE instances and JIT state stay warm across exports.
-4. **Planar Folder Input Mode (`PlanarFolder` / `pakon-folder`)**:
+3. **Planar Folder Input Mode (`PlanarFolder` / `pakon-folder`)**:
    - Recognizes Pakon single-frame planar `.raw` files by their 16-byte little-endian header `[16, width, height, 48]` and exact byte length `16 + width * height * 6` (ignoring dotfiles and `*_IR.*` files).
    - Decodes 3 sequential `u16` LE planes (14-bit flat-fielded counts, open gate `16000`) back to ribbon counts `min(4 * v14 + 300, 65535)`.
    - **Swift (`PlanarFolder.assemblePlanarRoll`)**: Decodes all planar `.raw` files in sorted filename order, stacks them vertically into `ribbon.npy` padded to `max(cols)` width, records one box `[y0, 0, y1, targetWidth]` per file, sets `baseK = 0` (already upright), `ir = false`, and generates `preview.jpg`.

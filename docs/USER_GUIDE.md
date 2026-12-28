@@ -189,7 +189,7 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 Selections persist across launches:
 - **JPEG (8-bit sRGB):** Quality presets **`85`**, **`92`**, **`95`**, **`98`**.
 - **TIFF (16-bit sRGB):** Full 16-bit sRGB output.
-- **Raw DNG (16-bit linear):** Camera-adapted 16-bit Linear DNGs ready for **Negative Lab Pro** (includes the bundled `.dcp` profile and optional **Raw borders (±24px)**).
+- **Raw DNG (16-bit linear):** Camera-adapted 16-bit Linear DNGs ready for **Negative Lab Pro** (includes the bundled `.dcp` profile).
 - **Sequential capture timestamps:** Exports embed sequential EXIF/XMP `DateTimeOriginal` metadata and matching filesystem `creationDate` / `modificationDate` timestamps so Lightroom, Negative Lab Pro, and Photos preserve exact roll frame order automatically.
 - **Scratch Removal:** Runs full-resolution Metal Digital ICE on export (disabled only when the scan has no IR channel). When **B&W** is selected, it reads **Scratch Removal (only for C-41 B&W)**.
 - **Contact Sheet:** Generates `contact_sheet.jpg` with a header banner summarizing the order/roll, film stock/ISO, and frame count.
@@ -322,7 +322,7 @@ Press **`?`** or **`⌘/`** anytime in OpenPakon to open the interactive **Keybo
 | Scratch ribbon cache (cleared on launch/quit) | `$TMPDIR/pakon` |
 
 ### Negative Lab Pro Import Tips
-- Export **Raw DNG (16-bit linear)**, optionally with **Raw borders (±24px)** so NLP sees the film border for cleaner conversions.
+- Export **Raw DNG (16-bit linear)** for Negative Lab Pro conversions.
 - Leave sequential capture timestamps as written—Lightroom sorts imported frames in exact roll order when sorting by **Capture Time**.
 - Use the **DX Film Stock** and **ISO** fields in **Export** to record film stock metadata when scanning bulk-loaded or non-DX cassettes.
 - Install/select the bundled Pakon `.dcp` profile in Lightroom if desired, and keep **Order Name** set to your roll's subfolder name to store scans, sidecars, contact sheets, and DNGs together.

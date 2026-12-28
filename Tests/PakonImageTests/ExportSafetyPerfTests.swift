@@ -182,6 +182,7 @@ struct ExportSafetyPerfTests {
         try Npy.writeImageU16(ribbonURL, rgb)
 
         let env = RollEnv(repoRoot: root, tempDir: root, eepromDir: nil, preferGPU: false)
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
         var adj = Adjust()
         adj.sharpness = 67
         let crop = FrameCrop(r0: 0, c0: 0, r1: 64, c1: 64, orient: Orient(), adj: adj)
@@ -194,9 +195,11 @@ struct ExportSafetyPerfTests {
             film: .c41,
             frames: [baselineCrop],
             formats: [.raw, .rawTiff, .planar],
-            useICE: false
+            useICE: false,
+            baseCaptureDate: fixedDate
         ))
         let baselinePlanarBytes = try Data(contentsOf: try #require(baselineFiles[0].planarURL))
+        let baselineRawBytes = try Data(contentsOf: try #require(baselineFiles[0].rawURL))
 
         let outDefault = root.appendingPathComponent("out_default")
         let reqDefault = ExportRequest(
@@ -205,12 +208,15 @@ struct ExportSafetyPerfTests {
             film: .c41,
             frames: [crop],
             formats: [.raw, .rawTiff, .planar],
-            useICE: false
+            useICE: false,
+            baseCaptureDate: fixedDate
         )
         #expect(!reqDefault.sharpenRawExports, "sharpenRawExports must default to false")
         let defaultFiles = try RollEngine.exportFrames(env: env, req: reqDefault)
         let defaultPlanarBytes = try Data(contentsOf: try #require(defaultFiles[0].planarURL))
+        let defaultRawBytes = try Data(contentsOf: try #require(defaultFiles[0].rawURL))
         #expect(defaultPlanarBytes == baselinePlanarBytes, "Default raw export must be unsharpened even when adj.sharpness == 67")
+        #expect(defaultRawBytes == baselineRawBytes, "Default Linear DNG export must be unsharpened even when adj.sharpness == 67")
 
         let outSharp = root.appendingPathComponent("out_sharp")
         let reqSharp = ExportRequest(
@@ -220,11 +226,67 @@ struct ExportSafetyPerfTests {
             frames: [crop],
             formats: [.raw, .rawTiff, .planar],
             useICE: false,
-            sharpenRawExports: true
+            sharpenRawExports: true,
+            baseCaptureDate: fixedDate
         )
         let sharpFiles = try RollEngine.exportFrames(env: env, req: reqSharp)
         let sharpPlanarBytes = try Data(contentsOf: try #require(sharpFiles[0].planarURL))
+        let sharpRawBytes = try Data(contentsOf: try #require(sharpFiles[0].rawURL))
         #expect(sharpPlanarBytes != baselinePlanarBytes, "sharpenRawExports == true must apply unsharp mask when adj.sharpness > 0")
+        #expect(sharpRawBytes != baselineRawBytes, "sharpenRawExports == true must apply unsharp mask to Linear DNG when adj.sharpness > 0")
+    }
+
+    @Test("Raw-only Linear DNG export writes exact oriented crop dimensions with no border padding")
+    func testRawOnlyDngExportMatchesExactOrientedCropDimensions() throws {
+        let root = try makeTempDir("raw-dng-dims")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let ribbonURL = root.appendingPathComponent("ribbon.npy")
+        let rgb = makeCheckerboardRibbon(rows: 180, cols: 180)
+        try Npy.writeImageU16(ribbonURL, rgb)
+
+        let env = RollEnv(repoRoot: root, tempDir: root, eepromDir: nil, preferGPU: false)
+        // Non-square inset crop: 80 rows x 120 cols, surrounded by ribbon margins on all 4 sides.
+        // With baseK = 1 (90° rotation), oriented DNG dimensions must be width = 80, height = 120.
+        let crop = FrameCrop(r0: 30, c0: 20, r1: 110, c1: 140, orient: Orient())
+        let files = try RollEngine.exportFrames(env: env, req: ExportRequest(
+            ribbonURL: ribbonURL,
+            outDir: root.appendingPathComponent("out"),
+            film: .c41,
+            frames: [crop],
+            formats: [.raw],
+            useICE: false,
+            baseK: 1
+        ))
+        let dngURL = try #require(files.first?.rawURL)
+        let data = try Data(contentsOf: dngURL)
+
+        func u16LE(_ i: Int) -> UInt16 {
+            UInt16(data[i]) | (UInt16(data[i + 1]) << 8)
+        }
+        func u32LE(_ i: Int) -> UInt32 {
+            UInt32(data[i]) | (UInt32(data[i + 1]) << 8) | (UInt32(data[i + 2]) << 16) | (UInt32(data[i + 3]) << 24)
+        }
+        func readTagLongs(_ target: UInt16) -> [UInt32]? {
+            let ifdOff = Int(u32LE(4))
+            let tagCount = Int(u16LE(ifdOff))
+            for idx in 0..<tagCount {
+                let entry = ifdOff + 2 + idx * 12
+                if u16LE(entry) == target && u16LE(entry + 2) == 4 {
+                    let count = Int(u32LE(entry + 4))
+                    let off = count <= 1 ? (entry + 8) : Int(u32LE(entry + 8))
+                    return (0..<count).map { u32LE(off + $0 * 4) }
+                }
+            }
+            return nil
+        }
+
+        let expectedW: UInt32 = 80
+        let expectedH: UInt32 = 120
+        #expect(readTagLongs(256) == [expectedW])
+        #expect(readTagLongs(257) == [expectedH])
+        #expect(readTagLongs(279) == [expectedW * expectedH * 6])
+        #expect(readTagLongs(50720) == [expectedW, expectedH])
+        #expect(readTagLongs(50829) == [0, 0, expectedH, expectedW])
     }
 
     @Test("Negative Lab Pro DCP written only for C-41")

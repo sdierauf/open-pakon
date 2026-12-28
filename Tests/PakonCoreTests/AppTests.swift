@@ -367,7 +367,7 @@ struct AppTests {
     }
 
     @MainActor
-    @Test("RollManager preview signature reflects boxes, film, engine, and border changes")
+    @Test("RollManager preview signature reflects boxes, film, engine, and blackPoint changes")
     func rollManagerPreviewSignatureInvalidation() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -379,7 +379,7 @@ struct AppTests {
         let s1 = app.roll.currentPreviewSignature()
         app.roll.boxes[0].r0 = 25
         let s2 = app.roll.currentPreviewSignature()
-        app.roll.export.rawBorders.toggle()
+        app.roll.blackPoint.toggle()
         let s3 = app.roll.currentPreviewSignature()
 
         #expect(s0 != s1)
@@ -525,14 +525,13 @@ struct AppTests {
 
     @Test("AppSettings decodes partial JSON resiliently and expands tilde paths")
     func appSettingsResilientPartialDecodingAndTildeExpansion() throws {
-        let partial = Data(#"{"lastFilm":"bw","exportDir":"  ~/PakonExports  "}"#.utf8)
+        let partial = Data(#"{"lastFilm":"bw","exportDir":"  ~/PakonExports  ","rawBorders":true}"#.utf8)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: partial)
         #expect(decoded.filmKind == .bw)
         #expect(decoded.frameFormat == .full)
         #expect(decoded.colorEngine == .psi3)
         #expect(decoded.lastBase == 16)
         #expect(decoded.lastIce == true)
-        #expect(decoded.rawBorders == false)
         #expect(decoded.colourLock == false)
         #expect(decoded.exportFormatSet == Set([.jpeg, .contact]))
         #expect(decoded.resolvedExportDir.path == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("PakonExports").path)

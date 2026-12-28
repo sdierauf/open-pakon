@@ -246,7 +246,6 @@ extension RollManager {
         )
         let quality = min(max(export.jpegQuality, 1), 100)
         let matchedPreviewer = activePreviewerIfMatching
-        let rawBorders = export.rawBorders
         let filmKind = film
         let engineKind = engine
         let shouldUseICE = useICE && m.ir && filmKind != .bw
@@ -316,7 +315,6 @@ extension RollManager {
                 formats: formats,
                 useICE: shouldUseICE,
                 blackPoint: shouldBlackPoint,
-                rawBorders: rawBorders,
                 lockRollColour: shouldLockColour,
                 rawURL: rawURL,
                 baseK: m.baseK,

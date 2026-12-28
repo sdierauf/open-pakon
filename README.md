@@ -62,7 +62,7 @@ A few opinionated choices here:
 - **Max resolution only.** Scanning and calibration always run at Base 16 (2000 px). Older Base 4 and Base 8 `.raw` files still open and process fine.
 - **Smarter auto-framing & roll discovery.** Auto-framing detects roll-consistent frame widths with 1-row edge refinement, and **Home** automatically discovers both top-level `.raw` files and depth-1 nested roll & planar folders with attached export pills and contact sheet thumbnails.
 - **Native scene balance & roll-adaptive colour.** Instead of emulating Kodak's 32-bit `PakonIMAu.dll`, scene balance runs natively in Swift alongside PSI 3, PSI 3 Premium, PSI 2.4 (65³ CMM + EBP), roll-adaptive C-41 red normalization (for low-red-slope emulsions like Opticolor 200), E-6 slide, and B&W paths.
-- **Linear DNGs ready for Negative Lab Pro.** Exports camera-adapted 16-bit Linear DNGs with inter-frame Dmin, roll-adaptive C-41 red normalization, optional ±24 px borders, a bundled `.dcp` profile, and sequential EXIF/XMP/filesystem capture timestamps so Lightroom and Negative Lab Pro preserve exact frame order—plus JPEGs, 16-bit TIFFs, and contact sheets.
+- **Linear DNGs ready for Negative Lab Pro.** Exports camera-adapted 16-bit Linear DNGs with inter-frame Dmin, roll-adaptive C-41 red normalization, a bundled `.dcp` profile, and sequential EXIF/XMP/filesystem capture timestamps so Lightroom and Negative Lab Pro preserve exact frame order—plus JPEGs, 16-bit TIFFs, and contact sheets.
 - **6 analog & classic themes.** Built-in light and dark palettes (**Kodak**, **Fuji**, **Noritsu**, **Windows XP**, **Ilford**, and **CineStill**) with explicit color tokens immune to macOS host appearance overrides.
 
 ## Supported scanners

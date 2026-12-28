@@ -201,17 +201,6 @@ public struct ExportView: View {
         )
     }
 
-    private var rawBordersBinding: Binding<Bool> {
-        Binding(
-            get: { export.rawBorders },
-            set: { newValue in
-                export.rawBorders = newValue
-                app.settings.rawBorders = newValue
-                app.saveSettings()
-            }
-        )
-    }
-
     private func formatBinding(_ format: ExportFormat) -> Binding<Bool> {
         Binding(
             get: { local.selectedFormats.contains(format) },
@@ -449,7 +438,6 @@ public struct ExportView: View {
 
     private var exportFormatsCard: some View {
         let jpegSelected = local.selectedFormats.contains(.jpeg)
-        let dngSelected = local.selectedFormats.contains(.raw)
         let iceUnavailable = iceUnavailableReason
         let iceEnabled = iceUnavailable == nil
 
@@ -477,13 +465,7 @@ public struct ExportView: View {
 
                 BrutalCheckbox("TIFF (16-bit sRGB)", isOn: formatBinding(.tiff))
 
-                VStack(alignment: .leading, spacing: 6) {
-                    BrutalCheckbox("Raw DNG (16-bit linear)", isOn: formatBinding(.raw))
-                    if dngSelected {
-                        BrutalCheckbox("Raw borders (±24px)", isOn: rawBordersBinding)
-                            .padding(.leading, 24)
-                    }
-                }
+                BrutalCheckbox("Raw DNG (16-bit linear)", isOn: formatBinding(.raw))
 
                 BrutalCheckbox("Contact Sheet", isOn: formatBinding(.contact))
 
@@ -666,7 +648,6 @@ public struct ExportView: View {
             if response == .alertThirdButtonReturn { return }
             if response == .alertSecondButtonReturn { overwrite = false }
         }
-        app.settings.rawBorders = export.rawBorders
         app.settings.jpegQuality = export.jpegQuality
         app.saveSettings()
         roll.runExport(

@@ -469,7 +469,7 @@ The native macOS Swift rewrite (`Sources/PakonImage/`) preserves the core mathem
 | **Color & Filter Acceleration** | CPU Rayon (`colour.rs`, `nra.rs`, `ebp.rs`) | Metal compute kernels for `renderOemScp` (`w*h >= 1M`), `Nra` 26×26 tiled star filter (`w*h >= 500k`), `ebpGainGamma`, and `applyFlatField`; `SIMD4<Float>` padded 3D LUTs (`Table3D.data4`); cache-tiled 32×32 D4 rotation/flip |
 | **PSI 2.4 Previews & Borders** | Caches 2–4 full-res RPD fields + 512-entry `(frame, offsets)` decision LRU | `RollPreviewer` caches 640 px small crops + 8-entry 1000 px `bigCache` RPD fields; export adds `measureInset` sub-crop EBP decision measurement |
 | **Slide Flare Wiring** | Prescan/export measures and passes `flare` to `render_slide` | `Slide.findSlideGaps` / `measureSlideFlare` ported bit-for-bit; `RollRenderer.flare` currently initialized to `nil` (available for wiring) |
-| **Export Formats** | 16-bit TIFF, 8-bit JPEG (libjpeg-matched `jpeg-encoder`), raw negative TIFF, contact sheet | Adds Linear DNG (with bundled `Pakon_F135_NegativeLabPro.dcp`, interframe Dmin, C-41 red density scaling, ±24 px optional raw borders), NLP 16-bit TIFF, and OEM planar `.raw` via CoreGraphics/ImageIO |
+| **Export Formats** | 16-bit TIFF, 8-bit JPEG (libjpeg-matched `jpeg-encoder`), raw negative TIFF, contact sheet | Adds Linear DNG (with bundled `Pakon_F135_NegativeLabPro.dcp`, interframe Dmin, C-41 red density scaling), NLP 16-bit TIFF, and OEM planar `.raw` via CoreGraphics/ImageIO |
 
 ### Retained Asset Footprint (Swift Port)
 

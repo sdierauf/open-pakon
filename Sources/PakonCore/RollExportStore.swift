@@ -9,7 +9,6 @@ public final class RollExportStore: ObservableObject {
     @Published public var exportOrderName: String = ""
     @Published public var exportDestinationRootOverride: URL? = nil
     @Published public var jpegQuality: Int = 95
-    @Published public var rawBorders: Bool = false
     @Published public var advancedFormatsExpanded: Bool = false
 
     @Published public internal(set) var isExporting: Bool = false
@@ -28,7 +27,6 @@ public final class RollExportStore: ObservableObject {
     private var previewGen: UInt64 = 0
 
     public init(settings: AppSettings) {
-        self.rawBorders = settings.rawBorders
         self.jpegQuality = settings.jpegQuality
     }
 

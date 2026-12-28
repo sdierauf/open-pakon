@@ -1150,7 +1150,6 @@ public final class RollManager: ObservableObject {
         hasher.combine(blackPoint)
         hasher.combine(dxFilmOverride)
         hasher.combine(dxIsoOverride)
-        hasher.combine(export.rawBorders)
         hasher.combine(export.jpegQuality)
         hasher.combine(boxes.count)
         for b in boxes {
