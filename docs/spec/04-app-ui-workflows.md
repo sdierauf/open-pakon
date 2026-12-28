@@ -133,9 +133,9 @@ Global entry points active from any space:
     - `Strip Mode (cut film)`
     - `Force Calibration` (`recalibrate`)
     - `Skip Lamp Warmup` (`ignoreLamp`)
-    - `Stay in Scan (Batch Mode)` (`settings.batchScanStayInScan`), `ROLL PREFIX` (`scanRollPrefix`), and `AUDIO CUES ON/OFF` toggle (`settings.audioCuesEnabled`).
+    - `Stay in Scan (Batch Mode)` (`settings.batchScanStayInScan`), `ROLL # / NAME` (`scanRollName`, blank for sequential 6-digit roll folders `000001`, `000002`, … or custom folder name with `-2`/`-3` collision suffixing and auto-reset after completion), and `AUDIO CUES ON/OFF` toggle (`settings.audioCuesEnabled`).
   - **Hardware Action Bar**:
-    - `Start Scan` (primary, requires `warm && !busy`): persists `lastFilm`/`lastBase=16`/`lastIce`, writes `<workDir>/[prefix-]scan-<film>-base16-<yyyyMMdd-HHmmss>.raw`, and on completion routes via `app.completeScan` (opening in `.frames` or staying in `.scan` with a batch-complete banner).
+    - `Start Scan` (primary, requires `warm && !busy` and valid roll name): persists `lastFilm`/`lastBase=16`/`lastIce`, atomically allocates `<workDir>/<rollFolder>/`, writes `<workDir>/<rollFolder>/scan-<film>-base16-<yyyyMMdd-HHmmss>.raw`, and on completion resets custom `scanRollName` and routes via `app.completeScan` (opening in `.frames` or staying in `.scan` with a batch-complete banner).
     - `Stop Scan` (danger, enabled whenever `busy`): sets `stopFlag.value = true` to finish the active scan/calibration/eject cleanly through scanner teardown.
     - `Eject Film` (requires `warm && !busy`): runs transport eject (up to 60 s limit).
     - `Calibrate` (requires `warm && !busy`): runs forced light calibration at Base 16 with selected film/IR/ignoreLamp and caches results into the EEPROM archive directory.

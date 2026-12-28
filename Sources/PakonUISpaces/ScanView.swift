@@ -20,8 +20,60 @@ private enum FilmTab: Hashable {
 
 @MainActor
 private final class ScanLocalState: ObservableObject {
+    struct RequestKey: Equatable {
+        let workDirPath: String
+        let film: FilmKind
+        let trimmedRollName: String
+    }
+
     @Published var logExpanded: Bool = false
-    @Published var cachedNextDestination: URL? = nil
+    @Published var cachedDestinationPreview: ScanDestinationPreview? = nil
+    @Published var cachedRequestKey: RequestKey? = nil
+    @Published var lastSequentialNumber: String = "000001"
+
+    private let previewQueue = DispatchQueue(label: "pakon.scan.dest-preview", qos: .utility)
+    private var previewDebounceItem: DispatchWorkItem?
+    private var previewGen: UInt64 = 0
+
+    func scheduleDestinationPreviewRefresh(
+        workDir: URL,
+        film: FilmKind,
+        rollName: String,
+        debounceSeconds: TimeInterval = 0.0
+    ) {
+        previewGen &+= 1
+        let gen = previewGen
+        let key = RequestKey(
+            workDirPath: workDir.standardizedFileURL.path,
+            film: film,
+            trimmedRollName: rollName.trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+        previewDebounceItem?.cancel()
+        let item = DispatchWorkItem { [weak self] in
+            let preview = ScannerManager.computeNextScanDestinationPreview(
+                workDir: workDir,
+                film: film,
+                base: 16,
+                rollName: rollName
+            )
+            Task { @MainActor [weak self] in
+                guard let self, self.previewGen == gen else { return }
+                if self.lastSequentialNumber != preview.nextSequentialNumber {
+                    self.lastSequentialNumber = preview.nextSequentialNumber
+                }
+                if self.cachedRequestKey != key || self.cachedDestinationPreview != preview {
+                    self.cachedRequestKey = key
+                    self.cachedDestinationPreview = preview
+                }
+            }
+        }
+        previewDebounceItem = item
+        if debounceSeconds > 0 {
+            previewQueue.asyncAfter(deadline: .now() + debounceSeconds, execute: item)
+        } else {
+            previewQueue.async(execute: item)
+        }
+    }
 }
 
 public struct ScanView: View {
@@ -86,21 +138,58 @@ public struct ScanView: View {
         )
     }
 
-    private var nextRawDestinationPreview: URL {
-        local.cachedNextDestination ?? scanner.previewNextRawDestination(
-            workDir: app.settings.resolvedWorkDir,
+    private var liveRollNameValidationError: String? {
+        let trimmed = scanner.scanRollName.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            _ = try RollFolderNaming.validateScanRollName(trimmed)
+            return nil
+        } catch {
+            return error.localizedDescription
+        }
+    }
+
+    private var nextScanDestinationPreview: ScanDestinationPreview {
+        let workDir = app.settings.resolvedWorkDir
+        let trimmed = scanner.scanRollName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let key = ScanLocalState.RequestKey(
+            workDirPath: workDir.standardizedFileURL.path,
             film: scanner.scanFilm,
-            base: 16,
-            prefix: scanner.scanRollPrefix
+            trimmedRollName: trimmed
+        )
+        if let cached = local.cachedDestinationPreview, local.cachedRequestKey == key {
+            return cached
+        }
+        let fallbackSeq = local.lastSequentialNumber
+        if let err = liveRollNameValidationError {
+            return ScanDestinationPreview(
+                nextSequentialNumber: fallbackSeq,
+                folderURL: nil,
+                rawURL: nil,
+                folderName: "",
+                collidedFrom: nil,
+                validationError: err
+            )
+        }
+        let folderName = trimmed.isEmpty ? fallbackSeq : trimmed
+        let folderURL = workDir.appendingPathComponent(folderName)
+        let rawURL = folderURL.appendingPathComponent(ScannerManager.rawFilename(film: scanner.scanFilm, base: 16))
+        return ScanDestinationPreview(
+            nextSequentialNumber: fallbackSeq,
+            folderURL: folderURL,
+            rawURL: rawURL,
+            folderName: folderName,
+            collidedFrom: nil,
+            validationError: nil
         )
     }
 
-    private func refreshNextRawDestinationPreview() {
-        local.cachedNextDestination = scanner.previewNextRawDestination(
+    private func refreshNextScanDestinationPreview(debounceSeconds: TimeInterval = 0.0) {
+        local.scheduleDestinationPreviewRefresh(
             workDir: app.settings.resolvedWorkDir,
             film: scanner.scanFilm,
-            base: 16,
-            prefix: scanner.scanRollPrefix
+            rollName: scanner.scanRollName,
+            debounceSeconds: debounceSeconds
         )
     }
 
@@ -247,38 +336,80 @@ public struct ScanView: View {
                     .opacity(configLocked ? 0.65 : 1.0)
                     .padding(.vertical, 4)
 
+                    let isWriting = scanner.operation == .scanning
+                    let destPreview = nextScanDestinationPreview
+                    let effectiveValidationError = liveRollNameValidationError ?? destPreview.validationError
+                    let hasCustomRollName = !scanner.scanRollName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+
                     HStack(spacing: 14) {
                         BrutalCheckbox("Stay in Scan (Batch Mode)", isOn: stayInScanBinding)
                             .help("Stay on the Scan screen after each roll finishes so you can immediately scan another roll")
 
                         HStack(spacing: 6) {
-                            Text("ROLL PREFIX")
+                            Text("ROLL # / NAME")
                                 .font(.system(size: 10, weight: .bold, design: .monospaced))
                                 .foregroundColor(palette.muted)
-                            BrutalTextField("e.g. portra-tokyo", text: $scanner.scanRollPrefix)
-                                .frame(width: 190)
+                            BrutalTextField("Auto (\(destPreview.nextSequentialNumber))", text: $scanner.scanRollName)
+                                .frame(width: 210)
                                 .disabled(configLocked)
+                            if hasCustomRollName && !configLocked {
+                                Button {
+                                    scanner.scanRollName = ""
+                                } label: {
+                                    Text("Auto")
+                                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                        .foregroundColor(palette.ink)
+                                        .padding(.horizontal, 6)
+                                        .padding(.vertical, 4)
+                                        .background(palette.surface2)
+                                        .overlay(
+                                            RoundedRectangle(cornerRadius: 3)
+                                                .stroke(palette.border, lineWidth: 1)
+                                        )
+                                }
+                                .buttonStyle(.plain)
+                                .help("Reset to next sequential roll number (\(destPreview.nextSequentialNumber))")
+                            }
                         }
                         .opacity(configLocked ? 0.65 : 1.0)
+                        .help("Roll folder inside Work Folder. Leave blank for auto-numbering (\(destPreview.nextSequentialNumber)), type a roll number (e.g. 000042), or name the roll (e.g. portra-tokyo).")
 
                         Spacer()
 
                         audioCuesToggleButton
                     }
 
-                    let isWriting = scanner.operation == .scanning
-                    let displayedPath = isWriting ? (scanner.activeScanURL?.path ?? nextRawDestinationPreview.path) : nextRawDestinationPreview.path
+                    if !isWriting {
+                        if let err = effectiveValidationError {
+                            Text(err)
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(palette.dangerText)
+                                .lineLimit(2)
+                        } else if let collided = destPreview.collidedFrom {
+                            Text("\"\(collided)\" already exists — will save into \"\(destPreview.folderName)\"")
+                                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                                .foregroundColor(palette.warn)
+                                .lineLimit(1)
+                                .truncationMode(.middle)
+                        }
+                    }
+
+                    let displayedPath = isWriting
+                        ? (scanner.activeScanURL?.path ?? destPreview.rawURL?.path ?? "")
+                        : (destPreview.rawURL?.path ?? "")
+                    let pathHasError = !isWriting && effectiveValidationError != nil
+                    let pathErrorPlaceholder = liveRollNameValidationError != nil ? "Fix roll name above" : "Fix work folder"
                     HStack(spacing: 8) {
                         Text(isWriting ? "WRITING" : "NEXT FILE")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundColor(palette.muted)
-                        Text(displayedPath)
+                        Text(pathHasError ? pathErrorPlaceholder : displayedPath)
                             .font(.system(size: 11, design: .monospaced))
-                            .foregroundColor(app.workDirExists ? palette.ink : palette.warn)
+                            .foregroundColor(pathHasError ? palette.dangerText : (app.workDirExists ? palette.ink : palette.warn))
                             .lineLimit(1)
                             .truncationMode(.middle)
                             .textSelection(.enabled)
-                            .help(displayedPath)
+                            .help(pathHasError ? (effectiveValidationError ?? "Invalid roll name") : displayedPath)
                         if !app.workDirExists {
                             Button {
                                 let initial = app.workDirExists ? app.settings.resolvedWorkDir : nil
@@ -302,7 +433,7 @@ public struct ScanView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 5)
                     .background(palette.surface2)
-                    .overlay(Rectangle().stroke(app.workDirExists ? palette.tab : palette.warn, lineWidth: 1))
+                    .overlay(Rectangle().stroke(pathHasError ? palette.danger : (app.workDirExists ? palette.tab : palette.warn), lineWidth: 1))
 
                     HStack(spacing: 10) {
                         let scanning = scanner.operation == .scanning
@@ -312,8 +443,9 @@ public struct ScanView: View {
                             if case .unavailable = scanner.calibrationStatus { return true }
                             return false
                         }()
+                        let invalidRollName = effectiveValidationError != nil
 
-                        BrutalButton(scanning ? "Scanning…" : "Start Scan", kind: .primary, disabled: !warm || busy || needsEeprom) {
+                        BrutalButton(scanning ? "Scanning…" : "Start Scan", kind: .primary, disabled: !warm || busy || needsEeprom || invalidRollName) {
                             let effectiveIr = (scanner.scanFilm == .bw) ? false : scanner.scanIr
                             if scanner.scanFilm == .bw && scanner.scanIr {
                                 scanner.scanIr = false
@@ -323,7 +455,7 @@ public struct ScanView: View {
                             app.settings.lastIce = effectiveIr
                             app.saveSettings()
                             app.lastCompletedScanURL = nil
-                            let trimmedPrefix = scanner.scanRollPrefix.trimmingCharacters(in: .whitespacesAndNewlines)
+                            let trimmedRoll = scanner.scanRollName.trimmingCharacters(in: .whitespacesAndNewlines)
                             scanner.startScan(
                                 film: scanner.scanFilm,
                                 base: 16,
@@ -331,12 +463,14 @@ public struct ScanView: View {
                                 strips: scanner.scanStrips,
                                 recalibrate: scanner.scanRecalibrate,
                                 ignoreLamp: scanner.scanIgnoreLamp,
-                                rollNamePrefix: trimmedPrefix.isEmpty ? nil : trimmedPrefix
+                                rollName: trimmedRoll.isEmpty ? nil : trimmedRoll
                             ) { savedURL in
                                 app.completeScan(savedURL)
                             }
                         }
-                        .help(needsEeprom ? "Click Read EEPROM first to archive scanner calibration data" : "Begin scanning film into Work Folder")
+                        .help(needsEeprom
+                            ? "Click Read EEPROM first to archive scanner calibration data"
+                            : (invalidRollName ? (effectiveValidationError ?? "Fix roll name above") : "Begin scanning film into roll folder inside Work Folder"))
 
                         BrutalButton(stopButtonLabel, kind: .danger, disabled: !canStopActiveOperation) {
                             scanner.stopActiveOperation()
@@ -446,19 +580,28 @@ public struct ScanView: View {
             if scanner.operation == .idle {
                 scanner.refreshCalibrationStatus()
             }
-            refreshNextRawDestinationPreview()
+            refreshNextScanDestinationPreview()
         }
         .onChange(of: scanner.scanFilm) { _, _ in
-            refreshNextRawDestinationPreview()
+            refreshNextScanDestinationPreview()
         }
         .onChange(of: app.settings.workDir) { _, _ in
-            refreshNextRawDestinationPreview()
+            refreshNextScanDestinationPreview()
         }
-        .onChange(of: scanner.scanRollPrefix) { _, _ in
-            refreshNextRawDestinationPreview()
+        .onChange(of: scanner.scanRollName) { _, _ in
+            refreshNextScanDestinationPreview(debounceSeconds: 0.15)
         }
         .onChange(of: scanner.lastScanURL) { _, _ in
-            refreshNextRawDestinationPreview()
+            refreshNextScanDestinationPreview()
+        }
+        .onChange(of: scanner.operation) { _, _ in
+            refreshNextScanDestinationPreview()
+        }
+        .onChange(of: app.recentRaws) { _, _ in
+            refreshNextScanDestinationPreview()
+        }
+        .onChange(of: app.recentOrders) { _, _ in
+            refreshNextScanDestinationPreview()
         }
     }
 
@@ -490,9 +633,10 @@ public struct ScanView: View {
     }
 
     private func batchCompleteBanner(for url: URL) -> some View {
-        HStack(spacing: 10) {
+        let rollDisplay = app.rollDisplayName(for: url)
+        return HStack(spacing: 10) {
             StatusDot(color: palette.ok)
-            Text("Scan Complete: \(url.lastPathComponent)")
+            Text("Scan Complete: \(rollDisplay)")
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundColor(palette.ink)
                 .lineLimit(1)
@@ -506,7 +650,7 @@ public struct ScanView: View {
                     let alert = NSAlert()
                     alert.alertStyle = .warning
                     alert.messageText = "Cancel Active Export?"
-                    alert.informativeText = "An export is currently running. Opening \(url.lastPathComponent) will cancel it."
+                    alert.informativeText = "An export is currently running. Opening \(rollDisplay) will cancel it."
                     alert.addButton(withTitle: "Cancel Export & Open")
                     alert.addButton(withTitle: "Keep Exporting")
                     guard alert.runModal() == .alertFirstButtonReturn else { return }

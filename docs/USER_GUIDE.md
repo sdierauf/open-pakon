@@ -73,10 +73,10 @@ Shown automatically when the scanner is in cold bootloader mode (*"Scanner Bootl
 - **Force Calibration:** Runs a fresh light calibration instead of reusing cached calibration data.
 - **Skip Lamp Warmup:** Skips waiting for lamp warmup when scanning back-to-back rolls with an already-warm scanner.
 
-### Batch Controls & File Naming
+### Batch Controls & Roll Naming
 - **Stay in Scan (Batch Mode):** Keeps you in **Scan** after each roll finishes instead of jumping to **Frames**, displaying a *Scan Complete* banner with **Reveal in Finder** and **Open in Frames →**.
-- **ROLL PREFIX:** Optional filename prefix (e.g., `portra-tokyo`).
-- **NEXT FILE preview:** Displays the exact destination path (`<workDir>/[prefix-]scan-<film>-base16-<timestamp>.raw`) and warns with `FOLDER MISSING` if the work folder is unavailable.
+- **ROLL # / NAME:** Names the roll folder inside your Work Folder. Leave blank to auto-number sequentially (`000001`, `000002`, …), enter a roll number (e.g., `000042`), or type a custom name (e.g., `portra-tokyo`). Existing folder names automatically bump to `-2`, `-3`, … so scans never overwrite an earlier roll, and custom names reset back to auto-numbering once the scan completes.
+- **NEXT FILE preview:** Displays the exact destination path (`<workDir>/<rollFolder>/scan-<film>-base16-<timestamp>.raw`) and warns with `FOLDER MISSING` if the work folder is unavailable.
 - **AUDIO CUES ON / OFF:** Plays optional macOS chimes on **Feed Film** and **Scan Complete**.
 
 ### Hardware Actions

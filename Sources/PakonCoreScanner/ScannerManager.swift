@@ -100,6 +100,31 @@ public struct LogLine: Identifiable, Sendable {
     }
 }
 
+public struct ScanDestinationPreview: Equatable, Sendable {
+    public let nextSequentialNumber: String
+    public let folderURL: URL?
+    public let rawURL: URL?
+    public let folderName: String
+    public let collidedFrom: String?
+    public let validationError: String?
+
+    public init(
+        nextSequentialNumber: String,
+        folderURL: URL?,
+        rawURL: URL?,
+        folderName: String,
+        collidedFrom: String? = nil,
+        validationError: String? = nil
+    ) {
+        self.nextSequentialNumber = nextSequentialNumber
+        self.folderURL = folderURL
+        self.rawURL = rawURL
+        self.folderName = folderName
+        self.collidedFrom = collidedFrom
+        self.validationError = validationError
+    }
+}
+
 @MainActor
 public final class LivePreviewState: ObservableObject {
     @Published public private(set) var image: CGImage?
@@ -361,7 +386,7 @@ public final class ScannerManager: ObservableObject {
     @Published public var scanStrips: Bool = false
     @Published public var scanRecalibrate: Bool = false
     @Published public var scanIgnoreLamp: Bool = false
-    @Published public var scanRollPrefix: String = ""
+    @Published public var scanRollName: String = ""
 
     public let livePreview = LivePreviewState()
     public var liveImage: CGImage? { livePreview.image }
@@ -969,63 +994,73 @@ public final class ScannerManager: ObservableObject {
         audioCuePlayer.playCue(named: soundName)
     }
 
-    nonisolated public static func sanitizeRollPrefix(_ raw: String) -> String {
-        var out = String.UnicodeScalarView()
-        var pendingDash = false
-        for scalar in raw.unicodeScalars {
-            if CharacterSet.whitespacesAndNewlines.contains(scalar) || scalar == "-" {
-                if !out.isEmpty {
-                    pendingDash = true
-                }
-            } else if CharacterSet.alphanumerics.contains(scalar) || scalar == "_" {
-                if pendingDash {
-                    out.append("-")
-                    pendingDash = false
-                }
-                out.append(scalar)
-            }
-        }
-        return String(out)
-    }
-
-    nonisolated private static func buildRawDestination(
-        workDir: URL,
+    nonisolated public static func rawFilename(
         film: FilmKind,
-        base: UInt32,
-        prefix: String,
-        date: Date
-    ) -> URL {
+        base: UInt32 = 16,
+        date: Date = Date()
+    ) -> String {
         let effectiveBase: UInt32 = 16
         _ = base
-        let clean = sanitizeRollPrefix(prefix)
-        let prefixPart = clean.isEmpty ? "" : "\(clean)-"
-        let name = "\(prefixPart)scan-\(film.name)-base\(effectiveBase)-\(makeStampFormatter().string(from: date)).raw"
-        return workDir.appendingPathComponent(name)
+        return "scan-\(film.name)-base\(effectiveBase)-\(makeStampFormatter().string(from: date)).raw"
+    }
+
+    nonisolated public static func computeNextScanDestinationPreview(
+        workDir: URL,
+        film: FilmKind,
+        base: UInt32 = 16,
+        rollName: String,
+        date: Date = Date()
+    ) -> ScanDestinationPreview {
+        let folderPreview = RollFolderNaming.previewScanRollFolder(
+            in: workDir,
+            requestedName: rollName
+        )
+        let filename = rawFilename(film: film, base: base, date: date)
+        return ScanDestinationPreview(
+            nextSequentialNumber: folderPreview.nextSequentialNumber,
+            folderURL: folderPreview.folderURL,
+            rawURL: folderPreview.folderURL?.appendingPathComponent(filename),
+            folderName: folderPreview.folderName,
+            collidedFrom: folderPreview.collidedFrom,
+            validationError: folderPreview.validationError
+        )
+    }
+
+    public func previewNextScanDestination(
+        workDir: URL,
+        film: FilmKind? = nil,
+        base: UInt32 = 16,
+        rollName: String? = nil,
+        date: Date = Date()
+    ) -> ScanDestinationPreview {
+        Self.computeNextScanDestinationPreview(
+            workDir: workDir,
+            film: film ?? scanFilm,
+            base: base,
+            rollName: rollName ?? scanRollName,
+            date: date
+        )
     }
 
     public func previewNextRawDestination(
         workDir: URL,
         film: FilmKind? = nil,
         base: UInt32 = 16,
-        prefix: String? = nil,
+        rollName: String? = nil,
         date: Date = Date()
     ) -> URL {
-        Self.buildRawDestination(
+        let preview = previewNextScanDestination(
             workDir: workDir,
-            film: film ?? scanFilm,
-            base: base,
-            prefix: prefix ?? scanRollPrefix,
-            date: date
-        )
-    }
-
-    func defaultRawDestination(film: FilmKind, base: UInt32, prefix: String = "") -> URL {
-        Self.buildRawDestination(
-            workDir: workDirProvider?() ?? paths.defaultWorkDir,
             film: film,
             base: base,
-            prefix: prefix,
-            date: Date()
+            rollName: rollName,
+            date: date
         )
+        if let rawURL = preview.rawURL {
+            return rawURL
+        }
+        return workDir
+            .appendingPathComponent(preview.nextSequentialNumber)
+            .appendingPathComponent(Self.rawFilename(film: film ?? scanFilm, base: base, date: date))
     }
 }

@@ -140,18 +140,19 @@ public struct ContentRootView: View {
                 }
 
                 if let scanURL = app.completedScanNotice, local.dropNotice == nil, app.space != .scan {
+                    let scanDisplay = app.rollDisplayName(for: scanURL)
                     VStack {
                         Spacer()
                         HStack(spacing: 10) {
                             StatusDot(color: palette.ok, pulsing: false)
-                            Text("Scan complete: \(scanURL.lastPathComponent)")
+                            Text("Scan complete: \(scanDisplay)")
                                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                 .foregroundColor(palette.ink)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                             Spacer(minLength: 6)
                             BrutalButton("Open in Frames", kind: .primary) {
-                                guard confirmCancelExportIfNeeded(targetName: scanURL.lastPathComponent) else { return }
+                                guard confirmCancelExportIfNeeded(targetName: scanDisplay) else { return }
                                 app.dismissCompletedScanNotice()
                                 app.openRawAndProcess(scanURL)
                             }

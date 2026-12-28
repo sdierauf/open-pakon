@@ -1,36 +1,10 @@
 import Foundation
+import PakonCoreBase
 import PakonImageCore
 
-public enum OrderError: Error, LocalizedError, Equatable {
-    case invalidName(String)
-    case symlinkBlocked(String)
-
-    public var errorDescription: String? {
-        switch self {
-        case .invalidName(let s): return s
-        case .symlinkBlocked(let s): return s
-        }
-    }
-}
-
 public enum OrderManager {
-    private static let reservedNames: Set<String> = [
-        "CON", "PRN", "AUX", "NUL",
-        "COM0", "COM1", "COM2", "COM3", "COM4", "COM5", "COM6", "COM7", "COM8", "COM9",
-        "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
-    ]
-
     public static func assertNoSymlink(at url: URL) throws {
-        var path = url.path
-        while path.count > 1 && path.hasSuffix("/") {
-            path.removeLast()
-        }
-        var st = stat()
-        if lstat(path, &st) == 0 {
-            if (st.st_mode & S_IFMT) == S_IFLNK {
-                throw OrderError.symlinkBlocked("Refusing to follow symbolic link at '\(url.lastPathComponent)'.")
-            }
-        }
+        try RollFolderNaming.assertNoSymlink(at: url)
     }
 
     public static func isExportedFrameFilename(_ name: String) -> Bool {
@@ -46,42 +20,11 @@ public enum OrderManager {
     }
 
     public static func validateCustomName(_ raw: String) throws -> String {
-        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else {
-            throw OrderError.invalidName("Order name cannot be empty.")
-        }
-        guard name.count <= 64 else {
-            throw OrderError.invalidName("Order name must be 64 characters or fewer.")
-        }
-        guard !name.hasPrefix(".") && !name.hasSuffix(".") else {
-            throw OrderError.invalidName("Order name cannot start or end with '.'.")
-        }
-        for scalar in name.unicodeScalars {
-            let isAlnum = CharacterSet.alphanumerics.contains(scalar)
-            let isAllowedPunct = scalar == " " || scalar == "-" || scalar == "_" || scalar == "."
-            guard isAlnum || isAllowedPunct else {
-                throw OrderError.invalidName("Order name contains unsupported character '\(scalar)'.")
-            }
-        }
-        let baseUpper = name.split(separator: ".", maxSplits: 1, omittingEmptySubsequences: false).first.map { String($0).trimmingCharacters(in: .whitespaces).uppercased() } ?? name.uppercased()
-        if reservedNames.contains(baseUpper) {
-            throw OrderError.invalidName("'\(name)' is a reserved folder name.")
-        }
-        return name
+        try RollFolderNaming.validateCustomName(raw, subject: "Order name", disallowSkippableWorkSubdirs: false)
     }
 
     public static func nextSequentialOrderURL(in workDir: URL, fileManager fm: FileManager = .default) -> URL {
-        var maxNum: UInt64 = 0
-        if let items = try? fm.contentsOfDirectory(at: workDir, includingPropertiesForKeys: nil) {
-            for item in items {
-                let name = item.lastPathComponent
-                if name.count == 6, name.allSatisfy({ $0.isASCII && $0.isNumber }), let n = UInt64(name) {
-                    if n > maxNum { maxNum = n }
-                }
-            }
-        }
-        let next = String(format: "%06llu", maxNum + 1)
-        return workDir.appendingPathComponent(next)
+        RollFolderNaming.nextSequentialOrderURL(in: workDir, fileManager: fm)
     }
 
     private static let orderedFormats: [ExportFormat] = [.jpeg, .tiff, .raw, .contact, .nlp, .rawTiff, .planar]
@@ -177,7 +120,8 @@ public enum OrderManager {
         }
         var suffix = 2
         while true {
-            let candidate = workDir.appendingPathComponent("\(baseName)-\(suffix)")
+            let candidateName = RollFolderNaming.collisionCandidateName(base: baseName, suffix: suffix)
+            let candidate = workDir.appendingPathComponent(candidateName)
             try assertNoSymlink(at: candidate)
             if !fm.fileExists(atPath: candidate.path) {
                 return candidate

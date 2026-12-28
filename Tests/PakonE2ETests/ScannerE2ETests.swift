@@ -1126,4 +1126,156 @@ struct ScannerE2ETests {
         }
         #expect(motorStopSent)
     }
+
+    @Test("Default scan saves raw + sidecar inside numbered/named roll folders and resets custom roll name")
+    func defaultScanCreatesRollFoldersAndResetsCustomName() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 2)
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-rollfolder",
+            filmRawData: rawData,
+            leadWhiteChunks: 2,
+            trailWhiteChunks: 4
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        // 1. Invalid roll name is rejected upfront without opening USB or creating any directory
+        let linkBeforeInvalid = h.transport.lastOpenedLink
+        h.app.scanner.scanRollName = "bad/roll"
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false
+        )
+        #expect(h.app.scanner.operation == .idle)
+        #expect(h.app.scanner.statusText.contains("Scan failed"))
+        #expect(h.transport.lastOpenedLink === linkBeforeInvalid)
+        let entriesAfterInvalid = (try? FileManager.default.contentsOfDirectory(atPath: h.paths.defaultWorkDir.path)) ?? []
+        #expect(entriesAfterInvalid.isEmpty)
+
+        // 2. Auto sequential roll -> workDir/000001/scan-c41-base16-*.raw
+        h.app.scanner.scanRollName = ""
+        h.app.lastCompletedScanURL = nil
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false
+        ) { url in
+            h.app.completeScan(url)
+        }
+        #expect(await waitUntil(timeout: 20.0) {
+            h.app.scanner.operation == .idle && h.app.lastCompletedScanURL != nil
+        })
+        let firstURL = try #require(h.app.lastCompletedScanURL)
+        #expect(firstURL.deletingLastPathComponent().lastPathComponent == "000001")
+        #expect(firstURL.deletingLastPathComponent().deletingLastPathComponent().standardizedFileURL == h.paths.defaultWorkDir.standardizedFileURL)
+        #expect(firstURL.lastPathComponent.hasPrefix("scan-c41-base16-"))
+        #expect(FileManager.default.fileExists(atPath: firstURL.path))
+        #expect(FileManager.default.fileExists(atPath: Sidecar.path(for: firstURL).path))
+
+        // Home discovers nested roll with folder name "000001" and Export defaults to "000001"
+        h.app.refreshWorkDirListings()
+        #expect(h.app.recentRaws.contains { $0.url.standardizedFileURL == firstURL.standardizedFileURL && $0.name == "000001" })
+        #expect(h.app.rollDisplayName(for: firstURL) == "000001")
+        #expect(RollManager.defaultOrderSlug(for: firstURL, isPlanar: false, workDir: h.paths.defaultWorkDir) == "000001")
+
+        // 3. Custom roll name -> workDir/portra-tokyo/scan-c41-base16-*.raw, then clears scanRollName
+        h.app.scanner.scanRollName = "portra-tokyo"
+        h.app.lastCompletedScanURL = nil
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false
+        ) { url in
+            h.app.completeScan(url)
+        }
+        #expect(await waitUntil(timeout: 20.0) {
+            h.app.scanner.operation == .idle && h.app.lastCompletedScanURL != nil
+        })
+        let namedURL = try #require(h.app.lastCompletedScanURL)
+        #expect(namedURL.deletingLastPathComponent().lastPathComponent == "portra-tokyo")
+        #expect(h.app.scanner.scanRollName.isEmpty)
+
+        // 4. Next auto scan after custom roll advances to 000002
+        let nextPreview = h.app.scanner.previewNextScanDestination(workDir: h.paths.defaultWorkDir, film: .c41)
+        #expect(nextPreview.nextSequentialNumber == "000002")
+        #expect(nextPreview.folderName == "000002")
+    }
+
+    @Test("Stopping before film arrives removes open-gate lead raw, sidecar, and empty roll folder while preserving scanRollName")
+    func stoppedBeforeFilmCleansUpZeroByteRollFolder() async throws {
+        // Film data is empty; wait for >= 2 open-gate lead white chunks so lead.flush writes non-zero bytes
+        // before ScanError.proto("no film seen") is thrown, verifying cleanup still removes the orphan roll folder.
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-nofilm-cleanup",
+            filmRawData: Data(),
+            leadWhiteChunks: 100,
+            trailWhiteChunks: 0,
+            paceChunkDelayMs: 25,
+            paceChunkLimit: 0
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        h.app.scanner.scanRollName = "aborted-roll"
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false
+        )
+
+        #expect(await waitUntil(timeout: 10.0) {
+            h.app.scanner.scanPhase == .waitingForFilm
+                && (h.transport.lastOpenedLink?.deliveredImageChunks ?? 0) >= 2
+        })
+        h.app.scanner.stopActiveOperation()
+
+        #expect(await waitUntil(timeout: 15.0) {
+            h.app.scanner.operation == .idle
+        })
+
+        // Custom roll name is preserved on failure and no orphan folder or lead-only raw remains
+        #expect(h.app.scanner.scanRollName == "aborted-roll")
+        let abortedFolder = h.paths.defaultWorkDir.appendingPathComponent("aborted-roll")
+        #expect(!FileManager.default.fileExists(atPath: abortedFolder.path))
+    }
+
+    @Test("Stopping mid-scan after film bytes are written preserves partial raw and roll folder")
+    func stoppedMidScanPreservesPartialRollFolder() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 4)
+        let h = try await makeWarmF135PlusHarness(
+            prefix: "pakon-e2e-partial-preserve",
+            filmRawData: rawData,
+            leadWhiteChunks: 2,
+            trailWhiteChunks: 10,
+            paceChunkDelayMs: 15,
+            paceChunkLimit: 0
+        )
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        h.app.scanner.scanRollName = "partial-roll"
+        h.app.scanner.startScan(
+            film: .c41,
+            base: 16,
+            ir: true,
+            strips: false
+        )
+
+        #expect(await waitUntil(timeout: 15.0) {
+            h.app.scanner.scanBytesWritten > 0
+        })
+        let partialURL = try #require(h.app.scanner.activeScanURL)
+        h.app.scanner.stopActiveOperation()
+
+        #expect(await waitUntil(timeout: 15.0) {
+            h.app.scanner.operation == .idle
+        })
+
+        let attrs = try FileManager.default.attributesOfItem(atPath: partialURL.path)
+        let written = (attrs[.size] as? NSNumber)?.uint64Value ?? 0
+        #expect(written > 0)
+        #expect(FileManager.default.fileExists(atPath: partialURL.deletingLastPathComponent().path))
+    }
 }

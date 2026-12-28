@@ -17,7 +17,7 @@ extension ScannerManager {
         strips: Bool,
         recalibrate: Bool = false,
         ignoreLamp: Bool = false,
-        rollNamePrefix: String? = nil,
+        rollName: String? = nil,
         maxBytes: UInt64 = 4096 << 20,
         outputURL: URL? = nil,
         onComplete: ((URL) -> Void)? = nil
@@ -25,6 +25,19 @@ extension ScannerManager {
         guard operation == .idle else { return }
         let effectiveBase: UInt32 = 16
         _ = base
+
+        let trimmedRollName = (rollName ?? scanRollName).trimmingCharacters(in: .whitespacesAndNewlines)
+        if outputURL == nil && !trimmedRollName.isEmpty {
+            do {
+                _ = try RollFolderNaming.validateScanRollName(trimmedRollName)
+            } catch {
+                let message = "Scan failed: \(error.localizedDescription)"
+                AppLogger.shared.error("scan aborted: \(error.localizedDescription)", category: "scan")
+                setStatusText(message)
+                return
+            }
+        }
+
         operation = .scanning
         stopFlag = AtomicFlag(false)
         scanSessionID &+= 1
@@ -38,9 +51,17 @@ extension ScannerManager {
         let tracker = opTracker
         tracker.enter()
 
-        let effectivePrefix = rollNamePrefix ?? scanRollPrefix
-        let targetURL = outputURL ?? defaultRawDestination(film: film, base: effectiveBase, prefix: effectivePrefix)
-        self.activeScanURL = targetURL
+        let resolvedWorkDir = workDirProvider?() ?? paths.defaultWorkDir
+        let scanDate = Date()
+        let rawFilename = Self.rawFilename(film: film, base: effectiveBase, date: scanDate)
+        let previewTargetURL = outputURL ?? previewNextRawDestination(
+            workDir: resolvedWorkDir,
+            film: film,
+            base: effectiveBase,
+            rollName: trimmedRollName,
+            date: scanDate
+        )
+        self.activeScanURL = previewTargetURL
         let isWarmWithUnknownSerial = presence.isWarm && connectedWarmSerial == nil
         let warmSerial = connectedWarmSerial
         let eepromDir: URL? = isWarmWithUnknownSerial
@@ -52,7 +73,7 @@ extension ScannerManager {
         let transport = self.transport
         let t0 = Date()
         AppLogger.shared.info(
-            "scan start film=\(film.name) base=\(effectiveBase) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) target=\(targetURL.path)",
+            "scan start film=\(film.name) base=\(effectiveBase) ir=\(ir) strips=\(strips) recalibrate=\(recalibrate) ignoreLamp=\(ignoreLamp) rollName=\(trimmedRollName.isEmpty ? "<auto>" : trimmedRollName) previewTarget=\(previewTargetURL.path)",
             category: "scan"
         )
 
@@ -118,12 +139,59 @@ extension ScannerManager {
             tap.setNegMatrix(eep.negMatrix)
             let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: resourceRoot))
             var recordedAction = false
+            var allocatedRollDir: URL? = nil
+            var allocatedTargetURL: URL? = nil
+            var sawFilm = false
+            var scanSucceeded = false
+            defer {
+                if !scanSucceeded, let dir = allocatedRollDir {
+                    let fm = FileManager.default
+                    if let target = allocatedTargetURL {
+                        let attrs = try? fm.attributesOfItem(atPath: target.path)
+                        let fileSize = (attrs?[.size] as? NSNumber)?.uint64Value ?? 0
+                        let hasFilmBytes = sawFilm && fm.fileExists(atPath: target.path) && fileSize > 0
+                        if !hasFilmBytes {
+                            try? fm.removeItem(at: target)
+                            let sidecarURL = URL(fileURLWithPath: target.path + ".json")
+                            try? fm.removeItem(at: sidecarURL)
+                            let sidecarTmpURL = URL(fileURLWithPath: target.path + ".json.tmp")
+                            try? fm.removeItem(at: sidecarTmpURL)
+                        }
+                    }
+                    if let entries = try? fm.contentsOfDirectory(atPath: dir.path), entries.isEmpty {
+                        try? fm.removeItem(at: dir)
+                    }
+                }
+            }
             do {
                 let dev = try transport.openWarm()
                 defer { dev.close() }
                 let link = dev.link
                 self?.setActiveLink(link)
                 defer { self?.setActiveLink(nil) }
+
+                let targetURL: URL
+                if let explicit = outputURL {
+                    try FileManager.default.createDirectory(at: explicit.deletingLastPathComponent(), withIntermediateDirectories: true)
+                    targetURL = explicit
+                } else {
+                    let allocated = try RollFolderNaming.allocateScanRollDirectory(
+                        in: resolvedWorkDir,
+                        requestedName: trimmedRollName.isEmpty ? nil : trimmedRollName
+                    )
+                    allocatedRollDir = allocated.directory
+                    targetURL = allocated.directory.appendingPathComponent(rawFilename)
+                    allocatedTargetURL = targetURL
+                    self?.appendLog("Roll folder: \(allocated.directory.lastPathComponent)")
+                    if let collided = allocated.collidedFrom {
+                        self?.appendLog("Roll folder '\(collided)' already exists; saving to '\(allocated.directory.lastPathComponent)'")
+                    }
+                    Task { @MainActor [weak self] in
+                        guard let self, self.scanSessionID == sessionID, self.operation == .scanning else { return }
+                        self.activeScanURL = targetURL
+                    }
+                }
+
                 let opt = ScanOptions(
                     base: effectiveBase,
                     ir: ir,
@@ -145,7 +213,6 @@ extension ScannerManager {
                     maxBytes: maxBytes
                 ))
                 recordedAction = true
-                try FileManager.default.createDirectory(at: targetURL.deletingLastPathComponent(), withIntermediateDirectories: true)
                 let stats = try Scanner.scanCodeWithTap(
                     link,
                     eeprom: eep,
@@ -155,6 +222,9 @@ extension ScannerManager {
                     stop: flag,
                     tap: tap,
                     telemetry: { t in
+                        if t.phase == .scanning || t.phase == .stripComplete {
+                            sawFilm = true
+                        }
                         let nextPhase = Self.mapTelemetryPhase(t.phase)
                         let stripCount = (t.phase == .stripComplete) ? (t.stripIndex + 1) : t.stripIndex
                         let dxLabel: String? = t.dxFilm.map { (prod, gen) in
@@ -186,12 +256,13 @@ extension ScannerManager {
                 ) { line in
                     self?.appendLog(line)
                 }
+                scanSucceeded = true
                 let dt = Date().timeIntervalSince(t0)
                 let recordedSha = transport.isRecordingTrace ? EEPROMReader.sha256Hex(fileAt: targetURL) : nil
                 transport.recordActionCompleted(succeeded: true, bytesWritten: stats.written, rawSha256: recordedSha)
                 AppLogger.shared.info(
-                    String(format: "scan finished in %.2fs written=%llu reads=%llu cmds=%llu errors=%llu strips=%d",
-                           dt, stats.written, stats.reads, stats.cmds, stats.errors, stats.strips.count),
+                    String(format: "scan finished in %.2fs written=%llu reads=%llu cmds=%llu errors=%llu strips=%d target=%@",
+                           dt, stats.written, stats.reads, stats.cmds, stats.errors, stats.strips.count, targetURL.path),
                     category: "scan"
                 )
                 Task { @MainActor [weak self] in
@@ -201,6 +272,11 @@ extension ScannerManager {
                         self.activeLivePump = nil
                         self.telemetry.setScanPhase(.idle)
                         self.operation = .idle
+                    }
+                    if outputURL == nil,
+                       !trimmedRollName.isEmpty,
+                       self.scanRollName.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedRollName {
+                        self.scanRollName = ""
                     }
                     self.lastScanURL = targetURL
                     if stats.written > self.telemetry.scanBytesWritten {

@@ -1337,13 +1337,151 @@ struct AppTests {
         #expect(app.openRollOrFolder(planarFile, startPrescan: false) == .unsupported(planarFile))
     }
 
-    @Test("ScannerManager.sanitizeRollPrefix collapses whitespace and dashes cleanly")
-    func sanitizeRollPrefixNormalization() {
-        #expect(ScannerManager.sanitizeRollPrefix("  portra   tokyo  ") == "portra-tokyo")
-        #expect(ScannerManager.sanitizeRollPrefix("portra--400  /  tokyo!") == "portra-400-tokyo")
-        #expect(ScannerManager.sanitizeRollPrefix("  ---  ") == "")
-        #expect(ScannerManager.sanitizeRollPrefix("-tri_x  2026-") == "tri_x-2026")
-        #expect(ScannerManager.sanitizeRollPrefix("a\tb\nc") == "a-b-c")
+    @MainActor
+    @Test("RollFolderNaming validates scan roll names, sequences 6-digit folders, handles collisions, and blocks symlinks")
+    func rollFolderNamingValidationSequencingAndCollisions() throws {
+        let (root, paths) = try makeTempPaths()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let fm = FileManager.default
+        let workDir = paths.defaultWorkDir
+
+        // Validation: accepts spaces, dashes, underscores, dots in the middle, numbers
+        #expect(try RollFolderNaming.validateScanRollName("  portra-tokyo  ") == "portra-tokyo")
+        #expect(try RollFolderNaming.validateScanRollName("LAB 4471-A") == "LAB 4471-A")
+        #expect(try RollFolderNaming.validateScanRollName("000042") == "000042")
+        #expect(try RollFolderNaming.validateScanRollName("roll.1_b") == "roll.1_b")
+
+        // Validation: rejects empty, slashes, leading/trailing dot, reserved Windows names, and skippable work subdirs
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("   ") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("a/b") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName(".hidden") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("trail.") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("CON") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("jpeg") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("RAW") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("calcache") }
+        #expect(throws: OrderError.self) { _ = try RollFolderNaming.validateScanRollName("MyScan.app") }
+
+        // Sequential numbering: starts at 000001 and advances past 6-digit folders only
+        #expect(RollFolderNaming.previewScanRollFolder(in: workDir, requestedName: nil).folderName == "000001")
+        let first = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: nil)
+        #expect(first.directory.lastPathComponent == "000001")
+        #expect(first.collidedFrom == nil)
+        #expect(fm.fileExists(atPath: first.directory.path))
+
+        // Long numeric sticker does not jump the 6-digit counter
+        let sticker = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: "123456789")
+        #expect(sticker.directory.lastPathComponent == "123456789")
+        #expect(RollFolderNaming.previewScanRollFolder(in: workDir, requestedName: "").folderName == "000002")
+
+        // Explicit 6-digit number advances the auto counter
+        let explicit42 = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: "000042")
+        #expect(explicit42.directory.lastPathComponent == "000042")
+        #expect(RollFolderNaming.previewScanRollFolder(in: workDir, requestedName: "").folderName == "000043")
+
+        // Duplicate custom name bumps to -2, -3 and reports collidedFrom
+        let named1 = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: "portra-tokyo")
+        #expect(named1.directory.lastPathComponent == "portra-tokyo")
+        #expect(named1.collidedFrom == nil)
+
+        let previewDup = RollFolderNaming.previewScanRollFolder(in: workDir, requestedName: "portra-tokyo")
+        #expect(previewDup.folderName == "portra-tokyo-2")
+        #expect(previewDup.collidedFrom == "portra-tokyo")
+        #expect(previewDup.nextSequentialNumber == "000043")
+
+        let named2 = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: "portra-tokyo")
+        #expect(named2.directory.lastPathComponent == "portra-tokyo-2")
+        #expect(named2.collidedFrom == "portra-tokyo")
+
+        let named3 = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: "portra-tokyo")
+        #expect(named3.directory.lastPathComponent == "portra-tokyo-3")
+        #expect(named3.collidedFrom == "portra-tokyo")
+
+        // Symlinked workDir is refused in both preview and allocation
+        let linkWorkDir = root.appendingPathComponent("work-link")
+        try fm.createSymbolicLink(at: linkWorkDir, withDestinationURL: workDir)
+        let linkPreview = RollFolderNaming.previewScanRollFolder(in: linkWorkDir, requestedName: nil)
+        #expect(linkPreview.validationError != nil)
+        #expect(linkPreview.folderURL == nil)
+        #expect(throws: OrderError.self) {
+            _ = try RollFolderNaming.allocateScanRollDirectory(in: linkWorkDir, requestedName: nil)
+        }
+
+        // 64-char and 63-char custom roll name collisions stay <= 64 chars and round-trip through Export validation & defaultOrderSlug
+        let name64 = String(repeating: "a", count: 64)
+        let long1 = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: name64)
+        #expect(long1.directory.lastPathComponent == name64)
+        let long2Preview = RollFolderNaming.previewScanRollFolder(in: workDir, requestedName: name64)
+        #expect(long2Preview.folderName.count <= 64)
+        #expect(long2Preview.folderName.hasSuffix("-2"))
+        #expect(long2Preview.collidedFrom == name64)
+        let long2 = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: name64)
+        #expect(long2.directory.lastPathComponent == long2Preview.folderName)
+        #expect(try OrderManager.validateCustomName(long2.directory.lastPathComponent) == long2.directory.lastPathComponent)
+        let long2Raw = long2.directory.appendingPathComponent("scan-c41-base16-20261228-190000.raw")
+        #expect(RollManager.defaultOrderSlug(for: long2Raw, isPlanar: false, workDir: workDir) == long2.directory.lastPathComponent)
+
+        let name63 = String(repeating: "b", count: 63)
+        _ = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: name63)
+        let long63Collided = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: name63)
+        #expect(long63Collided.directory.lastPathComponent.count <= 64)
+        #expect(long63Collided.directory.lastPathComponent.hasSuffix("-2"))
+        #expect(try OrderManager.validateCustomName(long63Collided.directory.lastPathComponent) == long63Collided.directory.lastPathComponent)
+
+        // Existing symlink (intact and dangling) at a collided child name bumps cleanly in both preview and allocation
+        let intactTarget = root.appendingPathComponent("external_roll")
+        try fm.createDirectory(at: intactTarget, withIntermediateDirectories: true)
+        let intactLink = workDir.appendingPathComponent("sym-roll")
+        try fm.createSymbolicLink(at: intactLink, withDestinationURL: intactTarget)
+        let symPreview = RollFolderNaming.previewScanRollFolder(in: workDir, requestedName: "sym-roll")
+        #expect(symPreview.validationError == nil)
+        #expect(symPreview.folderName == "sym-roll-2")
+        #expect(symPreview.collidedFrom == "sym-roll")
+        let symAlloc = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: "sym-roll")
+        #expect(symAlloc.directory.lastPathComponent == "sym-roll-2")
+        #expect(symAlloc.collidedFrom == "sym-roll")
+
+        let danglingLink = workDir.appendingPathComponent("dangling-roll")
+        try fm.createSymbolicLink(atPath: danglingLink.path, withDestinationPath: "/nonexistent/pakon/target")
+        let danglingPreview = RollFolderNaming.previewScanRollFolder(in: workDir, requestedName: "dangling-roll")
+        #expect(danglingPreview.folderName == "dangling-roll-2")
+        let danglingAlloc = try RollFolderNaming.allocateScanRollDirectory(in: workDir, requestedName: "dangling-roll")
+        #expect(danglingAlloc.directory.lastPathComponent == "dangling-roll-2")
+
+        // NFD-decomposed accented characters normalize cleanly; >255 UTF-8 bytes are rejected
+        #expect(try RollFolderNaming.validateScanRollName("Cafe\u{0301} Roll") == "Café Roll")
+        let tooManyUTF8Bytes = String(repeating: "\u{1D400}", count: 64) // 64 * 4 = 256 UTF-8 bytes
+        #expect(throws: OrderError.self) {
+            _ = try RollFolderNaming.validateScanRollName(tooManyUTF8Bytes)
+        }
+
+        // Concurrent allocations never collide
+        let concurrentDir = root.appendingPathComponent("concurrent_work")
+        try fm.createDirectory(at: concurrentDir, withIntermediateDirectories: true)
+        let group = DispatchGroup()
+        let lock = NSLock()
+        var allocatedNames: [String] = []
+        var allocErrors: [Error] = []
+        for _ in 0..<12 {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { group.leave() }
+                do {
+                    let res = try RollFolderNaming.allocateScanRollDirectory(in: concurrentDir, requestedName: "batch-roll")
+                    lock.lock()
+                    allocatedNames.append(res.directory.lastPathComponent)
+                    lock.unlock()
+                } catch {
+                    lock.lock()
+                    allocErrors.append(error)
+                    lock.unlock()
+                }
+            }
+        }
+        group.wait()
+        #expect(allocErrors.isEmpty)
+        #expect(allocatedNames.count == 12)
+        #expect(Set(allocatedNames).count == 12)
     }
 
     @MainActor
@@ -1449,7 +1587,7 @@ struct AppTests {
     }
 
     @MainActor
-    @Test("previewNextRawDestination returns expected Base 16 path without creating files or directories")
+    @Test("previewNextScanDestination resolves into roll folder at Base 16 without creating files or directories")
     func previewNextRawDestinationNoSideEffects() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1458,18 +1596,51 @@ struct AppTests {
 
         let nonexistentWorkDir = root.appendingPathComponent("future_work_dir")
         let fixedDate = Date(timeIntervalSince1970: 1_765_800_000)
-        let url = scanner.previewNextRawDestination(
+
+        // Blank roll name -> sequential 000001 folder inside workDir
+        let autoPreview = scanner.previewNextScanDestination(
             workDir: nonexistentWorkDir,
             film: .c41,
             base: 8, // must lock to Base 16
-            prefix: "  portra   tokyo  ",
+            rollName: "",
             date: fixedDate
         )
-        #expect(url.deletingLastPathComponent().standardizedFileURL.path == nonexistentWorkDir.standardizedFileURL.path)
-        #expect(url.lastPathComponent.hasPrefix("portra-tokyo-scan-c41-base16-"))
-        #expect(url.pathExtension == "raw")
+        #expect(autoPreview.validationError == nil)
+        #expect(autoPreview.nextSequentialNumber == "000001")
+        #expect(autoPreview.folderName == "000001")
+        #expect(autoPreview.folderURL?.standardizedFileURL.path == nonexistentWorkDir.appendingPathComponent("000001").standardizedFileURL.path)
+        let autoRaw = try #require(autoPreview.rawURL)
+        #expect(autoRaw.deletingLastPathComponent().standardizedFileURL.path == nonexistentWorkDir.appendingPathComponent("000001").standardizedFileURL.path)
+        #expect(autoRaw.lastPathComponent.hasPrefix("scan-c41-base16-"))
+        #expect(autoRaw.pathExtension == "raw")
+
+        // Named roll -> custom folder inside workDir
+        let namedPreview = scanner.previewNextScanDestination(
+            workDir: nonexistentWorkDir,
+            film: .c41,
+            base: 8,
+            rollName: "  portra-tokyo  ",
+            date: fixedDate
+        )
+        #expect(namedPreview.validationError == nil)
+        #expect(namedPreview.folderName == "portra-tokyo")
+        let namedRaw = try #require(namedPreview.rawURL)
+        #expect(namedRaw.deletingLastPathComponent().standardizedFileURL.path == nonexistentWorkDir.appendingPathComponent("portra-tokyo").standardizedFileURL.path)
+        #expect(namedRaw.lastPathComponent.hasPrefix("scan-c41-base16-"))
+
+        // Invalid roll name -> surfaces validationError and nil rawURL
+        let invalidPreview = scanner.previewNextScanDestination(
+            workDir: nonexistentWorkDir,
+            film: .c41,
+            base: 16,
+            rollName: "bad/name",
+            date: fixedDate
+        )
+        #expect(invalidPreview.validationError != nil)
+        #expect(invalidPreview.rawURL == nil)
+
+        // Neither workDir nor any roll subfolder was created
         #expect(!FileManager.default.fileExists(atPath: nonexistentWorkDir.path))
-        #expect(!FileManager.default.fileExists(atPath: url.path))
     }
 
     @MainActor
