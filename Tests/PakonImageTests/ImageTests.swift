@@ -1409,29 +1409,35 @@ struct ImageTests {
         }
 
         // Prime marker lock and trilinear history (histCap = 17 for width = 2000).
+        // With targetHeight = 500, ds = 4 and each 4 registered rows emit 1 box-averaged column.
         strip.push(makeRows(count: 16))
         #expect(strip.seq == 0)
         #expect(eventCount() == 0)
 
-        // Row 17 writes column 0 (filled == 1 < 4): still 0 callbacks.
+        // First 3 registered rows accumulate in box filter (no column emitted yet).
+        strip.push(makeRows(count: 3))
+        #expect(strip.seq == 0)
+        #expect(eventCount() == 0)
+
+        // 4th registered row emits column 0 (filled == 1 < 4): still 0 callbacks.
         strip.push(makeRows(count: 1))
         #expect(strip.seq == 1)
         #expect(eventCount() == 0)
 
-        // Chunks that do not cross a ds = 10 boundary (regRowIdx 1..9): 0 callbacks.
-        strip.push(makeRows(count: 4))
-        strip.push(makeRows(count: 5))
+        // Chunks that do not complete a ds = 4 box (rows 1..3 of next box): 0 callbacks.
+        strip.push(makeRows(count: 1))
+        strip.push(makeRows(count: 2))
         #expect(strip.seq == 1)
         #expect(eventCount() == 0)
 
-        // Crossing ds boundaries at rows 10 and 20 leaves filled == 3 (< 4): 0 callbacks.
-        strip.push(makeRows(count: 20))
+        // Completing 2 more boxes (3 already accumulated + 5 = 8 rows -> cols 1 and 2, filled == 3 < 4): 0 callbacks.
+        strip.push(makeRows(count: 5))
         #expect(strip.seq == 3)
         #expect(eventCount() == 0)
 
-        // 200-row burst (regRowIdx 30..229 -> 20 columns, filled == 23 >= 4):
-        // callback fires exactly once with the final seq.
-        strip.push(makeRows(count: 200))
+        // 80-row burst (20 columns, filled == 23 >= 4):
+        // callback fires exactly once with the final seq and full 500px height.
+        strip.push(makeRows(count: 80))
         #expect(strip.seq == 23)
         state.lock.lock()
         let burstEvents = state.events
@@ -1442,16 +1448,544 @@ struct ImageTests {
         #expect(ev.stripSeq == 23)
         #expect(ev.snapSeq == 23)
         #expect(ev.snapCols == 23)
+        let hiResSnap = try #require(strip.snapshotU8())
+        #expect(hiResSnap.image.rows == LiveStrip.targetHeight)
+        #expect(hiResSnap.image.rows == 500)
 
-        // Advance past row 230 (fires once at seq 24), then push chunks not crossing ds = 10
+        // Complete one more ds = 4 box (fires once at seq 24), then push partial box rows
         // while filled >= 4: callback count must remain unchanged.
-        strip.push(makeRows(count: 1))
-        #expect(strip.seq == 24)
-        #expect(eventCount() == 2)
         strip.push(makeRows(count: 4))
-        strip.push(makeRows(count: 5))
         #expect(strip.seq == 24)
         #expect(eventCount() == 2)
+        strip.push(makeRows(count: 1))
+        strip.push(makeRows(count: 2))
+        #expect(strip.seq == 24)
+        #expect(eventCount() == 2)
+    }
+
+    @Test func liveStripDropsExposedWhiteLeaderAndExcludesFromDensity() throws {
+        let width = 200
+        let rowSamples = width * 3
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: false,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+
+        func makeRows(count: Int, pixelForY: (Int) -> (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let (r0, g0, b0) = pixelForY(px)
+                    let r = (px == 0) ? (r0 | 1) : (r0 & ~1)
+                    let g = g0 & ~1
+                    let b = b0 & ~1
+                    for w in [r, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // Real negative scan prefix:
+        // 1. Open-gate lead-in (high raw -> black on negative)
+        let openGate = makeRows(count: 20) { _ in (63500, 63500, 63500) }
+        // 2. Tapered 35mm leader tongue ramping smoothly 0% -> 100% height across 120 rows
+        // (exercises the 6%..19% tongue coverage range where no false `.content` may accumulate)
+        var cutTongue = Data(capacity: 120 * rowSamples * 2)
+        for r in 0..<120 {
+            let cutHeight = (width * (r + 1)) / 120
+            for px in 0..<width {
+                let (r0, g0, b0): (UInt16, UInt16, UInt16) = px < cutHeight
+                    ? (480, 440, 400)
+                    : (63500, 63500, 63500)
+                let rv = (px == 0) ? (r0 | 1) : (r0 & ~1)
+                let gv = g0 & ~1
+                let bv = b0 & ~1
+                for w in [rv, gv, bv] {
+                    var le = w.littleEndian
+                    withUnsafeBytes(of: &le) { cutTongue.append(contentsOf: $0) }
+                }
+            }
+        }
+        // 3. Full-width daylight-exposed white leader (Dmax -> pure white when inverted)
+        let exposedLeader = makeRows(count: 180) { _ in (500, 460, 420) }
+        // 4. Unexposed black rebate gap before Frame 1
+        let rebateGap = makeRows(count: 45) { _ in (52000, 52000, 52000) }
+        // 5. Real Frame 1 content (midtones + highlights + shadows)
+        let frame1 = makeRows(count: 40) { px in
+            if px < width / 3 {
+                return (2600, 2400, 2200) // bright highlight
+            } else if px < (2 * width) / 3 {
+                return (6800, 6500, 6200) // midtone
+            } else {
+                return (16000, 15500, 15000) // shadow
+            }
+        }
+
+        let stripWithLeader = LiveStrip(config: cfg)
+        stripWithLeader.push(openGate)
+        stripWithLeader.push(cutTongue)
+        stripWithLeader.push(exposedLeader)
+        // Before Frame 1 arrives, live preview still renders leader feedback.
+        let leaderSnap = try #require(stripWithLeader.snapshotU8())
+        #expect(leaderSnap.image.cols > 150)
+
+        // Now push the black gap and Frame 1.
+        stripWithLeader.push(rebateGap)
+        stripWithLeader.push(frame1)
+        let afterSnap = try #require(stripWithLeader.snapshotU8())
+
+        // Exposed leader + cut tongue + open gate + excess gap must be dropped from the front.
+        // Remaining width should be just a neat rebate margin (<= 10 cols at h=200) + Frame 1 (40 cols).
+        #expect(afterSnap.image.cols <= 55)
+        #expect(afterSnap.image.cols >= 40)
+
+        // Compare Frame 1's rendered brightness against a clean control strip that never saw the leader.
+        let controlStrip = LiveStrip(config: cfg)
+        controlStrip.push(makeRows(count: 10) { _ in (52000, 52000, 52000) })
+        controlStrip.push(frame1)
+        let controlSnap = try #require(controlStrip.snapshotU8())
+
+        func meanTailLuma(_ img: ImageU8, tailCols: Int) -> Double {
+            let x0 = max(0, img.cols - tailCols)
+            var sum: Double = 0
+            var count = 0
+            for y in (img.rows / 5)..<(4 * img.rows / 5) {
+                for x in x0..<img.cols {
+                    let o = (y * img.cols + x) * 3
+                    sum += Double(img.data[o]) + Double(img.data[o + 1]) + Double(img.data[o + 2])
+                    count += 3
+                }
+            }
+            return sum / Double(max(count, 1))
+        }
+
+        let trimmedLuma = meanTailLuma(afterSnap.image, tailCols: 28)
+        let controlLuma = meanTailLuma(controlSnap.image, tailCols: 28)
+        #expect(abs(trimmedLuma - controlLuma) < 6.0)
+    }
+
+    @Test func liveStripPreservesBrightSnowFrameAndLocksAfterFrame1() throws {
+        let width = 200
+        let rowSamples = width * 3
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: false,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+
+        func makeRows(count: Int, pixelForY: (Int) -> (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let (r0, g0, b0) = pixelForY(px)
+                    let r = (px == 0) ? (r0 | 1) : (r0 & ~1)
+                    let g = g0 & ~1
+                    let b = b0 & ~1
+                    for w in [r, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // Bright sunlit snow scene (raw ~1700 snow + dark trees + blue sky): must NOT be dropped.
+        let snowFrame = makeRows(count: 100) { px in
+            if px < width / 4 {
+                return (5500, 3200, 2100) // blue sky
+            } else if px < (3 * width) / 4 {
+                return (1800, 1750, 1700) // bright snow
+            } else {
+                return (18000, 17000, 16500) // dark trees
+            }
+        }
+        // Accidental overexposed white frame mid-roll (after Frame 1 locked): must NOT be dropped,
+        // and must NOT crush Frame 1's rendered brightness via density pollution.
+        let blownFrame = makeRows(count: 40) { _ in (420, 400, 380) }
+
+        let strip = LiveStrip(config: cfg)
+        // Prime marker lock with an initial 8-row chunk (mirrors real streaming chunk cadence).
+        strip.push(makeRows(count: 8) { px in
+            if px < width / 4 {
+                return (5500, 3200, 2100)
+            } else if px < (3 * width) / 4 {
+                return (1800, 1750, 1700)
+            } else {
+                return (18000, 17000, 16500)
+            }
+        })
+        strip.push(snowFrame)
+        let beforeBlown = try #require(strip.snapshotU8())
+        let expectedCols = beforeBlown.image.cols
+        #expect(expectedCols >= 100) // nothing dropped from bright snow frame
+
+        strip.push(blownFrame)
+        strip.push(snowFrame)
+        let afterBlown = try #require(strip.snapshotU8())
+        // Mid-roll blown frame must not trigger front-drop once Frame 1 has locked.
+        #expect(afterBlown.image.cols == expectedCols + 140)
+
+        // Compare snow frame luma before vs after mid-roll blown frame (excluded from nativeSceneBalance).
+        func regionMean(_ img: ImageU8, xRange: Range<Int>) -> Double {
+            var sum: Double = 0
+            var count = 0
+            for y in (img.rows / 5)..<(4 * img.rows / 5) {
+                for x in xRange {
+                    let o = (y * img.cols + x) * 3
+                    sum += Double(img.data[o]) + Double(img.data[o + 1]) + Double(img.data[o + 2])
+                    count += 3
+                }
+            }
+            return sum / Double(max(count, 1))
+        }
+
+        let beforeLuma = regionMean(beforeBlown.image, xRange: 10..<min(80, beforeBlown.image.cols))
+        let afterLuma = regionMean(afterBlown.image, xRange: 10..<80)
+        #expect(abs(afterLuma - beforeLuma) < 6.0)
+    }
+
+    @Test func liveStripDropsSlideExposedWhiteLeaderAndBoxAveragesAtBase16() throws {
+        let width = 2000
+        let rowSamples = 6000 // Base 16 without IR -> ds = 4, h = 500
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: false,
+            grey: false,
+            negMatrix: nil
+        )
+
+        func makeRows(count: Int, pixelForX: (Int) -> (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let (r0, g0, b0) = pixelForX(px)
+                    let r = (px == 0) ? (r0 | 1) : (r0 & ~1)
+                    let g = g0 & ~1
+                    let b = b0 & ~1
+                    for w in [r, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // Slide exposed clear leader (~64000 raw -> ~pure white), then real slide frame with alternating
+        // 2px stripes (10000 / 30000) whose 4x4 box average is ~20000 (u8 ~78).
+        let whiteLeader = makeRows(count: 200) { _ in (64000, 64000, 64000) }
+        let realSlide = makeRows(count: 140) { px in
+            let v: UInt16 = (px & 1) == 0 ? 10000 : 30000
+            return (v, v, v)
+        }
+
+        let strip = LiveStrip(config: cfg)
+        // Prime marker lock first, then stream exposed white leader and real slide frame.
+        strip.push(makeRows(count: 16) { _ in (64000, 64000, 64000) })
+        strip.push(whiteLeader)
+        let leaderSnap = try #require(strip.snapshotU8())
+        #expect(leaderSnap.image.rows == 500)
+        #expect(leaderSnap.image.cols >= 40)
+
+        strip.push(realSlide)
+        let afterSnap = try #require(strip.snapshotU8())
+        #expect(afterSnap.image.rows == 500)
+        // Exposed white leader (~46 cols) dropped; only realSlide (~35 cols) remains.
+        #expect(afterSnap.image.cols <= 40)
+        #expect(afterSnap.image.cols >= 30)
+
+        // Verify 4x4 box averaging produced ~20000 >> 8 = 78 instead of point-sampled 10000 >> 8 = 39.
+        let midY = afterSnap.image.rows / 2
+        let midX = afterSnap.image.cols / 2
+        let pixR = afterSnap.image[midY, midX, 0]
+        #expect(pixR >= 76 && pixR <= 80)
+    }
+
+    @Test func liveStripDropsWrappedExposedWhiteLeaderCleanly() throws {
+        let width = 200
+        let rowSamples = width * 3
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: false,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+
+        func makeRows(count: Int, rgb: (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let r = (px == 0) ? (rgb.0 | 1) : (rgb.0 & ~1)
+                    let g = rgb.1 & ~1
+                    let b = rgb.2 & ~1
+                    for w in [r, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // Push more exposed-white leader rows than LiveStrip.maxCols (4800) so the ring wraps.
+        let strip = LiveStrip(config: cfg)
+        strip.push(makeRows(count: 16, rgb: (450, 420, 400)))
+        let whiteBatch = makeRows(count: 1000, rgb: (450, 420, 400))
+        for _ in 0..<5 {
+            strip.push(whiteBatch)
+        }
+        let wrappedLeaderSnap = try #require(strip.snapshotU8())
+        #expect(wrappedLeaderSnap.image.cols == LiveStrip.maxCols)
+
+        // Now push Frame 1: wrapped exposed white leader must still be dropped cleanly.
+        let frame1 = makeRows(count: 30, rgb: (7500, 7200, 6800))
+        strip.push(frame1)
+        let afterSnap = try #require(strip.snapshotU8())
+        #expect(afterSnap.image.cols == 30)
+    }
+
+    @Test func liveStripDropsFlatFieldedSlideLeaderAndProtectsHighContrastSlide() throws {
+        // Mirrors real Scanner.scanBody slide configuration: scanDuty = calDuty * 10^0.12 (~1.3183x),
+        // which scales Flat.loadFlatField gain by ~0.7586 so open-gate / clear leader lands at ~48,800.
+        let width = 1000 // Base 4 without IR -> ds = 2, h = 500
+        let rowSamples = width * 3
+        let px0 = 16
+        let blackPx = 10
+        let linePx = px0 + width // Flat.loadFlatField requires line_px - px0 == width
+        let dark = [Double](repeating: 300.0, count: 3 * linePx)
+        // Realistic vignetted bright calibration curve: optically black pixels 0..<blackPx at ~300,
+        // active line ~64000 at center tapering to ~42000 at edges.
+        var bright = [Double](repeating: 300.0, count: 3 * linePx)
+        for c in 0..<3 {
+            for x in px0..<linePx {
+                let norm = abs(Double(x - px0) - Double(width - 1) * 0.5) / max(Double(width) * 0.5, 1.0)
+                bright[c * linePx + x] = 64000.0 - 22000.0 * norm * norm
+            }
+        }
+        let calDuty: [UInt16] = [400, 400, 400, 400]
+        let scanDuty: [UInt16] = [527, 527, 527, 481] // ~10^0.12 on RGB
+        var cal = CalResult()
+        cal.gain = [13, 13, 13]
+        cal.off = [0, 0, 0]
+        cal.cur = [4, 21, 13, 4]
+        cal.duty = calDuty
+        cal.linePx = linePx
+        cal.px0 = px0
+        cal.blackPx = blackPx
+        cal.dark = dark
+        cal.bright = bright
+        cal.ir = false
+        let strip = LiveStrip.auto(isNegative: false, grey: false)
+        strip.configure(LiveInfo(rowSamples: rowSamples, width: width, ir: false, film: .slide, cal: cal, scanDuty: scanDuty))
+
+        func makeRows(count: Int, pixelForX: (Int) -> (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let (r0, g0, b0) = pixelForX(px)
+                    let r = (px == 0) ? (r0 | 1) : (r0 & ~1)
+                    let g = g0 & ~1
+                    let b = b0 & ~1
+                    for w in [r, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // Prime marker lock + push flat-fielded exposed clear slide leader (~bright[px+px0] raw -> ~48,850 post-flat
+        // across the vignetted line)
+        let leaderPixel: (Int) -> (UInt16, UInt16, UInt16) = { px in
+            let v = UInt16(min(max(bright[px + 16] * 0.97, 1000.0), 65534.0))
+            return (v, v, v)
+        }
+        strip.push(makeRows(count: 16, pixelForX: leaderPixel))
+        strip.push(makeRows(count: 160, pixelForX: leaderPixel))
+        let leaderSnap = try #require(strip.snapshotU8())
+        #expect(leaderSnap.image.rows == 500)
+        #expect(leaderSnap.image.cols >= 70)
+
+        // Push a high-contrast slide frame (30% bright highlight + 70% deep shadow <= 3000):
+        // must trigger leader drop and NOT be misclassified via dark pixels.
+        strip.push(makeRows(count: 100) { px in
+            px < (width * 3) / 10 ? leaderPixel(px) : (1500, 1500, 1500)
+        })
+        let afterSnap = try #require(strip.snapshotU8())
+        #expect(afterSnap.image.rows == 500)
+        // Exposed leader (~80 cols) dropped; ~50 cols of real slide frame remain.
+        #expect(afterSnap.image.cols <= 56)
+        #expect(afterSnap.image.cols >= 44)
+        // Verify flat-field + box-averaging actually took effect: leaderPixel (~0.97 * bright) flattens to
+        // ~(300 + 64000 * 0.97 * (400/527)) ≈ 47,400 -> u8 ≈ 185 (well below raw edge/center 240+ without flat-field).
+        let hiRow = afterSnap.image.rows - 20 // flippedY near top of sensor (x near 0, heavily vignetted edge)
+        let hiVal = afterSnap.image[hiRow, afterSnap.image.cols / 2, 0]
+        #expect(hiVal >= 178 && hiVal <= 192)
+    }
+
+    @Test func liveStripDoesNotChopFrame1OnNarrowHighlightOrLowKeyDarkFrame() throws {
+        let width = 1000 // ds = 2, h = 500
+        let rowSamples = width * 3
+        let cfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: false,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+
+        func makeRows(count: Int, rgb: (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let r = (px == 0) ? (rgb.0 | 1) : (rgb.0 & ~1)
+                    let g = rgb.1 & ~1
+                    let b = rgb.2 & ~1
+                    for w in [r, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // Case 1: No-leader strip starting with Frame 1 (80 cols), then a 50-col bright highlight,
+        // then 30 cols of Frame 1 -> preWhiteContent (80) >= maxPreWhiteContent (20), must NOT chop Frame 1.
+        let noLeader = LiveStrip(config: cfg)
+        noLeader.push(makeRows(count: 16, rgb: (7000, 6800, 6500)))
+        noLeader.push(makeRows(count: 160, rgb: (7000, 6800, 6500))) // 80 cols
+        let colsBefore = try #require(noLeader.snapshotU8()).image.cols
+        noLeader.push(makeRows(count: 100, rgb: (420, 400, 380))) // 50 cols white highlight
+        noLeader.push(makeRows(count: 60, rgb: (7000, 6800, 6500))) // 30 cols Frame 1
+        let colsAfter = try #require(noLeader.snapshotU8()).image.cols
+        #expect(colsAfter == colsBefore + 80)
+
+        // Case 2: Exposed leader -> rebate -> low-key dark Frame 1 (alternating 10 cols content + 2 cols
+        // clearBlack, never hitting 20 consecutive content cols) -> rebate -> Frame 2 (25 cols content).
+        // Must drop ONLY the exposed leader and keep ALL of low-key Frame 1 + Frame 2!
+        let darkFrameStrip = LiveStrip(config: cfg)
+        darkFrameStrip.push(makeRows(count: 16, rgb: (450, 420, 400)))
+        darkFrameStrip.push(makeRows(count: 140, rgb: (450, 420, 400))) // ~70 cols exposed leader
+        darkFrameStrip.push(makeRows(count: 40, rgb: (52000, 52000, 52000))) // 20 cols black rebate
+        for _ in 0..<8 {
+            darkFrameStrip.push(makeRows(count: 20, rgb: (8500, 8200, 8000))) // 10 cols content
+            darkFrameStrip.push(makeRows(count: 4, rgb: (52000, 52000, 52000))) // 2 cols clearBlack
+        } // 96 cols of low-key Frame 1
+        darkFrameStrip.push(makeRows(count: 20, rgb: (52000, 52000, 52000))) // 10 cols inter-frame gap
+        darkFrameStrip.push(makeRows(count: 50, rgb: (7000, 6800, 6500))) // 25 cols Frame 2
+        let darkSnap = try #require(darkFrameStrip.snapshotU8())
+        // Leader (~70 cols) dropped, but ALL of low-key Frame 1 (96) + gap (10) + Frame 2 (25) + rebate (~20) kept!
+        #expect(darkSnap.image.cols >= 131)
+        #expect(darkSnap.image.cols <= 165)
+    }
+
+    @Test func liveStripDropsBWLeaderAndReclassifiesOnSetNegMatrixAndStaysStableAcrossMidRollWhite() throws {
+        let width = 200
+        let rowSamples = width * 3
+        let bwCfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: true,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+
+        func makeRows(count: Int, rgb: (UInt16, UInt16, UInt16)) -> Data {
+            var data = Data(capacity: count * rowSamples * 2)
+            for _ in 0..<count {
+                for px in 0..<width {
+                    let r = (px == 0) ? (rgb.0 | 1) : (rgb.0 & ~1)
+                    let g = rgb.1 & ~1
+                    let b = rgb.2 & ~1
+                    for w in [r, g, b] {
+                        var le = w.littleEndian
+                        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+                    }
+                }
+            }
+            return data
+        }
+
+        // B&W negative exposed leader followed by Frame 1 + rebate gap + mid-roll white glitch.
+        let bw = LiveStrip(config: bwCfg)
+        bw.push(makeRows(count: 16, rgb: (480, 480, 480)))
+        bw.push(makeRows(count: 100, rgb: (480, 480, 480)))
+        bw.push(makeRows(count: 30, rgb: (7200, 7200, 7200)))
+        let bwSnap = try #require(bw.snapshotU8())
+        #expect(bwSnap.image.cols <= 35)
+        #expect(bwSnap.image.cols >= 28)
+
+        // Verify exposure stability when clearBlack rebates are present and 1 exposedWhite column appears mid-roll.
+        let stabCfg = LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: false,
+            negMatrix: Colour.psi24NegMatrixDefault()
+        )
+        let stab = LiveStrip(config: stabCfg)
+        stab.push(makeRows(count: 16, rgb: (7000, 6800, 6500)))
+        stab.push(makeRows(count: 80, rgb: (7000, 6800, 6500)))
+        stab.push(makeRows(count: 40, rgb: (52000, 52000, 52000))) // clearBlack gap
+        stab.push(makeRows(count: 80, rgb: (7000, 6800, 6500)))
+        let beforeWhite = try #require(stab.snapshotU8())
+
+        // Push 2 mid-roll exposed-white columns and force balance recompute via setNegMatrix with same matrix.
+        stab.push(makeRows(count: 2, rgb: (420, 400, 380)))
+        stab.setNegMatrix(Colour.psi24NegMatrixDefault())
+        let afterWhite = try #require(stab.snapshotU8())
+
+        func sampleColLuma(_ img: ImageU8, col: Int) -> Double {
+            var sum: Double = 0
+            var count = 0
+            for y in (img.rows / 5)..<(4 * img.rows / 5) {
+                let o = (y * img.cols + col) * 3
+                sum += Double(img.data[o]) + Double(img.data[o + 1]) + Double(img.data[o + 2])
+                count += 3
+            }
+            return sum / Double(max(count, 1))
+        }
+
+        let lumaBefore = sampleColLuma(beforeWhite.image, col: 40)
+        let lumaAfter = sampleColLuma(afterWhite.image, col: 40)
+        #expect(abs(lumaAfter - lumaBefore) < 3.0)
+
+        // Verify setNegMatrix actually reclassifies buffered columns and triggers leader trim immediately.
+        let reclassStrip = LiveStrip(config: LiveConfig(
+            rowSamples: rowSamples,
+            irLane: false,
+            isNegative: true,
+            grey: false,
+            negMatrix: [
+                [0.10, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+                [0, 0.10, 0, 0, 0, 0, 0, 0, 0, 0],
+                [0, 0, 0.10, 0, 0, 0, 0, 0, 0, 0],
+            ]
+        ))
+        reclassStrip.push(makeRows(count: 16, rgb: (480, 460, 440)))
+        reclassStrip.push(makeRows(count: 60, rgb: (480, 460, 440)))
+        reclassStrip.push(makeRows(count: 25, rgb: (7000, 6800, 6500)))
+        // Under the artificially low 0.10-gain matrix, 480 raw was below white threshold so nothing trimmed yet.
+        let beforeReclass = try #require(reclassStrip.snapshotU8())
+        #expect(beforeReclass.image.cols >= 90)
+        // Switching to the real NegMatrix reclassifies the 480-raw prefix as exposed white and trims it immediately.
+        reclassStrip.setNegMatrix(Colour.psi24NegMatrixDefault())
+        let afterReclass = try #require(reclassStrip.snapshotU8())
+        #expect(afterReclass.image.cols <= 30)
+        #expect(afterReclass.image.cols >= 24)
     }
 
     @Test func contactSheetHeaderAddsHeightAndSingleIccProfile() throws {

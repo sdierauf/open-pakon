@@ -894,6 +894,7 @@ private struct LiveStripPreviewCard: View {
                     ScrollView(.horizontal) {
                         HStack(spacing: 0) {
                             Image(decorative: cg, scale: 1.0)
+                                .interpolation(.high)
                                 .resizable()
                                 .aspectRatio(contentMode: .fit)
                                 .frame(height: 280)
