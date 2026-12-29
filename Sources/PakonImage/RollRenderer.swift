@@ -24,11 +24,12 @@ final class RollRenderer {
     let slide: SlidePath?
     let oem: OemData?
     let lut: [Float]
-    let rpdJpeg: Table3D
     let shifts: [[Float]]?
     let rollColour: [Float]?
     private let lock = NSLock()
-    var colourLocked: Bool = false
+    private var colourLocked: Bool = false
+    private var filmISO: UInt32?
+    private var printLut: PrintLutKind = .kodak
     let scpLuts: [[UInt16]]?
     let scpSmooth: [[Float]]?
     let tones: [[Float]]?
@@ -64,8 +65,6 @@ final class RollRenderer {
         self.measureInset = req.measureInset
         self.preferGPU = env.preferGPU
         self.lut = Colour.cachedC41Lut
-
-        self.rpdJpeg = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
 
         var eepromDecoded: Eeprom?
         if let dir = env.eepromDir {
@@ -142,15 +141,23 @@ final class RollRenderer {
             self.rollColour = lock
             self.colourLocked = true
         } else if let shifts = self.shifts, !shifts.isEmpty {
-            var s0: Float = 0, s1: Float = 0, s2: Float = 0
+            var c0: [Float] = []
+            var c1: [Float] = []
+            var c2: [Float] = []
+            c0.reserveCapacity(shifts.count)
+            c1.reserveCapacity(shifts.count)
+            c2.reserveCapacity(shifts.count)
             for sh in shifts {
                 let m = (sh[0] + sh[1] + sh[2]) / 3.0
-                s0 += sh[0] - m
-                s1 += sh[1] - m
-                s2 += sh[2] - m
+                c0.append(sh[0] - m)
+                c1.append(sh[1] - m)
+                c2.append(sh[2] - m)
             }
-            let nf = Float(shifts.count)
-            self.rollColour = [s0 / nf, s1 / nf, s2 / nf]
+            let m0 = Stats.median(&c0)
+            let m1 = Stats.median(&c1)
+            let m2 = Stats.median(&c2)
+            let mm = (m0 + m1 + m2) / 3.0
+            self.rollColour = [m0 - mm, m1 - mm, m2 - mm]
             self.colourLocked = req.lockRollColour
         } else {
             self.rollColour = nil
@@ -168,6 +175,22 @@ final class RollRenderer {
         } else {
             self.nra = nil
         }
+
+        self.filmISO = Self.resolveFilmISO(req: req, repoRoot: env.repoRoot)
+        self.printLut = req.printLut
+    }
+
+    private static func resolveFilmISO(req: ExportRequest, repoRoot: URL) -> UInt32? {
+        if let ovIso = req.dxFilmOverride?.iso, ovIso > 0 {
+            return ovIso
+        }
+        if let rawURL = req.rawURL,
+           let code = FilmMetadata.codeForRaw(rawURL),
+           let dx = ProdTable.read(url: ProdTable.path(repoRoot: repoRoot)).lookup(product: code.0, generation: code.1),
+           dx.iso > 0 {
+            return dx.iso
+        }
+        return nil
     }
 
     static func computeSlideFlare(mapped: NpyArray) -> [Float]? {
@@ -245,8 +268,85 @@ final class RollRenderer {
         return v
     }
 
-    func tableFor(base: Table3D, profileURL: URL, adj: Adjust) throws -> Table3D {
-        let key = "\(profileURL.lastPathComponent)_\(adj.saturation)_\(adj.tone.rawValue)"
+    func setFilmISO(_ iso: UInt32?) {
+        let normalized = iso.flatMap { $0 > 0 ? $0 : nil }
+        lock.lock()
+        filmISO = normalized
+        lock.unlock()
+    }
+
+    func currentFilmISO() -> UInt32? {
+        lock.lock()
+        let v = filmISO
+        lock.unlock()
+        return v
+    }
+
+    func setPrintLut(_ lut: PrintLutKind) {
+        lock.lock()
+        printLut = lut
+        lock.unlock()
+    }
+
+    func currentPrintLut() -> PrintLutKind {
+        lock.lock()
+        let v = printLut
+        lock.unlock()
+        return v
+    }
+
+    enum FilmISOSelection {
+        case rendererDefault
+        case explicit(UInt32?)
+    }
+
+    enum PrintLutSelection {
+        case rendererDefault
+        case explicit(PrintLutKind)
+    }
+
+    private func resolvedISO(_ selection: FilmISOSelection) -> UInt32? {
+        switch selection {
+        case .rendererDefault:
+            return currentFilmISO()
+        case .explicit(let iso):
+            return iso.flatMap { $0 > 0 ? $0 : nil }
+        }
+    }
+
+    private func resolvedPrintLut(_ selection: PrintLutSelection) -> PrintLutKind {
+        switch selection {
+        case .rendererDefault:
+            return currentPrintLut()
+        case .explicit(let lut):
+            return lut
+        }
+    }
+
+    private func resolveOemTable(for lut: PrintLutKind, adj cleanedAdj: Adjust?) throws -> Table3D {
+        let base = try ResourceTableCache.shared.rpdTable(for: engine, printLut: lut)
+        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
+            return try tableFor(
+                base: base,
+                profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename),
+                adj: a,
+                tableIdentity: lut.tableIdentity(for: engine),
+                isRpd: true
+            )
+        }
+        return base
+    }
+
+    func tableFor(
+        base: Table3D,
+        profileURL: URL,
+        adj: Adjust,
+        tableIdentity: String? = nil,
+        isRpd: Bool? = nil
+    ) throws -> Table3D {
+        let id = tableIdentity ?? "tok:\(base.cacheToken)"
+        let rpdTag = isRpd.map { $0 ? "1" : "0" } ?? "auto"
+        let key = "\(id)|\(profileURL.lastPathComponent)|\(rpdTag)|\(adj.saturation)|\(adj.tone.rawValue)"
         lock.lock()
         if let cached = tablesCache.get(key) {
             lock.unlock()
@@ -254,7 +354,14 @@ final class RollRenderer {
         }
         lock.unlock()
 
-        let built = try ICC.adjustedTable(base: base, inputProfileURL: profileURL, saturation: adj.saturation, tone: adj.tone)
+        let built = try ICC.adjustedTable(
+            base: base,
+            inputProfileURL: profileURL,
+            saturation: adj.saturation,
+            tone: adj.tone,
+            tableIdentity: tableIdentity,
+            isRpd: isRpd
+        )
         lock.lock()
         tablesCache.put(key, built)
         lock.unlock()
@@ -287,6 +394,24 @@ final class RollRenderer {
             return Balance(gain: [1, 1, 1], offset: o)
         }
         return rpdBalance
+    }
+
+    /// Returns the zero-centered RPD color offset that per-frame SBA applied to frame `i`
+    /// relative to the roll median (`rollColour`), or `nil` when roll color lock is active
+    /// or per-frame SBA shifts are unavailable.
+    func sbaColorDelta(frameIndex i: Int) -> SIMD3<Float>? {
+        guard !isColourLocked(), let shifts, i >= 0, i < shifts.count, let rc = rollColour, rc.count == 3 else {
+            return nil
+        }
+        let sh = shifts[i]
+        guard sh.count == 3 else { return nil }
+        let m = (sh[0] + sh[1] + sh[2]) / 3.0
+        let d0 = (sh[0] - m) - rc[0]
+        let d1 = (sh[1] - m) - rc[1]
+        let d2 = (sh[2] - m) - rc[2]
+        guard d0.isFinite && d1.isFinite && d2.isFinite else { return nil }
+        let dm = (d0 + d1 + d2) / 3.0
+        return SIMD3<Float>(d0 - dm, d1 - dm, d2 - dm)
     }
 
     func toneOf(frameIndex i: Int) -> ToneScale? {
@@ -388,16 +513,27 @@ final class RollRenderer {
 
     /// Applies post-LUT Balanced Film Sharpness (RL deconv + edge-masked dye-cloud chroma)
     /// followed by halo-free Fast Local Laplacian local contrast.
-    private func applyFilmPostProcess(_ img: inout ImageU16, cleanedAdj: Adjust?, isGrey: Bool) {
+    private func applyFilmPostProcess(_ img: inout ImageU16, cleanedAdj: Adjust?, isGrey: Bool, filmISO: UInt32?) {
         if let sharp = cleanedAdj?.sharpAmount, sharp > 0 {
-            FilmSharpness.apply(&img, amount: sharp, isGrey: isGrey, preferGPU: preferGPU)
+            FilmSharpness.apply(&img, amount: sharp, isGrey: isGrey, iso: filmISO, preferGPU: preferGPU)
         }
         if let lc = cleanedAdj?.claheStrength, lc > 0 {
-            LocalLaplacian.apply(&img, sliderStrength: lc, preferGPU: preferGPU)
+            LocalLaplacian.apply(&img, sliderStrength: lc, iso: filmISO, preferGPU: preferGPU)
         }
     }
 
-    func render(frameIndex i: Int, part: ImageU16, adj: Adjust?, decisions: HqParams? = nil, film: FilmKind, needU8: Bool = true) throws -> (Picture16, ImageU8) {
+    func render(
+        frameIndex i: Int,
+        part: ImageU16,
+        adj: Adjust?,
+        decisions: HqParams? = nil,
+        film: FilmKind,
+        needU8: Bool = true,
+        filmISO: FilmISOSelection = .rendererDefault,
+        printLut: PrintLutSelection = .rendererDefault
+    ) throws -> (Picture16, ImageU8) {
+        let activeISO = resolvedISO(filmISO)
+        let activePrintLut = resolvedPrintLut(printLut)
         let cleanedAdj = adj?.cleaned
         let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let isToned = (cleanedAdj?.tone ?? .none) != .none
@@ -408,7 +544,7 @@ final class RollRenderer {
                 if let a = preLutAdj {
                     let rommProfile = profilesDir.appendingPathComponent("romm.pf")
                     let tbl = (a.saturation != 0 || a.tone != .none)
-                        ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a)
+                        ? try tableFor(base: sp.romm, profileURL: rommProfile, adj: a, tableIdentity: "romm.pf", isRpd: false)
                         : sp.romm
                     out = Slide.renderSlideAdjusted(rgb: part, slidePath: sp, flare: flare, adj: a, table: tbl, preferGPU: preferGPU)
                 } else {
@@ -417,7 +553,7 @@ final class RollRenderer {
             } else {
                 out = part
             }
-            applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: isToned)
+            applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: isToned, filmISO: activeISO)
             Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
@@ -460,7 +596,7 @@ final class RollRenderer {
                     let tbl = try srgbTableFor(adj: a)
                     ICC.applySrgbTable(&pos, table: tbl, preferGPU: preferGPU)
                 }
-                applyFilmPostProcess(&pos, cleanedAdj: a, isGrey: grey || isToned)
+                applyFilmPostProcess(&pos, cleanedAdj: a, isGrey: grey || isToned, filmISO: activeISO)
                 Self.applyShadowToe(film.isNegative && !film.isGrey ? a.shadowToe : nil, to: &pos)
             }
             let keepColour = (cleanedAdj?.tone ?? .none) != .none
@@ -528,7 +664,7 @@ final class RollRenderer {
                 let tbl = try srgbTableFor(adj: a)
                 ICC.applySrgbTable(&img, table: tbl, preferGPU: preferGPU)
             }
-            applyFilmPostProcess(&img, cleanedAdj: cleanedAdj, isGrey: isToned)
+            applyFilmPostProcess(&img, cleanedAdj: cleanedAdj, isGrey: isToned, filmISO: activeISO)
             Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &img)
             if blackPoint {
                 Output.autoBlackPointWithin(&img, inset: measureInset)
@@ -540,12 +676,7 @@ final class RollRenderer {
         }
 
         // PSI 3 / PSI 3 Premium / B&W table render
-        let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
-            tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
-        } else {
-            tbl = o.table
-        }
+        let tbl = try resolveOemTable(for: activePrintLut, adj: cleanedAdj)
         let out = Colour.renderOemScp(
             rgb: part,
             matrix: o.negMatrix,
@@ -560,7 +691,7 @@ final class RollRenderer {
             grey: grey,
             preferGPU: preferGPU
         )
-        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8)
+        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8, filmISO: activeISO)
     }
 
     func computePostPfdBase(
@@ -603,20 +734,19 @@ final class RollRenderer {
         cols: Int,
         adj: Adjust?,
         film: FilmKind,
-        needU8: Bool = true
+        needU8: Bool = true,
+        filmISO: FilmISOSelection = .rendererDefault,
+        printLut: PrintLutSelection = .rendererDefault
     ) throws -> (Picture16, ImageU8) {
+        let activeISO = resolvedISO(filmISO)
+        let activePrintLut = resolvedPrintLut(printLut)
         let cleanedAdj = adj?.cleaned
         let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
-        guard let o = oem else {
+        guard oem != nil else {
             return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
         }
-        let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
-            tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
-        } else {
-            tbl = o.table
-        }
+        let tbl = try resolveOemTable(for: activePrintLut, adj: cleanedAdj)
         let out = Colour.renderFromPostPfdBase(
             postPfd: postPfd,
             rows: rows,
@@ -626,7 +756,7 @@ final class RollRenderer {
             grey: grey,
             preferGPU: preferGPU
         )
-        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8)
+        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8, filmISO: activeISO)
     }
 
     func renderFromPostNraBase(
@@ -636,20 +766,19 @@ final class RollRenderer {
         cols: Int,
         adj: Adjust?,
         film: FilmKind,
-        needU8: Bool = true
+        needU8: Bool = true,
+        filmISO: FilmISOSelection = .rendererDefault,
+        printLut: PrintLutSelection = .rendererDefault
     ) throws -> (Picture16, ImageU8) {
+        let activeISO = resolvedISO(filmISO)
+        let activePrintLut = resolvedPrintLut(printLut)
         let cleanedAdj = adj?.cleaned
         let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
-        guard let o = oem else {
+        guard oem != nil else {
             return (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), emptyU8)
         }
-        let tbl: Table3D
-        if let a = cleanedAdj, (a.saturation != 0 || a.tone != .none) {
-            tbl = try tableFor(base: o.table, profileURL: profilesDir.appendingPathComponent(engine.rpdProfileFilename), adj: a)
-        } else {
-            tbl = o.table
-        }
+        let tbl = try resolveOemTable(for: activePrintLut, adj: cleanedAdj)
         let out = Colour.renderFromPostNraBase(
             base: base,
             rows: rows,
@@ -663,16 +792,16 @@ final class RollRenderer {
             grey: grey,
             preferGPU: preferGPU
         )
-        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8)
+        return finishOemRender(out, cleanedAdj: cleanedAdj, film: film, needU8: needU8, filmISO: activeISO)
     }
 
-    private func finishOemRender(_ initialOut: ImageU16, cleanedAdj: Adjust?, film: FilmKind, needU8: Bool) -> (Picture16, ImageU8) {
+    private func finishOemRender(_ initialOut: ImageU16, cleanedAdj: Adjust?, film: FilmKind, needU8: Bool, filmISO: UInt32?) -> (Picture16, ImageU8) {
         let emptyU8 = ImageU8(rows: 0, cols: 0, channels: 3)
         let isToned = (cleanedAdj?.tone ?? .none) != Tone.none
         var out = initialOut
         if psi3Ebp && !grey {
             _ = EBP.applyToSrgb16(&out, gamma: .auto(cap: PSI24.gammaCap))
-            applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: isToned)
+            applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: isToned, filmISO: filmISO)
             Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
             if blackPoint {
                 Output.autoBlackPointWithin(&out, inset: measureInset)
@@ -682,7 +811,7 @@ final class RollRenderer {
             }
             return (.rgb(out), emptyU8)
         }
-        applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: grey || isToned)
+        applyFilmPostProcess(&out, cleanedAdj: cleanedAdj, isGrey: grey || isToned, filmISO: filmISO)
         Self.applyShadowToe(film.isNegative && !film.isGrey ? cleanedAdj?.shadowToe : nil, to: &out)
         let pic: Picture16
         if grey && !isToned {

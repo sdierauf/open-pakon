@@ -1277,6 +1277,18 @@ public enum RollEngine {
             let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot))
             return req.rawURL.flatMap { FilmMetadata.codeForRaw($0).flatMap { prodTable.lookup(product: $0.0, generation: $0.1) } }
         }()
+        let exportFilmISO: UInt32? = {
+            if let iso = dxFilm?.iso, iso > 0 { return iso }
+            // Only query rawURL sidecar again if req.dxFilmOverride shadowed it with iso == 0.
+            if req.dxFilmOverride != nil,
+               let rawURL = req.rawURL,
+               let code = FilmMetadata.codeForRaw(rawURL),
+               let prod = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot)).lookup(product: code.0, generation: code.1),
+               prod.iso > 0 {
+                return prod.iso
+            }
+            return nil
+        }()
 
         // Optional interframe Dmin for linear DNG / NLP (zero-copy over mapped ribbon)
         var interframeDmin: [Double]? = (req.film == .slide) ? nil : req.dmin
@@ -1367,7 +1379,7 @@ public enum RollEngine {
                     var tiffURL: URL?
                     var contactThumb: CGImage?
                     if needsRendered, let r = renderer, let full = fullOpt {
-                        let (pos16, u8) = try r.render(frameIndex: i, part: full, adj: crop.adj, film: req.film, needU8: needsU8)
+                        let (pos16, u8) = try r.render(frameIndex: i, part: full, adj: crop.adj, film: req.film, needU8: needsU8, filmISO: .explicit(exportFilmISO), printLut: .explicit(req.printLut))
 
                         if needsU8 {
                             let turnedU8 = crop.orient.applyU8(u8, baseK: req.baseK)

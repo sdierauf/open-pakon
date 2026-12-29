@@ -177,6 +177,7 @@ public struct ExportRequest {
     public var outDir: URL
     public var film: FilmKind
     public var engine: ColorEngineKind
+    public var printLut: PrintLutKind
     public var frames: [FrameCrop]
     public var dmin: [Double]?
     public var formats: Set<ExportFormat>
@@ -200,6 +201,7 @@ public struct ExportRequest {
         outDir: URL,
         film: FilmKind,
         engine: ColorEngineKind = .psi3,
+        printLut: PrintLutKind = .kodak,
         frames: [FrameCrop],
         dmin: [Double]? = nil,
         formats: Set<ExportFormat> = [.jpeg],
@@ -222,6 +224,7 @@ public struct ExportRequest {
         self.outDir = outDir
         self.film = film
         self.engine = engine
+        self.printLut = printLut
         self.frames = frames
         self.dmin = dmin
         self.formats = formats

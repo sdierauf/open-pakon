@@ -2909,4 +2909,281 @@ struct CoreModernizationTests {
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(!cancelledFired)
     }
+
+    @MainActor
+    @Test("dxIsoOverride updates RollPreviewer filmISO, falls back to meta DX ISO, and ignores non-positive overrides")
+    func dxIsoOverrideUpdatesPreviewerFilmISO() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-dx-iso-previewer")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+
+        let fake = FakeRollPreviewer()
+        let meta = RollMeta(
+            ribbon: root.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 48,
+            cols: 64,
+            previewRows: 48,
+            previewCols: 64,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [[0, 0, 48, 64]],
+            dx: FilmInfo(name: "Kodak 800", iso: 800, product: 97, generation: 10),
+            baseK: 4,
+            preview: root.appendingPathComponent("strip.png")
+        )
+        roll.meta = meta
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 48, c1: 64)]
+        roll.previewer = fake
+        roll.previewerSignature = roll.currentPreviewSignature()
+
+        #expect(roll.resolvedFilmISO() == 800)
+
+        // Setting an explicit override pushes it to the live previewer immediately.
+        roll.dxIsoOverride = " 1600 "
+        #expect(roll.resolvedFilmISO() == 1600)
+        #expect(fake.recordedFilmISOs.last == .some(1600))
+        #expect(roll.parsedDxOverride(meta: meta)?.iso == 1600)
+
+        // Setting "0" restores DX ISO (800) and parsedDxOverride must NOT clobber meta.dx.iso with 0.
+        roll.dxIsoOverride = "0"
+        #expect(roll.resolvedFilmISO() == 800)
+        #expect(fake.recordedFilmISOs.last == .some(800))
+        #expect(roll.parsedDxOverride(meta: meta) == nil)
+        roll.dxFilmOverride = "Custom 800"
+        #expect(roll.parsedDxOverride(meta: meta)?.name == "Custom 800")
+        #expect(roll.parsedDxOverride(meta: meta)?.iso == 800)
+        roll.dxFilmOverride = ""
+
+        // Non-positive / invalid / overflow edits that keep resolved ISO at 800 must NOT spam setFilmISO.
+        let countAt800 = fake.recordedFilmISOs.count
+        for invalid in ["not-an-iso", "-800", "999999999999999", ""] {
+            roll.dxIsoOverride = invalid
+            #expect(roll.resolvedFilmISO() == 800)
+            #expect(roll.parsedDxOverride(meta: meta) == nil)
+        }
+        #expect(fake.recordedFilmISOs.count == countAt800)
+
+        // activePreviewerIfMatching also keeps filmISO synced.
+        let countBefore = fake.recordedFilmISOs.count
+        _ = roll.activePreviewerIfMatching
+        #expect(fake.recordedFilmISOs.count == countBefore + 1)
+        #expect(fake.recordedFilmISOs.last == .some(800))
+
+        // Planar / no-DX roll (meta.dx == nil): clearing override reverts filmISO to nil.
+        let noDxMeta = RollMeta(
+            ribbon: root.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 48,
+            cols: 64,
+            previewRows: 48,
+            previewCols: 64,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [[0, 0, 48, 64]],
+            dx: nil,
+            baseK: 4,
+            preview: root.appendingPathComponent("strip.png")
+        )
+        roll.meta = noDxMeta
+        roll.dxIsoOverride = "800"
+        #expect(roll.resolvedFilmISO() == 800)
+        #expect(fake.recordedFilmISOs.last == .some(800))
+        roll.dxIsoOverride = ""
+        #expect(roll.resolvedFilmISO() == nil)
+        #expect(fake.recordedFilmISOs.last == .some(nil))
+    }
+
+    @MainActor
+    @Test("Print LUT settings default, legacy sidecar restore, 1-step Undo/Redo, export signature, and roll-close reset")
+    func printLutSettingsPersistenceUndoAndRollLifecycle() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-printlut-core")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. AppSettings default & resilient decode
+        let defaultSettings = AppSettings()
+        #expect(defaultSettings.lastPrintLut == "modern")
+        #expect(defaultSettings.printLut == .modern)
+
+        let legacySettingsData = Data(#"{"lastEngine":"psi3","colourLock":false}"#.utf8)
+        let decodedLegacySettings = try JSONDecoder().decode(AppSettings.self, from: legacySettingsData)
+        #expect(decodedLegacySettings.lastPrintLut == "modern")
+        #expect(decodedLegacySettings.printLut == .modern)
+
+        let unknownSettingsData = Data(#"{"lastPrintLut":"future_lut_v99"}"#.utf8)
+        let decodedUnknownSettings = try JSONDecoder().decode(AppSettings.self, from: unknownSettingsData)
+        #expect(decodedUnknownSettings.printLut == .modern)
+
+        // 2. PersistedRollEdits legacy nil -> .kodak, unknown -> .modern, explicit round-trip
+        let legacyEditsJSON = Data(#"{"boxes":[[0,0,48,64]],"frameEdits":[],"colorEngine":"psi3"}"#.utf8)
+        let legacyEdits = try JSONDecoder().decode(PersistedRollEdits.self, from: legacyEditsJSON)
+        #expect(legacyEdits.printLut == nil)
+
+        let store = SettingsStore(paths: paths)
+        let roll = RollManager(paths: paths, settingsStore: store)
+        #expect(roll.printLut == .modern)
+
+        let fake = FakeRollPreviewer()
+        let meta = RollMeta(
+            ribbon: root.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: 48,
+            cols: 64,
+            previewRows: 48,
+            previewCols: 64,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: [[0, 0, 48, 64]],
+            baseK: 4,
+            preview: root.appendingPathComponent("strip.png")
+        )
+        roll.meta = meta
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 48, c1: 64)]
+        roll.frameEdits = [FrameEdit()]
+        roll.previewer = fake
+        roll.previewerSignature = roll.currentPreviewSignature()
+
+        // Restoring legacy sidecar without printLut must choose .kodak to preserve older edits
+        roll.restoreEditsAfterPrescan(legacyEdits)
+        #expect(roll.printLut == .kodak)
+
+        // Restoring unknown printLut string must fall back safely to .modern
+        let unknownEditsJSON = Data(#"{"boxes":[[0,0,48,64]],"frameEdits":[],"printLut":"future_lut_v99"}"#.utf8)
+        let unknownEdits = try JSONDecoder().decode(PersistedRollEdits.self, from: unknownEditsJSON)
+        roll.restoreEditsAfterPrescan(unknownEdits)
+        #expect(roll.printLut == .modern)
+
+        // 3. setPrintLut updates previewer, export signature, and supports 1-step Undo/Redo without tearing down previewer
+        let sigModern = roll.currentExportSignature()
+        let recordedBefore = fake.recordedPrintLuts.count
+        roll.setPrintLut(.modern) // no-op when already .modern
+        #expect(fake.recordedPrintLuts.count == recordedBefore)
+        #expect(!roll.canUndoAdjust)
+
+        roll.setPrintLut(.kodak)
+        #expect(roll.printLut == .kodak)
+        #expect(fake.recordedPrintLuts.last == .kodak)
+        #expect(roll.previewer as AnyObject === fake)
+        #expect(roll.currentExportSignature() != sigModern)
+        #expect(roll.canUndoAdjust)
+
+        roll.undoAdjust()
+        #expect(roll.printLut == .modern)
+        #expect(fake.recordedPrintLuts.last == .modern)
+        #expect(roll.previewer as AnyObject === fake)
+        #expect(roll.currentExportSignature() == sigModern)
+
+        roll.redoAdjust()
+        #expect(roll.printLut == .kodak)
+        #expect(fake.recordedPrintLuts.last == .kodak)
+        #expect(roll.previewer as AnyObject === fake)
+
+        // 4. Closing roll resets printLut back to SettingsStore default (.modern), preventing stale .kodak leaks
+        roll.closeRoll()
+        #expect(roll.printLut == .modern)
+
+        // 5. Sidecar .edits round-trip & userModifiedPrintLut precedence
+        let rawURL = root.appendingPathComponent("lut_roundtrip.raw")
+        try Data([1, 2, 3, 4]).write(to: rawURL)
+        let sidecarStore = SidecarStore()
+        let rollSave = RollManager(paths: paths, settingsStore: store, sidecarStore: sidecarStore)
+        rollSave.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: meta,
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 0, c0: 0, r1: 48, c1: 64)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [:]
+        )
+        rollSave.setPrintLut(.kodak)
+        #expect(rollSave.flushPendingSidecarWritesAndWait(timeout: 2.0))
+        let snap = sidecarStore.readSnapshot(for: rawURL)
+        let loaded = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(loaded.printLut == "kodak")
+
+        // User explicitly chooses .modern before restore -> user choice takes precedence over saved .kodak
+        let rollPrecedence = RollManager(paths: paths, settingsStore: store, sidecarStore: sidecarStore)
+        rollPrecedence.boxes = [FrameBox(r0: 0, c0: 0, r1: 48, c1: 64)]
+        rollPrecedence.frameEdits = [FrameEdit()]
+        rollPrecedence.setPrintLut(.kodak)
+        rollPrecedence.setPrintLut(.modern) // sets userModifiedPrintLut = true
+        rollPrecedence.restoreEditsAfterPrescan(loaded)
+        #expect(rollPrecedence.printLut == .modern)
+    }
+
+    @MainActor
+    @Test("setPrintLut cancels in-flight Lab Director, clears Ring-Around/Tap-to-Balance flags, and cancels active visuals")
+    func setPrintLutCancelsInFlightWorkCleanly() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-printlut-cancel")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let gate = AsyncGate()
+        let mockLD = MockLabDirectorClient(
+            avail: .available,
+            perFrameHandler: { _, fCtx in
+                gate.wait()
+                return AutoGrade.DirectorRollDirective(
+                    summary: "Stale old-LUT directive",
+                    greenDelta: 65,
+                    usedAppleIntelligence: true,
+                    confidence: 0.9
+                )
+            }
+        )
+        let roll = RollManager(
+            paths: paths,
+            settingsStore: SettingsStore(paths: paths),
+            autoGradeServices: AutoGradeServices(labDirector: mockLD)
+        )
+        let beforeImg = try #require(Output.cgImage(fromRGB8: FakeRollPreviewer.solidImage(width: 16, height: 16, r: 140, g: 110, b: 140)))
+        roll.applyMockState(
+            openedURL: nil,
+            inferredFilm: .c41,
+            meta: nil,
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 0, c0: 0, r1: 64, c1: 64)],
+            frameEdits: [FrameEdit()],
+            adjustImages: [0: beforeImg]
+        )
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.previewer = FakeRollPreviewer()
+
+        // Simulate active Tap-to-Balance & Ring-Around UI state plus an in-flight Lab Director batch
+        roll.autoGrade.isSegmentingTapTarget = true
+        roll.autoGrade.tapBalanceOverlayText = "Segmenting neutral region…"
+        roll.autoGrade.showRingAroundSheet = true
+        roll.autoGrade.isGeneratingRingAround = true
+        roll.autoGrade.ringAroundCandidates = [
+            AutoGrade.RingAroundCandidate(title: "Warm", subtitle: "+5", adjust: Adjust(), image: beforeImg)
+        ]
+
+        roll.submitLabDirectorPrompt("fix cast")
+        let entered = await Task.detached { gate.waitUntilEntered(timeout: 3.0) }.value
+        #expect(entered)
+        #expect(roll.autoGrade.isRunningLabDirector)
+
+        // Queue an active visuals computation and confirm setPrintLut cancels it before delivery
+        var staleVisualsDelivered = false
+        roll.requestActiveVisuals(image: beforeImg, computeHistogram: true, computeClipping: false) { _, _ in
+            staleVisualsDelivered = true
+        }
+
+        // Switching Print LUT must cancel Lab Director, visuals, and clear all stale UI flags immediately
+        roll.setPrintLut(.kodak)
+        #expect(!roll.autoGrade.isRunningLabDirector)
+        #expect(!roll.autoGrade.isSegmentingTapTarget)
+        #expect(roll.autoGrade.tapBalanceOverlayText == nil)
+        #expect(!roll.autoGrade.showRingAroundSheet)
+        #expect(!roll.autoGrade.isGeneratingRingAround)
+        #expect(roll.autoGrade.ringAroundCandidates.isEmpty)
+
+        // Release blocked Lab Director worker and confirm it does NOT write stale edits or resurrect compare state
+        gate.release()
+        let exited = await Task.detached { gate.waitUntilExited(timeout: 3.0) }.value
+        #expect(exited)
+        try await Task.sleep(nanoseconds: 100_000_000)
+        #expect(!staleVisualsDelivered)
+        #expect(roll.frameEdits[0].adjust.green == 0)
+        #expect(!roll.autoGrade.hasLabDirectorCompare)
+        #expect(!roll.autoGrade.isRunningLabDirector)
+    }
 }

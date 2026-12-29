@@ -49,22 +49,42 @@ public enum FilmSharpness {
         }
     }
 
+    /// Returns ISO-adapted `(contrastThreshold, chromaScale)` for high-speed film grain protection.
+    /// - `iso == nil` or `iso <= 400`: exact Method F defaults (`0.004`, `1.0`).
+    /// - `iso == 800`: `contrastThreshold = 0.018`, `chromaScale = 0.35` (suppresses flat-sky grain
+    ///   where `smoothEnergy ~ 0.018–0.022` while keeping `>95%` mask strength on real edges `~0.10`).
+    /// - `iso >= 1600`: `contrastThreshold = 0.030`, `chromaScale = 0.20`.
+    public static func isoGrainAdaptation(forFilmISO iso: UInt32?) -> (contrastThreshold: Float, chromaScale: Float) {
+        guard let iso, iso > 400 else {
+            return (0.004, 1.0)
+        }
+        let logRatio = log2(Double(iso) / 400.0)
+        let t = min(max(logRatio / 2.0, 0.0), 1.0) // 0 at ISO 400, 0.5 at ISO 800, 1.0 at ISO 1600+
+        if t <= 0.5 {
+            let u = Float(t * 2.0)
+            return (0.004 + 0.014 * u, 1.0 - 0.65 * u)
+        }
+        let u = Float((t - 0.5) * 2.0)
+        return (0.018 + 0.012 * u, 0.35 - 0.15 * u)
+    }
+
     /// Maps `Adjust.sharpAmount` (`sharpness * 0.01`, default `0.67`) to `FilmSharpness.Params`.
     /// - Returns `nil` when `amount <= 0` (no-op).
-    /// - At `amount == 0.67` (shipping default `FrameEdit.defaultSharpness`), returns the exact
-    ///   tuned `balancedDefault` parameters (`sigma 0.65`, `3 iter`, `damping 0.72`, `over 0.015`,
-    ///   `chroma 0.50 / 0.014`).
-    public static func params(forSliderAmount amount: Float, isGrey: Bool = false) -> Params? {
+    /// - At `amount == 0.67` (shipping default `FrameEdit.defaultSharpness`) with `iso == nil` or `iso <= 400`,
+    ///   returns the exact tuned `balancedDefault` parameters (`sigma 0.65`, `3 iter`, `damping 0.72`,
+    ///   `contrastThreshold 0.004`, `over 0.015`, `chroma 0.50 / 0.014`).
+    public static func params(forSliderAmount amount: Float, isGrey: Bool = false, iso: UInt32? = nil) -> Params? {
         guard amount > 0.0, amount.isFinite else { return nil }
+        let (thr, chromaScale) = isoGrainAdaptation(forFilmISO: iso)
         let s = amount / 0.67
         if s <= 1.0 {
             return Params(
                 sigma: 0.65,
                 iterations: 3,
                 damping: 0.72 * s,
-                contrastThreshold: 0.004,
+                contrastThreshold: thr,
                 maxPerceptualOvershoot: 0.015 * s,
-                chromaAmount: isGrey ? 0.0 : 0.50 * s,
+                chromaAmount: isGrey ? 0.0 : 0.50 * s * chromaScale,
                 maxChromaOvershoot: 0.014 * s
             )
         }
@@ -73,16 +93,16 @@ public enum FilmSharpness {
             sigma: 0.65,
             iterations: s >= 1.35 ? 4 : 3,
             damping: min(0.72 * (1.0 + 0.35 * extra), 1.05),
-            contrastThreshold: 0.004,
+            contrastThreshold: thr,
             maxPerceptualOvershoot: min(0.015 * (1.0 + 0.55 * extra), 0.028),
-            chromaAmount: isGrey ? 0.0 : min(0.50 * (1.0 + 0.50 * extra), 0.90),
+            chromaAmount: isGrey ? 0.0 : min(0.50 * (1.0 + 0.50 * extra), 0.90) * chromaScale,
             maxChromaOvershoot: min(0.014 * (1.0 + 0.35 * extra), 0.022)
         )
     }
 
-    /// Applies balanced RL + dye-cloud sharpness scaled by `Adjust.sharpAmount`.
-    public static func apply(_ img: inout ImageU16, amount: Float, isGrey: Bool = false, preferGPU: Bool = true) {
-        guard let p = params(forSliderAmount: amount, isGrey: isGrey) else { return }
+    /// Applies balanced RL + dye-cloud sharpness scaled by `Adjust.sharpAmount` and optional film ISO.
+    public static func apply(_ img: inout ImageU16, amount: Float, isGrey: Bool = false, iso: UInt32? = nil, preferGPU: Bool = true) {
+        guard let p = params(forSliderAmount: amount, isGrey: isGrey, iso: iso) else { return }
         apply(&img, params: p, preferGPU: preferGPU)
     }
 

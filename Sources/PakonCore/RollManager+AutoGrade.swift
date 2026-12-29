@@ -41,7 +41,7 @@ extension RollManager {
             || stock.displayName.localizedCaseInsensitiveContains("250d")
             || stock.displayName.localizedCaseInsensitiveContains("50d")
             || stock.displayName.localizedCaseInsensitiveContains("cinestill")
-        let nominalISO: UInt32? = UInt32(dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)) ?? meta?.dx?.iso
+        let nominalISO: UInt32? = resolvedFilmISO()
         let dminFloats: [Float]? = meta?.dmin.map(Float.init)
         let activeAnchors = autoGrade.anchorFrames.filter { indices.contains($0) }.sorted()
         let tasteBias: AutoGrade.TasteBias = personalTasteEnabled
@@ -63,13 +63,18 @@ extension RollManager {
                 isGrey: isGrey,
                 isSlide: isSlide,
                 isECN2: isECN2,
-                engineKind: engine
+                engineKind: engine,
+                printLut: printLut
             ),
             tasteBias: personalTasteEnabled ? tasteBias : nil,
             anchorFrameIndices: activeAnchors
         )
 
         let sessionGen = rollSessionGen
+        let startColourLock = colourLock
+        let startPrintLut = printLut
+        prev.setColourLock(startColourLock)
+        prev.setPrintLut(startPrintLut)
         let counter = autoGrade.generation
         let gen = counter.next()
         let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox)] = indices.map { idx in
@@ -95,6 +100,7 @@ extension RollManager {
             var statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: items.count)
             var imagesByPos = [ImageU8?](repeating: nil, count: items.count)
             var rpdsByPos = [ImageF32?](repeating: nil, count: items.count)
+            var sbaDeltasByPos = [SIMD3<Float>?](repeating: nil, count: items.count)
             let statsLock = NSLock()
             let maxWorkers = min(items.count, min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6))
 
@@ -111,8 +117,12 @@ extension RollManager {
                         let rpd = (!isGrey && !isSlide)
                             ? prev.framePostPfdRpd(index: item.index, size: "small", crop: item.crop, icePreview: false)
                             : nil
+                        let sbaDelta = (!isGrey && !isSlide && !startColourLock)
+                            ? prev.frameSbaColorDeltaRPD(index: item.index)
+                            : nil
                         imagesByPos[0] = img
                         rpdsByPos[0] = rpd
+                        sbaDeltasByPos[0] = sbaDelta
                         statsByPos[0] = AutoGrade.analyze(image: img)
                     }
                 }
@@ -133,10 +143,14 @@ extension RollManager {
                                 let rpd = (!isGrey && !isSlide)
                                     ? prev.framePostPfdRpd(index: item.index, size: "small", crop: item.crop, icePreview: false)
                                     : nil
+                                let sbaDelta = (!isGrey && !isSlide && !startColourLock)
+                                    ? prev.frameSbaColorDeltaRPD(index: item.index)
+                                    : nil
                                 let st = AutoGrade.analyze(image: img)
                                 statsLock.lock()
                                 imagesByPos[pos] = img
                                 rpdsByPos[pos] = rpd
+                                sbaDeltasByPos[pos] = sbaDelta
                                 statsByPos[pos] = st
                                 statsLock.unlock()
                             }
@@ -147,11 +161,11 @@ extension RollManager {
 
             guard counter.current() == gen else { return }
 
-            var analyzedEntries: [(index: Int, stats: AutoGrade.FrameStats, image: ImageU8, rpd: ImageF32?)] = []
+            var analyzedEntries: [(index: Int, stats: AutoGrade.FrameStats, image: ImageU8, rpd: ImageF32?, sbaDelta: SIMD3<Float>?)] = []
             analyzedEntries.reserveCapacity(items.count)
             for pos in 0..<items.count {
                 if let st = statsByPos[pos], let img = imagesByPos[pos] {
-                    analyzedEntries.append((index: items[pos].index, stats: st, image: img, rpd: rpdsByPos[pos]))
+                    analyzedEntries.append((index: items[pos].index, stats: st, image: img, rpd: rpdsByPos[pos], sbaDelta: sbaDeltasByPos[pos]))
                 }
             }
 
@@ -219,7 +233,8 @@ extension RollManager {
                         stats: entry.stats,
                         image: entry.image,
                         semantic: semanticContexts[entry.index],
-                        postPfdRpd: entry.rpd
+                        postPfdRpd: entry.rpd,
+                        sbaColorDeltaRPD: entry.sbaDelta
                     )
                 }
 
@@ -301,7 +316,9 @@ extension RollManager {
                 await MainActor.run { [weak self] in
                     guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
                     self.autoGrade.isAutoGrading = false
-                    guard self.previewer === prev else { return }
+                    guard self.previewer === prev,
+                          self.colourLock == startColourLock,
+                          self.printLut == startPrintLut else { return }
                     for item in items {
                         guard self.boxes.indices.contains(item.index),
                               self.boxes[item.index] == item.expectedBox else {
@@ -521,6 +538,8 @@ extension RollManager {
         let isSlide = (film == .slide)
         let activeMood = autoGrade.moodMode
         let sessionGen = rollSessionGen
+        let startEngine = engine
+        let startPrintLut = printLut
         let stock = resolvedStockIdentity()
         let tasteBias: AutoGrade.TasteBias? = autoGrade.personalTasteEnabled
             ? tasteStore.tasteBias(for: stock.key)
@@ -536,6 +555,7 @@ extension RollManager {
             return
         }
 
+        prev.setPrintLut(startPrintLut)
         autoGrade.ringAroundCandidates = []
         autoGrade.isGeneratingRingAround = true
 
@@ -548,6 +568,9 @@ extension RollManager {
                 original: false,
                 icePreview: false
             )
+            let rpd = (!isGrey && !isSlide)
+                ? prev.framePostPfdRpd(index: targetIdx, size: "small", crop: unadjCrop, icePreview: false)
+                : nil
             let stats = img.map(AutoGrade.analyze(image:))
 
             guard runtime.ringAroundGen.current() == gen else { return }
@@ -555,9 +578,12 @@ extension RollManager {
             let specs = Self.buildRingAroundSpecs(
                 baseAdjust: baseEdit.adjust,
                 image: img,
+                postPfdRpd: rpd,
                 stats: stats,
                 isGrey: isGrey,
                 isSlide: isSlide,
+                engineKind: startEngine,
+                printLut: startPrintLut,
                 activeMood: activeMood,
                 tasteBias: tasteBias
             )
@@ -566,8 +592,11 @@ extension RollManager {
                 MainActor.assumeIsolated {
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          runtime.ringAroundGen.current() == gen,
-                          self.previewer === prev else { return }
+                          runtime.ringAroundGen.current() == gen else { return }
+                    guard self.previewer === prev, self.printLut == startPrintLut else {
+                        self.autoGrade.isGeneratingRingAround = false
+                        return
+                    }
                     self.autoGrade.ringAroundCandidates = specs
                     if specs.isEmpty {
                         self.autoGrade.isGeneratingRingAround = false
@@ -603,8 +632,11 @@ extension RollManager {
                     MainActor.assumeIsolated {
                         guard let self,
                               self.rollSessionGen == sessionGen,
-                              runtime.ringAroundGen.current() == gen,
-                              self.previewer === prev else { return }
+                              runtime.ringAroundGen.current() == gen else { return }
+                        guard self.previewer === prev, self.printLut == startPrintLut else {
+                            self.autoGrade.isGeneratingRingAround = false
+                            return
+                        }
                         self.autoGrade.ringAroundCandidates = snapshot
                         if isLast {
                             self.autoGrade.isGeneratingRingAround = false
@@ -951,6 +983,8 @@ extension RollManager {
             usedAppleIntelligence: true
         )
 
+        let startPrintLut = printLut
+
         Task.detached(priority: .userInitiated) { [weak self] in
             let enrichedRoll = Self.enrichContextWithLiveTelemetry(basePacket, from: sampleImages)
             var lastAnchorBySession: [Int: String] = [:]
@@ -1002,6 +1036,7 @@ extension RollManager {
                     guard let self,
                           self.rollSessionGen == sessionGen,
                           runtime.labDirectorGen.current() == gen,
+                          self.printLut == startPrintLut,
                           self.frameEdits.indices.contains(idx) else {
                         return (false, false, false, expectedUndoEpoch, expectedCompareEpoch, false)
                     }
@@ -1104,7 +1139,8 @@ extension RollManager {
                 await MainActor.run { [weak self] in
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          runtime.labDirectorGen.current() == gen else { return }
+                          runtime.labDirectorGen.current() == gen,
+                          self.printLut == startPrintLut else { return }
                     self.autoGrade.labDirectorCompletedCount = done
                     self.autoGrade.labDirectorActiveFrameNumber = nextActive
                     self.autoGrade.lastLabDirectorNote = progNote
@@ -1120,6 +1156,11 @@ extension RollManager {
                 guard let self,
                       self.rollSessionGen == sessionGen,
                       runtime.labDirectorGen.current() == gen else { return }
+                guard self.printLut == startPrintLut else {
+                    self.autoGrade.isRunningLabDirector = false
+                    self.autoGrade.labDirectorActiveFrameNumber = nil
+                    return
+                }
 
                 self.autoGrade.isRunningLabDirector = false
                 self.autoGrade.labDirectorActiveFrameNumber = nil
@@ -1242,10 +1283,17 @@ extension RollManager {
                 await MainActor.run { [weak self] in
                     guard let self,
                           self.rollSessionGen == sessionGen,
-                          runtime.tapSegmentGen.current() == gen,
-                          self.previewer === prev,
-                          self.frameEdits.indices.contains(frameIndex) else { return }
+                          runtime.tapSegmentGen.current() == gen else { return }
                     self.autoGrade.isSegmentingTapTarget = false
+                    guard self.previewer === prev,
+                          self.boxes.indices.contains(frameIndex),
+                          self.boxes[frameIndex] == box,
+                          self.frameEdits.indices.contains(frameIndex) else {
+                        if self.autoGrade.tapBalanceOverlayText == "Segmenting neutral region…" {
+                            self.autoGrade.tapBalanceOverlayText = nil
+                        }
+                        return
+                    }
 
                     guard seg.coverageFraction > 0.0, seg.meanLuma >= 0.04 else {
                         self.autoGrade.tapBalanceOverlayText = "Selected region too dark or empty"
@@ -1596,7 +1644,7 @@ extension RollManager {
 
     private func buildRollContextPacket(targetIndices: [Int] = []) -> AutoGrade.RollContextPacket {
         let stock = resolvedStockIdentity()
-        let nominalISO: UInt32? = UInt32(dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)) ?? meta?.dx?.iso
+        let nominalISO: UInt32? = resolvedFilmISO()
         let cached = autoGrade.runtime.labDirectorMetrics(forSessionGen: rollSessionGen)
 
         let statsList = cached.map { Array($0.statsByFrame.values) } ?? []
@@ -2352,9 +2400,12 @@ extension RollManager {
     private nonisolated static func buildRingAroundSpecs(
         baseAdjust: Adjust,
         image: ImageU8?,
+        postPfdRpd: ImageF32?,
         stats: AutoGrade.FrameStats?,
         isGrey: Bool,
         isSlide: Bool,
+        engineKind: ColorEngineKind,
+        printLut: PrintLutKind,
         activeMood: AutoGrade.MoodMode,
         tasteBias: AutoGrade.TasteBias?
     ) -> [AutoGrade.RingAroundCandidate] {
@@ -2402,7 +2453,7 @@ extension RollManager {
             let baseSolved = adjustFromResult(v2.result, preserving: baseAdjust, includeShadowToe: false)
             out.append(contentsOf: darkroomRingAroundVariations(around: baseSolved))
         } else {
-            let input = AutoGrade.FrameInputV2(index: 0, stats: stats, image: image)
+            let input = AutoGrade.FrameInputV2(index: 0, stats: stats, image: image, postPfdRpd: postPfdRpd)
             let solved = AutoGrade.solveV2(
                 frames: [input],
                 options: AutoGrade.SolveOptions(
@@ -2410,6 +2461,12 @@ extension RollManager {
                     moodMode: activeMood,
                     useClosedLoop: true,
                     useSessionGraph: false,
+                    filmPhysics: AutoGrade.FilmPhysicsInput(
+                        isGrey: false,
+                        isSlide: false,
+                        engineKind: engineKind,
+                        printLut: printLut
+                    ),
                     tasteBias: tasteBias
                 )
             ).results[0]

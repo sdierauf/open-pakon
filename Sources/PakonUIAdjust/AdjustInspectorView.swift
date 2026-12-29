@@ -486,6 +486,38 @@ extension AdjustView {
         return alert.runModal() == .alertFirstButtonReturn
     }
 
+    private var printLutUnavailableReason: String? {
+        if roll.engine == .psi24 && !roll.film.isGrey {
+            return "Print LUT applies to PSI 3 and PSI 3 Premium color engines (and PSI 2.4 B&W). PSI 2.4 C-41 uses its own 65³ color matrix."
+        }
+        if roll.meta?.oem == false && roll.engine != .psi24 {
+            return "Print LUT requires OEM EEPROM calibration data on this roll."
+        }
+        return nil
+    }
+
+    private func rollDropdownTrigger(_ title: String, disabled: Bool = false) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                .foregroundColor(disabled ? palette.muted : palette.ink)
+                .lineLimit(1)
+            Spacer(minLength: 4)
+            Image(systemName: "chevron.up.chevron.down")
+                .font(.system(size: 9, weight: .bold))
+                .foregroundColor(palette.muted)
+        }
+        .frame(maxWidth: .infinity)
+        .padding(.horizontal, 8)
+        .padding(.vertical, 5)
+        .background(disabled ? palette.surface2 : palette.surface)
+        .overlay(
+            RoundedRectangle(cornerRadius: 3)
+                .stroke(disabled ? palette.tab : palette.border, lineWidth: 1.5)
+        )
+        .contentShape(Rectangle())
+    }
+
     var rollSettingsCard: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack {
@@ -510,15 +542,14 @@ extension AdjustView {
                 .fill(palette.border)
                 .frame(height: 1.5)
 
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: 6) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("COLOR ENGINE")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
                         .foregroundColor(palette.muted)
 
-                    HStack(spacing: 4) {
+                    Menu {
                         ForEach(ColorEngineKind.allCases, id: \.self) { kind in
-                            let selected = roll.engine == kind
                             Button {
                                 defer { canvasFocused = true }
                                 guard roll.engine != kind else { return }
@@ -527,26 +558,59 @@ extension AdjustView {
                                 app.saveSettings()
                                 roll.ensurePreviewerReady()
                             } label: {
-                                Text(kind.displayName)
-                                    .font(.system(size: 10, weight: selected ? .bold : .semibold, design: .monospaced))
-                                    .foregroundColor(selected ? palette.accentInk : palette.ink)
-                                    .lineLimit(1)
-                                    .minimumScaleFactor(0.85)
-                                    .frame(maxWidth: .infinity)
-                                    .padding(.horizontal, 4)
-                                    .padding(.vertical, 5)
-                                    .background(selected ? palette.accent : palette.surface)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: 3)
-                                            .stroke(selected ? palette.border : palette.tab, lineWidth: selected ? 1.5 : 1)
-                                    )
-                                    .contentShape(Rectangle())
+                                HStack {
+                                    Text(kind.displayName)
+                                    if roll.engine == kind {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityAddTraits(selected ? .isSelected : [])
-                            .transaction { $0.animation = nil }
-                            .help(engineAvailabilityHelp(for: kind))
                         }
+                    } label: {
+                        rollDropdownTrigger(roll.engine.displayName)
+                    }
+                    .menuStyle(.borderlessButton)
+                    .menuIndicator(.hidden)
+                    .accessibilityLabel("Color Engine")
+                    .accessibilityValue(roll.engine.displayName)
+                    .help(engineAvailabilityHelp(for: roll.engine))
+                }
+
+                if roll.film != .slide {
+                    let lutDisabledReason = printLutUnavailableReason
+                    let lutDisabled = lutDisabledReason != nil
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("PRINT LUT")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.muted)
+
+                        Menu {
+                            ForEach(PrintLutKind.allCases, id: \.self) { lut in
+                                Button {
+                                    defer { canvasFocused = true }
+                                    guard roll.printLut != lut else { return }
+                                    app.settings.lastPrintLut = lut.rawValue
+                                    app.saveSettings()
+                                    roll.setPrintLut(lut)
+                                } label: {
+                                    HStack {
+                                        Text(lut.displayName)
+                                        if roll.printLut == lut {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            rollDropdownTrigger(roll.printLut.displayName, disabled: lutDisabled)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .disabled(lutDisabled)
+                        .opacity(lutDisabled ? 0.55 : 1.0)
+                        .accessibilityLabel("Print LUT")
+                        .accessibilityValue(roll.printLut.displayName)
+                        .help(lutDisabledReason ?? "\(roll.printLut.displayName) — \(roll.printLut.about)")
                     }
                 }
 

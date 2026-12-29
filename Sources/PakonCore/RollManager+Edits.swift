@@ -26,7 +26,13 @@ extension RollManager {
     }
 
     func currentAdjustSnapshot() -> AdjustUndoSnapshot {
-        AdjustUndoSnapshot(frameEdits: frameEdits, colourLock: colourLock, colorEngine: engine, anchorBlackPoint: blackPoint)
+        AdjustUndoSnapshot(
+            frameEdits: frameEdits,
+            colourLock: colourLock,
+            colorEngine: engine,
+            printLut: printLut,
+            anchorBlackPoint: blackPoint
+        )
     }
 
     public func recordFrameUndoSnapshot() {
@@ -190,6 +196,7 @@ extension RollManager {
     func applyAdjustSnapshot(_ snap: AdjustUndoSnapshot) {
         let needsRebuild = (engine != snap.colorEngine || blackPoint != snap.anchorBlackPoint)
         let lockChanged = (colourLock != snap.colourLock)
+        let lutChanged = (printLut != snap.printLut)
 
         isApplyingUndoRedo = true
         isApplyingInferredSelection = true
@@ -197,6 +204,7 @@ extension RollManager {
         frameEdits = Self.resizedEdits(snap.frameEdits, toCount: boxes.count)
         colourLock = snap.colourLock
         engine = snap.colorEngine
+        printLut = snap.printLut
         blackPoint = snap.anchorBlackPoint
         isRestoringEdits = false
         isApplyingInferredSelection = false
@@ -204,6 +212,9 @@ extension RollManager {
 
         originalAdjustImages = [:]
         _ = originalGen.next()
+        if lutChanged || lockChanged || needsRebuild {
+            cancelTransientAdjustWork()
+        }
         scheduleSidecarEditsSave()
 
         if needsRebuild {
@@ -217,6 +228,9 @@ extension RollManager {
         } else {
             if lockChanged {
                 previewer?.setColourLock(colourLock)
+            }
+            if lutChanged {
+                previewer?.setPrintLut(printLut)
             }
             if previewer != nil {
                 refreshAllPreviews()

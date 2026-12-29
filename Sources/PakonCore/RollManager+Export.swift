@@ -132,7 +132,7 @@ extension RollManager {
     func parsedDxOverride(meta m: RollMeta) -> FilmInfo? {
         let trimmedName = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let trimmedIso = dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        let isoVal = UInt32(trimmedIso)
+        let isoVal = UInt32(trimmedIso).flatMap { $0 > 0 ? $0 : nil }
         if !trimmedName.isEmpty {
             return FilmInfo(
                 name: trimmedName,
@@ -248,6 +248,7 @@ extension RollManager {
         let matchedPreviewer = activePreviewerIfMatching
         let filmKind = film
         let engineKind = engine
+        let printLutKind = printLut
         let shouldUseICE = useICE && m.ir && filmKind != .bw
         let shouldBlackPoint = blackPoint
         let shouldLockColour = colourLock
@@ -310,6 +311,7 @@ extension RollManager {
                 outDir: stagingDir,
                 film: filmKind,
                 engine: engineKind,
+                printLut: printLutKind,
                 frames: crops,
                 dmin: m.dmin,
                 formats: formats,

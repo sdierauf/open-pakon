@@ -6,6 +6,8 @@ import CoreGraphics
 public protocol RollPreviewing: AnyObject, Sendable {
     var hasIR: Bool { get }
     func setColourLock(_ on: Bool)
+    func setFilmISO(_ iso: UInt32?)
+    func setPrintLut(_ lut: PrintLutKind)
     func frameImageU8(
         index: Int,
         size: String,
@@ -26,15 +28,23 @@ public protocol RollPreviewing: AnyObject, Sendable {
         crop: FrameCrop,
         icePreview: Bool
     ) -> ImageF32?
+    func frameSbaColorDeltaRPD(index: Int) -> SIMD3<Float>?
 }
 
 public extension RollPreviewing {
+    func setFilmISO(_ iso: UInt32?) {}
+    func setPrintLut(_ lut: PrintLutKind) {}
+
     func framePostPfdRpd(
         index: Int,
         size: String,
         crop: FrameCrop,
         icePreview: Bool
     ) -> ImageF32? {
+        nil
+    }
+
+    func frameSbaColorDeltaRPD(index: Int) -> SIMD3<Float>? {
         nil
     }
 }

@@ -49,6 +49,7 @@ public struct ProdTable: Sendable {
     private static let modernGenerationFallbacks: [ProductGenerationKey: (String, UInt32)] = [
         ProductGenerationKey(product: 95, generation: 7): ("Kodak UltraMax 400", 400),
         ProductGenerationKey(product: 95, generation: 11): ("Kodak Ektar 100", 100),
+        ProductGenerationKey(product: 97, generation: 10): ("Kodak 800", 800),
     ]
 
     private static let modernFallbacks: [Int32: (String, [UInt32])] = [

@@ -320,6 +320,7 @@ extension AutoGrade {
         public var isSlide: Bool
         public var isECN2: Bool
         public var engineKind: ColorEngineKind
+        public var printLut: PrintLutKind
 
         public init(
             filmStockName: String? = nil,
@@ -328,7 +329,8 @@ extension AutoGrade {
             isGrey: Bool = false,
             isSlide: Bool = false,
             isECN2: Bool = false,
-            engineKind: ColorEngineKind = .psi3
+            engineKind: ColorEngineKind = .psi3,
+            printLut: PrintLutKind = .kodak
         ) {
             self.filmStockName = filmStockName
             self.nominalISO = nominalISO
@@ -337,6 +339,23 @@ extension AutoGrade {
             self.isSlide = isSlide
             self.isECN2 = isECN2
             self.engineKind = engineKind
+            self.printLut = printLut
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.filmStockName = try c.decodeIfPresent(String.self, forKey: .filmStockName)
+            self.nominalISO = try c.decodeIfPresent(UInt32.self, forKey: .nominalISO)
+            self.dmin = try c.decodeIfPresent( [Float].self, forKey: .dmin)
+            self.isGrey = try c.decodeIfPresent(Bool.self, forKey: .isGrey) ?? false
+            self.isSlide = try c.decodeIfPresent(Bool.self, forKey: .isSlide) ?? false
+            self.isECN2 = try c.decodeIfPresent(Bool.self, forKey: .isECN2) ?? false
+            self.engineKind = try c.decodeIfPresent(ColorEngineKind.self, forKey: .engineKind) ?? .psi3
+            if let rawLut = try c.decodeIfPresent(String.self, forKey: .printLut) {
+                self.printLut = PrintLutKind(rawValue: rawLut) ?? .kodak
+            } else {
+                self.printLut = .kodak
+            }
         }
     }
 

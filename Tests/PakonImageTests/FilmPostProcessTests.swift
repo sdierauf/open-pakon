@@ -1,4 +1,5 @@
 import Foundation
+import simd
 import Testing
 import PakonImageCore
 import PakonImageContracts
@@ -503,5 +504,355 @@ struct FilmPostProcessTests {
             lock.unlock()
         }
         #expect(worstDiff <= 6, "Concurrent GPU FilmSharpness+LocalLaplacian worstDiff=\(worstDiff)")
+    }
+
+    @Test("ISO-aware FilmSharpness and LocalLaplacian preserve <=400 defaults and damp ISO 800/1600 flat grain")
+    func isoAwarePostProcessAdaptationAndParity() throws {
+        // <= 400 and nil must be bit-identical to balancedDefault
+        for iso: UInt32? in [nil, 0, 100, 200, 400] {
+            let p = FilmSharpness.params(forSliderAmount: 0.67, isGrey: false, iso: iso)
+            #expect(p == FilmSharpness.Params.balancedDefault)
+            #expect(LocalLaplacian.fineLevelWeight(forFilmISO: iso) == LocalLaplacian.Params.balancedDefault.fineLevelWeight)
+        }
+
+        let p800 = try #require(FilmSharpness.params(forSliderAmount: 0.67, isGrey: false, iso: 800))
+        let p1600 = try #require(FilmSharpness.params(forSliderAmount: 0.67, isGrey: false, iso: 1600))
+        let p3200 = try #require(FilmSharpness.params(forSliderAmount: 0.67, isGrey: false, iso: 3200))
+        let pMax = try #require(FilmSharpness.params(forSliderAmount: 0.67, isGrey: false, iso: UInt32.max))
+        #expect(p800.contrastThreshold > 0.004 && p800.contrastThreshold < p1600.contrastThreshold)
+        #expect(p800.chromaAmount < FilmSharpness.Params.balancedDefault.chromaAmount)
+        #expect(p1600.chromaAmount < p800.chromaAmount && p1600.chromaAmount > 0.0)
+        #expect(p3200 == p1600 && pMax == p1600, "ISO > 1600 must clamp cleanly to the ISO 1600 envelope")
+        #expect(LocalLaplacian.fineLevelWeight(forFilmISO: 800) < 0.55)
+        #expect(LocalLaplacian.fineLevelWeight(forFilmISO: 1600) == 0.0)
+        #expect(LocalLaplacian.fineLevelWeight(forFilmISO: 3200) == 0.0)
+        #expect(LocalLaplacian.fineLevelWeight(forFilmISO: UInt32.max) == 0.0)
+
+        // s > 1.0 (slider amount = 1.0) also scales contrastThreshold & chromaAmount cleanly
+        let p100Iso400 = try #require(FilmSharpness.params(forSliderAmount: 1.0, isGrey: false, iso: 400))
+        let p100Iso800 = try #require(FilmSharpness.params(forSliderAmount: 1.0, isGrey: false, iso: 800))
+        #expect(p100Iso800.contrastThreshold > p100Iso400.contrastThreshold)
+        #expect(p100Iso800.chromaAmount < p100Iso400.chromaAmount)
+
+        // Synthetic noisy flat sky patch: ISO 800 must amplify 1-px grain less than ISO 400
+        let w = 128, h = 128
+        var sky = ImageU16(rows: h, cols: w, channels: 3)
+        var state: UInt64 = 0x9E37_79B9_7F4A_7C15
+        for i in 0..<(w * h) {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let n0 = (Float((state >> 33) & 0xFFFF) / 65535.0 - 0.5) * 0.032
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let n1 = (Float((state >> 33) & 0xFFFF) / 65535.0 - 0.5) * 0.032
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            let n2 = (Float((state >> 33) & 0xFFFF) / 65535.0 - 0.5) * 0.032
+            sky.data[3 * i]     = UInt16(min(max((0.35 + n0) * 65535.0, 0), 65535))
+            sky.data[3 * i + 1] = UInt16(min(max((0.55 + n1) * 65535.0, 0), 65535))
+            sky.data[3 * i + 2] = UInt16(min(max((0.75 + n2) * 65535.0, 0), 65535))
+        }
+        func lapRMS(_ img: ImageU16) -> Double {
+            func lum(_ x: Int, _ y: Int) -> Double {
+                let p = (y * w + x) * 3
+                return (0.2126 * Double(img.data[p]) + 0.7152 * Double(img.data[p + 1]) + 0.0722 * Double(img.data[p + 2])) / 257.0
+            }
+            var s = 0.0, n = 0
+            for y in 4..<(h - 4) {
+                for x in 4..<(w - 4) {
+                    let c = lum(x, y)
+                    let lap = 4 * c - lum(x - 1, y) - lum(x + 1, y) - lum(x, y - 1) - lum(x, y + 1)
+                    s += lap * lap; n += 1
+                }
+            }
+            return sqrt(s / Double(n))
+        }
+
+        var img400 = sky
+        FilmSharpness.apply(&img400, amount: 0.67, isGrey: false, iso: 400, preferGPU: false)
+        LocalLaplacian.apply(&img400, sliderStrength: 0.20, iso: 400, preferGPU: false)
+
+        var img800 = sky
+        FilmSharpness.apply(&img800, amount: 0.67, isGrey: false, iso: 800, preferGPU: false)
+        LocalLaplacian.apply(&img800, sliderStrength: 0.20, iso: 800, preferGPU: false)
+
+        var img1600 = sky
+        FilmSharpness.apply(&img1600, amount: 0.67, isGrey: false, iso: 1600, preferGPU: false)
+        LocalLaplacian.apply(&img1600, sliderStrength: 0.20, iso: 1600, preferGPU: false)
+
+        #expect(lapRMS(img800) < lapRMS(img400), "ISO 800 must produce lower flat-sky grain RMS than ISO 400")
+        #expect(lapRMS(img1600) < lapRMS(img800), "ISO 1600 must produce lower flat-sky grain RMS than ISO 800")
+
+        if MetalEngine.shared != nil {
+            for (iso, refCpu): (UInt32, ImageU16) in [(800, img800), (1600, img1600)] {
+                var gpuImg = sky
+                FilmSharpness.apply(&gpuImg, amount: 0.67, isGrey: false, iso: iso, preferGPU: true)
+                LocalLaplacian.apply(&gpuImg, sliderStrength: 0.20, iso: iso, preferGPU: true)
+                var maxDiff = 0
+                for i in 0..<refCpu.data.count {
+                    maxDiff = max(maxDiff, abs(Int(refCpu.data[i]) - Int(gpuImg.data[i])))
+                }
+                #expect(maxDiff <= 6, "ISO \(iso) CPU vs Metal GPU parity maxDiff=\(maxDiff)")
+            }
+        }
+    }
+
+    @Test("RollPreviewer setFilmISO updates preview cache and matches cold RollExporter output")
+    func filmISOPreviewToExportParity() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-iso-parity-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let w = 96, h = 64
+        var rib = ImageU16(rows: h, cols: w, channels: 3)
+        var state: UInt64 = 0x1234_5678_9ABC_DEF0
+        for y in 0..<h {
+            for x in 0..<w {
+                state = state &* 6364136223846793005 &+ 1442695040888963407
+                let jitter = Int((state >> 33) % 1800) - 900
+                let base = (x < w / 2 ? 18000 : 28000) + jitter
+                rib[y, x, 0] = UInt16(min(max(base, 1000), 60000))
+                rib[y, x, 1] = UInt16(min(max(base - 2500, 1000), 60000))
+                rib[y, x, 2] = UInt16(min(max(base - 4500, 1000), 60000))
+            }
+        }
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribURL, rib)
+
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let env = RollEnv(repoRoot: repoRoot, tempDir: dir, eepromDir: nil, preferGPU: false)
+        let adj = Adjust(sharpness: 67, clahe: 20)
+        let crop = FrameCrop(r0: 0, c0: 0, r1: h, c1: w, orient: Orient(), adj: adj)
+        let meta = RollMeta(
+            ribbon: ribURL, irRibbon: nil, irNoise: nil, ir: false,
+            rows: h, cols: w, previewScale: 1, previewRows: h, previewCols: w,
+            dmin: [48000, 44000, 40000], strips: [], boxes: [[0, 0, h, w]],
+            moved: false, oem: false, oemNote: nil, dx: nil, engines: [],
+            baseK: 1, preview: dir.appendingPathComponent("preview.jpg")
+        )
+
+        let prevReq = ExportRequest(
+            ribbonURL: ribURL, irRibbonURL: nil, outDir: dir.appendingPathComponent("prev"),
+            film: .c41, engine: .psi24, frames: [crop], dmin: meta.dmin,
+            formats: [.jpeg], useICE: false, baseK: 1
+        )
+        let prev = try RollEngine.previewer(env: env, req: prevReq, meta: meta)
+        let u8IsoDefault = try prev.frameImageU8(index: 0, size: "big", crop: crop, original: false, icePreview: false)
+        prev.setFilmISO(800)
+        let u8Iso800 = try prev.frameImageU8(index: 0, size: "big", crop: crop, original: false, icePreview: false)
+        #expect(u8Iso800.data != u8IsoDefault.data, "Changing filmISO to 800 must bypass stale preview cache and adapt grain post-processing")
+
+        // Live export reusing previewer vs cold export (no previewer) with dxFilmOverride ISO 1600 must be bit-identical
+        let iso1600 = FilmInfo(name: "Pushed 1600", iso: 1600, product: 0, generation: 0)
+        let liveOutDir = dir.appendingPathComponent("live-export")
+        let coldOutDir = dir.appendingPathComponent("cold-export")
+        let liveReq = ExportRequest(
+            ribbonURL: ribURL, irRibbonURL: nil, outDir: liveOutDir,
+            film: .c41, engine: .psi24, frames: [crop], dmin: meta.dmin,
+            formats: [.tiff], useICE: false, baseK: 1, dxFilmOverride: iso1600
+        )
+        let coldReq = ExportRequest(
+            ribbonURL: ribURL, irRibbonURL: nil, outDir: coldOutDir,
+            film: .c41, engine: .psi24, frames: [crop], dmin: meta.dmin,
+            formats: [.tiff], useICE: false, baseK: 1, dxFilmOverride: iso1600
+        )
+        let liveFiles = try RollEngine.exportFrames(env: env, req: liveReq, previewer: prev)
+        let coldFiles = try RollEngine.exportFrames(env: env, req: coldReq, previewer: nil)
+        let liveImg = try Output.readTiff16RGB(url: try #require(liveFiles.first?.tiffURL))
+        let coldImg = try Output.readTiff16RGB(url: try #require(coldFiles.first?.tiffURL))
+        #expect(liveImg.data == coldImg.data, "Live export reusing previewer with stale ISO 800 must match cold export at ISO 1600")
+        // Previewer's own ISO must remain untouched at 800 after export
+        #expect(prev.cachedRenderer.currentFilmISO() == 800)
+
+        // Also verify PSI 3 OEM path (renderFromPostPfdBase -> finishOemRender) + rawURL DX 97/10 sidecar fallback
+        let fakeRaw = dir.appendingPathComponent("roll_97_10.raw")
+        try Data().write(to: fakeRaw)
+        try Sidecar.set(fakeRaw, section: .dx, value: ["product": 97, "generation": 10])
+        let psi3PrevReq = ExportRequest(
+            ribbonURL: ribURL, irRibbonURL: nil, outDir: dir.appendingPathComponent("psi3-prev"),
+            film: .c41, engine: .psi3, frames: [crop], dmin: meta.dmin,
+            formats: [.jpeg], useICE: false, rawURL: fakeRaw, baseK: 1
+        )
+        let psi3Prev = try RollEngine.previewer(env: env, req: psi3PrevReq, meta: meta)
+        #expect(psi3Prev.cachedRenderer.currentFilmISO() == 800, "DX 97/10 sidecar must auto-resolve ISO 800 on PSI 3 previewer")
+        // Override with name-only FilmInfo (iso == 0) must still fall back to rawURL DX 97/10 ISO 800
+        let nameOnly = FilmInfo(name: "Lomo 800", iso: 0, product: 0, generation: 0)
+        psi3Prev.setFilmISO(400) // stale previewer ISO
+        let psi3LiveReq = ExportRequest(
+            ribbonURL: ribURL, irRibbonURL: nil, outDir: dir.appendingPathComponent("psi3-live"),
+            film: .c41, engine: .psi3, frames: [crop], dmin: meta.dmin,
+            formats: [.tiff], useICE: false, rawURL: fakeRaw, baseK: 1, dxFilmOverride: nameOnly
+        )
+        let psi3ColdReq = ExportRequest(
+            ribbonURL: ribURL, irRibbonURL: nil, outDir: dir.appendingPathComponent("psi3-cold"),
+            film: .c41, engine: .psi3, frames: [crop], dmin: meta.dmin,
+            formats: [.tiff], useICE: false, rawURL: fakeRaw, baseK: 1, dxFilmOverride: nil
+        )
+        let psi3LiveFiles = try RollEngine.exportFrames(env: env, req: psi3LiveReq, previewer: psi3Prev)
+        let psi3ColdFiles = try RollEngine.exportFrames(env: env, req: psi3ColdReq, previewer: nil)
+        let psi3LiveImg = try Output.readTiff16RGB(url: try #require(psi3LiveFiles.first?.tiffURL))
+        let psi3ColdImg = try Output.readTiff16RGB(url: try #require(psi3ColdFiles.first?.tiffURL))
+        #expect(psi3LiveImg.data == psi3ColdImg.data, "PSI 3 live export (name-only override) must match cold export (DX 97/10 ISO 800)")
+        #expect(psi3Prev.cachedRenderer.currentFilmISO() == 400)
+    }
+
+    @Test("SaturationModel warm hue-cone narrowing keeps skin protected, frees red-orange, and stays smooth without chroma cliffs")
+    func saturationModelWarmHueConeAndSmoothness() {
+        // Fitzpatrick skin center (~46° Oklab) remains strongly protected
+        let skin = OklabTriplet(L: 0.65, a: 0.07 * cosf(46 * .pi / 180), b: 0.07 * sinf(46 * .pi / 180))
+        #expect(SaturationModel.skinLocusWeight(skin) > 0.90)
+
+        // Red-orange (~24°, e.g., lobster / red-orange jacket) and golden wood (~70°) are freed from skin throttling
+        let redOrange = OklabTriplet(L: 0.58, a: 0.12 * cosf(24 * .pi / 180), b: 0.12 * sinf(24 * .pi / 180))
+        #expect(SaturationModel.skinLocusWeight(redOrange) < 0.05)
+        let goldenWood = OklabTriplet(L: 0.62, a: 0.10 * cosf(70 * .pi / 180), b: 0.10 * sinf(70 * .pi / 180))
+        #expect(SaturationModel.skinLocusWeight(goldenWood) < 0.05)
+
+        // Monotonicity & max local chroma slope along warm 46° radial ray at sat = +4 (no banding cliff)
+        // Checked on both applyOklabPunch and applyHybridRpdNode (52^3 RPD LUT path)
+        let gridN = 9
+        var idData = [Float](repeating: 0, count: gridN * gridN * gridN * 3)
+        for ri in 0..<gridN {
+            for gi in 0..<gridN {
+                for bi in 0..<gridN {
+                    let idx = ((ri * gridN + gi) * gridN + bi) * 3
+                    idData[idx] = Float(ri) / Float(gridN - 1)
+                    idData[idx + 1] = Float(gi) / Float(gridN - 1)
+                    idData[idx + 2] = Float(bi) / Float(gridN - 1)
+                }
+            }
+        }
+        let identityTable = Table3D(n: gridN, data: idData)
+
+        var prevC: Float = 0.0
+        var maxSlope: Float = 0.0
+        var prevHybridC: Float = 0.0
+        var maxHybridSlope: Float = 0.0
+        let step: Float = 0.005
+        let cos46 = cosf(46 * .pi / 180), sin46 = sinf(46 * .pi / 180)
+        for k in 1...40 {
+            let cIn = Float(k) * step
+            let lab = OklabTriplet(L: 0.65, a: cIn * cos46, b: cIn * sin46)
+            let lin = SaturationModel.oklabToLinear(lab)
+            if !SaturationModel.isInSrgbGamut(lin, epsilon: 0.0) { break }
+            let out = SaturationModel.applyOklabPunch(lab, saturation: 4, applyGamutKnee: true)
+            let cOut = out.chroma
+            #expect(cOut >= prevC - 1e-4, "Warm radial ray chroma must be monotonic at cIn=\(cIn)")
+            if k > 1 {
+                maxSlope = max(maxSlope, (cOut - prevC) / step)
+            }
+            prevC = cOut
+
+            let srgb = SaturationModel.linearToSrgb(lin)
+            let hybSrgb = SaturationModel.applyHybridRpdNode(
+                rpd01: (srgb.x, srgb.y, srgb.z),
+                baseSrgb: (srgb.x, srgb.y, srgb.z),
+                baseTable: identityTable,
+                saturation: 4
+            )
+            let cHyb = SaturationModel.linearToOklab(SaturationModel.srgbToLinear(hybSrgb)).chroma
+            #expect(cHyb >= prevHybridC - 1e-4, "Hybrid RPD warm radial chroma must be monotonic at cIn=\(cIn)")
+            if k > 1 {
+                maxHybridSlope = max(maxHybridSlope, (cHyb - prevHybridC) / step)
+            }
+            prevHybridC = cHyb
+        }
+        #expect(maxSlope <= 3.0, "Warm radial chroma slope must stay smooth (maxSlope=\(maxSlope))")
+        #expect(maxHybridSlope <= 3.0, "Hybrid RPD warm radial chroma slope must stay smooth (maxHybridSlope=\(maxHybridSlope))")
+    }
+
+    @Test("RollRenderer.rollColour uses outlier-resistant median so extreme leader frames do not skew roll color lock")
+    func rollRendererRollColourUsesMedian() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-rollcolour-med-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        // Build 5 synthetic frames: 4 consistent neutral frames + 1 extreme blue-tinted outlier frame
+        func makeFrame(r: UInt16, g: UInt16, b: UInt16) -> ImageU16 {
+            var img = ImageU16(rows: 32, cols: 32, channels: 3)
+            for y in 0..<32 {
+                for x in 0..<32 {
+                    let grad = UInt16((x + y) * 180)
+                    img[y, x, 0] = min(62000, r + grad)
+                    img[y, x, 1] = min(62000, g + grad)
+                    img[y, x, 2] = min(62000, b + grad)
+                }
+            }
+            return img
+        }
+        let normal = makeFrame(r: 22000, g: 18000, b: 14000)
+        let outlier = makeFrame(r: 42000, g: 18000, b: 6000)
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let env = RollEnv(repoRoot: repoRoot, tempDir: dir, eepromDir: nil, preferGPU: false)
+        let req = ExportRequest(
+            ribbonURL: dir.appendingPathComponent("unused.npy"),
+            outDir: dir,
+            film: .c41,
+            engine: .psi24,
+            frames: [],
+            dmin: [48000, 44000, 40000]
+        )
+        let renderer = try RollRenderer(
+            env: env,
+            req: req,
+            crops: [outlier, normal, normal, normal, normal],
+            rollFrames: nil
+        )
+        let shifts = try #require(renderer.shifts)
+        let rc = try #require(renderer.rollColour)
+        // Normal frames are indices 1..4; their zero-centered colour shift must match rollColour closely
+        let s1 = shifts[1]
+        let m1 = (s1[0] + s1[1] + s1[2]) / 3.0
+        let normalCol = [s1[0] - m1, s1[1] - m1, s1[2] - m1]
+        for c in 0..<3 {
+            #expect(abs(rc[c] - normalCol[c]) < 1.0, "Median rollColour[\(c)]=\(rc[c]) drifted from normalCol[\(c)]=\(normalCol[c])")
+        }
+
+        // Phase 2C: sbaColorDelta returns zero-centered col_i - rollColour when unlocked, and nil when locked.
+        let outlierDelta = try #require(renderer.sbaColorDelta(frameIndex: 0))
+        let normalDelta = try #require(renderer.sbaColorDelta(frameIndex: 1))
+        #expect(abs(outlierDelta.x + outlierDelta.y + outlierDelta.z) < 1e-3)
+        #expect(simd_length(outlierDelta) > 10.0, "Outlier frame should report non-trivial SBA delta vs roll median")
+        #expect(simd_length(normalDelta) < 2.0, "Normal frame should match roll median closely")
+        renderer.setColourLock(true)
+        #expect(renderer.sbaColorDelta(frameIndex: 0) == nil, "sbaColorDelta must be nil when roll color lock is active")
+    }
+
+    @Test("Phase 4 ICC.adjustedTable separates cache entries by tableIdentity and explicit isRpd flag")
+    func iccAdjustedTableCacheIdentityAndExplicitIsRpd() throws {
+        let repoRoot = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent().deletingLastPathComponent().deletingLastPathComponent()
+        let rpdProfile = repoRoot.appendingPathComponent("profiles/rpd.pf")
+
+        let gridN = 9
+        var dataA = [Float](repeating: 0, count: gridN * gridN * gridN * 3)
+        var dataB = [Float](repeating: 0, count: gridN * gridN * gridN * 3)
+        for ri in 0..<gridN {
+            for gi in 0..<gridN {
+                for bi in 0..<gridN {
+                    let idx = ((ri * gridN + gi) * gridN + bi) * 3
+                    let r = Float(ri) / Float(gridN - 1)
+                    let g = Float(gi) / Float(gridN - 1)
+                    let b = Float(bi) / Float(gridN - 1)
+                    dataA[idx] = r; dataA[idx + 1] = g; dataA[idx + 2] = b
+                    dataB[idx] = min(1, r * 0.90 + 0.08); dataB[idx + 1] = g * 0.95; dataB[idx + 2] = b * 0.85
+                }
+            }
+        }
+        let tblA = Table3D(n: gridN, data: dataA)
+        let tblB = Table3D(n: gridN, data: dataB)
+
+        // Two distinct base tables sharing the same profile URL must NOT collide when tableIdentity differs
+        // OR even when tableIdentity is nil (via Table3D.cacheToken).
+        let adjA = try ICC.adjustedTable(base: tblA, inputProfileURL: rpdProfile, saturation: 2, tone: .none, tableIdentity: "test_rpd_A", isRpd: true)
+        let adjB = try ICC.adjustedTable(base: tblB, inputProfileURL: rpdProfile, saturation: 2, tone: .none, tableIdentity: "test_rpd_B", isRpd: true)
+        #expect(adjA.data != adjB.data, "Distinct tableIdentity tokens must prevent cache poisoning")
+
+        let adjNilA = try ICC.adjustedTable(base: tblA, inputProfileURL: rpdProfile, saturation: 2, tone: .none, tableIdentity: nil, isRpd: true)
+        let adjNilB = try ICC.adjustedTable(base: tblB, inputProfileURL: rpdProfile, saturation: 2, tone: .none, tableIdentity: nil, isRpd: true)
+        #expect(adjNilA.data != adjNilB.data, "Distinct Table3D instances must not collide when tableIdentity is nil")
+
+        // Explicit isRpd: false on rpd.pf must take the ICCInput path and not collide with isRpd: true.
+        let adjNonRpd = try ICC.adjustedTable(base: tblA, inputProfileURL: rpdProfile, saturation: 2, tone: .none, tableIdentity: "test_rpd_A", isRpd: false)
+        #expect(adjNonRpd.data != adjA.data, "Explicit isRpd flag must separate cache entries and dispatch paths")
     }
 }

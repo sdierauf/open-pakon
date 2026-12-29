@@ -60,11 +60,32 @@ public enum LocalLaplacian {
         return s > 0.0 ? min(s * 1.2, 0.96) : 0.0
     }
 
-    /// Applies Fast Local Laplacian local contrast scaled by the UI Local Contrast slider (`0...1`).
-    public static func apply(_ img: inout ImageU16, sliderStrength: Float, preferGPU: Bool = true) {
+    /// Returns ISO-adapted `fineLevelWeight` so high-speed film grain at the 1-px pyramid band
+    /// is not amplified while mid-scale local contrast stays intact.
+    /// - `iso == nil` or `iso <= 400`: exact Method F default (`0.55`).
+    /// - `iso == 800`: `0.15`.
+    /// - `iso >= 1600`: `0.0` (skips the 1-px band).
+    public static func fineLevelWeight(forFilmISO iso: UInt32?) -> Float {
+        guard let iso, iso > 400 else {
+            return Params.balancedDefault.fineLevelWeight
+        }
+        let logRatio = log2(Double(iso) / 400.0)
+        let t = min(max(logRatio / 2.0, 0.0), 1.0)
+        if t <= 0.5 {
+            let u = Float(t * 2.0)
+            return 0.55 - 0.40 * u
+        }
+        let u = Float((t - 0.5) * 2.0)
+        return 0.15 * (1.0 - u)
+    }
+
+    /// Applies Fast Local Laplacian local contrast scaled by the UI Local Contrast slider (`0...1`)
+    /// and optional film ISO.
+    public static func apply(_ img: inout ImageU16, sliderStrength: Float, iso: UInt32? = nil, preferGPU: Bool = true) {
         let eff = strength(forSliderStrength: sliderStrength)
         guard eff > 0.0 else { return }
-        apply(&img, params: Params(strength: eff), preferGPU: preferGPU)
+        let fineW = fineLevelWeight(forFilmISO: iso)
+        apply(&img, params: Params(strength: eff, fineLevelWeight: fineW), preferGPU: preferGPU)
     }
 
     /// Applies Fast Local Laplacian local contrast in-place to a 16-bit sRGB `ImageU16`.

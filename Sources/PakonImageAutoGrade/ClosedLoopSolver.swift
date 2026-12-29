@@ -62,6 +62,12 @@ public enum ClosedLoopSolver {
         public var subjectMinL, subjectMaxL: Float
         public var allowPostSatTonePolish: Bool
         public var toeSeparationScale, shadowSeparationScale: Float
+        /// Active 52^3 RPD->sRGB lookup table for exact-RPD prediction; falls back to
+        /// `rpd.srgb52.u8` when `nil`.
+        public var rpdTable: Table3D?
+        /// RPD highlight clip knee for `linOverflow` penalty (default `2300` for Kodak RA-4;
+        /// computed dynamically from `rpdTable` so `Modern`'s `~2720` shoulder is not penalized).
+        public var rpdClipKnee: Float
 
         public init(
             targetMidL: Float = 0.57, targetWhiteL: Float = 0.93, targetBlackL: Float = 0.08,
@@ -82,7 +88,9 @@ public enum ClosedLoopSolver {
             subjectMinL: Float = 0.0, subjectMaxL: Float = 0.88,
             allowPostSatTonePolish: Bool = true,
             toeSeparationScale: Float = 0.90, shadowSeparationScale: Float = 0.90,
-            targetUpperMidL: Float? = nil
+            targetUpperMidL: Float? = nil,
+            rpdTable: Table3D? = nil,
+            rpdClipKnee: Float = 2300
         ) {
             self.targetMidL = targetMidL; self.targetWhiteL = targetWhiteL; self.targetBlackL = targetBlackL
             self.targetHighL = targetHighL; self.targetShadowL = targetShadowL
@@ -104,6 +112,8 @@ public enum ClosedLoopSolver {
             self.subjectMinL = subjectMinL; self.subjectMaxL = subjectMaxL
             self.allowPostSatTonePolish = allowPostSatTonePolish
             self.toeSeparationScale = toeSeparationScale; self.shadowSeparationScale = shadowSeparationScale
+            self.rpdTable = rpdTable
+            self.rpdClipKnee = rpdClipKnee
         }
     }
 
@@ -138,13 +148,13 @@ public enum ClosedLoopSolver {
     /// A denser sample stabilizes the black percentile without changing the slider search.
     static func fitShadowToe(
         image: ImageU8, postPfdRpd: ImageF32?, result: AutoGrade.Result,
-        lift: Float
+        lift: Float, rpdTable: Table3D? = nil
     ) -> ShadowToe? {
         guard lift >= 0.1 else { return nil }
         let samples = samplePixels(from: image, postPfdRpd: postPfdRpd, maxSamples: 576)
         guard samples.count >= 64 else { return nil }
         let adjust = makeAdjust(result)
-        let rendered = samples.map { Oklab.oklabToSrgb(predictOklab($0, adjust: adjust)) }
+        let rendered = samples.map { Oklab.oklabToSrgb(predictOklab($0, adjust: adjust, rpdTable: rpdTable)) }
         let lumaWeights = SIMD3<Float>(0.2126, 0.7152, 0.0722) * 255
         let luma = rendered.map { simd_dot($0, lumaWeights) }.sorted()
         let p02 = percentile(luma, pct: 2), p05 = percentile(luma, pct: 5)
@@ -279,20 +289,20 @@ public enum ClosedLoopSolver {
     // MARK: - Forward Prediction
 
     @inline(__always)
-    public static func predictOklab(_ sample: SamplePixel, adjust: Adjust) -> OklabColor {
-        predictOklabDetailed(sample, adjust: adjust).labSat
+    public static func predictOklab(_ sample: SamplePixel, adjust: Adjust, rpdTable: Table3D? = nil) -> OklabColor {
+        predictOklabDetailed(sample, adjust: adjust, rpdTable: rpdTable).labSat
     }
 
     @inline(__always)
     private static func predictOklabDetailed(
-        _ sample: SamplePixel, adjust: Adjust
+        _ sample: SamplePixel, adjust: Adjust, rpdTable: Table3D? = nil, rpdClipKnee: Float = 2300
     ) -> (labBase: OklabColor, labSat: OklabColor, linOverflow: Float, newlyClipped: Bool) {
         let rpdOut = Oklab.applyRpdUser(sample.rpd, contrastSlope: adjust.contrastSlope, offsets: adjust.offsets, zone: adjust.zoneAdjust)
         let clampedLin: SIMD3<Float>
         let linOverflow: Float
         let newlyClipped: Bool
 
-        if sample.hasExactRpd, let tbl = cachedRpdTable {
+        if sample.hasExactRpd, let tbl = rpdTable ?? cachedRpdTable {
             let rpd01 = (
                 min(max(rpdOut.0 / 4095, 0), 1),
                 min(max(rpdOut.1 / 4095, 0), 1),
@@ -302,7 +312,7 @@ public enum ClosedLoopSolver {
             let predSrgb = SIMD3(min(max(s.0, 0), 1), min(max(s.1, 0), 1), min(max(s.2, 0), 1))
             clampedLin = Oklab.srgbToLinear(predSrgb)
             let origMax = max(sample.rpd.0, max(sample.rpd.1, sample.rpd.2))
-            let predMax = max(rpdOut.0, max(rpdOut.1, rpdOut.2)), knee: Float = 2300
+            let predMax = max(rpdOut.0, max(rpdOut.1, rpdOut.2)), knee: Float = rpdClipKnee
             linOverflow = predMax > knee ? (origMax < knee ? (predMax - knee) : max(0, predMax - origMax)) / 220 : 0
             newlyClipped = predSrgb.max() >= 0.992 && sample.srgb.max() < 0.985
 
@@ -400,7 +410,7 @@ public enum ClosedLoopSolver {
 
         if optTone || optSat || evalSkin || optWB || optCross {
             for px in samples {
-                let d = predictOklabDetailed(px, adjust: adjust)
+                let d = predictOklabDetailed(px, adjust: adjust, rpdTable: target.rpdTable, rpdClipKnee: target.rpdClipKnee)
                 let pred = postSaturation ? d.labSat : d.labBase
                 if optTone {
                     if postSaturation && !Oklab.isInSrgbGamut(Oklab.oklabToLinear(pred), epsilon: 1e-3) { clipPenalty += 0.30 }
@@ -434,17 +444,23 @@ public enum ClosedLoopSolver {
             let eMid = abs(Double(p50 - target.targetMidL)), eWht = abs(Double(p98 - target.targetWhiteL))
             let eBlk = abs(Double(p02 - target.targetBlackL)), eHi = abs(Double(p95 - target.targetHighL))
             let eSh = abs(Double(p25 - target.targetShadowL))
-            // Asymmetric black weight keeps p02 anchored near blackPoint instead of floating upward.
+            // Asymmetric black weight keeps p02 anchored near blackPoint instead of floating upward,
+            // and on soft-shoulder LUTs (rpdClipKnee > 2400) asymmetric highlight overshoot weights
+            // prevent positive `lights` from blowing out sun flares/clouds above targetHighL/targetWhiteL
+            // while leaving Kodak RA-4 (rpdClipKnee ~2207) completely unchanged.
             let wBlk = p02 > target.targetBlackL ? (target.isGrey ? 3.2 : 3.8) : (target.isGrey ? 1.8 : 2.0)
+            let softShoulder = !target.isGrey && target.rpdClipKnee > 2400
+            let wHi = (softShoulder && p95 > target.targetHighL) ? 3.2 : 1.3
+            let wWht = (softShoulder && p98 > target.targetWhiteL) ? 4.5 : 2.4
             let newClipFrac = Double(newClipCount) * invN
             let excessClip = max(0.0, newClipFrac - 0.015)
-            toneErr = 2.6 * eMid * eMid + 2.4 * eWht * eWht + wBlk * eBlk * eBlk
-                + 1.3 * eHi * eHi + 1.1 * eSh * eSh + (clipPenalty + crushPenalty) * invN
+            toneErr = 2.6 * eMid * eMid + wWht * eWht * eWht + wBlk * eBlk * eBlk
+                + wHi * eHi * eHi + 1.1 * eSh * eSh + (clipPenalty + crushPenalty) * invN
                 + 35.0 * excessClip * excessClip
             if let upperMidTarget = target.targetUpperMidL {
                 let eUpperMid = Double(p75 - upperMidTarget)
                 toneErr += 0.9 * eUpperMid * eUpperMid
-                deTerms += eUpperMid; deCount += 1
+                deTerms += abs(eUpperMid); deCount += 1
             }
             if target.subjectMinL > 0 {
                 let useSkin = skinLWSum > 0.5
@@ -466,7 +482,7 @@ public enum ClosedLoopSolver {
             shadowRed: adjust.shadowRed, shadowGreen: adjust.shadowGreen, shadowBlue: adjust.shadowBlue
         )
         if optWB {
-            let m = predictOklab(neutralMidProbe, adjust: wbAdj)
+            let m = predictOklab(neutralMidProbe, adjust: wbAdj, rpdTable: target.rpdTable)
             let dAB = Double(simd_length(SIMD2(m.a, m.b) - target.targetNeutralShiftAB))
             colorErr += 48 * (0.45 + 0.55 * Double(target.wbConfidence)) * dAB * dAB
             deTerms += dAB; deCount += 1
@@ -478,10 +494,10 @@ public enum ClosedLoopSolver {
         }
         var crossErr = 0.0
         if optCross {
-            let hi = predictOklab(neutralHighProbe, adjust: colAdj), hiB = predictOklab(neutralHighProbe, adjust: wbAdj)
+            let hi = predictOklab(neutralHighProbe, adjust: colAdj, rpdTable: target.rpdTable), hiB = predictOklab(neutralHighProbe, adjust: wbAdj, rpdTable: target.rpdTable)
             let dHi = Double(simd_length(SIMD2(hi.a - hiB.a, hi.b - hiB.b) - target.targetHighlightShiftAB))
             crossErr += 30 * (0.4 + 0.6 * Double(target.highlightConfidence)) * dHi * dHi
-            let sh = predictOklab(neutralShadowProbe, adjust: colAdj), shB = predictOklab(neutralShadowProbe, adjust: wbAdj)
+            let sh = predictOklab(neutralShadowProbe, adjust: colAdj, rpdTable: target.rpdTable), shB = predictOklab(neutralShadowProbe, adjust: wbAdj, rpdTable: target.rpdTable)
             let dSh = Double(simd_length(SIMD2(sh.a - shB.a, sh.b - shB.b) - target.targetShadowShiftAB))
             crossErr += 26 * (0.4 + 0.6 * Double(target.shadowConfidence)) * dSh * dSh
             deTerms += 0.8 * dHi + 0.7 * dSh; deCount += 1.5
@@ -589,7 +605,7 @@ public enum ClosedLoopSolver {
         var nonSkyCount = 0
         let items = samples.map { px -> PreparedSatItem in
             let rpdOut = Oklab.applyRpdUser(px.rpd, contrastSlope: baseAdjust.contrastSlope, offsets: baseAdjust.offsets, zone: baseAdjust.zoneAdjust)
-            let d = predictOklabDetailed(px, adjust: baseAdjust)
+            let d = predictOklabDetailed(px, adjust: baseAdjust, rpdTable: tbl)
             let rpd01: (Float, Float, Float)? = (px.hasExactRpd && tbl != nil)
                 ? (min(max(rpdOut.0 / 4095, 0), 1), min(max(rpdOut.1 / 4095, 0), 1), min(max(rpdOut.2 / 4095, 0), 1))
                 : nil
@@ -672,7 +688,7 @@ public enum ClosedLoopSolver {
         let pref = min(max(target.preferredSaturation, lo), hi)
         guard !samples.isEmpty else { return pref }
 
-        let tbl = cachedRpdTable
+        let tbl = target.rpdTable ?? cachedRpdTable
         let prepared = prepareSatItems(samples: samples, baseAdjust: baseAdjust, tbl: tbl)
         let preC85 = prepared.preC85
         let effHi: Int32
@@ -735,10 +751,10 @@ public enum ClosedLoopSolver {
             )
         }
 
-        let tbl = cachedRpdTable
         struct PreparedRollFrame {
             let prepared: (items: [PreparedSatItem], preC85: Float, nonSkyDenom: Double, skyDenom: Double)
             let target: TargetSpec
+            let rpdTable: Table3D?
             let weight: Double
             let isTrueFog: Bool
         }
@@ -746,6 +762,7 @@ public enum ClosedLoopSolver {
         var rollFrames: [PreparedRollFrame] = []
         rollFrames.reserveCapacity(frames.count)
         for f in frames where !f.samples.isEmpty {
+            let tbl = f.target.rpdTable ?? cachedRpdTable
             let prep = prepareSatItems(samples: f.samples, baseAdjust: makeAdjust(f.baseResult), tbl: tbl)
             // Weight frames by color informativeness: pure fog/grey frames have low weight so they
             // don't distort a colorful roll, while vivid frames carry slightly higher weight so the
@@ -758,7 +775,7 @@ public enum ClosedLoopSolver {
             } else {
                 w = 1.0
             }
-            rollFrames.append(PreparedRollFrame(prepared: prep, target: f.target, weight: w, isTrueFog: f.isTrueFog))
+            rollFrames.append(PreparedRollFrame(prepared: prep, target: f.target, rpdTable: tbl, weight: w, isTrueFog: f.isTrueFog))
         }
         guard !rollFrames.isEmpty else { return 0 }
 
@@ -800,7 +817,7 @@ public enum ClosedLoopSolver {
             var clippedFrames = 0
 
             for rf in rollFrames {
-                guard let m = evaluateFrameSaturation(s: s, prepared: rf.prepared, targetChroma85: rf.target.targetChroma85, tbl: tbl) else {
+                guard let m = evaluateFrameSaturation(s: s, prepared: rf.prepared, targetChroma85: rf.target.targetChroma85, tbl: rf.rpdTable) else {
                     continue
                 }
                 let eC = Double(m.c85 - m.targetC85)

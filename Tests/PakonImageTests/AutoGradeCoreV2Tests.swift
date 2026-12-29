@@ -1181,4 +1181,93 @@ import PakonImage
         #expect(pxA == pxB)
         #expect(pxA == pxDecoded)
     }
+
+    @Test("Phase 2C SBA delta compensation clusters in roll space and avoids SBA wander without altering exactMatch")
+    func sbaDeltaCompensationClustersAndCancelsPerFrameWander() {
+        // Two frames of the exact same daylight scene, except frame 1 has an artificial cool-blue
+        // SBA per-frame excursion baked into its preview pixels and reported via sbaColorDeltaRPD.
+        func makeFrame(rScale: Double, gScale: Double, bScale: Double) -> ImageU8 {
+            var img = ImageU8(rows: 48, cols: 64, channels: 3)
+            for y in 0..<48 {
+                for x in 0..<64 {
+                    let base = 40.0 + Double(x) * 2.8 + Double(y) * 0.4
+                    img[y, x, 0] = UInt8(min(255, max(0, Int((base * rScale).rounded()))))
+                    img[y, x, 1] = UInt8(min(255, max(0, Int((base * gScale).rounded()))))
+                    img[y, x, 2] = UInt8(min(255, max(0, Int((base * bScale).rounded()))))
+                }
+            }
+            return img
+        }
+        let neutralImg = makeFrame(rScale: 1.0, gScale: 1.0, bScale: 1.0)
+        // Simulate SBA cooling frame 1 by ~(-35, 0, +35) RPD (~-0.031 gamma-log10 R, +0.031 B -> *0.93 R, *1.07 B)
+        let cooledImg = makeFrame(rScale: 0.93, gScale: 1.0, bScale: 1.07)
+        let sbaDelta = SIMD3<Float>(-35, 0, 35)
+
+        let inputs = [
+            AutoGrade.FrameInputV2(index: 0, stats: AutoGrade.analyze(image: neutralImg), image: neutralImg, sbaColorDeltaRPD: .zero),
+            AutoGrade.FrameInputV2(index: 1, stats: AutoGrade.analyze(image: cooledImg), image: cooledImg, sbaColorDeltaRPD: sbaDelta),
+        ]
+        let outNatural = AutoGrade.solveV2(frames: inputs, options: AutoGrade.SolveOptions(moodMode: .natural))
+        let r0 = outNatural.results[0]!.result
+        let r1 = outNatural.results[1]!.result
+        // Both frames should cluster into the same session and frame 1 must warm up (red > r0.red, blue < r0.blue) to cancel SBA's cooling.
+        #expect(outNatural.results[0]!.diagnosis.sessionID == outNatural.results[1]!.diagnosis.sessionID)
+        #expect(r1.red > r0.red + 10, "SBA-compensated frame 1 must counter SBA cooling (r0.red=\(r0.red), r1.red=\(r1.red))")
+        #expect(r1.blue < r0.blue - 10, "SBA-compensated frame 1 must reduce blue (r0.blue=\(r0.blue), r1.blue=\(r1.blue))")
+
+        // exactMatch must preserve preview WB (not undo SBA)
+        let outExact = AutoGrade.solveV2(frames: inputs, options: AutoGrade.SolveOptions(moodMode: .exactMatch))
+        #expect(outExact.results[1]!.result.red == 0 && outExact.results[1]!.result.blue == 0)
+
+        // Singleton session (sessionSize == 1) in .neutral mode: an already-neutral preview with non-zero
+        // sbaColorDeltaRPD must remain neutral (not undo (1 - k) of SBA with zero peer frames).
+        let singletonInput = [
+            AutoGrade.FrameInputV2(index: 0, stats: AutoGrade.analyze(image: neutralImg), image: neutralImg, sbaColorDeltaRPD: SIMD3<Float>(-100, 0, 100))
+        ]
+        let outSingletonNeutral = AutoGrade.solveV2(frames: singletonInput, options: AutoGrade.SolveOptions(moodMode: .neutral))
+        let rSN = outSingletonNeutral.results[0]!.result
+        #expect(abs(rSN.red) <= 5 && abs(rSN.blue) <= 5, "Singleton .neutral preview must stay neutral despite large sbaColorDeltaRPD (got R=\(rSN.red), B=\(rSN.blue))")
+
+        // Singleton in .preserveMood where SBA cooled a warm tungsten scene (neutral preview, negative R / positive B SBA delta):
+        // gently restores warmth (red > 0, blue < 0).
+        let outSingletonMood = AutoGrade.solveV2(frames: singletonInput, options: AutoGrade.SolveOptions(moodMode: .preserveMood))
+        let rSM = outSingletonMood.results[0]!.result
+        #expect(rSM.red > 5 && rSM.blue < -5, "Singleton .preserveMood should restore warmth when SBA cooled a warm scene (got R=\(rSM.red), B=\(rSM.blue))")
+    }
+
+    @Test("Phase 4 ClosedLoopSolver threads TargetSpec.rpdTable into exact-RPD prediction and roll saturation")
+    func closedLoopSolverUsesExplicitRpdTable() {
+        let gridN = 9
+        var idData = [Float](repeating: 0, count: gridN * gridN * gridN * 3)
+        var warmData = [Float](repeating: 0, count: gridN * gridN * gridN * 3)
+        for ri in 0..<gridN {
+            for gi in 0..<gridN {
+                for bi in 0..<gridN {
+                    let idx = ((ri * gridN + gi) * gridN + bi) * 3
+                    let r = Float(ri) / Float(gridN - 1)
+                    let g = Float(gi) / Float(gridN - 1)
+                    let b = Float(bi) / Float(gridN - 1)
+                    idData[idx] = r; idData[idx + 1] = g; idData[idx + 2] = b
+                    warmData[idx] = min(1, r * 1.15); warmData[idx + 1] = g; warmData[idx + 2] = b * 0.85
+                }
+            }
+        }
+        let idTable = Table3D(n: gridN, data: idData)
+        let warmTable = Table3D(n: gridN, data: warmData)
+        let px = ClosedLoopSolver.SamplePixel(rpd: (2048, 2048, 2048), srgb: SIMD3<Float>(0.5, 0.5, 0.5))
+        let labId = ClosedLoopSolver.predictOklab(px, adjust: Adjust(), rpdTable: idTable)
+        let labWarm = ClosedLoopSolver.predictOklab(px, adjust: Adjust(), rpdTable: warmTable)
+        #expect(labWarm.b > labId.b + 0.015, "Explicit rpdTable must drive exact-RPD Oklab prediction (id.b=\(labId.b), warm.b=\(labWarm.b))")
+
+        // Mixed rpdTables in selectRollOptimalSaturation must evaluate each frame with its own table cleanly.
+        let samples = (0..<32).map { k in
+            let r = Float(1200 + k * 55)
+            return ClosedLoopSolver.SamplePixel(rpd: (r + 200, r, max(200, r - 200)), srgb: SIMD3<Float>(0.55, 0.45, 0.35))
+        }
+        let sat = ClosedLoopSolver.selectRollOptimalSaturation(frames: [
+            ClosedLoopSolver.RollSaturationInput(samples: samples, baseResult: AutoGrade.Result(), target: ClosedLoopSolver.TargetSpec(rpdTable: idTable), isTrueFog: false),
+            ClosedLoopSolver.RollSaturationInput(samples: samples, baseResult: AutoGrade.Result(), target: ClosedLoopSolver.TargetSpec(rpdTable: warmTable), isTrueFog: false),
+        ])
+        #expect(Adjust.saturationRange.contains(sat))
+    }
 }
