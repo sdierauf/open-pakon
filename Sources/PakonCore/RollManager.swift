@@ -93,6 +93,7 @@ public struct FrameBox: Identifiable, Equatable, Sendable {
 
 public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public var colorEngine: String
+    public var printLut: String?
     public var colourLock: Bool
     public var anchorBlackPoint: Bool
     public var dxFilmOverride: String?
@@ -102,6 +103,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
 
     public init(
         colorEngine: String = ColorEngineKind.psi3.rawValue,
+        printLut: String? = nil,
         colourLock: Bool = false,
         anchorBlackPoint: Bool = false,
         dxFilmOverride: String? = nil,
@@ -110,6 +112,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         autoOrientedFrames: [Bool]? = nil
     ) {
         self.colorEngine = colorEngine
+        self.printLut = printLut
         self.colourLock = colourLock
         self.anchorBlackPoint = anchorBlackPoint
         self.dxFilmOverride = dxFilmOverride
@@ -121,6 +124,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.colorEngine = (try? c.decodeIfPresent(String.self, forKey: .colorEngine)) ?? ColorEngineKind.psi3.rawValue
+        self.printLut = (try? c.decodeIfPresent(String.self, forKey: .printLut)) ?? nil
         self.colourLock = (try? c.decodeIfPresent(Bool.self, forKey: .colourLock)) ?? false
         self.anchorBlackPoint = (try? c.decodeIfPresent(Bool.self, forKey: .anchorBlackPoint)) ?? false
         self.dxFilmOverride = (try? c.decodeIfPresent(String.self, forKey: .dxFilmOverride)) ?? nil
@@ -196,12 +200,20 @@ public struct AdjustUndoSnapshot: Equatable, Sendable {
     public var frameEdits: [FrameEdit]
     public var colourLock: Bool
     public var colorEngine: ColorEngineKind
+    public var printLut: PrintLutKind
     public var anchorBlackPoint: Bool
 
-    public init(frameEdits: [FrameEdit], colourLock: Bool, colorEngine: ColorEngineKind, anchorBlackPoint: Bool) {
+    public init(
+        frameEdits: [FrameEdit],
+        colourLock: Bool,
+        colorEngine: ColorEngineKind,
+        printLut: PrintLutKind = .modern,
+        anchorBlackPoint: Bool
+    ) {
         self.frameEdits = frameEdits
         self.colourLock = colourLock
         self.colorEngine = colorEngine
+        self.printLut = printLut
         self.anchorBlackPoint = anchorBlackPoint
     }
 }
@@ -443,6 +455,30 @@ public final class RollManager: ObservableObject {
                         frameEdits: frameEdits,
                         colourLock: colourLock,
                         colorEngine: oldValue,
+                        printLut: printLut,
+                        anchorBlackPoint: blackPoint
+                    ))
+                }
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
+    @Published public internal(set) var printLut: PrintLutKind = .modern {
+        didSet {
+            if !isApplyingInferredSelection && !isRestoringEdits {
+                userModifiedPrintLut = true
+            }
+            if printLut != oldValue {
+                _ = autoGrade.generation.next()
+                autoGrade.isAutoGrading = false
+            }
+            if printLut != oldValue && !isRestoringEdits && !isApplyingInferredSelection && !isApplyingUndoRedo && meta != nil {
+                if continuousEditDepth == 0 {
+                    pushAdjustUndo(AdjustUndoSnapshot(
+                        frameEdits: frameEdits,
+                        colourLock: colourLock,
+                        colorEngine: engine,
+                        printLut: oldValue,
                         anchorBlackPoint: blackPoint
                     ))
                 }
@@ -464,12 +500,17 @@ public final class RollManager: ObservableObject {
     }
     @Published public var colourLock: Bool = false {
         didSet {
+            if colourLock != oldValue {
+                _ = autoGrade.generation.next()
+                autoGrade.isAutoGrading = false
+            }
             if colourLock != oldValue && !isRestoringEdits && !isApplyingUndoRedo && meta != nil {
                 if continuousEditDepth == 0 {
                     pushAdjustUndo(AdjustUndoSnapshot(
                         frameEdits: frameEdits,
                         colourLock: oldValue,
                         colorEngine: engine,
+                        printLut: printLut,
                         anchorBlackPoint: blackPoint
                     ))
                 }
@@ -485,6 +526,7 @@ public final class RollManager: ObservableObject {
                         frameEdits: frameEdits,
                         colourLock: colourLock,
                         colorEngine: engine,
+                        printLut: printLut,
                         anchorBlackPoint: oldValue
                     ))
                 }
@@ -513,6 +555,14 @@ public final class RollManager: ObservableObject {
         didSet {
             if dxIsoOverride != oldValue && !isRestoringEdits {
                 scheduleSidecarEditsSave()
+                let oldISO = resolvedFilmISO(overrideText: oldValue)
+                let newISO = resolvedFilmISO(overrideText: dxIsoOverride)
+                if newISO != oldISO, let prev = previewer {
+                    prev.setFilmISO(newISO)
+                    if meta != nil && !isBusy {
+                        refreshAllPreviews()
+                    }
+                }
             }
         }
     }
@@ -650,6 +700,7 @@ public final class RollManager: ObservableObject {
     var userModifiedFilm: Bool = false
     var userModifiedFormat: Bool = false
     var userModifiedEngine: Bool = false
+    var userModifiedPrintLut: Bool = false
     var isApplyingInferredSelection: Bool = false
     var isRestoringEdits: Bool = false
     var isApplyingUndoRedo: Bool = false
@@ -718,11 +769,16 @@ public final class RollManager: ObservableObject {
         let resolvedTaste = tasteStore ?? TasteProfileStore(paths: paths)
         self.autoGrade = AutoGradeStore(settings: s, tasteStore: resolvedTaste, services: autoGradeServices)
         self.export = RollExportStore(settings: s)
+        self.isApplyingInferredSelection = true
+        self.isRestoringEdits = true
         self.film = s.filmKind
         self.format = s.frameFormat
         self.engine = s.colorEngine
+        self.printLut = s.printLut
         self.useICE = s.lastIce
         self.colourLock = s.colourLock
+        self.isApplyingInferredSelection = false
+        self.isRestoringEdits = false
         VisionFeaturePrintProvider.install()
         self.sidecarStore.onWriteError = { [weak self] url, section, error in
             let msg = Self.formatSidecarWriteError(url: url, section: section, error: error)
@@ -834,6 +890,7 @@ public final class RollManager: ObservableObject {
         }
         let payload = PersistedRollEdits(
             colorEngine: engine.rawValue,
+            printLut: printLut.rawValue,
             colourLock: colourLock,
             anchorBlackPoint: blackPoint,
             dxFilmOverride: filmOvr.isEmpty ? nil : filmOvr,
@@ -914,6 +971,8 @@ public final class RollManager: ObservableObject {
         userModifiedFilm = false
         userModifiedFormat = false
         userModifiedEngine = false
+        userModifiedPrintLut = false
+        printLut = settingsController.settings.printLut
         isBusy = false
         busyTitle = "PRESCAN / PROCESSING"
         lastError = nil
@@ -1004,6 +1063,7 @@ public final class RollManager: ObservableObject {
         userSetFilm: Bool = false,
         userSetFormat: Bool = false,
         userSetEngine: Bool = false,
+        userSetPrintLut: Bool = false,
         defaultIce: Bool? = nil,
         applyEdits: Bool = true
     ) {
@@ -1036,11 +1096,22 @@ public final class RollManager: ObservableObject {
             if !skipEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
                 self.engine = eng
             }
+            let skipPrintLut = self.userModifiedPrintLut || (respectCapturedFlags && userSetPrintLut)
+            if !skipPrintLut {
+                self.printLut = Self.resolvedPersistedPrintLut(savedEdits.printLut)
+            }
             self.colourLock = savedEdits.colourLock
             self.blackPoint = savedEdits.anchorBlackPoint
             self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
             self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
         }
+    }
+
+    static func resolvedPersistedPrintLut(_ stored: String?) -> PrintLutKind {
+        // Legacy sidecars saved before printLut existed were graded on Kodak RA-4.
+        // Unknown non-nil strings from future versions fall back gracefully to Modern.
+        guard let stored else { return .kodak }
+        return PrintLutKind(rawValue: stored) ?? .modern
     }
 
     public func openPlanarFolder(_ dir: URL) {
@@ -1064,6 +1135,8 @@ public final class RollManager: ObservableObject {
         userModifiedFilm = false
         userModifiedFormat = false
         userModifiedEngine = false
+        userModifiedPrintLut = false
+        printLut = settingsController.settings.printLut
         isBusy = false
         busyTitle = "PRESCAN / PROCESSING"
         openedURL = dir
@@ -1145,6 +1218,7 @@ public final class RollManager: ObservableObject {
         var hasher = Hasher()
         hasher.combine(film.name)
         hasher.combine(engine.rawValue)
+        hasher.combine(printLut.rawValue)
         hasher.combine(useICE)
         hasher.combine(colourLock)
         hasher.combine(blackPoint)
@@ -1179,6 +1253,11 @@ public final class RollManager: ObservableObject {
         prescanCancelFlag = nil
         rollSessionGen &+= 1
         isRestoringEdits = true
+        userModifiedFilm = false
+        userModifiedFormat = false
+        userModifiedEngine = false
+        userModifiedPrintLut = false
+        printLut = settingsController.settings.printLut
         openedURL = nil
         isPlanarRoll = false
         inferredFilm = nil
@@ -1327,6 +1406,9 @@ public final class RollManager: ObservableObject {
         if let saved = savedEdits {
             if !userModifiedEngine, let eng = ColorEngineKind(rawValue: saved.colorEngine) {
                 engine = eng
+            }
+            if !userModifiedPrintLut {
+                printLut = Self.resolvedPersistedPrintLut(saved.printLut)
             }
             colourLock = saved.colourLock
             blackPoint = saved.anchorBlackPoint

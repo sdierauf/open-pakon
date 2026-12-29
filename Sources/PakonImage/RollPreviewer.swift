@@ -81,6 +81,8 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let adj: Adjust?
         let colourLocked: Bool
         let icePreview: Bool
+        let filmISO: UInt32?
+        let printLut: PrintLutKind
     }
 
     private let lock = NSLock()
@@ -139,6 +141,18 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         renderer.setColourLock(on)
     }
 
+    public func setFilmISO(_ iso: UInt32?) {
+        renderer.setFilmISO(iso)
+    }
+
+    public func setPrintLut(_ lut: PrintLutKind) {
+        renderer.setPrintLut(lut)
+    }
+
+    public func frameSbaColorDeltaRPD(index: Int) -> SIMD3<Float>? {
+        renderer.sbaColorDelta(frameIndex: index)
+    }
+
     public func frameJpeg(index i: Int, size: String, crop: FrameCrop, original: Bool = false, icePreview: Bool = false) throws -> Data {
         let imgU8 = try frameImageU8(index: i, size: size, crop: crop, original: original, icePreview: icePreview)
         return try Output.jpegBytes(img: imgU8, quality: 88, film: nil)
@@ -153,6 +167,8 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let isBig = (size == "big" || size == "full")
         let effectiveICE = icePreview && meta.ir && irRibbonURL != nil && film != .bw
         let colourLocked = renderer.isColourLocked()
+        let filmISO = renderer.currentFilmISO()
+        let printLut = renderer.currentPrintLut()
         let cleanedAdj = original ? nil : crop.adj?.cleaned
         let u8Key = UnorientedCacheKey(
             index: i,
@@ -163,7 +179,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             c1: crop.c1,
             adj: cleanedAdj,
             colourLocked: colourLocked,
-            icePreview: effectiveICE
+            icePreview: effectiveICE,
+            filmISO: cleanedAdj == nil ? nil : filmISO,
+            printLut: printLut
         )
         lock.lock()
         if let cached = unorientedCache.get(u8Key) {
@@ -186,7 +204,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 rows: pfdEntry.rows,
                 cols: pfdEntry.cols,
                 adj: cleanedAdj,
-                film: film
+                film: film,
+                filmISO: .explicit(filmISO),
+                printLut: .explicit(printLut)
             )
             unoriented = rendered
         } else if effectiveICE {
@@ -223,7 +243,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             } else {
                 decisions = nil
             }
-            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: decisions, film: film)
+            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: decisions, film: film, filmISO: .explicit(filmISO), printLut: .explicit(printLut))
             unoriented = rendered
         } else if isBig {
             let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
@@ -233,11 +253,11 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             } else {
                 decisions = nil
             }
-            let (_, rendered) = try renderer.render(frameIndex: i, part: fullPart, adj: cleanedAdj, decisions: decisions, film: film)
+            let (_, rendered) = try renderer.render(frameIndex: i, part: fullPart, adj: cleanedAdj, decisions: decisions, film: film, filmISO: .explicit(filmISO), printLut: .explicit(printLut))
             unoriented = rendered
         } else {
             let part = try loadSmallPart(index: i, crop: crop)
-            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: nil, film: film)
+            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: nil, film: film, filmISO: .explicit(filmISO), printLut: .explicit(printLut))
             unoriented = rendered
         }
 

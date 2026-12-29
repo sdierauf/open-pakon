@@ -10,6 +10,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var lastFilm: String
     public var lastFormat: String
     public var lastEngine: String
+    public var lastPrintLut: String
     public var lastBase: Int
     public var lastIce: Bool
     public var lastExportFormats: [String]
@@ -32,6 +33,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lastFilm: String = "c41",
         lastFormat: String = "full",
         lastEngine: String = "psi3",
+        lastPrintLut: String = PrintLutKind.modern.rawValue,
         lastBase: Int = 16,
         lastIce: Bool = true,
         lastExportFormats: [String] = ["jpeg", "contact"],
@@ -53,6 +55,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastFilm = lastFilm
         self.lastFormat = lastFormat
         self.lastEngine = lastEngine
+        self.lastPrintLut = lastPrintLut
         self.lastBase = lastBase
         self.lastIce = lastIce
         self.lastExportFormats = lastExportFormats
@@ -77,6 +80,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastFilm = try c.decodeIfPresent(String.self, forKey: .lastFilm) ?? "c41"
         self.lastFormat = try c.decodeIfPresent(String.self, forKey: .lastFormat) ?? "full"
         self.lastEngine = try c.decodeIfPresent(String.self, forKey: .lastEngine) ?? "psi3"
+        self.lastPrintLut = try c.decodeIfPresent(String.self, forKey: .lastPrintLut) ?? PrintLutKind.modern.rawValue
         self.lastBase = try c.decodeIfPresent(Int.self, forKey: .lastBase) ?? 16
         self.lastIce = try c.decodeIfPresent(Bool.self, forKey: .lastIce) ?? true
         self.lastExportFormats = try c.decodeIfPresent([String].self, forKey: .lastExportFormats) ?? ["jpeg", "contact"]
@@ -138,6 +142,10 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
     public var colorEngine: ColorEngineKind {
         ColorEngineKind(rawValue: lastEngine) ?? .psi3
+    }
+
+    public var printLut: PrintLutKind {
+        PrintLutKind(rawValue: lastPrintLut) ?? .modern
     }
 
     public var exportFormatSet: Set<ExportFormat> {

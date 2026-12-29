@@ -156,7 +156,7 @@ public struct ExportView: View {
 
     private var resolvedFilmLine: String {
         let ovrName = roll.dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
-        let ovrIso = UInt32(roll.dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines))
+        let ovrIso = UInt32(roll.dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)).flatMap { $0 > 0 ? $0 : nil }
         if !ovrName.isEmpty {
             let iso = ovrIso ?? roll.meta?.dx?.iso ?? 0
             return iso > 0 ? "\(ovrName) (\(iso))" : ovrName

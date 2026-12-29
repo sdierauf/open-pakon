@@ -180,8 +180,13 @@ extension AutoGrade {
                 let positiveContrast = max(0, Double(style.midtoneContrast))
                 let moodDamping = 1 - 0.35 * mood
                 let centralSpanTarget = yShd + (x75 - x25) * (1 + positiveContrast * 0.006 * moodDamping)
+                // Only expand the central [x25..x75] span upward when highlights have headroom below yHi;
+                // when x95 already exceeds yHi (e.g. bright sun flare), keep upperMid proportional (`existing`)
+                // so ClosedLoopSolver doesn't push positive `lights` into already-hot highlights.
+                let highlightHeadroom = min(1.0, max(0.0, (yHi - x95 + 12.0) / 12.0))
+                let blendedSpan = existing + (max(existing, centralSpanTarget) - existing) * highlightHeadroom
                 let shoulderCap = max(yMid + 1, yHi - 2)
-                let upperMidTarget = min(shoulderCap, max(existing, centralSpanTarget))
+                let upperMidTarget = min(shoulderCap, blendedSpan)
                 knots.append((x75 / 255, upperMidTarget / 255))
             }
             knots += [(x95 / 255, yHi / 255), (x98 / 255, yWht / 255), (1, 1)]

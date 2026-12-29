@@ -11,13 +11,19 @@ extension AutoGrade {
         public var image: ImageU8?
         public var semantic: SemanticFrameContext?
         public var postPfdRpd: ImageF32?
+        /// Optional zero-centered RPD color offset that per-frame SBA applied relative to the roll
+        /// median (`col_i - rollColour`) when roll color lock is off. Lets `RollSessionGraph` and
+        /// `AutoGradeV2` cluster in SBA-invariant roll space and avoid SBA double-cooling.
+        public var sbaColorDeltaRPD: SIMD3<Float>?
 
         public init(
             index: Int, stats: FrameStats, image: ImageU8? = nil,
-            semantic: SemanticFrameContext? = nil, postPfdRpd: ImageF32? = nil
+            semantic: SemanticFrameContext? = nil, postPfdRpd: ImageF32? = nil,
+            sbaColorDeltaRPD: SIMD3<Float>? = nil
         ) {
             self.index = index; self.stats = stats; self.image = image
             self.semantic = semantic; self.postPfdRpd = postPfdRpd
+            self.sbaColorDeltaRPD = sbaColorDeltaRPD
         }
     }
 
@@ -47,9 +53,21 @@ extension AutoGrade {
             isGrey: options.isGrey, isSlide: options.isSlide
         )
         let effectiveGrey = options.isGrey || physics.emulsionClass == .bwNegative
+        let effectiveSlide = options.isSlide || physics.emulsionClass == .reversalSlide
+        let engineKind = options.filmPhysics?.engineKind ?? .psi3premium
+        let printLut = options.filmPhysics?.printLut ?? .kodak
+        let usesModernRpd = (!effectiveGrey && !effectiveSlide && engineKind != .psi24 && printLut == .modern)
+        let ccBaseTable: Table3D? = usesModernRpd
+            ? (try? ResourceTableCache.shared.rpdTable(for: engineKind, printLut: .kodak))
+            : nil
         let nodes = frames.map { f in
-            let illum = f.image.map { ColorConstancy.estimate(image: $0, stats: f.stats, semantic: f.semantic) }
-                ?? ColorConstancy.estimate(from: f.stats)
+            let illum: ColorConstancy.IlluminantEstimate
+            if effectiveGrey {
+                illum = ColorConstancy.IlluminantEstimate(cctKelvin: 5500, tintDuv: 0, confidence: 1.0)
+            } else {
+                let rawIllum = estimateRawIlluminant(for: f, baseRpdTable: ccBaseTable)
+                illum = shiftIlluminantToRollSpace(rawIllum, sbaColorDeltaRPD: f.sbaColorDeltaRPD)
+            }
             let ev = FilmPhysics.estimateEVShift(stats: f.stats, targetMidLuma: 139)
             return RollSessionGraph.FrameNode(index: f.index, stats: f.stats, illuminant: illum, evShift: ev, semantic: f.semantic)
         }
@@ -71,20 +89,47 @@ extension AutoGrade {
         frames: [FrameInputV2], options: SolveOptions, shadowOpennessOverride: Double?
     ) -> SolveOutputV2 {
         guard !frames.isEmpty else { return SolveOutputV2() }
-        let n = frames.count, p = defaultProfile
+        let n = frames.count
         let mood = options.moodMode, scope = options.scope
         let basePhysics = FilmPhysics.analyze(
             input: options.filmPhysics, stats: frames[0].stats,
             isGrey: options.isGrey, isSlide: options.isSlide
         )
         let effectiveGrey = options.isGrey || basePhysics.emulsionClass == .bwNegative
+        let effectiveSlide = options.isSlide || basePhysics.emulsionClass == .reversalSlide
         let bwMod = bwGradeParameters(options.bwGrade, isGrey: effectiveGrey)
 
+        let engineKind = options.filmPhysics?.engineKind ?? .psi3premium
+        let printLut = options.filmPhysics?.printLut ?? .kodak
+        let usesModernRpd = (!effectiveGrey && !effectiveSlide && engineKind != .psi24 && printLut == .modern)
+        // Soft-shoulder Modern LUT safely holds a cleaner luminous white point (239) and airy
+        // midtone density (142) without blowing out backlit sun flares or hitting Kodak's hard clip wall.
+        let p = usesModernRpd
+            ? PrintProfile(
+                blackPoint: 3.5, shadowOpenness: 0.0, midtoneBrightness: 142.0, midtoneContrast: 15,
+                highlightRolloff: 10.0, whitePoint: 239.0, warmth: 8.0 / 14.0, chroma: 0.190, skinWarmth: 0.10
+            )
+            : defaultProfile
+        // PSI 2.4 C-41 renders through CMM + EBP (framePostPfdRpd is nil), so only load an RPD table
+        // for PSI 3 / PSI 3 Premium color-negative rolls.
+        let activeRpdTable: Table3D? = (!effectiveGrey && !effectiveSlide && engineKind != .psi24)
+            ? (try? ResourceTableCache.shared.rpdTable(for: engineKind, printLut: printLut))
+            : nil
+        let activeRpdClipKnee: Float = activeRpdTable.map(PrintLutBuilder.rpdClipKnee(for:)) ?? 2300.0
+
         // 1. Measure & Analyze
-        let illuminants: [ColorConstancy.IlluminantEstimate] = frames.map { f in
+        // When grading with the creative Modern LUT, run ColorConstancy on the pre-Stage-B OEM base
+        // RPD table rendering so Modern's warm-orange / alpine-blue separation never biases WB
+        // into fighting the print look (falling back cleanly to `f.image` when `postPfdRpd` is nil).
+        let ccBaseTable: Table3D? = usesModernRpd
+            ? (try? ResourceTableCache.shared.rpdTable(for: engineKind, printLut: .kodak))
+            : nil
+        let sbaLogs: [SIMD3<Double>] = frames.map { effectiveGrey ? .zero : sbaDeltaToLogCast($0.sbaColorDeltaRPD) }
+        let illuminants: [ColorConstancy.IlluminantEstimate] = frames.indices.map { i in
+            let f = frames[i]
             if effectiveGrey { return ColorConstancy.IlluminantEstimate(cctKelvin: 5500, tintDuv: 0, confidence: 1.0) }
-            return f.image.map { ColorConstancy.estimate(image: $0, stats: f.stats, semantic: f.semantic) }
-                ?? ColorConstancy.estimate(from: f.stats)
+            let raw = estimateRawIlluminant(for: f, baseRpdTable: ccBaseTable)
+            return shiftIlluminantToRollSpace(raw, sbaColorDeltaRPD: f.sbaColorDeltaRPD)
         }
         let evShifts = frames.map { FilmPhysics.estimateEVShift(stats: $0.stats, targetMidLuma: 139) }
         let rawScenes = frames.map { analyzeScene($0.stats, semantic: $0.semantic, image: $0.image) }
@@ -171,7 +216,9 @@ extension AutoGrade {
                 sessionHiRes: graph.pooledHighlightResBySession[sid] ?? .zero,
                 sessionShRes: graph.pooledShadowResBySession[sid] ?? .zero,
                 sessionSize: sessionSize, mood: mood,
-                effectiveGrey: effectiveGrey
+                effectiveGrey: effectiveGrey,
+                sbaLogDelta: sbaLogs[i],
+                cleanCoolCast: usesModernRpd
             )
             let printTone = tones[i]
             let sessionBias = sessionBrightness[i] ?? 0
@@ -275,17 +322,19 @@ extension AutoGrade {
                     shadowConfidence: Float(illum.shadowConfidence),
                     contrastRegularization: Float(1.0 / max(framePhysics.contrastPriorScale, 0.7)),
                     contrastRange: flavorContrastRange,
-                    lightsRange: effectiveGrey ? -220...180 : -95...45,
+                    lightsRange: effectiveGrey ? -220...180 : (usesModernRpd ? -95...120 : -95...45),
                     darksRange: effectiveGrey ? -180...maxDarkLift : -25...min(darksUpper, maxDarkLift),
-                    whitesRange: effectiveGrey ? -200...180 : -100...55,
-                    blacksRange: effectiveGrey ? -200...160 : -85...0,
+                    whitesRange: effectiveGrey ? -200...180 : (usesModernRpd ? -100...120 : -100...55),
+                    blacksRange: effectiveGrey ? -200...160 : (usesModernRpd ? -115...0 : -85...0),
                     shadowCrossLimit: 25, maxShadowGreen: bal.maxShadowGreen,
-                    maxToneDeltaFromInitial: effectiveGrey ? 75 : 95,
+                    maxToneDeltaFromInitial: effectiveGrey ? 75 : (usesModernRpd ? 130 : 95),
                     preferredContrast: preferredContrast,
                     subjectMinL: hasFaces ? 0.42 : 0.0,
                     toeSeparationScale: printTone.toeSeparationScale,
                     shadowSeparationScale: printTone.shadowSeparationScale,
-                    targetUpperMidL: printTone.upperMid
+                    targetUpperMidL: printTone.upperMid,
+                    rpdTable: activeRpdTable,
+                    rpdClipKnee: activeRpdClipKnee
                 )
                 let pre = ClosedLoopSolver.solvePreSaturation(samples: samples, initial: warmStart, target: target)
                 pendingCL.append(PendingClosedLoopFrame(
@@ -306,7 +355,7 @@ extension AutoGrade {
                     let lift = Float(max(0, openness - 7) * 0.65 * noiseDamping * sceneDamping)
                     finalResult.shadowToe = ClosedLoopSolver.fitShadowToe(
                         image: image, postPfdRpd: f.postPfdRpd, result: finalResult,
-                        lift: lift
+                        lift: lift, rpdTable: activeRpdTable
                     )
                 }
                 if !effectiveGrey { allCCTs.append(illum.cctKelvin) }
@@ -362,7 +411,7 @@ extension AutoGrade {
                     let lift = Float(max(0, openness - 7) * 0.65 * noiseDamping * sceneDamping)
                     finalResult.shadowToe = ClosedLoopSolver.fitShadowToe(
                         image: image, postPfdRpd: item.frame.postPfdRpd, result: finalResult,
-                        lift: lift
+                        lift: lift, rpdTable: activeRpdTable
                     )
                 }
 
@@ -441,35 +490,193 @@ extension AutoGrade {
         var maxShadowGreen: Int32 = 5
     }
 
+    /// Converts a zero-centered per-frame SBA RPD color delta (`col_i - rollColour`) to gamma-log10 cast units.
+    /// Matches `Adjust.offsets` (`wbRGB * 4096/4000`) and `wbRGB = -adapted * 1100.0` (`1100 * 1.024 = 1126.4`).
+    private static func sbaDeltaToLogCast(_ deltaRPD: SIMD3<Float>?) -> SIMD3<Double> {
+        guard let d = deltaRPD, d.x.isFinite && d.y.isFinite && d.z.isFinite else { return .zero }
+        let v = SIMD3<Double>(Double(d.x), Double(d.y), Double(d.z))
+        let z = v - (v.x + v.y + v.z) / 3.0
+        let scale = 1.0 / (1100.0 * (4096.0 / 4000.0))
+        let scaled = z * scale
+        // Guard against pathological blank/leader spikes while covering realistic SBA shifts (±225 RPD).
+        let clamped = SIMD3<Double>(
+            min(max(scaled.x, -0.20), 0.20),
+            min(max(scaled.y, -0.20), 0.20),
+            min(max(scaled.z, -0.20), 0.20)
+        )
+        return clamped - (clamped.x + clamped.y + clamped.z) / 3.0
+    }
+
+    private static func shiftIlluminantToRollSpace(
+        _ illum: ColorConstancy.IlluminantEstimate,
+        sbaColorDeltaRPD: SIMD3<Float>?
+    ) -> ColorConstancy.IlluminantEstimate {
+        let sbaLog = sbaDeltaToLogCast(sbaColorDeltaRPD)
+        guard simd_length(sbaLog) > 1e-7 else { return illum }
+        var out = illum
+        let rollLog = illum.logCast - sbaLog
+        let zRoll = rollLog - (rollLog.x + rollLog.y + rollLog.z) / 3.0
+        out.logCastR = zRoll.x
+        out.logCastG = zRoll.y
+        out.logCastB = zRoll.z
+        if illum.highlightConfidence > 0 {
+            out.highlightCast = illum.highlightCast - sbaLog
+        }
+        if illum.shadowConfidence > 0 {
+            out.shadowCast = illum.shadowCast - sbaLog
+        }
+        let linLog = zRoll * 2.2
+        let linRGB = SIMD3<Float>(Float(pow(10.0, linLog.x)), Float(pow(10.0, linLog.y)), Float(pow(10.0, linLog.z)))
+        out.illuminantRGB = linRGB
+        out.cctKelvin = ColorConstancy.estimateCCTKelvin(fromLinearRGB: linRGB)
+        out.tintDuv = ColorConstancy.estimateDuv(fromLinearRGB: linRGB)
+        return out
+    }
+
+    /// Estimates raw preview illuminant, optionally projecting `postPfdRpd` through the neutral OEM
+    /// RPD base table when `baseRpdTable` is provided so creative Stage B LUT boosts don't bias WB.
+    private static func estimateRawIlluminant(
+        for frame: FrameInputV2,
+        baseRpdTable: Table3D?
+    ) -> ColorConstancy.IlluminantEstimate {
+        let dimsMatch: Bool = frame.image.map { img in
+            guard let rpd = frame.postPfdRpd else { return false }
+            return rpd.rows == img.rows && rpd.cols == img.cols
+        } ?? true
+        if let tbl = baseRpdTable, tbl.n >= 2, tbl.data4.count >= tbl.n * tbl.n * tbl.n,
+           let rpd = frame.postPfdRpd, dimsMatch,
+           rpd.rows >= 4, rpd.cols >= 4, rpd.channels >= 3,
+           rpd.data.count >= rpd.rows * rpd.cols * rpd.channels {
+            let rows = rpd.rows, cols = rpd.cols, ch = rpd.channels
+            // Scale sampling stride dynamically for high-res inputs while preserving at least 4x4
+            // output dimensions on skinny panoramic strips so ColorConstancy never bails out.
+            let targetPixels = 100_000.0
+            let rawStep = max(1, Int((Double(rows * cols) / targetPixels).squareRoot().rounded(.up)))
+            let maxSafeStep = max(1, min(rows / 4, cols / 4))
+            let step = min(rawStep, maxSafeStep)
+            let outR = (rows + step - 1) / step
+            let outC = (cols + step - 1) / step
+            var out = ImageU8(rows: outR, cols: outC, channels: 3)
+            let inv4095: Float = 1.0 / 4095.0
+            let n = tbl.n
+            rpd.data.withUnsafeBufferPointer { src in
+                tbl.data4.withUnsafeBufferPointer { lutBuf in
+                    guard let lutPtr = lutBuf.baseAddress else { return }
+                    out.data.withUnsafeMutableBufferPointer { dst in
+                        var dy = 0
+                        var sy = 0
+                        while sy < rows {
+                            let sRow = sy * cols * ch
+                            let dRow = dy * outC * 3
+                            var dx = 0
+                            var sx = 0
+                            while sx < cols {
+                                let sOff = sRow + sx * ch
+                                let rRaw = src[sOff], gRaw = src[sOff + 1], bRaw = src[sOff + 2]
+                                let r01: Float = rRaw.isFinite ? min(max(rRaw * inv4095, 0), 1) : 0
+                                let g01: Float = gRaw.isFinite ? min(max(gRaw * inv4095, 0), 1) : 0
+                                let b01: Float = bRaw.isFinite ? min(max(bRaw * inv4095, 0), 1) : 0
+                                let s = Table3D.lookupTetra4(ptr: lutPtr, n: n, r01, g01, b01)
+                                let dOff = dRow + dx * 3
+                                dst[dOff] = UInt8(clamping: s.0.isFinite ? Int((min(max(s.0, 0), 1) * 255.0).rounded()) : 0)
+                                dst[dOff + 1] = UInt8(clamping: s.1.isFinite ? Int((min(max(s.1, 0), 1) * 255.0).rounded()) : 0)
+                                dst[dOff + 2] = UInt8(clamping: s.2.isFinite ? Int((min(max(s.2, 0), 1) * 255.0).rounded()) : 0)
+                                sx += step; dx += 1
+                            }
+                            sy += step; dy += 1
+                        }
+                    }
+                }
+            }
+            let baseStats = analyze(image: out)
+            var est = ColorConstancy.estimate(image: out, stats: baseStats, semantic: frame.semantic)
+            // Remove the OEM base table's small neutral-diagonal paper tint (e.g. Kodak's ~+2 sRGB
+            // red diagonal bias) so the illuminant estimate aligns with Modern's strictly achromatic
+            // neutral diagonal instead of introducing a subtle cyan-green offset.
+            let mid = tbl.lookupTetra(0.40, 0.40, 0.40)
+            let midLog = SIMD3<Double>(
+                log10(max(Double(mid.0.isFinite ? mid.0 : 0.5), 1e-4)),
+                log10(max(Double(mid.1.isFinite ? mid.1 : 0.5), 1e-4)),
+                log10(max(Double(mid.2.isFinite ? mid.2 : 0.5), 1e-4))
+            )
+            let diagBias = midLog - (midLog.x + midLog.y + midLog.z) / 3.0
+            let aligned = est.logCast - diagBias
+            let zAligned = aligned - (aligned.x + aligned.y + aligned.z) / 3.0
+            est.logCastR = zAligned.x
+            est.logCastG = zAligned.y
+            est.logCastB = zAligned.z
+            if est.highlightConfidence > 0 {
+                let hi = est.highlightCast - diagBias
+                est.highlightCast = hi - (hi.x + hi.y + hi.z) / 3.0
+            }
+            if est.shadowConfidence > 0 {
+                let sh = est.shadowCast - diagBias
+                est.shadowCast = sh - (sh.x + sh.y + sh.z) / 3.0
+            }
+            let linLog = zAligned * 2.2
+            let linRGB = SIMD3<Float>(Float(pow(10.0, linLog.x)), Float(pow(10.0, linLog.y)), Float(pow(10.0, linLog.z)))
+            est.illuminantRGB = linRGB
+            est.cctKelvin = ColorConstancy.estimateCCTKelvin(fromLinearRGB: linRGB)
+            est.tintDuv = ColorConstancy.estimateDuv(fromLinearRGB: linRGB)
+            return est
+        }
+        return frame.image.map { ColorConstancy.estimate(image: $0, stats: frame.stats, semantic: frame.semantic) }
+            ?? ColorConstancy.estimate(from: frame.stats)
+    }
+
     private static func computeBalance(
         stats s: FrameStats, illum: ColorConstancy.IlluminantEstimate,
         physics: FilmPhysics.FilmPhysicsProfile, profile p: PrintProfile,
         sessionCast: SIMD3<Double>, sessionHiRes: SIMD3<Double>, sessionShRes: SIMD3<Double>,
-        sessionSize: Int, mood: MoodMode, effectiveGrey: Bool
+        sessionSize: Int, mood: MoodMode, effectiveGrey: Bool,
+        sbaLogDelta: SIMD3<Double> = .zero,
+        cleanCoolCast: Bool = false
     ) -> BalanceSeed {
         guard !effectiveGrey else { return BalanceSeed() }
-        // Session-pooled cast with lighting-shift relaxation
+        // Session-pooled cast with lighting-shift relaxation.
+        // For singletons (`sessionSize == 1`), apply confidence damping `k` AFTER converting back to
+        // preview space (`adaptedRoll + sbaLogDelta`) so neutral previews stay neutral in `.neutral`
+        // mode instead of undoing `(1 - k)` of SBA with zero peer frames.
+        let singletonConfDamp = 0.85 * (0.45 + 0.55 * illum.confidence)
         let blendedRawCast: SIMD3<Double>
         if sessionSize > 1 {
             let diff = max(abs(illum.logCastR - sessionCast.x), max(abs(illum.logCastG - sessionCast.y), abs(illum.logCastB - sessionCast.z)))
-            let relax = min(0.38, max(0.0, (diff - 0.025) * 3.0))
-            let poolW = min(0.84, max(0.28, 0.56 + (1.0 - illum.confidence) * 0.22 - relax * illum.confidence))
+            let relax = min(0.70, max(0.0, (diff - 0.018) * 14.0))
+            // Keep low-confidence subject-failure frames (`conf <= 0.30`) strongly pooled to the
+            // session while allowing genuinely confident lighting shifts to relax cleanly.
+            let confGate = min(1.0, max(0.0, (illum.confidence - 0.30) / 0.30))
+            let poolW = min(0.84, max(0.15, 0.56 + (1.0 - illum.confidence) * 0.22 - relax * confGate))
             blendedRawCast = sessionCast * poolW + illum.logCast * (1.0 - poolW)
         } else {
-            blendedRawCast = illum.logCast * (0.85 * (0.45 + 0.55 * illum.confidence))
+            blendedRawCast = illum.logCast
         }
 
         // Tungsten-stock (~3200K) protection
         var balCast = blendedRawCast
         if (mood == .natural || mood == .preserveMood), physics.isTungstenBalanced, blendedRawCast.x > blendedRawCast.z {
-            let linLog = blendedRawCast * 2.2
+            let linLog = (sessionSize > 1 ? blendedRawCast : blendedRawCast * singletonConfDamp) * 2.2
             let blendedCCT = ColorConstancy.estimateCCTKelvin(fromLinearRGB: SIMD3(Float(pow(10, linLog.x)), Float(pow(10, linLog.y)), Float(pow(10, linLog.z))))
             let effCCT = min(illum.cctKelvin, blendedCCT)
             let prox = 1.0 - min(max(abs(effCCT - (physics.recommendedCCTKelvin ?? 3200.0)) / 1600.0, 0.0), 1.0)
             let delta = (blendedRawCast.x - blendedRawCast.z) * 0.5 * (0.65 * prox)
             balCast = SIMD3(blendedRawCast.x - delta, blendedRawCast.y, blendedRawCast.z + delta)
         }
-        let adapted = ColorConstancy.applyMoodAdaptation(logCast: balCast, moodMode: mood)
+        var adaptedRoll = ColorConstancy.applyMoodAdaptation(logCast: balCast, moodMode: mood)
+        // In Modern `.natural` mode, preserve warm tungsten/golden-hour mood (`0.72`) while
+        // cleaning cool/cyan shade & UV casts more completely (`0.95`) so alpine scenes stay warm
+        // and natural rather than leaving 28% cyan-blue residual.
+        if cleanCoolCast, mood == .natural, balCast.x < balCast.z {
+            let cctBasis = SIMD3<Double>(1.0 / 2.0.squareRoot(), 0.0, -1.0 / 2.0.squareRoot())
+            let z = balCast - (balCast.x + balCast.y + balCast.z) / 3.0
+            let extraCCT = simd_dot(z, cctBasis) * (0.95 - mood.cctAdaptationFactor)
+            let adjusted = adaptedRoll + cctBasis * extraCCT
+            adaptedRoll = adjusted - (adjusted.x + adjusted.y + adjusted.z) / 3.0
+        }
+        // Preview pixels already have `+sbaLogDelta` baked in from unlocked per-frame SBA.
+        // Adding `+sbaLogDelta` maps the roll-space adaptation back into preview space so
+        // AutoGrade avoids SBA double-cooling and cancels spurious single-frame SBA swings.
+        let adaptedUnscaled = (mood == .exactMatch) ? adaptedRoll : (adaptedRoll + sbaLogDelta)
+        let adapted = sessionSize > 1 ? adaptedUnscaled : (adaptedUnscaled * singletonConfDamp)
 
         let warmth = (mood == .exactMatch || mood == .neutral) ? 0
             : 14 * p.warmth * mood.cctAdaptationFactor

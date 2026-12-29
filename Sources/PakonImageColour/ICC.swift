@@ -211,7 +211,7 @@ public enum ICC {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
         let s = min(max(saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
-        let cacheKey = "srgb_v9|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
+        let cacheKey = "srgb_v10|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -304,13 +304,23 @@ public enum ICC {
     private static let tableCacheLock = NSLock()
     private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
 
-    public static func adjustedTable(base: Table3D, inputProfileURL input: URL, saturation: Int32, tone: Tone) throws -> Table3D {
+    public static func adjustedTable(
+        base: Table3D,
+        inputProfileURL input: URL,
+        saturation: Int32,
+        tone: Tone,
+        tableIdentity: String? = nil,
+        isRpd: Bool? = nil
+    ) throws -> Table3D {
         let s = min(max(saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
         var steps: [String] = []
         if let tp = tone.profileFilename { steps.append(tp) }
         if s == 0 && steps.isEmpty { return base }
 
-        let cacheKey = "adj_v10|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
+        let profileName = input.lastPathComponent.lowercased()
+        let isRpdProfile = isRpd ?? (profileName == "rpd.pf" || profileName == "rpd_24.pf")
+        let identity = tableIdentity ?? "tok:\(base.cacheToken)"
+        let cacheKey = "adj_v11|\(identity)|\(isRpdProfile ? 1 : 0)|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
         tableCacheLock.lock()
         if let hit = adjustedTableCache.get(cacheKey) {
             tableCacheLock.unlock()
@@ -320,9 +330,7 @@ public enum ICC {
 
         let folder = input.deletingLastPathComponent()
         let links = try steps.map { try ICCLink.read(url: folder.appendingPathComponent($0)) }
-        let profileName = input.lastPathComponent.lowercased()
-        let isRpdProfile = (profileName == "rpd.pf" || profileName == "rpd_24.pf")
-        let src: ICCInput? = (!isRpdProfile || !links.isEmpty) ? try ICCInput.read(url: input) : nil
+        let src: ICCInput? = !isRpdProfile ? try ICCInput.read(url: input) : nil
         let n = base.n
         @inline(__always) func node(_ i: Int) -> Float {
             i == n - 1 ? 1.0 : Float(Double(i) * (1.0 / Double(n - 1)))

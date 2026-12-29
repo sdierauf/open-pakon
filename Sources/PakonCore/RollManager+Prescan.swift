@@ -29,6 +29,7 @@ extension RollManager {
         let userSetFilm = userModifiedFilm
         let userSetFmt = userModifiedFormat
         let userSetEngine = userModifiedEngine
+        let userSetPrintLut = userModifiedPrintLut
         let fallbackFilm = film
         let fallbackFmt = format
         let defaultIce = settingsController.settings.lastIce
@@ -125,6 +126,7 @@ extension RollManager {
                             userSetFilm: userSetFilm,
                             userSetFormat: userSetFmt,
                             userSetEngine: userSetEngine,
+                            userSetPrintLut: userSetPrintLut,
                             defaultIce: defaultIce,
                             applyEdits: savedEdits == nil
                         )

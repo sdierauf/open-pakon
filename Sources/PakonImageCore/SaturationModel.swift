@@ -124,8 +124,9 @@ public enum SaturationModel {
         let c = hypotf(lab.a, lab.b)
         guard c > 0.018 && c < 0.24 else { return 0.0 }
         // Oklab human skin tones (Fitzpatrick I–VI) center around ~46° (cos 46° = 0.6946584, sin 46° = 0.7193398).
+        // Smooth ±20° hue cone (cos 20° ≈ 0.94) keeps true skin protected while freeing red-orange and golden wood.
         let cosSim = (lab.a * 0.6946584 + lab.b * 0.7193398) / c
-        let wHue = smoothstepRange(0.90, 0.98, cosSim)
+        let wHue = smoothstepRange(0.94, 0.99, cosSim)
         let wC = smoothstepRange(0.018, 0.045, c) * (1.0 - smoothstepRange(0.16, 0.24, c))
         let wL = smoothstepRange(0.18, 0.34, lab.L) * (1.0 - smoothstepRange(0.88, 0.96, lab.L))
         return wHue * wC * wL

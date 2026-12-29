@@ -142,7 +142,10 @@ public enum RollSessionGraph {
                     guard !hard, d <= 1.25 else { return nil }
                     if !isGrey {
                         let mean = c.reduce(SIMD3<Double>.zero) { $0 + $1.illuminant.logCast } / Double(c.count)
-                        guard simd_length(node.illuminant.logCast - mean) <= 0.10 else { return nil }
+                        guard simd_length(node.illuminant.logCast - mean) <= 0.085 else { return nil }
+                        let medCCT = median(c.map(\.illuminant.cctKelvin))
+                        let cctRatio = max(node.illuminant.cctKelvin, medCCT) / max(min(node.illuminant.cctKelvin, medCCT), 100.0)
+                        guard cctRatio <= 1.38 else { return nil }
                     }
                     return (ci, d)
                 }.min { $0.1 < $1.1 }
@@ -158,16 +161,37 @@ public enum RollSessionGraph {
                             < simd_length($1.illuminant.logCast - medC) + 0.05 * abs($1.evShift - medEV)
                     } ?? c[0]
                 }
-                let initCI = Dictionary(uniqueKeysWithValues: clusters.enumerated().flatMap { ci, c in c.map { ($0.index, ci) } })
                 var refined = [[FrameNode]](repeating: [], count: centers.count)
+                var splitNodes: [FrameNode] = []
                 for node in ordered {
                     let best = centers.enumerated().compactMap { ci, ctr -> (Int, Double)? in
                         let (d, hard) = nodeDistance(node, ctr, isGrey: isGrey, provider: featureDistance)
                         return hard ? nil : (ci, d)
                     }.min { $0.1 < $1.1 }
-                    refined[best?.0 ?? initCI[node.index] ?? 0].append(node)
+                    if let (ci, _) = best {
+                        refined[ci].append(node)
+                    } else {
+                        splitNodes.append(node)
+                    }
                 }
-                clusters = refined.filter { !$0.isEmpty }
+                var splitClusters: [[FrameNode]] = []
+                for node in splitNodes {
+                    let best = splitClusters.enumerated().compactMap { ci, c -> (Int, Double)? in
+                        guard let seed = c.first else { return nil }
+                        let (d, hard) = nodeDistance(node, seed, isGrey: isGrey, provider: featureDistance)
+                        guard !hard, d <= 1.25 else { return nil }
+                        if !isGrey {
+                            let mean = c.reduce(SIMD3<Double>.zero) { $0 + $1.illuminant.logCast } / Double(c.count)
+                            guard simd_length(node.illuminant.logCast - mean) <= 0.085 else { return nil }
+                            let medCCT = median(c.map(\.illuminant.cctKelvin))
+                            let cctRatio = max(node.illuminant.cctKelvin, medCCT) / max(min(node.illuminant.cctKelvin, medCCT), 100.0)
+                            guard cctRatio <= 1.38 else { return nil }
+                        }
+                        return (ci, d)
+                    }.min { $0.1 < $1.1 }
+                    if let (ci, _) = best { splitClusters[ci].append(node) } else { splitClusters.append([node]) }
+                }
+                clusters = (refined + splitClusters).filter { !$0.isEmpty }
             }
         }
 

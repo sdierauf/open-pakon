@@ -30,6 +30,19 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
     public let imagesByIndex: [Int: ImageU8]
     public var gate: (@Sendable (Int) -> Void)?
     public var hasIR: Bool
+    private let stateLock = NSLock()
+    private var _recordedFilmISOs: [UInt32?] = []
+    private var _recordedPrintLuts: [PrintLutKind] = []
+    public var recordedFilmISOs: [UInt32?] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _recordedFilmISOs
+    }
+    public var recordedPrintLuts: [PrintLutKind] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _recordedPrintLuts
+    }
 
     public init(imagesByIndex: [Int: ImageU8] = [:], hasIR: Bool = false, gate: (@Sendable (Int) -> Void)? = nil) {
         self.imagesByIndex = imagesByIndex
@@ -38,6 +51,18 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
     }
 
     public func setColourLock(_ on: Bool) {}
+
+    public func setFilmISO(_ iso: UInt32?) {
+        stateLock.lock()
+        _recordedFilmISOs.append(iso)
+        stateLock.unlock()
+    }
+
+    public func setPrintLut(_ lut: PrintLutKind) {
+        stateLock.lock()
+        _recordedPrintLuts.append(lut)
+        stateLock.unlock()
+    }
 
     public func frameImageU8(
         index: Int,
