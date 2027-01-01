@@ -1,13 +1,13 @@
 import Foundation
 
-public struct FrontierPipelineParams: Equatable, Sendable {
-    public var feMatrix: [Double]
-    public var feGain: [Double]
-    public var resA: [Double]
-    public var resB: [Double]
-    public var postMatrix: [Double]
+package struct FrontierPipelineParams: Equatable, Sendable {
+    package var feMatrix: [Double]
+    package var feGain: [Double]
+    package var resA: [Double]
+    package var resB: [Double]
+    package var postMatrix: [Double]
 
-    public init(feMatrix: [Double], feGain: [Double], resA: [Double], resB: [Double], postMatrix: [Double]) {
+    package init(feMatrix: [Double], feGain: [Double], resA: [Double], resB: [Double], postMatrix: [Double]) {
         self.feMatrix = feMatrix
         self.feGain = feGain
         self.resA = resA
@@ -16,9 +16,9 @@ public struct FrontierPipelineParams: Equatable, Sendable {
     }
 }
 
-public enum FrontierFit {
-    public static let nx: Int = 24
-    public static let eye: [Double] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
+package enum FrontierFit {
+    package static let nx: Int = 24
+    package static let eye: [Double] = [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
 
     private static func need(_ x: [Double], _ n: Int, _ what: String) throws {
         if x.count < n {
@@ -37,17 +37,17 @@ public enum FrontierFit {
         return m
     }
 
-    public static func feParams(_ x: [Double]) throws -> (matrix: [Double], gain: [Double]) {
+    package static func feParams(_ x: [Double]) throws -> (matrix: [Double], gain: [Double]) {
         try need(x, 9, "fe_params")
         return (rowsOne([x[3], x[4], x[5], x[6], x[7], x[8]]), [x[0], x[1], x[2]])
     }
 
-    public static func postMatrix(_ x: [Double]) throws -> [Double] {
+    package static func postMatrix(_ x: [Double]) throws -> [Double] {
         try need(x, 20, "post_matrix")
         return rowsOne([x[14], x[15], x[16], x[17], x[18], x[19]])
     }
 
-    public static func pipelineParams(_ x: [Double]) throws -> FrontierPipelineParams {
+    package static func pipelineParams(_ x: [Double]) throws -> FrontierPipelineParams {
         let (fm, fg) = try feParams(x)
         try need(x, 14, "pipeline_params")
         return FrontierPipelineParams(
@@ -59,11 +59,11 @@ public enum FrontierFit {
         )
     }
 
-    public static func isclose(_ a: Double, _ b: Double) -> Bool {
+    package static func isclose(_ a: Double, _ b: Double) -> Bool {
         abs(a - b) <= 1e-8 + 1e-5 * abs(b) || a == b
     }
 
-    public static func allclose(_ a: [Double], _ b: [Double]) -> Bool {
+    package static func allclose(_ a: [Double], _ b: [Double]) -> Bool {
         guard a.count == b.count else { return false }
         for i in 0..<a.count {
             if !isclose(a[i], b[i]) {
@@ -73,7 +73,7 @@ public enum FrontierFit {
         return true
     }
 
-    public static func renderFit(_ x: [Double]) throws -> (
+    package static func renderFit(_ x: [Double]) throws -> (
         res: [(Double, Double)],
         x23: Double,
         fe: (matrix: [Double], gain: [Double])?,

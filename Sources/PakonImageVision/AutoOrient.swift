@@ -18,10 +18,10 @@ public struct AutoOrientSuggestion: Codable, Equatable, Hashable, Sendable {
 
 /// Evaluates `0 / 90 / 180 / 270°` CW candidate rotations using Vision faces/text/horizon
 /// plus a deterministic pixel sky-over-ground and vertical luminance gradient heuristic.
-public enum AutoOrientDetector {
+package enum AutoOrientDetector {
     /// Rotates an `ImageU8` clockwise by `quarterTurnsCW * 90°`.
     /// Note: `ImageTransform.rot90U8(..., k: 1)` is 90° CCW, so CW uses `posMod(-k, 4)`.
-    public static func rotateClockwise(_ image: ImageU8, quarterTurnsCW: Int) -> ImageU8 {
+    package static func rotateClockwise(_ image: ImageU8, quarterTurnsCW: Int) -> ImageU8 {
         let turnsCW = posMod(quarterTurnsCW, 4)
         guard turnsCW != 0 else { return image }
         return ImageTransform.rot90U8(image, k: posMod(4 - turnsCW, 4))
@@ -29,7 +29,7 @@ public enum AutoOrientDetector {
 
     /// Full 4-way candidate evaluation combining Vision face uprightness, horizontal text,
     /// horizon alignment, and pixel sky-over-ground / gradient heuristics.
-    public static func detect(image: ImageU8, maxWorkingDimension: Int = 512) async -> AutoOrientSuggestion {
+    package static func detect(image: ImageU8, maxWorkingDimension: Int = 512) async -> AutoOrientSuggestion {
         guard image.rows > 0, image.cols > 0, image.channels > 0,
               image.data.count >= image.rows * image.cols * image.channels else {
             return AutoOrientSuggestion(quarterTurnsCW: 0, confidence: 0.0, reason: "Empty image")

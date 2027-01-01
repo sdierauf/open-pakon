@@ -1,8 +1,8 @@
 import Foundation
 
-public enum FrontierPivot {
+package enum FrontierPivot {
     /// NumPy's `pairwise_sum` over `n` values provided by `get(i)`.
-    public static func pairwiseSum(_ get: (Int) -> Double, lo: Int, n: Int) -> Double {
+    package static func pairwiseSum(_ get: (Int) -> Double, lo: Int, n: Int) -> Double {
         pairwise(get, lo: lo, n: n)
     }
 
@@ -49,7 +49,7 @@ public enum FrontierPivot {
     }
 
     /// Mean of the middle 60% of `post` (`h * w * 3` UInt16), per channel.
-    public static func pivot(post: [UInt16], h: Int, w: Int) throws -> [Double] {
+    package static func pivot(post: [UInt16], h: Int, w: Int) throws -> [Double] {
         guard h >= 0, w >= 0, post.count == h * w * 3 else {
             throw FrontierError.invalidDimensions("pivot: post must be \(h)x\(w)x3, got \(post.count) values")
         }
@@ -78,7 +78,7 @@ public enum FrontierPivot {
     }
 
     /// Mean of the middle 60% of `post` (`h * w * 3` Float), sequential f64 accumulation along axis 0.
-    public static func pivotF32(post: [Float], h: Int, w: Int) throws -> [Double] {
+    package static func pivotF32(post: [Float], h: Int, w: Int) throws -> [Double] {
         guard h >= 0, w >= 0, post.count == h * w * 3 else {
             throw FrontierError.invalidDimensions("pivot_f32: post must be \(h)x\(w)x3, got \(post.count) values")
         }

@@ -1,19 +1,19 @@
 import Foundation
 import PakonSidecar
 
-public struct FlatJson: Codable, Equatable {
-    public var line_px: Int
-    public var px0: Int
-    public var black_px: Int
-    public var dark: [[Double]]
-    public var bright: [[Double]]
-    public var film: String?
-    public var duties: [Double]?
-    public var scan_duties: [Double]?
-    public var row_samples: Int?
-    public var ir_lane: Bool?
+package struct FlatJson: Codable, Equatable {
+    package var line_px: Int
+    package var px0: Int
+    package var black_px: Int
+    package var dark: [[Double]]
+    package var bright: [[Double]]
+    package var film: String?
+    package var duties: [Double]?
+    package var scan_duties: [Double]?
+    package var row_samples: Int?
+    package var ir_lane: Bool?
 
-    public init(
+    package init(
         line_px: Int,
         px0: Int,
         black_px: Int,
@@ -37,27 +37,27 @@ public struct FlatJson: Codable, Equatable {
         self.ir_lane = ir_lane
     }
 
-    public static func read(url: URL) throws -> FlatJson {
+    package static func read(url: URL) throws -> FlatJson {
         let data = try Data(contentsOf: url)
         return try JSONDecoder().decode(FlatJson.self, from: data)
     }
 
-    public static func from(sidecarValue v: Any) throws -> FlatJson {
+    package static func from(sidecarValue v: Any) throws -> FlatJson {
         let data = try JSONSerialization.data(withJSONObject: v, options: [])
         return try JSONDecoder().decode(FlatJson.self, from: data)
     }
 }
 
-public struct FlatField: Equatable {
-    public let width: Int
+package struct FlatField: Equatable {
+    package let width: Int
     /// (width * 3) dark offsets: `dark[x * 3 + c]`
-    public let dark: [Float]
+    package let dark: [Float]
     /// (width * 3) gains: `gain[x * 3 + c]`
-    public let gain: [Float]
+    package let gain: [Float]
     /// (width * 3) precomputed fused bias: `rawBlack + 0.5 - dark[i] * gain[i]`
-    public let bias: [Float]
+    package let bias: [Float]
 
-    public init(width: Int, dark: [Float], gain: [Float]) {
+    package init(width: Int, dark: [Float], gain: [Float]) {
         self.width = width
         self.dark = dark
         self.gain = gain
@@ -71,8 +71,8 @@ public struct FlatField: Equatable {
     }
 }
 
-public enum Flat {
-    public static func ownFlat(_ raw: URL) -> Result<FlatJson, Error>? {
+package enum Flat {
+    package static func ownFlat(_ raw: URL) -> Result<FlatJson, Error>? {
         guard let v = Sidecar.get(raw, section: .flat) else { return nil }
         do {
             return .success(try FlatJson.from(sidecarValue: v))
@@ -81,7 +81,7 @@ public enum Flat {
         }
     }
 
-    public static func findFlatField(raw: URL, sidecarFlat: Result<FlatJson, Error>?, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
+    package static func findFlatField(raw: URL, sidecarFlat: Result<FlatJson, Error>?, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
         switch sidecarFlat {
         case .some(.success(let f)):
             return (Sidecar.path(for: raw), f)
@@ -102,11 +102,11 @@ public enum Flat {
         return nil
     }
 
-    public static func findFlatField(raw: URL, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
+    package static func findFlatField(raw: URL, eepromDir: URL?, width: Int?) -> (URL, FlatJson)? {
         findFlatField(raw: raw, sidecarFlat: ownFlat(raw), eepromDir: eepromDir, width: width)
     }
 
-    public static func irGainAndBias(width w: Int, flat: FlatJson, metering: Double, caller: String) throws -> (gain: [Float], bias: [Float]) {
+    package static func irGainAndBias(width w: Int, flat: FlatJson, metering: Double, caller: String) throws -> (gain: [Float], bias: [Float]) {
         let rowSamples = 4 * w
         guard (flat.row_samples ?? rowSamples) == rowSamples, (flat.ir_lane ?? true) else {
             throw PakonImageError.message("\(caller): the raw has no IR lane (scanned with IR off?)")
@@ -140,7 +140,7 @@ public enum Flat {
         return (gain, bias)
     }
 
-    public static func flatRowLayout(_ raw: URL) -> (Int, Bool)? {
+    package static func flatRowLayout(_ raw: URL) -> (Int, Bool)? {
         guard case .some(.success(let f)) = ownFlat(raw), let rs = f.row_samples else {
             return nil
         }
@@ -151,7 +151,7 @@ public enum Flat {
         v.isEmpty ? 0.0 : v.reduce(0.0, +) / Double(v.count)
     }
 
-    public static func loadFlatField(_ ff: FlatJson, width: Int) throws -> FlatField {
+    package static func loadFlatField(_ ff: FlatJson, width: Int) throws -> FlatField {
         let lp = ff.line_px
         let px0 = ff.px0
         let nb = ff.black_px
@@ -196,7 +196,7 @@ public enum Flat {
         return FlatField(width: width, dark: dark, gain: gain)
     }
 
-    public static func applyFlatField(_ rgb: inout ImageU16, flat: FlatField) {
+    package static func applyFlatField(_ rgb: inout ImageU16, flat: FlatField) {
         precondition(rgb.cols == flat.width, "flat field width \(flat.width) != image width \(rgb.cols)")
         precondition(rgb.channels == 3, "expected 3 channels, got \(rgb.channels)")
         let cols = rgb.cols

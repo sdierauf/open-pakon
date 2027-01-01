@@ -1,18 +1,18 @@
 import Foundation
 
 /// The face detector's input (`detector_input.rs`).
-public enum FrontierDetectorInput {
-    public static let short: Int64 = 384
-    public static let cubicA: Double = -0.75
+package enum FrontierDetectorInput {
+    package static let short: Int64 = 384
+    package static let cubicA: Double = -0.75
 
-    public struct Nodes: Equatable, Sendable {
-        public var nodes: [[FrontierPyramid.Grey]]
-        public var rgb: [UInt8]
-        public var oh: Int
-        public var ow: Int
-        public var y: FrontierPyramid.Grey
+    package struct Nodes: Equatable, Sendable {
+        package var nodes: [[FrontierPyramid.Grey]]
+        package var rgb: [UInt8]
+        package var oh: Int
+        package var ow: Int
+        package var y: FrontierPyramid.Grey
 
-        public init(nodes: [[FrontierPyramid.Grey]], rgb: [UInt8], oh: Int, ow: Int, y: FrontierPyramid.Grey) {
+        package init(nodes: [[FrontierPyramid.Grey]], rgb: [UInt8], oh: Int, ow: Int, y: FrontierPyramid.Grey) {
             self.nodes = nodes
             self.rgb = rgb
             self.oh = oh
@@ -22,7 +22,7 @@ public enum FrontierDetectorInput {
     }
 
     /// `detector_input.kernel_lut()`: 16384 values (4096 on [0, 1), 4096 on [1, 2), 8192 zeros)
-    public static func kernelLut() -> [Double] {
+    package static func kernelLut() -> [Double] {
         let a = cubicA
         var v = [Double](repeating: 0.0, count: 16384)
         for k in 0..<4096 {
@@ -44,7 +44,7 @@ public enum FrontierDetectorInput {
     }
 
     /// `detector_input.resize_tables(n, sc) -> (Q10 weights flat (n * 4), source index (n))` as `Int16`
-    public static func resizeTables(n: Int, sc: Double) throws -> (weights: [Int16], indices: [Int16]) {
+    package static func resizeTables(n: Int, sc: Double) throws -> (weights: [Int16], indices: [Int16]) {
         guard n >= 0 else {
             throw FrontierError.invalidDimensions("negative resize table length \(n)")
         }
@@ -88,7 +88,7 @@ public enum FrontierDetectorInput {
     }
 
     /// `detector_input.working_size(h, w) -> (outh, outw, scale)`
-    public static func workingSize(h: Int, w: Int) throws -> (oh: Int, ow: Int, scale: Double) {
+    package static func workingSize(h: Int, w: Int) throws -> (oh: Int, ow: Int, scale: Double) {
         let sh = min(h, w)
         guard sh > 0 else {
             throw FrontierError.invalidDimensions("empty image")
@@ -118,7 +118,7 @@ public enum FrontierDetectorInput {
     }
 
     /// `detector_input.nodes_from_img8(img8 (h, w, 3) u8)`
-    public static func nodesFromImg8(img8: [UInt8], w: Int, h: Int) throws -> Nodes {
+    package static func nodesFromImg8(img8: [UInt8], w: Int, h: Int) throws -> Nodes {
         let (oh, ow, sc) = try workingSize(h: h, w: w)
         let (wt, ix) = try resizeTables(n: max(oh, ow), sc: sc)
         let rgb = try FrontierPyramid.resizeRgb(src: img8, w: w, h: h, wt: wt, idx: ix, outw: ow, outh: oh)

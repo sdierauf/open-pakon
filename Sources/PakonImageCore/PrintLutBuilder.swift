@@ -5,7 +5,7 @@ import PakonImageContracts
 /// Deterministically builds the `Modern` (open lower-midtone, concave soft-shoulder, skin-safe
 /// warm-separation) 52^3 RPD->sRGB `Table3D` from a bundled OEM base RPD table (`rpd.srgb52.u8`
 /// or `rpd_24.srgb52.u8`), and computes exact per-table highlight clip knees for `ClosedLoopSolver`.
-public enum PrintLutBuilder {
+package enum PrintLutBuilder {
     /// Fritsch-Carlson monotone cubic Hermite spline (PCHIP) over RPD `[0, 4095] -> [0, 4095]`.
     private struct MonotoneSpline {
         let xs: [Double]
@@ -104,7 +104,7 @@ public enum PrintLutBuilder {
     ///    paired with skin-safe warm clarity and airy `248°` alpine-blue luminosity lift clamped via
     ///    exact closed-form convex ray intersection in linear sRGB `[0, 1]^3` (zero bisection traps,
     ///    zero gamut-wall pull-inward, and zero boundary cliffs).
-    public static func buildModernTable(from base: Table3D) -> Table3D {
+    package static func buildModernTable(from base: Table3D) -> Table3D {
         let n = base.n
         guard n >= 2 else { return base }
 
@@ -289,7 +289,7 @@ public enum PrintLutBuilder {
 
     /// Computes the highlight clip knee (in RPD units `[0, 4095]`) where `table`'s neutral diagonal
     /// first reaches sRGB `>= 0.992`. Returns `~2207` for Kodak `rpd.srgb52.u8` and `~2703` for Modern.
-    public static func rpdClipKnee(for table: Table3D) -> Float {
+    package static func rpdClipKnee(for table: Table3D) -> Float {
         let steps = 256
         for k in 0...steps {
             let t = Float(k) / Float(steps)

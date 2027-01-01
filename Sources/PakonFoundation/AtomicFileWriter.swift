@@ -7,10 +7,10 @@ import Glibc
 
 /// Atomic temp-file-and-rename writer using PID+UUID unique temporary paths so concurrent
 /// writers never corrupt each other's staging file.
-public enum AtomicFileWriter {
+package enum AtomicFileWriter {
     /// Flushes a file descriptor's data and metadata to stable storage.
     /// On Darwin, prefers `F_FULLFSYNC` and falls back to `fsync` if unsupported.
-    public static func fsyncFileDescriptor(_ fd: Int32) {
+    package static func fsyncFileDescriptor(_ fd: Int32) {
         #if canImport(Darwin)
         if fcntl(fd, F_FULLFSYNC) == -1 {
             _ = Darwin.fsync(fd)
@@ -21,7 +21,7 @@ public enum AtomicFileWriter {
     }
 
     /// Flushes a directory's entries to stable storage so renames persist across crashes.
-    public static func fsyncDirectory(_ dir: URL) {
+    package static func fsyncDirectory(_ dir: URL) {
         let fd = open(dir.path, O_RDONLY | O_DIRECTORY)
         if fd >= 0 {
             defer { close(fd) }
@@ -29,7 +29,7 @@ public enum AtomicFileWriter {
         }
     }
 
-    public static func write(
+    package static func write(
         _ data: Data,
         to destination: URL,
         createParentDirectory: Bool = true,

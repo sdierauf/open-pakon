@@ -1,20 +1,20 @@
 import Foundation
 import PakonImageCore
 
-public struct PSI24Tables: Sendable {
-    public let cmm: Table3D
-    public let cmmLin: Table3D
-    public let cmm8: Table3D
-    public let cmm8Lin: Table3D
+package struct PSI24Tables: Sendable {
+    package let cmm: Table3D
+    package let cmmLin: Table3D
+    package let cmm8: Table3D
+    package let cmm8Lin: Table3D
     internal let cliffBits: [UInt8]
 }
 
-public enum PSI24 {
-    public static let gammaCap: Double = 2.0
-    public static let contrastPivotSrgb: Float = 118.0
+package enum PSI24 {
+    package static let gammaCap: Double = 2.0
+    package static let contrastPivotSrgb: Float = 118.0
     private static let cliffSkip: Float = 0.5
 
-    public static let tables: PSI24Tables = {
+    package static let tables: PSI24Tables = {
         do {
             let u16Bytes = try PakonImageResources.loadData("cmm65.u16")
             let u8Bytes = try PakonImageResources.loadData("cmm65_u8.u8")
@@ -202,7 +202,7 @@ public enum PSI24 {
     }
 
     @inline(__always)
-    public static func cmmFloat(_ rpd: (Float, Float, Float), cliff: Bool = true) -> (Float, Float, Float) {
+    package static func cmmFloat(_ rpd: (Float, Float, Float), cliff: Bool = true) -> (Float, Float, Float) {
         let t = tables
         let tt = makeTetra65(rpd.0, rpd.1, rpd.2)
         var s = t.cmm.data4.withUnsafeBufferPointer { evalTable4(tt, $0.baseAddress!) }
@@ -222,7 +222,7 @@ public enum PSI24 {
     }
 
     @inline(__always)
-    public static func cmm8Float(_ rpd: (Float, Float, Float), cliff: Bool = true) -> (Float, Float, Float) {
+    package static func cmm8Float(_ rpd: (Float, Float, Float), cliff: Bool = true) -> (Float, Float, Float) {
         let t = tables
         let tt = makeTetra65(rpd.0, rpd.1, rpd.2)
         var s = t.cmm8.data4.withUnsafeBufferPointer { evalTable4(tt, $0.baseAddress!) }
@@ -246,7 +246,7 @@ public enum PSI24 {
         UInt16(min(max(v * 255.0 + 0.5, 0.0), 255.0)) << 4
     }
 
-    public static func preEbpPlanes(
+    package static func preEbpPlanes(
         rpd: [Float],
         width w: Int,
         height h: Int,
@@ -395,11 +395,11 @@ public enum PSI24 {
         return (q, f)
     }
 
-    public static func preEbp(rpd: [Float], width w: Int, height h: Int) -> EbpPlanes {
+    package static func preEbp(rpd: [Float], width w: Int, height h: Int) -> EbpPlanes {
         preEbpPlanes(rpd: rpd, width: w, height: h, q8On: true, fOn: false).0!
     }
 
-    public static func render(rpd: [Float], width w: Int, height h: Int, gamma: EbpGamma) -> (ImageU16, Double) {
+    package static func render(rpd: [Float], width w: Int, height h: Int, gamma: EbpGamma) -> (ImageU16, Double) {
         var pl = preEbp(rpd: rpd, width: w, height: h)
         let used = w > 0 && h > 0 ? EBP.enhancedBlackPrinting(&pl, gamma: gamma).1 : 1.0
         var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
@@ -417,17 +417,17 @@ public enum PSI24 {
         return (out, used)
     }
 
-    public static func hqDecisions(rpd: [Float], width w: Int, height h: Int, gamma: EbpGamma) -> HqParams {
+    package static func hqDecisions(rpd: [Float], width w: Int, height h: Int, gamma: EbpGamma) -> HqParams {
         var q = preEbp(rpd: rpd, width: w, height: h)
         return EBP.hqParamsFast(&q, gamma: gamma)
     }
 
-    public static func hqDecisionsShifted(base: [Float], width w: Int, height h: Int, off: (Float, Float, Float)?, gamma: EbpGamma) -> HqParams {
+    package static func hqDecisionsShifted(base: [Float], width w: Int, height h: Int, off: (Float, Float, Float)?, gamma: EbpGamma) -> HqParams {
         var q = preEbpPlanes(rpd: base, width: w, height: h, off: off, q8On: true, fOn: false).0!
         return EBP.hqParamsFast(&q, gamma: gamma)
     }
 
-    public static func renderHqGiven(rpd: [Float], width w: Int, height h: Int, params: HqParams, opts: HqOptions = HqOptions()) -> ImageU16 {
+    package static func renderHqGiven(rpd: [Float], width w: Int, height h: Int, params: HqParams, opts: HqOptions = HqOptions()) -> ImageU16 {
         var out = ImageU16(uninitializedRows: h, cols: w, channels: 3)
         if w == 0 || h == 0 { return out }
         var f = preEbpPlanes(rpd: rpd, width: w, height: h, q8On: false, fOn: true).1!
@@ -446,7 +446,7 @@ public enum PSI24 {
         return out
     }
 
-    public static func renderHq(rpd: [Float], width w: Int, height h: Int, gamma: EbpGamma, opts: HqOptions = HqOptions()) -> (ImageU16, Double) {
+    package static func renderHq(rpd: [Float], width w: Int, height h: Int, gamma: EbpGamma, opts: HqOptions = HqOptions()) -> (ImageU16, Double) {
         if w == 0 || h == 0 { return (ImageU16(rows: h, cols: w, channels: 3), 1.0) }
         let (qOpt, fOpt) = preEbpPlanes(rpd: rpd, width: w, height: h, q8On: true, fOn: true)
         var q = qOpt!
@@ -469,7 +469,7 @@ public enum PSI24 {
     }
 
     @inline(__always)
-    public static func contrastCurve(_ v: Float, contrast c: Int32) -> Float {
+    package static func contrastCurve(_ v: Float, contrast c: Int32) -> Float {
         let k = max(1.0 + Float(c) / 1000.0, 0.05)
         let p = contrastPivotSrgb
         let vc = min(max(v, 0.0), 255.0)
@@ -480,7 +480,7 @@ public enum PSI24 {
         }
     }
 
-    public static func applyContrast(_ img: inout ImageU16, contrast c: Int32) {
+    package static func applyContrast(_ img: inout ImageU16, contrast c: Int32) {
         if c == 0 { return }
         let lut: [UInt16] = (0...65535).map { v in
             UInt16(min(max(contrastCurve(Float(v) / 257.0, contrast: c) * 257.0 + 0.5, 0.0), 65535.0))

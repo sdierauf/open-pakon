@@ -70,14 +70,14 @@ public struct TapSegmentResult: Codable, Equatable, Sendable {
 /// 1. macOS 27 `GenerateIterativeSegmentationRequest` — ONLY when `await req.assetStatus == .ready`.
 /// 2. `GenerateForegroundInstanceMaskRequest` — exact instance ID lookup in `allInstancesMask`.
 /// 3. Deterministic bilateral Oklab region growing fallback (fast, zero external assets).
-public enum VisionTapSegmenter {
-    public static let defaultMaskSize: Int = 64
+package enum VisionTapSegmenter {
+    package static let defaultMaskSize: Int = 64
 
     /// Queries whether macOS 27's downloadable iterative segmentation asset is ready locally.
     /// Never triggers a network download.
     ///
     /// // INTEGRATION_HOOK: UI may inspect this before offering an explicit download prompt.
-    public static var isIterativeSegmentationAssetReady: Bool {
+    package static var isIterativeSegmentationAssetReady: Bool {
         get async {
             let req = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5))
             if case .ready = await req.assetStatus {
@@ -88,7 +88,7 @@ public enum VisionTapSegmenter {
     }
 
     /// Segments the region around normalized top-left point `normalizedPoint` in `[0, 1]^2`.
-    public static func segment(
+    package static func segment(
         image: ImageU8,
         normalizedPoint: CGPoint,
         includedPoints: [CGPoint] = [],
@@ -108,7 +108,7 @@ public enum VisionTapSegmenter {
     }
 
     /// Segments the region around normalized top-left point `(x, y)` in `[0, 1]^2`.
-    public static func segment(
+    package static func segment(
         image: ImageU8,
         atX x: Double,
         y: Double,

@@ -46,7 +46,7 @@ extension ICE {
         return out
     }
 
-    public static func computeGate(red: PlaneF32, ir: PlaneF32, params p: IceParams) -> PlaneF32 {
+    package static func computeGate(red: PlaneF32, ir: PlaneF32, params p: IceParams) -> PlaneF32 {
         let c = Float(p.c), den = Float(1.0 - p.c), th = Float(p.theta)
         var out = PlaneF32(rows: red.rows, cols: red.cols)
         out.data.withUnsafeMutableBufferPointer { dst in
@@ -61,7 +61,7 @@ extension ICE {
         return out
     }
 
-    public static func computeConfidence(g: PlaneF32, params p: IceParams) -> PlaneF32 {
+    package static func computeConfidence(g: PlaneF32, params p: IceParams) -> PlaneF32 {
         let m: PlaneF32
         if p.min3 {
             let l = shiftCols(g, -1), r = shiftCols(g, 1)
@@ -97,11 +97,11 @@ extension ICE {
 
     /// Outer frame-border margin width/height (3% of dimension, minimum 8 px).
     /// Track B3 mirrors this exact formula in `MetalShaders.swift` (`iceDecideMaskKernel`).
-    public static func borderMargin(size: Int) -> Int {
+    package static func borderMargin(size: Int) -> Int {
         max(8, size * 3 / 100)
     }
 
-    public static func decideMask(g: PlaneF32, wPlane: PlaneF32, params p: IceParams) -> [Bool] {
+    package static func decideMask(g: PlaneF32, wPlane: PlaneF32, params p: IceParams) -> [Bool] {
         let h = g.rows, w = g.cols
         let phi = Float(p.phi)
         let dark = g.data.map { $0 < phi }
@@ -127,7 +127,7 @@ extension ICE {
         return out
     }
 
-    public static func octagonSum(_ a: PlaneF32, spans: [(Int, Int, Int)]) -> PlaneF32 {
+    package static func octagonSum(_ a: PlaneF32, spans: [(Int, Int, Int)]) -> PlaneF32 {
         let h = a.rows, w = a.cols
         if h == 0 || w == 0 || spans.isEmpty { return PlaneF32(rows: h, cols: w) }
         let pad = max(spans.map { max(-$0.1, $0.2) }.max() ?? 0, 0)
@@ -165,7 +165,7 @@ extension ICE {
         return PlaneF32(rows: h, cols: w, data: accOut.map(Float.init))
     }
 
-    public static func tentSum(_ a: PlaneF32) -> PlaneF32 {
+    package static func tentSum(_ a: PlaneF32) -> PlaneF32 {
         let h = a.rows, w = a.cols
         if h == 0 || w == 0 { return PlaneF32(rows: h, cols: w) }
         var tmp = [Float](repeating: 0, count: h * w)
@@ -381,7 +381,7 @@ extension ICE {
         return Float(vSum / wSum)
     }
 
-    public static func cleanCPU(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float], isSlide: Bool = false) -> (ImageF32, [Bool]) {
+    package static func cleanCPU(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float], isSlide: Bool = false) -> (ImageF32, [Bool]) {
         let h = ir.rows, w = ir.cols
         var out = rgb
         var done = [Bool](repeating: false, count: w * h)
@@ -560,7 +560,7 @@ extension ICE {
         }
     }
 
-    public static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true, needMask: Bool = true, isSlide: Bool = false) -> (ImageU16, [Bool]) {
+    package static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true, needMask: Bool = true, isSlide: Bool = false) -> (ImageU16, [Bool]) {
         let w = raw.cols
         let tail = irTailFactor(ir)
         let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
@@ -654,7 +654,7 @@ extension ICE {
         }
     }
 
-    public static func irPlane(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples lw: Int, marker: Int, flat: FlatJson, rows: Int, metering: Double) throws -> PlaneF32 {
+    package static func irPlane(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples lw: Int, marker: Int, flat: FlatJson, rows: Int, metering: Double) throws -> PlaneF32 {
         let w = lw / 4
         guard lines > 0, w > 0 else { throw PakonImageError.message("ir_plane: empty image") }
         let gain = try irGain(width: w, flat: flat, metering: metering, caller: "ir_plane")
@@ -673,7 +673,7 @@ extension ICE {
         return out
     }
 
-    public static func irPlaneOffsets(rawBytes: UnsafeRawBufferPointer, offsets: [Int], width: Int, flat: FlatJson, rows: Int, metering: Double) throws -> PlaneF32 {
+    package static func irPlaneOffsets(rawBytes: UnsafeRawBufferPointer, offsets: [Int], width: Int, flat: FlatJson, rows: Int, metering: Double) throws -> PlaneF32 {
         let n = offsets.count
         guard n > 0, width > 0 else { throw PakonImageError.message("ir_plane_offsets: empty image") }
         let gain = try irGain(width: width, flat: flat, metering: metering, caller: "ir_plane_offsets")
@@ -698,7 +698,7 @@ extension ICE {
         return out
     }
 
-    public static func irNoiseFactor(flat: FlatJson, width: Int) -> [Float] {
+    package static func irNoiseFactor(flat: FlatJson, width: Int) -> [Float] {
         guard width > 0, flat.bright.count > 3 else { return [Float](repeating: 1.0, count: width) }
         let bright = flat.bright[3]
         let end = flat.px0 + width
@@ -756,7 +756,7 @@ extension ICE {
         return out
     }
 
-    public static func irTailFactor(_ ir: PlaneU16) -> [Float] {
+    package static func irTailFactor(_ ir: PlaneU16) -> [Float] {
         let winSize = 15
         let h = ir.rows, w = ir.cols
         if h < 50 || w < 4 * winSize {
@@ -842,7 +842,7 @@ extension ICE {
         return irTailSmooth(tail, winSize: winSize)
     }
 
-    public static func irTailFactor(_ ir: PlaneF32) -> [Float] {
+    package static func irTailFactor(_ ir: PlaneF32) -> [Float] {
         let winSize = 15
         let h = ir.rows, w = ir.cols
         if h < 50 || w < 4 * winSize {
@@ -899,7 +899,7 @@ extension ICE {
         return irTailSmooth(tail, winSize: winSize)
     }
 
-    public static func irToU16(_ ir: PlaneF32) -> PlaneU16 {
+    package static func irToU16(_ ir: PlaneF32) -> PlaneU16 {
         PlaneU16(rows: ir.rows, cols: ir.cols, data: ir.data.map { UInt16(min(max($0 + 0.5, 0), 65535)) })
     }
 }

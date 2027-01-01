@@ -4,7 +4,7 @@ import PakonImageCore
 import PakonImageMetal
 
 extension MetalEngine {
-    public func applyEbpGainGamma(f: inout EbpFPlanes, params p: HqParams, lossModel: Bool) -> Bool {
+    package func applyEbpGainGamma(f: inout EbpFPlanes, params p: HqParams, lossModel: Bool) -> Bool {
         let count = f.w * f.h
         guard let ebpGainGammaPSO = pso("ebpGainGammaKernel"),
               f.w > 0, f.h > 0, f.p.count == 3,

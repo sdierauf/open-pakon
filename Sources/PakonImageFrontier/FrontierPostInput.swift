@@ -1,8 +1,8 @@
 import Foundation
 
-public enum FrontierPostInput {
+package enum FrontierPostInput {
     /// NegaInput.prf on 12-bit codes: `x` (`n*3` UInt16), `k` (9 Int64 row-major), `gain` (3 Double).
-    public static func postInput(x: [UInt16], k: [Int64], gain: [Double]) throws -> [UInt16] {
+    package static func postInput(x: [UInt16], k: [Int64], gain: [Double]) throws -> [UInt16] {
         guard x.count % 3 == 0 else {
             throw FrontierError.invalidDimensions("post_input: x must be n*3, got \(x.count) values")
         }

@@ -1,14 +1,14 @@
 import Foundation
 import PakonImageCore
 
-public enum Framing {
+package enum Framing {
     private static let geometries: [(Int, (Int, Int, Int))] = [
         (2000, (8, 3000, 3206)),
         (1500, (6, 2250, 2405)),
         (1000, (4, 1500, 1603)),
     ]
 
-    public static func geometry(width: Int, format: FrameFormat) -> (block: Int, length: Int, pitch: Int) {
+    package static func geometry(width: Int, format: FrameFormat) -> (block: Int, length: Int, pitch: Int) {
         let best = geometries.min(by: { abs($0.0 - width) < abs($1.0 - width) })!.1
         let (kl, kp) = format.fractions
         return (
@@ -119,7 +119,7 @@ public enum Framing {
         return out
     }
 
-    public static func rowMeanBin<S: RibbonU16Source>(source: S, row: Int, positive: Bool) -> Int {
+    package static func rowMeanBin<S: RibbonU16Source>(source: S, row: Int, positive: Bool) -> Int {
         guard row >= 0, row < source.rows else { return positive ? 0 : 255 }
         let rowCount = source.cols * source.channels
         guard rowCount > 0 else { return positive ? 0 : 255 }
@@ -132,16 +132,16 @@ public enum Framing {
         }
     }
 
-    public static func rowMeanBin(ribbon: ImageU16, row: Int, positive: Bool) -> Int {
+    package static func rowMeanBin(ribbon: ImageU16, row: Int, positive: Bool) -> Int {
         rowMeanBin(source: ribbon, row: row, positive: positive)
     }
 
-    public static func rowMeanBin(mapped: NpyArray, row: Int, positive: Bool) -> Int {
+    package static func rowMeanBin(mapped: NpyArray, row: Int, positive: Bool) -> Int {
         guard let src = try? MappedRibbonU16(mapped) else { return positive ? 0 : 255 }
         return rowMeanBin(source: src, row: row, positive: positive)
     }
 
-    public static func profile<S: RibbonU16Source>(source: S, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
+    package static func profile<S: RibbonU16Source>(source: S, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
         guard block > 0 else { return [] }
         let rowCount = source.cols * source.channels
         guard source.rows > 0, rowCount > 0 else { return [] }
@@ -168,20 +168,20 @@ public enum Framing {
         }
     }
 
-    public static func profile(ribbon: ImageU16, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
+    package static func profile(ribbon: ImageU16, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
         profile(source: ribbon, rowRange: rowRange, block: block, positive: positive)
     }
 
-    public static func profile(mapped: NpyArray, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
+    package static func profile(mapped: NpyArray, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
         guard let src = try? MappedRibbonU16(mapped) else { return [] }
         return profile(source: src, rowRange: rowRange, block: block, positive: positive)
     }
 
-    public static func profile(mapped: NpyArray, positive: Bool, block: Int, rowRange: Range<Int>? = nil) -> [Int] {
+    package static func profile(mapped: NpyArray, positive: Bool, block: Int, rowRange: Range<Int>? = nil) -> [Int] {
         profile(mapped: mapped, rowRange: rowRange, block: block, positive: positive)
     }
 
-    public static func threshold(_ prof: [Int]) -> Int {
+    package static func threshold(_ prof: [Int]) -> Int {
         var h = [Int64](repeating: 0, count: 256)
         for v in prof where v >= 0 && v < 256 {
             h[v] += 1
@@ -355,11 +355,11 @@ public enum Framing {
         return (out, bestT)
     }
 
-    public static func place(_ prof: [Int], plen: Int, pitch: Int) -> [Int] {
+    package static func place(_ prof: [Int], plen: Int, pitch: Int) -> [Int] {
         placeWithThreshold(prof, plen: plen, pitch: pitch).starts
     }
 
-    public static func refineRunEdges(
+    package static func refineRunEdges(
         rowMean: (Int) -> Int,
         approxL: Int,
         approxR: Int,
@@ -1325,7 +1325,7 @@ public enum Framing {
         return (deduped, effLength, effPitch)
     }
 
-    public static func frameGrid<S: RibbonU16Source>(
+    package static func frameGrid<S: RibbonU16Source>(
         source: S,
         rowRange: Range<Int>? = nil,
         positive: Bool,
@@ -1381,7 +1381,7 @@ public enum Framing {
         )
     }
 
-    public static func frameGrid(
+    package static func frameGrid(
         ribbon: ImageU16,
         rowRange: Range<Int>? = nil,
         positive: Bool,
@@ -1399,7 +1399,7 @@ public enum Framing {
         )
     }
 
-    public static func frameGrid(
+    package static func frameGrid(
         mapped: NpyArray,
         rowRange: Range<Int>? = nil,
         positive: Bool,

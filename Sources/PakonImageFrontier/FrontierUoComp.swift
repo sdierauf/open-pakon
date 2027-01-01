@@ -1,35 +1,35 @@
 import Foundation
 
-public typealias FrontierPostView = FrontierPost
-public typealias FrontierUoFrame = FrontierUoComp.UoFrame
+package typealias FrontierPostView = FrontierPost
+package typealias FrontierUoFrame = FrontierUoComp.UoFrame
 
-public struct FrontierPost: Sendable {
-    public var img: [UInt16]
-    public var w: Int
-    public var h: Int
+package struct FrontierPost: Sendable {
+    package var img: [UInt16]
+    package var w: Int
+    package var h: Int
 
-    public init(img: [UInt16], w: Int, h: Int) {
+    package init(img: [UInt16], w: Int, h: Int) {
         self.img = img
         self.w = w
         self.h = h
     }
 
-    public init(img: [UInt16], h: Int, w: Int) {
+    package init(img: [UInt16], h: Int, w: Int) {
         self.img = img
         self.w = w
         self.h = h
     }
 }
 
-public final class FrontierUoData: Sendable {
-    public let f: FrontierFuji
-    public let premask: [Int64]
-    public let net: FrontierUoPrior.Net
-    public let uo: FrontierUnderOver.Static
-    public let tbl: [Int16]
-    public let par: [UInt8]
+package final class FrontierUoData: Sendable {
+    package let f: FrontierFuji
+    package let premask: [Int64]
+    package let net: FrontierUoPrior.Net
+    package let uo: FrontierUnderOver.Static
+    package let tbl: [Int16]
+    package let par: [UInt8]
 
-    public init(
+    package init(
         negaRefFull: [UInt8],
         negaAe: [UInt8],
         negaAwb: [UInt8],
@@ -53,13 +53,13 @@ public final class FrontierUoData: Sendable {
     }
 }
 
-public struct FrontierOnePass: Equatable, Sendable {
-    public var sBright: Double
-    public var sDark: Double
-    public var beta: Double
-    public var densBias: Double
+package struct FrontierOnePass: Equatable, Sendable {
+    package var sBright: Double
+    package var sDark: Double
+    package var beta: Double
+    package var densBias: Double
 
-    public init(sBright: Double, sDark: Double, beta: Double, densBias: Double) {
+    package init(sBright: Double, sDark: Double, beta: Double, densBias: Double) {
         self.sBright = sBright
         self.sDark = sDark
         self.beta = beta
@@ -68,14 +68,14 @@ public struct FrontierOnePass: Equatable, Sendable {
 }
 
 /// UNDER_OVER compensation glue & roll compensation (`uo_comp.rs`).
-public enum FrontierUoComp {
-    public struct UoComp: Equatable, Sendable {
-        public var off: Double
-        public var coff: Double
-        public var g: Double
-        public var dDelta: Double
+package enum FrontierUoComp {
+    package struct UoComp: Equatable, Sendable {
+        package var off: Double
+        package var coff: Double
+        package var g: Double
+        package var dDelta: Double
 
-        public init(off: Double, coff: Double, g: Double, dDelta: Double) {
+        package init(off: Double, coff: Double, g: Double, dDelta: Double) {
             self.off = off
             self.coff = coff
             self.g = g
@@ -83,14 +83,14 @@ public enum FrontierUoComp {
         }
     }
 
-    public struct UoFrame: Equatable, Sendable {
-        public var words: [Int64]
-        public var t: [Int64]
-        public var tab1: [Int64]
-        public var gb: [Int64]
-        public var comp: UoComp
+    package struct UoFrame: Equatable, Sendable {
+        package var words: [Int64]
+        package var t: [Int64]
+        package var tab1: [Int64]
+        package var gb: [Int64]
+        package var comp: UoComp
 
-        public init(words: [Int64], t: [Int64], tab1: [Int64], gb: [Int64], comp: UoComp) {
+        package init(words: [Int64], t: [Int64], tab1: [Int64], gb: [Int64], comp: UoComp) {
             self.words = words
             self.t = t
             self.tab1 = tab1
@@ -105,13 +105,13 @@ public enum FrontierUoComp {
         }
     }
 
-    public static func mapShift(tabs: [Int64], sub512: Bool) throws -> [Int64] {
+    package static func mapShift(tabs: [Int64], sub512: Bool) throws -> [Int64] {
         try chk(tabs, "tables")
         let d: Int64 = sub512 ? 512 : 0
         return tabs.map { FrontierAnalysis.clampi($0 - d, 0, 4095) }
     }
 
-    public static func lut2(t: [Int64], q: [Int64]) throws -> [Int64] {
+    package static func lut2(t: [Int64], q: [Int64]) throws -> [Int64] {
         try chk(t, "UNDER_OVER table")
         try chk(q, "tables")
         var out = [Int64](repeating: 0, count: 3 * 4096)
@@ -128,11 +128,11 @@ public enum FrontierUoComp {
         return out
     }
 
-    public static func mapShiftWithUo(tabs: [Int64], uo: [Int64]) throws -> [Int64] {
+    package static func mapShiftWithUo(tabs: [Int64], uo: [Int64]) throws -> [Int64] {
         try mapShift(tabs: try lut2(t: uo, q: try mapShift(tabs: tabs, sub512: true)), sub512: false)
     }
 
-    public static func contrastFrom(
+    package static func contrastFrom(
         f: FrontierFuji,
         px: [FrontierPx],
         ncol: Int64,
@@ -144,7 +144,7 @@ public enum FrontierUoComp {
         return (c, Double(c) / 1000.0, Double((1000 - c) * 512) / 1000.0)
     }
 
-    public static func glue(
+    package static func glue(
         ffOff: Double,
         dDelta: Double,
         ffG: Double,
@@ -162,7 +162,7 @@ public enum FrontierUoComp {
         return (off, (1.0 - g) * (512.0 + x22), g)
     }
 
-    public static func uoMaps(
+    package static func uoMaps(
         tab: [Int64],
         tab1: [Int64],
         gb: [Int64],
@@ -179,7 +179,7 @@ public enum FrontierUoComp {
         return (ms0, ms1c, ms1)
     }
 
-    public static func uoComp(
+    package static func uoComp(
         f: FrontierFuji,
         lat: [FrontierPx],
         dims: (Int64, Int64),
@@ -204,7 +204,7 @@ public enum FrontierUoComp {
         return UoComp(off: off, coff: coff, g: g, dDelta: dDelta)
     }
 
-    public static func postLattice(_ p: FrontierPost) throws -> (px: [FrontierPx], lw: Int64, lh: Int64) {
+    package static func postLattice(_ p: FrontierPost) throws -> (px: [FrontierPx], lw: Int64, lh: Int64) {
         guard p.w >= 0 && p.h >= 0 && p.img.count == p.w * p.h * 3 else {
             throw FrontierError.invalidDimensions("post image size")
         }
@@ -225,7 +225,7 @@ public enum FrontierUoComp {
         return (px, l.shape.1, l.shape.0)
     }
 
-    public static func mapImage(q: [Int64], img: [UInt16]) throws -> [UInt16] {
+    package static func mapImage(q: [Int64], img: [UInt16]) throws -> [UInt16] {
         guard q.count == 3 * 4096 else {
             throw FrontierError.invalidDimensions("MapShift table must be 3x4096")
         }
@@ -250,7 +250,7 @@ public enum FrontierUoComp {
         return out
     }
 
-    public static func dens(
+    package static func dens(
         d: FrontierUoData,
         p: FrontierPost,
         ms: [Int64],
@@ -294,7 +294,7 @@ public enum FrontierUoComp {
         return try FrontierAnalysis.estimateFromImage(f: d.f, pxU: imPx, q: ms, u: u, w: lw, h: lh, baseWords: bw)
     }
 
-    public static func uoTableFor(d: FrontierUoData, words: SIMD3<Int64>, u: Int64, o: Int64) throws -> [Int64] {
+    package static func uoTableFor(d: FrontierUoData, words: SIMD3<Int64>, u: Int64, o: Int64) throws -> [Int64] {
         let t = try FrontierUnderOver.table(
             s: d.uo,
             words: words,
@@ -305,7 +305,7 @@ public enum FrontierUoComp {
         return t.flatMap { $0 }
     }
 
-    public static func uoRollDens(
+    package static func uoRollDens(
         d: FrontierUoData,
         rp: FrontierUoPrior.RollPrior,
         dims: [(Int64, Int64)],
@@ -318,7 +318,7 @@ public enum FrontierUoComp {
         try uoRollDensBase(d: d, rp: rp, dims: dims, posts: posts, u: u, o: o, useBaseWords: false, workers: workers, faces: faces)
     }
 
-    public static func uoRollDensBase(
+    package static func uoRollDensBase(
         d: FrontierUoData,
         rp: FrontierUoPrior.RollPrior,
         dims: [(Int64, Int64)],
@@ -374,7 +374,7 @@ public enum FrontierUoComp {
         return (0..<n).map { Double(512 - ml[$0] - b1[$0]) - Double(512 - ml0[$0] - b0[$0]) }
     }
 
-    public static func uoCompFrame(
+    package static func uoCompFrame(
         d: FrontierUoData,
         lat: [FrontierPx],
         dims: (Int64, Int64),
@@ -432,7 +432,7 @@ public enum FrontierUoComp {
         return (r, tab1, gb)
     }
 
-    public static func rollUoComp(
+    package static func rollUoComp(
         d: FrontierUoData,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],
@@ -465,7 +465,7 @@ public enum FrontierUoComp {
         )
     }
 
-    public static func rollUoComp(
+    package static func rollUoComp(
         d: FrontierUoData,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],
@@ -517,7 +517,7 @@ public enum FrontierUoComp {
         }
     }
 
-    public static func rollBaseComp(
+    package static func rollBaseComp(
         d: FrontierUoData,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],
@@ -550,7 +550,7 @@ public enum FrontierUoComp {
         )
     }
 
-    public static func rollBaseComp(
+    package static func rollBaseComp(
         d: FrontierUoData,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],
@@ -604,7 +604,7 @@ public enum FrontierUoComp {
         }
     }
 
-    public static func onePassOffs(ml1: [Double], b1: [Double], op: FrontierOnePass) throws -> [Double] {
+    package static func onePassOffs(ml1: [Double], b1: [Double], op: FrontierOnePass) throws -> [Double] {
         guard ml1.count == b1.count && !ml1.isEmpty else {
             throw FrontierError.invalidDimensions("one_pass_offs: ml1 and b1 differ in length or are empty")
         }
@@ -621,7 +621,7 @@ public enum FrontierUoComp {
         return off
     }
 
-    public static func uoRollDensParts(
+    package static func uoRollDensParts(
         d: FrontierUoData,
         rp: FrontierUoPrior.RollPrior,
         dims: [(Int64, Int64)],
@@ -669,7 +669,7 @@ public enum FrontierUoComp {
         return (ml.map { Double($0) }, b1.map { Double($0) })
     }
 
-    public static func rollBaseCompOne(
+    package static func rollBaseCompOne(
         d: FrontierUoData,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],
@@ -706,7 +706,7 @@ public enum FrontierUoComp {
         )
     }
 
-    public static func rollBaseCompOne(
+    package static func rollBaseCompOne(
         d: FrontierUoData,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],

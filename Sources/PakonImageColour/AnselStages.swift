@@ -2,16 +2,16 @@ import Foundation
 import PakonImageCore
 import PakonImageMetal
 
-public final class Nra: Sendable {
-    public static let codes = 4096
-    public static let windowSize = 11
+package final class Nra: Sendable {
+    package static let codes = 4096
+    package static let windowSize = 11
     private static let knee = [700, 1000, 1300]
     private static let slopeBits: [UInt32] = [0x3D1E_54EA, 0x3D17_689D, 0x3D2B_B08D]
 
-    public let sigma: [[Int16]]
+    package let sigma: [[Int16]]
     private let offsets: [(Int, Int)]
 
-    public init(table: [[Float]], falloff: Bool = true, scale: Float = 1.0) {
+    package init(table: [[Float]], falloff: Bool = true, scale: Float = 1.0) {
         var tbl = table
         if falloff {
             Self.applyNoiseFalloff(&tbl)
@@ -26,14 +26,14 @@ public final class Nra: Sendable {
         self.offsets = Self.makeWindow(Self.windowSize)
     }
 
-    public static func load(anselDir: URL) throws -> Nra {
+    package static func load(anselDir: URL) throws -> Nra {
         let url = anselDir.appendingPathComponent("noiseTable/negative35-0100.tbl")
         let text = try String(contentsOf: url, encoding: .utf8)
         let tbl = try readTable(text)
         return Nra(table: tbl, falloff: true, scale: 1.0)
     }
 
-    public static func readTable(_ text: String) throws -> [[Float]] {
+    package static func readTable(_ text: String) throws -> [[Float]] {
         var t = [[Float]](repeating: [Float](repeating: 0, count: codes), count: 3)
         var seen = 0
         var inRows = false
@@ -72,7 +72,7 @@ public final class Nra: Sendable {
         return t
     }
 
-    public static func applyNoiseFalloff(_ t: inout [[Float]]) {
+    package static func applyNoiseFalloff(_ t: inout [[Float]]) {
         for b in 0..<3 {
             let s = Double(Float(bitPattern: slopeBits[b]))
             var v = Double(t[b][knee[b] + 1])
@@ -87,7 +87,7 @@ public final class Nra: Sendable {
         }
     }
 
-    public static func makeWindow(_ n: Int) -> [(Int, Int)] {
+    package static func makeWindow(_ n: Int) -> [(Int, Int)] {
         let h = n / 2
         var o: [(Int, Int)] = []
         o.reserveCapacity(4 * n - 4)
@@ -104,11 +104,11 @@ public final class Nra: Sendable {
     }
 
     @inline(__always)
-    public func sigmaAt(_ b: Int, _ v: UInt16) -> Int16 {
+    package func sigmaAt(_ b: Int, _ v: UInt16) -> Int16 {
         sigma[b][min(Int(v), Self.codes - 1)]
     }
 
-    public func apply(_ rgb: inout [UInt16], width w: Int, height h: Int, preferGPU: Bool = true) {
+    package func apply(_ rgb: inout [UInt16], width w: Int, height h: Int, preferGPU: Bool = true) {
         precondition(rgb.count == w * h * 3)
         if w == 0 || h == 0 { return }
         Stage(nra: self, width: w, height: h, preferGPU: preferGPU).execute(&rgb)
@@ -229,21 +229,21 @@ public final class Nra: Sendable {
     }
 }
 
-public struct Ast: Sendable {
-    public static let n = 4096
-    public static let defaultConfig = Ast()
+package struct Ast: Sendable {
+    package static let n = 4096
+    package static let defaultConfig = Ast()
 
-    public let nominalSlope: Float = 1.0
-    public let slopeDelta: Int = 10
-    public let minSlope: Float = -8.0
-    public let maxSlope: Float = 8.0
-    public let lowResponse: Float = 0.5
-    public let highResponse: Float = 0.5
-    public let slopeFactor: Float = 500.0
+    package let nominalSlope: Float = 1.0
+    package let slopeDelta: Int = 10
+    package let minSlope: Float = -8.0
+    package let maxSlope: Float = 8.0
+    package let lowResponse: Float = 0.5
+    package let highResponse: Float = 0.5
+    package let slopeFactor: Float = 500.0
 
-    public init() {}
+    package init() {}
 
-    public func gains(lut: [Int16]) -> [Int32] {
+    package func gains(lut: [Int16]) -> [Int32] {
         let d = min(max(slopeDelta, 1), Ast.n / 2 - 1)
         let twoD = Double(2 * d)
         var s = [Int](repeating: 0, count: Ast.n)
@@ -269,7 +269,7 @@ public struct Ast: Sendable {
     }
 
     @inline(__always)
-    public static func apply(_ px: (Int32, Int32, Int32), lut: [Int16], gains: [Int32]) -> (Int32, Int32, Int32) {
+    package static func apply(_ px: (Int32, Int32, Int32), lut: [Int16], gains: [Int32]) -> (Int32, Int32, Int32) {
         let n = min(max(((px.0 + px.1 + px.2) * 0x5555 + 0x8000) >> 16, 0), Int32(Ast.n - 1))
         let idx = Int(n)
         let t = Int32(lut[idx])
@@ -282,17 +282,17 @@ public struct Ast: Sendable {
     }
 }
 
-public struct Citras: Sendable {
-    public static let defaultConfig = Citras()
+package struct Citras: Sendable {
+    package static let defaultConfig = Citras()
 
-    public let sigma: Double = 8.25
-    public let block: Int = 8
-    public let minAvoidance: UInt8 = 70
-    public let maxGradient: Int32 = 4095
-    public let lowGradient: Int32 = -1
-    public let highGradient: Int32 = -1
+    package let sigma: Double = 8.25
+    package let block: Int = 8
+    package let minAvoidance: UInt8 = 70
+    package let maxGradient: Int32 = 4095
+    package let lowGradient: Int32 = -1
+    package let highGradient: Int32 = -1
 
-    public init() {}
+    package init() {}
 
     private static func mirror(_ x: Int, _ n: Int) -> Int {
         if n <= 1 { return 0 }
@@ -312,7 +312,7 @@ public struct Citras: Sendable {
         return k.map { $0 / s }
     }
 
-    public func avoidanceTable() -> [UInt8] {
+    package func avoidanceTable() -> [UInt8] {
         let maxG = max(0, maxGradient)
         var high = highGradient < 0 ? Int32(trunc(8057.2168125 / (sigma * sigma))) : highGradient
         high = high < 1 ? 1 : min(high, maxG)
@@ -459,7 +459,7 @@ public struct Citras: Sendable {
         }
     }
 
-    public func delta(neutral n: [Int16], width w: Int, height h: Int, lut: [Int16]) -> [Int16] {
+    package func delta(neutral n: [Int16], width w: Int, height h: Int, lut: [Int16]) -> [Int16] {
         if w == 0 || h == 0 { return [] }
         let b = max(block, 1)
         let wl = (w + b - 1) / b
@@ -635,17 +635,17 @@ public struct Citras: Sendable {
     }
 }
 
-public struct Pfd: Sendable {
-    public static let n = 4096
-    public static let defaultConfig = Pfd()
+package struct Pfd: Sendable {
+    package static let n = 4096
+    package static let defaultConfig = Pfd()
 
-    public let nLevels = 8
-    public let pedestalSigma = 0.9
-    public let gradientThresholds = [82, 82, 74, 65, 57, 49, 49]
-    public let residualThresholdFactor = 0.8
-    public let controlSignalThreshold = 60
-    public let controlSignalGain = 1.4
-    public let nBaseFilterPasses: Int32 = 1
+    package let nLevels = 8
+    package let pedestalSigma = 0.9
+    package let gradientThresholds = [82, 82, 74, 65, 57, 49, 49]
+    package let residualThresholdFactor = 0.8
+    package let controlSignalThreshold = 60
+    package let controlSignalGain = 1.4
+    package let nBaseFilterPasses: Int32 = 1
 
     private static let ramp: [UInt8] = [
         128, 127, 127, 126, 125, 125, 124, 124, 123, 122, 122, 121, 121, 120, 119, 119, 118, 118, 117, 116, 116, 115, 115, 114, 113, 113, 112, 112, 111,
@@ -659,30 +659,30 @@ public struct Pfd: Sendable {
         7, 7, 6, 6, 6, 5, 5, 5, 5, 4, 4, 4, 3, 3, 3, 2, 2, 2, 1, 1, 1, 0, 0,
     ]
 
-    public struct Plane {
-        public var w: Int
-        public var h: Int
-        public var d: [Int16]
+    package struct Plane {
+        package var w: Int
+        package var h: Int
+        package var d: [Int16]
 
-        public init(w: Int, h: Int) {
+        package init(w: Int, h: Int) {
             self.w = w
             self.h = h
             self.d = [Int16](repeating: 0, count: w * h)
         }
 
-        public init(w: Int, h: Int, d: [Int16]) {
+        package init(w: Int, h: Int, d: [Int16]) {
             self.w = w
             self.h = h
             self.d = d
         }
 
         @inline(__always)
-        public func at(_ x: Int, _ y: Int) -> Int32 {
+        package func at(_ x: Int, _ y: Int) -> Int32 {
             Int32(d[y * w + x])
         }
     }
 
-    public init() {}
+    package init() {}
 
     private static func reduced(_ n: Int) -> Int { (n + 1) / 2 + 1 }
 
@@ -807,7 +807,7 @@ public struct Pfd: Sendable {
         max(1, 1 - 2 * Int(sigma * -3.0))
     }
 
-    public static func blur(_ p: Plane, sigma: Double) -> Plane {
+    package static func blur(_ p: Plane, sigma: Double) -> Plane {
         let k = kernelSize(sigma)
         let r = k / 2
         var t = (0..<k).map { i -> Double in
@@ -846,7 +846,7 @@ public struct Pfd: Sendable {
         return o
     }
 
-    public func levels(minDim: Int) -> Int {
+    package func levels(minDim: Int) -> Int {
         let k = Self.kernelSize(pedestalSigma)
         var l = 1
         var d = minDim
@@ -928,7 +928,7 @@ public struct Pfd: Sendable {
         }
     }
 
-    public func pedestal(_ n: Plane) -> Plane {
+    package func pedestal(_ n: Plane) -> Plane {
         let levels = self.levels(minDim: min(n.w, n.h))
         if levels < 2 { return n }
         var pyr: [Plane] = []
@@ -1078,7 +1078,7 @@ public struct Pfd: Sendable {
         return (r, g, b)
     }
 
-    public func apply(_ rgb: inout [Int32], width w: Int, height h: Int, lut: [Int16]) {
+    package func apply(_ rgb: inout [Int32], width w: Int, height h: Int, lut: [Int16]) {
         let count = w * h
         if count == 0 { return }
         let nVals = [Int16](unsafeUninitializedCapacity: count) { dstBuf, initializedCount in
@@ -1125,7 +1125,7 @@ public struct Pfd: Sendable {
         }
     }
 
-    public func apply(_ rpd: inout [Float], width w: Int, height h: Int, lut: [Int16]) {
+    package func apply(_ rpd: inout [Float], width w: Int, height h: Int, lut: [Int16]) {
         let count = w * h
         if count == 0 { return }
         let nVals = [Int16](unsafeUninitializedCapacity: count) { dstBuf, initializedCount in

@@ -1,8 +1,8 @@
 import Foundation
 
 /// Clean-room port of FDIA's class stage (`0x3bea0` subject -> `0x397c8` kao -> `0x2e8b8` class map).
-public enum FrontierClassOwn {
-    public static func classMapsOwn(
+package enum FrontierClassOwn {
+    package static func classMapsOwn(
         imgS: [UInt16],
         w: Int,
         h: Int,

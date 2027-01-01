@@ -2,14 +2,14 @@ import Foundation
 import PakonImageCore
 import PakonImageMetal
 
-public enum Slide {
-    public static let defaultFlare: Float = 0.5
+package enum Slide {
+    package static let defaultFlare: Float = 0.5
 
     /// Applies tonal zone and highlight/shadow color adjustments in 12-bit gamma-1.8 ROMM RGB (`0...4095`).
     /// Neutral code mappings from sRGB: 16->220, 48->579, 64->786, 128->1747, 160->2291, 190->2832, 204->3094, 220->3401, 250->3994.
     /// Kept in exact parity with `applySlideZoneAdjustMSL` in `MetalShaders.swift`.
     @inline(__always)
-    public static func applyRommZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
+    package static func applyRommZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
         if !zone.isActive { return v }
         var o0 = v.0, o1 = v.1, o2 = v.2
         if zone.lights != 0 || zone.darks != 0 {
@@ -63,7 +63,7 @@ public enum Slide {
         return lutPtr[idx] + frac * (lutPtr[idx + 1] - lutPtr[idx])
     }
 
-    public static func findSlideGaps(rgb: ImageU16, minRows: Int = 80, k: Double = 3.0) -> [(Int, Int)] {
+    package static func findSlideGaps(rgb: ImageU16, minRows: Int = 80, k: Double = 3.0) -> [(Int, Int)] {
         let cols = rgb.cols
         let rows = rgb.rows
         let c0 = cols / 8
@@ -120,7 +120,7 @@ public enum Slide {
         return out
     }
 
-    public static func measureSlideFlare(rgb: ImageU16, strength: Float = defaultFlare, gaps: [(Int, Int)]? = nil) -> [Float] {
+    package static func measureSlideFlare(rgb: ImageU16, strength: Float = defaultFlare, gaps: [(Int, Int)]? = nil) -> [Float] {
         let usedGaps = gaps ?? findSlideGaps(rgb: rgb, minRows: 80, k: 3.0)
         if strength <= 0.0 || usedGaps.isEmpty {
             return [0, 0, 0]
@@ -360,11 +360,11 @@ public enum Slide {
         return ImageU16(rows: h, cols: w, channels: 3, data: outData)
     }
 
-    public static func renderSlide(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, preferGPU: Bool = true) -> ImageU16 {
+    package static func renderSlide(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, preferGPU: Bool = true) -> ImageU16 {
         render(rgb: rgb, slidePath: sp, flare: flare, adj: nil, table: sp.romm, preferGPU: preferGPU)
     }
 
-    public static func renderSlideAdjusted(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, adj: Adjust, table: Table3D, preferGPU: Bool = true) -> ImageU16 {
+    package static func renderSlideAdjusted(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, adj: Adjust, table: Table3D, preferGPU: Bool = true) -> ImageU16 {
         render(rgb: rgb, slidePath: sp, flare: flare, adj: adj, table: table, preferGPU: preferGPU)
     }
 }

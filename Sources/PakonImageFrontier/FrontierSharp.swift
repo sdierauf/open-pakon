@@ -1,12 +1,12 @@
 import Foundation
 
-public enum FrontierSharp {
-    public static let paramLen: Int = 0x2ede
-    public static let fujiStruct: Int = 0x3000
-    public static let fujiVar: (Int, Int) = (0x15b0, 0x25b0)
-    public static let fujiCodeBase: Int64 = 1000
+package enum FrontierSharp {
+    package static let paramLen: Int = 0x2ede
+    package static let fujiStruct: Int = 0x3000
+    package static let fujiVar: (Int, Int) = (0x15b0, 0x25b0)
+    package static let fujiCodeBase: Int64 = 1000
 
-    public static let fujiSlotCutoffs: [(Int64, Int64, Int64)] = [
+    package static let fujiSlotCutoffs: [(Int64, Int64, Int64)] = [
         (222, 145, 79),   // slot 0: FilmKind 2, 3, 6 or 1 portrait (non-print)
         (222, 145, 79),   // slot 1: FilmKind 2, 3, 6 or 1 portrait (print)
         (258, 161, 83),   // slot 2: FilmKind 0 or 1 landscape (non-print)
@@ -16,22 +16,22 @@ public enum FrontierSharp {
         (328, 256, 197),  // slot 6: FilmKind 4, 5 landscape
     ]
 
-    public struct Tables: Sendable {
-        public var stat: [UInt8]
-        public var fuji: [UInt8]?
+    package struct Tables: Sendable {
+        package var stat: [UInt8]
+        package var fuji: [UInt8]?
 
-        public init(stat: [UInt8] = [], fuji: [UInt8]? = nil) {
+        package init(stat: [UInt8] = [], fuji: [UInt8]? = nil) {
             self.stat = stat
             self.fuji = fuji
         }
     }
 
-    public struct Plane: Sendable {
-        public var h: Int
-        public var w: Int
-        public var d: [Int32]
+    package struct Plane: Sendable {
+        package var h: Int
+        package var w: Int
+        package var d: [Int32]
 
-        public init(h: Int, w: Int, d: [Int32]) {
+        package init(h: Int, w: Int, d: [Int32]) {
             self.h = h
             self.w = w
             self.d = d
@@ -57,7 +57,7 @@ public enum FrontierSharp {
         return Int64(r)
     }
 
-    public static func fujiSlot(kind: Int64, portrait: Bool) -> Int {
+    package static func fujiSlot(kind: Int64, portrait: Bool) -> Int {
         switch kind {
         case 2, 3, 6:
             return 1
@@ -70,7 +70,7 @@ public enum FrontierSharp {
         }
     }
 
-    public static func fujiExposureClass(feature: Int64, kind: Int64, portrait: Bool) -> Int64 {
+    package static func fujiExposureClass(feature: Int64, kind: Int64, portrait: Bool) -> Int64 {
         let (c0, c1, c2) = fujiSlotCutoffs[fujiSlot(kind: kind, portrait: portrait)]
         if feature <= 0 || feature < c2 { return -3 }
         if feature < c1 { return -2 }
@@ -78,7 +78,7 @@ public enum FrontierSharp {
         return 0
     }
 
-    public static func fujiFeature68(negaRef: [UInt8], tOwn: Int64, wordsG: Int64) throws -> Int64 {
+    package static func fujiFeature68(negaRef: [UInt8], tOwn: Int64, wordsG: Int64) throws -> Int64 {
         func i16At(_ o: Int) throws -> Int64 {
             guard o >= 0, o + 2 <= negaRef.count else {
                 throw FrontierError.invalidData("ValueError: NegaRefParam too short (\(negaRef.count) bytes, need \(o + 2))")
@@ -98,14 +98,14 @@ public enum FrontierSharp {
         return (try i16At(138 + 2 * idx)) - (try i16At(138 + 2 * Int(h)))
     }
 
-    public static func fujiCode(step: Int64, under: Int64, exposureClass: Int64) throws -> Int64 {
+    package static func fujiCode(step: Int64, under: Int64, exposureClass: Int64) throws -> Int64 {
         guard (-3...3).contains(step), (-2...0).contains(under), (-3...0).contains(exposureClass) else {
             throw FrontierError.invalidData("ValueError: (\(step), \(under), \(exposureClass))")
         }
         return fujiCodeBase + 100 * (-exposureClass) + 10 * (-under) + step + 3
     }
 
-    public static func paramFor(code: Int64, tables t: Tables) throws -> [UInt8] {
+    package static func paramFor(code: Int64, tables t: Tables) throws -> [UInt8] {
         if code < fujiCodeBase {
             return try sharpParamBlock(level: code, stat: t.stat)
         }
@@ -130,7 +130,7 @@ public enum FrontierSharp {
         return p
     }
 
-    public static func sharpParamBlock(level lv: Int64, stat: [UInt8]) throws -> [UInt8] {
+    package static func sharpParamBlock(level lv: Int64, stat: [UInt8]) throws -> [UInt8] {
         guard !stat.isEmpty && stat.count <= paramLen else {
             throw FrontierError.invalidData("sharpness needs sharp_static.bin (got \(stat.count) bytes)")
         }
@@ -198,7 +198,7 @@ public enum FrontierSharp {
     }
 
     /// `_classify_5x5`: orientation `0...7` per pixel.
-    public static func classify(_ hp: Plane, qLut: ArraySlice<UInt8>, dirLut: ArraySlice<UInt8>) -> [UInt8] {
+    package static func classify(_ hp: Plane, qLut: ArraySlice<UInt8>, dirLut: ArraySlice<UInt8>) -> [UInt8] {
         let h = hp.h
         let w = hp.w
         var out = [UInt8](repeating: 0, count: h * w)

@@ -3,32 +3,32 @@ import Foundation
 import PakonFoundation
 import Synchronization
 
-public enum FrontierProfile: String, Sendable, Equatable, CaseIterable {
+package enum FrontierProfile: String, Sendable, Equatable, CaseIterable {
     case pakonPcOni = "pakon-pc-oni"
 
-    public static func parse(_ s: String) -> FrontierProfile? {
+    package static func parse(_ s: String) -> FrontierProfile? {
         FrontierProfile(rawValue: s.trimmingCharacters(in: .whitespacesAndNewlines))
     }
 
-    public var name: String { rawValue }
+    package var name: String { rawValue }
 
-    public func defaultBaseMode() -> Bool { true }
+    package func defaultBaseMode() -> Bool { true }
 
-    public func fitTag(baseMode: Bool) -> String {
+    package func fitTag(baseMode: Bool) -> String {
         switch self {
         case .pakonPcOni: return "pconi_base"
         }
     }
 }
 
-public struct FrontierFitData: Sendable {
-    public var tag: String
-    public var x: [Double]
-    public var cap: Double?
-    public var onePass: Bool
-    public var sDark: Double?
+package struct FrontierFitData: Sendable {
+    package var tag: String
+    package var x: [Double]
+    package var cap: Double?
+    package var onePass: Bool
+    package var sDark: Double?
 
-    public init(tag: String, x: [Double], cap: Double? = nil, onePass: Bool = false, sDark: Double? = nil) {
+    package init(tag: String, x: [Double], cap: Double? = nil, onePass: Bool = false, sDark: Double? = nil) {
         self.tag = tag
         self.x = x
         self.cap = cap
@@ -36,12 +36,12 @@ public struct FrontierFitData: Sendable {
         self.sDark = sDark
     }
 
-    public func onePassParams() -> FrontierOnePass? {
+    package func onePassParams() -> FrontierOnePass? {
         guard onePass else { return nil }
         return FrontierOnePass(sBright: x[9], sDark: sDark ?? x[9], beta: x[20], densBias: 0.0)
     }
 
-    public func fujiExposure() -> FrontierFitData {
+    package func fujiExposure() -> FrontierFitData {
         var f = self
         f.x[9] = 1.0
         f.x[20] = 0.0
@@ -92,17 +92,17 @@ private struct FitFileJson: Decodable {
     let s_dark: Double?
 }
 
-public final class FrontierUoAssets: Sendable {
-    public let clsData: FrontierClsData
-    public let uoShort: FrontierUoData
-    public let uoLong: FrontierUoData
-    public let cascadeProgram: FrontierCascadeProgram
-    public let cascadeImage: [UInt8]
-    public let verifyTables: FrontierVerifyTables
-    public let poseBox: FrontierPoseBox
-    public let convLut: [UInt8]
-    public let detLong: Int
-    public let baseLong: Int
+package final class FrontierUoAssets: Sendable {
+    package let clsData: FrontierClsData
+    package let uoShort: FrontierUoData
+    package let uoLong: FrontierUoData
+    package let cascadeProgram: FrontierCascadeProgram
+    package let cascadeImage: [UInt8]
+    package let verifyTables: FrontierVerifyTables
+    package let poseBox: FrontierPoseBox
+    package let convLut: [UInt8]
+    package let detLong: Int
+    package let baseLong: Int
 
     private static let uoFiles: Set<String> = [
         "nega_ref_full.bin",
@@ -116,7 +116,7 @@ public final class FrontierUoAssets: Sendable {
         "verify_blob.bin",
     ]
 
-    public init(
+    package init(
         clsData: FrontierClsData,
         uoShort: FrontierUoData,
         uoLong: FrontierUoData,
@@ -140,15 +140,15 @@ public final class FrontierUoAssets: Sendable {
         self.baseLong = baseLong
     }
 
-    public func uoData(rollCount: Int) -> FrontierUoData {
+    package func uoData(rollCount: Int) -> FrontierUoData {
         rollCount >= 13 ? uoLong : uoShort
     }
 
-    public func faces() -> FrontierFaces {
+    package func faces() -> FrontierFaces {
         FrontierFaces(prog: (cascadeProgram, cascadeImage), vt: verifyTables, pb: poseBox)
     }
 
-    public static func load(dir: URL, negaAe: [UInt8]) throws -> FrontierUoAssets {
+    package static func load(dir: URL, negaAe: [UInt8]) throws -> FrontierUoAssets {
         let mp = dir.appendingPathComponent("manifest_uo.json")
         let mpData: Data
         do {
@@ -222,33 +222,33 @@ public final class FrontierUoAssets: Sendable {
     }
 }
 
-public final class FrontierAssets: Sendable {
-    public let dir: URL
-    public let fdiaPort: String
-    public let fuji: FrontierFuji
-    public let htTbl: [UInt8]
-    public let mht: [Int64]
-    public let stdtone: [[Int64]]
-    public let negaK: [Int64]
-    public let negaKOld: [Int64]?
-    public let negaGain: [Double]
-    public let matrixPakon: [Double]
-    public let matrixPakonPc: [Double]?
-    public let c41Base: [Double]
-    public let unitRefJacobian: [Double]
-    public let c3dF: FrontierFloatCube
-    public let outF: FrontierFloatCube
-    public let sharpStatic: [UInt8]
-    public let pconiBase: FrontierFitData?
-    public let prescanLong: Int
-    public let basePct: Double
-    public let codesPerD: Double
-    public let uo: FrontierUoAssets?
+package final class FrontierAssets: Sendable {
+    package let dir: URL
+    package let fdiaPort: String
+    package let fuji: FrontierFuji
+    package let htTbl: [UInt8]
+    package let mht: [Int64]
+    package let stdtone: [[Int64]]
+    package let negaK: [Int64]
+    package let negaKOld: [Int64]?
+    package let negaGain: [Double]
+    package let matrixPakon: [Double]
+    package let matrixPakonPc: [Double]?
+    package let c41Base: [Double]
+    package let unitRefJacobian: [Double]
+    package let c3dF: FrontierFloatCube
+    package let outF: FrontierFloatCube
+    package let sharpStatic: [UInt8]
+    package let pconiBase: FrontierFitData?
+    package let prescanLong: Int
+    package let basePct: Double
+    package let codesPerD: Double
+    package let uo: FrontierUoAssets?
 
     private static let cache = Mutex<[String: FrontierAssets]>([:])
     private static let inFlight = SingleFlight<String>()
 
-    public init(
+    package init(
         dir: URL,
         fdiaPort: String,
         fuji: FrontierFuji,
@@ -294,32 +294,32 @@ public final class FrontierAssets: Sendable {
         self.uo = uo
     }
 
-    public func hasProfile(_ p: FrontierProfile) -> Bool {
+    package func hasProfile(_ p: FrontierProfile) -> Bool {
         switch p {
         case .pakonPcOni:
             return matrixPakonPc != nil && pconiBase != nil && negaKOld != nil
         }
     }
 
-    public func profileInputsMissing(_ p: FrontierProfile) -> [String] {
+    package func profileInputsMissing(_ p: FrontierProfile) -> [String] {
         var missing = [String]()
         if matrixPakonPc == nil { missing.append("matrix_pakon_pc.f64") }
         if p == .pakonPcOni && negaKOld == nil { missing.append("nega_k_old.i64") }
         return missing
     }
 
-    public func profileNegaK(_ p: FrontierProfile) -> [Int64] {
+    package func profileNegaK(_ p: FrontierProfile) -> [Int64] {
         switch p {
         case .pakonPcOni:
             return negaKOld ?? negaK
         }
     }
 
-    public func profileMatrix(_ p: FrontierProfile) -> [Double] {
+    package func profileMatrix(_ p: FrontierProfile) -> [Double] {
         matrixPakonPc ?? matrixPakon
     }
 
-    public func fit(tag: String) throws -> FrontierFitData {
+    package func fit(tag: String) throws -> FrontierFitData {
         switch tag {
         case "pconi_base":
             guard let pconiBase else {
@@ -331,18 +331,18 @@ public final class FrontierAssets: Sendable {
         }
     }
 
-    public static func defaultDir(repoRoot: URL) -> URL {
+    package static func defaultDir(repoRoot: URL) -> URL {
         if let env = ProcessInfo.processInfo.environment["PAKON_FDIA_DIR"], !env.isEmpty {
             return URL(fileURLWithPath: env)
         }
         return repoRoot.appendingPathComponent("oem/fdia")
     }
 
-    public static func isAvailable(repoRoot: URL) -> Bool {
+    package static func isAvailable(repoRoot: URL) -> Bool {
         (try? shared(repoRoot: repoRoot)) != nil
     }
 
-    public static func shared(repoRoot: URL) throws -> FrontierAssets {
+    package static func shared(repoRoot: URL) throws -> FrontierAssets {
         let dir = defaultDir(repoRoot: repoRoot)
         let key = dir.standardizedFileURL.path
         if let existing = cache.withLock({ $0[key] }) {
@@ -415,7 +415,7 @@ public final class FrontierAssets: Sendable {
         return arr
     }
 
-    public static func load(dir: URL) throws -> FrontierAssets {
+    package static func load(dir: URL) throws -> FrontierAssets {
         let mp = dir.appendingPathComponent("manifest.json")
         let mpData: Data
         do {

@@ -1,7 +1,7 @@
 import Foundation
 import Darwin
 
-public enum FrontierSmooth {
+package enum FrontierSmooth {
     @inline(__always)
     private static func clipNp(_ a: Double, _ lo: Double, _ hi: Double) -> Double {
         let m = (a.isNaN || !(a < lo)) ? a : lo
@@ -10,7 +10,7 @@ public enum FrontierSmooth {
 
     /// `_dequantize(t, n)` for odd `n >= 1`: moving average of `n` entries with edge values held,
     /// using sequential `Darwin.fma` accumulation matching `np.convolve`, clamped to `t[i] +/- 0.5`.
-    public static func dequantize(_ t: [Double], n: Int) throws -> [Double] {
+    package static func dequantize(_ t: [Double], n: Int) throws -> [Double] {
         guard n > 0 && n % 2 == 1 else {
             throw FrontierError.invalidData("smooth: n must be odd, got \(n)")
         }

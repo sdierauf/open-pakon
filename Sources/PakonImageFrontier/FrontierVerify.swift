@@ -1,22 +1,22 @@
 import Foundation
 
-public typealias FrontierVerifyTables = FrontierVerify.Tables
+package typealias FrontierVerifyTables = FrontierVerify.Tables
 
 /// The face detector's second-stage verifier (`verify.rs`).
-public enum FrontierVerify {
-    public static let nst: Int = 800
-    public static let rotC: Double = 0.866
-    public static let rotS: Double = 0.5
-    public static let blobLen: Int = nst * 16 + nst * 4 + nst * 512 + 64 + 256
+package enum FrontierVerify {
+    package static let nst: Int = 800
+    package static let rotC: Double = 0.866
+    package static let rotS: Double = 0.5
+    package static let blobLen: Int = nst * 16 + nst * 4 + nst * 512 + 64 + 256
 
-    public struct Tables: Equatable, Sendable {
-        public var stage: [Int16]   // 800 * 8
-        public var thr: [Int16]     // 800 * 2
-        public var score: [Int16]   // 800 * 256
-        public var lut64: [UInt8]   // 64
-        public var lut256: [UInt8]  // 256
+    package struct Tables: Equatable, Sendable {
+        package var stage: [Int16]   // 800 * 8
+        package var thr: [Int16]     // 800 * 2
+        package var score: [Int16]   // 800 * 256
+        package var lut64: [UInt8]   // 64
+        package var lut256: [UInt8]  // 256
 
-        public init(stage: [Int16], thr: [Int16], score: [Int16], lut64: [UInt8], lut256: [UInt8]) {
+        package init(stage: [Int16], thr: [Int16], score: [Int16], lut64: [UInt8], lut256: [UInt8]) {
             self.stage = stage
             self.thr = thr
             self.score = score
@@ -24,7 +24,7 @@ public enum FrontierVerify {
             self.lut256 = lut256
         }
 
-        public static func decode(_ b: [UInt8]) throws -> Tables {
+        package static func decode(_ b: [UInt8]) throws -> Tables {
             guard b.count == blobLen else {
                 throw FrontierError.invalidData("verify blob: \(b.count) bytes, want \(blobLen)")
             }
@@ -64,12 +64,12 @@ public enum FrontierVerify {
         }
     }
 
-    public struct Level: Equatable, Sendable {
-        public var h: Int
-        public var w: Int
-        public var d: [UInt8] // h * w * 2
+    package struct Level: Equatable, Sendable {
+        package var h: Int
+        package var w: Int
+        package var d: [UInt8] // h * w * 2
 
-        public init(h: Int, w: Int, d: [UInt8]) {
+        package init(h: Int, w: Int, d: [UInt8]) {
             self.h = h
             self.w = w
             self.d = d
@@ -86,7 +86,7 @@ public enum FrontierVerify {
     }
 
     /// `ROT_A` (`b == false`) / `ROT_B` (`b == true`) of `verify._rot_tables` at `[8:52, 8:52]`.
-    public static func rot(b: Bool, r: Int, c: Int) -> (Int64, Int64) {
+    package static func rot(b: Bool, r: Int, c: Int) -> (Int64, Int64) {
         let iy = Double(r) - 22.0
         let ix = Double(c) - 22.0
         if !b {
@@ -103,7 +103,7 @@ public enum FrontierVerify {
     }
 
     /// `verify._rotate`: 44x44 patch read through the rotation table, clamped, by flat index into `buf`.
-    public static func rotate(buf: [UInt8], w: Int, h: Int, b: Bool) throws -> [UInt8] {
+    package static func rotate(buf: [UInt8], w: Int, h: Int, b: Bool) throws -> [UInt8] {
         let h2 = Int64(h / 2)
         let w2 = Int64(w / 2)
         var o = [UInt8](repeating: 0, count: 44 * 44)
@@ -188,7 +188,7 @@ public enum FrontierVerify {
     }
 
     /// `verify.descriptors(img, levels)`
-    public static func descriptors(img: [UInt8], h0: Int, w0: Int, levels: Int) -> [Level] {
+    package static func descriptors(img: [UInt8], h0: Int, w0: Int, levels: Int) -> [Level] {
         var m0 = [Int32](repeating: 0, count: img.count)
         for i in 0..<img.count { m0[i] = Int32(img[i]) }
         var h = h0
@@ -380,7 +380,7 @@ public enum FrontierVerify {
     }
 
     /// `verify.classify` for one position: `Some(score)` if it survives every stage and the final threshold.
-    public static func classifyOne(
+    package static func classifyOne(
         t: Tables,
         levels: [Level],
         x: Int64,
@@ -421,7 +421,7 @@ public enum FrontierVerify {
     }
 
     /// `verify.best_score`: `(found, score)` over the `nx * ny` window positions.
-    public static func bestScore(
+    package static func bestScore(
         t: Tables,
         levels: [Level],
         pose: Int32,
@@ -440,7 +440,7 @@ public enum FrontierVerify {
     }
 
     /// `verify.check_patch(buf, w, h, pose, kind) -> (r, score?)`
-    public static func checkPatch(
+    package static func checkPatch(
         t: Tables,
         buf: [UInt8],
         w initialW: Int,

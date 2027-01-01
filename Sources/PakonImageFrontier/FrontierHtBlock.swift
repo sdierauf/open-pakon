@@ -1,15 +1,15 @@
 import Foundation
 
-public enum FrontierHtBlock {
-    public struct Info: Equatable, Sendable {
-        public var hi: Int64
-        public var lo: Int64
-        public var d1: Double
-        public var e: Double
-        public var t: [Int64]
-        public var hlSh: (Double, Double)?
+package enum FrontierHtBlock {
+    package struct Info: Equatable, Sendable {
+        package var hi: Int64
+        package var lo: Int64
+        package var d1: Double
+        package var e: Double
+        package var t: [Int64]
+        package var hlSh: (Double, Double)?
 
-        public init(hi: Int64, lo: Int64, d1: Double, e: Double, t: [Int64], hlSh: (Double, Double)? = nil) {
+        package init(hi: Int64, lo: Int64, d1: Double, e: Double, t: [Int64], hlSh: (Double, Double)? = nil) {
             self.hi = hi
             self.lo = lo
             self.d1 = d1
@@ -18,7 +18,7 @@ public enum FrontierHtBlock {
             self.hlSh = hlSh
         }
 
-        public static func == (lhs: Info, rhs: Info) -> Bool {
+        package static func == (lhs: Info, rhs: Info) -> Bool {
             lhs.hi == rhs.hi
                 && lhs.lo == rhs.lo
                 && lhs.d1 == rhs.d1
@@ -29,27 +29,27 @@ public enum FrontierHtBlock {
         }
     }
 
-    public struct Mode1Info: Equatable, Sendable {
-        public var a: Double
-        public var b: Double
-        public var c: Double
-        public var d: Double
-        public var e: Double
-        public var f: Double
-        public var g: Double
-        public var k: Double
-        public var gg: Double
-        public var kk: Double
-        public var ihi: Int64
-        public var ilo: Int64
-        public var hi: Int64
-        public var lo: Int64
-        public var bright: Double
-        public var dark: Double
-        public var hl: Double
-        public var sh: Double
+    package struct Mode1Info: Equatable, Sendable {
+        package var a: Double
+        package var b: Double
+        package var c: Double
+        package var d: Double
+        package var e: Double
+        package var f: Double
+        package var g: Double
+        package var k: Double
+        package var gg: Double
+        package var kk: Double
+        package var ihi: Int64
+        package var ilo: Int64
+        package var hi: Int64
+        package var lo: Int64
+        package var bright: Double
+        package var dark: Double
+        package var hl: Double
+        package var sh: Double
 
-        public init(
+        package init(
             a: Double, b: Double, c: Double, d: Double, e: Double, f: Double,
             g: Double, k: Double, gg: Double, kk: Double,
             ihi: Int64, ilo: Int64, hi: Int64, lo: Int64,
@@ -93,7 +93,7 @@ public enum FrontierHtBlock {
         return Int(min(max(d, 0), 255))
     }
 
-    public static func histogram<T: BinaryInteger>(_ htin: [T]) throws -> [Int64] {
+    package static func histogram<T: BinaryInteger>(_ htin: [T]) throws -> [Int64] {
         guard htin.count % 3 == 0 else {
             throw FrontierError.invalidDimensions("ht: image must be n*3")
         }
@@ -115,7 +115,7 @@ public enum FrontierHtBlock {
         return h
     }
 
-    public static func tails(_ h: [Int64]) -> (hi: Int64, lo: Int64)? {
+    package static func tails(_ h: [Int64]) -> (hi: Int64, lo: Int64)? {
         guard h.count == 256 else { return nil }
         let t = h.reduce(0, +) / 100
         var cum: Int64 = 0
@@ -140,7 +140,7 @@ public enum FrontierHtBlock {
         return (hiVal, loVal)
     }
 
-    public static func monotonePost(_ ta: [Int64]) throws -> [Int64] {
+    package static func monotonePost(_ ta: [Int64]) throws -> [Int64] {
         guard ta.count == 1024 else {
             throw FrontierError.invalidData("monotone_post: TA must have 1024 entries, got \(ta.count)")
         }
@@ -173,7 +173,7 @@ public enum FrontierHtBlock {
         return Int64(t)
     }
 
-    public static func make<T: BinaryInteger>(
+    package static func make<T: BinaryInteger>(
         _ htin: [T],
         tbl: [UInt8],
         p: Double,
@@ -238,7 +238,7 @@ public enum FrontierHtBlock {
         return a / b
     }
 
-    public static func mode1<T: BinaryInteger>(
+    package static func mode1<T: BinaryInteger>(
         _ htin: [T],
         tbl: [UInt8],
         p: Double,
@@ -305,7 +305,7 @@ public enum FrontierHtBlock {
         return (out, info)
     }
 
-    public static func manualTable(curve: [Int64], a: Int64, b: Int64) throws -> [Int64]? {
+    package static func manualTable(curve: [Int64], a: Int64, b: Int64) throws -> [Int64]? {
         if a == 0 && b == 0 {
             return nil
         }
@@ -319,12 +319,12 @@ public enum FrontierHtBlock {
         }
     }
 
-    public static func htTa(ana: [Int32], ch: FrontierChainParams, tbl: [UInt8], p: Double) throws -> [Int64]? {
+    package static func htTa(ana: [Int32], ch: FrontierChainParams, tbl: [UInt8], p: Double) throws -> [Int64]? {
         let x10 = try FrontierChain.chainCodes(ana, params: ch)
         return try make(x10, tbl: tbl, p: p, par6: 0.0, par8: 0.0, force: true)?.ta
     }
 
-    public static func pOf(_ dc: [Double]) -> Double {
+    package static func pOf(_ dc: [Double]) -> Double {
         guard dc.count >= 3 else { return 0.0 }
         if dc[0] == 0.0 && dc[1] == 0.0 && dc[2] == 0.0 {
             return 0.0

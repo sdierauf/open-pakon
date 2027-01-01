@@ -10,17 +10,17 @@ import PakonImageMetal
 ///    dye-cloud texture away from luma/chroma step edges and deep shadow noise, skipped on B&W).
 ///
 /// CPU and Metal GPU paths mirror each other closely.
-public enum FilmSharpness {
-    public struct Params: Equatable, Sendable {
-        public var sigma: Float
-        public var iterations: Int
-        public var damping: Float
-        public var contrastThreshold: Float
-        public var maxPerceptualOvershoot: Float
-        public var chromaAmount: Float
-        public var maxChromaOvershoot: Float
+package enum FilmSharpness {
+    package struct Params: Equatable, Sendable {
+        package var sigma: Float
+        package var iterations: Int
+        package var damping: Float
+        package var contrastThreshold: Float
+        package var maxPerceptualOvershoot: Float
+        package var chromaAmount: Float
+        package var maxChromaOvershoot: Float
 
-        public static let balancedDefault = Params(
+        package static let balancedDefault = Params(
             sigma: 0.65,
             iterations: 3,
             damping: 0.72,
@@ -30,7 +30,7 @@ public enum FilmSharpness {
             maxChromaOvershoot: 0.014
         )
 
-        public init(
+        package init(
             sigma: Float = 0.65,
             iterations: Int = 3,
             damping: Float = 0.72,
@@ -54,7 +54,7 @@ public enum FilmSharpness {
     /// - `iso == 800`: `contrastThreshold = 0.018`, `chromaScale = 0.35` (suppresses flat-sky grain
     ///   where `smoothEnergy ~ 0.018–0.022` while keeping `>95%` mask strength on real edges `~0.10`).
     /// - `iso >= 1600`: `contrastThreshold = 0.030`, `chromaScale = 0.20`.
-    public static func isoGrainAdaptation(forFilmISO iso: UInt32?) -> (contrastThreshold: Float, chromaScale: Float) {
+    package static func isoGrainAdaptation(forFilmISO iso: UInt32?) -> (contrastThreshold: Float, chromaScale: Float) {
         guard let iso, iso > 400 else {
             return (0.004, 1.0)
         }
@@ -73,7 +73,7 @@ public enum FilmSharpness {
     /// - At `amount == 0.67` (shipping default `FrameEdit.defaultSharpness`) with `iso == nil` or `iso <= 400`,
     ///   returns the exact tuned `balancedDefault` parameters (`sigma 0.65`, `3 iter`, `damping 0.72`,
     ///   `contrastThreshold 0.004`, `over 0.015`, `chroma 0.50 / 0.014`).
-    public static func params(forSliderAmount amount: Float, isGrey: Bool = false, iso: UInt32? = nil) -> Params? {
+    package static func params(forSliderAmount amount: Float, isGrey: Bool = false, iso: UInt32? = nil) -> Params? {
         guard amount > 0.0, amount.isFinite else { return nil }
         let (thr, chromaScale) = isoGrainAdaptation(forFilmISO: iso)
         let s = amount / 0.67
@@ -101,13 +101,13 @@ public enum FilmSharpness {
     }
 
     /// Applies balanced RL + dye-cloud sharpness scaled by `Adjust.sharpAmount` and optional film ISO.
-    public static func apply(_ img: inout ImageU16, amount: Float, isGrey: Bool = false, iso: UInt32? = nil, preferGPU: Bool = true) {
+    package static func apply(_ img: inout ImageU16, amount: Float, isGrey: Bool = false, iso: UInt32? = nil, preferGPU: Bool = true) {
         guard let p = params(forSliderAmount: amount, isGrey: isGrey, iso: iso) else { return }
         apply(&img, params: p, preferGPU: preferGPU)
     }
 
     /// Applies balanced RL + optional dye-cloud chroma sharpening in-place to a 16-bit sRGB `ImageU16`.
-    public static func apply(_ img: inout ImageU16, params p: Params = .balancedDefault, preferGPU: Bool = true) {
+    package static func apply(_ img: inout ImageU16, params p: Params = .balancedDefault, preferGPU: Bool = true) {
         guard p.iterations > 0, p.iterations <= 16,
               p.sigma.isFinite, p.sigma > 1e-4, p.sigma <= 32.0,
               p.damping.isFinite, p.damping > 0.0,

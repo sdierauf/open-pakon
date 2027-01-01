@@ -1,14 +1,14 @@
 import Foundation
 
 /// Clean-room translation of the `class_map` module (`0x05e5c`, `0x2e8b8`).
-public enum FrontierClassMap {
+package enum FrontierClassMap {
     /// 8-byte image buffer descriptor (`void *data; short width; short height;`).
-    public struct ClassImage: Equatable, Sendable {
-        public var data: [UInt8]
-        public var width: Int16
-        public var height: Int16
+    package struct ClassImage: Equatable, Sendable {
+        package var data: [UInt8]
+        package var width: Int16
+        package var height: Int16
 
-        public init(data: [UInt8] = [], width: Int16 = 0, height: Int16 = 0) {
+        package init(data: [UInt8] = [], width: Int16 = 0, height: Int16 = 0) {
             self.data = data
             self.width = width
             self.height = height
@@ -16,13 +16,13 @@ public enum FrontierClassMap {
     }
 
     /// Sampling grid parameters read from `param_4` at offsets `0x7a224..=0x7a230`.
-    public struct ClassMapGrid: Equatable, Sendable {
-        public var startX: Int32
-        public var startY: Int32
-        public var stepX: Int32
-        public var stepY: Int32
+    package struct ClassMapGrid: Equatable, Sendable {
+        package var startX: Int32
+        package var startY: Int32
+        package var stepX: Int32
+        package var stepY: Int32
 
-        public init(startX: Int32 = 0, startY: Int32 = 0, stepX: Int32 = 0, stepY: Int32 = 0) {
+        package init(startX: Int32 = 0, startY: Int32 = 0, stepX: Int32 = 0, stepY: Int32 = 0) {
             self.startX = startX
             self.startY = startY
             self.stepX = stepX
@@ -33,7 +33,7 @@ public enum FrontierClassMap {
     /// Allocates and zero-initializes a `ClassImage` buffer (`FUN_10005e5c` @ `0x05e5c`).
     /// Returns `0` on success, or `0x11` if `(width as i32) * (height as i32) < 0`.
     @discardableResult
-    public static func allocClassImage(_ img: inout ClassImage, height: Int16, width: Int16) -> Int32 {
+    package static func allocClassImage(_ img: inout ClassImage, height: Int16, width: Int16) -> Int32 {
         img.width = width
         img.height = height
         let byteCount = Int32(width) &* Int32(height)
@@ -46,7 +46,7 @@ public enum FrontierClassMap {
     }
 
     /// Rebuilds the staggered class map from `src` (`FUN_1002e8b8` @ `0x2e8b8`).
-    public static func rebuildClassMap(
+    package static func rebuildClassMap(
         src: ClassImage,
         cropWidth: Int16,
         cropHeight: Int16,

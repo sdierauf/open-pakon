@@ -3,13 +3,13 @@ import Metal
 import PakonImageCore
 
 extension MetalEngine {
-    public struct FilmDimUniforms {
-        public var w: UInt32
-        public var h: UInt32
-        public var radius: UInt32
-        public var pad0: UInt32
+    package struct FilmDimUniforms {
+        package var w: UInt32
+        package var h: UInt32
+        package var radius: UInt32
+        package var pad0: UInt32
 
-        public init(w: UInt32, h: UInt32, radius: UInt32 = 0) {
+        package init(w: UInt32, h: UInt32, radius: UInt32 = 0) {
             self.w = w
             self.h = h
             self.radius = radius
@@ -17,17 +17,17 @@ extension MetalEngine {
         }
     }
 
-    public struct FilmRlUniforms {
-        public var w: UInt32
-        public var h: UInt32
-        public var damping: Float
-        public var thr2: Float
-        public var maxOver: Float
-        public var chromaAmt: Float
-        public var maxOverC: Float
-        public var pad0: Float
+    package struct FilmRlUniforms {
+        package var w: UInt32
+        package var h: UInt32
+        package var damping: Float
+        package var thr2: Float
+        package var maxOver: Float
+        package var chromaAmt: Float
+        package var maxOverC: Float
+        package var pad0: Float
 
-        public init(
+        package init(
             w: UInt32,
             h: UInt32,
             damping: Float,
@@ -47,13 +47,13 @@ extension MetalEngine {
         }
     }
 
-    public struct FilmPyrDimUniforms {
-        public var sw: UInt32
-        public var sh: UInt32
-        public var dw: UInt32
-        public var dh: UInt32
+    package struct FilmPyrDimUniforms {
+        package var sw: UInt32
+        package var sh: UInt32
+        package var dw: UInt32
+        package var dh: UInt32
 
-        public init(sw: UInt32, sh: UInt32, dw: UInt32, dh: UInt32) {
+        package init(sw: UInt32, sh: UInt32, dw: UInt32, dh: UInt32) {
             self.sw = sw
             self.sh = sh
             self.dw = dw
@@ -61,17 +61,17 @@ extension MetalEngine {
         }
     }
 
-    public struct FilmLapUniforms {
-        public var w: UInt32
-        public var h: UInt32
-        public var k: UInt32
-        public var numLevels: UInt32
-        public var strength: Float
-        public var invTwoSigmaR2: Float
-        public var fineWeight: Float
-        public var gk: Float
+    package struct FilmLapUniforms {
+        package var w: UInt32
+        package var h: UInt32
+        package var k: UInt32
+        package var numLevels: UInt32
+        package var strength: Float
+        package var invTwoSigmaR2: Float
+        package var fineWeight: Float
+        package var gk: Float
 
-        public init(
+        package init(
             w: UInt32,
             h: UInt32,
             k: UInt32,
@@ -140,7 +140,7 @@ extension MetalEngine {
 
     /// Metal GPU implementation of Balanced Film Sharpness (regularized RL deconvolution in
     /// linear luminance + optional edge-masked 3x3 Oklab dye-cloud chroma crispness).
-    public func applyFilmSharpness(
+    package func applyFilmSharpness(
         _ img: inout ImageU16,
         sigma: Float,
         iterations: Int,
@@ -419,7 +419,7 @@ extension MetalEngine {
 
     /// Metal GPU implementation of Fast Local Laplacian local contrast (Aubry et al. 2014)
     /// operating on Oklab `L` with gamut-safe sRGB writeback.
-    public func applyLocalLaplacian(
+    package func applyLocalLaplacian(
         _ img: inout ImageU16,
         strength: Float,
         sigmaR: Float,

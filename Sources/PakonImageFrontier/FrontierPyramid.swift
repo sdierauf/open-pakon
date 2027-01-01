@@ -1,20 +1,20 @@
 import Foundation
 
 /// The face detector's image pyramid (`pyramid.rs`). Integer maths; `tdiv` truncates toward zero.
-public enum FrontierPyramid {
-    public struct Grey: Equatable, Sendable {
-        public var p: [UInt8]
-        public var h: Int
-        public var w: Int
+package enum FrontierPyramid {
+    package struct Grey: Equatable, Sendable {
+        package var p: [UInt8]
+        package var h: Int
+        package var w: Int
 
-        public init(p: [UInt8], h: Int, w: Int) {
+        package init(p: [UInt8], h: Int, w: Int) {
             self.p = p
             self.h = h
             self.w = w
         }
     }
 
-    public static let cScale: Double = 0.7936
+    package static let cScale: Double = 0.7936
 
     @inline(__always)
     private static func tdiv(_ a: Int64, _ b: Int64) -> Int64 {
@@ -83,7 +83,7 @@ public enum FrontierPyramid {
 
     /// `pyramid.resize_rgb(src (h, w, 3) u8, W, IDX, outw, outh) -> (outh, outw, 3) u8`
     /// `wt` is flat `(rows * 4)` `Int16`.
-    public static func resizeRgb(
+    package static func resizeRgb(
         src: [UInt8],
         w: Int,
         h: Int,
@@ -144,7 +144,7 @@ public enum FrontierPyramid {
     }
 
     /// `pyramid.luma(rgb)` on the first `cols` columns of an `(h, w, 3)` image
-    public static func luma(rgb: [UInt8], w: Int, h: Int, cols: Int) throws -> Grey {
+    package static func luma(rgb: [UInt8], w: Int, h: Int, cols: Int) throws -> Grey {
         guard w >= 0 && h >= 0 && cols >= 0 && rgb.count == w * h * 3 && cols <= w else {
             throw FrontierError.invalidDimensions("luma size")
         }
@@ -166,7 +166,7 @@ public enum FrontierPyramid {
     }
 
     /// `pyramid.bilinear_q10(src, dstw, dsth, scale, cx16, cy16)`
-    public static func bilinearQ10(
+    package static func bilinearQ10(
         src: Grey,
         dstw: Int,
         dsth: Int,
@@ -237,7 +237,7 @@ public enum FrontierPyramid {
     }
 
     /// `pyramid.halve(img)`: 2x2 box mean (`>> 2`) on the `floor(h/2) x floor(w/2)` grid
-    public static func halve(_ a: Grey) -> Grey {
+    package static func halve(_ a: Grey) -> Grey {
         let h2 = a.h / 2
         let w2 = a.w / 2
         var p = [UInt8](repeating: 0, count: h2 * w2)
@@ -263,7 +263,7 @@ public enum FrontierPyramid {
     }
 
     /// `pyramid.level_dims(rows, cols, short0) -> ([(rows, cols); 3], [s0, s1, s2])`
-    public static func levelDims(rows: Int64, cols: Int64, short0: Int64) throws -> ([(Int64, Int64)], [Int64]) {
+    package static func levelDims(rows: Int64, cols: Int64, short0: Int64) throws -> ([(Int64, Int64)], [Int64]) {
         guard rows > 0 && cols > 0 else {
             throw FrontierError.invalidDimensions("level_dims of an empty image")
         }
@@ -283,7 +283,7 @@ public enum FrontierPyramid {
     }
 
     /// `pyramid.nodes_from_luma(Y, nlev): [node][level]` for the three scale nodes
-    public static func nodesFromLuma(_ y: Grey, nlev: Int) throws -> [[Grey]] {
+    package static func nodesFromLuma(_ y: Grey, nlev: Int) throws -> [[Grey]] {
         let (dims, s) = try levelDims(rows: Int64(y.h), cols: Int64(y.w), short0: 384)
         var base = [y]
         for k in 1..<3 {

@@ -1,17 +1,17 @@
 import Foundation
 
 /// Pure histogram & clipping-overlay RGBA generator with zero `CoreGraphics` dependency.
-public enum ImageVisuals {
-    public struct HistogramStats: Equatable, Sendable {
-        public let r: [Int]
-        public let g: [Int]
-        public let b: [Int]
-        public let luma: [Int]
-        public let isGrey: Bool
-        public let shadowClipPct: Double
-        public let highlightClipPct: Double
+package enum ImageVisuals {
+    package struct HistogramStats: Equatable, Sendable {
+        package let r: [Int]
+        package let g: [Int]
+        package let b: [Int]
+        package let luma: [Int]
+        package let isGrey: Bool
+        package let shadowClipPct: Double
+        package let highlightClipPct: Double
 
-        public init(
+        package init(
             r: [Int],
             g: [Int],
             b: [Int],
@@ -31,7 +31,7 @@ public enum ImageVisuals {
     }
 
     /// Computes 64-bin RGB/luma histograms and exact `0`/`255` shadow/highlight clip percentages from `img`.
-    public static func computeHistogram(from img: ImageU8, stride: Int = 1) -> HistogramStats? {
+    package static func computeHistogram(from img: ImageU8, stride: Int = 1) -> HistogramStats? {
         let w = img.cols, h = img.rows, ch = img.channels
         guard w > 0, h > 0, ch >= 1, img.data.count >= w * h * ch else { return nil }
         return img.data.withUnsafeBufferPointer { buf -> HistogramStats? in
@@ -51,7 +51,7 @@ public enum ImageVisuals {
 
     /// Computes 64-bin RGB/luma histograms and exact `0`/`255` shadow/highlight clip percentages
     /// directly from a raw 8-bit pixel buffer (Grayscale or RGB/RGBX with R,G,B in bytes 0,1,2).
-    public static func computeHistogram(
+    package static func computeHistogram(
         bytes ptr: UnsafePointer<UInt8>,
         byteCount: Int,
         width w: Int,
@@ -116,7 +116,7 @@ public enum ImageVisuals {
 
     /// Produces a 4-channel RGBA clipping overlay (`ImageU8` with `channels == 4`) highlighting
     /// clipped highlights in red and crushed shadows in blue. Returns `nil` when no pixels clip.
-    public static func makeClippingOverlayRGBA(
+    package static func makeClippingOverlayRGBA(
         from img: ImageU8,
         lowThreshold: UInt8 = 1,
         highThreshold: UInt8 = 254

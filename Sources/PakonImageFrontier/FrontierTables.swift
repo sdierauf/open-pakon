@@ -1,15 +1,15 @@
 import Foundation
 
-public typealias FrontierTableUnit = (offset: [Double], gain: [Double])
+package typealias FrontierTableUnit = (offset: [Double], gain: [Double])
 
-public struct FrontierTablesParams {
-    public var tab: [[Int64]]
-    public var res: [(Double, Double)]
-    public var units: [FrontierTableUnit]
-    public var uo: [[Int64]]?
-    public var stat: Bool
+package struct FrontierTablesParams {
+    package var tab: [[Int64]]
+    package var res: [(Double, Double)]
+    package var units: [FrontierTableUnit]
+    package var uo: [[Int64]]?
+    package var stat: Bool
 
-    public init(
+    package init(
         tab: [[Int64]],
         res: [(Double, Double)],
         units: [FrontierTableUnit],
@@ -24,14 +24,14 @@ public struct FrontierTablesParams {
     }
 }
 
-public enum FrontierTables {
+package enum FrontierTables {
     @inline(__always)
     private static func coef(_ x: Double, _ o: Double, _ g: Double) -> Double {
         let v = floor(g * x + o + 0.5)
         return v.isNaN ? 0.0 : min(max(v, 0.0), 4095.0)
     }
 
-    public static func tables(_ p: FrontierTablesParams) throws -> (a: [[Double]], b: [[Int64]]) {
+    package static func tables(_ p: FrontierTablesParams) throws -> (a: [[Double]], b: [[Int64]]) {
         guard p.tab.count == 3, p.res.count == 3 else {
             throw FrontierError.invalidDimensions("tab and res must have 3 channels")
         }

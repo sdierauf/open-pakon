@@ -1,10 +1,10 @@
 import Foundation
 
-public struct FrontierLut: Sendable {
-    public let t: [Double]
-    public let d: [Double]
+package struct FrontierLut: Sendable {
+    package let t: [Double]
+    package let d: [Double]
 
-    public init(_ t: [Double]) throws {
+    package init(_ t: [Double]) throws {
         guard !t.isEmpty else {
             throw FrontierError.invalidData("lut: empty table")
         }
@@ -19,7 +19,7 @@ public struct FrontierLut: Sendable {
     }
 
     @inline(__always)
-    public func at(_ x: Double) -> Double {
+    package func at(_ x: Double) -> Double {
         let hi = Double(t.count - 1)
         let v = x < 0.0 ? 0.0 : (x > hi ? hi : x)
         if v.isNaN {
@@ -30,8 +30,8 @@ public struct FrontierLut: Sendable {
     }
 }
 
-public enum FrontierFloatMisc {
-    public static func lutInterp(_ table: [Double], _ x: [Double]) throws -> [Double] {
+package enum FrontierFloatMisc {
+    package static func lutInterp(_ table: [Double], _ x: [Double]) throws -> [Double] {
         let lut = try FrontierLut(table)
         return x.map { lut.at($0) }
     }
@@ -40,7 +40,7 @@ public enum FrontierFloatMisc {
     /// returns `(l, cols)` `Float`.
     /// Per column: `s = x[0] * initS`; forward `s = s * p + x[i]`, `f[i] = s * g`;
     /// then the same backward over `f`; keep the first `l` rows.
-    public static func iirAxis0F32(
+    package static func iirAxis0F32(
         ext: [Float],
         rows: Int,
         cols: Int,

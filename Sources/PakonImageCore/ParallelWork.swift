@@ -3,7 +3,7 @@ import Synchronization
 
 /// Bounded-concurrency work-stealing helpers backed by `Synchronization.Atomic<Int>`
 /// and `ParallelContext.withOuterParallelism` so inner row-parallel loops do not oversubscribe.
-public enum ParallelWork {
+package enum ParallelWork {
     @inline(__always)
     private static func withContext(suppressInnerParallelism: Bool, _ body: () -> Void) {
         if suppressInnerParallelism {
@@ -16,7 +16,7 @@ public enum ParallelWork {
     /// Executes `body` for each index in `0..<count` across at most `maxWorkers` workers
     /// using atomic work-stealing. Stops claiming new indices early if `shouldContinue` returns `false`
     /// or after the first error is thrown. Non-throwing closures infer `E == Never` with zero `try`.
-    public static func forEachBounded<E: Error>(
+    package static func forEachBounded<E: Error>(
         count: Int,
         maxWorkers: Int,
         suppressInnerParallelism: Bool = true,
@@ -79,7 +79,7 @@ public enum ParallelWork {
 
     /// Maps `items` in parallel across at most `maxWorkers` workers using atomic work-stealing,
     /// preserving input order in the returned array. Non-throwing closures infer `E == Never`.
-    public static func mapBounded<Element: Sendable, Result: Sendable, E: Error>(
+    package static func mapBounded<Element: Sendable, Result: Sendable, E: Error>(
         _ items: [Element],
         maxWorkers: Int,
         suppressInnerParallelism: Bool = true,

@@ -1,13 +1,13 @@
 import Foundation
 import PakonImageCore
 
-public enum FrontierBanding {
-    public static let chainChunk: Int = 1 << 16
-    public static let tailChunk: Int = 1 << 15
-    public static let bandHalo: Int = 16
+package enum FrontierBanding {
+    package static let chainChunk: Int = 1 << 16
+    package static let tailChunk: Int = 1 << 15
+    package static let bandHalo: Int = 16
 
     /// Splits `[0, n)` into `[a, b)` bands matching `par.run_chunks`.
-    public static func bands(n: Int, chunk: Int, workers: Int) -> [(Int, Int)] {
+    package static func bands(n: Int, chunk: Int, workers: Int) -> [(Int, Int)] {
         if chunk <= 0 || n <= chunk || workers <= 1 {
             return [(0, n)]
         }
@@ -33,7 +33,7 @@ public enum FrontierBanding {
 
     /// Evaluates `body` over each band on up to `workers` threads using dynamic work stealing,
     /// returning results in deterministic band order.
-    public static func parMap<T>(
+    package static func parMap<T>(
         bands bs: [(Int, Int)],
         workers: Int,
         body: (Int, Int) throws -> T

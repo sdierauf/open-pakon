@@ -1,17 +1,17 @@
 import Foundation
 
 /// Clean-room translation of the `kao` class-stage module (9 functions, root `0x397c8`).
-public enum FrontierKao {
-    public struct KaoImage {
-        public var data: [UInt16]
-        public var width: Int16
-        public var height: Int16
-        public var boxW: Int16
-        public var boxH: Int16
-        public var centerX: Int16
-        public var centerY: Int16
+package enum FrontierKao {
+    package struct KaoImage {
+        package var data: [UInt16]
+        package var width: Int16
+        package var height: Int16
+        package var boxW: Int16
+        package var boxH: Int16
+        package var centerX: Int16
+        package var centerY: Int16
 
-        public init(
+        package init(
             data: [UInt16],
             width: Int16,
             height: Int16,
@@ -30,15 +30,15 @@ public enum FrontierKao {
         }
     }
 
-    public struct KaoCandidate: Equatable, Sendable {
-        public var x0: UInt16
-        public var y0: UInt16
-        public var x1: UInt16
-        public var y1: UInt16
-        public var score: UInt16
-        public var pad: UInt16
+    package struct KaoCandidate: Equatable, Sendable {
+        package var x0: UInt16
+        package var y0: UInt16
+        package var x1: UInt16
+        package var y1: UInt16
+        package var score: UInt16
+        package var pad: UInt16
 
-        public init(x0: UInt16 = 0, y0: UInt16 = 0, x1: UInt16 = 0, y1: UInt16 = 0, score: UInt16 = 0, pad: UInt16 = 0) {
+        package init(x0: UInt16 = 0, y0: UInt16 = 0, x1: UInt16 = 0, y1: UInt16 = 0, score: UInt16 = 0, pad: UInt16 = 0) {
             self.x0 = x0
             self.y0 = y0
             self.x1 = x1
@@ -48,20 +48,20 @@ public enum FrontierKao {
         }
     }
 
-    public struct KaoTemplates: Sendable {
-        public static let smallOffsets: [Int] = [0xd582, 0xd64a, 0xd712, 0xd7da]
-        public static let largeOffsets: [Int] = [0xd8a2, 0xdbc2, 0xdee2, 0xe202]
-        public static let minDictBytes: Int = 0xe522
+    package struct KaoTemplates: Sendable {
+        package static let smallOffsets: [Int] = [0xd582, 0xd64a, 0xd712, 0xd7da]
+        package static let largeOffsets: [Int] = [0xd8a2, 0xdbc2, 0xdee2, 0xe202]
+        package static let minDictBytes: Int = 0xe522
 
-        public var small: [[UInt16]] // 4 x 100
-        public var large: [[UInt16]] // 4 x 400
+        package var small: [[UInt16]] // 4 x 100
+        package var large: [[UInt16]] // 4 x 400
 
-        public init(small: [[UInt16]], large: [[UInt16]]) {
+        package init(small: [[UInt16]], large: [[UInt16]]) {
             self.small = small
             self.large = large
         }
 
-        public static func fromDictBytes(_ dict: [UInt8]) -> KaoTemplates? {
+        package static func fromDictBytes(_ dict: [UInt8]) -> KaoTemplates? {
             guard dict.count >= minDictBytes else { return nil }
             var small = [[UInt16]](repeating: [UInt16](repeating: 0, count: 100), count: 4)
             for (idx, off) in smallOffsets.enumerated() {
@@ -100,7 +100,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3a540` (`FUN_1003a540`): mean squared difference between two `width x height` `UInt16` images.
-    public static func fun1003a540(_ img1: [UInt16], _ img2: [UInt16], _ width: Int16, _ height: Int16) -> Int32 {
+    package static func fun1003a540(_ img1: [UInt16], _ img2: [UInt16], _ width: Int16, _ height: Int16) -> Int32 {
         let n = Int32(width) * Int32(height)
         var sum = 0.0
         if n > 0 {
@@ -118,7 +118,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3a61c` (`FUN_1003a61c`): convert 3-channel `UInt16` image to 1-channel `UInt16` by `/ 3`.
-    public static func fun1003a61c(_ src: [UInt16], _ width: Int16, _ height: Int16, _ dst: inout [UInt16]) {
+    package static func fun1003a61c(_ src: [UInt16], _ width: Int16, _ height: Int16, _ dst: inout [UInt16]) {
         let n = Int32(width) * Int32(height)
         if n > 0 {
             src.withUnsafeBufferPointer { sBuf in
@@ -133,7 +133,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3a76c` (`FUN_1003a76c`): crop inclusive rectangle `[x0..=x1] x [y0..=y1]` from `src`.
-    public static func fun1003a76c(
+    package static func fun1003a76c(
         _ src: [UInt16],
         _ srcStride: Int16,
         _ x0: Int32,
@@ -169,7 +169,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3a864` (`FUN_1003a864`): two-segment piecewise linear contrast stretch using smoothed histogram peak.
-    public static func fun1003a864(
+    package static func fun1003a864(
         _ src: [UInt16],
         _ width: Int16,
         _ height: Int16,
@@ -313,7 +313,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3ad20` (`FUN_1003ad20`): compute 1% low, 99% high, and histogram-peak concentration percentage.
-    public static func fun1003ad20(
+    package static func fun1003ad20(
         _ img: [UInt16],
         _ width: Int16,
         _ height: Int16,
@@ -422,7 +422,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3b334` (`FUN_1003b334`): resize `src (srcW x srcH)` into `dst (dstW x dstH)`.
-    public static func fun1003b334(
+    package static func fun1003b334(
         _ src: [UInt16],
         _ srcW: Int16,
         _ srcH: Int16,
@@ -526,7 +526,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3b978` (`FUN_1003b978`): box mean filter with `kernelSize x kernelSize` window.
-    public static func fun1003b978(
+    package static func fun1003b978(
         _ src: [UInt16],
         _ width: Int16,
         _ height: Int16,
@@ -616,7 +616,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x3bd74` (`FUN_1003bd74`): mean absolute 3x3 neighbor difference metric.
-    public static func fun1003bd74(_ img: [UInt16], _ width: Int16, _ height: Int16) -> Int32 {
+    package static func fun1003bd74(_ img: [UInt16], _ width: Int16, _ height: Int16) -> Int32 {
         let w = Int32(width)
         let h = Int32(height)
         var total: Int32 = 0
@@ -651,7 +651,7 @@ public enum FrontierKao {
     }
 
     /// RVA `0x397c8` (`FUN_100397c8`): root `kao` candidate evaluation entry point.
-    public static func fun100397c8(
+    package static func fun100397c8(
         _ img: KaoImage,
         _ templates: KaoTemplates,
         _ numCandidates: Int8,
@@ -844,7 +844,7 @@ public enum FrontierKao {
 
     /// Convenience wrapper accepting raw dictionary bytes directly.
     /// Returns `0` on success, or `0x11` if `dict` is shorter than `KaoTemplates.minDictBytes`.
-    public static func fun100397c8FromDict(
+    package static func fun100397c8FromDict(
         _ img: KaoImage,
         _ dict: [UInt8],
         _ numCandidates: Int8,

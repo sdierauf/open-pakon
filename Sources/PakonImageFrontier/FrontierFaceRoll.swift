@@ -1,11 +1,11 @@
 import Foundation
 
-public struct FrontierFaces: Sendable {
-    public var prog: (FrontierCascadeProgram, [UInt8])?
-    public var vt: FrontierVerifyTables
-    public var pb: FrontierPoseBox
+package struct FrontierFaces: Sendable {
+    package var prog: (FrontierCascadeProgram, [UInt8])?
+    package var vt: FrontierVerifyTables
+    package var pb: FrontierPoseBox
 
-    public init(prog: (FrontierCascadeProgram, [UInt8])?, vt: FrontierVerifyTables, pb: FrontierPoseBox) {
+    package init(prog: (FrontierCascadeProgram, [UInt8])?, vt: FrontierVerifyTables, pb: FrontierPoseBox) {
         self.prog = prog
         self.vt = vt
         self.pb = pb
@@ -13,15 +13,15 @@ public struct FrontierFaces: Sendable {
 }
 
 /// The face roll driver (`face_roll.rs`).
-public struct FrontierFaceRoll: Equatable, Sendable {
-    public var records: [[FrontierRect]]
-    public var on: [Double]
-    public var off: [Double]
-    public var delta: [Double]
-    public var detected: [Bool]
-    public var seconds: [Double]
+package struct FrontierFaceRoll: Equatable, Sendable {
+    package var records: [[FrontierRect]]
+    package var on: [Double]
+    package var off: [Double]
+    package var delta: [Double]
+    package var detected: [Bool]
+    package var seconds: [Double]
 
-    public init(
+    package init(
         records: [[FrontierRect]],
         on: [Double],
         off: [Double],
@@ -37,7 +37,7 @@ public struct FrontierFaceRoll: Equatable, Sendable {
         self.seconds = seconds
     }
 
-    public static func detectFrame(
+    package static func detectFrame(
         cx: inout FrontierSearch.Ctx,
         post: FrontierPost,
         lut: [UInt8]
@@ -46,7 +46,7 @@ public struct FrontierFaceRoll: Equatable, Sendable {
         return try FrontierSearch.detect(cx: &cx, img8: im, w: post.w, h: post.h, order: FrontierSearch.order)
     }
 
-    public static func detectRoll(
+    package static func detectRoll(
         d: FrontierClsData,
         lut: [UInt8],
         f: FrontierFaces,
@@ -57,7 +57,7 @@ public struct FrontierFaceRoll: Equatable, Sendable {
         try detectRollImpl(d: d, lut: lut, f: f, disp: nil, posts: posts, known: known, workers: workers)
     }
 
-    public static func detectRoll(
+    package static func detectRoll(
         d: FrontierClsData,
         lut: [UInt8],
         f: FrontierFaces,

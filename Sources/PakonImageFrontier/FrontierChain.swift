@@ -1,13 +1,13 @@
 import Foundation
 
-public struct FrontierChainParams {
-    public var a: [[Double]]
-    public var b: [[Int32]]
-    public var mid: (mid: [Double], x23: Double)?
-    public var fe: (matrix: [Double], gain: [Double])?
-    public var m: [Double]?
+package struct FrontierChainParams {
+    package var a: [[Double]]
+    package var b: [[Int32]]
+    package var mid: (mid: [Double], x23: Double)?
+    package var fe: (matrix: [Double], gain: [Double])?
+    package var m: [Double]?
 
-    public init(
+    package init(
         a: [[Double]],
         b: [[Int32]],
         mid: (mid: [Double], x23: Double)? = nil,
@@ -22,14 +22,14 @@ public struct FrontierChainParams {
     }
 }
 
-public enum FrontierChain {
+package enum FrontierChain {
     @inline(__always)
     private static func roundClip(_ v: Double) -> Double {
         let f = floor(v + 0.5)
         return f.isNaN ? 0.0 : min(max(f, 0.0), 4095.0)
     }
 
-    public static func chainCodes(_ x: [Int32], params p: FrontierChainParams) throws -> [Int32] {
+    package static func chainCodes(_ x: [Int32], params p: FrontierChainParams) throws -> [Int32] {
         guard x.count % 3 == 0 else {
             throw FrontierError.invalidDimensions("chain: x must be n*3")
         }

@@ -1,13 +1,13 @@
 import Foundation
 
-public struct FrontierRollLight: Equatable, Sendable {
-    public var white: [Double]
-    public var level: [Double]
-    public var baseD: [Double]
-    public var filmBase: [Int64]?
-    public var pictureD: [Double]
+package struct FrontierRollLight: Equatable, Sendable {
+    package var white: [Double]
+    package var level: [Double]
+    package var baseD: [Double]
+    package var filmBase: [Int64]?
+    package var pictureD: [Double]
 
-    public init(white: [Double], level: [Double], baseD: [Double], filmBase: [Int64]?, pictureD: [Double]) {
+    package init(white: [Double], level: [Double], baseD: [Double], filmBase: [Int64]?, pictureD: [Double]) {
         self.white = white
         self.level = level
         self.baseD = baseD
@@ -16,9 +16,9 @@ public struct FrontierRollLight: Equatable, Sendable {
     }
 }
 
-public enum FrontierLight {
-    public static let baseWindows: [(Int64, Int64)] = [(51, 307), (102, 512), (205, 716)]
-    public static let codesPerD: Double = 512.0
+package enum FrontierLight {
+    package static let baseWindows: [(Int64, Int64)] = [(51, 307), (102, 512), (205, 716)]
+    package static let codesPerD: Double = 512.0
 
     /// In-place 3-way Quickselect placing the `k`-th smallest element at index `k` (`O(n)` even with duplicates).
     private static func selectNth(_ buf: UnsafeMutableBufferPointer<Double>, k: Int) {
@@ -56,7 +56,7 @@ public enum FrontierLight {
     }
 
     /// Sample percentile using Hyndman & Fan Type 7 linear interpolation; reorders `v` in place.
-    public static func percentile(_ v: inout [Double], pct: Double) throws -> Double {
+    package static func percentile(_ v: inout [Double], pct: Double) throws -> Double {
         let n = v.count
         if n == 0 {
             throw FrontierError.invalidData("percentile: no values")
@@ -89,7 +89,7 @@ public enum FrontierLight {
     }
 
     /// Per-channel `pct`-th percentile (typically 99.9) of an `n x 3` linear RGB slice.
-    public static func filmBaseLevel(lin: [Double], pct: Double) throws -> [Double] {
+    package static func filmBaseLevel(lin: [Double], pct: Double) throws -> [Double] {
         guard lin.count % 3 == 0 else {
             throw FrontierError.invalidDimensions("film_base_level: \(lin.count) values is not n x 3")
         }
@@ -134,7 +134,7 @@ public enum FrontierLight {
         return d
     }
 
-    public static func rollLight(
+    package static func rollLight(
         bases: [[Double]],
         white: [Double]? = nil,
         baseDensity: [Double],
@@ -171,7 +171,7 @@ public enum FrontierLight {
         return FrontierRollLight(white: resolvedWhite, level: lvl, baseD: baseD, filmBase: filmBase, pictureD: pictureD)
     }
 
-    public static func frameLevels(
+    package static func frameLevels(
         scan: [Double],
         h: Int,
         w: Int,
@@ -187,7 +187,7 @@ public enum FrontierLight {
         return (b, sm)
     }
 
-    public static func lightFromScans(
+    package static func lightFromScans(
         scans: [([Double], Int, Int)],
         pct: Double,
         prescanLong: Int,
@@ -205,7 +205,7 @@ public enum FrontierLight {
         return try rollLight(bases: bases, white: nil, baseDensity: baseDensity, baseLevel: nil, picture: smalls)
     }
 
-    public static func calibrationMatrix(scale: [Double], mix: Double, cross: [Double]? = nil) -> [Double] {
+    package static func calibrationMatrix(scale: [Double], mix: Double, cross: [Double]? = nil) -> [Double] {
         let shape = cross ?? [1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0]
         let third = 1.0 / 3.0
         var m = [Double](repeating: 0.0, count: 9)

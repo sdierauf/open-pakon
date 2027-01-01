@@ -3,7 +3,7 @@ import Synchronization
 import PakonImageCore
 import PakonImageMetal
 
-public enum ICCInput: Sendable {
+package enum ICCInput: Sendable {
     case link(ICCLink)
     case matrixTrc(gamma: [Double], m: [[Double]])
 
@@ -14,7 +14,7 @@ public enum ICCInput: Sendable {
 
     private static let inputCache = Mutex<[String: CachedInput]>([:])
 
-    public static func read(url: URL) throws -> ICCInput {
+    package static func read(url: URL) throws -> ICCInput {
         let key = url.standardizedFileURL.path
         let mtime = (try? FileManager.default.attributesOfItem(atPath: key)[.modificationDate]) as? Date
         if let hit = inputCache.withLock({ cache -> ICCInput? in
@@ -62,7 +62,7 @@ public enum ICCInput: Sendable {
         return parsed
     }
 
-    public func toLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
+    package func toLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
         switch self {
         case .link(let l):
             return l.apply(x)
@@ -80,7 +80,7 @@ public enum ICCInput: Sendable {
     }
 }
 
-public enum ICC {
+package enum ICC {
     private static let d50M: [[Double]] = [
         [3.1338561, -1.6168667, -0.4906146],
         [-0.9787684, 1.9161415, 0.0334540],
@@ -147,12 +147,12 @@ public enum ICC {
         return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
     }
 
-    public static func labToSrgb(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
+    package static func labToSrgb(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
         let lin = labToLinearSrgbUnclamped(v)
         return (linearToSrgb(lin.0), linearToSrgb(lin.1), linearToSrgb(lin.2))
     }
 
-    public static func srgbToLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
+    package static func srgbToLab(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
         let inv = d50Inv
         @inline(__always) func dec(_ s: Float) -> Double {
             let v = Double(min(max(s, 0.0), 1.0))
@@ -167,7 +167,7 @@ public enum ICC {
         return xyzToMft2Lab(xyz)
     }
 
-    public static func xyzToMft2Lab(_ xyz: (Double, Double, Double)) -> (Float, Float, Float) {
+    package static func xyzToMft2Lab(_ xyz: (Double, Double, Double)) -> (Float, Float, Float) {
         @inline(__always) func f(_ t: Double) -> Double {
             t > xyzThreshD ? cbrt(t) : t / xyzDenomD + 4.0 / 29.0
         }
@@ -199,7 +199,7 @@ public enum ICC {
     /// Applies Oklab vibrance/punch with neutral/highlight gating, equalized Fitzpatrick I–VI skin
     /// protection + soft chroma rein, RA-4 subtractive darkening, and NegPy-style 10-step gamut-headroom
     /// soft knee in MFT2 CIELAB coordinates.
-    public static func applyLabColorPunch(_ lab: (Float, Float, Float), saturation rawSat: Int32) -> (Float, Float, Float) {
+    package static func applyLabColorPunch(_ lab: (Float, Float, Float), saturation rawSat: Int32) -> (Float, Float, Float) {
         let s = min(max(rawSat, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
         guard s != 0 else { return lab }
         let lin = labToLinearSrgbUnclamped(lab)
@@ -211,7 +211,7 @@ public enum ICC {
         return linearSrgbToMft2Lab(outLin)
     }
 
-    public static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
+    package static func srgbAdjustTable(folder: URL, saturation: Int32, tone: Tone, n: Int = 33) throws -> Table3D {
         guard n >= 2 else {
             throw PakonImageError.message("srgbAdjustTable: grid size must be >= 2, got \(n)")
         }
@@ -311,14 +311,14 @@ public enum ICC {
         }
     }
 
-    public static func applySrgbTable(_ img: inout ImageU16, table: Table3D, preferGPU: Bool = true) {
+    package static func applySrgbTable(_ img: inout ImageU16, table: Table3D, preferGPU: Bool = true) {
         if img.cols == 0 || img.rows == 0 { return }
         SrgbTableStage(table: table, preferGPU: preferGPU).execute(&img)
     }
 
     private static let adjustedTableCache = Mutex<LruCache<String, Table3D>>(LruCache(capacity: 24))
 
-    public static func adjustedTable(
+    package static func adjustedTable(
         base: Table3D,
         inputProfileURL input: URL,
         saturation: Int32,
@@ -427,7 +427,7 @@ public enum ICC {
         return built
     }
 
-    public static func unsharp(_ v: inout ImageF32, amount: Float) {
+    package static func unsharp(_ v: inout ImageF32, amount: Float) {
         let h = v.rows
         let w = v.cols
         if h == 0 || w == 0 { return }
@@ -467,7 +467,7 @@ public enum ICC {
         }
     }
 
-    public static func adjust12bit(_ v: inout ImageF32, adj: Adjust) {
+    package static func adjust12bit(_ v: inout ImageF32, adj: Adjust) {
         let h = v.rows
         let w = v.cols
         if h == 0 || w == 0 { return }

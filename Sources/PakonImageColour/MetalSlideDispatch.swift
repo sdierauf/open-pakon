@@ -4,7 +4,7 @@ import PakonImageCore
 import PakonImageMetal
 
 extension MetalEngine {
-    public func renderSlide(
+    package func renderSlide(
         rgb: ImageU16,
         slidePath sp: SlidePath,
         densityLut: [Float],

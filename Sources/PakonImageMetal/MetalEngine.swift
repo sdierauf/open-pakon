@@ -3,10 +3,10 @@ import Metal
 import PakonImageCore
 import Synchronization
 
-public final class MetalEngine: @unchecked Sendable {
-    public static let shared: MetalEngine? = MetalEngine()
+package final class MetalEngine: @unchecked Sendable {
+    package static let shared: MetalEngine? = MetalEngine()
 
-    public static let allKernelNames: [String] = [
+    package static let allKernelNames: [String] = [
         "decodeFlatFieldKernel",
         "renderOemKernel",
         "rpdBaseKernel",
@@ -65,13 +65,13 @@ public final class MetalEngine: @unchecked Sendable {
         "frontierFinishKernel",
     ]
 
-    public let device: MTLDevice
+    package let device: MTLDevice
     private let queue: MTLCommandQueue
     private let library: MTLLibrary
     private let psoCache = Mutex<[String: MTLComputePipelineState]>([:])
 
     private let dummyBuf: MTLBuffer
-    public var dummyBuffer: MTLBuffer { dummyBuf }
+    package var dummyBuffer: MTLBuffer { dummyBuf }
 
     private let lutCache = MetalResourceCache<MetalBytesCacheKey<Float>, MTLBuffer>(capacity: 4)
     private let tableCache = MetalResourceCache<UInt64, MTLBuffer>(capacity: 8)
@@ -100,7 +100,7 @@ public final class MetalEngine: @unchecked Sendable {
 
     private static let loggedFallbackReasons = Mutex<Set<String>>([])
 
-    public static func logFallbackOnce(_ reason: String) {
+    package static func logFallbackOnce(_ reason: String) {
         let isNew = loggedFallbackReasons.withLock { $0.insert(reason).inserted }
         if isNew {
             fputs("[MetalEngine] CPU fallback: \(reason)\n", stderr)
@@ -113,13 +113,13 @@ public final class MetalEngine: @unchecked Sendable {
         return UInt32((num / den) + 1)
     }
 
-    public static let fnv1aOffsetBasis: UInt64 = 0xcbf29ce484222325
-    public static let fnv1aPrime: UInt64 = 0x100000001b3
+    package static let fnv1aOffsetBasis: UInt64 = 0xcbf29ce484222325
+    package static let fnv1aPrime: UInt64 = 0x100000001b3
 
     /// Word-chunked 64-bit FNV-1a digest over raw bytes.
     /// When `maxSampleWords` is non-nil, samples at most that many 8-byte words plus boundary bytes
     /// for fast cache-key hashing of large LUT buffers; when `nil`, hashes all bytes.
-    public static func fnv1a64(
+    package static func fnv1a64(
         _ bytes: UnsafeRawBufferPointer,
         seed: UInt64 = fnv1aOffsetBasis,
         maxSampleWords: Int? = nil
@@ -169,17 +169,17 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public final class IceScratch: @unchecked Sendable {
-        public let capacity: Int
-        public let lvPL3: MTLBuffer    // float4 * cap (g, d0, d1, d2)
-        public let wBuf: MTLBuffer     // float * cap
-        public let wPackBuf: MTLBuffer // float4 * cap (w*g, w*d0, w*d1, w*d2)
-        public let maskBuf: MTLBuffer  // uchar * cap
-        public let lvPL0: MTLBuffer    // float4 * cap (lvP0, lvL0[0..2])
-        public let lvPL1: MTLBuffer    // float4 * cap (lvP1, lvL1[0..2])
-        public let lvPL2: MTLBuffer    // float4 * cap (lvP2, lvL2[0..2])
-        public let c1Buf: MTLBuffer    // float * cap
-        public let c2Buf: MTLBuffer    // float * cap
+    package final class IceScratch: @unchecked Sendable {
+        package let capacity: Int
+        package let lvPL3: MTLBuffer    // float4 * cap (g, d0, d1, d2)
+        package let wBuf: MTLBuffer     // float * cap
+        package let wPackBuf: MTLBuffer // float4 * cap (w*g, w*d0, w*d1, w*d2)
+        package let maskBuf: MTLBuffer  // uchar * cap
+        package let lvPL0: MTLBuffer    // float4 * cap (lvP0, lvL0[0..2])
+        package let lvPL1: MTLBuffer    // float4 * cap (lvP1, lvL1[0..2])
+        package let lvPL2: MTLBuffer    // float4 * cap (lvP2, lvL2[0..2])
+        package let c1Buf: MTLBuffer    // float * cap
+        package let c2Buf: MTLBuffer    // float * cap
 
         init?(device: MTLDevice, capacity n: Int) {
             let f4 = n * 16
@@ -253,21 +253,21 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func withIceSlot<R>(_ body: () throws -> R) rethrows -> R {
+    package func withIceSlot<R>(_ body: () throws -> R) rethrows -> R {
         iceSemaphore.wait()
         defer { iceSemaphore.signal() }
         return try body()
     }
 
-    public func iceSemaphoreWait() {
+    package func iceSemaphoreWait() {
         iceSemaphore.wait()
     }
 
-    public func iceSemaphoreSignal() {
+    package func iceSemaphoreSignal() {
         iceSemaphore.signal()
     }
 
-    public func pso(_ name: String) -> MTLComputePipelineState? {
+    package func pso(_ name: String) -> MTLComputePipelineState? {
         if let cached = psoCache.withLock({ $0[name] }) {
             return cached
         }
@@ -282,30 +282,30 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func acquireBuffer(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
+    package func acquireBuffer(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
         bufferPool.acquire(minLength: minLength, privateStorage: privateStorage)
     }
 
-    public func releaseBuffer(_ buf: MTLBuffer, privateStorage: Bool) {
+    package func releaseBuffer(_ buf: MTLBuffer, privateStorage: Bool) {
         bufferPool.release(buf, privateStorage: privateStorage)
     }
 
-    public func leaseBuffer(minLength: Int, privateStorage: Bool) -> MetalBufferLease? {
+    package func leaseBuffer(minLength: Int, privateStorage: Bool) -> MetalBufferLease? {
         bufferPool.leaseBuffer(minLength: minLength, privateStorage: privateStorage)
     }
 
-    public func leaseSharedBuffer<T: BitwiseCopyable>(uploading values: [T]) -> MetalBufferLease? {
+    package func leaseSharedBuffer<T: BitwiseCopyable>(uploading values: [T]) -> MetalBufferLease? {
         bufferPool.leaseSharedBuffer(uploading: values)
     }
 
-    public func leaseIceScratch(pixelCount n: Int) -> IceScratchLease? {
+    package func leaseIceScratch(pixelCount n: Int) -> IceScratchLease? {
         guard let scratch = acquireIceScratch(pixelCount: n) else {
             return nil
         }
         return IceScratchLease(engine: self, scratch: scratch)
     }
 
-    public func cachedFloatBuffer(_ values: [Float]) -> MTLBuffer? {
+    package func cachedFloatBuffer(_ values: [Float]) -> MTLBuffer? {
         guard !values.isEmpty else { return nil }
         let digest = values.withUnsafeBytes { Self.contentDigest($0) }
         return u16LutCache.getOrCreate(MetalBytesCacheKey(digest: digest, storage: values)) {
@@ -313,7 +313,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func cachedDoubleAsFloatBuffer(_ values: [Double]) -> MTLBuffer? {
+    package func cachedDoubleAsFloatBuffer(_ values: [Double]) -> MTLBuffer? {
         guard !values.isEmpty else { return nil }
         let digest = values.withUnsafeBytes { Self.contentDigest($0) }
         return d2fLutCache.getOrCreate(MetalBytesCacheKey(digest: digest, storage: values)) {
@@ -321,14 +321,14 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func makeBuffer<T: BitwiseCopyable>(_ array: [T]) -> MTLBuffer? {
+    package func makeBuffer<T: BitwiseCopyable>(_ array: [T]) -> MTLBuffer? {
         guard !array.isEmpty else { return nil }
         return array.withUnsafeBytes { raw in
             device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
         }
     }
 
-    public func cachedLutBuffer(_ lut: [Float]) -> MTLBuffer? {
+    package func cachedLutBuffer(_ lut: [Float]) -> MTLBuffer? {
         guard !lut.isEmpty else { return nil }
         let digest = lut.withUnsafeBytes { Self.contentDigest($0) }
         return lutCache.getOrCreate(MetalBytesCacheKey(digest: digest, storage: lut)) {
@@ -336,7 +336,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func cachedTableBuffer(_ table: Table3D) -> MTLBuffer? {
+    package func cachedTableBuffer(_ table: Table3D) -> MTLBuffer? {
         let d4 = table.data4
         guard !d4.isEmpty else { return nil }
         return tableCache.getOrCreate(table.cacheToken) {
@@ -344,7 +344,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func cachedTableTexture(_ table: Table3D) -> MTLTexture? {
+    package func cachedTableTexture(_ table: Table3D) -> MTLTexture? {
         let n = table.n
         let d4 = table.data4
         guard n >= 2, d4.count == n * n * n else { return nil }
@@ -400,7 +400,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func acquireIceScratch(pixelCount n: Int) -> IceScratch? {
+    package func acquireIceScratch(pixelCount n: Int) -> IceScratch? {
         let unit = 512 * 1024
         let roundedCap = ((n + unit - 1) / unit) * unit
         if let pooled = icePoolState.withLock({ state -> IceScratch? in
@@ -419,7 +419,7 @@ public final class MetalEngine: @unchecked Sendable {
         return IceScratch(device: device, capacity: roundedCap)
     }
 
-    public func releaseIceScratch(_ scratch: IceScratch) {
+    package func releaseIceScratch(_ scratch: IceScratch) {
         let item = DispatchWorkItem { [weak self] in
             self?.purgeIcePool()
         }
@@ -433,7 +433,7 @@ public final class MetalEngine: @unchecked Sendable {
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + Self.iceIdlePurgeDelay, execute: item)
     }
 
-    public func purgeIcePool() {
+    package func purgeIcePool() {
         icePoolState.withLock { state in
             state.idleWorkItem?.cancel()
             state.idleWorkItem = nil
@@ -441,13 +441,13 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func purgeScratchPool() {
+    package func purgeScratchPool() {
         purgeIcePool()
         bufferPool.purge()
     }
 
     /// Releases both scratch buffer pools AND all cached LUT/table/sigma GPU buffers.
-    public func purgeAllCaches() {
+    package func purgeAllCaches() {
         purgeScratchPool()
         MetalAutoBatch.purgeSharedBuffersIfInitialized()
         lutCache.removeAll()
@@ -461,7 +461,7 @@ public final class MetalEngine: @unchecked Sendable {
         frontierStdtoneCache.removeAll()
     }
 
-    public func runCompute(
+    package func runCompute(
         label: String,
         _ encode: (MTLComputeCommandEncoder) -> Void
     ) -> Bool {
@@ -481,7 +481,7 @@ public final class MetalEngine: @unchecked Sendable {
         return true
     }
 
-    public func dispatch1D(
+    package func dispatch1D(
         _ pso: MTLComputePipelineState,
         count: Int,
         label: String = "dispatch1D",
@@ -499,7 +499,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func applyFlatField(_ rgb: inout ImageU16, flat: FlatField) -> Bool {
+    package func applyFlatField(_ rgb: inout ImageU16, flat: FlatField) -> Bool {
         let pixelCount = rgb.rows * rgb.cols
         guard let flatFieldPSO = pso("decodeFlatFieldKernel"),
               rgb.rows > 0, rgb.cols > 0, rgb.channels == 3,
@@ -525,7 +525,7 @@ public final class MetalEngine: @unchecked Sendable {
         return true
     }
 
-    public func renderOemSimple(
+    package func renderOemSimple(
         rgb: ImageU16,
         matrix: Matrix3x10,
         c41Lut: [Float],
@@ -571,17 +571,17 @@ public final class MetalEngine: @unchecked Sendable {
         var sh0: Float; var sh1: Float; var sh2: Float
     }
 
-    public struct UnsharpLutUniforms {
-        public var w: UInt32
-        public var h: UInt32
-        public var tableN: UInt32
-        public var grey: UInt32
-        public var sharp: Float
-        public var _pad0: Float
-        public var _pad1: Float
-        public var _pad2: Float
+    package struct UnsharpLutUniforms {
+        package var w: UInt32
+        package var h: UInt32
+        package var tableN: UInt32
+        package var grey: UInt32
+        package var sharp: Float
+        package var _pad0: Float
+        package var _pad1: Float
+        package var _pad2: Float
 
-        public init(w: UInt32, h: UInt32, tableN: UInt32, grey: UInt32, sharp: Float, _pad0: Float = 0, _pad1: Float = 0, _pad2: Float = 0) {
+        package init(w: UInt32, h: UInt32, tableN: UInt32, grey: UInt32, sharp: Float, _pad0: Float = 0, _pad1: Float = 0, _pad2: Float = 0) {
             self.w = w
             self.h = h
             self.tableN = tableN
@@ -598,7 +598,7 @@ public final class MetalEngine: @unchecked Sendable {
         var h: UInt32
     }
 
-    public func packMatrix(_ matrix: Matrix3x10) -> (flat: [Float], isLinear: Bool) {
+    package func packMatrix(_ matrix: Matrix3x10) -> (flat: [Float], isLinear: Bool) {
         var flatMat = [Float](repeating: 0, count: 30)
         var isLinear = true
         for c in 0..<3 {
@@ -794,7 +794,7 @@ public final class MetalEngine: @unchecked Sendable {
         )
     }
 
-    public func renderOemScp(
+    package func renderOemScp(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -862,7 +862,7 @@ public final class MetalEngine: @unchecked Sendable {
         return ImageU16(rows: h, cols: w, channels: 3, data: imgLease.downloadArray(count: n3, as: UInt16.self))
     }
 
-    public func renderOemFull(
+    package func renderOemFull(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -964,7 +964,7 @@ public final class MetalEngine: @unchecked Sendable {
         return ImageU16(rows: h, cols: w, channels: 3, data: imgLease.downloadArray(count: n3, as: UInt16.self))
     }
 
-    public func renderRpdFrontHalf(
+    package func renderRpdFrontHalf(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -1030,7 +1030,7 @@ public final class MetalEngine: @unchecked Sendable {
         return outF3Lease.downloadArray(count: n3, as: Float.self)
     }
 
-    public func finishRpdUnsharpLut(
+    package func finishRpdUnsharpLut(
         rpd: [Float],
         width w: Int,
         height h: Int,
@@ -1103,7 +1103,7 @@ public final class MetalEngine: @unchecked Sendable {
         return ImageU16(rows: h, cols: w, channels: 3, data: outU16Lease.downloadArray(count: n3, as: UInt16.self))
     }
 
-    public func applyTable3DU16(_ img: inout ImageU16, table: Table3D) -> Bool {
+    package func applyTable3DU16(_ img: inout ImageU16, table: Table3D) -> Bool {
         let count = img.rows * img.cols
         let n3 = count * 3
         guard let lutPSO = pso("applyLut3DKernel"),
@@ -1126,7 +1126,7 @@ public final class MetalEngine: @unchecked Sendable {
         return true
     }
 
-    public func applyNra(_ rgb: inout [UInt16], width w: Int, height h: Int, sigma: [[Int16]]) -> Bool {
+    package func applyNra(_ rgb: inout [UInt16], width w: Int, height h: Int, sigma: [[Int16]]) -> Bool {
         let count = w * h
         let byteCount = count * 3 * 2
         guard let nraStarPSO = pso("nraStarKernel"),
@@ -1157,13 +1157,13 @@ public final class MetalEngine: @unchecked Sendable {
         return true
     }
 
-    public struct ClaheUniforms {
-        public var w: UInt32
-        public var h: UInt32
-        public var strength: Float
-        public var clipLimit: Float
+    package struct ClaheUniforms {
+        package var w: UInt32
+        package var h: UInt32
+        package var strength: Float
+        package var clipLimit: Float
 
-        public init(w: UInt32, h: UInt32, strength: Float, clipLimit: Float) {
+        package init(w: UInt32, h: UInt32, strength: Float, clipLimit: Float) {
             self.w = w
             self.h = h
             self.strength = strength
@@ -1171,7 +1171,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func applyClahe(_ img: inout ImageU16, strength: Float) -> Bool {
+    package func applyClahe(_ img: inout ImageU16, strength: Float) -> Bool {
         let w = img.cols
         let h = img.rows
         let count = w * h

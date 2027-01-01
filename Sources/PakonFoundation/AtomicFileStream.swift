@@ -10,13 +10,13 @@ import Glibc
 /// Streams bytes directly to a newly created temporary file descriptor and atomically renames
 /// it into place on `commit(sync:)`. If the stream is abandoned or an error occurs before
 /// `commit(sync:)` completes, `deinit` closes the descriptor and unlinks the temporary file.
-public struct AtomicFileStream: ~Copyable, Sendable {
-    public let destination: URL
-    public let tempURL: URL
+package struct AtomicFileStream: ~Copyable, Sendable {
+    package let destination: URL
+    package let tempURL: URL
     private var fd: Int32
     private var committed: Bool = false
 
-    public init(destination: URL, createParentDirectory: Bool = true) throws {
+    package init(destination: URL, createParentDirectory: Bool = true) throws {
         if createParentDirectory {
             try FileManager.default.createDirectory(
                 at: destination.deletingLastPathComponent(),
@@ -45,7 +45,7 @@ public struct AtomicFileStream: ~Copyable, Sendable {
     }
 
     /// Writes all bytes from `buffer` to the temporary file, retrying short writes and `EINTR`.
-    public mutating func write(_ buffer: UnsafeRawBufferPointer) throws {
+    package mutating func write(_ buffer: UnsafeRawBufferPointer) throws {
         guard fd >= 0 && !committed else {
             throw Self.posixError(path: tempURL.path, code: EBADF)
         }
@@ -68,12 +68,12 @@ public struct AtomicFileStream: ~Copyable, Sendable {
     }
 
     /// Writes `data` to the temporary file.
-    public mutating func write(_ data: Data) throws {
+    package mutating func write(_ data: Data) throws {
         try data.withUnsafeBytes { try write($0) }
     }
 
     /// Writes `count` bytes starting at `bytes` to the temporary file.
-    public mutating func write(bytes: UnsafeRawPointer, count: Int) throws {
+    package mutating func write(bytes: UnsafeRawPointer, count: Int) throws {
         guard count >= 0 else {
             throw POSIXError(.EINVAL)
         }
@@ -83,7 +83,7 @@ public struct AtomicFileStream: ~Copyable, Sendable {
 
     /// Optionally flushes data to stable storage, closes the descriptor, and atomically
     /// renames the sibling temporary file onto `destination`.
-    public consuming func commit(sync: Bool = false) throws {
+    package consuming func commit(sync: Bool = false) throws {
         var stream = self
         guard stream.fd >= 0 && !stream.committed else {
             throw Self.posixError(path: stream.destination.path, code: EBADF)

@@ -1,9 +1,9 @@
 import Foundation
 
-public typealias FrontierCascadeProgram = FrontierCascade.Program
+package typealias FrontierCascadeProgram = FrontierCascade.Program
 
 /// The face detector's cascade VM (`cascade.rs`).
-public enum FrontierCascade {
+package enum FrontierCascade {
     private static let nv: Int = 64
     private static let zReg: UInt8 = UInt8(nv - 1)
 
@@ -115,17 +115,17 @@ public enum FrontierCascade {
         var errs: [String]
     }
 
-    public struct Program: Sendable {
+    package struct Program: Sendable {
         fileprivate var funcs: [Func]
         fileprivate var kernels: [UInt32: Int]
         fileprivate var selectors: [UInt32: Int]
         fileprivate var nsites: Int
 
-        public func kernelVAs() -> [UInt32] {
+        package func kernelVAs() -> [UInt32] {
             kernels.keys.sorted()
         }
 
-        public static func decode(_ b: [UInt8]) throws -> Program {
+        package static func decode(_ b: [UInt8]) throws -> Program {
             var i = 0
             func word() throws -> Int32 {
                 let o = i * 4
@@ -523,13 +523,13 @@ public enum FrontierCascade {
     }
 
     /// A memory region: base address, owned bytes (or borrowed pointer inside `Mem`), writable flag.
-    public final class Region {
-        public var base: UInt32
-        public var buf: [UInt8]
-        public var writable: Bool
+    package final class Region {
+        package var base: UInt32
+        package var buf: [UInt8]
+        package var writable: Bool
         fileprivate var borrowedPtr: UnsafeBufferPointer<UInt8>?
 
-        public init(base: UInt32, buf: [UInt8], writable: Bool) {
+        package init(base: UInt32, buf: [UInt8], writable: Bool) {
             self.base = base
             self.buf = buf
             self.writable = writable
@@ -995,7 +995,7 @@ public enum FrontierCascade {
         }
     }
 
-    public static func run(
+    package static func run(
         p: Program,
         image: [UInt8],
         va: UInt32,
@@ -1017,7 +1017,7 @@ public enum FrontierCascade {
         }
     }
 
-    public static func selector(
+    package static func selector(
         p: Program,
         image: [UInt8],
         selVA: UInt32,
@@ -1071,20 +1071,20 @@ public enum FrontierCascade {
         }
     }
 
-    public struct Level: Sendable {
-        public var p: [UInt8]
-        public var rows: Int
-        public var stride: Int
-        public var padded: Bool
+    package struct Level: Sendable {
+        package var p: [UInt8]
+        package var rows: Int
+        package var stride: Int
+        package var padded: Bool
 
-        public init(p: [UInt8], rows: Int, stride: Int, padded: Bool = false) {
+        package init(p: [UInt8], rows: Int, stride: Int, padded: Bool = false) {
             self.p = p
             self.rows = rows
             self.stride = stride
             self.padded = padded
         }
 
-        public static func makePadded(p: [UInt8], rows: Int, stride: Int) -> Level {
+        package static func makePadded(p: [UInt8], rows: Int, stride: Int) -> Level {
             var b = [UInt8]()
             b.reserveCapacity(p.count + 16)
             b.append(contentsOf: p)
@@ -1095,7 +1095,7 @@ public enum FrontierCascade {
 
     /// Precomputed selector kernel-index tables for all 24 `(pose, variant, kind)` combinations,
     /// eliminating millions of redundant selector VM invocations across a roll.
-    public struct DispatchCache: Sendable {
+    package struct DispatchCache: Sendable {
         fileprivate let tables: [Int: [Int]]
 
         @inline(__always)
@@ -1104,7 +1104,7 @@ public enum FrontierCascade {
             return (pIdx * 4 + variant) * 2 + kind
         }
 
-        public init(p: Program, image: [UInt8]) throws {
+        package init(p: Program, image: [UInt8]) throws {
             var dict = [Int: [Int]]()
             dict.reserveCapacity(24)
             var selMemo = [UInt64: Int]()
@@ -1150,7 +1150,7 @@ public enum FrontierCascade {
     }
 
     /// `cascade.dispatch(Levels(levels, first), n, lst, variant, pose, kind)`
-    public static func dispatch(
+    package static func dispatch(
         p: Program,
         image: [UInt8],
         levels: [Level],

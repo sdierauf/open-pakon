@@ -1,16 +1,16 @@
 import Foundation
 
 /// Clean-room translation of FDIA's `subject` module (root `FUN_1003bea0` @ RVA `0x3bea0`).
-public enum FrontierSubject {
-    public struct SubjectBox: Equatable, Sendable {
-        public var x0: Int16
-        public var y0: Int16
-        public var x1: Int16
-        public var y1: Int16
-        public var classId: Int16
-        public var label: Int16
+package enum FrontierSubject {
+    package struct SubjectBox: Equatable, Sendable {
+        package var x0: Int16
+        package var y0: Int16
+        package var x1: Int16
+        package var y1: Int16
+        package var classId: Int16
+        package var label: Int16
 
-        public init(x0: Int16 = 0, y0: Int16 = 0, x1: Int16 = 0, y1: Int16 = 0, classId: Int16 = 0, label: Int16 = 0) {
+        package init(x0: Int16 = 0, y0: Int16 = 0, x1: Int16 = 0, y1: Int16 = 0, classId: Int16 = 0, label: Int16 = 0) {
             self.x0 = x0
             self.y0 = y0
             self.x1 = x1
@@ -2058,7 +2058,7 @@ public enum FrontierSubject {
     }
 
     /// RVA `0x3bea0`: `FUN_1003bea0` (root entry point of the `subject` module).
-    public static func fun1003bea0(
+    package static func fun1003bea0(
         _ face: [Int16],
         _ lut: [Int16],
         _ srcRgb: [Int16],

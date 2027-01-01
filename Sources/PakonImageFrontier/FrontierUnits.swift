@@ -1,35 +1,35 @@
 import Foundation
 
-public struct FrontierLattice: Equatable, Sendable {
-    public var ys: [Int64]
-    public var xs: [Int64]
-    public var shape: (Int64, Int64)
-    public var par: (Int64, Int64, Int64, Int64)
+package struct FrontierLattice: Equatable, Sendable {
+    package var ys: [Int64]
+    package var xs: [Int64]
+    package var shape: (Int64, Int64)
+    package var par: (Int64, Int64, Int64, Int64)
 
-    public init(ys: [Int64], xs: [Int64], shape: (Int64, Int64), par: (Int64, Int64, Int64, Int64)) {
+    package init(ys: [Int64], xs: [Int64], shape: (Int64, Int64), par: (Int64, Int64, Int64, Int64)) {
         self.ys = ys
         self.xs = xs
         self.shape = shape
         self.par = par
     }
 
-    public static func == (lhs: FrontierLattice, rhs: FrontierLattice) -> Bool {
+    package static func == (lhs: FrontierLattice, rhs: FrontierLattice) -> Bool {
         lhs.ys == rhs.ys && lhs.xs == rhs.xs && lhs.shape == rhs.shape && lhs.par == rhs.par
     }
 }
 
-public enum FrontierUnits {
-    public static let blslBase: [Int64] = [130, 350, 423]
-    public static let blslNeut: [Int64] = [297, 321, 363]
-    public static let cStep: Double = 8.0
-    public static let mStep: Double = 8.0
-    public static let yStep: Double = 8.0
-    public static let dcStep: Double = 15.0
-    public static let dmStep: Double = 15.0
-    public static let dyStep: Double = 15.0
-    public static let keyUnit: Double = 10000.0 / 4296.0
+package enum FrontierUnits {
+    package static let blslBase: [Int64] = [130, 350, 423]
+    package static let blslNeut: [Int64] = [297, 321, 363]
+    package static let cStep: Double = 8.0
+    package static let mStep: Double = 8.0
+    package static let yStep: Double = 8.0
+    package static let dcStep: Double = 15.0
+    package static let dmStep: Double = 15.0
+    package static let dyStep: Double = 15.0
+    package static let keyUnit: Double = 10000.0 / 4296.0
 
-    public static func dcmyOffsets(d: Double, c: Double, m: Double, y: Double) -> [Double] {
+    package static func dcmyOffsets(d: Double, c: Double, m: Double, y: Double) -> [Double] {
         [
             -(d * dcStep + c * cStep) * keyUnit,
             -(d * dmStep + m * mStep) * keyUnit,
@@ -37,7 +37,7 @@ public enum FrontierUnits {
         ]
     }
 
-    public static func chromaMatrix(_ s: Int64) -> [[Double]] {
+    package static func chromaMatrix(_ s: Int64) -> [[Double]] {
         if s < -8 {
             let third = 1.0 / 3.0
             return [[third, third, third], [third, third, third], [third, third, third]]
@@ -59,7 +59,7 @@ public enum FrontierUnits {
     /// Builds a neutral-preserving Frontier CHROMA 3x3 matrix for a continuous chroma multiplier
     /// (`1.0` = identity, `0.0` = monochrome `(1/3, 1/3, 1/3)`). Equals `chromaMatrix(s)` when
     /// `chromaGain == 1.0 + 0.06 * Double(s)`.
-    public static func chromaMatrixForScale(_ chromaGain: Double) -> [[Double]] {
+    package static func chromaMatrixForScale(_ chromaGain: Double) -> [[Double]] {
         let g = max(0.0, chromaGain)
         let diag = (1.0 + 2.0 * g) / 3.0
         let off = (1.0 - g) / 3.0
@@ -70,18 +70,18 @@ public enum FrontierUnits {
         ]
     }
 
-    public static func contrastKey(_ ckey: Double) -> (Double, Double) {
+    package static func contrastKey(_ ckey: Double) -> (Double, Double) {
         (-(ckey / 100.0) * 512.0, (100.0 + ckey) / 100.0)
     }
 
-    public static func step(_ v: Int64) -> Int64 {
+    package static func step(_ v: Int64) -> Int64 {
         if v > 400 { return 6 }
         if v > 200 { return 4 }
         if v > 100 { return 2 }
         return 1
     }
 
-    public static func lattice(h: Int64, w: Int64, pct: Int64) throws -> FrontierLattice {
+    package static func lattice(h: Int64, w: Int64, pct: Int64) throws -> FrontierLattice {
         if h < 0 || w < 0 {
             throw FrontierError.invalidDimensions("negative size \(h)x\(w)")
         }
@@ -115,7 +115,7 @@ public enum FrontierUnits {
         return FrontierLattice(ys: ys, xs: xs, shape: (th, tw), par: (mx, my, sx, sy))
     }
 
-    public static func blslOffsets(
+    package static func blslOffsets(
         post: [Int64],
         h: Int64,
         w: Int64,
@@ -167,7 +167,7 @@ public enum FrontierUnits {
     }
 
     /// `fast.SETUP_UNITS` order: GRAY_BALANCE, DENSITY, BLSL, DCMY, CONTRAST, CONTRAST_KEY, RANGE_ADJ.
-    public static func unitsOf(
+    package static func unitsOf(
         off: Double,
         coff: Double,
         g: Double,

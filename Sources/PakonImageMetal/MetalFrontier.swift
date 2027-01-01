@@ -29,16 +29,16 @@ internal struct FrontierSharpBuffers {
     let gFin: MTLBuffer
 }
 
-public struct MetalFrontierCubeDesc {
-    public let cacheKey: UInt64
-    public let k: [Float]
-    public let idx: [Int32]
-    public let base: [Float]
-    public let inv: [Float]
-    public let n1: Int
-    public let outmax: Float
+package struct MetalFrontierCubeDesc {
+    package let cacheKey: UInt64
+    package let k: [Float]
+    package let idx: [Int32]
+    package let base: [Float]
+    package let inv: [Float]
+    package let n1: Int
+    package let outmax: Float
 
-    public init(cacheKey: UInt64, k: [Float], idx: [Int32], base: [Float], inv: [Float], n1: Int, outmax: Float) {
+    package init(cacheKey: UInt64, k: [Float], idx: [Int32], base: [Float], inv: [Float], n1: Int, outmax: Float) {
         self.cacheKey = cacheKey
         self.k = k
         self.idx = idx
@@ -49,24 +49,24 @@ public struct MetalFrontierCubeDesc {
     }
 }
 
-public struct MetalFrontierSharpDesc {
-    public let cacheKey: UInt64
-    public let w9: [Float]
-    public let w3_0: Float
-    public let w3_1: Float
-    public let clipLo: Float
-    public let clipHi: Float
-    public let qLut: [UInt8]
-    public let dirLut: [UInt8]
-    public let tapOffsets: [Int32]
-    public let thC: [Float]
-    public let thY: [Float]
-    public let ymMed: [Float]
-    public let ymFin: [Float]
-    public let gMed: [Float]
-    public let gFin: [Float]
+package struct MetalFrontierSharpDesc {
+    package let cacheKey: UInt64
+    package let w9: [Float]
+    package let w3_0: Float
+    package let w3_1: Float
+    package let clipLo: Float
+    package let clipHi: Float
+    package let qLut: [UInt8]
+    package let dirLut: [UInt8]
+    package let tapOffsets: [Int32]
+    package let thC: [Float]
+    package let thY: [Float]
+    package let ymMed: [Float]
+    package let ymFin: [Float]
+    package let gMed: [Float]
+    package let gFin: [Float]
 
-    public init(
+    package init(
         cacheKey: UInt64,
         w9: [Float],
         w3_0: Float,
@@ -101,29 +101,29 @@ public struct MetalFrontierSharpDesc {
     }
 }
 
-public struct MetalFrontierRenderParams {
-    public let h: Int
-    public let w: Int
-    public let aLut: [Float]      // 3 * aLen
-    public let bLut: [Float]      // 3 * bLen
-    public let aLen: Int
-    public let bLen: Int
-    public let mid: (Float, Float, Float)?
-    public let x23: Float
-    public let feM: [Float]?      // 9
-    public let feG: [Float]?      // 3
-    public let postM: [Float]?    // 9
-    public let htTa: [Float]?     // 1024
-    public let sharp: MetalFrontierSharpDesc?
-    public let stdtoneKey: UInt64
-    public let stdtoneLut: [Float] // 3 * 1024
-    public let cm: [Float]?        // 9
-    public let c3d: MetalFrontierCubeDesc
-    public let out: MetalFrontierCubeDesc
-    public let needU8: Bool
-    public let needU16: Bool
+package struct MetalFrontierRenderParams {
+    package let h: Int
+    package let w: Int
+    package let aLut: [Float]      // 3 * aLen
+    package let bLut: [Float]      // 3 * bLen
+    package let aLen: Int
+    package let bLen: Int
+    package let mid: (Float, Float, Float)?
+    package let x23: Float
+    package let feM: [Float]?      // 9
+    package let feG: [Float]?      // 3
+    package let postM: [Float]?    // 9
+    package let htTa: [Float]?     // 1024
+    package let sharp: MetalFrontierSharpDesc?
+    package let stdtoneKey: UInt64
+    package let stdtoneLut: [Float] // 3 * 1024
+    package let cm: [Float]?        // 9
+    package let c3d: MetalFrontierCubeDesc
+    package let out: MetalFrontierCubeDesc
+    package let needU8: Bool
+    package let needU16: Bool
 
-    public init(
+    package init(
         h: Int,
         w: Int,
         aLut: [Float],
@@ -225,7 +225,7 @@ private struct FrontierFinishUniformsSwift {
 }
 
 extension MetalEngine {
-    public func makeFrontierPostBuffer(_ post: [Float]) -> MTLBuffer? {
+    package func makeFrontierPostBuffer(_ post: [Float]) -> MTLBuffer? {
         makeBuffer(post)
     }
 
@@ -340,7 +340,7 @@ extension MetalEngine {
 
     /// Executes Frontier's per-frame `chain_float -> hypertone -> sharp -> finish` pipeline
     /// in a single Metal command buffer from a pre-uploaded `post` buffer.
-    public func renderFrontier(
+    package func renderFrontier(
         postBuf: MTLBuffer,
         params p: MetalFrontierRenderParams
     ) -> (u8: [UInt8]?, u16: [UInt16]?)? {

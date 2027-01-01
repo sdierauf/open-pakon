@@ -2,7 +2,7 @@ import Foundation
 import Synchronization
 import PakonImageCore
 
-public enum Fallback {
+package enum Fallback {
     @inline(__always)
     private static func srgbEncode(_ x: Float) -> Float {
         if x <= 0.0031308 {
@@ -23,7 +23,7 @@ public enum Fallback {
         return out
     }
 
-    public static func invertC41(rgb: ImageU16, base: [Float], lut: [Float]) -> ImageU16 {
+    package static func invertC41(rgb: ImageU16, base: [Float], lut: [Float]) -> ImageU16 {
         let h = rgb.rows
         let w = rgb.cols
         guard h > 0, w > 0 else { return ImageU16(rows: h, cols: w, channels: 3) }
@@ -95,7 +95,7 @@ public enum Fallback {
         return g >= 0.5 ? hi - d * Float(1.0 - g) : lo + d * Float(g)
     }
 
-    public static func renderJpeg(rgb: ImageU16, rpdTable: Table3D, gamma: Float = 1.5, loPct: Double = 0.5, hiPct: Double = 99.7, knee: Float = 0.85) -> ImageU8 {
+    package static func renderJpeg(rgb: ImageU16, rpdTable: Table3D, gamma: Float = 1.5, loPct: Double = 0.5, hiPct: Double = 99.7, knee: Float = 0.85) -> ImageU8 {
         let h = rgb.rows
         let w = rgb.cols
         let n = h * w

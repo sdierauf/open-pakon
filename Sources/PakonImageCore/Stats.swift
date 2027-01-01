@@ -1,7 +1,7 @@
 import Foundation
 import Accelerate
 
-public let rawBlack: Float = 300.0
+package let rawBlack: Float = 300.0
 
 public enum PakonImageError: Error, LocalizedError, CustomStringConvertible, Sendable {
     case message(String)
@@ -19,8 +19,8 @@ public enum PakonImageError: Error, LocalizedError, CustomStringConvertible, Sen
     }
 }
 
-public enum PakonImageResources {
-    public static func url(for name: String) -> URL? {
+package enum PakonImageResources {
+    package static func url(for name: String) -> URL? {
         if let u = Bundle.module.url(forResource: name, withExtension: nil, subdirectory: "Resources") {
             return u
         }
@@ -41,7 +41,7 @@ public enum PakonImageResources {
         return nil
     }
 
-    public static func loadData(_ name: String) throws -> Data {
+    package static func loadData(_ name: String) throws -> Data {
         guard let u = url(for: name) else {
             throw PakonImageError.message("missing resource: \(name)")
         }
@@ -162,12 +162,12 @@ public struct PlaneU16: Equatable, Sendable {
     }
 }
 
-public struct PlaneF32: Equatable, Sendable {
-    public var rows: Int
-    public var cols: Int
-    public var data: [Float]
+package struct PlaneF32: Equatable, Sendable {
+    package var rows: Int
+    package var cols: Int
+    package var data: [Float]
 
-    public init(rows: Int, cols: Int, data: [Float]? = nil) {
+    package init(rows: Int, cols: Int, data: [Float]? = nil) {
         self.rows = rows
         self.cols = cols
         if let d = data {
@@ -178,7 +178,7 @@ public struct PlaneF32: Equatable, Sendable {
         }
     }
 
-    public init(uninitializedRows rows: Int, cols: Int) {
+    package init(uninitializedRows rows: Int, cols: Int) {
         self.rows = rows
         self.cols = cols
         let count = max(0, rows * cols)
@@ -188,7 +188,7 @@ public struct PlaneF32: Equatable, Sendable {
     }
 
     @inline(__always)
-    public subscript(y: Int, x: Int) -> Float {
+    package subscript(y: Int, x: Int) -> Float {
         get { data[y * cols + x] }
         set { data[y * cols + x] = newValue }
     }
@@ -303,22 +303,22 @@ public enum Picture16: Sendable {
     }
 }
 
-public enum ParallelContext {
+package enum ParallelContext {
     private static let key: pthread_key_t = {
         var k = pthread_key_t()
         pthread_key_create(&k, nil)
         return k
     }()
 
-    public static let defaultChunks: Int = max(1, ProcessInfo.processInfo.activeProcessorCount * 2)
+    package static let defaultChunks: Int = max(1, ProcessInfo.processInfo.activeProcessorCount * 2)
 
     @inline(__always)
-    public static var isInOuterParallelism: Bool {
+    package static var isInOuterParallelism: Bool {
         pthread_getspecific(key) != nil
     }
 
     @inline(__always)
-    public static func withOuterParallelism<R>(_ body: () throws -> R) rethrows -> R {
+    package static func withOuterParallelism<R>(_ body: () throws -> R) rethrows -> R {
         let prev = pthread_getspecific(key)
         pthread_setspecific(key, UnsafeRawPointer(bitPattern: 1))
         defer { pthread_setspecific(key, prev) }
@@ -326,13 +326,13 @@ public enum ParallelContext {
     }
 
     @inline(__always)
-    public static func withSerialInnerParallelism<R>(_ body: () throws -> R) rethrows -> R {
+    package static func withSerialInnerParallelism<R>(_ body: () throws -> R) rethrows -> R {
         try withOuterParallelism(body)
     }
 }
 
 @inline(__always)
-public func parallelRowRanges(_ count: Int, minChunk: Int = 16, _ body: (Range<Int>) -> Void) {
+package func parallelRowRanges(_ count: Int, minChunk: Int = 16, _ body: (Range<Int>) -> Void) {
     if count <= 0 { return }
     if count <= minChunk || ParallelContext.isInOuterParallelism {
         body(0..<count)
@@ -354,7 +354,7 @@ public func parallelRowRanges(_ count: Int, minChunk: Int = 16, _ body: (Range<I
 }
 
 @inline(__always)
-public func parallelRows(_ count: Int, minChunk: Int = 16, _ body: (Int) -> Void) {
+package func parallelRows(_ count: Int, minChunk: Int = 16, _ body: (Int) -> Void) {
     if count <= 0 { return }
     if count <= minChunk || ParallelContext.isInOuterParallelism {
         for i in 0..<count { body(i) }
@@ -368,26 +368,26 @@ public func parallelRows(_ count: Int, minChunk: Int = 16, _ body: (Int) -> Void
 }
 
 @inline(__always)
-public func floorDiv(_ a: Int, _ b: Int) -> Int {
+package func floorDiv(_ a: Int, _ b: Int) -> Int {
     let q = a / b
     let r = a % b
     return (r != 0 && ((r < 0) != (b < 0))) ? q - 1 : q
 }
 
 @inline(__always)
-public func posMod(_ a: Int, _ b: Int) -> Int {
+package func posMod(_ a: Int, _ b: Int) -> Int {
     let r = a % b
     return r >= 0 ? r : r + abs(b)
 }
 
 @inline(__always)
-public func roundTiesEven(_ v: Double) -> Double {
+package func roundTiesEven(_ v: Double) -> Double {
     v.rounded(.toNearestOrEven)
 }
 
 /// numpy's percentile and median on Float data, matching Hyndman & Fan type 7.
-public enum Stats {
-    public static func kth(_ v: inout [Float], _ k: Int) -> Float {
+package enum Stats {
+    package static func kth(_ v: inout [Float], _ k: Int) -> Float {
         let count = v.count
         precondition(k >= 0 && k < count)
         return v.withUnsafeMutableBufferPointer { buf in
@@ -439,7 +439,7 @@ public enum Stats {
         }
     }
 
-    public static func percentile(_ v: inout [Float], _ q: Double) -> Float {
+    package static func percentile(_ v: inout [Float], _ q: Double) -> Float {
         let n = v.count
         if n == 0 { return .nan }
         let vi = Double(n - 1) * (q / 100.0)
@@ -460,7 +460,7 @@ public enum Stats {
         return g >= 0.5 ? hi - d * Float(1.0 - g) : lo + d * Float(g)
     }
 
-    public static func median(_ v: inout [Float]) -> Float {
+    package static func median(_ v: inout [Float]) -> Float {
         let n = v.count
         if n == 0 { return .nan }
         let hi = kth(&v, n / 2)
@@ -473,11 +473,11 @@ public enum Stats {
     }
 
     @inline(__always)
-    public static func mean3(_ a: Float, _ b: Float, _ c: Float) -> Float {
+    package static func mean3(_ a: Float, _ b: Float, _ c: Float) -> Float {
         (a + b + c) / 3.0
     }
 
-    public static func pairwiseSum(_ a: UnsafeBufferPointer<Float>) -> Float {
+    package static func pairwiseSum(_ a: UnsafeBufferPointer<Float>) -> Float {
         let n = a.count
         if n < 8 {
             var r: Float = 0
@@ -514,11 +514,11 @@ public enum Stats {
         }
     }
 
-    public static func pairwiseSum(_ a: [Float]) -> Float {
+    package static func pairwiseSum(_ a: [Float]) -> Float {
         a.withUnsafeBufferPointer { pairwiseSum($0) }
     }
 
-    public static func pairwiseSumF64(_ a: UnsafeBufferPointer<Double>) -> Double {
+    package static func pairwiseSumF64(_ a: UnsafeBufferPointer<Double>) -> Double {
         let n = a.count
         if n < 8 {
             var r = 0.0
@@ -555,7 +555,7 @@ public enum Stats {
         }
     }
 
-    public static func pairwiseSumF64(_ a: [Double]) -> Double {
+    package static func pairwiseSumF64(_ a: [Double]) -> Double {
         a.withUnsafeBufferPointer { pairwiseSumF64($0) }
     }
 }

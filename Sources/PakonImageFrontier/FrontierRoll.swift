@@ -6,37 +6,37 @@ import PakonImageCore
 import PakonImageMetal
 import Synchronization
 
-public enum FrontierHtMode: String, Sendable, Equatable, Hashable {
+package enum FrontierHtMode: String, Sendable, Equatable, Hashable {
     case flags
     case auto
     case off
 }
 
-public struct FrontierControls: Sendable, Equatable, Hashable {
-    public var ht: FrontierHtMode
-    public var mhtH: Int64
-    public var mhtS: Int64
-    public var d: Double
-    public var c: Double
-    public var m: Double
-    public var y: Double
-    public var ck: Double
-    public var sat: Int64
+package struct FrontierControls: Sendable, Equatable, Hashable {
+    package var ht: FrontierHtMode
+    package var mhtH: Int64
+    package var mhtS: Int64
+    package var d: Double
+    package var c: Double
+    package var m: Double
+    package var y: Double
+    package var ck: Double
+    package var sat: Int64
     /// Optional continuous chroma multiplier override (`1.0` = identity, `0.0` = mono).
     /// When `nil`, `FrontierUnits.chromaMatrix(sat)` is used directly.
-    public var satGain: Double?
-    public var sharp: Int64
-    public var ps: Double
-    public var pm: Double
-    public var ph: Double
-    public var bs: [Double]
-    public var bh: [Double]
-    public var facesOn: Bool
-    public var uo: UInt8
-    public var uoUnder: UInt8?
-    public var uoOver: UInt8?
+    package var satGain: Double?
+    package var sharp: Int64
+    package var ps: Double
+    package var pm: Double
+    package var ph: Double
+    package var bs: [Double]
+    package var bh: [Double]
+    package var facesOn: Bool
+    package var uo: UInt8
+    package var uoUnder: UInt8?
+    package var uoOver: UInt8?
 
-    public init(
+    package init(
         ht: FrontierHtMode = .flags,
         mhtH: Int64 = 0,
         mhtS: Int64 = 0,
@@ -111,7 +111,7 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
         }
     }
 
-    public init(adjust: Adjust?, settings: FrontierRollSettings) {
+    package init(adjust: Adjust?, settings: FrontierRollSettings) {
         let a = adjust ?? Adjust()
         let look = Self.recipe(for: settings.look)
         self.ht = .auto
@@ -183,38 +183,38 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
         self.uoOver = nil
     }
 
-    public func uoLevels() -> (UInt8, UInt8) {
+    package func uoLevels() -> (UInt8, UInt8) {
         (min(uoUnder ?? uo, 3), min(uoOver ?? uo, 3))
     }
 }
 
-public final class FrontierRoll: @unchecked Sendable {
-    public static let previewLong: Int = 800
-    public static let rawBlack: Double = 300.0
-    public static let gateLin: Double = 16000.0 * 4.0 / 65535.0
-    public static let gateCut: Double = 0.9 * gateLin
-    public static let leaderMinLin: Double = 1e-4
-    public static let leaderMinRatio: Double = 0.72
+package final class FrontierRoll: @unchecked Sendable {
+    package static let previewLong: Int = 800
+    package static let rawBlack: Double = 300.0
+    package static let gateLin: Double = 16000.0 * 4.0 / 65535.0
+    package static let gateCut: Double = 0.9 * gateLin
+    package static let leaderMinLin: Double = 1e-4
+    package static let leaderMinRatio: Double = 0.72
     private static let maxOpenConcurrency: Int = 3
     private static let postCacheCap: Int = 3
 
-    public enum Recipe: String, Sendable, Equatable {
+    package enum Recipe: String, Sendable, Equatable {
         case lib
         case old
 
-        public static func fromEnv() -> Recipe {
+        package static func fromEnv() -> Recipe {
             FrontierRoll.envToken("PAKON_FDIA_RECIPE") == "old" ? .old : .lib
         }
     }
 
-    public struct BaseOpts: Equatable, Sendable {
-        public var profile: FrontierProfile
-        public var baseMode: Bool
-        public var fit: String?
-        public var baseDensity: [Double]?
-        public var filmBaseDensity: [Double]?
+    package struct BaseOpts: Equatable, Sendable {
+        package var profile: FrontierProfile
+        package var baseMode: Bool
+        package var fit: String?
+        package var baseDensity: [Double]?
+        package var filmBaseDensity: [Double]?
 
-        public init(
+        package init(
             profile: FrontierProfile = .pakonPcOni,
             baseMode: Bool = false,
             fit: String? = nil,
@@ -228,7 +228,7 @@ public final class FrontierRoll: @unchecked Sendable {
             self.filmBaseDensity = filmBaseDensity
         }
 
-        public static func fromEnv(_ assets: FrontierAssets) -> BaseOpts {
+        package static func fromEnv(_ assets: FrontierAssets) -> BaseOpts {
             let profile = FrontierProfile.pakonPcOni
             _ = assets.hasProfile(profile)
             let baseMode = FrontierRoll.baseModeEnv() ?? profile.defaultBaseMode()
@@ -236,12 +236,12 @@ public final class FrontierRoll: @unchecked Sendable {
         }
     }
 
-    public struct Scan: Sendable {
-        public var lin: [Double]
-        public var h: Int
-        public var w: Int
+    package struct Scan: Sendable {
+        package var lin: [Double]
+        package var h: Int
+        package var w: Int
 
-        public init(lin: [Double], h: Int, w: Int) {
+        package init(lin: [Double], h: Int, w: Int) {
             self.lin = lin
             self.h = h
             self.w = w
@@ -265,23 +265,23 @@ public final class FrontierRoll: @unchecked Sendable {
         }
     }
 
-    public static func classStageOn() -> Bool {
+    package static func classStageOn() -> Bool {
         envBool("PAKON_FDIA_CLASS") ?? true
     }
 
-    public static func baseModeEnv() -> Bool? {
+    package static func baseModeEnv() -> Bool? {
         envBool("PAKON_FDIA_BASE_MODE")
     }
 
-    public static func leaderOn() -> Bool {
+    package static func leaderOn() -> Bool {
         envBool("PAKON_FDIA_LEADER") ?? true
     }
 
-    public static func openGateOn() -> Bool {
+    package static func openGateOn() -> Bool {
         envBool("PAKON_FDIA_OPEN_GATE") ?? false
     }
 
-    public static func leaderBaseLevel(_ leader: [Double]?, enabled: Bool = leaderOn()) -> [Double]? {
+    package static func leaderBaseLevel(_ leader: [Double]?, enabled: Bool = leaderOn()) -> [Double]? {
         guard enabled, let b = leader, b.count == 3 else {
             return nil
         }
@@ -296,12 +296,12 @@ public final class FrontierRoll: @unchecked Sendable {
     }
 
     @inline(__always)
-    public static func linFromRibbon(_ v: UInt16) -> Double {
+    package static func linFromRibbon(_ v: UInt16) -> Double {
         let x14 = min(max((Double(v) - rawBlack) / 4.0, 1.0), 16383.0)
         return max(x14 * 4.0 / 65535.0, 1e-6)
     }
 
-    public static let linFromRibbonLut: [Double] = {
+    package static let linFromRibbonLut: [Double] = {
         var t = [Double](repeating: 0.0, count: 65536)
         for v in 0...65535 {
             t[v] = linFromRibbon(UInt16(v))
@@ -310,11 +310,11 @@ public final class FrontierRoll: @unchecked Sendable {
     }()
 
     @inline(__always)
-    public static func linFromTlx(_ v: UInt16) -> Double {
+    package static func linFromTlx(_ v: UInt16) -> Double {
         max(Double(min(UInt32(v) * 4, 65535)) / 65535.0, 1e-6)
     }
 
-    public static func validateBaseLevel(_ baseLevel: [Double], bases: [[Double]]) throws -> [Double] {
+    package static func validateBaseLevel(_ baseLevel: [Double], bases: [[Double]]) throws -> [Double] {
         guard baseLevel.count == 3 else {
             throw FrontierError.invalidDimensions("leader must have 3 channels")
         }
@@ -346,7 +346,7 @@ public final class FrontierRoll: @unchecked Sendable {
         return baseLevel
     }
 
-    public static func guardedBaseLevel(_ lin: [Double], pct: Double) throws -> [Double] {
+    package static func guardedBaseLevel(_ lin: [Double], pct: Double) throws -> [Double] {
         guard lin.count % 3 == 0 else {
             throw FrontierError.invalidDimensions("guardedBaseLevel: lin must be n*3")
         }
@@ -387,7 +387,7 @@ public final class FrontierRoll: @unchecked Sendable {
         return try FrontierLight.filmBaseLevel(lin: kept, pct: pct)
     }
 
-    public static func openGateBaseDensity(
+    package static func openGateBaseDensity(
         level: [Double],
         dutyRatio: [Double],
         matrix: [Double],
@@ -500,17 +500,17 @@ public final class FrontierRoll: @unchecked Sendable {
 
     // MARK: - Stored roll state
 
-    public let assets: FrontierAssets
-    public let light: FrontierRollLight
-    public let matrix: [Double]
-    public let recipe: Recipe
-    public let classStage: Bool
-    public let baseMode: Bool
-    public let profile: FrontierProfile
-    public let negaK: [Int64]
-    public let fit: FrontierFitData
-    public let setBaseDensity: [Double]?
-    public let ff: [FrontierFrameFinal]
+    package let assets: FrontierAssets
+    package let light: FrontierRollLight
+    package let matrix: [Double]
+    package let recipe: Recipe
+    package let classStage: Bool
+    package let baseMode: Bool
+    package let profile: FrontierProfile
+    package let negaK: [Int64]
+    package let fit: FrontierFitData
+    package let setBaseDensity: [Double]?
+    package let ff: [FrontierFrameFinal]
 
     private let lats: [[FrontierPx]]
     private let dims: [(Int64, Int64)]
@@ -522,15 +522,15 @@ public final class FrontierRoll: @unchecked Sendable {
     private let cache = Mutex(RollCache())
     private let inFlight = SingleFlight<CacheKey>()
 
-    public var workers: Int = 1
-    public var analysisWorkers: Int = 3
+    package var workers: Int = 1
+    package var analysisWorkers: Int = 3
 
-    public var count: Int { ff.count }
-    public var isEmpty: Bool { ff.isEmpty }
+    package var count: Int { ff.count }
+    package var isEmpty: Bool { ff.isEmpty }
 
     // MARK: - Initializers
 
-    public convenience init(
+    package convenience init(
         assets: FrontierAssets,
         mappedRibbon: NpyArray,
         boxes: [[Int]],
@@ -558,7 +558,7 @@ public final class FrontierRoll: @unchecked Sendable {
         )
     }
 
-    public convenience init(
+    package convenience init(
         assets: FrontierAssets,
         mappedRibbon: NpyArray,
         boxes: [[Int]],
@@ -634,7 +634,7 @@ public final class FrontierRoll: @unchecked Sendable {
         )
     }
 
-    public convenience init(
+    package convenience init(
         assets: FrontierAssets,
         frames: [ImageU16],
         baseK: Int = 0,
@@ -660,7 +660,7 @@ public final class FrontierRoll: @unchecked Sendable {
         )
     }
 
-    public convenience init(
+    package convenience init(
         assets: FrontierAssets,
         frames: [ImageU16],
         baseK: Int = 0,
@@ -1198,14 +1198,14 @@ public final class FrontierRoll: @unchecked Sendable {
 
     // MARK: - Roll analysis & lazy caches
 
-    public func releaseKept() {
+    package func releaseKept() {
         cache.withLock { c in
             c.post16Cache.removeAll()
             c.htStatImg.removeAll()
         }
     }
 
-    public func warm(under u: UInt8 = 2, over o: UInt8 = 2, progress: ((String, Double) -> Void)? = nil) {
+    package func warm(under u: UInt8 = 2, over o: UInt8 = 2, progress: ((String, Double) -> Void)? = nil) {
         if !classStage {
             return
         }
@@ -1279,7 +1279,7 @@ public final class FrontierRoll: @unchecked Sendable {
         }
     }
 
-    public func clsOff() throws -> [Double]? {
+    package func clsOff() throws -> [Double]? {
         guard classStage else { return nil }
         guard let uo = assets.uo else {
             throw FrontierError.missingInput("FDIA: UoAssets not loaded")
@@ -1304,7 +1304,7 @@ public final class FrontierRoll: @unchecked Sendable {
         }
     }
 
-    public func faceRoll() throws -> FrontierFaceRoll? {
+    package func faceRoll() throws -> FrontierFaceRoll? {
         guard classStage else { return nil }
         guard let uo = assets.uo else {
             throw FrontierError.missingInput("FDIA: UoAssets not loaded")
@@ -1362,11 +1362,11 @@ public final class FrontierRoll: @unchecked Sendable {
         }
     }
 
-    public func ffFor(facesOn: Bool) throws -> [FrontierFrameFinal] {
+    package func ffFor(facesOn: Bool) throws -> [FrontierFrameFinal] {
         try ffAndHt(facesOn: facesOn).ff
     }
 
-    public func uoCompFor(under u: UInt8, over o: UInt8, facesOn: Bool) throws -> [FrontierUoFrame?]? {
+    package func uoCompFor(under u: UInt8, over o: UInt8, facesOn: Bool) throws -> [FrontierUoFrame?]? {
         if !classStage || (u == 0 && o == 0 && !baseMode) {
             return nil
         }
@@ -1557,7 +1557,7 @@ public final class FrontierRoll: @unchecked Sendable {
         return try FrontierHtBlock.monotonePost(sum)
     }
 
-    public func htTable(frameIndex i: Int, controls c: FrontierControls) throws -> [Int64]? {
+    package func htTable(frameIndex i: Int, controls c: FrontierControls) throws -> [Int64]? {
         let (ft, ffHt) = try frameTables(i, c)
         return try htTableWith(i, c, ft, ffHt)
     }
@@ -1638,7 +1638,7 @@ public final class FrontierRoll: @unchecked Sendable {
 
     // MARK: - Render entrypoints
 
-    public func renderPreviewU8(
+    package func renderPreviewU8(
         frameIndex i: Int,
         orientedPart: ImageU16,
         partHash: UInt64,
@@ -1703,7 +1703,7 @@ public final class FrontierRoll: @unchecked Sendable {
         return ImageU8(rows: h, cols: w, channels: 3, data: FrontierRender16.toUInt8(f))
     }
 
-    public func renderExport(
+    package func renderExport(
         frameIndex i: Int,
         orientedPart: ImageU16,
         controls: FrontierControls,
@@ -1752,7 +1752,7 @@ public final class FrontierRoll: @unchecked Sendable {
     }
 
     /// Direct float render from a linear `Scan` (`h * w * 3` `Double` on `load_pakon`'s scale), for parity tests.
-    public func renderFloat(frameIndex i: Int, scan: Scan, controls: FrontierControls) throws -> [Float] {
+    package func renderFloat(frameIndex i: Int, scan: Scan, controls: FrontierControls) throws -> [Float] {
         guard i >= 0, i < count else {
             throw FrontierError.invalidDimensions("FDIA: frame index \(i) out of range 0..<\(count)")
         }
@@ -1761,7 +1761,7 @@ public final class FrontierRoll: @unchecked Sendable {
     }
 
     /// Direct float render from raw `UInt16` ribbon samples (`h * w * 3`), for parity tests.
-    public func renderFloatU16(frameIndex i: Int, raw: [UInt16], h: Int, w: Int, controls: FrontierControls) throws -> [Float] {
+    package func renderFloatU16(frameIndex i: Int, raw: [UInt16], h: Int, w: Int, controls: FrontierControls) throws -> [Float] {
         guard i >= 0, i < count else {
             throw FrontierError.invalidDimensions("FDIA: frame index \(i) out of range 0..<\(count)")
         }

@@ -234,7 +234,7 @@ extension MetalEngine {
         return ICE.calibrate(red: red4, ir: ir4)
     }
 
-    public func cleanICE(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageF32, [Bool])? {
+    package func cleanICE(rgb: ImageF32, ir: PlaneF32, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageF32, [Bool])? {
         let h = ir.rows, w = ir.cols, n = w * h
         guard h > 0, w > 0 else { return (rgb, needMask ? [Bool](repeating: false, count: max(0, n)) : []) }
         guard rgb.rows == h, rgb.cols == w, rgb.channels == 3,
@@ -269,7 +269,7 @@ extension MetalEngine {
         return (ImageF32(rows: h, cols: w, channels: 3, data: outData), outDone)
     }
 
-    public func cleanICEU16(raw: ImageU16, ir: PlaneU16, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageU16, [Bool])? {
+    package func cleanICEU16(raw: ImageU16, ir: PlaneU16, dpi: UInt32, metering: Double, colNoise: [Float], needMask: Bool = true) -> (ImageU16, [Bool])? {
         let h = ir.rows, w = ir.cols, n = w * h
         guard h > 0, w > 0 else { return (raw, needMask ? [Bool](repeating: false, count: max(0, n)) : []) }
         guard raw.rows == h, raw.cols == w, raw.channels == 3,

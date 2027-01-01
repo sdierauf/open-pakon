@@ -2,7 +2,7 @@ import Foundation
 import PakonImageCore
 import PakonImageMetal
 
-public enum EBP {
+package enum EBP {
     private static let maxV = 4095
     private static let blackPct = 0.10
     private static let whitePct = 0.15
@@ -188,7 +188,7 @@ public enum EBP {
         return hist
     }
 
-    public static func gainAndOffset(_ img: inout EbpPlanes) -> GainInfo {
+    package static func gainAndOffset(_ img: inout EbpPlanes) -> GainInfo {
         let w = img.w, h = img.h
         let n = w * h
         var hist = [[UInt64]](repeating: [UInt64](repeating: 0, count: 256), count: 3)
@@ -354,7 +354,7 @@ public enum EBP {
         return GainInfo(lo: lo, hi: hi, lo2: lo2, hi2: hi2, k1: k1, p: k1 * gainAvg, off: off, s: s, knee: knee)
     }
 
-    public static func estimateGamma(_ img: EbpPlanes) -> GammaEstimate {
+    package static func estimateGamma(_ img: EbpPlanes) -> GammaEstimate {
         let w = img.w, h = img.h, n = w * h
         let tLo = ceil(meanLoPct * 2.56)
         let tHi = ceil(meanHiPct * 2.56)
@@ -453,7 +453,7 @@ public enum EBP {
         return est
     }
 
-    public static func gammaCorrection(_ img: inout EbpPlanes, p: Double, mode: EbpGamma) -> Double {
+    package static func gammaCorrection(_ img: inout EbpPlanes, p: Double, mode: EbpGamma) -> Double {
         let g: Double
         switch mode {
         case .fixed(let v): g = v
@@ -568,7 +568,7 @@ public enum EBP {
         return o
     }
 
-    public static func noiseLevelOfDiff(_ d: [Int32], w: Int, h: Int) -> Float {
+    package static func noiseLevelOfDiff(_ d: [Int32], w: Int, h: Int) -> Float {
         if w < 3 || h < 3 || (w - 2) * (h - 2) < 2 { return 0.0 }
         var sum: Int64 = 0
         for y in 1..<(h - 1) {
@@ -584,7 +584,7 @@ public enum EBP {
         return Float(Double(sum) / (Double((w - 2) * (h - 2)) * 64.0 - 64.0))
     }
 
-    public static func noiseFilter(_ img: inout EbpPlanes) {
+    package static func noiseFilter(_ img: inout EbpPlanes) {
         let w = img.w, h = img.h
         if w < 3 || h < 3 { return }
         let n = w * h
@@ -667,7 +667,7 @@ public enum EBP {
         img.p = [p0, p1, p2]
     }
 
-    public static func blackPrint(_ img: inout EbpPlanes) {
+    package static func blackPrint(_ img: inout EbpPlanes) {
         let w = img.w, h = img.h
         if w < 2 || h < 2 { return }
         let raw: [[Int32]] = (0..<3).map { c in img.p[c].map { min((Int32($0) + 8) >> 4, 255) } }
@@ -743,7 +743,7 @@ public enum EBP {
         img.p = [p0, p1, p2]
     }
 
-    public static func enhancedBlackPrinting(_ img: inout EbpPlanes, gamma: EbpGamma) -> (GainInfo, Double) {
+    package static func enhancedBlackPrinting(_ img: inout EbpPlanes, gamma: EbpGamma) -> (GainInfo, Double) {
         let gi = gainAndOffset(&img)
         let g = gammaCorrection(&img, p: gi.p, mode: gamma)
         noiseFilter(&img)
@@ -777,13 +777,13 @@ public enum EBP {
         return Double(tot) / Double(max(3 * q8.w * q8.h, 1))
     }
 
-    public static func hqParams(_ q8: inout EbpPlanes, gamma: EbpGamma) -> HqParams {
+    package static func hqParams(_ q8: inout EbpPlanes, gamma: EbpGamma) -> HqParams {
         let (gain, g, nv) = hqGainGammaNoise(&q8, gamma: gamma)
         noiseFilter(&q8)
         return HqParams(gain: gain, gamma: g, nv: nv, bpMean: mean8(q8))
     }
 
-    public static func hqParamsFast(_ q8: inout EbpPlanes, gamma: EbpGamma) -> HqParams {
+    package static func hqParamsFast(_ q8: inout EbpPlanes, gamma: EbpGamma) -> HqParams {
         let (gain, g, nv) = hqGainGammaNoise(&q8, gamma: gamma)
         return HqParams(gain: gain, gamma: g, nv: nv, bpMean: mean8(q8))
     }
@@ -1001,7 +1001,7 @@ public enum EBP {
         f.p = [gp0, gp1, gp2]
     }
 
-    public static func hqApply(_ f: inout EbpFPlanes, params p: HqParams, opts: HqOptions = HqOptions()) {
+    package static func hqApply(_ f: inout EbpFPlanes, params p: HqParams, opts: HqOptions = HqOptions()) {
         let w = f.w, h = f.h
         if w == 0 || h == 0 { return }
         let n = w * h
@@ -1220,7 +1220,7 @@ public enum EBP {
         }
     }
 
-    public static func applyToSrgb16(_ img: inout ImageU16, gamma: EbpGamma) -> HqParams {
+    package static func applyToSrgb16(_ img: inout ImageU16, gamma: EbpGamma) -> HqParams {
         let w = img.cols, h = img.rows
         let n = w * h
         var qp0 = [UInt16](repeating: 0, count: n)

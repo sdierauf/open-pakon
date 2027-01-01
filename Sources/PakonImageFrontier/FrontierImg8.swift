@@ -1,10 +1,10 @@
 import Foundation
 
 /// The face detector's 8-bit input (`img8.rs`).
-public enum FrontierImg8 {
-    public static let white: [Double] = [130.0, 350.0, 423.0]
+package enum FrontierImg8 {
+    package static let white: [Double] = [130.0, 350.0, 423.0]
 
-    public static func arg4(pix: [FrontierPx]) throws -> (Double, Int64) {
+    package static func arg4(pix: [FrontierPx]) throws -> (Double, Int64) {
         var h = [Int64](repeating: 0, count: 4096 * 3)
         for p in pix {
             for c in 0..<3 {
@@ -36,7 +36,7 @@ public enum FrontierImg8 {
         return ((Double(acc) / Double(thr)).rounded(.towardZero), thr)
     }
 
-    public static func conv(img: [UInt16], white: [Double], a4: Double, lut: [UInt8]) throws -> [UInt8] {
+    package static func conv(img: [UInt16], white: [Double], a4: Double, lut: [UInt8]) throws -> [UInt8] {
         guard white.count >= 3 else {
             throw FrontierError.invalidDimensions("white must have 3 channels")
         }
@@ -70,7 +70,7 @@ public enum FrontierImg8 {
         return out
     }
 
-    public static func makeImg8(post: FrontierPost, lut: [UInt8]) throws -> [UInt8] {
+    package static func makeImg8(post: FrontierPost, lut: [UInt8]) throws -> [UInt8] {
         let (px, _, _) = try FrontierUoComp.postLattice(post)
         let (a4, _) = try arg4(pix: px)
         return try conv(img: post.img, white: white, a4: a4, lut: lut)

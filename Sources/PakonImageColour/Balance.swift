@@ -1,13 +1,13 @@
 import Foundation
 import PakonImageCore
 
-public struct SceneBalanceResult: Sendable {
-    public var shifts: [[Float]]?
-    public var scpLuts: [[UInt16]]?
-    public var tones: [[Float]]?
-    public var aggr: [UInt8]?
+package struct SceneBalanceResult: Sendable {
+    package var shifts: [[Float]]?
+    package var scpLuts: [[UInt16]]?
+    package var tones: [[Float]]?
+    package var aggr: [UInt8]?
 
-    public init(shifts: [[Float]]? = nil, scpLuts: [[UInt16]]? = nil, tones: [[Float]]? = nil, aggr: [UInt8]? = nil) {
+    package init(shifts: [[Float]]? = nil, scpLuts: [[UInt16]]? = nil, tones: [[Float]]? = nil, aggr: [UInt8]? = nil) {
         self.shifts = shifts
         self.scpLuts = scpLuts
         self.tones = tones
@@ -15,10 +15,10 @@ public struct SceneBalanceResult: Sendable {
     }
 }
 
-public enum BalanceEngine {
-    public static let oemBalanceStrength: Float = 0.5
+package enum BalanceEngine {
+    package static let oemBalanceStrength: Float = 0.5
 
-    public static func histogramPercentile(_ hist: UnsafePointer<UInt32>, limit: Int, count: Int, pct: Double) -> Float {
+    package static func histogramPercentile(_ hist: UnsafePointer<UInt32>, limit: Int, count: Int, pct: Double) -> Float {
         guard count > 0, limit > 0 else { return .nan }
         let vi = Double(count - 1) * (pct / 100.0)
         let idx = Int(floor(vi))
@@ -85,7 +85,7 @@ public enum BalanceEngine {
         return g >= 0.5 ? hi - d * Float(1.0 - g) : lo + d * Float(g)
     }
 
-    public static func measureDmin<S: RibbonU16Source>(
+    package static func measureDmin<S: RibbonU16Source>(
         _ source: S,
         pct: Double = 99.5,
         sat: Float = 63000.0,
@@ -172,7 +172,7 @@ public enum BalanceEngine {
         }
     }
 
-    public static func measureDmin(
+    package static func measureDmin(
         rgb: ImageU16,
         pct: Double = 99.5,
         sat: Float = 63000.0,
@@ -182,11 +182,11 @@ public enum BalanceEngine {
         measureDmin(rgb, pct: pct, sat: sat, nwin: nwin, winRows: winRows)
     }
 
-    public static func dmin(rgb: ImageU16) -> [Float] {
+    package static func dmin(rgb: ImageU16) -> [Float] {
         measureDmin(rgb: rgb)
     }
 
-    public static func rollBalance(rgb: ImageU16, matrix: Matrix3x10, lut: [Float], strength: Float) -> Balance {
+    package static func rollBalance(rgb: ImageU16, matrix: Matrix3x10, lut: [Float], strength: Float) -> Balance {
         let h = rgb.rows
         let w = rgb.cols
         guard h > 0, w > 0 else { return Balance() }
@@ -284,7 +284,7 @@ public enum BalanceEngine {
     ///    cleanly around middle grey (~1565 RPD), dark frames lift without clipping highlights,
     ///    and bright snow/sky scenes stay crisp white and blue instead of turning cyan/magenta.
     /// 3. Optionally builds post-SBA adaptive tone curves for PSI 3 Premium.
-    public static func nativeSceneBalance(
+    package static func nativeSceneBalance(
         crops: [ImageU16],
         matrix: Matrix3x10,
         lut: [Float],

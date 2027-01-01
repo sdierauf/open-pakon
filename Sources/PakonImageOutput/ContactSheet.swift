@@ -6,7 +6,7 @@ import Synchronization
 import PakonImageCore
 
 extension Output {
-    public static func thumbnail(_ img: ImageU8) -> ImageU8 {
+    package static func thumbnail(_ img: ImageU8) -> ImageU8 {
         let h = img.rows, w = img.cols, c = img.channels
         let step = max(h / 600, w / 600, 1)
         let ny = stride(from: 0, to: h, by: step).map { $0 }
@@ -22,14 +22,14 @@ extension Output {
         return out
     }
 
-    public static func previewStrip(_ img: ImageU8) -> ImageU8 {
+    package static func previewStrip(_ img: ImageU8) -> ImageU8 {
         // np.rot90(k=1): (h, w, c) -> (w, h, c)
         ImageTransform.rot90U8(img, k: 1)
     }
 
     /// Shrinks an RGB8 or Gray8 image in-memory to a compact `CGImage` suitable for contact sheet rendering
     /// (preserving aspect ratio with long side >= `maxPx` when the input is larger than `maxPx`).
-    public static func contactThumbnailCGImage(fromRGB8 img: ImageU8, maxPx: Int = 480) -> CGImage? {
+    package static func contactThumbnailCGImage(fromRGB8 img: ImageU8, maxPx: Int = 480) -> CGImage? {
         let h = img.rows, w = img.cols, ch = img.channels
         guard h > 0, w > 0, (ch == 1 || ch == 3) else { return nil }
         let longSide = max(h, w)
@@ -275,7 +275,7 @@ extension Output {
         return (ctx, sw, sh)
     }
 
-    public static func contactSheet(frames: [(index: Int, url: URL, turnDeg: Int)], header: ContactSheetHeader? = nil) throws -> ImageU8? {
+    package static func contactSheet(frames: [(index: Int, url: URL, turnDeg: Int)], header: ContactSheetHeader? = nil) throws -> ImageU8? {
         let thumbs = try decodeContactThumbnails(frames: frames)
         guard let (ctx, sw, sh) = try renderContactSheetContext(thumbnails: thumbs, header: header) else { return nil }
         guard let rgbaData = ctx.data else {
@@ -297,7 +297,7 @@ extension Output {
         return rgbOut
     }
 
-    public static func writeContactSheet(
+    package static func writeContactSheet(
         url: URL,
         thumbnails: [(index: Int, image: CGImage, turnDeg: Int)],
         header: ContactSheetHeader? = nil
@@ -312,7 +312,7 @@ extension Output {
         return true
     }
 
-    public static func writeContactSheet(
+    package static func writeContactSheet(
         url: URL,
         frames: [(index: Int, url: URL, turnDeg: Int)],
         header: ContactSheetHeader? = nil

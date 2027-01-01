@@ -2,13 +2,13 @@ import Foundation
 import Metal
 import PakonImageMetal
 
-public enum FrontierRender16 {
-    public static let postChunk: Int = 1 << 17
-    public static let chainFChunk: Int = 1 << 17
-    public static let finishChunk: Int = 1 << 17
-    public static let smoothN: Int = 9
+package enum FrontierRender16 {
+    package static let postChunk: Int = 1 << 17
+    package static let chainFChunk: Int = 1 << 17
+    package static let finishChunk: Int = 1 << 17
+    package static let smoothN: Int = 9
 
-    public enum Ht: Sendable {
+    package enum Ht: Sendable {
         case off
         case table([Int64])
         case auto(tbl: [UInt8], p: Double)
@@ -16,42 +16,42 @@ public enum FrontierRender16 {
         case comp(tbl: [UInt8], p: Double, preview: [UInt16])
     }
 
-    public struct Params {
-        public var white: [Double]
-        public var base: [Double]?
-        public var matrix: [Double]?
-        public var k: [Int64]
-        public var gain: [Double]
-        public var tab: [[Int64]]
-        public var off: Double
-        public var coff: Double
-        public var g: Double
-        public var fit: [Double]
-        public var blsl: [Double]?
-        public var dcmy: [Double]
-        public var ck: Double
-        public var ht: Ht
-        public var sharp: Int64
-        public var tone: [Int64]?
-        public var sat: Int64
-        public var satGain: Double?
-        public var ps: Double
-        public var pm: Double
-        public var ph: Double
-        public var bs: [Double]
-        public var bh: [Double]
-        public var ci: Double
-        public var stdtone: [[Int64]]
-        public var c3d: FrontierFloatCube
-        public var out: FrontierFloatCube
-        public var aza: FrontierFloatCube?
-        public var sharpTabs: FrontierSharp.Tables
-        public var smooth: Bool
-        public var uo: [[Int64]]?
-        public var gb: [Double]?
-        public var workers: Int
+    package struct Params {
+        package var white: [Double]
+        package var base: [Double]?
+        package var matrix: [Double]?
+        package var k: [Int64]
+        package var gain: [Double]
+        package var tab: [[Int64]]
+        package var off: Double
+        package var coff: Double
+        package var g: Double
+        package var fit: [Double]
+        package var blsl: [Double]?
+        package var dcmy: [Double]
+        package var ck: Double
+        package var ht: Ht
+        package var sharp: Int64
+        package var tone: [Int64]?
+        package var sat: Int64
+        package var satGain: Double?
+        package var ps: Double
+        package var pm: Double
+        package var ph: Double
+        package var bs: [Double]
+        package var bh: [Double]
+        package var ci: Double
+        package var stdtone: [[Int64]]
+        package var c3d: FrontierFloatCube
+        package var out: FrontierFloatCube
+        package var aza: FrontierFloatCube?
+        package var sharpTabs: FrontierSharp.Tables
+        package var smooth: Bool
+        package var uo: [[Int64]]?
+        package var gb: [Double]?
+        package var workers: Int
 
-        public init(
+        package init(
             white: [Double],
             base: [Double]? = nil,
             matrix: [Double]? = nil,
@@ -123,7 +123,7 @@ public enum FrontierRender16 {
     }
 
     /// `float_render.to_uint16`: `round(clip(x, 0, 255) * 257)` (round half to even), as `UInt16`.
-    public static func toUInt16(_ x: [Float]) -> [UInt16] {
+    package static func toUInt16(_ x: [Float]) -> [UInt16] {
         var out = [UInt16](repeating: 0, count: x.count)
         x.withUnsafeBufferPointer { xb in
             out.withUnsafeMutableBufferPointer { ob in
@@ -143,7 +143,7 @@ public enum FrontierRender16 {
     }
 
     /// Rounds float32 `0...255` values to `UInt8` matching Rust `v.clamp(0.0, 255.0).round() as u8`.
-    public static func toUInt8(_ x: [Float]) -> [UInt8] {
+    package static func toUInt8(_ x: [Float]) -> [UInt8] {
         var out = [UInt8](repeating: 0, count: x.count)
         x.withUnsafeBufferPointer { xb in
             out.withUnsafeMutableBufferPointer { ob in
@@ -179,7 +179,7 @@ public enum FrontierRender16 {
     }
 
     /// Compute the post-NegaInput `Float` codes (`h*w*3`) from the linear scan (`h*w*3` `Double`).
-    public static func postCodes(lin: [Double], h: Int, w: Int, params p: Params) throws -> [Float] {
+    package static func postCodes(lin: [Double], h: Int, w: Int, params p: Params) throws -> [Float] {
         guard h >= 0, w >= 0 else {
             throw FrontierError.invalidDimensions("render16: negative dimensions \(h)x\(w)")
         }
@@ -199,7 +199,7 @@ public enum FrontierRender16 {
     }
 
     /// Compute the post-NegaInput `Float` codes (`h*w*3`) directly from raw `UInt16` RGB samples via `FrontierInputCodes.densityLut`.
-    public static func postCodesFromU16(
+    package static func postCodesFromU16(
         raw: [UInt16],
         h: Int,
         w: Int,
@@ -454,7 +454,7 @@ public enum FrontierRender16 {
         return (out, mid, htOn)
     }
 
-    public static func render16FromPost(
+    package static func render16FromPost(
         post: [Float],
         h: Int,
         w: Int,
@@ -537,7 +537,7 @@ public enum FrontierRender16 {
 
     /// Metal GPU fast path for `render16FromPost`, returning `nil` to fall back to CPU when
     /// unsupported options (`tone`, `ci`) or Metal unavailability occur.
-    public static func render16FromPostGPU(
+    package static func render16FromPostGPU(
         post: [Float],
         postBuf existingBuf: MTLBuffer? = nil,
         cachedMid: [Double]? = nil,
@@ -651,7 +651,7 @@ public enum FrontierRender16 {
         return result
     }
 
-    public static func render16(
+    package static func render16(
         lin: [Double],
         h: Int,
         w: Int,

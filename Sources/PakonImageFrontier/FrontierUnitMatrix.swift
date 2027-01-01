@@ -1,9 +1,9 @@
 import Foundation
 import PakonProto
 
-public enum FrontierUnitMatrix {
+package enum FrontierUnitMatrix {
     /// Median d3500 = 3500 * log10(16383 / x) of the 7 reference rolls on the reference unit.
-    public static let dMid: [Double] = [3570.0, 3369.0, 3217.0]
+    package static let dMid: [Double] = [3570.0, 3369.0, 3217.0]
 
     private static func le32(_ b: [UInt8], at offset: Int) -> UInt32 {
         UInt32(b[offset])
@@ -14,7 +14,7 @@ public enum FrontierUnitMatrix {
 
     /// Parses NegMatrix from an EEPROM section A copy (`u32 length, u32 crc32, payload`; 30 f32 at 0x26),
     /// independent of Section B.
-    public static func negMatrixSectionA(_ data: [UInt8]) throws -> [[Float]] {
+    package static func negMatrixSectionA(_ data: [UInt8]) throws -> [[Float]] {
         if data.count < 0x26 + 120 {
             throw FrontierError.invalidData("section A: \(data.count) bytes")
         }
@@ -36,7 +36,7 @@ public enum FrontierUnitMatrix {
     }
 
     /// d(poly_unit)/d(d3500) at `d`, row-major 3x3.
-    public static func jacobian(_ m: [[Float]], at d: [Double] = dMid) -> [Double] {
+    package static func jacobian(_ m: [[Float]], at d: [Double] = dMid) -> [Double] {
         let r = d[0], g = d[1], b = d[2]
         let dt: [[Double]] = [
             [1.0, 0.0, 0.0],
@@ -98,7 +98,7 @@ public enum FrontierUnitMatrix {
     }
 
     /// M_U = M * J_ref(D_MID)^-1 * J_U(D_MID). Exactly `base` when `J_U == J_ref`.
-    public static func unitMatrix(mUnit: [[Float]], base: [Double], jRef: [Double]) throws -> [Double] {
+    package static func unitMatrix(mUnit: [[Float]], base: [Double], jRef: [Double]) throws -> [Double] {
         guard mUnit.count == 3, mUnit.allSatisfy({ $0.count == 10 }),
               base.count == 9, jRef.count == 9 else {
             throw FrontierError.invalidDimensions("unitMatrix requires 3x10 mUnit and 3x3 base/jRef")
@@ -111,7 +111,7 @@ public enum FrontierUnitMatrix {
     }
 
     /// Input matrix for a roll: M_U from `neg` when valid, else `base`.
-    public static func inputMatrix(neg: [[Float]]?, base: [Double], jRef: [Double]) -> [Double] {
+    package static func inputMatrix(neg: [[Float]]?, base: [Double], jRef: [Double]) -> [Double] {
         guard let neg,
               neg.count == 3,
               neg.allSatisfy({ $0.count == 10 && $0.allSatisfy(\.isFinite) }) else {
@@ -121,7 +121,7 @@ public enum FrontierUnitMatrix {
     }
 
     /// Resolves unit input matrix from sidecar `neg_matrix` or Section-A-only EEPROM archive (`primary` -> `backup`).
-    public static func resolveNegMatrix(
+    package static func resolveNegMatrix(
         sidecarNegMatrix: [[Float]]?,
         eepromDir: URL?,
         base: [Double],

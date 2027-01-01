@@ -2,7 +2,7 @@ import Darwin
 import Foundation
 import Synchronization
 
-public struct FrontierFloatCube: Sendable {
+package struct FrontierFloatCube: Sendable {
     private static let nextToken = Atomic<UInt64>(1)
 
     private static func allocateCacheKey() -> UInt64 {
@@ -12,15 +12,15 @@ public struct FrontierFloatCube: Sendable {
         }
     }
 
-    public let cacheKey: UInt64
-    public let k: [Float]
-    public let idx: [Int32]
-    public let base: [Float]
-    public let inv: [Float]
-    public let n1: Int
-    public let outmax: Float
+    package let cacheKey: UInt64
+    package let k: [Float]
+    package let idx: [Int32]
+    package let base: [Float]
+    package let inv: [Float]
+    package let n1: Int
+    package let outmax: Float
 
-    public init(k: [Float], idx: [Int32], base: [Float], inv: [Float], n1: Int, outmax: Float) throws {
+    package init(k: [Float], idx: [Int32], base: [Float], inv: [Float], n1: Int, outmax: Float) throws {
         guard idx.count == 3072, base.count == 3072, inv.count == 3072 else {
             throw FrontierError.invalidData("axis tables must be 3*1024")
         }
@@ -42,7 +42,7 @@ public struct FrontierFloatCube: Sendable {
         self.outmax = outmax
     }
 
-    public static func fromBytes(
+    package static func fromBytes(
         k kData: Data,
         idx idxData: Data,
         base baseData: Data,
@@ -91,7 +91,7 @@ public struct FrontierFloatCube: Sendable {
     }
 
     @inline(__always)
-    public static func px(
+    package static func px(
         p0: Float,
         p1: Float,
         p2: Float,
@@ -150,7 +150,7 @@ public struct FrontierFloatCube: Sendable {
     }
 
     @inline(__always)
-    public func px(_ p0: Float, _ p1: Float, _ p2: Float) -> (Float, Float, Float) {
+    package func px(_ p0: Float, _ p1: Float, _ p2: Float) -> (Float, Float, Float) {
         k.withUnsafeBufferPointer { kb in
             idx.withUnsafeBufferPointer { idxb in
                 base.withUnsafeBufferPointer { baseb in
@@ -172,7 +172,7 @@ public struct FrontierFloatCube: Sendable {
         }
     }
 
-    public func px(_ p: [Float]) -> [Float] {
+    package func px(_ p: [Float]) -> [Float] {
         precondition(p.count >= 3, "FrontierFloatCube.px requires at least 3 channels")
         let r = px(p[0], p[1], p[2])
         return [r.0, r.1, r.2]

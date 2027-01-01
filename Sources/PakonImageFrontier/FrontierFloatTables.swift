@@ -1,23 +1,23 @@
 import Foundation
 
-public enum FrontierFloatTables {
-    public static let smoothN: Int = 9
+package enum FrontierFloatTables {
+    package static let smoothN: Int = 9
 
-    public struct Params {
+    package struct Params {
         /// FILM_END codes, 4096 per channel (clipped here).
-        public var tab: [[Int64]]
+        package var tab: [[Int64]]
         /// `pipeline_params` `resA`, `resB` per channel.
-        public var res: [(Double, Double)]
+        package var res: [(Double, Double)]
         /// `fast.SETUP_UNITS` in order (see `unitsOf`).
-        public var units: [FrontierTableUnit]
+        package var units: [FrontierTableUnit]
         /// `UNDER_OVER` table per channel (any length >= 1), or `nil`.
-        public var uo: [[Double]]?
+        package var uo: [[Double]]?
         /// `engine.tables(..., stat: false)`'s `B`. `nil`: built here with `FrontierTables.tables` (`uo` must then hold integers).
-        public var bint: [[Int64]]?
-        public var smooth: Bool
-        public var analytic: Bool
+        package var bint: [[Int64]]?
+        package var smooth: Bool
+        package var analytic: Bool
 
-        public init(
+        package init(
             tab: [[Int64]],
             res: [(Double, Double)],
             units: [FrontierTableUnit],
@@ -36,7 +36,7 @@ public enum FrontierFloatTables {
         }
     }
 
-    public static func unitsOf(
+    package static func unitsOf(
         off: Double,
         coff: Double,
         g: Double,
@@ -77,7 +77,7 @@ public enum FrontierFloatTables {
         return (m.isNaN || m <= hi) ? m : hi
     }
 
-    public static func median(_ values: [Double]) -> Double {
+    package static func median(_ values: [Double]) -> Double {
         if values.isEmpty || values.contains(where: \.isNaN) {
             return .nan
         }
@@ -92,7 +92,7 @@ public enum FrontierFloatTables {
         }
     }
 
-    public static func floatTables(_ p: Params) throws -> (a: [[Double]], b: [[Double]]) {
+    package static func floatTables(_ p: Params) throws -> (a: [[Double]], b: [[Double]]) {
         guard p.tab.count == 3, p.res.count == 3 else {
             throw FrontierError.invalidDimensions("floatTables: tab and res must have 3 channels")
         }

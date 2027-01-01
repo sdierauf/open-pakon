@@ -637,7 +637,7 @@ public enum RollEngine {
 
     /// Ports `sba::film_base`: per-channel 99.9th percentile over central 3/4 width of clear
     /// film between film arrival (first row below 90% of open gate) and `firstFrame`.
-    public static func filmBase<S: RibbonU16Source>(
+    package static func filmBase<S: RibbonU16Source>(
         _ source: S,
         firstFrame: Int,
         rowsPerMm: Double,
@@ -754,7 +754,7 @@ public enum RollEngine {
         return AutoframeResult(boxes: boxes, length: length, pitch: pitch)
     }
 
-    public static func measureInterframeDmin<S: RibbonU16Source>(_ source: S, frameRows: [(Int, Int)]) -> [Double]? {
+    package static func measureInterframeDmin<S: RibbonU16Source>(_ source: S, frameRows: [(Int, Int)]) -> [Double]? {
         let rows = source.rows, cols = source.cols
         guard rows > 0, cols >= 10, source.channels == 3, frameRows.count >= 2 else { return nil }
         let sorted = frameRows.sorted { $0.0 < $1.0 }
@@ -815,7 +815,7 @@ public enum RollEngine {
         return min(max(targetRedSpanRatio / ratio, 1.0), maxRedDensityScale)
     }
 
-    public static func measureRollRedDensityScale<S: RibbonU16Source>(_ source: S, frameRows: [(Int, Int)]) -> Double {
+    package static func measureRollRedDensityScale<S: RibbonU16Source>(_ source: S, frameRows: [(Int, Int)]) -> Double {
         let rows = source.rows, cols = source.cols
         guard rows > 0, cols >= 10, source.channels == 3, !frameRows.isEmpty else { return 1.0 }
         let minRefSpan = 0.15

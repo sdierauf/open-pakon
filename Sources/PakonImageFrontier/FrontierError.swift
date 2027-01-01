@@ -1,13 +1,13 @@
 import Foundation
 
-public enum FrontierError: Error, LocalizedError, Equatable, Sendable {
+package enum FrontierError: Error, LocalizedError, Equatable, Sendable {
     case invalidDimensions(String)
     case invalidData(String)
     case assetLoadFailed(String)
     case missingInput(String)
     case runtimeError(String)
 
-    public var errorDescription: String? {
+    package var errorDescription: String? {
         switch self {
         case .invalidDimensions(let msg): return "Frontier invalid dimensions: \(msg)"
         case .invalidData(let msg): return "Frontier invalid data: \(msg)"

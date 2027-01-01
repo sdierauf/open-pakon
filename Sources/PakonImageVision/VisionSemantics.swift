@@ -611,31 +611,31 @@ enum VisionPixelUtils {
 /// // INTEGRATION_HOOK: All masks (`skinMask`, `subjectMask`, `skyMask`) are row-major
 /// // top-left origin `[Float]` arrays in `[0, 1]` of length `maskWidth * maskHeight`
 /// // (or `nil`; when all three are `nil`, `maskWidth == 0 && maskHeight == 0`).
-public enum VisionSemanticsAnalyzer {
-    public static let defaultMaskSize: Int = 64
+package enum VisionSemanticsAnalyzer {
+    package static let defaultMaskSize: Int = 64
 
     /// Converts an `ImageU8` (1-ch grey, 2-ch, 3-ch RGB, or 4-ch RGBA) to an owned
     /// sRGB RGBA8888 `CGImage`. Safe across threads and async boundaries.
-    public static func makeCGImage(from image: ImageU8) -> CGImage? {
+    package static func makeCGImage(from image: ImageU8) -> CGImage? {
         VisionPixelUtils.makeOwnedRGBACGImage(from: image)
     }
 
     // MARK: - Feature Print Encoding & Distance Helpers
 
     /// Encodes a Vision `FeaturePrintObservation` using `JSONEncoder` (`Codable`).
-    public static func encodeFeaturePrint(_ observation: FeaturePrintObservation) -> Data? {
+    package static func encodeFeaturePrint(_ observation: FeaturePrintObservation) -> Data? {
         try? JSONEncoder().encode(observation)
     }
 
     /// Decodes a `FeaturePrintObservation` previously encoded with `encodeFeaturePrint(_:)`.
-    public static func decodeFeaturePrint(_ data: Data) -> FeaturePrintObservation? {
+    package static func decodeFeaturePrint(_ data: Data) -> FeaturePrintObservation? {
         guard !data.isEmpty else { return nil }
         return try? JSONDecoder().decode(FeaturePrintObservation.self, from: data)
     }
 
     /// Safely reads raw float elements from a `FeaturePrintObservation`'s byte payload
     /// using unaligned loads so misaligned buffers can never trap.
-    public static func featurePrintRawFloats(_ observation: FeaturePrintObservation) -> [Float] {
+    package static func featurePrintRawFloats(_ observation: FeaturePrintObservation) -> [Float] {
         let count = observation.elementCount
         guard count > 0 else { return [] }
         switch observation.elementType {
@@ -670,7 +670,7 @@ public enum VisionSemanticsAnalyzer {
 
     /// Computes distance between two encoded `FeaturePrintObservation` `Data` blobs.
     /// Returns `nil` if either blob is empty/invalid or incompatible.
-    public static func featurePrintDistance(between a: Data, and b: Data) -> Double? {
+    package static func featurePrintDistance(between a: Data, and b: Data) -> Double? {
         guard let fpA = decodeFeaturePrint(a),
               let fpB = decodeFeaturePrint(b),
               fpA.elementCount == fpB.elementCount,
@@ -697,7 +697,7 @@ public enum VisionSemanticsAnalyzer {
 
     /// Analyzes an `ImageU8` into `AutoGrade.VisionHints` using macOS 27 Vision APIs
     /// with deterministic pixel-heuristic fallbacks.
-    public static func analyze(image: ImageU8, maskSize: Int = defaultMaskSize) async -> AutoGrade.VisionHints {
+    package static func analyze(image: ImageU8, maskSize: Int = defaultMaskSize) async -> AutoGrade.VisionHints {
         let clampedMaskSize = max(8, min(maskSize, 256))
         guard let cgImage = makeCGImage(from: image) else {
             return AutoGrade.VisionHints()
@@ -711,7 +711,7 @@ public enum VisionSemanticsAnalyzer {
 
     /// Analyzes a `CGImage` (optionally reusing `sourceImage` for fast pixel heuristics)
     /// into `AutoGrade.VisionHints`.
-    public static func analyze(
+    package static func analyze(
         cgImage: CGImage,
         sourceImage: ImageU8? = nil,
         maskSize: Int = defaultMaskSize

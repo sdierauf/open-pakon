@@ -1,14 +1,14 @@
 import Foundation
 
-public enum FrontierHypertoneFloat {
-    public struct Params: Sendable {
-        public var w: [Int32]
-        public var n: Int
-        public var f1: (Int32, Int32)
-        public var f2: (Int32, Int32)
-        public var tb: [Double]
+package enum FrontierHypertoneFloat {
+    package struct Params: Sendable {
+        package var w: [Int32]
+        package var n: Int
+        package var f1: (Int32, Int32)
+        package var f2: (Int32, Int32)
+        package var tb: [Double]
 
-        public init(w: [Int32], n: Int, f1: (Int32, Int32), f2: (Int32, Int32), tb: [Double]) {
+        package init(w: [Int32], n: Int, f1: (Int32, Int32), f2: (Int32, Int32), tb: [Double]) {
             self.w = w
             self.n = n
             self.f1 = f1
@@ -99,7 +99,7 @@ public enum FrontierHypertoneFloat {
     }
 
     /// `x`: `h * w * 3` `Float` 10-bit image (row-major, RGB). Returns `h * w * 3` `Float`, clipped to `0...1023`.
-    public static func hypertoneFloat(
+    package static func hypertoneFloat(
         _ x: [Float],
         h: Int,
         w: Int,

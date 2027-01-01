@@ -1,8 +1,8 @@
 import Foundation
 
-public enum FrontierToneFloat {
+package enum FrontierToneFloat {
     /// `x`: `n * 3` `Float` codes; `l`: the 1024-entry `Double` table (`tone_lut` as float64). Returns `n * 3` `Float`.
-    public static func toneFloatCodes(_ x: [Float], _ l: [Double]) throws -> [Float] {
+    package static func toneFloatCodes(_ x: [Float], _ l: [Double]) throws -> [Float] {
         guard x.count % 3 == 0 else {
             throw FrontierError.invalidDimensions("toneFloat: x must be n*3")
         }

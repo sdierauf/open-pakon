@@ -1,17 +1,17 @@
 import Foundation
 
-public typealias FrontierPoseBox = FrontierSearch.PoseBox
+package typealias FrontierPoseBox = FrontierSearch.PoseBox
 
 /// The face candidate search (`search.rs`).
-public enum FrontierSearch {
-    public static let scaleQ10: [Int64] = [1024, 813, 645]
-    public static let levelLast: Int = 3
-    public static let angle: [Int32] = [0, -30, 30, 0]
-    public static let poseOf: [Int64] = [0, 1, 3, 2]
-    public static let maxRec: Int = 20
-    public static let patchBuf: Int = 0xcb1
-    public static let order: [Int64] = [0, 3, 9, 0xb, 1, 0xa, 8, 2, 4, 6, 5, 7]
-    public static let short: Int64 = 384
+package enum FrontierSearch {
+    package static let scaleQ10: [Int64] = [1024, 813, 645]
+    package static let levelLast: Int = 3
+    package static let angle: [Int32] = [0, -30, 30, 0]
+    package static let poseOf: [Int64] = [0, 1, 3, 2]
+    package static let maxRec: Int = 20
+    package static let patchBuf: Int = 0xcb1
+    package static let order: [Int64] = [0, 3, 9, 0xb, 1, 0xa, 8, 2, 4, 6, 5, 7]
+    package static let short: Int64 = 384
     private static let poseBoxVA: Int = 0x101de720
 
     private static func passOf(_ k: Int64) -> (Int, Int) {
@@ -56,18 +56,18 @@ public enum FrontierSearch {
     }
 
     @inline(__always)
-    public static func round16(_ v: Int64) -> Int64 {
+    package static func round16(_ v: Int64) -> Int64 {
         (v + (((v >> 3) & 0xffff_ffff) >> 28)) >> 4
     }
 
     /// The node corner table (`12 x 4` `Int16`, Q10) from the cascade table image (`va - 0x10000000`).
-    public typealias PoseBox = [[Int16]]
+    package typealias PoseBox = [[Int16]]
 
-    public static func poseBox(_ image: [UInt8]) throws -> PoseBox {
+    package static func poseBox(_ image: [UInt8]) throws -> PoseBox {
         try poseBox(image: image)
     }
 
-    public static func poseBox(image: [UInt8]) throws -> PoseBox {
+    package static func poseBox(image: [UInt8]) throws -> PoseBox {
         let o = poseBoxVA - 0x1000_0000
         guard o >= 0 && o + 96 <= image.count else {
             throw FrontierError.invalidData("pose_box outside the image")
@@ -81,50 +81,50 @@ public enum FrontierSearch {
         return t
     }
 
-    public struct Node: Equatable, Sendable {
-        public var prev: Int?
-        public var next: Int?
-        public var y: Int64 = 0
-        public var x: Int64 = 0
-        public var size: Int64 = 0
-        public var score: Int64 = 0
-        public var kind: Int64 = 0
-        public var pose: Int64 = 0
-        public var c6: Int64 = 0
-        public var c7: Int64 = 0
-        public var c8: Int64 = 0
-        public var c9: Int64 = 0
-        public var group: Int64 = 0
-        public var level: Int64 = 0
-        public var flag: Int64 = -1
+    package struct Node: Equatable, Sendable {
+        package var prev: Int?
+        package var next: Int?
+        package var y: Int64 = 0
+        package var x: Int64 = 0
+        package var size: Int64 = 0
+        package var score: Int64 = 0
+        package var kind: Int64 = 0
+        package var pose: Int64 = 0
+        package var c6: Int64 = 0
+        package var c7: Int64 = 0
+        package var c8: Int64 = 0
+        package var c9: Int64 = 0
+        package var group: Int64 = 0
+        package var level: Int64 = 0
+        package var flag: Int64 = -1
 
-        public init() {}
+        package init() {}
     }
 
-    public struct List: Sendable {
-        public var n: [Node] = []
+    package struct List: Sendable {
+        package var n: [Node] = []
 
-        public init() {}
+        package init() {}
 
         @discardableResult
-        public mutating func newNode() -> Int {
+        package mutating func newNode() -> Int {
             n.append(Node())
             return n.count - 1
         }
 
-        public func headOf(_ start: Int) -> Int {
+        package func headOf(_ start: Int) -> Int {
             var i = start
             while let p = n[i].prev { i = p }
             return i
         }
 
-        public func tailOf(_ start: Int) -> Int {
+        package func tailOf(_ start: Int) -> Int {
             var i = start
             while let nx = n[i].next { i = nx }
             return i
         }
 
-        public func chain(_ i: Int) -> [Node] {
+        package func chain(_ i: Int) -> [Node] {
             var o = [Node]()
             var c: Int? = headOf(i)
             while let k = c {
@@ -134,7 +134,7 @@ public enum FrontierSearch {
             return o
         }
 
-        public func countVerified(_ i: Int) -> Int {
+        package func countVerified(_ i: Int) -> Int {
             var cur = headOf(i)
             var k = 0
             while let nx = n[cur].next {
@@ -162,10 +162,10 @@ public enum FrontierSearch {
         }
     }
 
-    public typealias Lst = [[Int16]] // 3 arrays
+    package typealias Lst = [[Int16]] // 3 arrays
 
     /// `0x1007a898`: one node per entry whose score exceeds `thr`; returns the new blank end node.
-    public static func addNodes(
+    package static func addNodes(
         l: inout List,
         lst: Lst,
         tail: Int,
@@ -218,7 +218,7 @@ public enum FrontierSearch {
     }
 
     /// `0x1007c83c`: drop candidates that lie inside a larger or better neighbour; returns the head.
-    public static func merge(l: inout List, head initialHead: Int) throws -> Int {
+    package static func merge(l: inout List, head initialHead: Int) throws -> Int {
         var head = initialHead
         if l.n[head].next == nil { return head }
         var local10 = head
@@ -282,7 +282,7 @@ public enum FrontierSearch {
     }
 
     /// `0x1007caa0`: node coordinates from the working size back to the input size.
-    public static func rescale(l: inout List, head: Int, scale: Int64) throws {
+    package static func rescale(l: inout List, head: Int, scale: Int64) throws {
         var n = head
         @inline(__always)
         func q(_ v: Int64) throws -> Int64 {
@@ -353,7 +353,7 @@ public enum FrontierSearch {
     }
 
     /// `0x1007d488`: second-stage test of every untested node.
-    public static func verifyNodes(
+    package static func verifyNodes(
         l: inout List,
         sets: [[FrontierPyramid.Grey]],
         head: Int,
@@ -423,12 +423,12 @@ public enum FrontierSearch {
         return cnt
     }
 
-    public struct MaskRef {
-        public var m: [UInt8]
-        public var mh: Int64
-        public var mw: Int64
+    package struct MaskRef {
+        package var m: [UInt8]
+        package var mh: Int64
+        package var mw: Int64
 
-        public init(m: [UInt8], mh: Int64, mw: Int64) {
+        package init(m: [UInt8], mh: Int64, mw: Int64) {
             self.m = m
             self.mh = mh
             self.mw = mw
@@ -505,7 +505,7 @@ public enum FrontierSearch {
         return (ox, oy)
     }
 
-    public protocol CascadeDispatch {
+    package protocol CascadeDispatch {
         mutating func dispatch(
             levels: [FrontierCascade.Level],
             first: Int,
@@ -517,18 +517,18 @@ public enum FrontierSearch {
         ) throws -> Lst
     }
 
-    public struct RustCascade: CascadeDispatch {
-        public var p: FrontierCascade.Program
-        public var image: [UInt8]
-        public var cache: FrontierCascade.DispatchCache?
+    package struct RustCascade: CascadeDispatch {
+        package var p: FrontierCascade.Program
+        package var image: [UInt8]
+        package var cache: FrontierCascade.DispatchCache?
 
-        public init(p: FrontierCascade.Program, image: [UInt8], cache: FrontierCascade.DispatchCache? = nil) {
+        package init(p: FrontierCascade.Program, image: [UInt8], cache: FrontierCascade.DispatchCache? = nil) {
             self.p = p
             self.image = image
             self.cache = cache
         }
 
-        public mutating func dispatch(
+        package mutating func dispatch(
             levels: [FrontierCascade.Level],
             first: Int,
             n: Int,
@@ -552,12 +552,12 @@ public enum FrontierSearch {
         }
     }
 
-    public struct Ctx {
-        public var d: CascadeDispatch
-        public var vt: FrontierVerify.Tables
-        public var pb: PoseBox
+    package struct Ctx {
+        package var d: CascadeDispatch
+        package var vt: FrontierVerify.Tables
+        package var pb: PoseBox
 
-        public init(d: CascadeDispatch, vt: FrontierVerify.Tables, pb: PoseBox) {
+        package init(d: CascadeDispatch, vt: FrontierVerify.Tables, pb: PoseBox) {
             self.d = d
             self.vt = vt
             self.pb = pb
@@ -565,7 +565,7 @@ public enum FrontierSearch {
     }
 
     /// `0x1007be74`: scan the pyramid sets, level 3 down to 0, set 2 down to 0.
-    public static func scan(
+    package static func scan(
         l: inout List,
         cx: inout Ctx,
         sets: [[FrontierPyramid.Grey]],
@@ -695,7 +695,7 @@ public enum FrontierSearch {
     }
 
     /// `0x1007b7d8`: the scan passes named by `order` until one node is verified; returns `(list, head)`.
-    public static func search(
+    package static func search(
         cx: inout Ctx,
         sets: [[FrontierPyramid.Grey]],
         scaleQ10: Int64,
@@ -726,7 +726,7 @@ public enum FrontierSearch {
     }
 
     /// `0x1007edd4` tail: `[cx, cy, w, h, weight]` of every verified node, at most `maxRec`.
-    public static func records(l: List, head: Int) throws -> [[Int64]] {
+    package static func records(l: List, head: Int) throws -> [[Int64]] {
         var out = [[Int64]]()
         var cur: Int? = head
         while let n = cur {
@@ -753,7 +753,7 @@ public enum FrontierSearch {
     }
 
     /// `detect.detect(img8 (h, w, 3) u8, order)`: skin mask, the three-set pyramid, search, records.
-    public static func detect(
+    package static func detect(
         cx: inout Ctx,
         img8: [UInt8],
         w: Int,

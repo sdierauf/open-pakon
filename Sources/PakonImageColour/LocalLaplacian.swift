@@ -8,16 +8,16 @@ import PakonImageMetal
 /// highlights and shadows. Uses a 5-tap Burt-Adelson pyramid with `fineLevelWeight = 0.55` by
 /// default so mid-scale micro-contrast pops cleanly without recessing 1-px film grain or pumping
 /// flat-sky noise. CPU and Metal GPU paths mirror each other closely.
-public enum LocalLaplacian {
-    public struct Params: Equatable, Sendable {
-        public var strength: Float
-        public var sigmaR: Float
-        public var numLevels: Int
-        public var fineLevelWeight: Float
+package enum LocalLaplacian {
+    package struct Params: Equatable, Sendable {
+        package var strength: Float
+        package var sigmaR: Float
+        package var numLevels: Int
+        package var fineLevelWeight: Float
         /// Optional explicit pyramid depth (`nil` = scale-invariant depth matched to full-res 2000px = 6 levels).
-        public var maxDepth: Int?
+        package var maxDepth: Int?
 
-        public static let balancedDefault = Params(
+        package static let balancedDefault = Params(
             strength: 0.24,
             sigmaR: 0.13,
             numLevels: 12,
@@ -25,7 +25,7 @@ public enum LocalLaplacian {
             maxDepth: nil
         )
 
-        public init(
+        package init(
             strength: Float = 0.24,
             sigmaR: Float = 0.13,
             numLevels: Int = 12,
@@ -42,7 +42,7 @@ public enum LocalLaplacian {
 
     /// Computes scale-invariant pyramid depth so 640px thumbnails (`depth 3–4`) match the
     /// spatial support fraction (~1.6% of short edge) of full-res 2000px exports (`depth 6`).
-    public static func resolvedMaxDepth(width w: Int, height h: Int, override: Int? = nil) -> Int {
+    package static func resolvedMaxDepth(width w: Int, height h: Int, override: Int? = nil) -> Int {
         if let ov = override {
             return max(2, min(ov, 8))
         }
@@ -54,7 +54,7 @@ public enum LocalLaplacian {
     /// Maps `Adjust.claheStrength` (`0.0...1.0`, default `0.20`) to Local Laplacian strength.
     /// - Returns `0.0` at `0` (exact no-op).
     /// - At `0.20` (shipping default `FrameEdit.defaultClahe = 20`), returns `0.24` (exact Method F tuning).
-    public static func strength(forSliderStrength sliderStrength: Float) -> Float {
+    package static func strength(forSliderStrength sliderStrength: Float) -> Float {
         guard sliderStrength.isFinite else { return 0.0 }
         let s = min(max(sliderStrength, 0.0), 1.0)
         return s > 0.0 ? min(s * 1.2, 0.96) : 0.0
@@ -65,7 +65,7 @@ public enum LocalLaplacian {
     /// - `iso == nil` or `iso <= 400`: exact Method F default (`0.55`).
     /// - `iso == 800`: `0.15`.
     /// - `iso >= 1600`: `0.0` (skips the 1-px band).
-    public static func fineLevelWeight(forFilmISO iso: UInt32?) -> Float {
+    package static func fineLevelWeight(forFilmISO iso: UInt32?) -> Float {
         guard let iso, iso > 400 else {
             return Params.balancedDefault.fineLevelWeight
         }
@@ -81,7 +81,7 @@ public enum LocalLaplacian {
 
     /// Applies Fast Local Laplacian local contrast scaled by the UI Local Contrast slider (`0...1`)
     /// and optional film ISO.
-    public static func apply(_ img: inout ImageU16, sliderStrength: Float, iso: UInt32? = nil, preferGPU: Bool = true) {
+    package static func apply(_ img: inout ImageU16, sliderStrength: Float, iso: UInt32? = nil, preferGPU: Bool = true) {
         let eff = strength(forSliderStrength: sliderStrength)
         guard eff > 0.0 else { return }
         let fineW = fineLevelWeight(forFilmISO: iso)
@@ -89,7 +89,7 @@ public enum LocalLaplacian {
     }
 
     /// Applies Fast Local Laplacian local contrast in-place to a 16-bit sRGB `ImageU16`.
-    public static func apply(_ img: inout ImageU16, params p: Params = .balancedDefault, preferGPU: Bool = true) {
+    package static func apply(_ img: inout ImageU16, params p: Params = .balancedDefault, preferGPU: Bool = true) {
         guard p.strength.isFinite, p.strength > 0.0, p.strength <= 4.0,
               p.sigmaR.isFinite, p.sigmaR > 1e-4,
               p.numLevels >= 2,

@@ -1,16 +1,16 @@
 import Foundation
 import Darwin
 
-public enum FrontierChainFloat {
-    public struct Chain: Sendable {
-        public var a: [[Double]]
-        public var b: [[Double]]
-        public var mid: [Double]?
-        public var x23: Double
-        public var fe: (m: [Double], g: [Double])?
-        public var m: [Double]?
+package enum FrontierChainFloat {
+    package struct Chain: Sendable {
+        package var a: [[Double]]
+        package var b: [[Double]]
+        package var mid: [Double]?
+        package var x23: Double
+        package var fe: (m: [Double], g: [Double])?
+        package var m: [Double]?
 
-        public init(
+        package init(
             a: [[Double]],
             b: [[Double]],
             mid: [Double]? = nil,
@@ -35,7 +35,7 @@ public enum FrontierChainFloat {
     /// Rows of `v` (`n * 3`) times `m^T` (`m` row-major 3x3), in place, matching Accelerate `dgemm` rounding on Apple Silicon:
     /// scalar `Darwin.fma(x[2], c, Darwin.fma(x[1], b, x[0] * a))` for all rows EXCEPT when `n % 2 == 1 && r == n - 1`,
     /// which computes `(x[0] * a + x[1] * b) + x[2] * c`.
-    public static func matmul(_ v: inout [Double], _ m: [Double]) {
+    package static func matmul(_ v: inout [Double], _ m: [Double]) {
         precondition(m.count == 9, "matmul: matrix must have 9 entries")
         let n = v.count / 3
         v.withUnsafeMutableBufferPointer { vb in
@@ -65,7 +65,7 @@ public enum FrontierChainFloat {
         }
     }
 
-    public static func diffs(_ t: [Double]) -> [Double] {
+    package static func diffs(_ t: [Double]) -> [Double] {
         var d = [Double](repeating: 0.0, count: t.count)
         if t.count > 1 {
             for i in 0..<(t.count - 1) {
@@ -76,7 +76,7 @@ public enum FrontierChainFloat {
     }
 
     @inline(__always)
-    public static func lut(_ t: UnsafePointer<Double>, _ d: UnsafePointer<Double>, count: Int, _ v: Double) -> Double {
+    package static func lut(_ t: UnsafePointer<Double>, _ d: UnsafePointer<Double>, count: Int, _ v: Double) -> Double {
         let hi = Double(count - 1)
         let vc = v < 0.0 ? 0.0 : (v > hi ? hi : v)
         if vc.isNaN {
@@ -87,7 +87,7 @@ public enum FrontierChainFloat {
     }
 
     @inline(__always)
-    public static func lut(_ t: [Double], _ d: [Double], _ v: Double) -> Double {
+    package static func lut(_ t: [Double], _ d: [Double], _ v: Double) -> Double {
         let hi = Double(t.count - 1)
         let vc = v < 0.0 ? 0.0 : (v > hi ? hi : v)
         if vc.isNaN {
@@ -98,7 +98,7 @@ public enum FrontierChainFloat {
     }
 
     /// `post_input_float` band: `x` `n*3` `Float` -> `Float(clip(clip(x @ K^T, 0, 4095) * gain, 0, 4095))`.
-    public static func postInputF32(_ x: [Float], k: [Double], gain: [Double]) throws -> [Float] {
+    package static func postInputF32(_ x: [Float], k: [Double], gain: [Double]) throws -> [Float] {
         guard x.count % 3 == 0, k.count == 9, gain.count == 3 else {
             throw FrontierError.invalidDimensions("postInputF32: bad input sizes")
         }
@@ -129,12 +129,12 @@ public enum FrontierChainFloat {
         return out
     }
 
-    public static func chainF32(_ x: ArraySlice<Float>, _ p: Chain) throws -> [Float] {
+    package static func chainF32(_ x: ArraySlice<Float>, _ p: Chain) throws -> [Float] {
         try chainF32(Array(x), p)
     }
 
     /// `chain_float` band: `x` `n*3` `Float` (post-NegaInput codes) -> `n*3` `Float` 10-bit image.
-    public static func chainF32(_ x: [Float], _ p: Chain) throws -> [Float] {
+    package static func chainF32(_ x: [Float], _ p: Chain) throws -> [Float] {
         guard x.count % 3 == 0, p.a.count == 3, p.b.count == 3,
               !p.a[0].isEmpty, !p.a[1].isEmpty, !p.a[2].isEmpty,
               !p.b[0].isEmpty, !p.b[1].isEmpty, !p.b[2].isEmpty else {

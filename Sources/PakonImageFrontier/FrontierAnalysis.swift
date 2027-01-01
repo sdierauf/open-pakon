@@ -1,12 +1,12 @@
 import Foundation
 
-public typealias FrontierPx = SIMD3<Int64>
+package typealias FrontierPx = SIMD3<Int64>
 
-public final class FrontierFuji: Sendable {
-    public let par: [Int64]
-    public let ae: [UInt8]
+package final class FrontierFuji: Sendable {
+    package let par: [Int64]
+    package let ae: [UInt8]
 
-    public init(negaRef: [UInt8], negaAe: [UInt8]) throws {
+    package init(negaRef: [UInt8], negaAe: [UInt8]) throws {
         guard negaRef.count >= 0x4000 else {
             throw FrontierError.invalidData("nega_ref has \(negaRef.count) bytes, needs 0x4000")
         }
@@ -21,57 +21,57 @@ public final class FrontierFuji: Sendable {
     }
 
     @inline(__always)
-    public func p(_ i: Int) -> Int64 {
+    package func p(_ i: Int) -> Int64 {
         par[i]
     }
 }
 
-public struct FrontierStats: Equatable, Sendable {
-    public var px: [FrontierPx]
-    public var mask: [Int64]
-    public var hiA: FrontierPx
-    public var loA: FrontierPx
-    public var h1: [Int64]
-    public var h2: [Int64]
-    public var dbl: [Double]
-    public var inBox: [Bool]
-    public var mean: FrontierPx
-    public var sum: FrontierPx
-    public var ncol: Int64
+package struct FrontierStats: Equatable, Sendable {
+    package var px: [FrontierPx]
+    package var mask: [Int64]
+    package var hiA: FrontierPx
+    package var loA: FrontierPx
+    package var h1: [Int64]
+    package var h2: [Int64]
+    package var dbl: [Double]
+    package var inBox: [Bool]
+    package var mean: FrontierPx
+    package var sum: FrontierPx
+    package var ncol: Int64
 
-    public var n: Int64 { Int64(px.count) }
+    package var n: Int64 { Int64(px.count) }
 }
 
-public struct FrontierSolve: Equatable, Sendable {
-    public var b: [Double]
-    public var a: [Double]
-    public var idx: Int64
-    public var p: Int64
-    public var bb: [Double]
-    public var aa: [Double]
-    public var gain: FrontierPx
-    public var off: FrontierPx
+package struct FrontierSolve: Equatable, Sendable {
+    package var b: [Double]
+    package var a: [Double]
+    package var idx: Int64
+    package var p: Int64
+    package var bb: [Double]
+    package var aa: [Double]
+    package var gain: FrontierPx
+    package var off: FrontierPx
 }
 
-public struct FrontierFilmEnd: Equatable, Sendable {
-    public var tabs: [Int64]
-    public var r: FrontierSolve
-    public var out: FrontierPx
-    public var cnt: Int64
-    public var mean: FrontierPx
+package struct FrontierFilmEnd: Equatable, Sendable {
+    package var tabs: [Int64]
+    package var r: FrontierSolve
+    package var out: FrontierPx
+    package var cnt: Int64
+    package var mean: FrontierPx
 }
 
-public struct FrontierClassU: Equatable, Sendable {
-    public var cls: [UInt8]
-    public var clsw: [(Int64, Int64)]
-    public var usecls: Bool
-    public var nclsAny: Bool
-    public var s73c: Int64
-    public var s740: Int64
-    public var s744: Int64
-    public var s748: Int64
+package struct FrontierClassU: Equatable, Sendable {
+    package var cls: [UInt8]
+    package var clsw: [(Int64, Int64)]
+    package var usecls: Bool
+    package var nclsAny: Bool
+    package var s73c: Int64
+    package var s740: Int64
+    package var s744: Int64
+    package var s748: Int64
 
-    public init(
+    package init(
         cls: [UInt8] = [],
         clsw: [(Int64, Int64)] = [],
         usecls: Bool = false,
@@ -91,7 +91,7 @@ public struct FrontierClassU: Equatable, Sendable {
         self.s748 = s748
     }
 
-    public static func == (lhs: FrontierClassU, rhs: FrontierClassU) -> Bool {
+    package static func == (lhs: FrontierClassU, rhs: FrontierClassU) -> Bool {
         lhs.cls == rhs.cls
             && lhs.clsw.count == rhs.clsw.count
             && zip(lhs.clsw, rhs.clsw).allSatisfy { $0.0 == $1.0 && $0.1 == $1.1 }
@@ -104,14 +104,14 @@ public struct FrontierClassU: Equatable, Sendable {
     }
 }
 
-public struct FrontierUpstream: Equatable, Sendable {
-    public var valid: [Bool]
-    public var wflag: [UInt8]
-    public var zmap: [Int64]?
-    public var cl: FrontierClassU
-    public var b: Int64
+package struct FrontierUpstream: Equatable, Sendable {
+    package var valid: [Bool]
+    package var wflag: [UInt8]
+    package var zmap: [Int64]?
+    package var cl: FrontierClassU
+    package var b: Int64
 
-    public init(
+    package init(
         valid: [Bool] = [],
         wflag: [UInt8] = [],
         zmap: [Int64]? = nil,
@@ -126,34 +126,34 @@ public struct FrontierUpstream: Equatable, Sendable {
     }
 }
 
-public struct FrontierFrameWord: Equatable, Sendable {
-    public var d: Int64
-    public var ml: Int64
-    public var est: Int64
-    public var densityOwn: Int64
-    public var f: [Int64]
+package struct FrontierFrameWord: Equatable, Sendable {
+    package var d: Int64
+    package var ml: Int64
+    package var est: Int64
+    package var densityOwn: Int64
+    package var f: [Int64]
 }
 
-public struct FrontierEst: Equatable, Sendable {
-    public var est: Int64
-    public var f: [Int64]
-    public var b: Int64
-    public var density: Int64
-    public var ml: Int64
-    public var hbin: Int64
-    public var lbin: Int64
-    public var hb: Int64
-    public var lb: Int64
-    public var t: [Int64]
+package struct FrontierEst: Equatable, Sendable {
+    package var est: Int64
+    package var f: [Int64]
+    package var b: Int64
+    package var density: Int64
+    package var ml: Int64
+    package var hbin: Int64
+    package var lbin: Int64
+    package var hb: Int64
+    package var lb: Int64
+    package var t: [Int64]
 }
 
-public struct FrontierAnalysisResult: Equatable, Sendable {
-    public var tab: [[Int64]]
-    public var off0: [Double]
-    public var ml: [Double]
-    public var g: [Double]
+package struct FrontierAnalysisResult: Equatable, Sendable {
+    package var tab: [[Int64]]
+    package var off0: [Double]
+    package var ml: [Double]
+    package var g: [Double]
 
-    public init(tab: [[Int64]], off0: [Double], ml: [Double], g: [Double]) {
+    package init(tab: [[Int64]], off0: [Double], ml: [Double], g: [Double]) {
         self.tab = tab
         self.off0 = off0
         self.ml = ml
@@ -161,13 +161,13 @@ public struct FrontierAnalysisResult: Equatable, Sendable {
     }
 }
 
-public struct FrontierFrameFinal: Equatable, Sendable {
-    public var tab: [Int64]
-    public var off: Double
-    public var coff: Double
-    public var g: Double
+package struct FrontierFrameFinal: Equatable, Sendable {
+    package var tab: [Int64]
+    package var off: Double
+    package var coff: Double
+    package var g: Double
 
-    public init(tab: [Int64], off: Double, coff: Double, g: Double) {
+    package init(tab: [Int64], off: Double, coff: Double, g: Double) {
         self.tab = tab
         self.off = off
         self.coff = coff
@@ -175,11 +175,11 @@ public struct FrontierFrameFinal: Equatable, Sendable {
     }
 }
 
-public enum FrontierAnalysis {
+package enum FrontierAnalysis {
     // MARK: - Integer helpers
 
     @inline(__always)
-    public static func cdiv(_ a: Int64, _ b: Int64) throws -> Int64 {
+    package static func cdiv(_ a: Int64, _ b: Int64) throws -> Int64 {
         if b == 0 {
             throw FrontierError.invalidData("integer division by zero")
         }
@@ -187,7 +187,7 @@ public enum FrontierAnalysis {
     }
 
     @inline(__always)
-    public static func fdiv(_ a: Int64, _ b: Int64) throws -> Int64 {
+    package static func fdiv(_ a: Int64, _ b: Int64) throws -> Int64 {
         if b == 0 {
             throw FrontierError.invalidData("integer division by zero")
         }
@@ -196,12 +196,12 @@ public enum FrontierAnalysis {
     }
 
     @inline(__always)
-    public static func s16(_ v: Int64) -> Int64 {
+    package static func s16(_ v: Int64) -> Int64 {
         ((v &+ 0x8000) & 0xFFFF) - 0x8000
     }
 
     @inline(__always)
-    public static func ftol(_ x: Double) throws -> Int64 {
+    package static func ftol(_ x: Double) throws -> Int64 {
         guard x.isFinite else {
             throw FrontierError.invalidData("cannot convert float \(x) to integer")
         }
@@ -222,13 +222,13 @@ public enum FrontierAnalysis {
     }
 
     @inline(__always)
-    public static func clampi(_ v: Int64, _ lo: Int64, _ hi: Int64) -> Int64 {
+    package static func clampi(_ v: Int64, _ lo: Int64, _ hi: Int64) -> Int64 {
         if v < lo { return lo }
         if v > hi { return hi }
         return v
     }
 
-    public static func checkPx(_ px: [FrontierPx]) throws {
+    package static func checkPx(_ px: [FrontierPx]) throws {
         for p in px {
             if p[0] < 0 || p[0] > 4095 { throw FrontierError.invalidData("lattice value \(p[0]) outside 0..4095") }
             if p[1] < 0 || p[1] > 4095 { throw FrontierError.invalidData("lattice value \(p[1]) outside 0..4095") }
@@ -238,7 +238,7 @@ public enum FrontierAnalysis {
 
     // MARK: - fe_apply
 
-    public static func feApply(v: [FrontierPx], m: [Double], g: [Double]) -> [FrontierPx] {
+    package static func feApply(v: [FrontierPx], m: [Double], g: [Double]) -> [FrontierPx] {
         if FrontierFit.allclose(m, FrontierFit.eye) && FrontierFit.allclose(g, [1.0, 1.0, 1.0]) {
             return v
         }
@@ -282,7 +282,7 @@ public enum FrontierAnalysis {
         return h
     }
 
-    public static func percentilePts(h: [Int64], n: Int64, a: Int64, b: Int64) throws -> (FrontierPx, FrontierPx) {
+    package static func percentilePts(h: [Int64], n: Int64, a: Int64, b: Int64) throws -> (FrontierPx, FrontierPx) {
         let thRaw = try cdiv(n * 100 - a * n, 100)
         let tlRaw = try cdiv(n * b, 100)
         let th = thRaw > 0 ? thRaw : 1
@@ -329,7 +329,7 @@ public enum FrontierAnalysis {
         return (hi, lo)
     }
 
-    public static func statsPts(px: [FrontierPx], sel: (Int) -> Bool) throws -> (FrontierPx, FrontierPx)? {
+    package static func statsPts(px: [FrontierPx], sel: (Int) -> Bool) throws -> (FrontierPx, FrontierPx)? {
         var n: Int64 = 0
         for i in 0..<px.count where sel(i) { n += 1 }
         if n == 0 { return nil }
@@ -337,7 +337,7 @@ public enum FrontierAnalysis {
     }
 
     @inline(__always)
-    public static func norm(_ p: FrontierPx, lo: FrontierPx, rng: FrontierPx, w: Int64) -> [Int64] {
+    package static func norm(_ p: FrontierPx, lo: FrontierPx, rng: FrontierPx, w: Int64) -> [Int64] {
         let k = Int64(1000) &* rng[1]
         return [
             (p[0] - lo[0]) &* k / (rng[0] &* w),
@@ -370,7 +370,7 @@ public enum FrontierAnalysis {
         return (((hueA - hueB) * Double(ratio)) / 591.0) + hueB
     }
 
-    public static func passFlags(
+    package static func passFlags(
         px: [FrontierPx],
         mask: inout [Int64],
         idx: [Int],
@@ -412,7 +412,7 @@ public enum FrontierAnalysis {
         return (nv, seeds, ncol)
     }
 
-    public static func growMask(
+    package static func growMask(
         mask: inout [Int64],
         nv: [[Int64]],
         idx: [Int],
@@ -506,7 +506,7 @@ public enum FrontierAnalysis {
     private static let c866: Double = 0.866025404
     private static let c05: Double = 0.5
 
-    public static func weightedHists(
+    package static func weightedHists(
         px: [FrontierPx],
         mask: [Int64],
         lo: FrontierPx,
@@ -552,7 +552,7 @@ public enum FrontierAnalysis {
         return (h1, h2, dbl)
     }
 
-    public static func statsPx(f: FrontierFuji, px: [FrontierPx], dims: (Int64, Int64)) throws -> FrontierStats {
+    package static func statsPx(f: FrontierFuji, px: [FrontierPx], dims: (Int64, Int64)) throws -> FrontierStats {
         try checkPx(px)
         let n = Int64(px.count)
         let (mask, st) = try buildMask(f, px, dims)
@@ -605,7 +605,7 @@ public enum FrontierAnalysis {
         return abs((a[1] - a[0]) - (b[1] - b[0])) <= 250 && abs((a[2] - a[1]) - (b[2] - b[1])) <= 180
     }
 
-    public static func balanceSolve(
+    package static func balanceSolve(
         f: FrontierFuji,
         h1: [Int64],
         h2: [Int64],
@@ -708,11 +708,11 @@ public enum FrontierAnalysis {
         return out
     }
 
-    public static func rollFilmEnd(f: FrontierFuji, stats: [FrontierStats], t: Int) throws -> FrontierFilmEnd {
+    package static func rollFilmEnd(f: FrontierFuji, stats: [FrontierStats], t: Int) throws -> FrontierFilmEnd {
         try rollFilmEndWords(f: f, stats: stats, t: t, words: nil)
     }
 
-    public static func rollFilmEndWords(
+    package static func rollFilmEndWords(
         f: FrontierFuji,
         stats: [FrontierStats],
         t: Int,
@@ -872,7 +872,7 @@ public enum FrontierAnalysis {
         return 0
     }
 
-    public static func lumPoints(px: [FrontierPx], w: [Int64]) throws -> (Int64, Int64, Int64, Int64) {
+    package static func lumPoints(px: [FrontierPx], w: [Int64]) throws -> (Int64, Int64, Int64, Int64) {
         let n = Int64(px.count)
         var h = [Int64](repeating: 0, count: 4096)
         for p in px {
@@ -897,11 +897,11 @@ public enum FrontierAnalysis {
         return (hh, ll, hb, lb)
     }
 
-    public static func parW(_ f: FrontierFuji) -> [Int64] {
+    package static func parW(_ f: FrontierFuji) -> [Int64] {
         [f.p(2), f.p(3), f.p(4), f.p(5)]
     }
 
-    public static func contrastC(f: FrontierFuji, pxS: [FrontierPx], ncol: Int64, dims: (Int64, Int64)) throws -> Int64 {
+    package static func contrastC(f: FrontierFuji, pxS: [FrontierPx], ncol: Int64, dims: (Int64, Int64)) throws -> Int64 {
         let (hh, ll, _, _) = try lumPoints(px: pxS, w: parW(f))
         let d = clampi(try cdiv(hh - ll, 2), 0, 255)
         let tv = f.p(0x208a / 2 + Int(d))
@@ -952,7 +952,7 @@ public enum FrontierAnalysis {
         return min(max(try cdiv(-100 * sad + 100 * half, half), 0), 100)
     }
 
-    public static func blendWeights(f: FrontierFuji, stats: [FrontierStats], win: Int) throws -> [[(Int, Int64)]] {
+    package static func blendWeights(f: FrontierFuji, stats: [FrontierStats], win: Int) throws -> [[(Int, Int64)]] {
         let n = stats.count
         let sc = try stats.map { try spreadCenter(f, $0.px) }
         var out = [[(Int, Int64)]]()
@@ -973,7 +973,7 @@ public enum FrontierAnalysis {
         return out
     }
 
-    public static func blend(_ words: [Int64], _ w: [[(Int, Int64)]]) throws -> [Int64] {
+    package static func blend(_ words: [Int64], _ w: [[(Int, Int64)]]) throws -> [Int64] {
         var out = [Int64]()
         out.reserveCapacity(words.count)
         for t in 0..<words.count {
@@ -988,7 +988,7 @@ public enum FrontierAnalysis {
         return out
     }
 
-    public static func rollContrast(
+    package static func rollContrast(
         f: FrontierFuji,
         stats: [FrontierStats],
         tabs: [[Int64]],
@@ -1021,7 +1021,7 @@ public enum FrontierAnalysis {
         truncI(Double(a) / Double(b))
     }
 
-    public static func dmask(
+    package static func dmask(
         pix: [FrontierPx],
         w: Int64,
         h: Int64,
@@ -1684,7 +1684,7 @@ public enum FrontierAnalysis {
         return FrontierFrameWord(d: 512 - density - ml, ml: ml, est: est, densityOwn: density, f: ff)
     }
 
-    public static func mapQ(_ q: [Int64], _ px: [FrontierPx]) throws -> [FrontierPx] {
+    package static func mapQ(_ q: [Int64], _ px: [FrontierPx]) throws -> [FrontierPx] {
         guard q.count == 3 * 4096 else {
             throw FrontierError.invalidDimensions("MapShift table must be 3x4096")
         }
@@ -1703,7 +1703,7 @@ public enum FrontierAnalysis {
         return out
     }
 
-    public static func estimateFromImage(
+    package static func estimateFromImage(
         f: FrontierFuji,
         pxU: [FrontierPx],
         q: [Int64],
@@ -1774,7 +1774,7 @@ public enum FrontierAnalysis {
         )
     }
 
-    public static func rollDens(
+    package static func rollDens(
         f: FrontierFuji,
         stats: [FrontierStats],
         tabs: [[Int64]],
@@ -1795,7 +1795,7 @@ public enum FrontierAnalysis {
 
     // MARK: - RollModel.analysis / frame_final
 
-    public static func analysis(
+    package static func analysis(
         fuji f: FrontierFuji,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],
@@ -1825,7 +1825,7 @@ public enum FrontierAnalysis {
         )
     }
 
-    public static func frameFinal(
+    package static func frameFinal(
         _ a: FrontierAnalysisResult,
         x: [Double],
         cap: Double?
@@ -1860,7 +1860,7 @@ public enum FrontierAnalysis {
         return out
     }
 
-    public static func frameFinalWithEmu(
+    package static func frameFinalWithEmu(
         an: FrontierAnalysisResult,
         an0: FrontierAnalysisResult,
         emuOff: [Double]?,
@@ -1904,7 +1904,7 @@ public enum FrontierAnalysis {
         return out
     }
 
-    public static func roll(
+    package static func roll(
         fuji f: FrontierFuji,
         lats: [[FrontierPx]],
         dims: [(Int64, Int64)],

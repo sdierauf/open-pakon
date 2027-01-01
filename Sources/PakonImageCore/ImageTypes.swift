@@ -125,10 +125,10 @@ public struct RollEnv: Sendable {
 }
 
 
-public typealias LruCache<Key: Hashable, Value> = PakonFoundation.LruCache<Key, Value>
+package typealias LruCache<Key: Hashable, Value> = PakonFoundation.LruCache<Key, Value>
 
 
-public enum ImageTransform {
+package enum ImageTransform {
     @inline(__always)
     private static func transformD4Buffer<T>(
         _ src: [T],
@@ -348,59 +348,59 @@ public enum ImageTransform {
         return (outH, outW, out)
     }
 
-    public static func transformD4(_ a: ImageU16, code: Int) -> ImageU16 {
+    package static func transformD4(_ a: ImageU16, code: Int) -> ImageU16 {
         let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
         return ImageU16(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
     }
 
-    public static func transformD4U8(_ a: ImageU8, code: Int) -> ImageU8 {
+    package static func transformD4U8(_ a: ImageU8, code: Int) -> ImageU8 {
         let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
         return ImageU8(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
     }
 
-    public static func transformD4F32(_ a: ImageF32, code: Int) -> ImageF32 {
+    package static func transformD4F32(_ a: ImageF32, code: Int) -> ImageF32 {
         let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: a.channels, code: code)
         return ImageF32(rows: r.rows, cols: r.cols, channels: a.channels, data: r.data)
     }
 
-    public static func transformD4Plane(_ a: PlaneU16, code: Int) -> PlaneU16 {
+    package static func transformD4Plane(_ a: PlaneU16, code: Int) -> PlaneU16 {
         let r = transformD4Buffer(a.data, rows: a.rows, cols: a.cols, channels: 1, code: code)
         return PlaneU16(rows: r.rows, cols: r.cols, data: r.data)
     }
 
-    public static func rot90(_ a: ImageU16, k: Int) -> ImageU16 {
+    package static func rot90(_ a: ImageU16, k: Int) -> ImageU16 {
         transformD4(a, code: posMod(k, 4))
     }
 
-    public static func rot90U8(_ a: ImageU8, k: Int) -> ImageU8 {
+    package static func rot90U8(_ a: ImageU8, k: Int) -> ImageU8 {
         transformD4U8(a, code: posMod(k, 4))
     }
 
-    public static func flipHorizontal(_ a: ImageU16) -> ImageU16 {
+    package static func flipHorizontal(_ a: ImageU16) -> ImageU16 {
         transformD4(a, code: 4)
     }
 
-    public static func flipVertical(_ a: ImageU16) -> ImageU16 {
+    package static func flipVertical(_ a: ImageU16) -> ImageU16 {
         transformD4(a, code: 6)
     }
 
-    public static func flipHorizontalU8(_ a: ImageU8) -> ImageU8 {
+    package static func flipHorizontalU8(_ a: ImageU8) -> ImageU8 {
         transformD4U8(a, code: 4)
     }
 
-    public static func flipVerticalU8(_ a: ImageU8) -> ImageU8 {
+    package static func flipVerticalU8(_ a: ImageU8) -> ImageU8 {
         transformD4U8(a, code: 6)
     }
 }
 
 
-public typealias Matrix3x10 = [[Float]]
+package typealias Matrix3x10 = [[Float]]
 
-public struct Balance: Equatable, Sendable {
-    public var gain: [Float]
-    public var offset: [Float]
+package struct Balance: Equatable, Sendable {
+    package var gain: [Float]
+    package var offset: [Float]
 
-    public init(gain: [Float] = [1, 1, 1], offset: [Float] = [0, 0, 0]) {
+    package init(gain: [Float] = [1, 1, 1], offset: [Float] = [0, 0, 0]) {
         self.gain = gain
         self.offset = offset
     }
@@ -589,18 +589,18 @@ public struct Table3D: Equatable, Sendable {
     }
 }
 
-public struct Falloff: Equatable, Sendable {
-    public let scale: Float
-    public let maxVal: Float
-    public let stops: Float
+package struct Falloff: Equatable, Sendable {
+    package let scale: Float
+    package let maxVal: Float
+    package let stops: Float
 
-    public init(scale: Float, max: Float, stops: Float) {
+    package init(scale: Float, max: Float, stops: Float) {
         self.scale = scale
         self.maxVal = max
         self.stops = stops
     }
 
-    public func field(width: Int, height: Int) -> FalloffField {
+    package func field(width: Int, height: Int) -> FalloffField {
         let w = width
         let h = height
         let cx = w / 2
@@ -617,13 +617,13 @@ public struct Falloff: Equatable, Sendable {
     }
 }
 
-public struct FalloffField: Sendable {
-    public let byRadius: [Float]
-    public let maxVal: Float
-    public let cx: Int
-    public let cy: Int
+package struct FalloffField: Sendable {
+    package let byRadius: [Float]
+    package let maxVal: Float
+    package let cx: Int
+    package let cy: Int
 
-    public init(byRadius: [Float], max: Float, cx: Int, cy: Int) {
+    package init(byRadius: [Float], max: Float, cx: Int, cy: Int) {
         self.byRadius = byRadius
         self.maxVal = max
         self.cx = cx
@@ -631,7 +631,7 @@ public struct FalloffField: Sendable {
     }
 
     @inline(__always)
-    public func at(x: Int, y: Int) -> Float {
+    package func at(x: Int, y: Int) -> Float {
         let dx = Float(x - cx)
         let dy = Float(y - cy)
         let r = Int(sqrtf(dx * dx + dy * dy))
@@ -639,37 +639,37 @@ public struct FalloffField: Sendable {
     }
 
     @inline(__always)
-    public func atFast(ptr: UnsafePointer<Float>, maxIdx: Int, dx: Float, dy2: Float) -> Float {
+    package func atFast(ptr: UnsafePointer<Float>, maxIdx: Int, dx: Float, dy2: Float) -> Float {
         let r = Int(sqrtf(dx * dx + dy2))
         return ptr[min(r, maxIdx)]
     }
 }
 
-public enum ToneScale: Sendable {
+package enum ToneScale: Sendable {
     case point([Float])
     case citras([Float])
     case ast([Float])
     case pfd([Float])
 
-    public var isDeferred: Bool {
+    package var isDeferred: Bool {
         switch self {
         case .citras, .ast, .pfd: return true
         case .point: return false
         }
     }
 
-    public var pointCurve: [Float]? {
+    package var pointCurve: [Float]? {
         if case .point(let curve) = self { return curve }
         return nil
     }
 }
 
-public enum Colour {
-    public static let contrastPivot: Float = 1550.0
+package enum Colour {
+    package static let contrastPivot: Float = 1550.0
 
-    public static let cachedC41Lut: [Float] = makeC41Lut()
+    package static let cachedC41Lut: [Float] = makeC41Lut()
 
-    public static func makeC41Lut() -> [Float] {
+    package static func makeC41Lut() -> [Float] {
         (0..<16384).map { i in
             if i < 1 { return 16383.0 }
             let v = 3500.0 * log10(16383.0 / max(1.0, Double(i)))
@@ -677,13 +677,13 @@ public enum Colour {
         }
     }
 
-    public static func posMatrixDefault() -> Matrix3x10 {
+    package static func posMatrixDefault() -> Matrix3x10 {
         var m = [[Float]](repeating: [Float](repeating: 0, count: 10), count: 3)
         for c in 0..<3 { m[c][c] = 0.25 }
         return m
     }
 
-    public static func psi24NegMatrixDefault() -> Matrix3x10 {
+    package static func psi24NegMatrixDefault() -> Matrix3x10 {
         [
             [1.11882 / 4.0, -0.10130 / 4.0, -0.01161 / 4.0, 0, 0, 0, 0, 0, 0, 164.0],
             [-0.20096 / 4.0, 1.10082 / 4.0, 0.11698 / 4.0, 0, 0, 0, 0, 0, 0, 435.0],
@@ -692,7 +692,7 @@ public enum Colour {
     }
 
     @inline(__always)
-    public static func poly(_ k: [Float], _ r: Float, _ g: Float, _ b: Float) -> Float {
+    package static func poly(_ k: [Float], _ r: Float, _ g: Float, _ b: Float) -> Float {
         k[0] * r + k[1] * g + k[2] * b
             + k[3] * r * r + k[4] * g * g + k[5] * b * b
             + k[6] * r * g + k[7] * b * r + k[8] * g * b
@@ -700,67 +700,67 @@ public enum Colour {
     }
 
     @inline(__always)
-    public static func densityLut(_ v: Float, _ lut: [Float]) -> Float {
+    package static func densityLut(_ v: Float, _ lut: [Float]) -> Float {
         let x = min(max((v - rawBlack) / 4.0, 1.0), 16383.0)
         return lut[Int(UInt16(x))]
     }
 
     @inline(__always)
-    public static func densityExact(_ v: Float) -> Float {
+    package static func densityExact(_ v: Float) -> Float {
         let x = min(max((v - rawBlack) / 4.0, 0.25), 16383.0)
         return 3500.0 * log10(16383.0 / x)
     }
 }
 
 
-public struct EbpPlanes: Sendable {
-    public var w: Int
-    public var h: Int
-    public var p: [[UInt16]]
+package struct EbpPlanes: Sendable {
+    package var w: Int
+    package var h: Int
+    package var p: [[UInt16]]
 
-    public init(w: Int, h: Int) {
+    package init(w: Int, h: Int) {
         self.w = w
         self.h = h
         self.p = (0..<3).map { _ in [UInt16](repeating: 0, count: w * h) }
     }
 
-    public init(w: Int, h: Int, p: [[UInt16]]) {
+    package init(w: Int, h: Int, p: [[UInt16]]) {
         self.w = w
         self.h = h
         self.p = p
     }
 }
 
-public struct EbpFPlanes: Sendable {
-    public var w: Int
-    public var h: Int
-    public var p: [[Float]]
+package struct EbpFPlanes: Sendable {
+    package var w: Int
+    package var h: Int
+    package var p: [[Float]]
 
-    public init(w: Int, h: Int) {
+    package init(w: Int, h: Int) {
         self.w = w
         self.h = h
         self.p = (0..<3).map { _ in [Float](repeating: 0, count: w * h) }
     }
 
-    public init(w: Int, h: Int, p: [[Float]]) {
+    package init(w: Int, h: Int, p: [[Float]]) {
         self.w = w
         self.h = h
         self.p = p
     }
 }
 
-public struct GainInfo: Equatable, Sendable {
-    public var lo: [Int32]
-    public var hi: [Int32]
-    public var lo2: Int32
-    public var hi2: Int32
-    public var k1: Double
-    public var p: Double
-    public var off: [Int32]
-    public var s: [Double]
-    public var knee: [Double]?
+package struct GainInfo: Equatable, Sendable {
+    package var lo: [Int32]
+    package var hi: [Int32]
+    package var lo2: Int32
+    package var hi2: Int32
+    package var k1: Double
+    package var p: Double
+    package var off: [Int32]
+    package var s: [Double]
+    package var knee: [Double]?
 
-    public init(lo: [Int32], hi: [Int32], lo2: Int32, hi2: Int32, k1: Double, p: Double, off: [Int32], s: [Double], knee: [Double]? = nil) {
+    package init(lo: [Int32], hi: [Int32], lo2: Int32, hi2: Int32, k1: Double, p: Double, off: [Int32], s: [Double], knee: [Double]? = nil) {
         self.lo = lo
         self.hi = hi
         self.lo2 = lo2
@@ -773,30 +773,30 @@ public struct GainInfo: Equatable, Sendable {
     }
 }
 
-public enum EbpGamma: Sendable {
+package enum EbpGamma: Sendable {
     case auto(cap: Double)
     case fixed(Double)
 }
 
-public struct GammaEstimate: Sendable {
-    public var gamma: Double
-    public var mean: Double
-    public var median: Int32
+package struct GammaEstimate: Sendable {
+    package var gamma: Double
+    package var mean: Double
+    package var median: Int32
 
-    public init(gamma: Double, mean: Double, median: Int32) {
+    package init(gamma: Double, mean: Double, median: Int32) {
         self.gamma = gamma
         self.mean = mean
         self.median = median
     }
 }
 
-public struct HqParams: Sendable {
-    public var gain: GainInfo
-    public var gamma: Double
-    public var nv: Double
-    public var bpMean: Double
+package struct HqParams: Sendable {
+    package var gain: GainInfo
+    package var gamma: Double
+    package var nv: Double
+    package var bpMean: Double
 
-    public init(gain: GainInfo, gamma: Double, nv: Double, bpMean: Double) {
+    package init(gain: GainInfo, gamma: Double, nv: Double, bpMean: Double) {
         self.gain = gain
         self.gamma = gamma
         self.nv = nv
@@ -804,43 +804,43 @@ public struct HqParams: Sendable {
     }
 }
 
-public struct HqOptions: Sendable {
-    public var lossModel: Bool
-    public var noiseFilter: Bool
+package struct HqOptions: Sendable {
+    package var lossModel: Bool
+    package var noiseFilter: Bool
 
-    public init(lossModel: Bool = true, noiseFilter: Bool = true) {
+    package init(lossModel: Bool = true, noiseFilter: Bool = true) {
         self.lossModel = lossModel
         self.noiseFilter = noiseFilter
     }
 }
 
 
-public struct ICCLink: Sendable {
-    public let inp: [[Double]]
-    public let clut: Table3D
-    public let outp: [[Double]]
+package struct ICCLink: Sendable {
+    package let inp: [[Double]]
+    package let clut: Table3D
+    package let outp: [[Double]]
 
-    public let inpFlat: [Double]
-    public let inpOffsets: (Int, Int, Int)
-    public let inpNm1: (Int, Int, Int)
-    public let outpFlat: [Double]
-    public let outpOffsets: (Int, Int, Int)
-    public let outpNm1: (Int, Int, Int)
+    package let inpFlat: [Double]
+    package let inpOffsets: (Int, Int, Int)
+    package let inpNm1: (Int, Int, Int)
+    package let outpFlat: [Double]
+    package let outpOffsets: (Int, Int, Int)
+    package let outpNm1: (Int, Int, Int)
 
-    public struct ContiguousPointers {
-        public let in0: UnsafePointer<Double>
-        public let in1: UnsafePointer<Double>
-        public let in2: UnsafePointer<Double>
-        public let inpNm1: (Int, Int, Int)
-        public let clut: UnsafePointer<SIMD4<Float>>
-        public let clutN: Int
-        public let out0: UnsafePointer<Double>
-        public let out1: UnsafePointer<Double>
-        public let out2: UnsafePointer<Double>
-        public let outpNm1: (Int, Int, Int)
+    package struct ContiguousPointers {
+        package let in0: UnsafePointer<Double>
+        package let in1: UnsafePointer<Double>
+        package let in2: UnsafePointer<Double>
+        package let inpNm1: (Int, Int, Int)
+        package let clut: UnsafePointer<SIMD4<Float>>
+        package let clutN: Int
+        package let out0: UnsafePointer<Double>
+        package let out1: UnsafePointer<Double>
+        package let out2: UnsafePointer<Double>
+        package let outpNm1: (Int, Int, Int)
 
         @inline(__always)
-        public func apply(_ x0: Float, _ x1: Float, _ x2: Float) -> (Float, Float, Float) {
+        package func apply(_ x0: Float, _ x1: Float, _ x2: Float) -> (Float, Float, Float) {
             let i0 = ICCLink.interpPtr(x0, in0, inpNm1.0)
             let i1 = ICCLink.interpPtr(x1, in1, inpNm1.1)
             let i2 = ICCLink.interpPtr(x2, in2, inpNm1.2)
@@ -853,7 +853,7 @@ public struct ICCLink: Sendable {
         }
     }
 
-    public init(inp: [[Double]], clut: Table3D, outp: [[Double]]) {
+    package init(inp: [[Double]], clut: Table3D, outp: [[Double]]) {
         self.inp = inp
         self.clut = clut
         self.outp = outp
@@ -883,7 +883,7 @@ public struct ICCLink: Sendable {
     }
 
     @inline(__always)
-    public func withContiguousPointers<R>(_ body: (ContiguousPointers) -> R) -> R? {
+    package func withContiguousPointers<R>(_ body: (ContiguousPointers) -> R) -> R? {
         inpFlat.withUnsafeBufferPointer { inB in
             clut.data4.withUnsafeBufferPointer { clutB in
                 outpFlat.withUnsafeBufferPointer { outB in
@@ -911,7 +911,7 @@ public struct ICCLink: Sendable {
         }
     }
 
-    public static func iccTagOffset(in data: Data, signature sig: String) -> Int? {
+    package static func iccTagOffset(in data: Data, signature sig: String) -> Int? {
         let sigBytes = Array(sig.utf8)
         guard sigBytes.count == 4, data.count >= 132 else { return nil }
         func be32(_ p: Int) -> Int? {
@@ -936,7 +936,7 @@ public struct ICCLink: Sendable {
 
     private static let linkCache = Mutex<[String: CachedLink]>([:])
 
-    public static func read(url: URL) throws -> ICCLink {
+    package static func read(url: URL) throws -> ICCLink {
         let key = url.standardizedFileURL.path
         let mtime = (try? FileManager.default.attributesOfItem(atPath: key)[.modificationDate]) as? Date
         if let hit = linkCache.withLock({ cache -> ICCLink? in
@@ -954,7 +954,7 @@ public struct ICCLink: Sendable {
         return parsed
     }
 
-    public static func parse(_ d: Data, source: String = "ICC") throws -> ICCLink {
+    package static func parse(_ d: Data, source: String = "ICC") throws -> ICCLink {
         func be16(_ p: Int) throws -> UInt16 {
             guard p >= 0, p + 2 <= d.count else { throw PakonImageError.message("\(source): truncated") }
             return (UInt16(d[p]) << 8) | UInt16(d[p + 1])
@@ -1016,7 +1016,7 @@ public struct ICCLink: Sendable {
     }
 
     @inline(__always)
-    public static func interpPtr(_ x: Float, _ fp: UnsafePointer<Double>, _ nm1: Int) -> Float {
+    package static func interpPtr(_ x: Float, _ fp: UnsafePointer<Double>, _ nm1: Int) -> Float {
         if x.isNaN { return x }
         if nm1 <= 0 || x <= 0.0 { return Float(fp[0]) }
         if x >= 1.0 { return Float(fp[nm1]) }
@@ -1028,7 +1028,7 @@ public struct ICCLink: Sendable {
     }
 
     @inline(__always)
-    public func apply(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
+    package func apply(_ x: (Float, Float, Float)) -> (Float, Float, Float) {
         let i0 = Float(Self.interp(Double(x.0), inp[0]))
         let i1 = Float(Self.interp(Double(x.1), inp[1]))
         let i2 = Float(Self.interp(Double(x.2), inp[2]))
@@ -1042,20 +1042,20 @@ public struct ICCLink: Sendable {
 }
 
 
-public struct SlidePath: Sendable {
-    public let posMatrix: Matrix3x10
-    public let lut: [Float]
-    public let link: ICCLink
-    public let romm: Table3D
+package struct SlidePath: Sendable {
+    package let posMatrix: Matrix3x10
+    package let lut: [Float]
+    package let link: ICCLink
+    package let romm: Table3D
 
-    public init(posMatrix: Matrix3x10, lut: [Float], link: ICCLink, romm: Table3D) {
+    package init(posMatrix: Matrix3x10, lut: [Float], link: ICCLink, romm: Table3D) {
         self.posMatrix = posMatrix
         self.lut = lut
         self.link = link
         self.romm = romm
     }
 
-    public static func load(posMatrix: Matrix3x10, profilesDir: URL) throws -> SlidePath {
+    package static func load(posMatrix: Matrix3x10, profilesDir: URL) throws -> SlidePath {
         let link = try ICCLink.read(url: profilesDir.appendingPathComponent("ColRevLut1.pf"))
         let romm = try ResourceTableCache.shared.table(named: "romm.srgb52.u8", n: 52)
         return SlidePath(posMatrix: posMatrix, lut: Colour.cachedC41Lut, link: link, romm: romm)
@@ -1063,44 +1063,44 @@ public struct SlidePath: Sendable {
 }
 
 
-public enum ICE {
-    public static let m: Double = 65535.0
-    public static let mf: Float = 65535.0
+package enum ICE {
+    package static let m: Double = 65535.0
+    package static let mf: Float = 65535.0
     private static let tau: Float = 8847.23
     private static let slopeLimit: Float = 0.2
     private static let wFloor: Float = 0.02
     private static let bAnchor: Double = 0.98
     private static let phiAnchor: Double = 0.065
     private static let min3Dpi: UInt32 = 550
-    public static let alpha: [Double] = [0.015, 0.015, 0.025]
-    public static let pakonMetering: Double = 0.985
+    package static let alpha: [Double] = [0.015, 0.015, 0.025]
+    package static let pakonMetering: Double = 0.985
 
-    public static let theta: Double = 1.0
-    public static let gamma: Float = 1.1
+    package static let theta: Double = 1.0
+    package static let gamma: Float = 1.1
     private static let ditherBand: (Double, Double) = (0.01, 0.99)
     private static let contrastDpi: UInt32 = 1600
     private static let ramp: Double = -960.42
-    public static let coeffA: [[(Double, Double)]] = [
+    package static let coeffA: [[(Double, Double)]] = [
         [(1.210, 1.090), (1.170, 1.080), (1.040, 0.960)],
         [(1.230, 1.130), (1.140, 1.050), (0.930, 0.840)],
         [(1.130, 1.040), (1.080, 1.020), (0.970, 0.890)],
     ]
-    public static let detailGain: Float = 1.25
+    package static let detailGain: Float = 1.25
 
-    public static let level0: [(Int, Int, Int)] = [(-4, -2, 2), (-3, -3, 3), (-2, -4, 4), (-1, -4, 4), (0, -4, 4), (1, -4, 4), (2, -4, 4), (3, -3, 3), (4, -2, 2)]
-    public static let level1: [(Int, Int, Int)] = [(-2, -1, 1), (-1, -2, 2), (0, -2, 2), (1, -2, 2), (2, -1, 1)]
+    package static let level0: [(Int, Int, Int)] = [(-4, -2, 2), (-3, -3, 3), (-2, -4, 4), (-1, -4, 4), (0, -4, 4), (1, -4, 4), (2, -4, 4), (3, -3, 3), (4, -2, 2)]
+    package static let level1: [(Int, Int, Int)] = [(-2, -1, 1), (-1, -2, 2), (0, -2, 2), (1, -2, 2), (2, -1, 1)]
 
-    public static func pakonDpi(width: Int) -> UInt32 {
+    package static func pakonDpi(width: Int) -> UInt32 {
         UInt32(roundTiesEven(Double(width) / (24.0 / 25.4)))
     }
 
     @inline(__always)
-    public static func density(_ v: Float) -> Float {
+    package static func density(_ v: Float) -> Float {
         log2(v + 1.0) * (mf / 16.0)
     }
 
     @inline(__always)
-    public static func fromDensity(_ d: Float) -> Float {
+    package static func fromDensity(_ d: Float) -> Float {
         min(max(exp2(d * Float(16.0 / m)) - 1.0, 0.0), mf)
     }
 
@@ -1112,7 +1112,7 @@ public enum ICE {
         Double(density(Float(v)))
     }
 
-    public static func reduce4(_ a: PlaneF32) -> PlaneF32 {
+    package static func reduce4(_ a: PlaneF32) -> PlaneF32 {
         let h = a.rows / 4, w = a.cols / 4
         var out = PlaneF32(rows: h, cols: w)
         for i in 0..<h {
@@ -1155,7 +1155,7 @@ public enum ICE {
         }
     }
 
-    public static func calibrate(red: PlaneF32, ir: PlaneF32) -> (Double, Double)? {
+    package static func calibrate(red: PlaneF32, ir: PlaneF32) -> (Double, Double)? {
         let dR = PlaneF32(rows: red.rows, cols: red.cols, data: red.data.map(density))
         let dIr = PlaneF32(rows: ir.rows, cols: ir.cols, data: ir.data.map(density))
         var w: [Double] = [], wr: [Double] = [], wi: [Double] = []
@@ -1216,19 +1216,19 @@ public enum ICE {
         return (c, (irRaw - c * rRef) / (1.0 - c))
     }
 
-    public struct IceParams: Sendable {
-        public let c: Double
-        public let irRef: Double
-        public let theta: Double
-        public let rampBias: Double
-        public let rampS: Double
-        public let phi: Double
-        public let eta: (Double, Double)
-        public let min3: Bool
-        public let crossBeta: Bool
-        public let colExtra: [Float]
+    package struct IceParams: Sendable {
+        package let c: Double
+        package let irRef: Double
+        package let theta: Double
+        package let rampBias: Double
+        package let rampS: Double
+        package let phi: Double
+        package let eta: (Double, Double)
+        package let min3: Bool
+        package let crossBeta: Bool
+        package let colExtra: [Float]
 
-        public init(cal: (Double, Double), dpi: UInt32, metering: Double, colNoise: [Float]) {
+        package init(cal: (Double, Double), dpi: UInt32, metering: Double, colNoise: [Float]) {
             self.c = cal.0
             self.irRef = cal.1
             let met = ICE.densityF(ICE.anchor(min(max(metering, 0.0), 1.0)))
@@ -1245,7 +1245,7 @@ public enum ICE {
         }
 
         @inline(__always)
-        public func weight(_ g: Float) -> Float {
+        package func weight(_ g: Float) -> Float {
             min(max(1.0 + (Float(rampBias) - g) * Float(rampS), ICE.wFloor), 1.0)
         }
     }

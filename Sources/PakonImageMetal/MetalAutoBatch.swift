@@ -3,35 +3,35 @@ import Metal
 import PakonImageCore
 import Synchronization
 
-public struct MetalBatchFrameMetrics: Equatable, Sendable {
-    public var rows: Int
-    public var cols: Int
-    public var channels: Int
-    public var pixelCount: Int
+package struct MetalBatchFrameMetrics: Equatable, Sendable {
+    package var rows: Int
+    package var cols: Int
+    package var channels: Int
+    package var pixelCount: Int
     /// 64-bin histograms across `[0, 255]` (`bin = value >> 2`).
-    public var histR: [UInt32]
-    public var histG: [UInt32]
-    public var histB: [UInt32]
-    public var histLuma: [UInt32]
+    package var histR: [UInt32]
+    package var histG: [UInt32]
+    package var histB: [UInt32]
+    package var histLuma: [UInt32]
     /// Normalized mean RGB in `[0, 1]`.
-    public var meanRGB: SIMD3<Float>
+    package var meanRGB: SIMD3<Float>
     /// Approximate D50 CIELAB mean (`L: 0..100`, `a/b: -128..127`).
-    public var meanLab: SIMD3<Float>
+    package var meanLab: SIMD3<Float>
     /// Quantiles of `(max - min) / 255` in `[0, 1]`.
-    public var chromaQ50: Float
-    public var chromaQ85: Float
+    package var chromaQ50: Float
+    package var chromaQ85: Float
     /// Quantiles of `(max - min) / max` in `[0, 1]`.
-    public var satQ50: Float
-    public var satQ85: Float
+    package var satQ50: Float
+    package var satQ85: Float
     /// Fraction of pixels with luma `<= 2` / `>= 253`.
-    public var clippedBlackRatio: Float
-    public var clippedWhiteRatio: Float
+    package var clippedBlackRatio: Float
+    package var clippedWhiteRatio: Float
     /// Batch-normalized mean luma (z-score normalized across the batch; `0` when single frame or flat).
-    public var normalizedMeanLuma: Float
+    package var normalizedMeanLuma: Float
     /// Active backend that computed these metrics.
-    public var backendName: String
+    package var backendName: String
 
-    public init(
+    package init(
         rows: Int,
         cols: Int,
         channels: Int,
@@ -71,7 +71,7 @@ public struct MetalBatchFrameMetrics: Equatable, Sendable {
         self.backendName = backendName
     }
 
-    public static func empty(rows: Int = 0, cols: Int = 0, channels: Int = 0, backendName: String) -> MetalBatchFrameMetrics {
+    package static func empty(rows: Int = 0, cols: Int = 0, channels: Int = 0, backendName: String) -> MetalBatchFrameMetrics {
         MetalBatchFrameMetrics(
             rows: rows,
             cols: cols,
@@ -95,13 +95,13 @@ public struct MetalBatchFrameMetrics: Equatable, Sendable {
     }
 }
 
-public final class MetalAutoBatch: @unchecked Sendable {
+package final class MetalAutoBatch: @unchecked Sendable {
     private struct SharedBox {
         weak var instance: MetalAutoBatch?
     }
     private static let sharedBox = Mutex(SharedBox())
 
-    public static let shared: MetalAutoBatch = {
+    package static let shared: MetalAutoBatch = {
         let instance = MetalAutoBatch()
         sharedBox.withLock { $0.instance = instance }
         return instance
@@ -109,7 +109,7 @@ public final class MetalAutoBatch: @unchecked Sendable {
 
     /// Releases cached scratch buffers only if `shared` has already been initialized,
     /// avoiding lazy GPU queue/pipeline allocation during memory-purge paths.
-    public static func purgeSharedBuffersIfInitialized() {
+    package static func purgeSharedBuffersIfInitialized() {
         let instance = sharedBox.withLock { $0.instance }
         instance?.purgeBuffers()
     }
@@ -243,20 +243,20 @@ public final class MetalAutoBatch: @unchecked Sendable {
     private let backend: Backend
     private let scratch = Mutex(ScratchBuffers())
 
-    public enum ForcedBackend: Sendable {
+    package enum ForcedBackend: Sendable {
         case auto
         case metal4
         case metal3
         case cpu
     }
 
-    public let activeBackendName: String
+    package let activeBackendName: String
 
     private convenience init() {
         self.init(forceBackend: .auto)
     }
 
-    public init(forceBackend: ForcedBackend = .auto) {
+    package init(forceBackend: ForcedBackend = .auto) {
         if forceBackend != .cpu, let device = MetalEngine.shared?.device ?? MTLCreateSystemDefaultDevice() {
             if (forceBackend == .auto || forceBackend == .metal4),
                device.supportsFamily(.metal4), let m4 = Metal4Context(device: device) {
@@ -275,12 +275,12 @@ public final class MetalAutoBatch: @unchecked Sendable {
         self.activeBackendName = "CPU"
     }
 
-    public func purgeBuffers() {
+    package func purgeBuffers() {
         scratch.withLock { $0.purge() }
     }
 
     /// Analyze a batch of frames using Tier 1 (Metal 4) -> Tier 2 (Metal 3) -> Tier 3 (Accelerate/CPU).
-    public func analyzeBatch(_ images: [ImageU8]) -> [MetalBatchFrameMetrics] {
+    package func analyzeBatch(_ images: [ImageU8]) -> [MetalBatchFrameMetrics] {
         guard !images.isEmpty else { return [] }
         var metrics: [MetalBatchFrameMetrics]
         switch backend {
@@ -304,7 +304,7 @@ public final class MetalAutoBatch: @unchecked Sendable {
     }
 
     /// Async batch analysis that additionally performs pure-Swift z-score batch mean-luma normalization.
-    public func analyzeBatchWithMLTensor(_ images: [ImageU8]) async -> [MetalBatchFrameMetrics] {
+    package func analyzeBatchWithMLTensor(_ images: [ImageU8]) async -> [MetalBatchFrameMetrics] {
         var metrics = analyzeBatch(images)
         let validIndices = metrics.indices.filter { metrics[$0].pixelCount > 0 }
         guard validIndices.count > 1 else {
@@ -322,12 +322,12 @@ public final class MetalAutoBatch: @unchecked Sendable {
     }
 
     /// Pure-Swift batch z-score normalization helper (replaces CoreML/vDSP for ~36 floats).
-    public static func batchNormalizeMeanLumaMLTensor(_ lumas: [Float]) async -> [Float] {
+    package static func batchNormalizeMeanLumaMLTensor(_ lumas: [Float]) async -> [Float] {
         batchNormalizePureSwift(lumas)
     }
 
     /// Deterministic Accelerate/CPU reference analyzer guaranteeing parity with GPU backends.
-    public func analyzeCPU(_ image: ImageU8, backendLabel: String = "Accelerate/CPU") -> MetalBatchFrameMetrics {
+    package func analyzeCPU(_ image: ImageU8, backendLabel: String = "Accelerate/CPU") -> MetalBatchFrameMetrics {
         let rows = image.rows
         let cols = image.cols
         let ch = image.channels

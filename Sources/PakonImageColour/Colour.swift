@@ -4,7 +4,7 @@ import PakonImageCore
 import PakonImageMetal
 
 extension ToneScale {
-    public func applyDeferred(to rpd: inout [Float], width w: Int, height h: Int) {
+    package func applyDeferred(to rpd: inout [Float], width w: Int, height h: Int) {
         switch self {
         case .point:
             break
@@ -21,7 +21,7 @@ extension ToneScale {
 extension Colour {
 
     @inline(__always)
-    public static func rpd(_ px: (Float, Float, Float), _ m: Matrix3x10, _ lut: [Float], exact: Bool = false) -> (Float, Float, Float) {
+    package static func rpd(_ px: (Float, Float, Float), _ m: Matrix3x10, _ lut: [Float], exact: Bool = false) -> (Float, Float, Float) {
         let d0 = exact ? densityExact(px.0) : densityLut(px.0, lut)
         let d1 = exact ? densityExact(px.1) : densityLut(px.1, lut)
         let d2 = exact ? densityExact(px.2) : densityLut(px.2, lut)
@@ -32,7 +32,7 @@ extension Colour {
         )
     }
 
-    public static func rpdImage(_ rgb: ImageU16, _ m: Matrix3x10, _ lut: [Float]) -> ImageF32 {
+    package static func rpdImage(_ rgb: ImageU16, _ m: Matrix3x10, _ lut: [Float]) -> ImageF32 {
         var out = ImageF32(rows: rgb.rows, cols: rgb.cols, channels: 3)
         out.data.withUnsafeMutableBufferPointer { dst in
             parallelRows(rgb.rows) { y in
@@ -49,7 +49,7 @@ extension Colour {
         return out
     }
 
-    public static func smoothScp(_ luts: [[UInt16]], width: Int) -> [[Float]] {
+    package static func smoothScp(_ luts: [[UInt16]], width: Int) -> [[Float]] {
         let r = width / 2
         var out = [[Float]](repeating: [Float](repeating: 0, count: 4096), count: 3)
         for c in 0..<3 {
@@ -67,7 +67,7 @@ extension Colour {
     }
 
     @inline(__always)
-    public static func rpdBase(_ r: UInt16, _ g: UInt16, _ b: UInt16, _ m: Matrix3x10, _ lut: [Float]) -> (Float, Float, Float) {
+    package static func rpdBase(_ r: UInt16, _ g: UInt16, _ b: UInt16, _ m: Matrix3x10, _ lut: [Float]) -> (Float, Float, Float) {
         let d0 = densityLut(Float(r), lut)
         let d1 = densityLut(Float(g), lut)
         let d2 = densityLut(Float(b), lut)
@@ -79,7 +79,7 @@ extension Colour {
     }
 
     @inline(__always)
-    public static func smoothstep01(_ edge0: Float, _ invSpan: Float, _ x: Float) -> Float {
+    package static func smoothstep01(_ edge0: Float, _ invSpan: Float, _ x: Float) -> Float {
         let t = min(max((x - edge0) * invSpan, 0.0), 1.0)
         return t * t * (3.0 - 2.0 * t)
     }
@@ -99,7 +99,7 @@ extension Colour {
     }
 
     @inline(__always)
-    public static func applyZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
+    package static func applyZoneAdjust(_ v: (Float, Float, Float), zone: ZoneAdjust) -> (Float, Float, Float) {
         if !zone.isActive { return v }
         var o0 = v.0, o1 = v.1, o2 = v.2
         if zone.lights != 0 || zone.darks != 0 {
@@ -147,7 +147,7 @@ extension Colour {
     }
 
     @inline(__always)
-    public static func rpdAfter(
+    package static func rpdAfter(
         _ base: (Float, Float, Float),
         contrast: Float,
         scpF: [[Float]]? = nil,
@@ -195,7 +195,7 @@ extension Colour {
     }
 
     @inline(__always)
-    public static func rpdUser(
+    package static func rpdUser(
         _ o: (Float, Float, Float),
         contrast: Float,
         off: (Float, Float, Float)?,
@@ -224,7 +224,7 @@ extension Colour {
     }
 
     @inline(__always)
-    public static func toU16(_ v: Float) -> UInt16 {
+    package static func toU16(_ v: Float) -> UInt16 {
         let x = v * 65535.0 + 0.5
         if x <= 0 { return 0 }
         if x >= 65535 { return 65535 }
@@ -660,7 +660,7 @@ extension Colour {
         return ImageU16(rows: h, cols: w, channels: 3, data: outData)
     }
 
-    public static func unsharpRow(rpd: [Float], w: Int, h: Int, y: Int, sharp: Float) -> [Float] {
+    package static func unsharpRow(rpd: [Float], w: Int, h: Int, y: Int, sharp: Float) -> [Float] {
         let stride = 3 * w
         return [Float](unsafeUninitializedCapacity: stride) { dstBuf, initializedCount in
             if w > 0 {
@@ -678,7 +678,7 @@ extension Colour {
         }
     }
 
-    public static func renderOem(
+    package static func renderOem(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -690,7 +690,7 @@ extension Colour {
         renderOemScp(rgb: rgb, matrix: matrix, lut: lut, table: table, bal: bal, adj: adj, grey: grey)
     }
 
-    public static func renderOemScp(
+    package static func renderOemScp(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -867,7 +867,7 @@ extension Colour {
         return finishRpdToU16(rpdBuf: rpdBuf, width: w, height: h, table: table, sharp: sharp, grey: grey)
     }
 
-    public static func computePostNraBase(
+    package static func computePostNraBase(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -908,7 +908,7 @@ extension Colour {
 
     /// Computes the adjustment-invariant RPD base directly from raw sensor RGB when NRA is disabled,
     /// preserving full unrounded Float precision after matrix evaluation to match `renderOemScp`.
-    public static func computePostPfdBase(
+    package static func computePostPfdBase(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -960,7 +960,7 @@ extension Colour {
     /// Computes the adjustment-invariant RPD base after SCP, balance, falloff, and tone scale
     /// (including deferred CITRAS/AST/PFD tone passes).
     /// Caching this allows interactive slider drags to skip SCP/balance/falloff/PFD completely.
-    public static func computePostPfdBase(
+    package static func computePostPfdBase(
         base: [UInt16],
         rows h: Int,
         cols w: Int,
@@ -992,7 +992,7 @@ extension Colour {
 
     /// Applies user adjustments (contrast, RGB/density offsets, zones, unsharp mask, grey, 3D LUT)
     /// onto a cached post-PFD RPD buffer without mutating the input array.
-    public static func renderFromPostPfdBase(
+    package static func renderFromPostPfdBase(
         postPfd: [Float],
         rows h: Int,
         cols w: Int,
@@ -1041,7 +1041,7 @@ extension Colour {
         return finishRpdToU16(rpdBuf: rpdBuf, width: w, height: h, table: table, sharp: sharp, grey: grey)
     }
 
-    public static func renderFromPostNraBase(
+    package static func renderFromPostNraBase(
         base: [UInt16],
         rows h: Int,
         cols w: Int,
@@ -1078,7 +1078,7 @@ extension Colour {
         )
     }
 
-    public static func rpdField(
+    package static func rpdField(
         rgb: ImageU16,
         matrix: Matrix3x10,
         lut: [Float],
@@ -1126,7 +1126,7 @@ extension Colour {
         }
     }
 
-    public static func toGrey(_ rgb: ImageU16) -> PlaneU16 {
+    package static func toGrey(_ rgb: ImageU16) -> PlaneU16 {
         var out = PlaneU16(rows: rgb.rows, cols: rgb.cols)
         let n = rgb.rows * rgb.cols
         out.data.withUnsafeMutableBufferPointer { dst in
@@ -1218,7 +1218,7 @@ extension Colour {
     /// (`d = log2(max(raw - 300, 1))`, `d' = d + amount * (d - blur(d))`, `out = 300 + exp2(d')`)
     /// so linear raw negative exports (Linear DNG / NLP) sharpen identically across shadows and
     /// highlights without black-floor clipping or inversion halos.
-    public static func unsharpRawLinear(_ rgb: ImageU16, amount: Float) -> ImageU16 {
+    package static func unsharpRawLinear(_ rgb: ImageU16, amount: Float) -> ImageU16 {
         guard amount > 0, rgb.rows > 0, rgb.cols > 0, rgb.channels == 3 else { return rgb }
         let h = rgb.rows
         let w = rgb.cols

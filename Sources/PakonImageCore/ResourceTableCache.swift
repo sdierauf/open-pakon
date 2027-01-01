@@ -4,8 +4,8 @@ import PakonImageContracts
 
 /// Process-shared cache for bundled 52^3 `Table3D` lookup tables (shared by `RollRenderer`,
 /// `PlanarFolder`, and `LiveStrip` to avoid redundant disk reads and duplicate RAM copies).
-public final class ResourceTableCache: Sendable {
-    public static let shared = ResourceTableCache()
+package final class ResourceTableCache: Sendable {
+    package static let shared = ResourceTableCache()
 
     private struct CachedProdTable: Sendable {
         let mtime: Date?
@@ -20,9 +20,9 @@ public final class ResourceTableCache: Sendable {
 
     private let state = Mutex<CacheState>(CacheState())
 
-    public init() {}
+    package init() {}
 
-    public func prodTable(at url: URL) -> ProdTable {
+    package func prodTable(at url: URL) -> ProdTable {
         let key = url.resolvingSymlinksInPath().standardizedFileURL.path
         let attrs = try? FileManager.default.attributesOfItem(atPath: key)
         let mtime = attrs?[.modificationDate] as? Date
@@ -44,7 +44,7 @@ public final class ResourceTableCache: Sendable {
         return built
     }
 
-    public func table(named name: String, n: Int = 52) throws -> Table3D {
+    package func table(named name: String, n: Int = 52) throws -> Table3D {
         let key = "\(name)#\(n)"
         if let cached = state.withLock({ $0.tables[key] }) {
             return cached
@@ -63,7 +63,7 @@ public final class ResourceTableCache: Sendable {
 
     /// Loads (or builds and caches) the 52^3 RPD->sRGB `Table3D` for a `(ColorEngineKind, PrintLutKind)` pair.
     /// Stable `Table3D.cacheToken` across calls guarantees Metal texture cache reuse and zero collisions.
-    public func rpdTable(for engine: ColorEngineKind, printLut: PrintLutKind) throws -> Table3D {
+    package func rpdTable(for engine: ColorEngineKind, printLut: PrintLutKind) throws -> Table3D {
         switch printLut {
         case .kodak:
             return try table(named: engine.rpdTableResource, n: 52)
@@ -85,7 +85,7 @@ public final class ResourceTableCache: Sendable {
         }
     }
 
-    public func purge() {
+    package func purge() {
         state.withLock { state in
             state.tables.removeAll()
             state.prodTables.removeAll()

@@ -15,12 +15,12 @@ public struct StripInfo: Codable, Equatable, Sendable {
     }
 }
 
-public struct FedStrip: Equatable, Sendable {
-    public var rows: Range<Int>
-    public var film: Int?
-    public var dx: [UInt8]
+package struct FedStrip: Equatable, Sendable {
+    package var rows: Range<Int>
+    package var film: Int?
+    package var dx: [UInt8]
 
-    public init(rows: Range<Int>, film: Int? = nil, dx: [UInt8] = []) {
+    package init(rows: Range<Int>, film: Int? = nil, dx: [UInt8] = []) {
         self.rows = rows
         self.film = film
         self.dx = dx
@@ -34,8 +34,8 @@ private struct StripSegment: Equatable {
     var dropped: Int
 }
 
-public struct RowMap: Equatable {
-    public let oldRows: Int
+package struct RowMap: Equatable {
+    package let oldRows: Int
     private let segs: [StripSegment]
 
     fileprivate init(oldRows: Int, segs: [StripSegment]) {
@@ -43,7 +43,7 @@ public struct RowMap: Equatable {
         self.segs = segs
     }
 
-    public func map(_ row: Int) -> Int {
+    package func map(_ row: Int) -> Int {
         guard let g = segs.first(where: { row < $0.old.upperBound }) ?? segs.last else {
             return row
         }
@@ -53,13 +53,13 @@ public struct RowMap: Equatable {
     }
 }
 
-public struct StripPlan: Equatable {
-    public var ranges: [Range<Int>]
-    public var strips: [StripInfo]
-    public var reordered: Bool
-    public var moved: RowMap?
+package struct StripPlan: Equatable {
+    package var ranges: [Range<Int>]
+    package var strips: [StripInfo]
+    package var reordered: Bool
+    package var moved: RowMap?
 
-    public var repacked: Bool {
+    package var repacked: Bool {
         reordered || moved != nil
     }
 }
@@ -77,8 +77,8 @@ private struct StripsFileJSON: Codable {
     var strips: [FileStripJSON]
 }
 
-public enum Strips {
-    public static func planForRaw(_ raw: URL, rows: Int, rowSamples: Int) -> StripPlan? {
+package enum Strips {
+    package static func planForRaw(_ raw: URL, rows: Int, rowSamples: Int) -> StripPlan? {
         guard let val = Sidecar.get(raw, section: .strips) else { return nil }
         guard let data = try? JSONSerialization.data(withJSONObject: val, options: []),
               let f = try? JSONDecoder().decode(StripsFileJSON.self, from: data) else {
@@ -97,7 +97,7 @@ public enum Strips {
         return plan(fed, rows: rows)
     }
 
-    public static func plan(_ strips: [FedStrip], rows: Int) -> StripPlan? {
+    package static func plan(_ strips: [FedStrip], rows: Int) -> StripPlan? {
         var kept: [(Int, Range<Int>, Range<Int>)] = []
         for (i, f) in strips.enumerated() {
             let from = f.film.map { max(0, $0 - pakonLeadRows) } ?? 0
@@ -141,7 +141,7 @@ public enum Strips {
         return StripPlan(ranges: ranges, strips: outStrips, reordered: reordered, moved: moved)
     }
 
-    public static func frameStrips<S: RibbonU16Source>(
+    package static func frameStrips<S: RibbonU16Source>(
         source: S,
         strips: [StripInfo],
         positive: Bool,
@@ -219,11 +219,11 @@ public enum Strips {
         return (starts, effLength, effPitch)
     }
 
-    public static func frameStrips(rgb: ImageU16, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
+    package static func frameStrips(rgb: ImageU16, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
         frameStrips(source: rgb, strips: strips, positive: positive, format: format)
     }
 
-    public static func frameStrips(mapped: NpyArray, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
+    package static func frameStrips(mapped: NpyArray, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
         guard let src = try? MappedRibbonU16(mapped) else {
             let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
             let (_, nomLength, nomPitch) = Framing.geometry(width: cols, format: format)

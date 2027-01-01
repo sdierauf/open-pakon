@@ -6,11 +6,11 @@ import PakonSidecar
 import PakonImageContracts
 import PakonImageFrontier
 
-public struct OemData {
-    public let negMatrix: Matrix3x10
-    public let posMatrix: Matrix3x10
-    public let lut: [Float]
-    public let table: Table3D
+package struct OemData {
+    package let negMatrix: Matrix3x10
+    package let posMatrix: Matrix3x10
+    package let lut: [Float]
+    package let table: Table3D
 }
 
 final class RollRenderer: @unchecked Sendable {

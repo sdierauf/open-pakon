@@ -8,7 +8,7 @@ import PakonImageCore
 /// - Stronger smoothing in noisy shadows (`Y < 0.35`), tapering gently through midtones and vanishing at pure black/white.
 /// - Bilateral edge weight `exp(-|dY| / sigmaY)` prevents chroma bleeding across high-contrast boundaries.
 /// - Exact identity on monochrome/neutral pixels and when `strength <= 0`.
-public enum ChromaDenoise {
+package enum ChromaDenoise {
     private static let wR: Float = 0.2126
     private static let wG: Float = 0.7152
     private static let wB: Float = 0.0722
@@ -24,7 +24,7 @@ public enum ChromaDenoise {
     /// - Parameters:
     ///   - img: 3-channel 16-bit sRGB image modified in place.
     ///   - strength: Normalized blend strength in `[0, 1]` (clamped). Values `<= 0` are an exact no-op.
-    public static func apply(_ img: inout ImageU16, strength: Float) {
+    package static func apply(_ img: inout ImageU16, strength: Float) {
         let clampedStrength = min(max(strength, 0.0), 1.0)
         guard clampedStrength > 0.0, img.channels == 3, img.rows >= 3, img.cols >= 3 else { return }
 

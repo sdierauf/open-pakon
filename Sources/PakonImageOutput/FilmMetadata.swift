@@ -2,8 +2,8 @@ import Foundation
 import PakonSidecar
 import PakonImageCore
 
-public enum FilmMetadata {
-    public static func codeForRaw(_ raw: URL) -> (Int32, Int32)? {
+package enum FilmMetadata {
+    package static func codeForRaw(_ raw: URL) -> (Int32, Int32)? {
         guard let dict = Sidecar.getDict(raw, section: .dx) else { return nil }
         func intVal(_ k: String) -> Int32? {
             if let n = dict[k] as? NSNumber { return n.int32Value }
@@ -42,7 +42,7 @@ public enum FilmMetadata {
         return cal.dateComponents([.year, .month, .day, .hour, .minute, .second], from: date)
     }
 
-    public static func exifDate(_ date: Date, timeZone: TimeZone = .current) -> String {
+    package static func exifDate(_ date: Date, timeZone: TimeZone = .current) -> String {
         let c = gregorianComponents(date, timeZone: timeZone)
         return String(
             format: "%04d:%02d:%02d %02d:%02d:%02d",
@@ -51,14 +51,14 @@ public enum FilmMetadata {
         )
     }
 
-    public static func exifOffset(_ date: Date, timeZone: TimeZone = .current) -> String {
+    package static func exifOffset(_ date: Date, timeZone: TimeZone = .current) -> String {
         let secs = timeZone.secondsFromGMT(for: date)
         let sign = secs >= 0 ? "+" : "-"
         let absMins = abs(secs) / 60
         return String(format: "%@%02d:%02d", sign, absMins / 60, absMins % 60)
     }
 
-    public static func xmpIsoDate(_ date: Date, timeZone: TimeZone = .current) -> String {
+    package static func xmpIsoDate(_ date: Date, timeZone: TimeZone = .current) -> String {
         let c = gregorianComponents(date, timeZone: timeZone)
         let offset = exifOffset(date, timeZone: timeZone)
         return String(
@@ -69,7 +69,7 @@ public enum FilmMetadata {
         )
     }
 
-    public static func exifIfdTags(film: FilmInfo?, captureDate: Date?, timeZone: TimeZone = .current) -> [TiffTag] {
+    package static func exifIfdTags(film: FilmInfo?, captureDate: Date?, timeZone: TimeZone = .current) -> [TiffTag] {
         var tags: [TiffTag] = []
         if let f = film, f.iso > 0 {
             let isoVal = UInt16(min(f.iso, 65535)).littleEndian
@@ -93,11 +93,11 @@ public enum FilmMetadata {
         return tags
     }
 
-    public static func xmp(film: FilmInfo) -> Data {
+    package static func xmp(film: FilmInfo) -> Data {
         xmp(film: film, captureDate: nil)!
     }
 
-    public static func xmp(film: FilmInfo?, captureDate: Date? = nil, timeZone: TimeZone = .current) -> Data? {
+    package static func xmp(film: FilmInfo?, captureDate: Date? = nil, timeZone: TimeZone = .current) -> Data? {
         if film == nil && captureDate == nil { return nil }
         var props: [String] = []
         if let d = captureDate {
@@ -135,7 +135,7 @@ public enum FilmMetadata {
         return Data(pkt.utf8)
     }
 
-    public static func exif(film: FilmInfo?, captureDate: Date? = nil, timeZone: TimeZone = .current) -> Data? {
+    package static func exif(film: FilmInfo?, captureDate: Date? = nil, timeZone: TimeZone = .current) -> Data? {
         if film == nil && captureDate == nil { return nil }
         var ifd0: [TiffTag] = []
         if let n = film?.name {

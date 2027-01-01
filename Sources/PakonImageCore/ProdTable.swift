@@ -14,18 +14,18 @@ public struct FilmInfo: Codable, Equatable, Sendable {
     }
 }
 
-public struct ProdTable: Sendable {
+package struct ProdTable: Sendable {
     private var entries: [Int32: (String, [UInt32])]
 
-    public init(entries: [Int32: (String, [UInt32])] = [:]) {
+    package init(entries: [Int32: (String, [UInt32])] = [:]) {
         self.entries = entries
     }
 
-    public static func path(repoRoot: URL) -> URL {
+    package static func path(repoRoot: URL) -> URL {
         repoRoot.appendingPathComponent("oem/ansel/common/common-ProdCodeTable.dpi")
     }
 
-    public static func read(url: URL) -> ProdTable {
+    package static func read(url: URL) -> ProdTable {
         ResourceTableCache.shared.prodTable(at: url)
     }
 
@@ -72,7 +72,7 @@ public struct ProdTable: Sendable {
         return out
     }
 
-    public static func parse(_ text: String) -> ProdTable {
+    package static func parse(_ text: String) -> ProdTable {
         var out: [Int32: (String, [UInt32])] = [:]
         var product: Int32?
         var label = ""
@@ -101,7 +101,7 @@ public struct ProdTable: Sendable {
         return ProdTable(entries: out)
     }
 
-    public func lookup(product: Int32, generation: Int32) -> FilmInfo? {
+    package func lookup(product: Int32, generation: Int32) -> FilmInfo? {
         guard generation >= 0 && generation < 16 else { return nil }
         let label: String
         let iso: UInt32

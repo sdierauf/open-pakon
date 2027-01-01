@@ -1,6 +1,6 @@
 import Foundation
 
-public enum FrontierSharpFloat {
+package enum FrontierSharpFloat {
     @inline(__always)
     private static func getI16(_ p: [UInt8], _ off: Int) -> Double {
         let u = UInt16(p[off]) | (UInt16(p[off + 1]) << 8)
@@ -117,7 +117,7 @@ public enum FrontierSharpFloat {
         return v
     }
 
-    public static func ymixFloat(
+    package static func ymixFloat(
         _ src: ArraySlice<Float>,
         h: Int,
         w: Int,
@@ -129,7 +129,7 @@ public enum FrontierSharpFloat {
 
     /// `sharpness_ymix_float` for one band: `src` is `h * w * 3` `Float` codes (row-major, interleaved RGB).
     /// Returns `h * w * 3` `Float`. Uses plain `*` and `+` (no `fma`).
-    public static func ymixFloat(
+    package static func ymixFloat(
         _ src: [Float],
         h: Int,
         w: Int,

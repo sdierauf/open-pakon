@@ -2,10 +2,10 @@ import Foundation
 import PakonProto
 import PakonImageCore
 
-public final class RawFile {
-    public let data: Data
+package final class RawFile {
+    package let data: Data
 
-    public init(url: URL) throws {
+    package init(url: URL) throws {
         self.data = try Data(contentsOf: url, options: .mappedIfSafe)
         self.data.withUnsafeBytes { raw in
             if let base = raw.baseAddress, raw.count > 0 {
@@ -14,11 +14,11 @@ public final class RawFile {
         }
     }
 
-    public var sampleCount: Int {
+    package var sampleCount: Int {
         data.count / 2
     }
 
-    public func withSamples<R>(_ body: (UnsafeBufferPointer<UInt16>) throws -> R) rethrows -> R {
+    package func withSamples<R>(_ body: (UnsafeBufferPointer<UInt16>) throws -> R) rethrows -> R {
         try data.withUnsafeBytes { raw in
             let count = raw.count / 2
             if let base = raw.baseAddress, UInt(bitPattern: base) % 2 == 0 {
@@ -36,47 +36,47 @@ public final class RawFile {
         }
     }
 
-    public func withBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+    package func withBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try data.withUnsafeBytes(body)
     }
 }
 
-public struct RibbonInfo: Equatable {
-    public let layout: RowLayout
-    public let marker: Int?
-    public let leads: Leads
-    public let leadsMeasured: Bool
-    public let flat: URL?
+package struct RibbonInfo: Equatable {
+    package let layout: RowLayout
+    package let marker: Int?
+    package let leads: Leads
+    package let leadsMeasured: Bool
+    package let flat: URL?
 }
 
-public struct Ribbon {
-    public var rgb: ImageU16
-    public var ir: PlaneU16?
-    public var flat: FlatJson?
-    public var info: RibbonInfo
+package struct Ribbon {
+    package var rgb: ImageU16
+    package var ir: PlaneU16?
+    package var flat: FlatJson?
+    package var info: RibbonInfo
 }
 
-public struct StreamedRibbon: Equatable {
-    public let rows: Int
-    public let cols: Int
-    public let hasIR: Bool
-    public let flat: FlatJson?
-    public let info: RibbonInfo
+package struct StreamedRibbon: Equatable {
+    package let rows: Int
+    package let cols: Int
+    package let hasIR: Bool
+    package let flat: FlatJson?
+    package let info: RibbonInfo
 }
 
-public struct RibbonOptions {
-    public var layout: RowLayout?
-    public var eepromDir: URL?
-    public var noFlat: Bool
+package struct RibbonOptions {
+    package var layout: RowLayout?
+    package var eepromDir: URL?
+    package var noFlat: Bool
 
-    public init(layout: RowLayout? = nil, eepromDir: URL? = nil, noFlat: Bool = false) {
+    package init(layout: RowLayout? = nil, eepromDir: URL? = nil, noFlat: Bool = false) {
         self.layout = layout
         self.eepromDir = eepromDir
         self.noFlat = noFlat
     }
 }
 
-public enum RibbonBuilder {
+package enum RibbonBuilder {
     private enum RowAddressing {
         case strided(lines: Int, rowSamples: Int, marker: Int)
         case resynced(offsets: [Int])
@@ -301,7 +301,7 @@ public enum RibbonBuilder {
         )
     }
 
-    public static func build(rawURL: URL, options: RibbonOptions, cancel: AtomicFlag? = nil, progress: (String, Double) -> Void) throws -> Ribbon {
+    package static func build(rawURL: URL, options: RibbonOptions, cancel: AtomicFlag? = nil, progress: (String, Double) -> Void) throws -> Ribbon {
         let prep = try prepare(rawURL: rawURL, options: options, cancel: cancel, progress: progress)
         if cancel?.value == true { throw PakonImageError.cancelled }
 
@@ -345,7 +345,7 @@ public enum RibbonBuilder {
     /// Streams decoded ribbon rows in chunks directly to `ribbonFile` (and optional `irFile` / `irNoiseFile`)
     /// so full-roll RGB + IR planes are never held simultaneously in RAM.
     /// Produces byte-identical `.npy` output to `RibbonBuilder.build` + `Npy.writeImageU16` / `Npy.writePlaneU16`.
-    public static func streamBuild(
+    package static func streamBuild(
         rawURL: URL,
         options: RibbonOptions,
         ribbonFile: URL,

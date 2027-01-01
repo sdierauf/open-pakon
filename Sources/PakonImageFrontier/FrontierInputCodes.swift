@@ -1,8 +1,8 @@
 import Foundation
 
-public enum FrontierInputCodes {
+package enum FrontierInputCodes {
     /// Area-average `img` (`h * w * 3` Double) into non-overlapping `f x f` blocks so long side <= `longSide`.
-    public static func prescan(
+    package static func prescan(
         img: [Double],
         h: Int,
         w: Int,
@@ -99,7 +99,7 @@ public enum FrontierInputCodes {
         return count / (w * 3)
     }
 
-    public static func densityCodes(
+    package static func densityCodes(
         lin: [Double],
         w: Int,
         white: [Double],
@@ -122,7 +122,7 @@ public enum FrontierInputCodes {
         return out
     }
 
-    public static func densityCodesExact(
+    package static func densityCodesExact(
         lin: [Double],
         w: Int,
         white: [Double],
@@ -146,7 +146,7 @@ public enum FrontierInputCodes {
         return out
     }
 
-    public static func densityLut(white: [Double], toLin: (UInt16) -> Double) -> [[Double]] {
+    package static func densityLut(white: [Double], toLin: (UInt16) -> Double) -> [[Double]] {
         var lut = [[Double]](repeating: [Double](repeating: 0.0, count: 65536), count: 3)
         for v in 0...65535 {
             let lin = toLin(UInt16(v))
@@ -206,7 +206,7 @@ public enum FrontierInputCodes {
         }
     }
 
-    public static func densityCodesFromU16(
+    package static func densityCodesFromU16(
         raw: [UInt16],
         w: Int,
         lut: [[Double]],
@@ -252,7 +252,7 @@ public enum FrontierInputCodes {
         return out
     }
 
-    public static func densityCodesExactFromU16(
+    package static func densityCodesExactFromU16(
         raw: [UInt16],
         w: Int,
         lut: [[Double]],
@@ -299,7 +299,7 @@ public enum FrontierInputCodes {
         return out
     }
 
-    public static func prescanCodes(
+    package static func prescanCodes(
         scan: [Double],
         h: Int,
         w: Int,
@@ -312,7 +312,7 @@ public enum FrontierInputCodes {
         return (codes, h2, w2)
     }
 
-    public static func frameLattice(
+    package static func frameLattice(
         scan: [Double],
         h: Int,
         w: Int,

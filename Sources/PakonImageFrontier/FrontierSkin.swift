@@ -1,13 +1,13 @@
 import Foundation
 
 /// The face detector's pre-stage (`skin.rs`).
-public enum FrontierSkin {
-    public struct Mask: Equatable, Sendable {
-        public var m: [UInt8]
-        public var rows: Int
-        public var cols: Int
+package enum FrontierSkin {
+    package struct Mask: Equatable, Sendable {
+        package var m: [UInt8]
+        package var rows: Int
+        package var cols: Int
 
-        public init(m: [UInt8], rows: Int, cols: Int) {
+        package init(m: [UInt8], rows: Int, cols: Int) {
             self.m = m
             self.rows = rows
             self.cols = cols
@@ -15,14 +15,14 @@ public enum FrontierSkin {
     }
 
     /// `skin.step_of(w, h)`: trunc(min(w, h) / 60.0), at least 1
-    public static func stepOf(w: Int, h: Int) -> Int {
+    package static func stepOf(w: Int, h: Int) -> Int {
         let q = Double(min(w, h)) / 60.0
         let v = q.isFinite && q >= 0.0 ? Int(q.rounded(.towardZero)) : 0
         return max(v, 1)
     }
 
     /// `skin.skin_mask(img8 (h, w, 3), flag, step)`
-    public static func skinMask(img8: [UInt8], w: Int, h: Int, flag: Int64, step: Int? = nil) throws -> Mask {
+    package static func skinMask(img8: [UInt8], w: Int, h: Int, flag: Int64, step: Int? = nil) throws -> Mask {
         guard w >= 0 && h >= 0 && img8.count == w * h * 3 else {
             throw FrontierError.invalidDimensions("img8 size")
         }
@@ -103,15 +103,15 @@ public enum FrontierSkin {
         return Mask(m: out, rows: rows, cols: cols)
     }
 
-    public static func erode(_ m: Mask, mode: Int) -> Mask {
+    package static func erode(_ m: Mask, mode: Int) -> Mask {
         rank(m, r: mode, isMax: false)
     }
 
-    public static func dilate(_ m: Mask, mode: Int) -> Mask {
+    package static func dilate(_ m: Mask, mode: Int) -> Mask {
         rank(m, r: mode, isMax: true)
     }
 
-    public static func prestage(img8: [UInt8], w: Int, h: Int, flag: Int64) throws -> (Mask, Mask, Mask) {
+    package static func prestage(img8: [UInt8], w: Int, h: Int, flag: Int64) throws -> (Mask, Mask, Mask) {
         let m0 = try skinMask(img8: img8, w: w, h: h, flag: flag, step: nil)
         guard m0.rows > 0 && m0.cols > 0 else {
             throw FrontierError.invalidDimensions("empty skin mask grid (np.pad raises)")

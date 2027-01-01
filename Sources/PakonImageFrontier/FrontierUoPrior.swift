@@ -1,8 +1,8 @@
 import Foundation
 
 /// UNDER_OVER's SetBaseDensity prior (`uo_prior.rs`).
-public enum FrontierUoPrior {
-    public static func premaskTable(negaRef: [UInt8]) throws -> [Int64] {
+package enum FrontierUoPrior {
+    package static func premaskTable(negaRef: [UInt8]) throws -> [Int64] {
         let start = 0x3c60
         let end = start + 4096
         guard negaRef.count >= end else {
@@ -20,11 +20,11 @@ public enum FrontierUoPrior {
         return out
     }
 
-    public struct FeMask: Equatable, Sendable {
-        public var sh: FrontierPx
-        public var ncol: Int64
-        public var r: FrontierSolve
-        public var mask: [Int64]
+    package struct FeMask: Equatable, Sendable {
+        package var sh: FrontierPx
+        package var ncol: Int64
+        package var r: FrontierSolve
+        package var mask: [Int64]
     }
 
     @inline(__always)
@@ -33,7 +33,7 @@ public enum FrontierUoPrior {
     }
 
     /// `dc_analysis._fe_and_mask(px, dims, words)`. `words == nil` or `words[1] == 0`: plain analysis.
-    public static func feAndMask(
+    package static func feAndMask(
         f: FrontierFuji,
         premask: [Int64],
         px: [FrontierPx],
@@ -168,7 +168,7 @@ public enum FrontierUoPrior {
         return FeMask(sh: sh, ncol: ncol, r: r, mask: mask)
     }
 
-    public static func statsFromPx(
+    package static func statsFromPx(
         f: FrontierFuji,
         premask: [Int64],
         px: [FrontierPx],
@@ -231,13 +231,13 @@ public enum FrontierUoPrior {
         Int64(Int32(truncatingIfNeeded: x))
     }
 
-    public struct Net: Sendable {
-        public var norm: [(Int64, Double, Double)]
-        public var w: [[Double]]
-        public var c: [[Double]]
-        public var protos: [(i1: [Int64], i2: [Int64], w1: [Double], w2: [Double])]
+    package struct Net: Sendable {
+        package var norm: [(Int64, Double, Double)]
+        package var w: [[Double]]
+        package var c: [[Double]]
+        package var protos: [(i1: [Int64], i2: [Int64], w1: [Double], w2: [Double])]
 
-        public init(_ b: [UInt8]) throws {
+        package init(_ b: [UInt8]) throws {
             func rdI(_ o: Int) throws -> Int64 {
                 guard o >= 0 && o + 4 <= b.count else {
                     throw FrontierError.invalidData("NegaAwbParam too short at \(o)")
@@ -324,7 +324,7 @@ public enum FrontierUoPrior {
         return feat[Int(j)]
     }
 
-    public static func forward(
+    package static func forward(
         feat: [Double],
         net: Net,
         words: [Int64],
@@ -670,7 +670,7 @@ public enum FrontierUoPrior {
         return (f, Double(tot), Double(rng))
     }
 
-    public static func sector(_ r: Int64, _ g: Int64, _ b: Int64) -> Int64 {
+    package static func sector(_ r: Int64, _ g: Int64, _ b: Int64) -> Int64 {
         let x = (887 * (r - g)) >> 10
         let y = b - (((r + g) << 9) >> 10)
         let a = 100 * x
@@ -853,7 +853,7 @@ public enum FrontierUoPrior {
         return Double(s) / Double(e)
     }
 
-    public static func features(px: [FrontierPx], w: Int64, h: Int64) throws -> [Double] {
+    package static func features(px: [FrontierPx], w: Int64, h: Int64) throws -> [Double] {
         guard w > 0 && h > 0 && Int(w * h) == px.count else {
             throw FrontierError.invalidDimensions("features: \(px.count) pixels do not match \(w)x\(h)")
         }
@@ -885,7 +885,7 @@ public enum FrontierUoPrior {
         return f
     }
 
-    public static func applies(px: [FrontierPx], words: [Int64]?) throws -> Bool {
+    package static func applies(px: [FrontierPx], words: [Int64]?) throws -> Bool {
         guard let w = words, w.count >= 3 && w[0] != 0 && w[1] != 0 && w[2] != 0 else {
             return false
         }
@@ -903,7 +903,7 @@ public enum FrontierUoPrior {
         return r < 0 ? r + 4096 : r
     }
 
-    public static func grayBalance(
+    package static func grayBalance(
         f: FrontierFuji,
         net: Net,
         px: [FrontierPx],
@@ -947,14 +947,14 @@ public enum FrontierUoPrior {
     }
 
     // ------------------------------------------------------------------ Session.uo_roll_prior / uo_prior
-    public struct RollPrior: Equatable, Sendable {
-        public var lat: [[FrontierPx]]
-        public var t0: [[Int64]]
-        public var t1: [[Int64]]
-        public var words: [SIMD3<Int64>]
+    package struct RollPrior: Equatable, Sendable {
+        package var lat: [[FrontierPx]]
+        package var t0: [[Int64]]
+        package var t1: [[Int64]]
+        package var words: [SIMD3<Int64>]
     }
 
-    public static func rollPrior(
+    package static func rollPrior(
         f: FrontierFuji,
         premask: [Int64],
         lats: [[FrontierPx]],
@@ -989,7 +989,7 @@ public enum FrontierUoPrior {
         return RollPrior(lat: lat, t0: tabs.map { $0.0 }, t1: tabs.map { $0.1 }, words: words)
     }
 
-    public static func prior(
+    package static func prior(
         f: FrontierFuji,
         premask: [Int64],
         net: Net,
@@ -1010,7 +1010,7 @@ public enum FrontierUoPrior {
         return try priorFrame(f: f, premask: premask, net: net, px: rp.lat[m], dims: dims, words: words, tab: tab, t0: rp.t0[m], t1: rp.t1[m])
     }
 
-    public static func priorFrame(
+    package static func priorFrame(
         f: FrontierFuji,
         premask: [Int64],
         net: Net,
@@ -1041,7 +1041,7 @@ public enum FrontierUoPrior {
     }
 
     /// `Session.uo_base`'s codes: `round(bd * codes_per_d)` (half to even), `nil` when a code is outside its window.
-    public static func baseCodes(
+    package static func baseCodes(
         bd: [Double],
         codesPerD: Double,
         windows: [(Int64, Int64)]

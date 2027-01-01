@@ -11,9 +11,9 @@ import PakonImageMetal
 /// - Continuous piecewise-linear CDF lookup with smoothstep-weighted bilinear tile blending,
 ///   avoiding 8-bit posterization on 16-bit TIFF exports while pinning pure black and white.
 /// - CPU and Metal GPU paths mirror each other bin-for-bin.
-public enum CLAHE {
-    public static let gridSize: Int = 8
-    public static let binCount: Int = 256
+package enum CLAHE {
+    package static let gridSize: Int = 8
+    package static let binCount: Int = 256
 
     private static let srgbToLinLut: [Float] = (0..<65536).map { i in
         let s = Float(i) / 65535.0
@@ -106,7 +106,7 @@ public enum CLAHE {
     ///   - img: 3-channel 16-bit sRGB image modified in-place.
     ///   - strength: Blend & clip strength in `[0, 1]`; values `<= 0` are a no-op.
     ///   - preferGPU: Uses Metal compute kernels when available and pixel count >= 16,384.
-    public static func apply(_ img: inout ImageU16, strength rawStrength: Float, preferGPU: Bool = true) {
+    package static func apply(_ img: inout ImageU16, strength rawStrength: Float, preferGPU: Bool = true) {
         let strength = min(max(rawStrength, 0.0), 1.0)
         guard strength > 0, img.rows > 0, img.cols > 0, img.channels == 3 else { return }
         guard img.data.count == img.rows * img.cols * 3 else { return }

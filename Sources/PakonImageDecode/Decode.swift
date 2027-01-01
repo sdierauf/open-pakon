@@ -2,17 +2,17 @@ import Foundation
 import Accelerate
 import PakonImageCore
 
-public struct Leads: Equatable, Hashable, Sendable {
-    public var g: Int
-    public var b: Int
+package struct Leads: Equatable, Hashable, Sendable {
+    package var g: Int
+    package var b: Int
 
-    public init(g: Int, b: Int) {
+    package init(g: Int, b: Int) {
         self.g = g
         self.b = b
     }
 
     @inline(__always)
-    public func of(_ c: Int) -> Int {
+    package func of(_ c: Int) -> Int {
         switch c {
         case 1: return g
         case 2: return b
@@ -21,14 +21,14 @@ public struct Leads: Equatable, Hashable, Sendable {
     }
 }
 
-public struct RowOffsets: Equatable, Sendable {
-    public let offsets: [Int]
-    public let resyncs: Int
-    public let glitches: Int
+package struct RowOffsets: Equatable, Sendable {
+    package let offsets: [Int]
+    package let resyncs: Int
+    package let glitches: Int
 }
 
-public enum Decode {
-    public static let knownRowLayouts: [(Int, Bool)] = [
+package enum Decode {
+    package static let knownRowLayouts: [(Int, Bool)] = [
         (3000, false),
         (4000, true),
         (4500, false),
@@ -36,7 +36,7 @@ public enum Decode {
         (8000, true),
     ]
 
-    public static func detectRowLayout(_ raw: UnsafeBufferPointer<UInt16>) -> RowLayout? {
+    package static func detectRowLayout(_ raw: UnsafeBufferPointer<UInt16>) -> RowLayout? {
         let total = raw.count
         let windowLen = min(total / 2, 2_000_000)
         guard windowLen >= 200_000 else { return nil }
@@ -86,7 +86,7 @@ public enum Decode {
         return RowLayout(rowSamples: picked.0, irLane: ir)
     }
 
-    public static func prefer4chIROn6000WordCollision(_ raw: UnsafeBufferPointer<UInt16>) -> Bool {
+    package static func prefer4chIROn6000WordCollision(_ raw: UnsafeBufferPointer<UInt16>) -> Bool {
         let rowSamples = 6000
         let totalRows = raw.count / rowSamples
         guard totalRows > 0 else { return false }
@@ -164,7 +164,7 @@ public enum Decode {
         return mAdj1 > mMod1 * 1.15 && mAdj1 > 20.0 && mAdj2 <= mMod2 * 1.05 && r1 > r2 * 1.2
     }
 
-    public static func markerColumn(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples: Int, minFrac: Double = 0.6, sampleRows: Int = 500) -> Int? {
+    package static func markerColumn(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples: Int, minFrac: Double = 0.6, sampleRows: Int = 500) -> Int? {
         guard lines > 0, rowSamples > 0 else { return nil }
         let k = max(sampleRows / 3, 1)
         let blocks: [(Int, Int)] = lines <= 3 * k
@@ -188,7 +188,7 @@ public enum Decode {
         return (rowsCount > 0 && Double(hits[cm]) / Double(rowsCount) >= minFrac) ? cm : nil
     }
 
-    public static func deinterleave(samples: UnsafeBufferPointer<UInt16>, rowRange: Range<Int>, rowSamples: Int, width: Int, marker: Int) -> [PlaneU16] {
+    package static func deinterleave(samples: UnsafeBufferPointer<UInt16>, rowRange: Range<Int>, rowSamples: Int, width: Int, marker: Int) -> [PlaneU16] {
         let count = max(0, rowRange.count)
         guard count > 0, width > 0, rowSamples > 0, let sBase = samples.baseAddress else {
             return (0..<3).map { _ in PlaneU16(rows: count, cols: width) }
@@ -229,7 +229,7 @@ public enum Decode {
         return planes
     }
 
-    public static func leadBand(_ n: Int) -> Range<Int> {
+    package static func leadBand(_ n: Int) -> Range<Int> {
         Int(Double(n) * 0.35)..<Int(Double(n) * 0.65)
     }
 
@@ -400,7 +400,7 @@ public enum Decode {
         return bestDy
     }
 
-    public static func vlead(ch: PlaneU16, ref: PlaneU16, range rngIn: Int = 40) -> Int {
+    package static func vlead(ch: PlaneU16, ref: PlaneU16, range rngIn: Int = 40) -> Int {
         let nRows = ch.rows
         guard nRows > 1, ch.cols > 0, ref.rows >= nRows, ref.cols >= ch.cols else { return 0 }
         let gRows = nRows - 1
@@ -439,7 +439,7 @@ public enum Decode {
         return bestLeadFromGrads(ga: ga, ref: refStats, range: rngIn)
     }
 
-    public static func measureLeads(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples: Int, width: Int, marker: Int) -> Leads {
+    package static func measureLeads(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples: Int, width: Int, marker: Int) -> Leads {
         let band = leadBand(lines)
         let nRows = max(0, band.count)
         guard nRows > 1, width > 0, rowSamples > 0, let sampleBase = samples.baseAddress else {
@@ -488,12 +488,12 @@ public enum Decode {
         return Leads(g: g, b: b)
     }
 
-    public static func trilinearLeads(width: Int) -> Leads {
+    package static func trilinearLeads(width: Int) -> Leads {
         let s = Double(width) / 2000.0
         return Leads(g: Int(roundTiesEven(-8.0 * s)), b: Int(roundTiesEven(-16.0 * s)))
     }
 
-    public static func validatedLeads(_ m: Leads, width: Int) -> (Leads, Bool) {
+    package static func validatedLeads(_ m: Leads, width: Int) -> (Leads, Bool) {
         let s = Double(width) / 2000.0
         let g = Double(m.g)
         let b = Double(m.b)
@@ -503,7 +503,7 @@ public enum Decode {
         return (trilinearLeads(width: width), false)
     }
 
-    public static func register(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples: Int, width: Int, marker: Int, leads: Leads) -> ImageU16 {
+    package static func register(samples: UnsafeBufferPointer<UInt16>, lines: Int, rowSamples: Int, width: Int, marker: Int, leads: Leads) -> ImageU16 {
         let gm = max(0, max(leads.g, leads.b))
         let glo = min(0, min(leads.g, leads.b))
         let l = max(0, lines - (gm - glo))
@@ -878,12 +878,12 @@ public enum Decode {
     }
 
     @inline(__always)
-    public static func readU16LE(_ bytes: UnsafeRawBufferPointer, _ byteOff: Int) -> UInt16 {
+    package static func readU16LE(_ bytes: UnsafeRawBufferPointer, _ byteOff: Int) -> UInt16 {
         guard byteOff >= 0, byteOff + 1 < bytes.count else { return 0 }
         return UInt16(bytes[byteOff]) | (UInt16(bytes[byteOff + 1]) << 8)
     }
 
-    public static func buildRowOffsets(rawBytes: UnsafeRawBufferPointer, rowBytes: Int, initialMarkerCol: Int) -> RowOffsets {
+    package static func buildRowOffsets(rawBytes: UnsafeRawBufferPointer, rowBytes: Int, initialMarkerCol: Int) -> RowOffsets {
         let nBytes = rawBytes.count
         if rowBytes < 2 || nBytes < rowBytes {
             return RowOffsets(offsets: [], resyncs: 0, glitches: 0)
@@ -986,7 +986,7 @@ public enum Decode {
         return RowOffsets(offsets: offsets, resyncs: resyncs, glitches: glitches)
     }
 
-    public static func deinterleaveOffsets(rawBytes: UnsafeRawBufferPointer, offsets: ArraySlice<Int>, width: Int) -> [PlaneU16] {
+    package static func deinterleaveOffsets(rawBytes: UnsafeRawBufferPointer, offsets: ArraySlice<Int>, width: Int) -> [PlaneU16] {
         let offArr = Array(offsets)
         let n = offArr.count
         guard n > 0, width > 0, let rawBase = rawBytes.baseAddress else {
@@ -1017,7 +1017,7 @@ public enum Decode {
         return planes
     }
 
-    public static func measureLeadsOffsets(rawBytes: UnsafeRawBufferPointer, offsets: [Int], width: Int) -> Leads {
+    package static func measureLeadsOffsets(rawBytes: UnsafeRawBufferPointer, offsets: [Int], width: Int) -> Leads {
         let band = leadBand(offsets.count)
         let nRows = max(0, band.count)
         guard nRows > 1, width > 0, let rawBase = rawBytes.baseAddress else {
@@ -1066,7 +1066,7 @@ public enum Decode {
         return Leads(g: g, b: b)
     }
 
-    public static func registerOffsets(rawBytes: UnsafeRawBufferPointer, offsets: [Int], width: Int, leads: Leads) -> ImageU16 {
+    package static func registerOffsets(rawBytes: UnsafeRawBufferPointer, offsets: [Int], width: Int, leads: Leads) -> ImageU16 {
         let gm = max(0, max(leads.g, leads.b))
         let glo = min(0, min(leads.g, leads.b))
         let n = offsets.count

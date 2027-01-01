@@ -72,7 +72,7 @@ extension Output {
         }
     }
 
-    public static func tiff16Bytes(pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) -> Data {
+    package static func tiff16Bytes(pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) -> Data {
         let icc: Data = switch pic {
         case .rgb: srgbIccProfile
         case .grey: grayGamma22IccProfile
@@ -80,11 +80,11 @@ extension Output {
         return tiff16Bytes(pic: pic, film: film, icc: icc, captureDate: captureDate)
     }
 
-    public static func tiff16BytesRaw(pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) -> Data {
+    package static func tiff16BytesRaw(pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) -> Data {
         tiff16Bytes(pic: pic, film: film, icc: nil, captureDate: captureDate)
     }
 
-    public static func tiff16Bytes(pic: Picture16, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) -> Data {
+    package static func tiff16Bytes(pic: Picture16, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) -> Data {
         var out = tiff16Header(pic: pic, film: film, icc: icc, captureDate: captureDate)
         switch pic {
         case .rgb(let im):
@@ -95,7 +95,7 @@ extension Output {
         return out
     }
 
-    public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
+    package static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
         let icc: Data = switch pic {
         case .rgb: srgbIccProfile
         case .grey: grayGamma22IccProfile
@@ -103,7 +103,7 @@ extension Output {
         try writeTiff16(url: url, pic: pic, film: film, icc: icc, captureDate: captureDate)
     }
 
-    public static func writeTiff16Raw(url: URL, pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
+    package static func writeTiff16Raw(url: URL, pic: Picture16, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
         try writeTiff16(url: url, pic: pic, film: film, icc: nil, captureDate: captureDate)
     }
 
@@ -142,14 +142,14 @@ extension Output {
         }
     }
 
-    public static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) throws {
+    package static func writeTiff16(url: URL, pic: Picture16, film: FilmInfo?, icc: Data?, captureDate: Date? = nil) throws {
         try writeFileAtomically(url: url, captureDate: captureDate) { fh in
             try fh.write(contentsOf: tiff16Header(pic: pic, film: film, icc: icc, captureDate: captureDate))
             try appendTiff16Pixels(to: fh, pic: pic)
         }
     }
 
-    public static func readTiff16RGB(url: URL) throws -> ImageU16 {
+    package static func readTiff16RGB(url: URL) throws -> ImageU16 {
         let b = try Data(contentsOf: url)
         func bad() -> Error { PakonImageError.message("\(url.path): not a 16-bit RGB TIFF written by this app") }
         func u16At(_ i: Int) -> UInt16? {
@@ -257,7 +257,7 @@ extension Output {
         return UInt16(min(max((s * 65535.0).rounded(), 0.0), 65535.0))
     }
 
-    public static func nlpNegative(raw: ImageU16, negmat: Matrix3x10?, base: [Double]?) -> ImageU16 {
+    package static func nlpNegative(raw: ImageU16, negmat: Matrix3x10?, base: [Double]?) -> ImageU16 {
         let openGate: Float = 64300.0
         let openSpan: Float = 64000.0
         let baseHeadroom: Float = 0.95
@@ -381,7 +381,7 @@ extension Output {
         return out
     }
 
-    public static func writeNlpTiff16(url: URL, raw: ImageU16, negmat: Matrix3x10?, base: [Double]?, film: FilmInfo?, captureDate: Date? = nil) throws {
+    package static func writeNlpTiff16(url: URL, raw: ImageU16, negmat: Matrix3x10?, base: [Double]?, film: FilmInfo?, captureDate: Date? = nil) throws {
         let prepared = nlpNegative(raw: raw, negmat: negmat, base: base)
         try writeTiff16(url: url, pic: .rgb(prepared), film: film, icc: prophotoIccProfile, captureDate: captureDate)
     }
@@ -404,7 +404,7 @@ extension Output {
         -0.0112, 0.0182, 0.9114,
     ]
 
-    public static func pakonCameraDngPixels(raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double) -> ImageU16 {
+    package static func pakonCameraDngPixels(raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double) -> ImageU16 {
         let openSpan = 64000.0
         let baseHeadroom = 0.95
         let sr = (redScale.isFinite && redScale > 0.0) ? redScale : 1.0
@@ -586,14 +586,14 @@ extension Output {
         return assembleTiffHeader(tags: tags, exifTags: exifTags)
     }
 
-    public static func linearDngBytes(raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?, captureDate: Date? = nil) -> Data {
+    package static func linearDngBytes(raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?, captureDate: Date? = nil) -> Data {
         let prepared = pakonCameraDngPixels(raw: raw, base: base, c41: c41, redScale: redScale)
         var out = linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film, captureDate: captureDate)
         prepared.data.withUnsafeBytes { out.append(contentsOf: $0) }
         return out
     }
 
-    public static func writeLinearDng(url: URL, raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?, captureDate: Date? = nil) throws {
+    package static func writeLinearDng(url: URL, raw: ImageU16, base: [Double]?, c41: Bool, redScale: Double, film: FilmInfo?, captureDate: Date? = nil) throws {
         let prepared = pakonCameraDngPixels(raw: raw, base: base, c41: c41, redScale: redScale)
         try writeFileAtomically(url: url, captureDate: captureDate) { fh in
             try fh.write(contentsOf: linearDngHeader(w: prepared.cols, h: prepared.rows, c41: c41, film: film, captureDate: captureDate))
@@ -601,7 +601,7 @@ extension Output {
         }
     }
 
-    public static func pakonF135DcpBytes() -> Data {
+    package static func pakonF135DcpBytes() -> Data {
         let hueDivs = 90, satDivs = 30, valDivs = 1
         func smoothstep(_ a: Double, _ b: Double, _ x: Double) -> Double {
             let t = min(max((x - a) / (b - a), 0.0), 1.0)
@@ -660,12 +660,12 @@ extension Output {
         return out
     }
 
-    public static func writePakonF135Dcp(url: URL) throws {
+    package static func writePakonF135Dcp(url: URL) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try pakonF135DcpBytes().write(to: url, options: .atomic)
     }
 
-    public static func writePlanarRaw(url: URL, rgb: ImageU16, captureDate: Date? = nil) throws {
+    package static func writePlanarRaw(url: URL, rgb: ImageU16, captureDate: Date? = nil) throws {
         guard rgb.channels == 3 else {
             throw PakonImageError.message("\(url.path): a planar raw needs RGB, not \(rgb.channels) channels")
         }
@@ -712,7 +712,7 @@ extension Output {
         }
     }
 
-    public static func cgImage(fromRGB8 img: ImageU8) -> CGImage? {
+    package static func cgImage(fromRGB8 img: ImageU8) -> CGImage? {
         let h = img.rows, w = img.cols, ch = img.channels
         guard w > 0, h > 0, (ch == 1 || ch == 3) else { return nil }
         let colorSpace: CGColorSpace = ch == 1
@@ -758,7 +758,7 @@ extension Output {
         )
     }
 
-    public static func jpegBytes(img: ImageU8, quality: Int = 92, film: FilmInfo? = nil, captureDate: Date? = nil) throws -> Data {
+    package static func jpegBytes(img: ImageU8, quality: Int = 92, film: FilmInfo? = nil, captureDate: Date? = nil) throws -> Data {
         let h = img.rows, w = img.cols, ch = img.channels
         guard w > 0, h > 0, (ch == 1 || ch == 3) else {
             throw PakonImageError.message("failed to create CGImage for JPEG")
@@ -908,14 +908,14 @@ extension Output {
         return out
     }
 
-    public static func writeJpeg(url: URL, img: ImageU8, quality: Int = 92, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
+    package static func writeJpeg(url: URL, img: ImageU8, quality: Int = 92, film: FilmInfo? = nil, captureDate: Date? = nil) throws {
         let data = try jpegBytes(img: img, quality: quality, film: film, captureDate: captureDate)
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         try data.write(to: url, options: .atomic)
         applyCaptureTimestamp(captureDate, to: url)
     }
 
-    public static func toU8(_ pic: Picture16) -> ImageU8 {
+    package static func toU8(_ pic: Picture16) -> ImageU8 {
         switch pic {
         case .rgb(let im):
             let h = im.rows, w = im.cols
@@ -972,12 +972,12 @@ extension Output {
         return UInt16(min(max((s * 65535.0).rounded(), 0.0), 65535.0))
     }
 
-    public static func insetPx(_ n: Int, inset: Float) -> Int {
+    package static func insetPx(_ n: Int, inset: Float) -> Int {
         let clamped = min(max(inset, 0.0), 0.45)
         return min(Int((Float(n) * clamped).rounded()), max(0, n - 1) / 2)
     }
 
-    public static func autoBlackPointWithin(_ plane: inout PlaneU16, inset: Float = 0.0) {
+    package static func autoBlackPointWithin(_ plane: inout PlaneU16, inset: Float = 0.0) {
         let h = plane.rows, w = plane.cols
         guard h > 0, w > 0, plane.data.count == h * w else { return }
         let dy = insetPx(h, inset: inset)
@@ -1035,7 +1035,7 @@ extension Output {
         }
     }
 
-    public static func autoBlackPointWithin(_ rgb: inout ImageU16, inset: Float = 0.0) {
+    package static func autoBlackPointWithin(_ rgb: inout ImageU16, inset: Float = 0.0) {
         let h = rgb.rows, w = rgb.cols, ch = rgb.channels
         guard h > 0, w > 0, ch > 0, rgb.data.count == h * w * ch else { return }
         let dy = insetPx(h, inset: inset)

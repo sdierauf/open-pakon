@@ -1,19 +1,19 @@
 import Foundation
 
 /// The class stage's integer part (`FDIA 0x2ec88`) and upstream struct (`class_stage.rs`).
-public enum FrontierClassStage {
-    public struct Cls2ec88: Equatable, Sendable {
-        public var a5: [[Int64]]
-        public var s73c: Int64
-        public var s740: Int64
-        public var s744: Int64
-        public var s748: Int64
-        public var s74c: Int64
-        public var w7a220: Int64
-        public var flag: Int64
-        public var n: Int64
+package enum FrontierClassStage {
+    package struct Cls2ec88: Equatable, Sendable {
+        package var a5: [[Int64]]
+        package var s73c: Int64
+        package var s740: Int64
+        package var s744: Int64
+        package var s748: Int64
+        package var s74c: Int64
+        package var w7a220: Int64
+        package var flag: Int64
+        package var n: Int64
 
-        public init(
+        package init(
             a5: [[Int64]],
             s73c: Int64,
             s740: Int64,
@@ -36,12 +36,12 @@ public enum FrontierClassStage {
         }
     }
 
-    public struct ClassMaps: Equatable, Sendable {
-        public var n: UInt8
-        public var scores: [Int64]
-        public var cls: [UInt8]
+    package struct ClassMaps: Equatable, Sendable {
+        package var n: UInt8
+        package var scores: [Int64]
+        package var cls: [UInt8]
 
-        public init(n: UInt8, scores: [Int64], cls: [UInt8]) {
+        package init(n: UInt8, scores: [Int64], cls: [UInt8]) {
             self.n = n
             self.scores = scores
             self.cls = cls
@@ -57,7 +57,7 @@ public enum FrontierClassStage {
     }
 
     /// `cls_port.class_stage_2ec88(cls, n, scores, lum, ninv)`: `nil` when `n == 0`.
-    public static func classStage2ec88(
+    package static func classStage2ec88(
         cls: [UInt8],
         n: Int,
         scores: [Int64],
@@ -162,7 +162,7 @@ public enum FrontierClassStage {
         return Cls2ec88(a5: a5, s73c: s73c, s740: s740, s744: s744, s748: s748, s74c: thr, w7a220: w7a220, flag: flag, n: bigN)
     }
 
-    public static func upstreamForFrame(
+    package static func upstreamForFrame(
         imgS: [UInt16],
         w: Int,
         h: Int,
@@ -182,7 +182,7 @@ public enum FrontierClassStage {
         return (u, cm)
     }
 
-    public static func upstreamFromClasses(
+    package static func upstreamFromClasses(
         pixS: [FrontierPx],
         pixLum: [FrontierPx]?,
         w: Int64,

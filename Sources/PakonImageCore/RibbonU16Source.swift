@@ -2,7 +2,7 @@ import Foundation
 
 /// Read-only abstraction over a contiguous 3D little-endian `UInt16` image ribbon
 /// `(rows × cols × channels)`, unifying in-memory `ImageU16` and memory-mapped `NpyArray`.
-public protocol RibbonU16Source {
+package protocol RibbonU16Source {
     var rows: Int { get }
     var cols: Int { get }
     var channels: Int { get }
@@ -15,7 +15,7 @@ public protocol RibbonU16Source {
     func materializeU16() -> ImageU16
 }
 
-public extension RibbonU16Source {
+package extension RibbonU16Source {
     @inline(__always)
     var rowStrideBytes: Int {
         cols * channels * MemoryLayout<UInt16>.stride
@@ -162,11 +162,11 @@ public extension RibbonU16Source {
 }
 
 extension ImageU16: RibbonU16Source {
-    public func materializeU16() -> ImageU16 {
+    package func materializeU16() -> ImageU16 {
         self
     }
 
-    public func withU16PayloadBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+    package func withU16PayloadBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try data.withUnsafeBytes { raw in
             try body(raw)
         }
@@ -175,14 +175,14 @@ extension ImageU16: RibbonU16Source {
 
 /// Validated wrapper over a memory-mapped 3D `<u2`/`|u2` `NpyArray`.
 /// Validates dtype, 3D shape, integer overflow, and payload bounds once at initialization.
-public struct MappedRibbonU16: RibbonU16Source {
-    public let array: NpyArray
-    public let rows: Int
-    public let cols: Int
-    public let channels: Int
-    public let byteCount: Int
+package struct MappedRibbonU16: RibbonU16Source {
+    package let array: NpyArray
+    package let rows: Int
+    package let cols: Int
+    package let channels: Int
+    package let byteCount: Int
 
-    public init(_ mapped: NpyArray) throws {
+    package init(_ mapped: NpyArray) throws {
         guard mapped.descr == "<u2" || mapped.descr == "|u2" else {
             throw PakonImageError.message("npy: expected <u2, got \(mapped.descr)")
         }
@@ -211,7 +211,7 @@ public struct MappedRibbonU16: RibbonU16Source {
         self.byteCount = needBytes
     }
 
-    public func withU16PayloadBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+    package func withU16PayloadBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
         try array.data.withUnsafeBytes { raw in
             guard byteCount > 0, let rawBase = raw.baseAddress else {
                 return try body(UnsafeRawBufferPointer(start: nil, count: 0))

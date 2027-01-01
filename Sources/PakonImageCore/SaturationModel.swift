@@ -3,20 +3,20 @@ import simd
 import PakonImageContracts
 
 /// Perceptual color triplet in Björn Ottosson's Oklab space (`L` in `[0, 1]`, `a`/`b` roughly `[-0.4, 0.4]`).
-public struct OklabTriplet: Equatable, Hashable, Sendable {
-    public var L: Float
-    public var a: Float
-    public var b: Float
+package struct OklabTriplet: Equatable, Hashable, Sendable {
+    package var L: Float
+    package var a: Float
+    package var b: Float
 
     @inline(__always)
-    public init(L: Float, a: Float, b: Float) {
+    package init(L: Float, a: Float, b: Float) {
         self.L = L
         self.a = a
         self.b = b
     }
 
     @inline(__always)
-    public var chroma: Float {
+    package var chroma: Float {
         hypotf(a, b)
     }
 }
@@ -32,17 +32,17 @@ public struct OklabTriplet: Equatable, Hashable, Sendable {
 ///    CIELAB's blue-to-purple Abney shift or hard-clip channel hue skews.
 /// 3. Neutral/highlight protection gates plus equalized Fitzpatrick I–VI skin-locus damping and
 ///    a soft exponential skin-chroma ceiling (zero yellowing hue drift).
-public enum SaturationModel {
+package enum SaturationModel {
     // MARK: - Smooth Helpers & sRGB <-> Linear <-> Oklab
 
     @inline(__always)
-    public static func smoothstepRange(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
+    package static func smoothstepRange(_ edge0: Float, _ edge1: Float, _ x: Float) -> Float {
         let t = min(max((x - edge0) / (edge1 - edge0), 0.0), 1.0)
         return t * t * (3.0 - 2.0 * t)
     }
 
     @inline(__always)
-    public static func srgbToLinear(_ c: Float) -> Float {
+    package static func srgbToLinear(_ c: Float) -> Float {
         let x = max(c, 0.0)
         if x <= 0.04045 {
             return x * (1.0 / 12.92)
@@ -51,12 +51,12 @@ public enum SaturationModel {
     }
 
     @inline(__always)
-    public static func srgbToLinear(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
+    package static func srgbToLinear(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3<Float>(srgbToLinear(rgb.x), srgbToLinear(rgb.y), srgbToLinear(rgb.z))
     }
 
     @inline(__always)
-    public static func linearToSrgb(_ c: Float) -> Float {
+    package static func linearToSrgb(_ c: Float) -> Float {
         let x = min(max(c, 0.0), 1.0)
         if x <= 0.0031308 {
             return x * 12.92
@@ -65,12 +65,12 @@ public enum SaturationModel {
     }
 
     @inline(__always)
-    public static func linearToSrgb(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
+    package static func linearToSrgb(_ rgb: SIMD3<Float>) -> SIMD3<Float> {
         SIMD3<Float>(linearToSrgb(rgb.x), linearToSrgb(rgb.y), linearToSrgb(rgb.z))
     }
 
     @inline(__always)
-    public static func linearToOklab(_ rgb: SIMD3<Float>) -> OklabTriplet {
+    package static func linearToOklab(_ rgb: SIMD3<Float>) -> OklabTriplet {
         let l = 0.4122214708 * rgb.x + 0.5363325363 * rgb.y + 0.0514459929 * rgb.z
         let m = 0.2119034982 * rgb.x + 0.6806995451 * rgb.y + 0.1073969566 * rgb.z
         let s = 0.0883024619 * rgb.x + 0.2817188376 * rgb.y + 0.6299787005 * rgb.z
@@ -87,7 +87,7 @@ public enum SaturationModel {
     }
 
     @inline(__always)
-    public static func oklabToLinear(_ lab: OklabTriplet) -> SIMD3<Float> {
+    package static func oklabToLinear(_ lab: OklabTriplet) -> SIMD3<Float> {
         let l_ = lab.L + 0.3963377774 * lab.a + 0.2158037573 * lab.b
         let m_ = lab.L - 0.1055613458 * lab.a - 0.0638541728 * lab.b
         let s_ = lab.L - 0.0894841775 * lab.a - 1.2914855480 * lab.b
@@ -104,12 +104,12 @@ public enum SaturationModel {
     }
 
     @inline(__always)
-    public static func srgbToOklab(_ rgb: SIMD3<Float>) -> OklabTriplet {
+    package static func srgbToOklab(_ rgb: SIMD3<Float>) -> OklabTriplet {
         linearToOklab(srgbToLinear(rgb))
     }
 
     @inline(__always)
-    public static func isInSrgbGamut(_ linear: SIMD3<Float>, epsilon: Float = 1e-4) -> Bool {
+    package static func isInSrgbGamut(_ linear: SIMD3<Float>, epsilon: Float = 1e-4) -> Bool {
         linear.x >= -epsilon && linear.x <= 1.0 + epsilon
             && linear.y >= -epsilon && linear.y <= 1.0 + epsilon
             && linear.z >= -epsilon && linear.z <= 1.0 + epsilon
@@ -119,7 +119,7 @@ public enum SaturationModel {
 
     /// Smooth Fitzpatrick I–VI skin-locus weight `[0, 1]` in Oklab (`hue ≈ 46°`, moderate chroma, mid-light L).
     @inline(__always)
-    public static func skinLocusWeight(_ lab: OklabTriplet) -> Float {
+    package static func skinLocusWeight(_ lab: OklabTriplet) -> Float {
         guard lab.a > 0.008 && lab.b > 0.008 else { return 0.0 }
         let c = hypotf(lab.a, lab.b)
         guard c > 0.018 && c < 0.24 else { return 0.0 }
@@ -135,7 +135,7 @@ public enum SaturationModel {
     /// Soft exponential skin chroma ceiling (modeled on NegPy's `skin_chroma_rein`),
     /// preserving exact Oklab hue angle (equal scale on `a` and `b`).
     @inline(__always)
-    public static func applySkinChromaRein(chroma: Float, baseChroma: Float, skinWeight: Float) -> Float {
+    package static func applySkinChromaRein(chroma: Float, baseChroma: Float, skinWeight: Float) -> Float {
         guard skinWeight > 1e-4, chroma > baseChroma else { return chroma }
         // Soft ceiling in Oklab chroma (~C* 28-32 equivalent); ordinary skin below `start` passes untouched.
         let ceiling: Float = 0.132
@@ -150,7 +150,7 @@ public enum SaturationModel {
 
     /// Soft gamut clips an out-of-gamut Oklab color into the sRGB gamut along constant hue at clamped `L`.
     @inline(__always)
-    public static func softGamutClipOklab(_ lab: OklabTriplet, iterations: Int = 10) -> OklabTriplet {
+    package static func softGamutClipOklab(_ lab: OklabTriplet, iterations: Int = 10) -> OklabTriplet {
         let clampedL = min(max(lab.L, 0.0), 1.0)
         let candidate = OklabTriplet(L: clampedL, a: lab.a, b: lab.b)
         if isInSrgbGamut(oklabToLinear(candidate), epsilon: 0.0) {
@@ -177,7 +177,7 @@ public enum SaturationModel {
     /// the sRGB gamut. Preserves Oklab hue angle strictly and still permits gentle subtractive
     /// darkening along the gamut shell on already-saturated colors.
     @inline(__always)
-    public static func scaleOklabChromaGamutSafe(
+    package static func scaleOklabChromaGamutSafe(
         baseL: Float,
         targetL: Float,
         a: Float,
@@ -250,7 +250,7 @@ public enum SaturationModel {
     }
 
     @inline(__always)
-    public static func applyOklabPunch(
+    package static func applyOklabPunch(
         _ lab: OklabTriplet,
         saturation rawSat: Int32,
         externalSkinWeight: Float = 0.0,
@@ -302,7 +302,7 @@ public enum SaturationModel {
     /// their per-pixel mean density `mean = (x0 + x1 + x2) / 3` (NegPy-style density-domain
     /// dye separation with vibrance tapering, neutral/highlight/shadow gating, and soft cube headroom).
     @inline(__always)
-    public static func dyeSeparateRPD(
+    package static func dyeSeparateRPD(
         _ rpd01: (Float, Float, Float),
         baseOk: OklabTriplet,
         saturation rawSat: Int32
@@ -366,7 +366,7 @@ public enum SaturationModel {
     /// 3. For negative saturation (`s < 0`), blends RPD dye desaturation with Oklab constant-hue
     ///    desaturation so deep cobalt blues never drift purple when desaturated (reaching pure mono at -10).
     @inline(__always)
-    public static func applyHybridRpdNode(
+    package static func applyHybridRpdNode(
         rpd01: (Float, Float, Float),
         baseSrgb: (Float, Float, Float),
         baseTable: Table3D,

@@ -1,19 +1,19 @@
 import Foundation
 
 /// UNDER_OVER exposure test & table builder (`underover.rs`).
-public enum FrontierUnderOver {
-    public struct Static: Equatable, Sendable {
-        public var k: [Int64] // 4096
-        public var w: Int64
-        public var h: Int64
+package enum FrontierUnderOver {
+    package struct Static: Equatable, Sendable {
+        package var k: [Int64] // 4096
+        package var w: Int64
+        package var h: Int64
 
-        public init(k: [Int64], w: Int64, h: Int64) {
+        package init(k: [Int64], w: Int64, h: Int64) {
             self.k = k
             self.w = w
             self.h = h
         }
 
-        public init(negaRef: [UInt8]) throws {
+        package init(negaRef: [UInt8]) throws {
             func i16At(_ o: Int) throws -> Int64 {
                 guard o >= 0 && o + 2 <= negaRef.count else {
                     throw FrontierError.invalidData("underover: NegaRefParam too short (\(negaRef.count) bytes, need \(o + 2))")
@@ -63,7 +63,7 @@ public enum FrontierUnderOver {
     }
 
     /// `underover.quantile_1pct`: per channel the first bin where cumulative count reaches `(w * h) // 100` (0 if never).
-    public static func quantile1Pct(px: [SIMD3<Int64>], w: Int64, h: Int64) throws -> SIMD3<Int64> {
+    package static func quantile1Pct(px: [SIMD3<Int64>], w: Int64, h: Int64) throws -> SIMD3<Int64> {
         let n = divEuclid(w * h, 100)
         var out = SIMD3<Int64>(0, 0, 0)
         for c in 0..<3 {
@@ -91,7 +91,7 @@ public enum FrontierUnderOver {
     }
 
     /// `underover.exposure_words(px, base, dims)`: `dims = (tw, th)`, `nil = (N, 1)`.
-    public static func exposureWords(
+    package static func exposureWords(
         px: [SIMD3<Int64>],
         base: SIMD3<Int64>,
         dims: (Int64, Int64)?
@@ -116,7 +116,7 @@ public enum FrontierUnderOver {
     }
 
     /// `engine.UO_VAL`: level `0...3` -> `(enabled, value)` for `SetUnder/OverCorrection`.
-    public static func uoVal(_ level: Int64) throws -> (Bool, Int64) {
+    package static func uoVal(_ level: Int64) throws -> (Bool, Int64) {
         switch level {
         case 0: return (false, 0)
         case 1: return (true, -50)
@@ -127,7 +127,7 @@ public enum FrontierUnderOver {
     }
 
     /// `underover.table(words, under, over, level)`: `3x4096` (identical channels); zeros (NOP) unless `level == 0 && words[1] != 0`.
-    public static func table(
+    package static func table(
         s: Static,
         words: SIMD3<Int64>,
         under: (Bool, Int64),
@@ -176,7 +176,7 @@ public enum FrontierUnderOver {
     }
 
     /// `Session.uo_table`'s table and words for under/over levels `u`, `o` (`0...3`), from the frame's analysis lattice and the base codes.
-    public static func uoTable(
+    package static func uoTable(
         s: Static,
         lat: [SIMD3<Int64>],
         base: SIMD3<Int64>,

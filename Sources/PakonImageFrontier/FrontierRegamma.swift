@@ -1,9 +1,9 @@
 import Foundation
 
-public enum FrontierRegamma {
-    public static let a5: Int64 = 0x153
-    public static let a6: Int64 = 0x20E
-    public static let a7: Int64 = 0x1C2
+package enum FrontierRegamma {
+    package static let a5: Int64 = 0x153
+    package static let a6: Int64 = 0x20E
+    package static let a7: Int64 = 0x1C2
 
     @inline(__always)
     private static func wrapI32(_ v: Int64) -> Int64 {
@@ -24,7 +24,7 @@ public enum FrontierRegamma {
 
     /// Re-index a 3x1024 channel-major LUT `src` using per-channel midtone (`a`), shadow (`b`), and
     /// highlight (`c`) slopes around knots `(a5, a6, a7)`.
-    public static func gammaLut(
+    package static func gammaLut(
         src: [Int64],
         a: [Double],
         b: [Double],
@@ -83,7 +83,7 @@ public enum FrontierRegamma {
 
     /// Apply Pro-DI shadow/mid/highlight slope (`ps`, `pm`, `ph`) and shadow/highlight colour balance
     /// (`bs`, `bh`) to a 3x1024 STDTONE LUT.
-    public static func regamma(
+    package static func regamma(
         st: [Int64],
         ps: Double,
         pm: Double,

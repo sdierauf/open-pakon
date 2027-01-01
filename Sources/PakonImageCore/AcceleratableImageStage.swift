@@ -2,7 +2,7 @@ import Foundation
 
 /// Mixin protocol for image-processing stages that prefer GPU acceleration above a
 /// minimum pixel threshold and fall back seamlessly to a CPU implementation.
-public protocol AcceleratableImageStage {
+package protocol AcceleratableImageStage {
     associatedtype Input
     associatedtype Output = Void
     associatedtype Accelerator
@@ -22,13 +22,13 @@ public protocol AcceleratableImageStage {
 }
 
 extension AcceleratableImageStage {
-    public static var minGPUPixels: Int { 16_384 }
+    package static var minGPUPixels: Int { 16_384 }
 
     @inline(__always)
-    public func canUseGPU(for input: Input) -> Bool { true }
+    package func canUseGPU(for input: Input) -> Bool { true }
 
     @inline(__always)
-    public func execute(_ input: inout Input, accelerator: () -> Accelerator?) -> Output {
+    package func execute(_ input: inout Input, accelerator: () -> Accelerator?) -> Output {
         if preferGPU,
            canUseGPU(for: input),
            pixelCount(for: input) >= Self.minGPUPixels,
@@ -40,7 +40,7 @@ extension AcceleratableImageStage {
     }
 
     @inline(__always)
-    public func execute(_ input: Input, accelerator: () -> Accelerator?) -> Output {
+    package func execute(_ input: Input, accelerator: () -> Accelerator?) -> Output {
         var mutableInput = input
         return execute(&mutableInput, accelerator: accelerator)
     }
@@ -48,14 +48,14 @@ extension AcceleratableImageStage {
 
 extension AcceleratableImageStage where Input == ImageU16 {
     @inline(__always)
-    public func pixelCount(for input: ImageU16) -> Int {
+    package func pixelCount(for input: ImageU16) -> Int {
         input.rows * input.cols
     }
 }
 
 extension AcceleratableImageStage where Input == EbpFPlanes {
     @inline(__always)
-    public func pixelCount(for input: EbpFPlanes) -> Int {
+    package func pixelCount(for input: EbpFPlanes) -> Int {
         input.w * input.h
     }
 }

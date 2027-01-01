@@ -2,7 +2,7 @@ import Foundation
 import CoreGraphics
 import PakonImageCore
 
-public typealias TiffTag = (tag: UInt16, type: UInt16, count: UInt32, value: Data)
+package typealias TiffTag = (tag: UInt16, type: UInt16, count: UInt32, value: Data)
 
 public struct ContactSheetHeader: Equatable, Sendable {
     public var orderName: String
@@ -18,13 +18,13 @@ public struct ContactSheetHeader: Equatable, Sendable {
     }
 }
 
-public enum Output {
+package enum Output {
     @inline(__always)
-    public static func ifdLen(_ n: Int) -> Int {
+    package static func ifdLen(_ n: Int) -> Int {
         2 + 12 * n + 4
     }
 
-    public static func ifdEntries(_ tags: [TiffTag], dataAt: Int) -> ([[UInt8]], Data) {
+    package static func ifdEntries(_ tags: [TiffTag], dataAt: Int) -> ([[UInt8]], Data) {
         var extra = Data()
         var entries: [[UInt8]] = []
         entries.reserveCapacity(tags.count)
@@ -49,7 +49,7 @@ public enum Output {
         return (entries, extra)
     }
 
-    public static func pushIfd(_ out: inout Data, entries: [[UInt8]]) {
+    package static func pushIfd(_ out: inout Data, entries: [[UInt8]]) {
         let cntLE = UInt16(entries.count).littleEndian
         withUnsafeBytes(of: cntLE) { out.append(contentsOf: $0) }
         for e in entries { out.append(contentsOf: e) }
@@ -238,7 +238,7 @@ public enum Output {
         return out
     }
 
-    public static let srgbIccProfile: Data = assembleIccProfile(
+    package static let srgbIccProfile: Data = assembleIccProfile(
         desc: "sRGB IEC61966-2.1",
         wtpt: [0x0000_F351, 0x0001_0000, 0x0001_16CC],
         r: [0.43607, 0.22250, 0.01393].map(s15Fixed16),
@@ -247,7 +247,7 @@ public enum Output {
         trc: iccSrgbCurvTag()
     )
 
-    public static let prophotoIccProfile: Data = assembleIccProfile(
+    package static let prophotoIccProfile: Data = assembleIccProfile(
         desc: "ProPhoto RGB (ROMM)",
         wtpt: [0x0000_F6D6, 0x0001_0000, 0x0000_D32D],
         r: [0.79767, 0.28804, 0.00000].map(s15Fixed16),
@@ -256,7 +256,7 @@ public enum Output {
         trc: iccRommCurvTag()
     )
 
-    public static let grayGamma22IccProfile: Data = assembleGrayIccProfile(
+    package static let grayGamma22IccProfile: Data = assembleGrayIccProfile(
         desc: "Gray Gamma 2.2",
         wtpt: [0x0000_F6D6, 0x0001_0000, 0x0000_D32D],
         trc: iccGammaCurvTag(2.2)

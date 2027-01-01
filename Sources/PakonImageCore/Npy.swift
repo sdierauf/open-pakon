@@ -225,12 +225,12 @@ public struct NpyArray: Sendable {
     }
 }
 
-public enum Npy {
+package enum Npy {
     private static let tmpSeq = Atomic<UInt64>(0)
     private static let descrRegex = try! NSRegularExpression(pattern: #"'descr'\s*:\s*'([^']+)'"#)
     private static let shapeRegex = try! NSRegularExpression(pattern: #"'shape'\s*:\s*\(([^\)]*)\)"#)
 
-    public static func header(descr: String, shape: [Int]) -> Data {
+    package static func header(descr: String, shape: [Int]) -> Data {
         let shapeStr: String
         if shape.count == 1 {
             shapeStr = "(\(shape[0]),)"
@@ -256,7 +256,7 @@ public enum Npy {
         return target.deletingLastPathComponent().appendingPathComponent(name)
     }
 
-    public static func parseHeader(_ data: Data) throws -> (descr: String, fortranOrder: Bool, shape: [Int], payloadOffset: Int) {
+    package static func parseHeader(_ data: Data) throws -> (descr: String, fortranOrder: Bool, shape: [Int], payloadOffset: Int) {
         guard data.count >= 10 else {
             throw PakonImageError.message("npy: file truncated")
         }
@@ -318,7 +318,7 @@ public enum Npy {
         return String(text[r])
     }
 
-    public static func mapRead(_ url: URL) throws -> NpyArray {
+    package static func mapRead(_ url: URL) throws -> NpyArray {
         let data = try Data(contentsOf: url, options: .mappedIfSafe)
         let parsed = try parseHeader(data)
         if parsed.fortranOrder {
@@ -327,7 +327,7 @@ public enum Npy {
         return NpyArray(descr: parsed.descr, shape: parsed.shape, data: data, payloadOffset: parsed.payloadOffset)
     }
 
-    public static func readImageU16(_ url: URL) throws -> ImageU16 {
+    package static func readImageU16(_ url: URL) throws -> ImageU16 {
         let arr = try mapRead(url)
         guard arr.descr == "<u2" || arr.descr == "|u2" else {
             throw PakonImageError.message("\(url.path): expected <u2, got \(arr.descr)")
@@ -360,7 +360,7 @@ public enum Npy {
         return ImageU16(rows: h, cols: w, channels: c, data: out)
     }
 
-    public static func readPlaneU16(_ url: URL) throws -> PlaneU16 {
+    package static func readPlaneU16(_ url: URL) throws -> PlaneU16 {
         let arr = try mapRead(url)
         guard arr.descr == "<u2" || arr.descr == "|u2" else {
             throw PakonImageError.message("\(url.path): expected <u2, got \(arr.descr)")
@@ -392,7 +392,7 @@ public enum Npy {
         return PlaneU16(rows: h, cols: w, data: out)
     }
 
-    public static func readF32(_ url: URL) throws -> [Float] {
+    package static func readF32(_ url: URL) throws -> [Float] {
         let arr = try mapRead(url)
         guard arr.descr == "<f4" else {
             throw PakonImageError.message("\(url.path): expected <f4, got \(arr.descr)")
@@ -427,7 +427,7 @@ public enum Npy {
     }
 
     /// Reads only rows `[rowRange]` directly from a mapped 3D `<u2` file without reading the whole ribbon into memory.
-    public static func readImageU16Rows(_ url: URL, rows rowRange: Range<Int>) throws -> ImageU16 {
+    package static func readImageU16Rows(_ url: URL, rows rowRange: Range<Int>) throws -> ImageU16 {
         let arr = try mapRead(url)
         guard arr.descr == "<u2" || arr.descr == "|u2" else {
             throw PakonImageError.message("\(url.path): expected <u2, got \(arr.descr)")
@@ -461,7 +461,7 @@ public enum Npy {
     }
 
     /// Reads only rows `[rowRange]` directly from a mapped 2D `<u2` file.
-    public static func readPlaneU16Rows(_ url: URL, rows rowRange: Range<Int>) throws -> PlaneU16 {
+    package static func readPlaneU16Rows(_ url: URL, rows rowRange: Range<Int>) throws -> PlaneU16 {
         let arr = try mapRead(url)
         guard arr.descr == "<u2" || arr.descr == "|u2" else {
             throw PakonImageError.message("\(url.path): expected <u2, got \(arr.descr)")
@@ -493,7 +493,7 @@ public enum Npy {
         return PlaneU16(rows: outH, cols: w, data: out)
     }
 
-    public static func writeAtomic(_ url: URL, header: Data, bodyWriter: (FileHandle) throws -> Void) throws {
+    package static func writeAtomic(_ url: URL, header: Data, bodyWriter: (FileHandle) throws -> Void) throws {
         try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let tmp = nextTmpURL(for: url)
         FileManager.default.createFile(atPath: tmp.path, contents: nil)
@@ -517,7 +517,7 @@ public enum Npy {
         }
     }
 
-    public static func writeImageU16(_ url: URL, _ img: ImageU16) throws {
+    package static func writeImageU16(_ url: URL, _ img: ImageU16) throws {
         let hdr = header(descr: "<u2", shape: [img.rows, img.cols, img.channels])
         try writeAtomic(url, header: hdr) { fh in
             try img.data.withUnsafeBytes { raw in
@@ -528,7 +528,7 @@ public enum Npy {
         }
     }
 
-    public static func writePlaneU16(_ url: URL, _ plane: PlaneU16) throws {
+    package static func writePlaneU16(_ url: URL, _ plane: PlaneU16) throws {
         let hdr = header(descr: "<u2", shape: [plane.rows, plane.cols])
         try writeAtomic(url, header: hdr) { fh in
             try plane.data.withUnsafeBytes { raw in
@@ -539,7 +539,7 @@ public enum Npy {
         }
     }
 
-    public static func writeF32(_ url: URL, _ values: [Float]) throws {
+    package static func writeF32(_ url: URL, _ values: [Float]) throws {
         let hdr = header(descr: "<f4", shape: [values.count])
         try writeAtomic(url, header: hdr) { fh in
             try values.withUnsafeBytes { raw in
@@ -550,7 +550,7 @@ public enum Npy {
         }
     }
 
-    public static func writeRows3(_ url: URL, _ img: ImageU16, ranges: [Range<Int>]) throws {
+    package static func writeRows3(_ url: URL, _ img: ImageU16, ranges: [Range<Int>]) throws {
         let totalRows = ranges.reduce(0) { $0 + max(0, min($1.upperBound, img.rows) - max($1.lowerBound, 0)) }
         let hdr = header(descr: "<u2", shape: [totalRows, img.cols, img.channels])
         let stride = img.cols * img.channels
@@ -569,7 +569,7 @@ public enum Npy {
         }
     }
 
-    public static func writeRows2(_ url: URL, _ plane: PlaneU16, ranges: [Range<Int>]) throws {
+    package static func writeRows2(_ url: URL, _ plane: PlaneU16, ranges: [Range<Int>]) throws {
         let totalRows = ranges.reduce(0) { $0 + max(0, min($1.upperBound, plane.rows) - max($1.lowerBound, 0)) }
         let hdr = header(descr: "<u2", shape: [totalRows, plane.cols])
         let stride = plane.cols

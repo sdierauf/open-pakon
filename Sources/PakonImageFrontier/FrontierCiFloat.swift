@@ -1,7 +1,7 @@
 import Foundation
 
-public enum FrontierCiFloat {
-    public static func apply(
+package enum FrontierCiFloat {
+    package static func apply(
         _ x: ArraySlice<Float>,
         aza: FrontierFloatCube,
         dsat: Double
@@ -11,7 +11,7 @@ public enum FrontierCiFloat {
 
     /// `x`: `n * 3` `Float` values (the 8-bit scale, one band), `aza`: the AZA cube on `0...255`.
     /// Returns `n * 3` `Float`.
-    public static func apply(
+    package static func apply(
         _ x: [Float],
         aza: FrontierFloatCube,
         dsat: Double

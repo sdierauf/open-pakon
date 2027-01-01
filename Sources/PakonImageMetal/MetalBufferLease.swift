@@ -5,7 +5,7 @@ import Synchronization
 /// Thread-safe shared/private scratch `MTLBuffer` pool backing `MetalBufferLease`.
 /// Extracted as a standalone type so `MetalEngine` owns the production pool while unit tests
 /// can exercise isolated pool instances without racing against global `purgeScratchPool()` calls.
-public final class MetalBufferPool: @unchecked Sendable {
+package final class MetalBufferPool: @unchecked Sendable {
     private struct UncheckedBox<T>: @unchecked Sendable {
         let value: T
         init(_ value: T) { self.value = value }
@@ -53,15 +53,15 @@ public final class MetalBufferPool: @unchecked Sendable {
         }
     }
 
-    public let device: MTLDevice
+    package let device: MTLDevice
     private let pools: Mutex<Pools>
 
-    public init(device: MTLDevice, sharedCap: Int = 4, privateCap: Int = 12) {
+    package init(device: MTLDevice, sharedCap: Int = 4, privateCap: Int = 12) {
         self.device = device
         self.pools = Mutex(Pools(shared: Bucket(cap: sharedCap), priv: Bucket(cap: privateCap)))
     }
 
-    public func acquire(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
+    package func acquire(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
         let unit = 256 * 1024
         guard minLength > 0, minLength <= Int.max / 2, minLength <= Int.max - unit + 1 else { return nil }
         let rounded = ((minLength + unit - 1) / unit) * unit
@@ -76,28 +76,28 @@ public final class MetalBufferPool: @unchecked Sendable {
         return device.makeBuffer(length: rounded, options: privateStorage ? .storageModePrivate : .storageModeShared)
     }
 
-    public func release(_ buf: MTLBuffer, privateStorage: Bool) {
+    package func release(_ buf: MTLBuffer, privateStorage: Bool) {
         let expectedMode: MTLStorageMode = privateStorage ? .private : .shared
         guard buf.storageMode == expectedMode, buf.device.registryID == device.registryID else { return }
         let box = UncheckedBox(buf)
         pools.withLock { $0.withBucket(privateStorage: privateStorage) { $0.insert(box.value) } }
     }
 
-    public func purge() {
+    package func purge() {
         pools.withLock { state in
             state.shared.buffers.removeAll()
             state.priv.buffers.removeAll()
         }
     }
 
-    public func leaseBuffer(minLength: Int, privateStorage: Bool) -> MetalBufferLease? {
+    package func leaseBuffer(minLength: Int, privateStorage: Bool) -> MetalBufferLease? {
         guard let buf = acquire(minLength: minLength, privateStorage: privateStorage) else {
             return nil
         }
         return MetalBufferLease(pool: self, buffer: buf, privateStorage: privateStorage)
     }
 
-    public func leaseSharedBuffer<T: BitwiseCopyable>(uploading values: [T]) -> MetalBufferLease? {
+    package func leaseSharedBuffer<T: BitwiseCopyable>(uploading values: [T]) -> MetalBufferLease? {
         let byteLen = values.count * MemoryLayout<T>.stride
         guard let lease = leaseBuffer(minLength: byteLen, privateStorage: false) else {
             return nil
@@ -109,10 +109,10 @@ public final class MetalBufferPool: @unchecked Sendable {
 
 /// RAII lease over a pooled `MTLBuffer`. Automatically returns the buffer to its
 /// `MetalBufferPool` (shared or private scratch pool) when the lease goes out of scope.
-public struct MetalBufferLease: ~Copyable {
+package struct MetalBufferLease: ~Copyable {
     private let pool: MetalBufferPool
-    public let buffer: MTLBuffer
-    public let privateStorage: Bool
+    package let buffer: MTLBuffer
+    package let privateStorage: Bool
 
     internal init(pool: MetalBufferPool, buffer: MTLBuffer, privateStorage: Bool) {
         self.pool = pool
@@ -126,7 +126,7 @@ public struct MetalBufferLease: ~Copyable {
 
     /// Copies all elements of `source` into this shared-storage buffer.
     @discardableResult
-    public func upload<T: BitwiseCopyable>(_ source: [T]) -> Int {
+    package func upload<T: BitwiseCopyable>(_ source: [T]) -> Int {
         let byteCount = source.count * MemoryLayout<T>.stride
         precondition(!privateStorage, "Cannot upload directly to a private-storage MTLBuffer")
         precondition(byteCount <= buffer.length, "Upload byte count \(byteCount) exceeds buffer length \(buffer.length)")
@@ -140,7 +140,7 @@ public struct MetalBufferLease: ~Copyable {
     }
 
     /// Copies `destination.count` elements from this shared-storage buffer into `destination`.
-    public func download<T: BitwiseCopyable>(into destination: inout [T]) {
+    package func download<T: BitwiseCopyable>(into destination: inout [T]) {
         let byteCount = destination.count * MemoryLayout<T>.stride
         precondition(!privateStorage, "Cannot download directly from a private-storage MTLBuffer")
         precondition(byteCount <= buffer.length, "Download byte count \(byteCount) exceeds buffer length \(buffer.length)")
@@ -153,7 +153,7 @@ public struct MetalBufferLease: ~Copyable {
     }
 
     /// Allocates an array of `count` elements populated via `memcpy` from this shared-storage buffer.
-    public func downloadArray<T: BitwiseCopyable>(count: Int, as _: T.Type = T.self) -> [T] {
+    package func downloadArray<T: BitwiseCopyable>(count: Int, as _: T.Type = T.self) -> [T] {
         let byteCount = count * MemoryLayout<T>.stride
         precondition(!privateStorage, "Cannot download directly from a private-storage MTLBuffer")
         precondition(byteCount <= buffer.length, "Download byte count \(byteCount) exceeds buffer length \(buffer.length)")
@@ -165,7 +165,7 @@ public struct MetalBufferLease: ~Copyable {
     }
 }
 
-public extension Optional where Wrapped == MetalBufferLease {
+package extension Optional where Wrapped == MetalBufferLease {
     /// Borrows the underlying `MTLBuffer` without consuming the optional lease.
     var borrowedBuffer: MTLBuffer? {
         borrowing get {
@@ -200,9 +200,9 @@ public extension Optional where Wrapped == MetalBufferLease {
 }
 
 /// RAII lease over a pooled `MetalEngine.IceScratch` buffer set.
-public struct IceScratchLease: ~Copyable {
+package struct IceScratchLease: ~Copyable {
     private let engine: MetalEngine
-    public let scratch: MetalEngine.IceScratch
+    package let scratch: MetalEngine.IceScratch
 
     internal init(engine: MetalEngine, scratch: MetalEngine.IceScratch) {
         self.engine = engine

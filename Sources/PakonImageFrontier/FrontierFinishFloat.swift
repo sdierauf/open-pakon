@@ -1,13 +1,13 @@
 import Foundation
 
-public enum FrontierFinishFloat {
-    public struct Finish: Sendable {
-        public var st: [[Double]]
-        public var cm: [Double]?
-        public var c3d: FrontierFloatCube
-        public var out: FrontierFloatCube
+package enum FrontierFinishFloat {
+    package struct Finish: Sendable {
+        package var st: [[Double]]
+        package var cm: [Double]?
+        package var c3d: FrontierFloatCube
+        package var out: FrontierFloatCube
 
-        public init(st: [[Double]], cm: [Double]? = nil, c3d: FrontierFloatCube, out: FrontierFloatCube) {
+        package init(st: [[Double]], cm: [Double]? = nil, c3d: FrontierFloatCube, out: FrontierFloatCube) {
             self.st = st
             self.cm = cm
             self.c3d = c3d
@@ -15,7 +15,7 @@ public enum FrontierFinishFloat {
         }
     }
 
-    public static func applyF32(
+    package static func applyF32(
         _ x: ArraySlice<Float>,
         st: [[Double]],
         cm: [Double]?,
@@ -26,7 +26,7 @@ public enum FrontierFinishFloat {
     }
 
     /// `x`: `n * 3` `Float` 10-bit values, one band. Returns `n * 3` `Float` on the 8-bit scale.
-    public static func applyF32(
+    package static func applyF32(
         _ x: [Float],
         st: [[Double]],
         cm: [Double]?,

@@ -1,14 +1,14 @@
 import Foundation
 
-public typealias FrontierRect = [Int64] // 5 elements: [cx, cy, w, h, weight]
+package typealias FrontierRect = [Int64] // 5 elements: [cx, cy, w, h, weight]
 
-public final class FrontierClsData: Sendable {
-    public let f: FrontierFuji
-    public let tbl36054: [Int16]
-    public let par: [UInt8]
-    public let tbl: [Int16]
+package final class FrontierClsData: Sendable {
+    package let f: FrontierFuji
+    package let tbl36054: [Int16]
+    package let par: [UInt8]
+    package let tbl: [Int16]
 
-    public init(
+    package init(
         negaRefFull: [UInt8],
         negaAe: [UInt8],
         tbl36054: [UInt8],
@@ -35,14 +35,14 @@ public final class FrontierClsData: Sendable {
 }
 
 /// The class stage for frames with face rectangles (`face_path.rs`).
-public enum FrontierFacePath {
-    public struct ClassWeights: Equatable, Sendable {
-        public var a5: [[Int64]]
-        public var s740: Int64
-        public var s748: Int64
-        public var b: Int64
+package enum FrontierFacePath {
+    package struct ClassWeights: Equatable, Sendable {
+        package var a5: [[Int64]]
+        package var s740: Int64
+        package var s748: Int64
+        package var b: Int64
 
-        public init(a5: [[Int64]], s740: Int64, s748: Int64, b: Int64) {
+        package init(a5: [[Int64]], s740: Int64, s748: Int64, b: Int64) {
             self.a5 = a5
             self.s740 = s740
             self.s748 = s748
@@ -50,14 +50,14 @@ public enum FrontierFacePath {
         }
     }
 
-    public struct ClsFrame: Equatable, Sendable {
-        public var off: Double
-        public var ml: Int64
-        public var d: Int64
-        public var est: Int64
-        public var nClasses: Int64
+    package struct ClsFrame: Equatable, Sendable {
+        package var off: Double
+        package var ml: Int64
+        package var d: Int64
+        package var est: Int64
+        package var nClasses: Int64
 
-        public init(off: Double, ml: Int64, d: Int64, est: Int64, nClasses: Int64) {
+        package init(off: Double, ml: Int64, d: Int64, est: Int64, nClasses: Int64) {
             self.off = off
             self.ml = ml
             self.d = d
@@ -66,18 +66,18 @@ public enum FrontierFacePath {
         }
     }
 
-    public struct ClsRoll: Equatable, Sendable {
-        public var frames: [ClsFrame]
-        public var tabs: [[Int64]]
-        public var contrast: [(Int64, Double, Double)]?
+    package struct ClsRoll: Equatable, Sendable {
+        package var frames: [ClsFrame]
+        package var tabs: [[Int64]]
+        package var contrast: [(Int64, Double, Double)]?
 
-        public init(frames: [ClsFrame], tabs: [[Int64]], contrast: [(Int64, Double, Double)]?) {
+        package init(frames: [ClsFrame], tabs: [[Int64]], contrast: [(Int64, Double, Double)]?) {
             self.frames = frames
             self.tabs = tabs
             self.contrast = contrast
         }
 
-        public static func == (lhs: ClsRoll, rhs: ClsRoll) -> Bool {
+        package static func == (lhs: ClsRoll, rhs: ClsRoll) -> Bool {
             guard lhs.frames == rhs.frames && lhs.tabs == rhs.tabs else { return false }
             switch (lhs.contrast, rhs.contrast) {
             case (nil, nil): return true
@@ -97,7 +97,7 @@ public enum FrontierFacePath {
     }
 
     /// `face_path.paint(recs, w, h)`
-    public static func paint(recs: [FrontierRect], w: Int, h: Int) throws -> [UInt8] {
+    package static func paint(recs: [FrontierRect], w: Int, h: Int) throws -> [UInt8] {
         guard w > 0 && h > 0 else {
             throw FrontierError.invalidDimensions("empty map \(w)x\(h)")
         }
@@ -136,7 +136,7 @@ public enum FrontierFacePath {
     }
 
     /// `face_path.label_filter(full, chroma, lum)`
-    public static func labelFilter(
+    package static func labelFilter(
         full: [UInt8],
         chroma: [Int64],
         lum: [Int64],
@@ -167,7 +167,7 @@ public enum FrontierFacePath {
     }
 
     /// `face_path.class_weights(cls, n, scores, lum, ninv)` (`0x2f450`)
-    public static func classWeights(
+    package static func classWeights(
         cls: [UInt8],
         n: Int,
         scores: [Int64],
@@ -245,7 +245,7 @@ public enum FrontierFacePath {
     }
 
     /// `class_stage.chroma_image(post, tab_final, stat)`
-    public static func chromaImage(
+    package static func chromaImage(
         post: [UInt16],
         tab: [Int64],
         px: [FrontierPx]
@@ -282,7 +282,7 @@ public enum FrontierFacePath {
     }
 
     /// `class_stage.upstream_face`
-    public static func upstreamFace(
+    package static func upstreamFace(
         recs: [FrontierRect],
         w: Int,
         h: Int,
@@ -324,7 +324,7 @@ public enum FrontierFacePath {
     }
 
     /// `pipeline_cls.analyse_roll(frames_post, params, faces, win)` with `uo_tables / uo_words None`.
-    public static func analyseRoll(
+    package static func analyseRoll(
         d: FrontierClsData,
         posts: [FrontierPostView],
         records: [[FrontierRect]]? = nil,
@@ -347,7 +347,7 @@ public enum FrontierFacePath {
     }
 
     /// `pipeline_cls.analyse_roll(frames_post, params, faces, win)` with `uo_tables / uo_words None`.
-    public static func analyseRoll(
+    package static func analyseRoll(
         d: FrontierClsData,
         ims: [FrontierPost],
         faces: [[FrontierRect]]?,

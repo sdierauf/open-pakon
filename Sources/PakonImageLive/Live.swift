@@ -6,16 +6,16 @@ import PakonImageCore
 import PakonImageDecode
 import PakonImageColour
 
-public struct LiveConfig: Sendable {
-    public var rowSamples: Int
-    public var irLane: Bool
-    public var isNegative: Bool
-    public var grey: Bool
-    public var flatDark: [[Float]]
-    public var flatGain: [[Float]]
-    public var negMatrix: Matrix3x10?
+package struct LiveConfig: Sendable {
+    package var rowSamples: Int
+    package var irLane: Bool
+    package var isNegative: Bool
+    package var grey: Bool
+    package var flatDark: [[Float]]
+    package var flatGain: [[Float]]
+    package var negMatrix: Matrix3x10?
 
-    public init(
+    package init(
         rowSamples: Int = 0,
         irLane: Bool = false,
         isNegative: Bool = true,
@@ -332,9 +332,9 @@ private struct SlideLiveStrategy: LiveFilmStrategy {
 
 // MARK: - LiveStrip
 
-public final class LiveStrip: LiveTap, Sendable {
-    public static let targetHeight = 500
-    public static let maxCols = 4800
+package final class LiveStrip: LiveTap, Sendable {
+    package static let targetHeight = 500
+    package static let maxCols = 4800
     private static let autoDetectMinBytes = 800 * 1024
     private static let maxDetectSamples = 4_000_000
     private static let maxDetectBytes = maxDetectSamples * 2
@@ -821,15 +821,15 @@ public final class LiveStrip: LiveTap, Sendable {
     private let state: Mutex<StripState>
     private let renderState = Mutex<RenderState>(RenderState())
 
-    public var seq: UInt64 {
+    package var seq: UInt64 {
         state.withLock { $0.seq }
     }
 
-    public func setOnUpdate(_ handler: (@Sendable (UInt64) -> Void)?) {
+    package func setOnUpdate(_ handler: (@Sendable (UInt64) -> Void)?) {
         state.withLock { $0.onUpdateHandler = handler }
     }
 
-    public init(config: LiveConfig = LiveConfig()) {
+    package init(config: LiveConfig = LiveConfig()) {
         self.state = Mutex(StripState(config: config))
     }
 
@@ -837,14 +837,14 @@ public final class LiveStrip: LiveTap, Sendable {
         self.state = Mutex(StripState(config: config, autoDetect: autoDetect))
     }
 
-    public static func auto(isNegative: Bool, grey: Bool, negMatrix: Matrix3x10? = nil) -> LiveStrip {
+    package static func auto(isNegative: Bool, grey: Bool, negMatrix: Matrix3x10? = nil) -> LiveStrip {
         LiveStrip(
             config: LiveConfig(isNegative: isNegative, grey: grey, negMatrix: negMatrix),
             autoDetect: true
         )
     }
 
-    public func setNegMatrix(_ matrix: Matrix3x10?) {
+    package func setNegMatrix(_ matrix: Matrix3x10?) {
         state.withLock { s in
             s.cfg.negMatrix = matrix
             s.refreshStrategy()
@@ -861,7 +861,7 @@ public final class LiveStrip: LiveTap, Sendable {
         }
     }
 
-    public func configure(_ info: LiveInfo) {
+    package func configure(_ info: LiveInfo) {
         state.withLock { s in
             var dark: [[Float]] = []
             var gain: [[Float]] = []
@@ -919,7 +919,7 @@ public final class LiveStrip: LiveTap, Sendable {
         }
     }
 
-    public func push(_ chunk: Data) {
+    package func push(_ chunk: Data) {
         guard !chunk.isEmpty else { return }
         let callback: ((@Sendable (UInt64) -> Void), UInt64)? = state.withLock { s in
             let prevSeq = s.seq
@@ -1102,7 +1102,7 @@ public final class LiveStrip: LiveTap, Sendable {
         }
     }
 
-    public func snapshotU8() -> (image: ImageU8, seq: UInt64)? {
+    package func snapshotU8() -> (image: ImageU8, seq: UInt64)? {
         renderState.withLock { rs in
             guard let res = updateRenderedCanvasLocked(&rs) else { return nil }
             return (makeImageU8FromCanvas(rs, hh: res.hh, cols: res.cols), res.seq)
@@ -1437,7 +1437,7 @@ public final class LiveStrip: LiveTap, Sendable {
         )
     }
 
-    public func renderCGImage() -> (image: CGImage, seq: UInt64)? {
+    package func renderCGImage() -> (image: CGImage, seq: UInt64)? {
         renderState.withLock { rs in
             guard let res = updateRenderedCanvasLocked(&rs),
                   let cg = makeCGImageFromCanvas(rs, hh: res.hh, cols: res.cols) else {
