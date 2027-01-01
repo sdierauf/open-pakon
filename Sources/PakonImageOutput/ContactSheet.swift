@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import CoreText
 import ImageIO
+import Synchronization
 import PakonImageCore
 
 extension Output {
@@ -116,32 +117,38 @@ extension Output {
         let items = frames.filter { FileManager.default.fileExists(atPath: $0.url.path) }
         if items.isEmpty { return [] }
 
-        let thumbOpts: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
-            kCGImageSourceThumbnailMaxPixelSize: contactSheetLongSide,
-            kCGImageSourceCreateThumbnailWithTransform: false,
-        ]
-        var decoded = [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: items.count)
-        let lock = NSLock()
-        var firstError: Error?
+        struct DecodeState: @unchecked Sendable {
+            var decoded: [(index: Int, image: CGImage, turnDeg: Int)?]
+            var firstError: Error?
+        }
+        let state = Mutex(DecodeState(
+            decoded: [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: items.count),
+            firstError: nil
+        ))
 
         DispatchQueue.concurrentPerform(iterations: items.count) { k in
             let item = items[k]
+            let thumbOpts: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceThumbnailMaxPixelSize: contactSheetLongSide,
+                kCGImageSourceCreateThumbnailWithTransform: false,
+            ]
             guard let src = CGImageSourceCreateWithURL(item.url as CFURL, nil),
                   let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, thumbOpts as CFDictionary) else {
-                lock.lock()
-                if firstError == nil {
-                    firstError = PakonImageError.message("\(item.url.path): unable to decode JPEG thumbnail")
+                state.withLock { s in
+                    if s.firstError == nil {
+                        s.firstError = PakonImageError.message("\(item.url.path): unable to decode JPEG thumbnail")
+                    }
                 }
-                lock.unlock()
                 return
             }
-            lock.lock()
-            decoded[k] = (index: item.index, image: cg, turnDeg: item.turnDeg)
-            lock.unlock()
+            state.withLock { s in
+                s.decoded[k] = (index: item.index, image: cg, turnDeg: item.turnDeg)
+            }
         }
-        if let err = firstError { throw err }
-        return decoded.compactMap { $0 }
+        let finalState = state.withLock { $0 }
+        if let err = finalState.firstError { throw err }
+        return finalState.decoded.compactMap { $0 }
     }
 
     static func renderContactSheetContext(

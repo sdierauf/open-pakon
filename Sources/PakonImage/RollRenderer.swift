@@ -13,7 +13,7 @@ public struct OemData {
     public let table: Table3D
 }
 
-final class RollRenderer {
+final class RollRenderer: @unchecked Sendable {
     struct SettingsSnapshot: Sendable, Equatable {
         var colourLocked: Bool
         var filmISO: UInt32?

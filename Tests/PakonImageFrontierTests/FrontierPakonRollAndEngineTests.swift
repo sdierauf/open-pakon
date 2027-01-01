@@ -277,31 +277,26 @@ struct FrontierPakonRollAndEngineTests {
         let m = assets.profileMatrix(FrontierRoll.BaseOpts.fromEnv(assets).profile)
         let roll = try FrontierRoll(assets: assets, frames: [frame], matrix: m, baseLevel: nil, recipe: .lib, classStage: true)
 
-        let cond = NSCondition()
-        var ready = 0
+        let barrier = DispatchGroup()
+        for _ in 0..<4 { barrier.enter() }
         let group = DispatchGroup()
-        let lock = NSLock()
-        var offs = [Double]()
+        let offs = Mutex<[Double]>([])
         for _ in 0..<4 {
             group.enter()
             DispatchQueue.global().async {
                 defer { group.leave() }
-                cond.lock()
-                ready += 1
-                if ready == 4 { cond.broadcast() }
-                while ready < 4 { cond.wait() }
-                cond.unlock()
+                barrier.leave()
+                barrier.wait()
                 let _ = try? roll.faceRoll()
                 if let ff = try? roll.ffFor(facesOn: true) {
-                    lock.lock()
-                    offs.append(ff[0].off)
-                    lock.unlock()
+                    offs.withLock { $0.append(ff[0].off) }
                 }
             }
         }
         group.wait()
-        #expect(offs.count == 4)
-        #expect(offs.allSatisfy { $0 == offs[0] })
+        let recordedOffs = offs.withLock { $0 }
+        #expect(recordedOffs.count == 4)
+        #expect(recordedOffs.allSatisfy { $0 == recordedOffs[0] })
     }
 
     @Test("roll: class_stage off disables UO and concurrent access is safe")
@@ -320,23 +315,21 @@ struct FrontierPakonRollAndEngineTests {
 
         let rollOn = try FrontierRoll(assets: assets, frames: [frame], matrix: m, baseLevel: nil, recipe: .lib, classStage: true)
         let group = DispatchGroup()
-        let lock = NSLock()
-        var offs = [Double]()
+        let offs = Mutex<[Double]>([])
         for _ in 0..<4 {
             group.enter()
             DispatchQueue.global().async {
                 defer { group.leave() }
                 _ = try? rollOn.uoCompFor(under: 2, over: 2, facesOn: false)
                 if let ff = try? rollOn.ffFor(facesOn: false) {
-                    lock.lock()
-                    offs.append(ff[0].off)
-                    lock.unlock()
+                    offs.withLock { $0.append(ff[0].off) }
                 }
             }
         }
         group.wait()
-        #expect(offs.count == 4)
-        #expect(offs.allSatisfy { $0 == offs[0] })
+        let recordedOffs = offs.withLock { $0 }
+        #expect(recordedOffs.count == 4)
+        #expect(recordedOffs.allSatisfy { $0 == recordedOffs[0] })
 
         // Verify htTable (Flags + UO) matches Ht.comp statImageUo
         let cUo = FrontierControls(ht: .flags, facesOn: false, uo: 2)
@@ -739,8 +732,7 @@ struct FrontierPakonRollAndEngineTests {
             try FrontierRoll(assets: assets, frames: frames, matrix: m, recipe: .lib, classStage: true)
         }
         let group = DispatchGroup()
-        let lock = NSLock()
-        var rendered = [Int](repeating: 0, count: nFrames)
+        let rendered = Mutex([Int](repeating: 0, count: nFrames))
         for i in 0..<nFrames {
             group.enter()
             DispatchQueue.global().async {
@@ -749,32 +741,28 @@ struct FrontierPakonRollAndEngineTests {
                     try roll.renderExport(frameIndex: i, orientedPart: frames[i], controls: controls, needU8: true, workers: 1)
                 }
                 if out != nil {
-                    lock.lock()
-                    rendered[i] = 1
-                    lock.unlock()
+                    rendered.withLock { $0[i] = 1 }
                 }
             }
         }
         #expect(group.wait(timeout: .now() + .seconds(30)) == .success)
-        #expect(rendered == [Int](repeating: 1, count: nFrames))
+        #expect(rendered.withLock { $0 } == [Int](repeating: 1, count: nFrames))
 
         // 2. Concurrent cold roll open + renderExport with inner workers: 2 (without outer parallelism)
         let coldRoll = try FrontierRoll(assets: assets, frames: frames, matrix: m, recipe: .lib, classStage: true)
         let g2 = DispatchGroup()
-        var rendered2 = [Int](repeating: 0, count: nFrames)
+        let rendered2 = Mutex([Int](repeating: 0, count: nFrames))
         for i in 0..<nFrames {
             g2.enter()
             DispatchQueue.global().async {
                 defer { g2.leave() }
                 if (try? coldRoll.renderExport(frameIndex: i, orientedPart: frames[i], controls: controls, needU8: true, workers: 2)) != nil {
-                    lock.lock()
-                    rendered2[i] = 1
-                    lock.unlock()
+                    rendered2.withLock { $0[i] = 1 }
                 }
             }
         }
         #expect(g2.wait(timeout: .now() + .seconds(30)) == .success)
-        #expect(rendered2 == [Int](repeating: 1, count: nFrames))
+        #expect(rendered2.withLock { $0 } == [Int](repeating: 1, count: nFrames))
     }
 
     @Test("engine: subset export reuse parity with full roll")

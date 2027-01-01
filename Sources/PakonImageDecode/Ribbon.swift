@@ -77,13 +77,23 @@ public struct RibbonOptions {
 }
 
 public enum RibbonBuilder {
+    private enum RowAddressing {
+        case strided(lines: Int, rowSamples: Int, marker: Int)
+        case resynced(offsets: [Int])
+
+        var totalLines: Int {
+            switch self {
+            case .strided(let lines, _, _): return lines
+            case .resynced(let offsets): return offsets.count
+            }
+        }
+    }
+
     private struct PreparedRibbon {
         let raw: RawFile
         let layout: RowLayout
-        let lines: Int
         let marker: Int?
-        let m: Int
-        let resyncOffsets: [Int]?
+        let addressing: RowAddressing
         let leads: Leads
         let leadsMeasured: Bool
         let appliedURL: URL?
@@ -92,6 +102,78 @@ public enum RibbonBuilder {
         let irGain: [Float]?
         let irBias: [Float]?
         let outRows: Int
+
+        func registerFused() -> (ImageU16, PlaneU16?) {
+            switch addressing {
+            case .resynced(let offsets):
+                return raw.withBytes {
+                    Decode.registerOffsetsFused(
+                        rawBytes: $0,
+                        offsets: offsets,
+                        width: layout.width,
+                        leads: leads,
+                        flat: flatField,
+                        irGain: irGain,
+                        irBias: irBias
+                    )
+                }
+            case .strided(let lines, let rowSamples, let m):
+                return raw.withSamples {
+                    Decode.registerFused(
+                        samples: $0,
+                        lines: lines,
+                        rowSamples: rowSamples,
+                        width: layout.width,
+                        marker: m,
+                        leads: leads,
+                        flat: flatField,
+                        irGain: irGain,
+                        irBias: irBias
+                    )
+                }
+            }
+        }
+
+        func registerFusedChunk(
+            rowRange: Range<Int>,
+            rgbDst: UnsafeMutablePointer<UInt16>,
+            irDst: UnsafeMutablePointer<UInt16>?
+        ) {
+            switch addressing {
+            case .resynced(let offsets):
+                raw.withBytes { rawBytes in
+                    Decode.registerOffsetsFusedChunk(
+                        rawBytes: rawBytes,
+                        offsets: offsets,
+                        width: layout.width,
+                        leads: leads,
+                        flat: flatField,
+                        irGain: irGain,
+                        irBias: irBias,
+                        rowRange: rowRange,
+                        rgbDst: rgbDst,
+                        irDst: irDst
+                    )
+                }
+            case .strided(let lines, let rowSamples, let m):
+                raw.withSamples { samples in
+                    Decode.registerFusedChunk(
+                        samples: samples,
+                        lines: lines,
+                        rowSamples: rowSamples,
+                        width: layout.width,
+                        marker: m,
+                        leads: leads,
+                        flat: flatField,
+                        irGain: irGain,
+                        irBias: irBias,
+                        rowRange: rowRange,
+                        rgbDst: rgbDst,
+                        irDst: irDst
+                    )
+                }
+            }
+        }
     }
 
     private static func prepare(rawURL: URL, options: RibbonOptions, cancel: AtomicFlag?, progress: (String, Double) -> Void) throws -> PreparedRibbon {
@@ -131,25 +213,26 @@ public enum RibbonBuilder {
             Decode.markerColumn(samples: samples, lines: min(lines, 500), rowSamples: lw, minFrac: 0.6, sampleRows: 500)
                 ?? Decode.markerColumn(samples: samples, lines: lines, rowSamples: lw, minFrac: 0.6, sampleRows: 3000)
         }
-        let m = marker ?? 0
         let rowOffsets: RowOffsets? = marker.map { mc in
             raw.withBytes { Decode.buildRowOffsets(rawBytes: $0, rowBytes: lw * 2, initialMarkerCol: mc) }
         }
-        let resyncOffsets: [Int]? = (rowOffsets?.resyncs ?? 0) > 0 ? rowOffsets?.offsets : nil
+        let addressing: RowAddressing
         if let ro = rowOffsets, ro.resyncs > 0 {
             fputs("ribbon: recovered \(ro.resyncs) stream slip(s) (\(ro.glitches) isolated glitch(es)) across \(ro.offsets.count) rows\n", stderr)
+            addressing = .resynced(offsets: ro.offsets)
+        } else {
+            addressing = .strided(lines: lines, rowSamples: lw, marker: marker ?? 0)
         }
 
         if cancel?.value == true { throw PakonImageError.cancelled }
         progress("Registering channels", 0.30)
-        let (leads, leadsMeasured): (Leads, Bool)
-        if let offsets = resyncOffsets {
-            let measured = raw.withBytes { Decode.measureLeadsOffsets(rawBytes: $0, offsets: offsets, width: width) }
-            (leads, leadsMeasured) = Decode.validatedLeads(measured, width: width)
-        } else {
-            let measured = raw.withSamples { Decode.measureLeads(samples: $0, lines: lines, rowSamples: lw, width: width, marker: m) }
-            (leads, leadsMeasured) = Decode.validatedLeads(measured, width: width)
+        let measured: Leads = switch addressing {
+        case .resynced(let offsets):
+            raw.withBytes { Decode.measureLeadsOffsets(rawBytes: $0, offsets: offsets, width: width) }
+        case .strided(let stridedLines, let rowSamples, let m):
+            raw.withSamples { Decode.measureLeads(samples: $0, lines: stridedLines, rowSamples: rowSamples, width: width, marker: m) }
         }
+        let (leads, leadsMeasured) = Decode.validatedLeads(measured, width: width)
 
         // Load flat field & IR calibration tables before streaming so RGB register + flatField + U16 IR fuse into one pass.
         let found = options.noFlat ? nil : Flat.findFlatField(raw: rawURL, sidecarFlat: sidecarFlat, eepromDir: options.eepromDir, width: width)
@@ -170,7 +253,8 @@ public enum RibbonBuilder {
         var irBias: [Float]?
         if layout.irLane, let fj = flatJson {
             do {
-                if let offsets = resyncOffsets {
+                switch addressing {
+                case .resynced(let offsets):
                     guard !offsets.isEmpty, width > 0 else {
                         throw PakonImageError.message("ir_plane_offsets: empty image")
                     }
@@ -184,11 +268,11 @@ public enum RibbonBuilder {
                     let tables = try Flat.irGainAndBias(width: width, flat: fj, metering: 0.9, caller: "ir_plane_offsets")
                     irGain = tables.gain
                     irBias = tables.bias
-                } else {
-                    guard lines > 0, lw / 4 > 0 else {
+                case .strided(let stridedLines, let rowSamples, _):
+                    guard stridedLines > 0, rowSamples / 4 > 0 else {
                         throw PakonImageError.message("ir_plane: empty image")
                     }
-                    let tables = try Flat.irGainAndBias(width: lw / 4, flat: fj, metering: 0.9, caller: "ir_plane")
+                    let tables = try Flat.irGainAndBias(width: rowSamples / 4, flat: fj, metering: 0.9, caller: "ir_plane")
                     irGain = tables.gain
                     irBias = tables.bias
                 }
@@ -199,16 +283,13 @@ public enum RibbonBuilder {
 
         let gm = max(0, max(leads.g, leads.b))
         let glo = min(0, min(leads.g, leads.b))
-        let totalLines = resyncOffsets?.count ?? lines
-        let outRows = max(0, totalLines - (gm - glo))
+        let outRows = max(0, addressing.totalLines - (gm - glo))
 
         return PreparedRibbon(
             raw: raw,
             layout: layout,
-            lines: lines,
             marker: marker,
-            m: m,
-            resyncOffsets: resyncOffsets,
+            addressing: addressing,
             leads: leads,
             leadsMeasured: leadsMeasured,
             appliedURL: appliedURL,
@@ -224,37 +305,7 @@ public enum RibbonBuilder {
         let prep = try prepare(rawURL: rawURL, options: options, cancel: cancel, progress: progress)
         if cancel?.value == true { throw PakonImageError.cancelled }
 
-        let width = prep.layout.width
-        let lw = prep.layout.rowSamples
-        let rgb: ImageU16
-        let irPlane: PlaneU16?
-        if let offsets = prep.resyncOffsets {
-            (rgb, irPlane) = prep.raw.withBytes {
-                Decode.registerOffsetsFused(
-                    rawBytes: $0,
-                    offsets: offsets,
-                    width: width,
-                    leads: prep.leads,
-                    flat: prep.flatField,
-                    irGain: prep.irGain,
-                    irBias: prep.irBias
-                )
-            }
-        } else {
-            (rgb, irPlane) = prep.raw.withSamples {
-                Decode.registerFused(
-                    samples: $0,
-                    lines: prep.lines,
-                    rowSamples: lw,
-                    width: width,
-                    marker: prep.m,
-                    leads: prep.leads,
-                    flat: prep.flatField,
-                    irGain: prep.irGain,
-                    irBias: prep.irBias
-                )
-            }
-        }
+        let (rgb, irPlane) = prep.registerFused()
 
         if cancel?.value == true { throw PakonImageError.cancelled }
         if let url = prep.appliedURL {
@@ -308,7 +359,6 @@ public enum RibbonBuilder {
         if cancel?.value == true { throw PakonImageError.cancelled }
 
         let width = prep.layout.width
-        let lw = prep.layout.rowSamples
         let outRows = prep.outRows
         let wantIR = irFile != nil && prep.irGain != nil && prep.irBias != nil
         let fm = FileManager.default
@@ -362,78 +412,14 @@ public enum RibbonBuilder {
                         if wantIR {
                             try irChunk!.withUnsafeMutableBufferPointer { irBuf in
                                 guard let irPtr = irBuf.baseAddress else { return }
-                                if let offsets = prep.resyncOffsets {
-                                    prep.raw.withBytes { rawBytes in
-                                        Decode.registerOffsetsFusedChunk(
-                                            rawBytes: rawBytes,
-                                            offsets: offsets,
-                                            width: width,
-                                            leads: prep.leads,
-                                            flat: prep.flatField,
-                                            irGain: prep.irGain,
-                                            irBias: prep.irBias,
-                                            rowRange: r0..<r1,
-                                            rgbDst: rgbPtr,
-                                            irDst: irPtr
-                                        )
-                                    }
-                                } else {
-                                    prep.raw.withSamples { samples in
-                                        Decode.registerFusedChunk(
-                                            samples: samples,
-                                            lines: prep.lines,
-                                            rowSamples: lw,
-                                            width: width,
-                                            marker: prep.m,
-                                            leads: prep.leads,
-                                            flat: prep.flatField,
-                                            irGain: prep.irGain,
-                                            irBias: prep.irBias,
-                                            rowRange: r0..<r1,
-                                            rgbDst: rgbPtr,
-                                            irDst: irPtr
-                                        )
-                                    }
-                                }
+                                prep.registerFusedChunk(rowRange: r0..<r1, rgbDst: rgbPtr, irDst: irPtr)
                                 let rgbBytes = chunkCount * width * 3 * MemoryLayout<UInt16>.stride
                                 try ribFH!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(rgbPtr), count: rgbBytes, deallocator: .none))
                                 let irBytes = chunkCount * width * MemoryLayout<UInt16>.stride
                                 try irFH!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(irPtr), count: irBytes, deallocator: .none))
                             }
                         } else {
-                            if let offsets = prep.resyncOffsets {
-                                prep.raw.withBytes { rawBytes in
-                                    Decode.registerOffsetsFusedChunk(
-                                        rawBytes: rawBytes,
-                                        offsets: offsets,
-                                        width: width,
-                                        leads: prep.leads,
-                                        flat: prep.flatField,
-                                        irGain: prep.irGain,
-                                        irBias: prep.irBias,
-                                        rowRange: r0..<r1,
-                                        rgbDst: rgbPtr,
-                                        irDst: nil
-                                    )
-                                }
-                            } else {
-                                prep.raw.withSamples { samples in
-                                    Decode.registerFusedChunk(
-                                        samples: samples,
-                                        lines: prep.lines,
-                                        rowSamples: lw,
-                                        width: width,
-                                        marker: prep.m,
-                                        leads: prep.leads,
-                                        flat: prep.flatField,
-                                        irGain: prep.irGain,
-                                        irBias: prep.irBias,
-                                        rowRange: r0..<r1,
-                                        rgbDst: rgbPtr,
-                                        irDst: nil
-                                    )
-                                }
-                            }
+                            prep.registerFusedChunk(rowRange: r0..<r1, rgbDst: rgbPtr, irDst: nil)
                             let rgbBytes = chunkCount * width * 3 * MemoryLayout<UInt16>.stride
                             try ribFH!.write(contentsOf: Data(bytesNoCopy: UnsafeMutableRawPointer(rgbPtr), count: rgbBytes, deallocator: .none))
                         }

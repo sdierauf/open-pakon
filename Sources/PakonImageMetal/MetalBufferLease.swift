@@ -6,7 +6,12 @@ import Synchronization
 /// Extracted as a standalone type so `MetalEngine` owns the production pool while unit tests
 /// can exercise isolated pool instances without racing against global `purgeScratchPool()` calls.
 public final class MetalBufferPool: @unchecked Sendable {
-    private struct Bucket {
+    private struct UncheckedBox<T>: @unchecked Sendable {
+        let value: T
+        init(_ value: T) { self.value = value }
+    }
+
+    private struct Bucket: @unchecked Sendable {
         var buffers: [MTLBuffer] = []
         let cap: Int
 
@@ -35,7 +40,7 @@ public final class MetalBufferPool: @unchecked Sendable {
         }
     }
 
-    private struct Pools {
+    private struct Pools: @unchecked Sendable {
         var shared: Bucket
         var priv: Bucket
 
@@ -61,7 +66,11 @@ public final class MetalBufferPool: @unchecked Sendable {
         guard minLength > 0, minLength <= Int.max / 2, minLength <= Int.max - unit + 1 else { return nil }
         let rounded = ((minLength + unit - 1) / unit) * unit
         let maxLen = max(minLength * 2, 2 * 1024 * 1024)
-        if let pooled = pools.withLock({ $0.withBucket(privateStorage: privateStorage) { $0.take(minLength: minLength, maxLength: maxLen) } }) {
+        if let pooled = pools.withLock({
+            $0.withBucket(privateStorage: privateStorage) {
+                $0.take(minLength: minLength, maxLength: maxLen).map(UncheckedBox.init)
+            }
+        })?.value {
             return pooled
         }
         return device.makeBuffer(length: rounded, options: privateStorage ? .storageModePrivate : .storageModeShared)
@@ -70,7 +79,8 @@ public final class MetalBufferPool: @unchecked Sendable {
     public func release(_ buf: MTLBuffer, privateStorage: Bool) {
         let expectedMode: MTLStorageMode = privateStorage ? .private : .shared
         guard buf.storageMode == expectedMode, buf.device.registryID == device.registryID else { return }
-        pools.withLock { $0.withBucket(privateStorage: privateStorage) { $0.insert(buf) } }
+        let box = UncheckedBox(buf)
+        pools.withLock { $0.withBucket(privateStorage: privateStorage) { $0.insert(box.value) } }
     }
 
     public func purge() {
@@ -208,8 +218,17 @@ public struct IceScratchLease: ~Copyable {
 /// `MTLTexture`, or composite buffer structs). Creation runs outside the lock and
 /// double-checks on insert to avoid redundant retention under concurrent misses.
 internal final class MetalResourceCache<Key: Equatable, Value>: @unchecked Sendable {
+    private struct Entry: @unchecked Sendable {
+        let key: Key
+        let value: Value
+    }
+
+    private struct ValueBox: @unchecked Sendable {
+        let value: Value
+    }
+
     private let capacity: Int
-    private let entries: Mutex<[(key: Key, value: Value)]>
+    private let entries: Mutex<[Entry]>
 
     internal init(capacity: Int) {
         self.capacity = max(1, capacity)
@@ -217,27 +236,28 @@ internal final class MetalResourceCache<Key: Equatable, Value>: @unchecked Senda
     }
 
     internal func getOrCreate(_ key: Key, create: () -> Value?) -> Value? {
-        if let hit = entries.withLock({ list -> Value? in
+        if let hit = entries.withLock({ list -> ValueBox? in
             guard let idx = list.firstIndex(where: { $0.key == key }) else { return nil }
             let entry = list.remove(at: idx)
             list.append(entry)
-            return entry.value
+            return ValueBox(value: entry.value)
         }) {
-            return hit
+            return hit.value
         }
         guard let created = create() else { return nil }
-        return entries.withLock { list in
+        let createdBox = ValueBox(value: created)
+        return entries.withLock { list -> ValueBox in
             if let idx = list.firstIndex(where: { $0.key == key }) {
                 let entry = list.remove(at: idx)
                 list.append(entry)
-                return entry.value
+                return ValueBox(value: entry.value)
             }
             if list.count >= capacity {
                 list.removeFirst()
             }
-            list.append((key: key, value: created))
-            return created
-        }
+            list.append(Entry(key: key, value: createdBox.value))
+            return createdBox
+        }.value
     }
 
     internal func removeAll() {

@@ -1,6 +1,7 @@
 import Foundation
 import Metal
 import PakonImageCore
+import Synchronization
 
 public struct MetalBatchFrameMetrics: Equatable, Sendable {
     public var rows: Int
@@ -95,23 +96,21 @@ public struct MetalBatchFrameMetrics: Equatable, Sendable {
 }
 
 public final class MetalAutoBatch: @unchecked Sendable {
-    private static let sharedLock = NSLock()
-    private static weak var _sharedInstance: MetalAutoBatch?
+    private struct SharedBox {
+        weak var instance: MetalAutoBatch?
+    }
+    private static let sharedBox = Mutex(SharedBox())
 
     public static let shared: MetalAutoBatch = {
         let instance = MetalAutoBatch()
-        sharedLock.lock()
-        _sharedInstance = instance
-        sharedLock.unlock()
+        sharedBox.withLock { $0.instance = instance }
         return instance
     }()
 
     /// Releases cached scratch buffers only if `shared` has already been initialized,
     /// avoiding lazy GPU queue/pipeline allocation during memory-purge paths.
     public static func purgeSharedBuffersIfInitialized() {
-        sharedLock.lock()
-        let instance = _sharedInstance
-        sharedLock.unlock()
+        let instance = sharedBox.withLock { $0.instance }
         instance?.purgeBuffers()
     }
 
@@ -228,12 +227,22 @@ public final class MetalAutoBatch: @unchecked Sendable {
         }
     }
 
+    private struct ScratchBuffers: @unchecked Sendable {
+        var pixel: MTLBuffer?
+        var uniform: MTLBuffer?
+        var hist: MTLBuffer?
+        var partial: MTLBuffer?
+
+        mutating func purge() {
+            pixel = nil
+            uniform = nil
+            hist = nil
+            partial = nil
+        }
+    }
+
     private let backend: Backend
-    private let dispatchLock = NSLock()
-    private var cachedPixelBuf: MTLBuffer?
-    private var cachedUniformBuf: MTLBuffer?
-    private var cachedHistBuf: MTLBuffer?
-    private var cachedPartialBuf: MTLBuffer?
+    private let scratch = Mutex(ScratchBuffers())
 
     public enum ForcedBackend: Sendable {
         case auto
@@ -268,12 +277,7 @@ public final class MetalAutoBatch: @unchecked Sendable {
     }
 
     public func purgeBuffers() {
-        dispatchLock.lock()
-        cachedPixelBuf = nil
-        cachedUniformBuf = nil
-        cachedHistBuf = nil
-        cachedPartialBuf = nil
-        dispatchLock.unlock()
+        scratch.withLock { $0.purge() }
     }
 
     /// Analyze a batch of frames using Tier 1 (Metal 4) -> Tier 2 (Metal 3) -> Tier 3 (Accelerate/CPU).
@@ -407,10 +411,18 @@ public final class MetalAutoBatch: @unchecked Sendable {
 
     @available(macOS 26.0, *)
     private func dispatchMetal4(ctx: Metal4Context, images: [ImageU8]) -> [MetalBatchFrameMetrics]? {
-        dispatchLock.lock()
-        defer { dispatchLock.unlock() }
+        scratch.withLock { state in
+            dispatchMetal4Locked(ctx: ctx, images: images, scratch: &state)
+        }
+    }
 
-        guard let packed = packImages(images, device: ctx.device) else { return nil }
+    @available(macOS 26.0, *)
+    private func dispatchMetal4Locked(
+        ctx: Metal4Context,
+        images: [ImageU8],
+        scratch state: inout ScratchBuffers
+    ) -> [MetalBatchFrameMetrics]? {
+        guard let packed = packImages(images, device: ctx.device, scratch: &state) else { return nil }
         guard packed.validCount > 0 else {
             return images.map { .empty(rows: $0.rows, cols: $0.cols, channels: $0.channels, backendName: activeBackendName) }
         }
@@ -478,10 +490,17 @@ public final class MetalAutoBatch: @unchecked Sendable {
     // MARK: - Tier 2: Metal 3 Dispatch
 
     private func dispatchMetal3(ctx: Metal3Context, images: [ImageU8]) -> [MetalBatchFrameMetrics]? {
-        dispatchLock.lock()
-        defer { dispatchLock.unlock() }
+        scratch.withLock { state in
+            dispatchMetal3Locked(ctx: ctx, images: images, scratch: &state)
+        }
+    }
 
-        guard let packed = packImages(images, device: ctx.device) else { return nil }
+    private func dispatchMetal3Locked(
+        ctx: Metal3Context,
+        images: [ImageU8],
+        scratch state: inout ScratchBuffers
+    ) -> [MetalBatchFrameMetrics]? {
+        guard let packed = packImages(images, device: ctx.device, scratch: &state) else { return nil }
         guard packed.validCount > 0 else {
             return images.map { .empty(rows: $0.rows, cols: $0.cols, channels: $0.channels, backendName: activeBackendName) }
         }
@@ -549,7 +568,7 @@ public final class MetalAutoBatch: @unchecked Sendable {
         return created
     }
 
-    private func packImages(_ images: [ImageU8], device: MTLDevice) -> PackedBatch? {
+    private func packImages(_ images: [ImageU8], device: MTLDevice, scratch state: inout ScratchBuffers) -> PackedBatch? {
         var totalPixelBytes = 0
         var jobs: [BatchJob] = []
         jobs.reserveCapacity(images.count)
@@ -577,10 +596,10 @@ public final class MetalAutoBatch: @unchecked Sendable {
         let histBytes = validCount * Self.histStrideUints * MemoryLayout<UInt32>.stride
         let partialBytes = validCount * Self.maxThreadgroups * Self.partialStrideUints * MemoryLayout<UInt32>.stride
 
-        guard let pixelBuf = ensureBuffer(&cachedPixelBuf, device: device, minLength: max(totalPixelBytes, 16)),
-              let uniformBuf = ensureBuffer(&cachedUniformBuf, device: device, minLength: uniformBytes),
-              let histBuf = ensureBuffer(&cachedHistBuf, device: device, minLength: histBytes),
-              let partialBuf = ensureBuffer(&cachedPartialBuf, device: device, minLength: partialBytes) else {
+        guard let pixelBuf = ensureBuffer(&state.pixel, device: device, minLength: max(totalPixelBytes, 16)),
+              let uniformBuf = ensureBuffer(&state.uniform, device: device, minLength: uniformBytes),
+              let histBuf = ensureBuffer(&state.hist, device: device, minLength: histBytes),
+              let partialBuf = ensureBuffer(&state.partial, device: device, minLength: partialBytes) else {
             return nil
         }
 

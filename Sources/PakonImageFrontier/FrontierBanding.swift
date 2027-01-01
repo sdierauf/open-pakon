@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 
 public enum FrontierBanding {
     public static let chainChunk: Int = 1 << 16
@@ -20,6 +21,11 @@ public enum FrontierBanding {
         return result
     }
 
+    internal struct UncheckedBox<Value>: @unchecked Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
     /// Evaluates `body` over each band on up to `workers` threads using dynamic work stealing,
     /// returning results in deterministic band order.
     public static func parMap<T>(
@@ -31,48 +37,43 @@ public enum FrontierBanding {
             return try bs.map { try body($0.0, $0.1) }
         }
         let nt = min(workers, bs.count)
-        let nextLock = NSLock()
-        var nextIndex = 0
-        let collectLock = NSLock()
-        var collected = [Result<T, Error>?](repeating: nil, count: bs.count)
+        let nextIndex = Atomic<Int>(0)
+        let collected = Mutex([UncheckedBox<Result<T, Error>>?](repeating: nil, count: bs.count))
 
         withoutActuallyEscaping(body) { escapingBody in
+            let boxedBody = UncheckedBox(escapingBody)
             DispatchQueue.concurrentPerform(iterations: nt) { _ in
-                var local: [(Int, Result<T, Error>)] = []
+                var local: [(Int, UncheckedBox<Result<T, Error>>)] = []
                 while true {
-                    nextLock.lock()
-                    let i = nextIndex
-                    if i >= bs.count {
-                        nextLock.unlock()
-                        break
-                    }
-                    nextIndex = i + 1
-                    nextLock.unlock()
+                    let i = nextIndex.wrappingAdd(1, ordering: .relaxed).oldValue
+                    if i >= bs.count { break }
 
                     let (a, b) = bs[i]
                     do {
-                        local.append((i, .success(try escapingBody(a, b))))
+                        local.append((i, UncheckedBox(.success(try boxedBody.value(a, b)))))
                     } catch {
-                        local.append((i, .failure(error)))
+                        local.append((i, UncheckedBox(.failure(error))))
                     }
                 }
                 if !local.isEmpty {
-                    collectLock.lock()
-                    for (idx, res) in local {
-                        collected[idx] = res
+                    let batch = local
+                    collected.withLock { dst in
+                        for (idx, res) in batch {
+                            dst[idx] = res
+                        }
                     }
-                    collectLock.unlock()
                 }
             }
         }
 
+        let finished = collected.withLock { $0 }
         var out = [T]()
         out.reserveCapacity(bs.count)
-        for item in collected {
+        for item in finished {
             guard let item else {
                 throw FrontierError.runtimeError("parMap: worker missing band result")
             }
-            out.append(try item.get())
+            out.append(try item.value.get())
         }
         return out
     }

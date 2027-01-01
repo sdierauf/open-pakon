@@ -1,8 +1,6 @@
 import Foundation
 import simd
 import PakonImageCore
-// Intentional re-export so callers of `PakonImageAutoGrade` receive the shared contract types directly.
-@_exported import PakonImageContracts
 
 extension AutoGrade {
     /// Creative colour-negative profile. Tone controls use neutral display codes,

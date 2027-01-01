@@ -14,7 +14,7 @@ public struct EngineInfo: Codable, Equatable, Sendable {
 }
 
 
-public struct RollMeta: Codable, Equatable {
+public struct RollMeta: Codable, Equatable, Sendable {
     public var ribbon: URL
     public var irRibbon: URL?
     public var irNoise: URL?
@@ -84,7 +84,7 @@ public struct RollMeta: Codable, Equatable {
     }
 }
 
-public struct AutoframeResult: Equatable {
+public struct AutoframeResult: Equatable, Sendable {
     public var boxes: [[Int]]
     public var length: Int
     public var pitch: Int
@@ -186,7 +186,7 @@ public struct FrameCrop: Codable, Equatable, Sendable {
     }
 }
 
-public struct ExportRequest {
+public struct ExportRequest: Sendable {
     public var ribbonURL: URL
     public var irRibbonURL: URL?
     public var irNoiseURL: URL?

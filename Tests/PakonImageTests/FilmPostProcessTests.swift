@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import Synchronization
 import Testing
 import PakonImageCore
 import PakonImageContracts
@@ -485,12 +486,14 @@ struct FilmPostProcessTests {
     @Test("Concurrent Metal GPU FilmSharpness and LocalLaplacian match CPU without races", .enabled(if: MetalEngine.shared != nil))
     func concurrentGpuStress() {
         let src = makeRichImage(width: 160, height: 128)
-        var cpuRef = src
-        FilmSharpness.apply(&cpuRef, amount: 0.67, isGrey: false, preferGPU: false)
-        LocalLaplacian.apply(&cpuRef, sliderStrength: 0.20, preferGPU: false)
+        let cpuRef: ImageU16 = {
+            var img = src
+            FilmSharpness.apply(&img, amount: 0.67, isGrey: false, preferGPU: false)
+            LocalLaplacian.apply(&img, sliderStrength: 0.20, preferGPU: false)
+            return img
+        }()
 
-        let lock = NSLock()
-        var worstDiff = 0
+        let worstDiffState = Mutex<Int>(0)
         DispatchQueue.concurrentPerform(iterations: 8) { _ in
             var img = src
             FilmSharpness.apply(&img, amount: 0.67, isGrey: false, preferGPU: true)
@@ -499,10 +502,9 @@ struct FilmPostProcessTests {
             for i in 0..<cpuRef.data.count {
                 localMax = max(localMax, abs(Int(img.data[i]) - Int(cpuRef.data[i])))
             }
-            lock.lock()
-            worstDiff = max(worstDiff, localMax)
-            lock.unlock()
+            worstDiffState.withLock { $0 = max($0, localMax) }
         }
+        let worstDiff = worstDiffState.withLock { $0 }
         #expect(worstDiff <= 6, "Concurrent GPU FilmSharpness+LocalLaplacian worstDiff=\(worstDiff)")
     }
 

@@ -1,7 +1,6 @@
 import Foundation
 import simd
 import PakonImageCore
-@_exported import PakonImageContracts
 
 extension AutoGrade {
     public struct FrameStats: Equatable, Sendable {

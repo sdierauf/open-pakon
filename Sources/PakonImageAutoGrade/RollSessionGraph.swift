@@ -1,5 +1,6 @@
 import Foundation
 import simd
+import Synchronization
 import PakonImageCore
 import PakonImageContracts
 
@@ -35,11 +36,10 @@ public enum RollSessionGraph {
 
     /// Optional injected feature-print distance provider (installed by `PakonImageVision`).
     public typealias FeatureDistanceProvider = @Sendable (Data, Data) -> Double?
-    private static let providerLock = NSLock()
-    private static var _featureDistanceProvider: FeatureDistanceProvider?
+    private static let providerState = Mutex<FeatureDistanceProvider?>(nil)
     public static var featureDistanceProvider: FeatureDistanceProvider? {
-        get { providerLock.lock(); defer { providerLock.unlock() }; return _featureDistanceProvider }
-        set { providerLock.lock(); _featureDistanceProvider = newValue; providerLock.unlock() }
+        get { providerState.withLock { $0 } }
+        set { providerState.withLock { $0 = newValue } }
     }
 
     @inline(__always) private static func zeroCenter(_ v: SIMD3<Double>) -> SIMD3<Double> { v - (v.x + v.y + v.z) / 3.0 }

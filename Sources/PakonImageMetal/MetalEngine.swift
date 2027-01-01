@@ -89,7 +89,7 @@ public final class MetalEngine: @unchecked Sendable {
     internal let frontierSharpCache = MetalResourceCache<MetalBytesCacheKey<UInt8>, FrontierSharpBuffers>(capacity: 16)
     internal let frontierStdtoneCache = MetalResourceCache<MetalBytesCacheKey<Float>, MTLBuffer>(capacity: 8)
 
-    private struct IcePoolState {
+    private struct IcePoolState: @unchecked Sendable {
         var pool: [IceScratch] = []
         var idleWorkItem: DispatchWorkItem?
     }
@@ -113,15 +113,25 @@ public final class MetalEngine: @unchecked Sendable {
         return UInt32((num / den) + 1)
     }
 
-    private static func contentDigest(_ bytes: UnsafeRawBufferPointer) -> UInt64 {
-        var h: UInt64 = 0xcbf29ce484222325
-        let prime: UInt64 = 0x100000001b3
+    public static let fnv1aOffsetBasis: UInt64 = 0xcbf29ce484222325
+    public static let fnv1aPrime: UInt64 = 0x100000001b3
+
+    /// Word-chunked 64-bit FNV-1a digest over raw bytes.
+    /// When `maxSampleWords` is non-nil, samples at most that many 8-byte words plus boundary bytes
+    /// for fast cache-key hashing of large LUT buffers; when `nil`, hashes all bytes.
+    public static func fnv1a64(
+        _ bytes: UnsafeRawBufferPointer,
+        seed: UInt64 = fnv1aOffsetBasis,
+        maxSampleWords: Int? = nil
+    ) -> UInt64 {
+        var h = seed
+        let prime = fnv1aPrime
         let count = bytes.count
         h ^= UInt64(bitPattern: Int64(count))
         h = h &* prime
         guard count > 0 else { return h }
         let wordCount = count / 8
-        let stride = max(1, wordCount / 512)
+        let stride = maxSampleWords.map { max(1, wordCount / max(1, $0)) } ?? 1
         var i = 0
         while i < wordCount {
             h ^= bytes.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self)
@@ -135,11 +145,17 @@ public final class MetalEngine: @unchecked Sendable {
                 h = h &* prime
             }
         }
-        h ^= UInt64(bytes[0])
-        h = h &* prime
-        h ^= UInt64(bytes[count - 1])
-        h = h &* prime
+        if maxSampleWords != nil {
+            h ^= UInt64(bytes[0])
+            h = h &* prime
+            h ^= UInt64(bytes[count - 1])
+            h = h &* prime
+        }
         return h
+    }
+
+    private static func contentDigest(_ bytes: UnsafeRawBufferPointer) -> UInt64 {
+        fnv1a64(bytes, maxSampleWords: 512)
     }
 
     internal static func bytesEqual<T: BitwiseCopyable>(_ a: [T], _ b: [T]) -> Bool {
@@ -153,7 +169,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public final class IceScratch {
+    public final class IceScratch: @unchecked Sendable {
         public let capacity: Int
         public let lvPL3: MTLBuffer    // float4 * cap (g, d0, d1, d2)
         public let wBuf: MTLBuffer     // float * cap

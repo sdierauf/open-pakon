@@ -476,23 +476,6 @@ public enum FrontierRender16 {
         return try finishStage(x10: x10, h: h, w: w, finish: prep.finish, mid: prep.chain.mid, params: p, workers: workers)
     }
 
-    private static func hashU64(_ bytes: UnsafeRawBufferPointer, seed: UInt64 = 0xcbf29ce484222325) -> UInt64 {
-        var h = seed
-        let prime: UInt64 = 0x100000001b3
-        h ^= UInt64(bitPattern: Int64(bytes.count))
-        h = h &* prime
-        let nWords = bytes.count / 8
-        for i in 0..<nWords {
-            h ^= bytes.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self)
-            h = h &* prime
-        }
-        for i in (nWords * 8)..<bytes.count {
-            h ^= UInt64(bytes[i])
-            h = h &* prime
-        }
-        return h
-    }
-
     private static func makeSharpDesc(level: Int64, tables t: FrontierSharp.Tables) throws -> MetalFrontierSharpDesc {
         let p = try FrontierSharp.paramFor(code: level, tables: t)
         @inline(__always)
@@ -530,9 +513,9 @@ public enum FrontierRender16 {
             for i in 0..<512 { gMed.append(Float(p[0x15b0 + c * 0x200 + i])) }
             for i in 0..<512 { gFin.append(Float(p[0x1bb0 + c * 0x200 + i])) }
         }
-        var key: UInt64 = 0xcbf29ce484222325 ^ UInt64(bitPattern: level)
-        key = key &* 0x100000001b3
-        key = p.withUnsafeBytes { hashU64($0, seed: key) }
+        var key: UInt64 = MetalEngine.fnv1aOffsetBasis ^ UInt64(bitPattern: level)
+        key = key &* MetalEngine.fnv1aPrime
+        key = p.withUnsafeBytes { MetalEngine.fnv1a64($0, seed: key) }
         return MetalFrontierSharpDesc(
             cacheKey: key,
             w9: w9,
@@ -605,7 +588,7 @@ public enum FrontierRender16 {
         var stFlat = [Float]()
         stFlat.reserveCapacity(3072)
         for c in 0..<3 { for v in prep.finish.stf[c] { stFlat.append(Float(v)) } }
-        let stKey = stFlat.withUnsafeBytes { hashU64($0, seed: p.smooth ? 0x1234_5678_9abc_def0 : 0x0fed_cba9_8765_4321) }
+        let stKey = stFlat.withUnsafeBytes { MetalEngine.fnv1a64($0, seed: p.smooth ? 0x1234_5678_9abc_def0 : 0x0fed_cba9_8765_4321) }
 
         let sharpDesc: MetalFrontierSharpDesc? = (p.sharp != 0 && h > 12 && w > 12)
             ? try makeSharpDesc(level: p.sharp, tables: p.sharpTabs)

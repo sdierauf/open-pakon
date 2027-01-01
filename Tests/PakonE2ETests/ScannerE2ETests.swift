@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import Testing
 import PakonCore
 import PakonCoreBase
@@ -723,21 +724,14 @@ struct ScannerE2ETests {
     @Test("Warm scanner with unknown serial never falls back to another unit's EEPROM archive or calibration cache")
     func warmScannerWithUnknownSerialRefusesFallbackArchive() async throws {
         final class CountingTransport: ScannerTransport, @unchecked Sendable {
-            let lock = NSLock()
-            private var _openWarmCalls = 0
-            var openWarmCalls: Int {
-                lock.lock()
-                defer { lock.unlock() }
-                return _openWarmCalls
-            }
+            private let _openWarmCalls = Atomic<Int>(0)
+            var openWarmCalls: Int { _openWarmCalls.load(ordering: .relaxed) }
 
             func listDevices() throws -> [DevInfo] {
                 [DevInfo(vid: 0x0F05, pid: 0xF135, bus: "1", address: 2, devClass: 0, version: 0)]
             }
             func openWarm() throws -> ScannerLinkHandle {
-                lock.lock()
-                _openWarmCalls += 1
-                lock.unlock()
+                _openWarmCalls.wrappingAdd(1, ordering: .relaxed)
                 throw ScanError.noDevice
             }
             func loadFirmwarePakfwFile(_ url: URL, log: @escaping (String) -> Void) throws {}
@@ -854,13 +848,7 @@ struct ScannerE2ETests {
         return (root, paths, transport, audio, app, eeprom, archiveDir)
     }
 
-    @Test("Mid-scan unplug fails cleanly, suppresses completion cue, and marks scanner disconnected")
-    func midScanUnplugTransitionsToDisconnected() async throws {
-        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 2)
-        let h = try await makeWarmF135PlusHarness(prefix: "pakon-e2e-unplug", filmRawData: rawData)
-        defer { try? FileManager.default.removeItem(at: h.root) }
-
-        let transport = h.transport
+    private nonisolated static func installMidScanUnplugHook(on transport: VirtualScannerTransport) {
         transport.setLinkFactory { cfg in
             let link = VirtualPakonLink(config: cfg)
             let chunkCount = AtomicFlag(false)
@@ -874,6 +862,66 @@ struct ScannerE2ETests {
             }
             return link
         }
+    }
+
+    private nonisolated static func installDeadUsbHandleHook(
+        on transport: VirtualScannerTransport,
+        deadHandle: AtomicFlag
+    ) {
+        transport.setLinkFactory { cfg in
+            let link = VirtualPakonLink(config: cfg)
+            link.setOnRecvImage { _, _ in
+                if deadHandle.value {
+                    throw ScanError.usb("simulated dead handle")
+                }
+                return nil
+            }
+            return link
+        }
+    }
+
+    private nonisolated static func makeLowTeardownFaults(lowAddr: UInt8) -> VirtualScannerFaults {
+        VirtualScannerFaults(commandFaults: [
+            VirtualCommandFault(error: ScanError.usb("LOW 0x92 teardown fault"), remaining: 1) { frame, _ in
+                frame.rawType == PacketType.command.rawValue
+                    && frame.addr == lowAddr
+                    && frame.data.count >= 3
+                    && frame.data[2] == 0x92
+            }
+        ])
+    }
+
+    private nonisolated static func installMidEjectUnplugHook(
+        on transport: VirtualScannerTransport,
+        lowAddr: UInt8
+    ) {
+        transport.setLinkFactory { cfg in
+            let link = VirtualPakonLink(config: cfg)
+            let polls = AtomicFlag(false)
+            link.injectCommandFault(error: ScanError.noDevice, remaining: 1) { frame, _ in
+                if frame.rawType == PacketType.read.rawValue
+                    && frame.addr == lowAddr
+                    && frame.data.count >= 3
+                    && frame.data[2] == 0x93
+                    && !polls.value
+                {
+                    polls.value = true
+                    transport.setDisconnected()
+                    return true
+                }
+                return false
+            }
+            return link
+        }
+    }
+
+    @Test("Mid-scan unplug fails cleanly, suppresses completion cue, and marks scanner disconnected")
+    func midScanUnplugTransitionsToDisconnected() async throws {
+        let rawData = SyntheticRawFactory.makeBase16IRRaw(frames: 2)
+        let h = try await makeWarmF135PlusHarness(prefix: "pakon-e2e-unplug", filmRawData: rawData)
+        defer { try? FileManager.default.removeItem(at: h.root) }
+
+        Self.installMidScanUnplugHook(on: h.transport)
 
         let dest = h.paths.defaultWorkDir.appendingPathComponent("unplug.raw")
         h.app.scanner.startScan(
@@ -907,16 +955,7 @@ struct ScannerE2ETests {
         defer { try? FileManager.default.removeItem(at: h.root) }
 
         let deadHandle = AtomicFlag(false)
-        h.transport.setLinkFactory { cfg in
-            let link = VirtualPakonLink(config: cfg)
-            link.setOnRecvImage { _, _ in
-                if deadHandle.value {
-                    throw ScanError.usb("simulated dead handle")
-                }
-                return nil
-            }
-            return link
-        }
+        Self.installDeadUsbHandleHook(on: h.transport, deadHandle: deadHandle)
 
         let dest = h.paths.defaultWorkDir.appendingPathComponent("strip-dead-usb.raw")
         h.app.scanner.startScan(
@@ -956,15 +995,7 @@ struct ScannerE2ETests {
 
         let lowAddr = BusAddress.picLPlus.rawValue
         let scnAddr = BusAddress.picMPlus.rawValue
-        let faults = VirtualScannerFaults(commandFaults: [
-            VirtualCommandFault(error: ScanError.usb("LOW 0x92 teardown fault"), remaining: 1) { frame, _ in
-                frame.rawType == PacketType.command.rawValue
-                    && frame.addr == lowAddr
-                    && frame.data.count >= 3
-                    && frame.data[2] == 0x92
-            }
-        ])
-        h.transport.setFaults(faults)
+        h.transport.setFaults(Self.makeLowTeardownFaults(lowAddr: lowAddr))
 
         let dest = h.paths.defaultWorkDir.appendingPathComponent("teardown-fail.raw")
         h.app.scanner.startScan(
@@ -1010,26 +1041,8 @@ struct ScannerE2ETests {
         )
         defer { try? FileManager.default.removeItem(at: h.root) }
 
-        let transport = h.transport
         let lowAddr = BusAddress.picLPlus.rawValue
-        transport.setLinkFactory { cfg in
-            let link = VirtualPakonLink(config: cfg)
-            let polls = AtomicFlag(false)
-            link.injectCommandFault(error: ScanError.noDevice, remaining: 1) { frame, _ in
-                if frame.rawType == PacketType.read.rawValue
-                    && frame.addr == lowAddr
-                    && frame.data.count >= 3
-                    && frame.data[2] == 0x93
-                    && !polls.value
-                {
-                    polls.value = true
-                    transport.setDisconnected()
-                    return true
-                }
-                return false
-            }
-            return link
-        }
+        Self.installMidEjectUnplugHook(on: h.transport, lowAddr: lowAddr)
 
         let started = Date()
         h.app.scanner.ejectFilm()

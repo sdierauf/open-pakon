@@ -8,6 +8,11 @@ import PakonImageFrontier
 
 
 public enum RollEngine {
+    private struct UncheckedBox<Value>: @unchecked Sendable {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
     public static func isFrontierAvailable(repoRoot: URL) -> Bool {
         FrontierAssets.isAvailable(repoRoot: repoRoot)
     }
@@ -306,7 +311,7 @@ public enum RollEngine {
         private let group = DispatchGroup()
         private let errorState = Mutex<Error?>(nil)
 
-        func run(_ work: @escaping () throws -> Void) {
+        func run(_ work: @escaping @Sendable () throws -> Void) {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { self.group.leave() }
@@ -411,9 +416,10 @@ public enum RollEngine {
             try Npy.writeRows3(ribbonFile, rgb, ranges: ranges)
         }
         if let ir = ir, let fj = flat, let irF = irFile, let noiseF = irNoiseFile {
+            let noise = ICE.irNoiseFactor(flat: fj, width: cols)
             writeTask.run {
                 try Npy.writeRows2(irF, ir, ranges: ranges)
-                try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
+                try Npy.writeF32(noiseF, noise)
             }
         }
         try writeTask.waitAndThrow()
@@ -542,9 +548,10 @@ public enum RollEngine {
                     try Npy.writeImageU16(ribbonFile, rgbSnapshot)
                 }
                 if let ir = irSnapshot, let fj = flatSnapshot, let irF = capturedIrFile, let noiseF = capturedNoiseFile {
+                    let noise = ICE.irNoiseFactor(flat: fj, width: cols)
                     writeTask.run {
                         try Npy.writePlaneU16(irF, ir)
-                        try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
+                        try Npy.writeF32(noiseF, noise)
                     }
                 }
                 materialization = .inMemory(rgbSnapshot, writeTask: writeTask)
@@ -964,38 +971,43 @@ public enum RollEngine {
             progress?(1, 1)
             return [shrunk]
         }
-        var out = [ImageU16?](repeating: nil, count: count)
-        let lock = NSLock()
-        var firstError: Error?
-        var done = 0
+        struct ShrinkState: @unchecked Sendable {
+            var out: [ImageU16?]
+            var firstError: Error?
+            var done = 0
+        }
+        let state = Mutex(ShrinkState(out: [ImageU16?](repeating: nil, count: count), firstError: nil))
+        let mappedBox = UncheckedBox(mapped)
+        let progressBox = UncheckedBox(progress)
         DispatchQueue.concurrentPerform(iterations: count) { i in
             ParallelContext.withOuterParallelism {
                 if cancel?.value == true {
-                    lock.lock()
-                    if firstError == nil { firstError = PakonImageError.cancelled }
-                    lock.unlock()
+                    state.withLock { s in
+                        if s.firstError == nil { s.firstError = PakonImageError.cancelled }
+                    }
                     return
                 }
                 let f = frames[i]
                 do {
-                    let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
+                    let shrunk = try mappedBox.value.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
                     if cancel?.value == true { throw PakonImageError.cancelled }
-                    lock.lock()
-                    out[i] = shrunk
-                    done += 1
-                    let cur = done
-                    lock.unlock()
-                    progress?(cur, count)
+                    let cur = state.withLock { s -> Int in
+                        s.out[i] = shrunk
+                        s.done += 1
+                        return s.done
+                    }
+                    progressBox.value?(cur, count)
                 } catch {
-                    lock.lock()
-                    if firstError == nil { firstError = error }
-                    lock.unlock()
+                    state.withLock { s in
+                        if s.firstError == nil { s.firstError = error }
+                    }
                 }
             }
         }
-        if let err = firstError { throw err }
+        let finalState = state.withLock { $0 }
+        if let err = finalState.firstError { throw err }
         if cancel?.value == true { throw PakonImageError.cancelled }
-        return out.map { $0 ?? ImageU16(rows: 0, cols: 0, channels: 3) }
+        return finalState.out.map { $0 ?? ImageU16(rows: 0, cols: 0, channels: 3) }
     }
 
     public static func previewer(
@@ -1244,9 +1256,7 @@ public enum RollEngine {
             ?? (floor(Date().timeIntervalSince1970) - Double(max(0, total - 1)))
         let baseDate = Date(timeIntervalSince1970: baseSeconds)
         let padWidth = max(2, String(total).count)
-        var results = [FrameFiles?](repeating: nil, count: total)
         let wantContact = req.formats.contains(.contact)
-        var contactThumbs = [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: wantContact ? total : 0)
         let maxFramePx = req.frames.lazy
             .map { Int64(max(0, $0.r1 - $0.r0)) * Int64(max(0, $0.c1 - $0.c0)) }
             .max() ?? Int64(2250 * 1500)
@@ -1267,15 +1277,28 @@ public enum RollEngine {
         let queueQoS: DispatchQoS = (thermalState == .serious || thermalState == .critical) ? .utility : .userInitiated
         let queue = DispatchQueue(label: "pakon.export", qos: queueQoS, attributes: .concurrent)
         let group = DispatchGroup()
-        let lock = NSLock()
-        var firstError: Error?
-        var finished = 0
+        struct ExportState: @unchecked Sendable {
+            var results: [FrameFiles?]
+            var contactThumbs: [(index: Int, image: CGImage, turnDeg: Int)?]
+            var firstError: Error?
+            var finished = 0
+        }
+        let exportState = Mutex(ExportState(
+            results: [FrameFiles?](repeating: nil, count: total),
+            contactThumbs: [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: wantContact ? total : 0),
+            firstError: nil
+        ))
+        let ribArrBox = UncheckedBox(ribArr)
+        let irArrBox = UncheckedBox(irArr)
+        let progressBox = UncheckedBox(progress)
+        let frozenInterframeDmin = interframeDmin
+        let frozenNlpNegMatrix = nlpNegMatrix
 
         for (i, crop) in req.frames.enumerated() {
             if cancel?.value == true {
-                lock.lock()
-                if firstError == nil { firstError = PakonImageError.cancelled }
-                lock.unlock()
+                exportState.withLock { s in
+                    if s.firstError == nil { s.firstError = PakonImageError.cancelled }
+                }
                 break
             }
             sem.wait()
@@ -1297,8 +1320,8 @@ public enum RollEngine {
                             fullOpt = cached
                         } else {
                             fullOpt = try extractCleanedCrop(
-                                ribbonArr: ribArr,
-                                irArr: irArr,
+                                ribbonArr: ribArrBox.value,
+                                irArr: irArrBox.value,
                                 irNoise: irNoise,
                                 dpi: dpi,
                                 crop: crop,
@@ -1368,14 +1391,14 @@ public enum RollEngine {
                     var rawOutURL: URL?
                     if needsRaw, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("raw/\(numStr).dng")
-                        try Output.writeLinearDng(url: url, raw: turnedRaw, base: interframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm, captureDate: frameDate)
+                        try Output.writeLinearDng(url: url, raw: turnedRaw, base: frozenInterframeDmin, c41: req.film == .c41, redScale: redScale, film: dxFilm, captureDate: frameDate)
                         rawOutURL = url
                     }
 
                     var nlpURL: URL?
                     if needsNlp, let turnedRaw = turnedRawOpt {
                         let url = req.outDir.appendingPathComponent("nlp/\(numStr).tif")
-                        try Output.writeNlpTiff16(url: url, raw: turnedRaw, negmat: nlpNegMatrix, base: interframeDmin, film: dxFilm, captureDate: frameDate)
+                        try Output.writeNlpTiff16(url: url, raw: turnedRaw, negmat: frozenNlpNegMatrix, base: frozenInterframeDmin, film: dxFilm, captureDate: frameDate)
                         nlpURL = url
                     }
 
@@ -1405,16 +1428,17 @@ public enum RollEngine {
                         planarURL: planarURL,
                         turnDeg: Int(crop.orient.sheetTurn)
                     )
-                    lock.lock()
-                    results[i] = ff
-                    if wantContact, let thumb = contactThumb {
-                        contactThumbs[i] = (index: i + 1, image: thumb, turnDeg: Int(crop.orient.sheetTurn))
+                    let (doneCount, frac) = exportState.withLock { s -> (Int, Double) in
+                        s.results[i] = ff
+                        if wantContact, let thumb = contactThumb {
+                            s.contactThumbs[i] = (index: i + 1, image: thumb, turnDeg: Int(crop.orient.sheetTurn))
+                        }
+                        s.finished += 1
+                        let done = s.finished
+                        let frac = 0.1 + 0.85 * Double(done) / Double(max(1, total))
+                        return (done, frac)
                     }
-                    finished += 1
-                    let doneCount = finished
-                    let frac = 0.1 + 0.85 * Double(doneCount) / Double(max(1, total))
-                    lock.unlock()
-                    progress?("Exported \(doneCount)/\(total)", frac)
+                    progressBox.value?("Exported \(doneCount)/\(total)", frac)
                 }
                 do {
                     try autoreleasepool {
@@ -1425,21 +1449,22 @@ public enum RollEngine {
                         }
                     }
                 } catch {
-                    lock.lock()
-                    if firstError == nil { firstError = error }
-                    lock.unlock()
+                    exportState.withLock { s in
+                        if s.firstError == nil { s.firstError = error }
+                    }
                 }
             }
         }
 
         group.wait()
-        if let err = firstError { throw err }
+        let finalExport = exportState.withLock { $0 }
+        if let err = finalExport.firstError { throw err }
 
-        let outFrames = results.compactMap { $0 }
+        let outFrames = finalExport.results.compactMap { $0 }
         if wantContact {
             if cancel?.value == true { throw PakonImageError.cancelled }
             let csURL = req.outDir.appendingPathComponent("contact_sheet.jpg")
-            let thumbs = contactThumbs.compactMap { $0 }
+            let thumbs = finalExport.contactThumbs.compactMap { $0 }
             _ = try Output.writeContactSheet(url: csURL, thumbnails: thumbs, header: req.contactHeader)
         }
         progress?("Done", 1.0)

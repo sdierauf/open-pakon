@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import ImageIO
+import Synchronization
 import Testing
 import PakonTestFixtures
 @testable import PakonImage
@@ -619,15 +620,13 @@ struct ImageTests {
             let tPrep = Date().timeIntervalSince(t0)
 
             let t1 = Date()
-            let lock = NSLock()
-            var countOk = 0
+            let countOkAtomic = Atomic<Int>(0)
             DispatchQueue.concurrentPerform(iterations: crops.count) { i in
                 if (try? prev.frameCGImage(index: i, size: "small", crop: crops[i])) != nil {
-                    lock.lock()
-                    countOk += 1
-                    lock.unlock()
+                    countOkAtomic.wrappingAdd(1, ordering: .relaxed)
                 }
             }
+            let countOk = countOkAtomic.load(ordering: .relaxed)
             let tRender = Date().timeIntervalSince(t1)
             print(String(format: "[BENCH] engine=%@ frames=%d/%d prepare=%.3fs renderAll36=%.3fs", engine.rawValue, countOk, crops.count, tPrep, tRender))
 
@@ -1409,10 +1408,7 @@ struct ImageTests {
     }
 
     @Test func liveStripOnUpdateCallbackAndNonDeadlock() throws {
-        final class CallbackState: @unchecked Sendable {
-            let lock = NSLock()
-            var events: [(callbackSeq: UInt64, stripSeq: UInt64, snapSeq: UInt64?, snapCols: Int?)] = []
-        }
+        let events = Mutex<[(callbackSeq: UInt64, stripSeq: UInt64, snapSeq: UInt64?, snapCols: Int?)]>([])
 
         let width = 2000
         let rowSamples = 8000
@@ -1424,16 +1420,13 @@ struct ImageTests {
             negMatrix: Colour.psi24NegMatrixDefault()
         )
         let strip = LiveStrip(config: cfg)
-        let state = CallbackState()
 
         strip.setOnUpdate { callbackSeq in
             // Re-entering strip.seq and strip.snapshotU8() inside the callback
             // must not deadlock (LiveStrip.lock is released before invocation).
             let observedSeq = strip.seq
             let snap = strip.snapshotU8()
-            state.lock.lock()
-            state.events.append((callbackSeq, observedSeq, snap?.seq, snap?.image.cols))
-            state.lock.unlock()
+            events.withLock { $0.append((callbackSeq, observedSeq, snap?.seq, snap?.image.cols)) }
         }
 
         func makeRows(count: Int) -> Data {
@@ -1458,9 +1451,7 @@ struct ImageTests {
         }
 
         func eventCount() -> Int {
-            state.lock.lock()
-            defer { state.lock.unlock() }
-            return state.events.count
+            events.withLock { $0.count }
         }
 
         // Prime marker lock and trilinear history (histCap = 17 for width = 2000).
@@ -1494,9 +1485,7 @@ struct ImageTests {
         // callback fires exactly once with the final seq and full 500px height.
         strip.push(makeRows(count: 80))
         #expect(strip.seq == 23)
-        state.lock.lock()
-        let burstEvents = state.events
-        state.lock.unlock()
+        let burstEvents = events.withLock { $0 }
         #expect(burstEvents.count == 1)
         let ev = try #require(burstEvents.first)
         #expect(ev.callbackSeq == 23)

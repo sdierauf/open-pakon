@@ -481,13 +481,13 @@ public final class FrontierRoll: @unchecked Sendable {
         let hasUo: Bool
     }
 
-    private struct CachedPostEntry {
+    private struct CachedPostEntry: @unchecked Sendable {
         let post: [Float]
         let metalBuf: MTLBuffer?
         let mid: [Double]?
     }
 
-    private struct RollCache {
+    private struct RollCache: @unchecked Sendable {
         var clsOff: [Double]?
         var faceRoll: FrontierFaceRoll?
         var ffByFaces: [Bool: FfAndHt] = [:]
@@ -1166,20 +1166,22 @@ public final class FrontierRoll: @unchecked Sendable {
             return try (0..<count).map(body)
         }
         let sem = DispatchSemaphore(value: maxConcurrent)
-        let slots = Mutex([Result<T, Error>?](repeating: nil, count: count))
+        let slots = Mutex([FrontierBanding.UncheckedBox<Result<T, Error>>?](repeating: nil, count: count))
         withoutActuallyEscaping(body) { escapingBody in
+            let boxedBody = FrontierBanding.UncheckedBox(escapingBody)
             DispatchQueue.concurrentPerform(iterations: count) { i in
                 sem.wait()
                 defer { sem.signal() }
                 let res: Result<T, Error>
                 do {
                     res = .success(try ParallelContext.withOuterParallelism {
-                        try escapingBody(i)
+                        try boxedBody.value(i)
                     })
                 } catch {
                     res = .failure(error)
                 }
-                slots.withLock { $0[i] = res }
+                let boxedRes = FrontierBanding.UncheckedBox(res)
+                slots.withLock { $0[i] = boxedRes }
             }
         }
         let finished = slots.withLock { $0 }
@@ -1189,7 +1191,7 @@ public final class FrontierRoll: @unchecked Sendable {
             guard let slot else {
                 throw FrontierError.runtimeError("runBounded: missing frame result")
             }
-            out.append(try slot.get())
+            out.append(try slot.value.get())
         }
         return out
     }

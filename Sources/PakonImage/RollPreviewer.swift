@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Synchronization
 import PakonProto
 import PakonSidecar
 
@@ -87,15 +88,22 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let variant: EngineCacheVariant
     }
 
-    private let lock = NSLock()
-    private let bigCache = ByteLruCache<BigCacheKey, (ImageU16, [Float]?)>(maxBytes: 128 * 1024 * 1024)
-    private let postNraCache = ByteLruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(maxBytes: 128 * 1024 * 1024)
-    private let postPfdCache = ByteLruCache<PostPfdKey, (rpd: [Float], rows: Int, cols: Int)>(maxBytes: 192 * 1024 * 1024)
-    private let psi24FieldCache = ByteLruCache<Psi24FieldKey, [Float]>(maxBytes: 96 * 1024 * 1024)
-    private let unorientedCache = ByteLruCache<UnorientedCacheKey, ImageU8>(maxBytes: 96 * 1024 * 1024)
-    private let iceCropCache = ByteLruCache<IceCacheKey, ImageU16>(maxBytes: 128 * 1024 * 1024)
-    private var mappedIrRibbon: NpyArray?
-    private var smallParts: [ImageU16] = []
+    private struct MappedNpyBox: @unchecked Sendable {
+        let array: NpyArray
+    }
+
+    private struct CacheState: @unchecked Sendable {
+        let bigCache = ByteLruCache<BigCacheKey, (ImageU16, [Float]?)>(maxBytes: 128 * 1024 * 1024)
+        let postNraCache = ByteLruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(maxBytes: 128 * 1024 * 1024)
+        let postPfdCache = ByteLruCache<PostPfdKey, (rpd: [Float], rows: Int, cols: Int)>(maxBytes: 192 * 1024 * 1024)
+        let psi24FieldCache = ByteLruCache<Psi24FieldKey, [Float]>(maxBytes: 96 * 1024 * 1024)
+        let unorientedCache = ByteLruCache<UnorientedCacheKey, ImageU8>(maxBytes: 96 * 1024 * 1024)
+        let iceCropCache = ByteLruCache<IceCacheKey, ImageU16>(maxBytes: 128 * 1024 * 1024)
+        var mappedIrRibbon: MappedNpyBox?
+    }
+
+    private let caches = Mutex(CacheState())
+    private let smallParts: [ImageU16]
     private let smallBoxes: [(Int, Int, Int, Int)]
 
     internal var cachedRenderer: RollRenderer { renderer }
@@ -108,9 +116,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             r1: crop.r1,
             c1: crop.c1
         )
-        lock.lock()
-        defer { lock.unlock() }
-        return iceCropCache.get(key)
+        return caches.withLock { $0.iceCropCache.get(key) }
     }
 
     init(
@@ -224,12 +230,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             icePreview: effectiveICE,
             variant: variant
         )
-        lock.lock()
-        if let cached = unorientedCache.get(u8Key) {
-            lock.unlock()
+        if let cached = caches.withLock({ $0.unorientedCache.get(u8Key) }) {
             return preOriented ? cached : crop.orient.applyU8(cached, baseK: baseK)
         }
-        lock.unlock()
 
         let unoriented: ImageU8
         switch variant {
@@ -303,9 +306,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             }
         }
 
-        lock.lock()
-        unorientedCache.put(u8Key, unoriented, cost: unoriented.data.count)
-        lock.unlock()
+        caches.withLock { $0.unorientedCache.put(u8Key, unoriented, cost: unoriented.data.count) }
         return preOriented ? unoriented : crop.orient.applyU8(unoriented, baseK: baseK)
     }
 
@@ -350,9 +351,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                     useICE: true,
                     colourLocked: colourLocked
                 )
-                lock.lock()
-                let cachedField = psi24FieldCache.get(fieldKey)
-                lock.unlock()
+                let cachedField = caches.withLock { $0.psi24FieldCache.get(fieldKey) }
                 let bf: [Float]?
                 if let hit = cachedField {
                     bf = hit
@@ -364,9 +363,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                         colourLocked: .explicit(colourLocked)
                     )
                     if let computed {
-                        lock.lock()
-                        psi24FieldCache.put(fieldKey, computed, cost: computed.count * MemoryLayout<Float>.stride)
-                        lock.unlock()
+                        caches.withLock {
+                            $0.psi24FieldCache.put(fieldKey, computed, cost: computed.count * MemoryLayout<Float>.stride)
+                        }
                     }
                     bf = computed
                 }
@@ -407,10 +406,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             useICE: effectiveICE,
             colourLocked: colourLocked
         )
-        lock.lock()
-        let cachedPfd = postPfdCache.get(pfdKey)
-        lock.unlock()
-        if let hit = cachedPfd {
+        if let hit = caches.withLock({ $0.postPfdCache.get(pfdKey) }) {
             return hit
         }
 
@@ -426,9 +422,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 isBig: isBig,
                 useICE: effectiveICE
             )
-            lock.lock()
-            let cachedBase = postNraCache.get(postKey)
-            lock.unlock()
+            let cachedBase = caches.withLock { $0.postNraCache.get(postKey) }
 
             let entry: (base: [UInt16], rows: Int, cols: Int)
             if let hit = cachedBase {
@@ -444,9 +438,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 let base = renderer.computePostNraBase(rgb: part)
                 entry = (base: base, rows: part.rows, cols: part.cols)
                 let cost = entry.base.count * MemoryLayout<UInt16>.stride
-                lock.lock()
-                postNraCache.put(postKey, entry, cost: cost)
-                lock.unlock()
+                caches.withLock { $0.postNraCache.put(postKey, entry, cost: cost) }
             }
             let rpd = renderer.computePostPfdBase(
                 frameIndex: i,
@@ -472,9 +464,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             pfdEntry = (rpd: rpd, rows: part.rows, cols: part.cols)
         }
         let pfdCost = pfdEntry.rpd.count * MemoryLayout<Float>.stride
-        lock.lock()
-        postPfdCache.put(pfdKey, pfdEntry, cost: pfdCost)
-        lock.unlock()
+        caches.withLock { $0.postPfdCache.put(pfdKey, pfdEntry, cost: pfdCost) }
         return pfdEntry
     }
 
@@ -504,18 +494,16 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
 
     private func getIrRibbon() throws -> NpyArray? {
         guard let url = irRibbonURL else { return nil }
-        lock.lock()
-        if let cached = mappedIrRibbon {
-            lock.unlock()
-            return cached
+        if let cached = caches.withLock({ $0.mappedIrRibbon }) {
+            return cached.array
         }
-        lock.unlock()
-        let mapped = try Npy.mapRead(url)
-        lock.lock()
-        if mappedIrRibbon == nil { mappedIrRibbon = mapped }
-        let res = mappedIrRibbon
-        lock.unlock()
-        return res
+        let mapped = MappedNpyBox(array: try Npy.mapRead(url))
+        return caches.withLock { state -> MappedNpyBox? in
+            if state.mappedIrRibbon == nil {
+                state.mappedIrRibbon = mapped
+            }
+            return state.mappedIrRibbon
+        }?.array
     }
 
     private func loadCleanedFullCrop(index i: Int, crop: FrameCrop) throws -> ImageU16 {
@@ -526,12 +514,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             r1: crop.r1,
             c1: crop.c1
         )
-        lock.lock()
-        if let cached = iceCropCache.get(key) {
-            lock.unlock()
+        if let cached = caches.withLock({ $0.iceCropCache.get(key) }) {
             return cached
         }
-        lock.unlock()
 
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
         let irArr = try getIrRibbon()
@@ -546,9 +531,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             isSlide: film == .slide
         )
         let iceCost = cleaned.data.count * MemoryLayout<UInt16>.stride
-        lock.lock()
-        iceCropCache.put(key, cleaned, cost: iceCost)
-        lock.unlock()
+        caches.withLock { $0.iceCropCache.put(key, cleaned, cost: iceCost) }
         return cleaned
     }
 
@@ -572,12 +555,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             c1: crop.c1,
             colourLocked: colourLocked
         )
-        lock.lock()
-        if let cached = bigCache.get(key) {
-            lock.unlock()
+        if let cached = caches.withLock({ $0.bigCache.get(key) }) {
             return (cached.0, cached.1)
         }
-        lock.unlock()
 
         // Interactive previews skip dust removal (ICE runs at full resolution during export).
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
@@ -586,9 +566,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             ? renderer.field(frameIndex: i, part: resized, adj: nil, colourLocked: .explicit(colourLocked))
             : nil
         let bigCost = resized.data.count * MemoryLayout<UInt16>.stride + (baseF?.count ?? 0) * MemoryLayout<Float>.stride
-        lock.lock()
-        bigCache.put(key, (resized, baseF), cost: bigCost)
-        lock.unlock()
+        caches.withLock { $0.bigCache.put(key, (resized, baseF), cost: bigCost) }
         return (resized, baseF)
     }
 }

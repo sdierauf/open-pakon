@@ -2,6 +2,7 @@ import Foundation
 import Accelerate
 import CoreGraphics
 import ImageIO
+import Synchronization
 import UniformTypeIdentifiers
 import PakonImageCore
 
@@ -984,8 +985,7 @@ extension Output {
         let innerH = h - 2 * dy
         let innerW = w - 2 * dx
         guard innerH > 0, innerW > 0 else { return }
-        var partials: [[UInt64]] = []
-        let lock = NSLock()
+        let partialsState = Mutex<[[UInt64]]>([])
         plane.data.withUnsafeBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return }
             parallelRowRanges(innerH) { relRange in
@@ -1001,11 +1001,10 @@ extension Output {
                         }
                     }
                 }
-                lock.lock()
-                partials.append(local)
-                lock.unlock()
+                partialsState.withLock { $0.append(local) }
             }
         }
+        var partials = partialsState.withLock { $0 }
         guard !partials.isEmpty else { return }
         var hist = partials.removeFirst()
         for p in partials {
@@ -1045,8 +1044,7 @@ extension Output {
         let innerW = w - 2 * dx
         guard innerH > 0, innerW > 0 else { return }
         let rowLen = w * ch
-        var partials: [[UInt64]] = []
-        let lock = NSLock()
+        let partialsState = Mutex<[[UInt64]]>([])
         rgb.data.withUnsafeBufferPointer { buf in
             guard let ptr = buf.baseAddress else { return }
             parallelRowRanges(innerH) { relRange in
@@ -1062,11 +1060,10 @@ extension Output {
                         }
                     }
                 }
-                lock.lock()
-                partials.append(local)
-                lock.unlock()
+                partialsState.withLock { $0.append(local) }
             }
         }
+        var partials = partialsState.withLock { $0 }
         guard !partials.isEmpty else { return }
         var hist = partials.removeFirst()
         for p in partials {
