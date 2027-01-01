@@ -15,6 +15,7 @@ private final class HomeLocalState: ObservableObject {
 
 public struct HomeView: View {
     @Environment(\.brutalPalette) private var palette
+    @Environment(\.confirmationDialogs) private var confirmationDialogs
     @ObservedObject var app: AppState
     @ObservedObject private var scanner: ScannerManager
     @ObservedObject private var roll: RollManager
@@ -26,22 +27,6 @@ public struct HomeView: View {
         self._scanner = ObservedObject(wrappedValue: app.scanner)
         self._roll = ObservedObject(wrappedValue: app.roll)
         self._export = ObservedObject(wrappedValue: app.roll.export)
-    }
-
-    private var scannerDotColor: Color {
-        switch scanner.presence {
-        case .disconnected: return palette.tab
-        case .cold: return palette.warn
-        case .warm(_, _, _, _, let foreign): return foreign ? palette.warn : palette.ok
-        }
-    }
-
-    private var activeRollFilmBadge: String {
-        switch roll.film {
-        case .c41: return "C-41"
-        case .bw, .bwc41: return "B&W"
-        case .slide: return "Slide"
-        }
     }
 
     private var activeRollDXName: String? {
@@ -70,7 +55,10 @@ public struct HomeView: View {
                         Spacer(minLength: 0)
                         HStack(spacing: 10) {
                             BrutalButton("Open Roll or Folder…", kind: .primary) {
-                                guard confirmCancelExportIfNeeded(targetName: "another roll") else { return }
+                                guard confirmationDialogs.confirmCancelExportIfNeeded(
+                                    isExporting: app.roll.export.isExporting,
+                                    targetName: "another roll"
+                                ) else { return }
                                 OpenRollPanel.openRollOrFolder(app: app)
                             }
                             BrutalButton("Planar Folder…", kind: .ghost) {
@@ -80,10 +68,10 @@ public struct HomeView: View {
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
 
-                    BrutalCard(scannerCardTitle) {
+                    BrutalCard(scanner.presence.cardTitle) {
                         HStack(spacing: 8) {
                             StatusDot(
-                                color: scannerDotColor,
+                                color: scanner.presence.dotColor(in: palette),
                                 pulsing: scanner.hasActiveHardwareOperation
                             )
                             Text(scanner.presence.label)
@@ -96,10 +84,10 @@ public struct HomeView: View {
                             .lineLimit(2)
                         Spacer(minLength: 0)
                         HStack(spacing: 8) {
-                            if needsFirmwareAction {
+                            if scanner.presence.needsFirmwareAction {
                                 BrutalButton("Load Firmware", kind: .primary) { app.space = .scan }
                             }
-                            BrutalButton("Go to Scan", kind: needsFirmwareAction ? .normal : .normal) { app.space = .scan }
+                            BrutalButton("Go to Scan", kind: .normal) { app.space = .scan }
                             BrutalButton("Settings", kind: .ghost) { app.space = .settings }
                         }
                     }
@@ -129,7 +117,10 @@ public struct HomeView: View {
                                     RecentScanRow(
                                         item: item,
                                         onOpen: {
-                                            guard confirmCancelExportIfNeeded(targetName: item.name) else { return }
+                                            guard confirmationDialogs.confirmCancelExportIfNeeded(
+                                                isExporting: app.roll.export.isExporting,
+                                                targetName: item.name
+                                            ) else { return }
                                             if item.isPlanarFolder {
                                                 app.openPlanarAndProcess(item.url)
                                             } else {
@@ -244,24 +235,22 @@ public struct HomeView: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(app.workDirExists ? palette.border : palette.warn, lineWidth: BrutalTheme.borderWidth)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
-                .offset(x: 2, y: 2)
-        )
+        .brutalChrome(border: app.workDirExists ? palette.border : palette.warn, shadowOffset: 2)
     }
 
     private var missingWorkDirBanner: some View {
-        HStack(spacing: 12) {
+        BrutalBanner(
+            tone: .warning,
+            style: .boxed(shadowOffset: 2),
+            fill: palette.surface2,
+            horizontalPadding: 14,
+            verticalPadding: 10,
+            spacing: 12
+        ) {
             Image(systemName: "exclamationmark.triangle.fill")
                 .font(.system(size: 14, weight: .bold))
                 .foregroundColor(palette.warn)
-
+        } content: {
             VStack(alignment: .leading, spacing: 2) {
                 Text("WORK FOLDER UNAVAILABLE")
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -273,9 +262,7 @@ public struct HomeView: View {
                     .lineLimit(2)
                     .truncationMode(.middle)
             }
-
-            Spacer(minLength: 8)
-
+        } trailing: {
             HStack(spacing: 8) {
                 BrutalButton("Change Folder…", kind: .primary) {
                     pickWorkDir()
@@ -285,35 +272,7 @@ public struct HomeView: View {
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface2)
-        .overlay(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.warn, lineWidth: BrutalTheme.borderWidth)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
-                .offset(x: 2, y: 2)
-        )
-    }
-
-    private var scannerCardTitle: String {
-        switch scanner.presence {
-        case .disconnected: return "Scanner · Disconnected"
-        case .cold: return "Scanner · Bootloader"
-        case .warm(_, _, _, _, let foreign): return foreign ? "Scanner · Foreign Firmware" : "Scanner · Ready"
-        }
-    }
-
-    private var needsFirmwareAction: Bool {
-        switch scanner.presence {
-        case .cold: return true
-        case .warm(_, _, _, _, let foreign): return foreign
-        case .disconnected: return false
-        }
     }
 
     private var customExportDirLabel: String? {
@@ -360,7 +319,7 @@ public struct HomeView: View {
 
                             if roll.meta != nil {
                                 HStack(spacing: 6) {
-                                    BrutalPill(activeRollFilmBadge, fill: palette.accent, foreground: palette.accentInk)
+                                    BrutalPill(roll.film.shortBadge, fill: palette.accent, foreground: palette.accentInk)
                                     if let dxName = activeRollDXName {
                                         BrutalPill(dxName, fill: palette.paper)
                                     }
@@ -416,29 +375,9 @@ public struct HomeView: View {
                 .padding(14)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(palette.surface)
             .clipShape(RoundedRectangle(cornerRadius: BrutalTheme.radius))
-            .overlay(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(palette.border, lineWidth: 2)
-            )
-            .background(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(palette.shadow)
-                    .offset(x: 3, y: 3)
-            )
+            .brutalChrome()
         }
-    }
-
-    private func confirmCancelExportIfNeeded(targetName: String) -> Bool {
-        guard app.roll.export.isExporting else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Cancel Active Export?"
-        alert.informativeText = "An export is currently running. Opening \(targetName) will cancel it."
-        alert.addButton(withTitle: "Cancel Export & Open")
-        alert.addButton(withTitle: "Keep Exporting")
-        return alert.runModal() == .alertFirstButtonReturn
     }
 
     private func pickWorkDir() {
@@ -449,7 +388,10 @@ public struct HomeView: View {
     }
 
     private func pickPlanarFolder() {
-        guard confirmCancelExportIfNeeded(targetName: "a planar folder") else { return }
+        guard confirmationDialogs.confirmCancelExportIfNeeded(
+            isExporting: app.roll.export.isExporting,
+            targetName: "a planar folder"
+        ) else { return }
         OpenRollPanel.openPlanarFolder(app: app)
     }
 }
@@ -515,6 +457,7 @@ public enum OpenRollPanel {
     }
 }
 
+@MainActor
 private enum HomeFormatting {
     static let relativeDateFormatter: RelativeDateTimeFormatter = {
         let fmt = RelativeDateTimeFormatter()
@@ -535,6 +478,7 @@ private enum HomeFormatting {
     }
 }
 
+@MainActor
 private final class RowHoverState: ObservableObject {
     @Published var isHovered = false
 }

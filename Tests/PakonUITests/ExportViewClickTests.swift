@@ -391,13 +391,17 @@ struct ExportViewClickTests {
         let sentinelBytes = Data("sentinel-prior-export".utf8)
         try sentinelBytes.write(to: sentinelURL)
 
-        var nextChoice: ExportOverwriteChoice = .cancel
-        var promptCount = 0
+        @MainActor
+        final class PromptHarness {
+            var nextChoice: ExportOverwriteChoice = .cancel
+            var promptCount = 0
+        }
+        let harness = PromptHarness()
 
         let (window, hosting) = await Self.hostView(
             ExportView(app: app, confirmOverwrite: { _ in
-                promptCount += 1
-                return nextChoice
+                harness.promptCount += 1
+                return harness.nextChoice
             })
             .environment(\.brutalPalette, BrutalTheme.palette(for: .kodak)),
             size: CGSize(width: 1280, height: 820)
@@ -405,17 +409,17 @@ struct ExportViewClickTests {
         defer { window.orderOut(nil) }
 
         // 1. Cancel: preserves sentinel bytes and does not start export
-        nextChoice = .cancel
+        harness.nextChoice = .cancel
         let btn1 = try #require(Self.findButtonView(in: hosting, identifier: "export-cta-button"))
         let r1 = btn1.convert(btn1.bounds, to: nil)
         await Self.sendClick(windowPoint: NSPoint(x: r1.midX, y: r1.midY), in: window)
         await TestWindowCapture.pumpRunLoop(seconds: 0.2)
-        #expect(promptCount == 1)
+        #expect(harness.promptCount == 1)
         #expect(!app.roll.export.isExporting)
         #expect(try Data(contentsOf: sentinelURL) == sentinelBytes)
 
         // 2. Save as New: preserves original 000004 sentinel and writes to 000004-2
-        nextChoice = .saveAsNew
+        harness.nextChoice = .saveAsNew
         let btn2 = try #require(Self.findButtonView(in: hosting, identifier: "export-cta-button"))
         let r2 = btn2.convert(btn2.bounds, to: nil)
         await Self.sendClick(windowPoint: NSPoint(x: r2.midX, y: r2.midY), in: window)
@@ -423,19 +427,19 @@ struct ExportViewClickTests {
         let savedNew = await TestWindowCapture.waitUntil(timeout: 15.0) {
             !app.roll.export.isExporting && FileManager.default.fileExists(atPath: saveAsNewDir.appendingPathComponent("jpeg/frame_01.jpg").path)
         }
-        #expect(promptCount == 2)
+        #expect(harness.promptCount == 2)
         #expect(savedNew)
         #expect(try Data(contentsOf: sentinelURL) == sentinelBytes)
 
         // 3. Overwrite: replaces sentinel in place inside 000004
-        nextChoice = .overwrite
+        harness.nextChoice = .overwrite
         let btn3 = try #require(Self.findButtonView(in: hosting, identifier: "export-cta-button"))
         let r3 = btn3.convert(btn3.bounds, to: nil)
         await Self.sendClick(windowPoint: NSPoint(x: r3.midX, y: r3.midY), in: window)
         let overwritten = await TestWindowCapture.waitUntil(timeout: 15.0) {
             !app.roll.export.isExporting && ((try? Data(contentsOf: sentinelURL)) != sentinelBytes)
         }
-        #expect(promptCount == 3)
+        #expect(harness.promptCount == 3)
         #expect(overwritten)
         #expect(app.roll.export.lastExportError == nil)
     }

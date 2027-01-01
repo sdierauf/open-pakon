@@ -6,28 +6,6 @@ import PakonProto
 import PakonImage
 import PakonUITheme
 
-final class LocalKeyMonitor {
-    var monitor: Any?
-
-    var isActive: Bool { monitor != nil }
-
-    func start(matching mask: NSEvent.EventTypeMask, handler: @escaping (NSEvent) -> NSEvent?) {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: mask, handler: handler)
-    }
-
-    func stop() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
-        }
-    }
-
-    deinit {
-        stop()
-    }
-}
-
 enum FramesZoom {
     static let minScale: CGFloat = 0.5
     static let maxScale: CGFloat = 4.0
@@ -86,7 +64,6 @@ final class FramesLocalState: ObservableObject {
         persistDebounceItem?.cancel()
         persistDebounceItem = nil
     }
-    let keyMonitor = LocalKeyMonitor()
 }
 
 enum FrameDragKind {
@@ -102,6 +79,7 @@ struct StripAnchorItem: Identifiable {
 
 public struct FramesView: View {
     @Environment(\.brutalPalette) var palette
+    @Environment(\.confirmationDialogs) private var confirmationDialogs
     let app: AppState
     @ObservedObject var roll: RollManager
     @ObservedObject var export: RollExportStore
@@ -136,41 +114,28 @@ public struct FramesView: View {
             toolbar
             BrutalDivider(thickness: 1.5)
             if let err = roll.lastError, !err.isEmpty, roll.previewStripImage != nil {
-                HStack(spacing: 10) {
+                BrutalBanner(tone: .error, style: .edgeBar, horizontalPadding: 16, verticalPadding: 7) {
                     Image(systemName: "exclamationmark.octagon.fill")
                         .font(.system(size: 12, weight: .bold))
                         .foregroundColor(palette.dangerText)
+                } content: {
                     Text(err)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(palette.dangerText)
                         .lineLimit(2)
-                    Spacer(minLength: 8)
-                    Button {
+                } trailing: {
+                    BrutalDismissButton(accessibilityLabel: "Dismiss error", helpText: "Dismiss error") {
                         roll.clearLastError()
-                    } label: {
-                        Image(systemName: "xmark")
-                            .font(.system(size: 10, weight: .black))
-                            .foregroundColor(palette.ink)
-                            .frame(width: 20, height: 20)
-                            .background(palette.surface2)
-                            .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Dismiss error")
-                    .help("Dismiss error")
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 7)
-                .background(palette.surface)
-                .overlay(Rectangle().frame(height: 1.5).foregroundColor(palette.danger), alignment: .bottom)
             }
             stripWorkspace
             BrutalDivider(thickness: 1.5)
             footerBar
         }
         .background(palette.paper)
-        .onAppear {
-            installKeyMonitor()
+        .localKeyDownMonitor { event in
+            FramesKeyRouter.handle(event, app: app, roll: roll, local: local)
         }
         .onChange(of: roll.isBusy) { _, busy in
             if busy {
@@ -183,7 +148,6 @@ public struct FramesView: View {
             }
         }
         .onDisappear {
-            removeKeyMonitor()
             local.clearPendingNudge()
             local.clearStripTileCache()
             NSCursor.arrow.set()
@@ -220,9 +184,8 @@ public struct FramesView: View {
                         }
                     }
                     if let m = meta {
-                        let filmText = roll.film == .bwc41 ? "B&W (C-41)" : (roll.film == .bw ? "Silver B&W" : (roll.film == .c41 ? "C-41" : "Slide"))
                         let fmtText = roll.format == .pano ? "Panorama" : (roll.format == .half ? "Half" : "Full")
-                        Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(filmText) · \(fmtText)")
+                        Text("\(String(m.rows)) × \(String(m.cols)) ribbon px · \(roll.film.detailedLabel) · \(fmtText)")
                             .font(.system(size: 11, design: .monospaced))
                             .foregroundColor(palette.muted)
                             .lineLimit(1)
@@ -305,10 +268,10 @@ public struct FramesView: View {
                         .fixedSize()
                     BrutalSegmentedControl(
                         options: [
-                            (FilmKind.c41, "C-41"),
+                            (FilmKind.c41, FilmKind.c41.shortBadge),
                             (FilmKind.bw, "Silver B&W"),
                             (FilmKind.bwc41, "C-41 B&W"),
-                            (FilmKind.slide, "Slide")
+                            (FilmKind.slide, FilmKind.slide.shortBadge)
                         ],
                         selection: Binding(
                             get: { roll.film },
@@ -482,31 +445,11 @@ public struct FramesView: View {
 
     func confirmDestructiveReframe(title: String, detail: String) -> Bool {
         guard hasNonDefaultGradesOrDirtyCrops else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = title
-        alert.informativeText = detail
-        alert.addButton(withTitle: "Continue")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        return confirmationDialogs.confirm(.destructiveReframe(title: title, detail: detail))
     }
 
     func pickAndOpenPlanar() {
         OpenRollPanel.openPlanarFolder(app: app)
-    }
-
-    func installKeyMonitor() {
-        let appRef = app
-        let rollRef = roll
-        let localRef = local
-        local.keyMonitor.start(matching: .keyDown) { [weak appRef, weak rollRef, weak localRef] event in
-            guard let appRef, let rollRef, let localRef else { return event }
-            return FramesKeyRouter.handle(event, app: appRef, roll: rollRef, local: localRef)
-        }
-    }
-
-    func removeKeyMonitor() {
-        local.keyMonitor.stop()
     }
 }
 

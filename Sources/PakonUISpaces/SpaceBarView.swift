@@ -19,14 +19,6 @@ public struct SpaceBarView: View {
         self._state = ObservedObject(wrappedValue: app.spaceBarState)
     }
 
-    private var scannerDotColor: Color {
-        switch state.scannerPresence {
-        case .disconnected: return palette.tab
-        case .cold: return palette.warn
-        case .warm(_, _, _, _, let foreign): return foreign ? palette.warn : palette.ok
-        }
-    }
-
     private func disabledTooltip(for sp: AppSpace) -> String? {
         guard !state.isSpaceAvailable(sp) else { return nil }
         switch sp {
@@ -49,7 +41,7 @@ public struct SpaceBarView: View {
                 local.showScannerPopover.toggle()
             } label: {
                 HStack(spacing: 6) {
-                    StatusDot(color: scannerDotColor, pulsing: state.scannerBusy)
+                    StatusDot(color: state.scannerPresence.dotColor(in: palette), pulsing: state.scannerBusy)
                     Text(state.scannerPresence.label)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
                         .foregroundColor(local.showScannerPopover ? palette.accentInk : palette.ink)
@@ -103,15 +95,12 @@ public struct SpaceBarView: View {
                         .foregroundColor(active ? palette.accentInk : (enabled ? palette.ink : palette.muted))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 6)
-                        .background(active ? palette.accent : (enabled ? palette.surface : palette.paper))
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 3)
-                                .stroke(enabled ? palette.border : palette.tab, lineWidth: 2)
-                        )
-                        .background(
-                            RoundedRectangle(cornerRadius: 3)
-                                .fill(active ? palette.shadow : Color.clear)
-                                .offset(x: 2, y: 2)
+                        .brutalChrome(
+                            fill: active ? palette.accent : (enabled ? palette.surface : palette.paper),
+                            border: enabled ? palette.border : palette.tab,
+                            borderWidth: 2,
+                            cornerRadius: 3,
+                            shadowOffset: active ? 2 : 0
                         )
                         .contentShape(Rectangle())
                     }
@@ -175,37 +164,6 @@ private struct ScannerPopoverContent: View {
         self._scanner = ObservedObject(wrappedValue: app.scanner)
     }
 
-    private var dotColor: Color {
-        switch scanner.presence {
-        case .disconnected: return palette.tab
-        case .cold: return palette.warn
-        case .warm(_, _, _, _, let foreign): return foreign ? palette.warn : palette.ok
-        }
-    }
-
-    private var modelText: String {
-        switch scanner.presence {
-        case .disconnected:
-            return "None"
-        case .cold:
-            return "Cold bootloader"
-        case .warm(_, _, let model, _, let foreign):
-            let name = model?.name ?? "Pakon"
-            return foreign ? "\(name) (Foreign FW)" : name
-        }
-    }
-
-    private var serialText: String {
-        switch scanner.presence {
-        case .disconnected:
-            return "—"
-        case .cold:
-            return "Pending firmware"
-        case .warm(_, _, _, let serial, _):
-            return serial.map { "#\($0)" } ?? "Unknown"
-        }
-    }
-
     private var eepromStatus: (text: String, color: Color) {
         if case .warm(_, _, _, let serial?, _) = scanner.presence {
             if app.eepromSummaries.contains(where: { $0.decodable && $0.serial == serial }) {
@@ -223,7 +181,7 @@ private struct ScannerPopoverContent: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                StatusDot(color: dotColor, pulsing: scanner.hasActiveHardwareOperation)
+                StatusDot(color: scanner.presence.dotColor(in: palette), pulsing: scanner.hasActiveHardwareOperation)
                 Text(scanner.presence.label)
                     .font(.system(size: 12, weight: .bold, design: .monospaced))
                     .foregroundColor(palette.ink)
@@ -231,8 +189,8 @@ private struct ScannerPopoverContent: View {
             }
 
             VStack(alignment: .leading, spacing: 5) {
-                popoverRow("MODEL", value: modelText, valueColor: palette.ink)
-                popoverRow("SERIAL", value: serialText, valueColor: palette.ink)
+                popoverRow("MODEL", value: scanner.presence.modelDisplay, valueColor: palette.ink)
+                popoverRow("SERIAL", value: scanner.presence.serialDisplay, valueColor: palette.ink)
                 popoverRow("EEPROM", value: eepromStatus.text, valueColor: eepromStatus.color)
             }
             .padding(8)
@@ -248,7 +206,7 @@ private struct ScannerPopoverContent: View {
                 BrutalButton("Rescan USB", kind: .normal, disabled: scanner.hasActiveHardwareOperation) {
                     scanner.refreshDevices(verbose: true)
                 }
-                if needsScanAction {
+                if scanner.presence.needsFirmwareAction {
                     BrutalButton("Go to Scan", kind: .primary) {
                         app.space = .scan
                     }
@@ -261,14 +219,6 @@ private struct ScannerPopoverContent: View {
         .background(palette.paper)
         .foregroundColor(palette.ink)
         .preferredColorScheme(palette.isDark ? .dark : .light)
-    }
-
-    private var needsScanAction: Bool {
-        switch scanner.presence {
-        case .cold: return true
-        case .warm(_, _, _, _, let foreign): return foreign
-        case .disconnected: return false
-        }
     }
 
     private func popoverRow(_ key: String, value: String, valueColor: Color) -> some View {

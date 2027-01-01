@@ -137,20 +137,15 @@ private struct ThemeSwatchCard: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(isActive ? palette.surface : (hover.isHovered ? palette.surface : palette.surface2))
+            .brutalChrome(
+                fill: isActive ? palette.surface : (hover.isHovered ? palette.surface : palette.surface2),
+                borderWidth: isActive ? 2 : 1.5,
+                shadowOffset: isActive ? 3 : 2
+            )
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
                     .inset(by: 1.5)
                     .stroke(isActive ? palette.accent : Color.clear, lineWidth: 2.5)
-            )
-            .overlay(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(palette.border, lineWidth: isActive ? 2 : 1.5)
-            )
-            .background(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(palette.shadow)
-                    .offset(x: isActive ? 3 : 2, y: isActive ? 3 : 2)
             )
             .contentShape(Rectangle())
         }
@@ -163,6 +158,7 @@ private struct ThemeSwatchCard: View {
 
 public struct SettingsView: View {
     @Environment(\.brutalPalette) private var palette
+    @Environment(\.confirmationDialogs) private var confirmationDialogs
     @ObservedObject var app: AppState
     @ObservedObject var autoGrade: AutoGradeStore
     @StateObject private var local = SettingsLocalState()
@@ -326,13 +322,7 @@ public struct SettingsView: View {
                         }
                         Spacer()
                         BrutalButton("Clear Cache", kind: .danger, disabled: app.calCacheBytes == 0) {
-                            let alert = NSAlert()
-                            alert.alertStyle = .warning
-                            alert.messageText = "Clear Calibration Cache?"
-                            alert.informativeText = "Deletes \(sizeStr) of cached lamp/channel calibration files. Your scanner EEPROM backups will be preserved; the next scan will recalibrate."
-                            alert.addButton(withTitle: "Clear Cache")
-                            alert.addButton(withTitle: "Cancel")
-                            if alert.runModal() == .alertFirstButtonReturn {
+                            if confirmationDialogs.confirm(.clearCalibrationCache(sizeDescription: sizeStr)) {
                                 app.clearCalCacheAsync()
                             }
                         }
@@ -508,13 +498,7 @@ public struct SettingsView: View {
                     if taste.totalSamples > 0 || !taste.stocks.isEmpty {
                         tasteStatBadge("\(taste.totalSamples) sample\(taste.totalSamples == 1 ? "" : "s") · \(taste.stocks.count) stock\(taste.stocks.count == 1 ? "" : "s")")
                         BrutalButton("Reset Taste", kind: .danger) {
-                            let alert = NSAlert()
-                            alert.alertStyle = .warning
-                            alert.messageText = "Reset Learned Lab Taste?"
-                            alert.informativeText = "Permanently deletes \(taste.totalSamples) learned sample\(taste.totalSamples == 1 ? "" : "s") across \(taste.stocks.count) film stock\(taste.stocks.count == 1 ? "" : "s"). This cannot be undone."
-                            alert.addButton(withTitle: "Reset Taste")
-                            alert.addButton(withTitle: "Cancel")
-                            if alert.runModal() == .alertFirstButtonReturn {
+                            if confirmationDialogs.confirm(.resetLearnedTaste(samples: taste.totalSamples, stocks: taste.stocks.count)) {
                                 app.roll.resetLearnedTasteProfile()
                             }
                         }
@@ -675,11 +659,11 @@ public struct SettingsView: View {
 
     private func reloadFirmwareHistory() {
         let store = app.settingsStore
-        DispatchQueue.global(qos: .utility).async {
-            let history = store.loadFirmwareHistory()
-            Task { @MainActor in
-                local.firmwareHistory = history
-            }
+        Task {
+            let history = await Task.detached(priority: .utility) {
+                store.loadFirmwareHistory()
+            }.value
+            local.firmwareHistory = history
         }
     }
 

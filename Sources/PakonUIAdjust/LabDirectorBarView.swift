@@ -123,25 +123,16 @@ public struct LabDirectorBarView: View {
                     .help("Toggle Before / After Lab Director (\(AppShortcuts.toggleLabBefore))")
                 }
 
-                Button {
+                BrutalDismissButton(
+                    fill: palette.surface,
+                    cornerRadius: 2.5,
+                    accessibilityLabel: "Hide Lab Director",
+                    helpText: "Hide Lab Director (\(AutoGradeUIHelpers.labDirectorShortcutLabel))"
+                ) {
                     promptFocused = false
                     roll.toggleLabDirectorBar()
                     onDismissFocus?()
-                } label: {
-                    Image(systemName: "xmark")
-                        .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(palette.ink)
-                        .frame(width: 20, height: 20)
-                        .background(palette.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 2.5)
-                                .stroke(palette.border, lineWidth: 1)
-                        )
-                        .contentShape(Rectangle())
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("Hide Lab Director")
-                .help("Hide Lab Director (\(AutoGradeUIHelpers.labDirectorShortcutLabel))")
             }
 
             // Prompt entry row

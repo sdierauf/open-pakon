@@ -208,6 +208,7 @@ final class AdjustLocalState: ObservableObject {
 
 public struct AdjustView: View {
     @Environment(\.brutalPalette) var palette
+    @Environment(\.confirmationDialogs) var confirmationDialogs
     static let stageNeutralBackdrop = Color(red: 0.18, green: 0.18, blue: 0.18)
     static let defaultEdit = FrameEdit()
 
@@ -276,7 +277,7 @@ public struct AdjustView: View {
         )
     }
 
-    public static func frameDisplayAspect(box: FrameBox, orient: Orient, baseK: Int = 1) -> CGFloat {
+    nonisolated public static func frameDisplayAspect(box: FrameBox, orient: Orient, baseK: Int = 1) -> CGFloat {
         let rows = max(1, box.r1 - box.r0)
         let cols = max(1, box.c1 - box.c0)
         let cw = ((Int(orient.rotate) / 90) % 4 + 4) % 4
@@ -287,7 +288,7 @@ public struct AdjustView: View {
         return CGFloat(cols) / CGFloat(rows)
     }
 
-    public static func medianAspectRatio(of aspects: [CGFloat]) -> CGFloat {
+    nonisolated public static func medianAspectRatio(of aspects: [CGFloat]) -> CGFloat {
         let valid = aspects.filter { $0.isFinite && $0 > 0.05 }.sorted()
         guard !valid.isEmpty else { return 1.5 }
         let mid = valid.count / 2
@@ -297,7 +298,7 @@ public struct AdjustView: View {
         return (valid[mid - 1] + valid[mid]) * 0.5
     }
 
-    public static func gridLayout(
+    nonisolated public static func gridLayout(
         for count: Int,
         in size: CGSize,
         viewMode: AdjustViewMode = .roll,

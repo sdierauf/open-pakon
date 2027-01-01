@@ -4,53 +4,11 @@ import AppKit
 import UniformTypeIdentifiers
 import PakonCore
 
-private final class RootShortcutMonitor {
-    private var monitor: Any?
-
-    func start(handler: @escaping (NSEvent) -> NSEvent?) {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handler)
-    }
-
-    func stop() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
-        }
-    }
-
-    deinit {
-        stop()
-    }
-}
-
 @MainActor
 private final class ContentRootLocalState: ObservableObject {
     @Published var isDropTargeted: Bool = false
     @Published var dropNotice: String? = nil
     private var clearTask: Task<Void, Never>?
-    private let shortcutMonitor = RootShortcutMonitor()
-
-    func startShortcutMonitor(onToggleShortcuts: @escaping () -> Bool) {
-        shortcutMonitor.start { event in
-            guard NSApp.modalWindow == nil else { return event }
-            if NSApp.keyWindow?.firstResponder is NSTextView {
-                return event
-            }
-            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            let chars = event.charactersIgnoringModifiers ?? ""
-            if chars == "?" && mods.isDisjoint(with: [.command, .option, .control]) {
-                if onToggleShortcuts() {
-                    return nil
-                }
-            }
-            return event
-        }
-    }
-
-    func stopShortcutMonitor() {
-        shortcutMonitor.stop()
-    }
 
     func showNotice(_ message: String) {
         clearTask?.cancel()
@@ -69,6 +27,7 @@ private final class ContentRootLocalState: ObservableObject {
 }
 
 public struct ContentRootView: View {
+    @Environment(\.confirmationDialogs) private var confirmationDialogs
     @ObservedObject public var app: AppState
     @StateObject private var local = ContentRootLocalState()
 
@@ -98,43 +57,22 @@ public struct ContentRootView: View {
                 if let notice = local.dropNotice {
                     VStack {
                         Spacer()
-                        HStack(spacing: 10) {
+                        BrutalBanner(tone: .warning, style: .boxed(shadowOffset: 2)) {
                             Image(systemName: "exclamationmark.triangle.fill")
                                 .font(.system(size: 12, weight: .bold))
                                 .foregroundColor(palette.warn)
+                        } content: {
                             Text(notice)
                                 .font(.system(size: 12, weight: .medium, design: .monospaced))
                                 .foregroundColor(palette.ink)
                                 .lineLimit(2)
                                 .truncationMode(.tail)
-                            Spacer(minLength: 6)
-                            Button {
+                        } trailing: {
+                            BrutalDismissButton(accessibilityLabel: "Dismiss notice") {
                                 local.dismissNotice()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .black))
-                                    .foregroundColor(palette.ink)
-                                    .frame(width: 20, height: 20)
-                                    .background(palette.surface2)
-                                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Dismiss notice")
-                            .help("Dismiss")
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 9)
                         .frame(maxWidth: 640)
-                        .background(palette.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                .stroke(palette.warn, lineWidth: BrutalTheme.borderWidth)
-                        )
-                        .background(
-                            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                .fill(palette.shadow)
-                                .offset(x: 2, y: 2)
-                        )
                         .padding(14)
                     }
                 }
@@ -143,46 +81,30 @@ public struct ContentRootView: View {
                     let scanDisplay = app.rollDisplayName(for: scanURL)
                     VStack {
                         Spacer()
-                        HStack(spacing: 10) {
+                        BrutalBanner(tone: .success, style: .boxed(shadowOffset: 2), verticalPadding: 8) {
                             StatusDot(color: palette.ok, pulsing: false)
+                        } content: {
                             Text("Scan complete: \(scanDisplay)")
                                 .font(.system(size: 12, weight: .semibold, design: .monospaced))
                                 .foregroundColor(palette.ink)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
-                            Spacer(minLength: 6)
-                            BrutalButton("Open in Frames", kind: .primary) {
-                                guard confirmCancelExportIfNeeded(targetName: scanDisplay) else { return }
-                                app.dismissCompletedScanNotice()
-                                app.openRawAndProcess(scanURL)
+                        } trailing: {
+                            HStack(spacing: 10) {
+                                BrutalButton("Open in Frames", kind: .primary) {
+                                    guard confirmationDialogs.confirmCancelExportIfNeeded(
+                                        isExporting: app.roll.export.isExporting,
+                                        targetName: scanDisplay
+                                    ) else { return }
+                                    app.dismissCompletedScanNotice()
+                                    app.openRawAndProcess(scanURL)
+                                }
+                                BrutalDismissButton(accessibilityLabel: "Dismiss scan notice") {
+                                    app.dismissCompletedScanNotice()
+                                }
                             }
-                            Button {
-                                app.dismissCompletedScanNotice()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 10, weight: .black))
-                                    .foregroundColor(palette.ink)
-                                    .frame(width: 20, height: 20)
-                                    .background(palette.surface2)
-                                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
-                            }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Dismiss scan notice")
-                            .help("Dismiss")
                         }
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 8)
                         .frame(maxWidth: 640)
-                        .background(palette.surface)
-                        .overlay(
-                            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                .stroke(palette.ok, lineWidth: BrutalTheme.borderWidth)
-                        )
-                        .background(
-                            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                .fill(palette.shadow)
-                                .offset(x: 2, y: 2)
-                        )
                         .padding(14)
                     }
                 }
@@ -223,16 +145,7 @@ public struct ContentRootView: View {
                             .foregroundColor(palette.accentInk)
                             .padding(.horizontal, 14)
                             .padding(.vertical, 9)
-                            .background(palette.accent)
-                            .overlay(
-                                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                    .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
-                            )
-                            .background(
-                                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                    .fill(palette.shadow)
-                                    .offset(x: 3, y: 3)
-                            )
+                            .brutalChrome(fill: palette.accent)
                     }
                     .allowsHitTesting(false)
                 }
@@ -246,14 +159,18 @@ public struct ContentRootView: View {
         .foregroundColor(palette.ink)
         .environment(\.brutalPalette, palette)
         .preferredColorScheme(palette.isDark ? .dark : .light)
-        .onAppear {
-            local.startShortcutMonitor {
-                app.showShortcutsSheet.toggle()
-                return true
+        .localKeyDownMonitor { event in
+            guard NSApp.modalWindow == nil else { return event }
+            if NSApp.keyWindow?.firstResponder is NSTextView {
+                return event
             }
-        }
-        .onDisappear {
-            local.stopShortcutMonitor()
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            let chars = event.charactersIgnoringModifiers ?? ""
+            if chars == "?" && mods.isDisjoint(with: [.command, .option, .control]) {
+                app.showShortcutsSheet.toggle()
+                return nil
+            }
+            return event
         }
         .sheet(isPresented: $app.showShortcutsSheet) {
             KeyboardShortcutsSheetView(isPresented: $app.showShortcutsSheet)
@@ -262,7 +179,7 @@ public struct ContentRootView: View {
         }
         .onDrop(of: [.fileURL], isTargeted: $local.isDropTargeted) { providers in
             guard let first = providers.first else { return false }
-            _ = first.loadObject(ofClass: URL.self) { url, _ in
+            _ = first.loadObject(ofClass: URL.self) { @Sendable url, _ in
                 guard let url else { return }
                 Task { @MainActor in
                     handleDroppedURL(url)
@@ -273,20 +190,11 @@ public struct ContentRootView: View {
     }
 
     @MainActor
-    private func confirmCancelExportIfNeeded(targetName: String) -> Bool {
-        guard app.roll.export.isExporting else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Cancel Active Export?"
-        alert.informativeText = "An export is currently running. Opening \(targetName) will cancel it."
-        alert.addButton(withTitle: "Cancel Export & Open")
-        alert.addButton(withTitle: "Keep Exporting")
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-
-    @MainActor
     private func handleDroppedURL(_ url: URL) {
-        guard confirmCancelExportIfNeeded(targetName: url.lastPathComponent) else { return }
+        guard confirmationDialogs.confirmCancelExportIfNeeded(
+            isExporting: app.roll.export.isExporting,
+            targetName: url.lastPathComponent
+        ) else { return }
         switch app.openRollOrFolder(url) {
         case .openedRaw, .openedPlanar:
             local.dismissNotice()

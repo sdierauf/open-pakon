@@ -20,7 +20,7 @@ struct FrameTileView: View, Equatable {
     let onTap: () -> Void
     let onDoubleTap: () -> Void
 
-    static func == (lhs: FrameTileView, rhs: FrameTileView) -> Bool {
+    nonisolated static func == (lhs: FrameTileView, rhs: FrameTileView) -> Bool {
         lhs.index == rhs.index
             && lhs.image === rhs.image
             && lhs.hasError == rhs.hasError
@@ -291,7 +291,13 @@ extension AdjustView {
     }
 
     func previewErrorBanner(_ message: String) -> some View {
-        HStack(spacing: 10) {
+        BrutalBanner(
+            tone: .error,
+            style: .edgeBar,
+            fill: palette.surface2,
+            horizontalPadding: 14,
+            verticalPadding: 7
+        ) {
             Text("ERROR")
                 .font(.system(size: 9, weight: .black, design: .monospaced))
                 .foregroundColor(palette.dangerInk)
@@ -299,38 +305,27 @@ extension AdjustView {
                 .padding(.vertical, 2)
                 .background(palette.danger)
                 .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
+        } content: {
             Text(message)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
                 .foregroundColor(palette.dangerText)
                 .lineLimit(2)
                 .truncationMode(.middle)
-            Spacer(minLength: 8)
-            compactToolButton("Retry", disabled: roll.isBusy || roll.meta == nil) {
-                retryPreviews()
+        } trailing: {
+            HStack(spacing: 10) {
+                compactToolButton("Retry", disabled: roll.isBusy || roll.meta == nil) {
+                    retryPreviews()
+                }
+                BrutalDismissButton(
+                    size: 18,
+                    fill: palette.surface,
+                    accessibilityLabel: "Dismiss preview error",
+                    helpText: "Dismiss"
+                ) {
+                    roll.clearLastError()
+                }
             }
-            Button {
-                roll.clearLastError()
-            } label: {
-                Image(systemName: "xmark")
-                    .font(.system(size: 9, weight: .black))
-                    .foregroundColor(palette.ink)
-                    .frame(width: 18, height: 18)
-                    .background(palette.surface)
-                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("Dismiss preview error")
-            .help("Dismiss")
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 7)
-        .background(palette.surface2)
-        .overlay(
-            Rectangle()
-                .fill(palette.danger)
-                .frame(height: 1.5),
-            alignment: .bottom
-        )
     }
 
     func retryPreviews() {

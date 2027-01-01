@@ -6,40 +6,12 @@ import PakonUITheme
 
 
 extension AdjustView {
-    func compactInspectorCard<Trailing: View, Content: View>(
-        _ title: String,
-        @ViewBuilder trailing: () -> Trailing,
-        @ViewBuilder content: () -> Content
-    ) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            HStack(spacing: 6) {
-                Text(title.uppercased())
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .tracking(0.8)
-                    .foregroundColor(palette.muted)
-                    .lineLimit(1)
-                    .fixedSize()
-                Spacer(minLength: 4)
-                trailing()
-            }
-            content()
-        }
-        .foregroundColor(palette.ink)
-        .padding(8)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .brutalChrome()
-    }
-
-    func compactInspectorCard<Content: View>(_ title: String, @ViewBuilder content: () -> Content) -> some View {
-        compactInspectorCard(title, trailing: { EmptyView() }, content: content)
-    }
-
     var inspectorSidebar: some View {
         let noSelection = roll.selectedFrameIndices.isEmpty
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 7) {
-                    compactInspectorCard("Histogram") {
+                    BrutalCard("Histogram", padding: 8, spacing: 5) {
                         VStack(alignment: .leading, spacing: 3) {
                             BrutalHistogramView(
                                 r: local.histogram.r,
@@ -69,7 +41,7 @@ extension AdjustView {
                         }
                     }
 
-                    compactInspectorCard("Auto Grade") {
+                    BrutalCard("Auto Grade", padding: 8, spacing: 5) {
                         AutoGradeControlsView(
                             roll: roll,
                             activeFrameIndex: activeFrameIndex,
@@ -77,7 +49,7 @@ extension AdjustView {
                         )
                     }
 
-                    compactInspectorCard("Adjustments") {
+                    BrutalCard("Adjustments", padding: 8, spacing: 5) {
                         VStack(alignment: .leading, spacing: 2) {
                             let inspectorProfile = roll.engine.inspectorProfile
                             let activeZone = local.colorZone
@@ -203,7 +175,7 @@ extension AdjustView {
                         .opacity(noSelection ? 0.55 : 1.0)
                     }
 
-                    compactInspectorCard("Orientation & Frame Options") {
+                    BrutalCard("Orientation & Frame Options", padding: 8, spacing: 5) {
                         VStack(alignment: .leading, spacing: 5) {
                             HStack(spacing: 6) {
                                 orientButton("↺ −90°", shortcut: "[", disabled: noSelection) {
@@ -235,15 +207,10 @@ extension AdjustView {
                                     .foregroundColor(resetDisabled ? palette.muted : palette.dangerInk)
                                     .padding(.horizontal, 10)
                                     .padding(.vertical, 4)
-                                    .background(resetDisabled ? palette.surface2 : palette.danger)
-                                    .overlay(
-                                        RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                            .stroke(resetDisabled ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
-                                    )
-                                    .background(
-                                        RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                                            .fill(resetDisabled ? Color.clear : palette.shadow)
-                                            .offset(x: resetDisabled ? 0 : 1.5, y: resetDisabled ? 0 : 1.5)
+                                    .brutalChrome(
+                                        fill: resetDisabled ? palette.surface2 : palette.danger,
+                                        border: resetDisabled ? palette.tab : palette.border,
+                                        shadowOffset: resetDisabled ? 0 : 1.5
                                     )
                                     .contentShape(Rectangle())
                             }
@@ -324,14 +291,7 @@ extension AdjustView {
         let editedCount = roll.selectedFrameIndices.filter { idx in
             idx < roll.frameEdits.count && roll.frameEdits[idx] != FrameEdit()
         }.count
-        guard editedCount > 1 else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Reset \(editedCount) Edited Frames?"
-        alert.informativeText = "Resets color, tone, orientation, and skip flags to defaults. You can undo with ⌘Z."
-        alert.addButton(withTitle: "Reset Frames")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
+        return confirmationDialogs.confirmResetEditedFramesIfNeeded(editedCount: editedCount)
     }
 
     private var printLutUnavailableReason: String? {
@@ -513,15 +473,10 @@ extension AdjustView {
             .frame(maxWidth: .infinity)
             .padding(.horizontal, 8)
             .padding(.vertical, 4)
-            .background(bgColor)
-            .overlay(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .stroke(disabled ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
-            )
-            .background(
-                RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                    .fill(disabled ? Color.clear : palette.shadow)
-                    .offset(x: disabled ? 0 : 1.5, y: disabled ? 0 : 1.5)
+            .brutalChrome(
+                fill: bgColor,
+                border: disabled ? palette.tab : palette.border,
+                shadowOffset: disabled ? 0 : 1.5
             )
             .contentShape(Rectangle())
         }

@@ -213,10 +213,33 @@ struct PakonApp: App {
     }
 }
 
+private extension AppSpace {
+    var shortcutKey: KeyEquivalent {
+        switch self {
+        case .home: return "1"
+        case .scan: return "2"
+        case .frames: return "3"
+        case .adjust: return "4"
+        case .export: return "5"
+        case .settings: return "6"
+        }
+    }
+
+    @MainActor
+    func isEnabled(in menu: CommandMenuStore) -> Bool {
+        switch self {
+        case .adjust: return menu.canAccessAdjust
+        case .export: return menu.canAccessExport
+        case .home, .scan, .frames, .settings: return true
+        }
+    }
+}
+
 @MainActor
 private struct PakonCommands: Commands {
     let app: AppState
     @ObservedObject var menu: CommandMenuStore
+    let confirmations: any ConfirmationDialogService = AppKitConfirmationDialogService.shared
 
     private var roll: RollManager { app.roll }
     private var autoGrade: AutoGradeStore { app.roll.autoGrade }
@@ -255,13 +278,19 @@ private struct PakonCommands: Commands {
 
         CommandGroup(replacing: .newItem) {
             Button("Open Roll or Folder…") {
-                guard confirmCancelExportIfNeeded(app: app, targetName: "another roll") else { return }
+                guard confirmations.confirmCancelExportIfNeeded(
+                    isExporting: app.roll.export.isExporting,
+                    targetName: "another roll"
+                ) else { return }
                 OpenRollPanel.openRollOrFolder(app: app)
             }
             .keyboardShortcut("o", modifiers: .command)
 
             Button("Open Planar Folder…") {
-                guard confirmCancelExportIfNeeded(app: app, targetName: "a planar folder") else { return }
+                guard confirmations.confirmCancelExportIfNeeded(
+                    isExporting: app.roll.export.isExporting,
+                    targetName: "a planar folder"
+                ) else { return }
                 OpenRollPanel.openPlanarFolder(app: app)
             }
             .keyboardShortcut("o", modifiers: [.command, .shift])
@@ -281,20 +310,11 @@ private struct PakonCommands: Commands {
         }
 
         CommandMenu("View") {
-            Button("Home") { switchSpace(.home) }
-                .keyboardShortcut("1", modifiers: .command)
-            Button("Scan") { switchSpace(.scan) }
-                .keyboardShortcut("2", modifiers: .command)
-            Button("Frames") { switchSpace(.frames) }
-                .keyboardShortcut("3", modifiers: .command)
-            Button("Adjust") { switchSpace(.adjust) }
-                .keyboardShortcut("4", modifiers: .command)
-                .disabled(!menu.canAccessAdjust)
-            Button("Export") { switchSpace(.export) }
-                .keyboardShortcut("5", modifiers: .command)
-                .disabled(!menu.canAccessExport)
-            Button("Settings") { switchSpace(.settings) }
-                .keyboardShortcut("6", modifiers: .command)
+            ForEach(AppSpace.allCases) { space in
+                Button(space.title) { switchSpace(space) }
+                    .keyboardShortcut(space.shortcutKey, modifiers: .command)
+                    .disabled(!space.isEnabled(in: menu))
+            }
 
             Divider()
 
@@ -437,24 +457,6 @@ private struct PakonCommands: Commands {
         let editedCount = roll.selectedFrameIndices.filter { idx in
             idx < roll.frameEdits.count && roll.frameEdits[idx] != def
         }.count
-        guard editedCount > 1 else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Reset \(editedCount) Edited Frames?"
-        alert.informativeText = "Resets color, tone, orientation, and skip flags to defaults. You can undo with ⌘Z."
-        alert.addButton(withTitle: "Reset Frames")
-        alert.addButton(withTitle: "Cancel")
-        return alert.runModal() == .alertFirstButtonReturn
-    }
-
-    private func confirmCancelExportIfNeeded(app: AppState, targetName: String) -> Bool {
-        guard app.roll.export.isExporting else { return true }
-        let alert = NSAlert()
-        alert.alertStyle = .warning
-        alert.messageText = "Cancel Active Export?"
-        alert.informativeText = "An export is currently running. Opening \(targetName) will cancel it."
-        alert.addButton(withTitle: "Cancel Export & Open")
-        alert.addButton(withTitle: "Keep Exporting")
-        return alert.runModal() == .alertFirstButtonReturn
+        return confirmations.confirmResetEditedFramesIfNeeded(editedCount: editedCount)
     }
 }

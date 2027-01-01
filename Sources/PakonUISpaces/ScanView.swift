@@ -1,6 +1,7 @@
 import SwiftUI
 import UniformTypeIdentifiers
 import PakonCore
+import PakonImage
 import PakonProto
 import PakonUITheme
 
@@ -31,8 +32,7 @@ private final class ScanLocalState: ObservableObject {
     @Published var cachedRequestKey: RequestKey? = nil
     @Published var lastSequentialNumber: String = "000001"
 
-    private let previewQueue = DispatchQueue(label: "pakon.scan.dest-preview", qos: .utility)
-    private var previewDebounceItem: DispatchWorkItem?
+    private var previewTask: Task<Void, Never>?
     private var previewGen: UInt64 = 0
 
     func scheduleDestinationPreviewRefresh(
@@ -48,36 +48,35 @@ private final class ScanLocalState: ObservableObject {
             film: film,
             trimmedRollName: rollName.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        previewDebounceItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            let preview = ScannerManager.computeNextScanDestinationPreview(
-                workDir: workDir,
-                film: film,
-                base: 16,
-                rollName: rollName
-            )
-            Task { @MainActor [weak self] in
-                guard let self, self.previewGen == gen else { return }
-                if self.lastSequentialNumber != preview.nextSequentialNumber {
-                    self.lastSequentialNumber = preview.nextSequentialNumber
-                }
-                if self.cachedRequestKey != key || self.cachedDestinationPreview != preview {
-                    self.cachedRequestKey = key
-                    self.cachedDestinationPreview = preview
-                }
+        previewTask?.cancel()
+        previewTask = Task { [weak self] in
+            if debounceSeconds > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(debounceSeconds * 1_000_000_000))
             }
-        }
-        previewDebounceItem = item
-        if debounceSeconds > 0 {
-            previewQueue.asyncAfter(deadline: .now() + debounceSeconds, execute: item)
-        } else {
-            previewQueue.async(execute: item)
+            guard !Task.isCancelled else { return }
+            let preview = await Task.detached(priority: .utility) {
+                ScannerManager.computeNextScanDestinationPreview(
+                    workDir: workDir,
+                    film: film,
+                    base: 16,
+                    rollName: rollName
+                )
+            }.value
+            guard !Task.isCancelled, let self, self.previewGen == gen else { return }
+            if self.lastSequentialNumber != preview.nextSequentialNumber {
+                self.lastSequentialNumber = preview.nextSequentialNumber
+            }
+            if self.cachedRequestKey != key || self.cachedDestinationPreview != preview {
+                self.cachedRequestKey = key
+                self.cachedDestinationPreview = preview
+            }
         }
     }
 }
 
 public struct ScanView: View {
     @Environment(\.brutalPalette) private var palette
+    @Environment(\.confirmationDialogs) private var confirmationDialogs
     @ObservedObject private var app: AppState
     @ObservedObject private var scanner: ScannerManager
     @StateObject private var local = ScanLocalState()
@@ -88,9 +87,9 @@ public struct ScanView: View {
     }
 
     private let filmOptions: [(FilmTab, String)] = [
-        (.c41, "C-41"),
-        (.bw, "B&W"),
-        (.slide, "Slide"),
+        (.c41, FilmKind.c41.shortBadge),
+        (.bw, FilmKind.bw.shortBadge),
+        (.slide, FilmKind.slide.shortBadge),
     ]
 
     private var filmTabBinding: Binding<FilmTab> {
@@ -116,7 +115,7 @@ public struct ScanView: View {
 
     private var scratchRemovalBinding: Binding<Bool> {
         Binding(
-            get: { scanner.scanFilm == .bw ? false : scanner.scanIr },
+            get: { scanner.scanFilm.supportsICE ? scanner.scanIr : false },
             set: { enabled in
                 if scanner.scanFilm.isGrey {
                     scanner.scanFilm = enabled ? .bwc41 : .bw
@@ -226,40 +225,29 @@ public struct ScanView: View {
 
     private func traceModeBanner(_ mode: ScannerTraceMode) -> some View {
         let iconName: String
-        let fg: Color
-        let textFg: Color
-        let border: Color
+        let tone: BrutalBannerTone
         switch mode {
         case .recording:
             iconName = "record.circle.fill"
-            fg = palette.dangerText
-            textFg = palette.dangerText
-            border = palette.danger
+            tone = .error
         case .failed:
             iconName = "exclamationmark.triangle.fill"
-            fg = palette.dangerText
-            textFg = palette.dangerText
-            border = palette.danger
+            tone = .error
         case .replaying:
             iconName = "play.circle.fill"
-            fg = palette.ink
-            textFg = palette.ink
-            border = palette.border
+            tone = .info
         }
-        return HStack(spacing: 10) {
+        let accent = tone.accentColor(in: palette)
+        return BrutalBanner(tone: tone, verticalPadding: 8) {
             Image(systemName: iconName)
                 .font(.system(size: 13, weight: .bold))
-                .foregroundColor(fg)
+                .foregroundColor(accent)
+        } content: {
             Text(mode.description)
                 .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                .foregroundColor(textFg)
+                .foregroundColor(accent)
                 .lineLimit(2)
-            Spacer(minLength: 8)
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 8)
-        .background(palette.surface)
-        .overlay(RoundedRectangle(cornerRadius: BrutalTheme.radius).stroke(border, lineWidth: BrutalTheme.borderWidth))
     }
 
     public var body: some View {
@@ -269,29 +257,28 @@ public struct ScanView: View {
                     traceModeBanner(traceMode)
                 }
 
-                if case .disconnected = scanner.presence {
+                switch scanner.presence {
+                case .disconnected:
                     disconnectedBanner
-                } else if case .cold = scanner.presence {
+                case .cold:
                     firmwareCard(title: "Scanner Bootloader Detected — Firmware Required", isForeign: false)
-                } else if case .warm(_, _, _, _, true) = scanner.presence {
+                case .warm(_, _, _, _, true):
                     firmwareCard(title: "Foreign Firmware Detected — Reload Recommended", isForeign: true)
+                case .warm(_, _, _, _, false):
+                    EmptyView()
                 }
 
                 if statusLooksLikeError {
-                    HStack(spacing: 10) {
+                    BrutalBanner(tone: .error) {
                         Image(systemName: "exclamationmark.octagon.fill")
                             .font(.system(size: 13, weight: .bold))
                             .foregroundColor(palette.dangerText)
+                    } content: {
                         Text(scanner.statusText)
                             .font(.system(size: 12, weight: .medium, design: .monospaced))
                             .foregroundColor(palette.dangerText)
                             .lineLimit(3)
-                        Spacer(minLength: 8)
                     }
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(palette.surface)
-                    .overlay(RoundedRectangle(cornerRadius: BrutalTheme.radius).stroke(palette.danger, lineWidth: BrutalTheme.borderWidth))
                 }
 
                 BrutalCard("Scan Settings & Controls") {
@@ -319,7 +306,7 @@ public struct ScanView: View {
                     let isBW = scanner.scanFilm.isGrey
                     HStack(alignment: .center, spacing: 20) {
                         BrutalCheckbox(
-                            isBW ? "Scratch Removal (C-41 B&W only)" : "Scratch Removal",
+                            isBW ? "Scratch Removal (C-41 B&W only)" : scanner.scanFilm.scratchRemovalTitle,
                             isOn: scratchRemovalBinding
                         )
                         .help(isBW
@@ -446,8 +433,8 @@ public struct ScanView: View {
                         let invalidRollName = effectiveValidationError != nil
 
                         BrutalButton(scanning ? "Scanning…" : "Start Scan", kind: .primary, disabled: !warm || busy || needsEeprom || invalidRollName) {
-                            let effectiveIr = (scanner.scanFilm == .bw) ? false : scanner.scanIr
-                            if scanner.scanFilm == .bw && scanner.scanIr {
+                            let effectiveIr = scanner.scanFilm.supportsICE ? scanner.scanIr : false
+                            if !scanner.scanFilm.supportsICE && scanner.scanIr {
                                 scanner.scanIr = false
                             }
                             app.settings.lastFilm = scanner.scanFilm.name
@@ -483,7 +470,7 @@ public struct ScanView: View {
                         .help("Feed film out of the scanner transport")
 
                         BrutalButton("Calibrate", kind: .normal, disabled: !warm || busy || needsEeprom) {
-                            let effectiveIr = (scanner.scanFilm == .bw) ? false : scanner.scanIr
+                            let effectiveIr = scanner.scanFilm.supportsICE ? scanner.scanIr : false
                             scanner.calibrate(
                                 film: scanner.scanFilm,
                                 base: 16,
@@ -634,43 +621,34 @@ public struct ScanView: View {
 
     private func batchCompleteBanner(for url: URL) -> some View {
         let rollDisplay = app.rollDisplayName(for: url)
-        return HStack(spacing: 10) {
+        return BrutalBanner(tone: .success, fill: palette.surface2) {
             StatusDot(color: palette.ok)
+        } content: {
             Text("Scan Complete: \(rollDisplay)")
                 .font(.system(size: 12, weight: .bold, design: .monospaced))
                 .foregroundColor(palette.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
-            Spacer()
-            BrutalButton("Reveal in Finder", kind: .normal) {
-                MacPlatformServices.revealInFinder(url)
-            }
-            BrutalButton("Open in Frames →", kind: .primary) {
-                if app.roll.export.isExporting {
-                    let alert = NSAlert()
-                    alert.alertStyle = .warning
-                    alert.messageText = "Cancel Active Export?"
-                    alert.informativeText = "An export is currently running. Opening \(rollDisplay) will cancel it."
-                    alert.addButton(withTitle: "Cancel Export & Open")
-                    alert.addButton(withTitle: "Keep Exporting")
-                    guard alert.runModal() == .alertFirstButtonReturn else { return }
+        } trailing: {
+            HStack(spacing: 10) {
+                BrutalButton("Reveal in Finder", kind: .normal) {
+                    MacPlatformServices.revealInFinder(url)
                 }
-                app.openRawAndProcess(url)
+                BrutalButton("Open in Frames →", kind: .primary) {
+                    guard confirmationDialogs.confirmCancelExportIfNeeded(
+                        isExporting: app.roll.export.isExporting,
+                        targetName: rollDisplay
+                    ) else { return }
+                    app.openRawAndProcess(url)
+                }
             }
         }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 9)
-        .background(palette.surface2)
-        .overlay(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.ok, lineWidth: BrutalTheme.borderWidth)
-        )
     }
 
     private var disconnectedBanner: some View {
         BrutalCard("No Scanner Connected") {
             HStack(spacing: 12) {
-                StatusDot(color: palette.tab)
+                StatusDot(color: ScannerPresence.disconnected.dotColor(in: palette))
                 VStack(alignment: .leading, spacing: 2) {
                     Text("Connect a Pakon F-135 / F-135+ scanner over USB to begin scanning.")
                         .font(.system(size: 13, weight: .semibold))

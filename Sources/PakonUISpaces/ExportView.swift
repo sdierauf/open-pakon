@@ -149,9 +149,7 @@ public struct ExportView: View {
 
     private var iceUnavailableReason: String? {
         guard let meta = roll.meta else { return "No roll loaded" }
-        if roll.film == .bw { return "Unavailable for silver-halide B&W (only C-41 chromogenic B&W supports ICE)" }
-        if !meta.ir { return "No IR channel in scan" }
-        return nil
+        return roll.film.iceUnavailableReason(hasIR: meta.ir)
     }
 
     private var resolvedFilmLine: String {
@@ -165,13 +163,7 @@ public struct ExportView: View {
             let iso = ovrIso ?? dx.iso
             return iso > 0 ? "\(name) (\(iso))" : name
         }
-        let fallbackFilm: String = {
-            switch roll.film {
-            case .c41: return "C-41"
-            case .bw, .bwc41: return "B&W"
-            case .slide: return "Slide"
-            }
-        }()
+        let fallbackFilm = roll.film.shortBadge
         if let iso = ovrIso, iso > 0 {
             return "\(fallbackFilm) (\(iso))"
         }
@@ -399,18 +391,13 @@ public struct ExportView: View {
                                 .foregroundColor(palette.dangerText)
                                 .lineLimit(2)
                             Spacer(minLength: 4)
-                            Button {
+                            BrutalDismissButton(
+                                size: 18,
+                                accessibilityLabel: "Dismiss export error",
+                                helpText: nil
+                            ) {
                                 export.clearExportError()
-                            } label: {
-                                Image(systemName: "xmark")
-                                    .font(.system(size: 9, weight: .black))
-                                    .foregroundColor(palette.ink)
-                                    .frame(width: 18, height: 18)
-                                    .background(palette.surface2)
-                                    .overlay(Rectangle().stroke(palette.border, lineWidth: 1))
                             }
-                            .buttonStyle(.plain)
-                            .accessibilityLabel("Dismiss export error")
                         }
                     }
 
@@ -491,7 +478,7 @@ public struct ExportView: View {
                     fieldLabel("PROCESSING")
                     HStack(spacing: 8) {
                         BrutalCheckbox(
-                            roll.film.isGrey ? "Scratch Removal (C-41 B&W only)" : "Scratch Removal",
+                            roll.film.scratchRemovalTitle,
                             isOn: Binding(
                                 get: { iceEnabled && roll.useICE },
                                 set: { if iceEnabled { roll.useICE = $0 } }

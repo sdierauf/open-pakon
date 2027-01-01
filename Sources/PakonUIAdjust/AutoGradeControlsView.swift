@@ -97,15 +97,10 @@ public struct AutoGradeControlsView: View {
                     .padding(.horizontal, 8)
                     .padding(.vertical, 4)
                     .frame(maxWidth: .infinity)
-                    .background(autoDisabled ? palette.surface2 : palette.accent)
-                    .overlay(
-                        RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                            .stroke(autoDisabled ? palette.tab : palette.border, lineWidth: BrutalTheme.borderWidth)
-                    )
-                    .background(
-                        RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                            .fill(autoDisabled ? Color.clear : palette.shadow)
-                            .offset(x: autoDisabled ? 0 : 1.5, y: autoDisabled ? 0 : 1.5)
+                    .brutalChrome(
+                        fill: autoDisabled ? palette.surface2 : palette.accent,
+                        border: autoDisabled ? palette.tab : palette.border,
+                        shadowOffset: autoDisabled ? 0 : 1.5
                     )
                     .contentShape(Rectangle())
                 }

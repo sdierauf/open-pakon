@@ -239,32 +239,77 @@ public struct BrutalDivider: View {
     }
 }
 
-public struct BrutalCard<Content: View>: View {
+public struct BrutalCard<Trailing: View, Content: View>: View {
     @Environment(\.brutalPalette) private var palette
     public let title: String?
     public let padding: CGFloat
+    public let spacing: CGFloat
+    public let shadowOffset: CGFloat
+    @ViewBuilder public let trailing: () -> Trailing
     @ViewBuilder public let content: () -> Content
 
-    public init(_ title: String? = nil, padding: CGFloat = 14, @ViewBuilder content: @escaping () -> Content) {
+    public init(
+        _ title: String? = nil,
+        padding: CGFloat = 14,
+        spacing: CGFloat = 10,
+        shadowOffset: CGFloat = 3,
+        @ViewBuilder trailing: @escaping () -> Trailing,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
         self.title = title
         self.padding = padding
+        self.spacing = spacing
+        self.shadowOffset = shadowOffset
+        self.trailing = trailing
         self.content = content
     }
 
     public var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: spacing) {
             if let title {
-                Text(title.uppercased())
-                    .font(.system(size: 11, weight: .bold, design: .monospaced))
-                    .tracking(0.8)
-                    .foregroundColor(palette.muted)
+                if Trailing.self == EmptyView.self {
+                    Text(title.uppercased())
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .tracking(0.8)
+                        .foregroundColor(palette.muted)
+                } else {
+                    HStack(spacing: 6) {
+                        Text(title.uppercased())
+                            .font(.system(size: 11, weight: .bold, design: .monospaced))
+                            .tracking(0.8)
+                            .foregroundColor(palette.muted)
+                            .lineLimit(1)
+                            .fixedSize()
+                        Spacer(minLength: 4)
+                        trailing()
+                    }
+                }
             }
             content()
         }
         .foregroundColor(palette.ink)
         .padding(padding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .brutalChrome()
+        .brutalChrome(shadowOffset: shadowOffset)
+    }
+}
+
+public extension BrutalCard where Trailing == EmptyView {
+    init(
+        _ title: String? = nil,
+        padding: CGFloat = 14,
+        spacing: CGFloat = 10,
+        shadowOffset: CGFloat = 3,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            title,
+            padding: padding,
+            spacing: spacing,
+            shadowOffset: shadowOffset,
+            trailing: { EmptyView() },
+            content: content
+        )
     }
 }
 
@@ -808,6 +853,7 @@ public struct KeyHintChip: View {
     }
 }
 
+@MainActor
 private final class BipolarSliderDragState: ObservableObject {
     @Published var isDragging = false
 }
@@ -1373,11 +1419,14 @@ public struct HoverCursorModifier: ViewModifier {
 @MainActor
 private final class LocalKeyMonitorHolder: ObservableObject {
     nonisolated(unsafe) private var monitor: Any?
+    private var activeMask: NSEvent.EventTypeMask?
     var handler: (NSEvent) -> NSEvent? = { $0 }
 
-    func start() {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+    func start(matching mask: NSEvent.EventTypeMask) {
+        if monitor != nil && activeMask == mask { return }
+        stop()
+        activeMask = mask
+        monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self else { return event }
             return self.handler(event)
         }
@@ -1388,6 +1437,7 @@ private final class LocalKeyMonitorHolder: ObservableObject {
             NSEvent.removeMonitor(m)
             monitor = nil
         }
+        activeMask = nil
     }
 
     deinit {
@@ -1399,9 +1449,11 @@ private final class LocalKeyMonitorHolder: ObservableObject {
 
 public struct LocalKeyMonitorModifier: ViewModifier {
     @StateObject private var holder = LocalKeyMonitorHolder()
+    public let matching: NSEvent.EventTypeMask
     public let handler: (NSEvent) -> NSEvent?
 
-    public init(handler: @escaping (NSEvent) -> NSEvent?) {
+    public init(matching: NSEvent.EventTypeMask = .keyDown, handler: @escaping (NSEvent) -> NSEvent?) {
+        self.matching = matching
         self.handler = handler
     }
 
@@ -1410,7 +1462,10 @@ public struct LocalKeyMonitorModifier: ViewModifier {
         return content
             .onAppear {
                 holder.handler = handler
-                holder.start()
+                holder.start(matching: matching)
+            }
+            .onChange(of: matching.rawValue) { _, _ in
+                holder.start(matching: matching)
             }
             .onDisappear {
                 holder.stop()
@@ -1439,8 +1494,11 @@ public extension View {
         modifier(HoverCursorModifier(cursor: cursor))
     }
 
-    func localKeyDownMonitor(_ handler: @escaping (NSEvent) -> NSEvent?) -> some View {
-        modifier(LocalKeyMonitorModifier(handler: handler))
+    func localKeyDownMonitor(
+        matching mask: NSEvent.EventTypeMask = .keyDown,
+        _ handler: @escaping (NSEvent) -> NSEvent?
+    ) -> some View {
+        modifier(LocalKeyMonitorModifier(matching: mask, handler: handler))
     }
 }
 
@@ -1564,5 +1622,170 @@ public struct BrutalPill: View {
             .padding(.vertical, 2)
             .background(fill ?? (accent ? palette.accent : palette.surface2))
             .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
+    }
+}
+
+/// Compact bordered `xmark` button for dismissing banners, errors, and overlays.
+public struct BrutalDismissButton: View {
+    @Environment(\.brutalPalette) private var palette
+    public let size: CGFloat
+    public let fill: Color?
+    public let cornerRadius: CGFloat
+    public let accessibilityLabel: String
+    public let helpText: String?
+    public let action: () -> Void
+
+    public init(
+        size: CGFloat = 20,
+        fill: Color? = nil,
+        cornerRadius: CGFloat = 0,
+        accessibilityLabel: String = "Dismiss",
+        helpText: String? = "Dismiss",
+        action: @escaping () -> Void
+    ) {
+        self.size = size
+        self.fill = fill
+        self.cornerRadius = cornerRadius
+        self.accessibilityLabel = accessibilityLabel
+        self.helpText = helpText
+        self.action = action
+    }
+
+    public var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: size <= 18 ? 9 : 10, weight: .black))
+                .foregroundColor(palette.ink)
+                .frame(width: size, height: size)
+                .background(fill ?? palette.surface2)
+                .overlay(
+                    RoundedRectangle(cornerRadius: cornerRadius)
+                        .stroke(palette.border, lineWidth: 1)
+                )
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(accessibilityLabel)
+        .modifier(OptionalHelpModifier(text: helpText))
+    }
+}
+
+/// Semantic tone for `BrutalBanner`.
+public enum BrutalBannerTone: Sendable {
+    case info
+    case success
+    case warning
+    case error
+
+    public func borderColor(in palette: ThemePalette) -> Color {
+        switch self {
+        case .info: return palette.border
+        case .success: return palette.ok
+        case .warning: return palette.warn
+        case .error: return palette.danger
+        }
+    }
+
+    public func accentColor(in palette: ThemePalette) -> Color {
+        switch self {
+        case .info: return palette.ink
+        case .success: return palette.ok
+        case .warning: return palette.warn
+        case .error: return palette.dangerText
+        }
+    }
+}
+
+/// Layout chrome style for `BrutalBanner`.
+public enum BrutalBannerStyle: Sendable {
+    case boxed(shadowOffset: CGFloat = 0)
+    case edgeBar
+}
+
+/// Reusable brutalist notice/error/toast banner supporting boxed cards and full-width edge bars.
+public struct BrutalBanner<Leading: View, Content: View, Trailing: View>: View {
+    @Environment(\.brutalPalette) private var palette
+    public let tone: BrutalBannerTone
+    public let style: BrutalBannerStyle
+    public let fill: Color?
+    public let horizontalPadding: CGFloat
+    public let verticalPadding: CGFloat
+    public let spacing: CGFloat
+    @ViewBuilder public let leading: () -> Leading
+    @ViewBuilder public let content: () -> Content
+    @ViewBuilder public let trailing: () -> Trailing
+
+    public init(
+        tone: BrutalBannerTone,
+        style: BrutalBannerStyle = .boxed(shadowOffset: 0),
+        fill: Color? = nil,
+        horizontalPadding: CGFloat = 12,
+        verticalPadding: CGFloat = 9,
+        spacing: CGFloat = 10,
+        @ViewBuilder leading: @escaping () -> Leading,
+        @ViewBuilder content: @escaping () -> Content,
+        @ViewBuilder trailing: @escaping () -> Trailing
+    ) {
+        self.tone = tone
+        self.style = style
+        self.fill = fill
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.spacing = spacing
+        self.leading = leading
+        self.content = content
+        self.trailing = trailing
+    }
+
+    public var body: some View {
+        let resolvedFill = fill ?? palette.surface
+        let border = tone.borderColor(in: palette)
+        let row = HStack(spacing: spacing) {
+            leading()
+            content()
+            Spacer(minLength: 6)
+            trailing()
+        }
+        .padding(.horizontal, horizontalPadding)
+        .padding(.vertical, verticalPadding)
+
+        switch style {
+        case .boxed(let shadowOffset):
+            row.brutalChrome(fill: resolvedFill, border: border, shadowOffset: shadowOffset)
+        case .edgeBar:
+            row
+                .background(resolvedFill)
+                .overlay(
+                    Rectangle()
+                        .fill(border)
+                        .frame(height: 1.5),
+                    alignment: .bottom
+                )
+        }
+    }
+}
+
+public extension BrutalBanner where Trailing == EmptyView {
+    init(
+        tone: BrutalBannerTone,
+        style: BrutalBannerStyle = .boxed(shadowOffset: 0),
+        fill: Color? = nil,
+        horizontalPadding: CGFloat = 12,
+        verticalPadding: CGFloat = 9,
+        spacing: CGFloat = 10,
+        @ViewBuilder leading: @escaping () -> Leading,
+        @ViewBuilder content: @escaping () -> Content
+    ) {
+        self.init(
+            tone: tone,
+            style: style,
+            fill: fill,
+            horizontalPadding: horizontalPadding,
+            verticalPadding: verticalPadding,
+            spacing: spacing,
+            leading: leading,
+            content: content,
+            trailing: { EmptyView() }
+        )
     }
 }

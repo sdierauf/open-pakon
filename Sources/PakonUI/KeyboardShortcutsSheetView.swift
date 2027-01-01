@@ -72,18 +72,11 @@ public struct KeyboardShortcutsSheetView: View {
     }
 
     private var gradingPadCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 8) {
-                Text("ADJUST — LEFT-HAND LAB GRADING PAD")
-                    .font(.system(size: 11, weight: .black, design: .monospaced))
-                    .tracking(0.8)
-                    .foregroundColor(palette.ink)
-                Spacer()
-                Text("UPPER = +  ·  LOWER = −")
-                    .font(.system(size: 9.5, weight: .bold, design: .monospaced))
-                    .foregroundColor(palette.muted)
-            }
-
+        BrutalCard("Adjust — Left-Hand Lab Grading Pad", padding: 12, spacing: 10) {
+            Text("UPPER = +  ·  LOWER = −")
+                .font(.system(size: 9.5, weight: .bold, design: .monospaced))
+                .foregroundColor(palette.muted)
+        } content: {
             HStack(spacing: 8) {
                 // Zone keycap column
                 VStack(spacing: 5) {
@@ -121,17 +114,6 @@ public struct KeyboardShortcutsSheetView: View {
                     .foregroundColor(palette.muted)
             }
         }
-        .padding(12)
-        .background(palette.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
-                .offset(x: 3, y: 3)
-        )
     }
 
     private func keycapBox(_ key: String, subtitle: String, accented: Bool) -> some View {
@@ -164,12 +146,7 @@ public struct KeyboardShortcutsSheetView: View {
     }
 
     private func sectionCard(_ section: AppShortcuts.Section) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text(section.title.uppercased())
-                .font(.system(size: 10.5, weight: .black, design: .monospaced))
-                .tracking(0.8)
-                .foregroundColor(palette.muted)
-
+        BrutalCard(section.title, padding: 11, spacing: 8, shadowOffset: 2.5) {
             VStack(alignment: .leading, spacing: 6) {
                 ForEach(section.entries) { entry in
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -190,18 +167,6 @@ public struct KeyboardShortcutsSheetView: View {
                 }
             }
         }
-        .padding(11)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface)
-        .overlay(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
-                .offset(x: 2.5, y: 2.5)
-        )
     }
 
     private func keycapBadge(_ text: String, accented: Bool) -> some View {

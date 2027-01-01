@@ -111,7 +111,7 @@ private struct StripTileImageView: View, Equatable {
     let width: CGFloat
     let height: CGFloat
 
-    static func == (lhs: StripTileImageView, rhs: StripTileImageView) -> Bool {
+    nonisolated static func == (lhs: StripTileImageView, rhs: StripTileImageView) -> Bool {
         lhs.image === rhs.image
             && lhs.width == rhs.width
             && lhs.height == rhs.height
@@ -141,7 +141,7 @@ struct FrameOverlayView: View, Equatable {
     let onDragChanged: (CGSize, FrameDragKind) -> Void
     let onDragEnded: (FrameDragKind) -> Void
 
-    static func == (lhs: FrameOverlayView, rhs: FrameOverlayView) -> Bool {
+    nonisolated static func == (lhs: FrameOverlayView, rhs: FrameOverlayView) -> Bool {
         lhs.index == rhs.index
             && lhs.box == rhs.box
             && lhs.totalRows == rhs.totalRows
