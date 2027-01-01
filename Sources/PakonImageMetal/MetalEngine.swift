@@ -80,11 +80,7 @@ public final class MetalEngine: @unchecked Sendable {
     private let u16LutCache = MetalResourceCache<MetalBytesCacheKey<Float>, MTLBuffer>(capacity: 8)
     private let d2fLutCache = MetalResourceCache<MetalBytesCacheKey<Double>, MTLBuffer>(capacity: 12)
 
-    private struct BufferPools {
-        var shared: [MTLBuffer] = []
-        var priv: [MTLBuffer] = []
-    }
-    private let bufferPools = Mutex(BufferPools())
+    private let bufferPool: MetalBufferPool
 
     private let iceSemaphore = DispatchSemaphore(value: 2)
     internal let filmPostSemaphore = DispatchSemaphore(value: 2)
@@ -208,6 +204,7 @@ public final class MetalEngine: @unchecked Sendable {
             self.queue = q
             self.library = lib
             self.dummyBuf = dummy
+            self.bufferPool = MetalBufferPool(device: dev)
             let mp = DispatchSource.makeMemoryPressureSource(
                 eventMask: [.warning, .critical],
                 queue: .global(qos: .utility)
@@ -270,64 +267,19 @@ public final class MetalEngine: @unchecked Sendable {
     }
 
     public func acquireBuffer(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
-        guard minLength > 0 else { return nil }
-        let unit = 256 * 1024
-        let rounded = ((minLength + unit - 1) / unit) * unit
-        let maxLen = max(minLength * 2, 2 * 1024 * 1024)
-        if let pooled = bufferPools.withLock({ pools -> MTLBuffer? in
-            if privateStorage {
-                guard let idx = pools.priv.firstIndex(where: { $0.length >= minLength && $0.length <= maxLen }) else {
-                    return nil
-                }
-                return pools.priv.remove(at: idx)
-            } else {
-                guard let idx = pools.shared.firstIndex(where: { $0.length >= minLength && $0.length <= maxLen }) else {
-                    return nil
-                }
-                return pools.shared.remove(at: idx)
-            }
-        }) {
-            return pooled
-        }
-        return device.makeBuffer(length: rounded, options: privateStorage ? .storageModePrivate : .storageModeShared)
-    }
-
-    private static func insertIntoPool(_ pool: inout [MTLBuffer], buf: MTLBuffer, cap: Int) {
-        if pool.count < cap {
-            pool.append(buf)
-            return
-        }
-        if let minIdx = pool.indices.min(by: { pool[$0].length < pool[$1].length }),
-           buf.length > pool[minIdx].length {
-            pool.remove(at: minIdx)
-            pool.append(buf)
-        }
+        bufferPool.acquire(minLength: minLength, privateStorage: privateStorage)
     }
 
     public func releaseBuffer(_ buf: MTLBuffer, privateStorage: Bool) {
-        bufferPools.withLock { pools in
-            if privateStorage {
-                Self.insertIntoPool(&pools.priv, buf: buf, cap: 12)
-            } else {
-                Self.insertIntoPool(&pools.shared, buf: buf, cap: 4)
-            }
-        }
+        bufferPool.release(buf, privateStorage: privateStorage)
     }
 
     public func leaseBuffer(minLength: Int, privateStorage: Bool) -> MetalBufferLease? {
-        guard let buf = acquireBuffer(minLength: minLength, privateStorage: privateStorage) else {
-            return nil
-        }
-        return MetalBufferLease(engine: self, buffer: buf, privateStorage: privateStorage)
+        bufferPool.leaseBuffer(minLength: minLength, privateStorage: privateStorage)
     }
 
     public func leaseSharedBuffer<T: BitwiseCopyable>(uploading values: [T]) -> MetalBufferLease? {
-        let byteLen = values.count * MemoryLayout<T>.stride
-        guard let lease = leaseBuffer(minLength: byteLen, privateStorage: false) else {
-            return nil
-        }
-        lease.upload(values)
-        return lease
+        bufferPool.leaseSharedBuffer(uploading: values)
     }
 
     public func leaseIceScratch(pixelCount n: Int) -> IceScratchLease? {
@@ -475,10 +427,7 @@ public final class MetalEngine: @unchecked Sendable {
 
     public func purgeScratchPool() {
         purgeIcePool()
-        bufferPools.withLock { pools in
-            pools.shared.removeAll()
-            pools.priv.removeAll()
-        }
+        bufferPool.purge()
     }
 
     /// Releases both scratch buffer pools AND all cached LUT/table/sigma GPU buffers.

@@ -205,20 +205,43 @@ struct MetalParityTests {
     @Test("Metal buffer pool retains larger buffers over smaller ones when full")
     func bufferPoolSizeAwareEviction() throws {
         let metal = try #require(MetalEngine.shared)
-        metal.purgeScratchPool()
+        let pool = MetalBufferPool(device: metal.device)
 
         let smallBufs = (0..<4).compactMap { _ in
             metal.device.makeBuffer(length: 256 * 1024, options: .storageModeShared)
         }
         let largeBuf = try #require(metal.device.makeBuffer(length: 2 * 1024 * 1024, options: .storageModeShared))
         for b in smallBufs {
-            metal.releaseBuffer(b, privateStorage: false)
+            pool.release(b, privateStorage: false)
         }
-        metal.releaseBuffer(largeBuf, privateStorage: false)
+        pool.release(largeBuf, privateStorage: false)
 
-        let acquiredLarge = try #require(metal.acquireBuffer(minLength: 2 * 1024 * 1024, privateStorage: false))
+        let acquiredLarge = try #require(pool.acquire(minLength: 2 * 1024 * 1024, privateStorage: false))
         #expect(acquiredLarge === largeBuf)
-        metal.purgeScratchPool()
+
+        // Guard rails: invalid lengths, mismatched storage mode, duplicate release, and zero cap
+        #expect(pool.acquire(minLength: 0, privateStorage: false) == nil)
+        #expect(pool.acquire(minLength: -1, privateStorage: false) == nil)
+        #expect(pool.acquire(minLength: Int.max, privateStorage: false) == nil)
+
+        let guardPool = MetalBufferPool(device: metal.device)
+        let privBuf = try #require(metal.device.makeBuffer(length: 256 * 1024, options: .storageModePrivate))
+        guardPool.release(privBuf, privateStorage: false) // mismatched storageMode must be ignored
+        let sharedFromGuard = try #require(guardPool.acquire(minLength: 256 * 1024, privateStorage: false))
+        #expect(sharedFromGuard !== privBuf)
+
+        let sharedBuf = try #require(metal.device.makeBuffer(length: 256 * 1024, options: .storageModeShared))
+        guardPool.release(sharedBuf, privateStorage: false)
+        guardPool.release(sharedBuf, privateStorage: false) // duplicate release must be deduplicated
+        let first = try #require(guardPool.acquire(minLength: 256 * 1024, privateStorage: false))
+        let second = try #require(guardPool.acquire(minLength: 256 * 1024, privateStorage: false))
+        #expect(first === sharedBuf)
+        #expect(second !== sharedBuf)
+
+        let zeroCapPool = MetalBufferPool(device: metal.device, sharedCap: -2, privateCap: 0)
+        zeroCapPool.release(sharedBuf, privateStorage: false)
+        let afterZeroCap = try #require(zeroCapPool.acquire(minLength: 256 * 1024, privateStorage: false))
+        #expect(afterZeroCap !== sharedBuf)
     }
 
     @Test("Hardware texture3d LUT sampling matches CPU on renderOemScp, applyTable3DU16, and unsharpAndLut")
@@ -546,14 +569,16 @@ struct MetalParityTests {
     @Test("MetalBufferLease RAII returns pooled buffers on normal/early exit and supports Optional borrowing helpers")
     func metalBufferLeaseRaiiAndOptionalBorrowing() throws {
         let metal = try #require(MetalEngine.shared)
-        // Use a size bucket larger than any synthetic test frame buffer so concurrent Metal tests
-        // cannot race on the shared global pool while verifying exact buffer reuse.
-        let testLen = 43 * 1024 * 1024
+        // Use a dedicated MetalBufferPool instance so concurrent tests calling
+        // MetalEngine.shared.purgeScratchPool() cannot race on pool reuse assertions
+        // and no test buffers linger in the global scratch pool.
+        let pool = MetalBufferPool(device: metal.device)
+        let testLen = 256 * 1024
 
         // 1. Normal scope exit returns shared buffer to pool for immediate reuse
         var leasedId: ObjectIdentifier?
         do {
-            guard let lease = metal.leaseBuffer(minLength: testLen, privateStorage: false) else {
+            guard let lease = pool.leaseBuffer(minLength: testLen, privateStorage: false) else {
                 Issue.record("Failed to lease shared buffer")
                 return
             }
@@ -566,7 +591,7 @@ struct MetalParityTests {
             #expect(downloaded == payload)
             #expect(lease.downloadArray(count: payload.count, as: UInt16.self) == payload)
         }
-        guard let reacquired = metal.leaseBuffer(minLength: testLen, privateStorage: false) else {
+        guard let reacquired = pool.leaseBuffer(minLength: testLen, privateStorage: false) else {
             Issue.record("Failed to reacquire shared buffer")
             return
         }
@@ -577,7 +602,7 @@ struct MetalParityTests {
         struct EarlyExitError: Error {}
         var privId: ObjectIdentifier?
         do {
-            guard let privLease = metal.leaseBuffer(minLength: testLen, privateStorage: true) else {
+            guard let privLease = pool.leaseBuffer(minLength: testLen, privateStorage: true) else {
                 Issue.record("Failed to lease private buffer")
                 return
             }
@@ -586,14 +611,14 @@ struct MetalParityTests {
         } catch is EarlyExitError {
             // Expected early exit
         }
-        guard let reacquiredPriv = metal.leaseBuffer(minLength: testLen, privateStorage: true) else {
+        guard let reacquiredPriv = pool.leaseBuffer(minLength: testLen, privateStorage: true) else {
             Issue.record("Failed to reacquire private buffer")
             return
         }
         #expect(ObjectIdentifier(reacquiredPriv.buffer) == privId)
         _ = consume reacquiredPriv
 
-        // 3. Optional<MetalBufferLease> borrowing helpers (.none and .some)
+        // 3. Optional<MetalBufferLease> borrowing helpers (.none and .some) + RAII pool return
         let emptyOpt: MetalBufferLease? = nil
         let emptyHasLease = emptyOpt.hasLease
         let emptyBuf = emptyOpt.borrowedBuffer
@@ -602,14 +627,16 @@ struct MetalParityTests {
         #expect(emptyBuf == nil)
         #expect(emptyDownload == nil)
 
-        // Verify leaseSharedBuffer(uploading:) + non-consuming Optional borrowing helpers
+        pool.purge()
+        var optId: ObjectIdentifier?
+        let sample: [Float] = [1.25, -2.5, 3.75, 42.0, 99.5]
         do {
-            let sample: [Float] = [1.25, -2.5, 3.75, 42.0, 99.5]
-            let optLease: MetalBufferLease? = metal.leaseSharedBuffer(uploading: sample)
+            let optLease: MetalBufferLease? = pool.leaseSharedBuffer(uploading: sample)
             let optHasLease = optLease.hasLease
             #expect(optHasLease)
             let optBorrowedBuf = optLease.borrowedBuffer
             let borrowed = try #require(optBorrowedBuf)
+            optId = ObjectIdentifier(borrowed)
             // Borrowing helpers must not consume optLease
             let stillHasLease = optLease.hasLease
             #expect(stillHasLease)
@@ -618,20 +645,8 @@ struct MetalParityTests {
             let borrowedAgain = optLease.borrowedBuffer
             #expect(borrowedAgain === borrowed)
         }
-
-        // Verify Optional<MetalBufferLease> RAII pool return in an isolated size bucket
-        let optPoolLen = 45 * 1024 * 1024
-        var optId: ObjectIdentifier?
-        do {
-            let optLease: MetalBufferLease? = metal.leaseBuffer(minLength: optPoolLen, privateStorage: false)
-            let optBorrowedBuf = optLease.borrowedBuffer
-            let borrowed = try #require(optBorrowedBuf)
-            optId = ObjectIdentifier(borrowed)
-            let stillHasLease = optLease.hasLease
-            #expect(stillHasLease)
-        }
         if let id = optId {
-            guard let reused = metal.leaseBuffer(minLength: optPoolLen, privateStorage: false) else {
+            guard let reused = pool.leaseBuffer(minLength: sample.count * MemoryLayout<Float>.stride, privateStorage: false) else {
                 Issue.record("Failed to reacquire optional shared buffer")
                 return
             }

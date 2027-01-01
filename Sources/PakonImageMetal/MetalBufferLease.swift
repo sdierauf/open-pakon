@@ -2,21 +2,116 @@ import Foundation
 import Metal
 import Synchronization
 
-/// RAII lease over a pooled `MTLBuffer`. Automatically returns the buffer to
-/// `MetalEngine`'s shared or private scratch pool when the lease goes out of scope.
+/// Thread-safe shared/private scratch `MTLBuffer` pool backing `MetalBufferLease`.
+/// Extracted as a standalone type so `MetalEngine` owns the production pool while unit tests
+/// can exercise isolated pool instances without racing against global `purgeScratchPool()` calls.
+public final class MetalBufferPool: @unchecked Sendable {
+    private struct Bucket {
+        var buffers: [MTLBuffer] = []
+        let cap: Int
+
+        init(cap: Int) {
+            self.cap = max(0, cap)
+        }
+
+        mutating func take(minLength: Int, maxLength: Int) -> MTLBuffer? {
+            guard let idx = buffers.firstIndex(where: { $0.length >= minLength && $0.length <= maxLength }) else {
+                return nil
+            }
+            return buffers.remove(at: idx)
+        }
+
+        mutating func insert(_ buf: MTLBuffer) {
+            guard cap > 0, !buffers.contains(where: { $0 === buf }) else { return }
+            if buffers.count < cap {
+                buffers.append(buf)
+                return
+            }
+            if let minIdx = buffers.indices.min(by: { buffers[$0].length < buffers[$1].length }),
+               buf.length > buffers[minIdx].length {
+                buffers.remove(at: minIdx)
+                buffers.append(buf)
+            }
+        }
+    }
+
+    private struct Pools {
+        var shared: Bucket
+        var priv: Bucket
+
+        mutating func withBucket<R>(privateStorage: Bool, _ body: (inout Bucket) -> R) -> R {
+            if privateStorage {
+                return body(&priv)
+            } else {
+                return body(&shared)
+            }
+        }
+    }
+
+    public let device: MTLDevice
+    private let pools: Mutex<Pools>
+
+    public init(device: MTLDevice, sharedCap: Int = 4, privateCap: Int = 12) {
+        self.device = device
+        self.pools = Mutex(Pools(shared: Bucket(cap: sharedCap), priv: Bucket(cap: privateCap)))
+    }
+
+    public func acquire(minLength: Int, privateStorage: Bool) -> MTLBuffer? {
+        let unit = 256 * 1024
+        guard minLength > 0, minLength <= Int.max / 2, minLength <= Int.max - unit + 1 else { return nil }
+        let rounded = ((minLength + unit - 1) / unit) * unit
+        let maxLen = max(minLength * 2, 2 * 1024 * 1024)
+        if let pooled = pools.withLock({ $0.withBucket(privateStorage: privateStorage) { $0.take(minLength: minLength, maxLength: maxLen) } }) {
+            return pooled
+        }
+        return device.makeBuffer(length: rounded, options: privateStorage ? .storageModePrivate : .storageModeShared)
+    }
+
+    public func release(_ buf: MTLBuffer, privateStorage: Bool) {
+        let expectedMode: MTLStorageMode = privateStorage ? .private : .shared
+        guard buf.storageMode == expectedMode, buf.device.registryID == device.registryID else { return }
+        pools.withLock { $0.withBucket(privateStorage: privateStorage) { $0.insert(buf) } }
+    }
+
+    public func purge() {
+        pools.withLock { state in
+            state.shared.buffers.removeAll()
+            state.priv.buffers.removeAll()
+        }
+    }
+
+    public func leaseBuffer(minLength: Int, privateStorage: Bool) -> MetalBufferLease? {
+        guard let buf = acquire(minLength: minLength, privateStorage: privateStorage) else {
+            return nil
+        }
+        return MetalBufferLease(pool: self, buffer: buf, privateStorage: privateStorage)
+    }
+
+    public func leaseSharedBuffer<T: BitwiseCopyable>(uploading values: [T]) -> MetalBufferLease? {
+        let byteLen = values.count * MemoryLayout<T>.stride
+        guard let lease = leaseBuffer(minLength: byteLen, privateStorage: false) else {
+            return nil
+        }
+        lease.upload(values)
+        return lease
+    }
+}
+
+/// RAII lease over a pooled `MTLBuffer`. Automatically returns the buffer to its
+/// `MetalBufferPool` (shared or private scratch pool) when the lease goes out of scope.
 public struct MetalBufferLease: ~Copyable {
-    private let engine: MetalEngine
+    private let pool: MetalBufferPool
     public let buffer: MTLBuffer
     public let privateStorage: Bool
 
-    internal init(engine: MetalEngine, buffer: MTLBuffer, privateStorage: Bool) {
-        self.engine = engine
+    internal init(pool: MetalBufferPool, buffer: MTLBuffer, privateStorage: Bool) {
+        self.pool = pool
         self.buffer = buffer
         self.privateStorage = privateStorage
     }
 
     deinit {
-        engine.releaseBuffer(buffer, privateStorage: privateStorage)
+        pool.release(buffer, privateStorage: privateStorage)
     }
 
     /// Copies all elements of `source` into this shared-storage buffer.
