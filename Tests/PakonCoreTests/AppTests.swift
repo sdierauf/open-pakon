@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Synchronization
 import Testing
 import PakonTestFixtures
 @testable import PakonCore
@@ -1458,26 +1459,25 @@ struct AppTests {
         let concurrentDir = root.appendingPathComponent("concurrent_work")
         try fm.createDirectory(at: concurrentDir, withIntermediateDirectories: true)
         let group = DispatchGroup()
-        let lock = NSLock()
-        var allocatedNames: [String] = []
-        var allocErrors: [Error] = []
+        struct AllocResults {
+            var names: [String] = []
+            var errors: [Error] = []
+        }
+        let results = Mutex(AllocResults())
         for _ in 0..<12 {
             group.enter()
             DispatchQueue.global(qos: .userInitiated).async {
                 defer { group.leave() }
                 do {
                     let res = try RollFolderNaming.allocateScanRollDirectory(in: concurrentDir, requestedName: "batch-roll")
-                    lock.lock()
-                    allocatedNames.append(res.directory.lastPathComponent)
-                    lock.unlock()
+                    results.withLock { $0.names.append(res.directory.lastPathComponent) }
                 } catch {
-                    lock.lock()
-                    allocErrors.append(error)
-                    lock.unlock()
+                    results.withLock { $0.errors.append(error) }
                 }
             }
         }
         group.wait()
+        let (allocatedNames, allocErrors) = results.withLock { ($0.names, $0.errors) }
         #expect(allocErrors.isEmpty)
         #expect(allocatedNames.count == 12)
         #expect(Set(allocatedNames).count == 12)

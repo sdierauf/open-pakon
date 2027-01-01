@@ -308,4 +308,56 @@ struct TasteProfileStoreTests {
         #expect(roll.frameEdits[0].orient.rotate == 0)
         #expect(roll.frameEdits[1].orient.rotate == 90)
     }
+
+    @Test("TasteVector KeyPath descriptor table covers all 16 axes with exact clipping, EMA, blending, scaling, and bias caps")
+    func tasteVectorKeyPathTableParity() throws {
+        typealias TV = TasteProfileStore.TasteVector
+        #expect(TV.axes.count == 16)
+
+        // Every axis clips independently in clippedDelta and toCappedTasteBias
+        for axis in TV.axes {
+            var base = AutoGrade.Result()
+            base[keyPath: axis.autoGradeKeyPath] = 10
+            var adj = Adjust()
+            adj[keyPath: axis.adjustKeyPath] = 1000
+
+            let delta = TV.clippedDelta(autoGrade: base, finalAdjust: adj)
+            #expect(delta[keyPath: axis.vectorKeyPath] == axis.feedbackLimit)
+            for other in TV.axes where other.codingKey != axis.codingKey {
+                #expect(delta[keyPath: other.vectorKeyPath] == 0)
+            }
+
+            let bias = delta.toCappedTasteBias()
+            #expect(bias[keyPath: axis.biasKeyPath] == axis.biasCap)
+            for other in TV.axes where other.codingKey != axis.codingKey {
+                #expect(bias[keyPath: other.biasKeyPath] == 0)
+            }
+        }
+
+        // Exact EMA, blend, scale, and non-finite protection across all 16 axes
+        var v1 = TV.zero
+        var v2 = TV.zero
+        for (i, axis) in TV.axes.enumerated() {
+            v1[keyPath: axis.vectorKeyPath] = Double(i + 1) * 2.0
+            v2[keyPath: axis.vectorKeyPath] = Double(i + 1) * -4.0
+        }
+
+        let ema = v1.updatingEMA(with: v2, alpha: 0.25)
+        let blended = v1.blended(with: v2, selfWeight: 0.75, scale: 0.5)
+        let scaled = v1.scaled(by: 0.5)
+        for (i, axis) in TV.axes.enumerated() {
+            let a = Double(i + 1) * 2.0
+            let b = Double(i + 1) * -4.0
+            #expect(ema[keyPath: axis.vectorKeyPath] == 0.75 * a + 0.25 * b)
+            #expect(blended[keyPath: axis.vectorKeyPath] == (0.75 * a + 0.25 * b) * 0.5)
+            #expect(scaled[keyPath: axis.vectorKeyPath] == a * 0.5)
+        }
+
+        var nonFinite = TV.zero
+        nonFinite.red = .nan
+        nonFinite.blue = .infinity
+        let safeBias = nonFinite.toCappedTasteBias()
+        #expect(safeBias.redOffset == 0)
+        #expect(safeBias.blueOffset == 0)
+    }
 }

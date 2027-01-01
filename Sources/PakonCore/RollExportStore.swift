@@ -22,8 +22,7 @@ public final class RollExportStore: ObservableObject {
     @Published public internal(set) var exportedRollSignature: Int?
     @Published public var destinationPreview: ExportDestinationPreview?
 
-    private let previewQueue = DispatchQueue(label: "pakon.export.dest-preview", qos: .utility)
-    private var previewDebounceItem: DispatchWorkItem?
+    private var previewTask: Task<Void, Never>?
     private var previewGen: UInt64 = 0
 
     public init(settings: AppSettings) {
@@ -36,8 +35,8 @@ public final class RollExportStore: ObservableObject {
 
     public func resetForNewRoll(defaultOrderName: String) {
         previewGen &+= 1
-        previewDebounceItem?.cancel()
-        previewDebounceItem = nil
+        previewTask?.cancel()
+        previewTask = nil
         isExporting = false
         exportProgressStep = ""
         exportProgressFraction = 0.0
@@ -61,19 +60,17 @@ public final class RollExportStore: ObservableObject {
     ) {
         previewGen &+= 1
         let gen = previewGen
-        previewDebounceItem?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            let preview = compute(baseDir, customName, selectedFormats)
-            Task { @MainActor [weak self] in
-                guard let self, self.previewGen == gen else { return }
-                self.destinationPreview = preview
+        previewTask?.cancel()
+        previewTask = Task { @MainActor [weak self] in
+            if debounceSeconds > 0 {
+                try? await Task.sleep(for: .seconds(debounceSeconds))
             }
-        }
-        previewDebounceItem = item
-        if debounceSeconds > 0 {
-            previewQueue.asyncAfter(deadline: .now() + debounceSeconds, execute: item)
-        } else {
-            previewQueue.async(execute: item)
+            guard !Task.isCancelled, let self, self.previewGen == gen else { return }
+            let preview = await Task.detached(priority: .utility) {
+                compute(baseDir, customName, selectedFormats)
+            }.value
+            guard !Task.isCancelled, self.previewGen == gen else { return }
+            self.destinationPreview = preview
         }
     }
 }

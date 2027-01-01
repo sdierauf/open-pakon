@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import PakonProto
 import PakonImageCore
 import PakonImageContracts
@@ -162,10 +163,11 @@ public struct AppSettings: Codable, Equatable, Sendable {
     }
 }
 
-public final class SettingsStore: @unchecked Sendable {
+public final class SettingsStore: Sendable {
     public let paths: AppPaths
-    private let fm: FileManager
-    private let lock = NSLock()
+    private let lock = Mutex(())
+    // Guarded exclusively by `lock` across all methods.
+    nonisolated(unsafe) private let fm: FileManager
 
     public init(paths: AppPaths = .live(), fileManager: FileManager = .default) {
         self.paths = paths
@@ -173,9 +175,9 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func loadSettings() -> AppSettings {
-        lock.lock()
-        defer { lock.unlock() }
-        return loadSettingsUnlocked()
+        lock.withLock { _ in
+            loadSettingsUnlocked()
+        }
     }
 
     private func loadSettingsUnlocked() -> AppSettings {
@@ -193,19 +195,19 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func saveSettings(_ settings: AppSettings) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        try fm.createDirectory(at: paths.settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try enc.encode(settings)
-        try AtomicFileWriter.write(data, to: paths.settingsURL, createParentDirectory: true, sync: true)
+        try lock.withLock { _ in
+            try fm.createDirectory(at: paths.settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let enc = JSONEncoder()
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try enc.encode(settings)
+            try AtomicFileWriter.write(data, to: paths.settingsURL, createParentDirectory: true, sync: true)
+        }
     }
 
     public func loadFirmwareHistory() -> [FirmwareLoadRecord] {
-        lock.lock()
-        defer { lock.unlock() }
-        return loadFirmwareHistoryUnlocked()
+        lock.withLock { _ in
+            loadFirmwareHistoryUnlocked()
+        }
     }
 
     private func loadFirmwareHistoryUnlocked() -> [FirmwareLoadRecord] {
@@ -216,16 +218,16 @@ public final class SettingsStore: @unchecked Sendable {
     }
 
     public func appendFirmwareLoad(_ rec: FirmwareLoadRecord) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        var list = loadFirmwareHistoryUnlocked()
-        list.insert(rec, at: 0)
-        if list.count > 50 { list.removeLast(list.count - 50) }
-        try fm.createDirectory(at: paths.firmwareLoadsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        let enc = JSONEncoder()
-        enc.dateEncodingStrategy = .iso8601
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        let data = try enc.encode(list)
-        try AtomicFileWriter.write(data, to: paths.firmwareLoadsURL, createParentDirectory: true, sync: true)
+        try lock.withLock { _ in
+            var list = loadFirmwareHistoryUnlocked()
+            list.insert(rec, at: 0)
+            if list.count > 50 { list.removeLast(list.count - 50) }
+            try fm.createDirectory(at: paths.firmwareLoadsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let enc = JSONEncoder()
+            enc.dateEncodingStrategy = .iso8601
+            enc.outputFormatting = [.prettyPrinted, .sortedKeys]
+            let data = try enc.encode(list)
+            try AtomicFileWriter.write(data, to: paths.firmwareLoadsURL, createParentDirectory: true, sync: true)
+        }
     }
 }

@@ -19,11 +19,7 @@ extension RollManager {
         let workDir = settingsController.settings.resolvedWorkDir
         if settingsController.settings.hasCustomExportDir {
             let savedExportDir = settingsController.settings.resolvedExportDir.resolvingSymlinksInPath().standardizedFileURL
-            let openedRollDir: URL? = openedURL.map { raw in
-                isPlanarRoll
-                    ? raw.resolvingSymlinksInPath().standardizedFileURL
-                    : raw.deletingLastPathComponent().resolvingSymlinksInPath().standardizedFileURL
-            }
+            let openedRollDir: URL? = rollSource?.rollDirectory
             if savedExportDir != openedRollDir && Self.directoryContainsRollArtifacts(savedExportDir) {
                 return workDir
             }

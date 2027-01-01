@@ -3,7 +3,7 @@ import PakonCoreBase
 import PakonImageCore
 
 public enum OrderManager {
-    public static func assertNoSymlink(at url: URL) throws {
+    public static func assertNoSymlink(at url: URL) throws(OrderError) {
         try RollFolderNaming.assertNoSymlink(at: url)
     }
 
@@ -19,7 +19,7 @@ public enum OrderManager {
             && !ext.contains(".")
     }
 
-    public static func validateCustomName(_ raw: String) throws -> String {
+    public static func validateCustomName(_ raw: String) throws(OrderError) -> String {
         try RollFolderNaming.validateCustomName(raw, subject: "Order name", disallowSkippableWorkSubdirs: false)
     }
 
@@ -29,16 +29,20 @@ public enum OrderManager {
 
     private static let orderedFormats: [ExportFormat] = [.jpeg, .tiff, .raw, .contact, .nlp, .rawTiff, .planar]
 
-    public static func subdirName(for format: ExportFormat) -> String? {
+    public static func subdir(for format: ExportFormat) -> WorkDirPaths.ExportFormatSubdir? {
         switch format {
-        case .jpeg: return "jpeg"
-        case .tiff: return "tiff"
-        case .raw: return "raw"
-        case .nlp: return "nlp"
-        case .rawTiff: return "raw_tiff"
-        case .planar: return "planar"
+        case .jpeg: return .jpeg
+        case .tiff: return .tiff
+        case .raw: return .raw
+        case .nlp: return .nlp
+        case .rawTiff: return .rawTiff
+        case .planar: return .planar
         case .contact: return nil
         }
+    }
+
+    public static func subdirName(for format: ExportFormat) -> String? {
+        subdir(for: format)?.rawValue
     }
 
     public static func displayName(for format: ExportFormat) -> String {
@@ -82,7 +86,7 @@ public enum OrderManager {
         return found
     }
 
-    public static func validateExportTarget(outDir: URL, formats: Set<ExportFormat>) throws {
+    public static func validateExportTarget(outDir: URL, formats: Set<ExportFormat>) throws(OrderError) {
         try assertNoSymlink(at: outDir.deletingLastPathComponent())
         try assertNoSymlink(at: outDir)
         for format in orderedFormats where formats.contains(format) {

@@ -56,9 +56,14 @@ extension RollManager {
         }
         let shouldAutoOrient = autoGrade.pendingAutoOrientOnAdjust
         autoGrade.pendingAutoOrientOnAdjust = false
-        preparePreviewer(onReady: shouldAutoOrient ? { [weak self] in
-            self?.autoOrientFramesOnEnterAdjust()
-        } : nil)
+        if shouldAutoOrient {
+            preparePreviewer { [weak self] in
+                guard let self else { return }
+                self.autoOrientFramesOnEnterAdjust()
+            }
+        } else {
+            preparePreviewer()
+        }
     }
 
     func makePreviewExportRequest(meta m: RollMeta, crops: [FrameCrop]) -> ExportRequest {
@@ -86,7 +91,7 @@ extension RollManager {
         )
     }
 
-    public func preparePreviewer(onReady: (() -> Void)? = nil) {
+    public func preparePreviewer(onReady: (@MainActor @Sendable () -> Void)? = nil) {
         guard let m = meta, !isBusy else { return }
         cancelTransientAdjustWork()
         prescanCancelFlag?.value = true
@@ -134,7 +139,7 @@ extension RollManager {
                     self.previewer = prev
                     self.previewerSignature = sig
                     self.originalAdjustImages = [:]
-                    _ = self.originalGen.next()
+                    _ = self.cancellationTokens.original.next()
                     self.setActivityPhase(.idle)
                     self.refreshAllPreviews()
                     onReady?()
@@ -214,7 +219,7 @@ extension RollManager {
     }
 
     public func cancelLoupeRequests() {
-        _ = loupeGen.next()
+        _ = cancellationTokens.loupe.next()
     }
 
     public func requestLoupeImage(
@@ -222,7 +227,7 @@ extension RollManager {
         icePreview: Bool? = nil,
         completion: @escaping @MainActor (CGImage?) -> Void
     ) {
-        let counter = loupeGen
+        let counter = cancellationTokens.loupe
         let gen = counter.next()
         let sessionGen = rollSessionGen
         guard let prev = previewer, boxes.indices.contains(index) else {
@@ -314,7 +319,7 @@ extension RollManager {
         let remainingItems: [(Int, FrameCrop)] = remainingOrder.map { ($0, makeFrameCrop(at: $0)) }
 
         let sessionGen = rollSessionGen
-        let counter = originalGen
+        let counter = cancellationTokens.original
         let gen = counter.next()
         let useIce = effectivePreviewICE
 
@@ -380,7 +385,7 @@ extension RollManager {
     ) {
         guard !items.isEmpty, counter.current() == gen else { return }
         @inline(__always)
-        func mayDeliver() -> Bool {
+        @Sendable func mayDeliver() -> Bool {
             if let dc = discardCounter {
                 return dc.current() == discardGen
             }
@@ -417,8 +422,7 @@ extension RollManager {
 
     public func refreshAllPreviews() {
         guard previewer != nil else { return }
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
+        cancellationTokens.invalidatePreviews(includeOriginal: false)
         dirtyPreviewIndices = Set(0..<boxes.count)
         let focus = priorityVisibleIndices()
         if !focus.isEmpty {
@@ -442,8 +446,7 @@ extension RollManager {
                 targetIndices = validSelected
             }
             guard !targetIndices.isEmpty else { return }
-            _ = previewGen.next()
-            _ = previewDiscardGen.next()
+            cancellationTokens.invalidatePreviews(includeOriginal: false)
             focusedPreviewRequest = FocusedPreviewRequest(indices: targetIndices)
             drainPendingPreviewRender()
             if showOriginal {
@@ -462,8 +465,7 @@ extension RollManager {
         guard !vis.isEmpty else { return }
         let dirtyPool = dirtyPreviewIndices.union(inFlightDirtyIndices)
         guard vis.contains(where: { dirtyPool.contains($0) }) else { return }
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
+        cancellationTokens.invalidatePreviews(includeOriginal: false)
         focusedPreviewRequest = FocusedPreviewRequest(indices: vis)
         drainPendingPreviewRender()
     }
@@ -472,7 +474,7 @@ extension RollManager {
         guard previewer != nil else { return }
         let validEdited = editedIndices.filter { boxes.indices.contains($0) }
         guard !validEdited.isEmpty else { return }
-        _ = previewGen.next()
+        _ = cancellationTokens.preview.next()
         dirtyPreviewIndices.formUnion(validEdited)
         if adjustViewMode == .one {
             let idx = min(max(0, primarySelectedFrameIndex ?? adjustPageStart), max(0, boxes.count - 1))
@@ -533,9 +535,9 @@ extension RollManager {
         previewRenderInFlight = true
         inFlightDirtyIndices = dirty
         let sessionGen = rollSessionGen
-        let counter = previewGen
+        let counter = cancellationTokens.preview
         let gen = counter.current()
-        let discardCounter = previewDiscardGen
+        let discardCounter = cancellationTokens.previewDiscard
         let discardGen = discardCounter.current()
         let useIce = effectivePreviewICE
 
@@ -602,14 +604,13 @@ extension RollManager {
     func cancelTransientAdjustWork() {
         cancelLabDirector()
         clearLabDirectorCompare()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
+        cancellationTokens.invalidateVisuals()
+        pendingVisualsRequest = nil
         _ = autoGrade.runtime.tapSegmentGen.next()
         autoGrade.isSegmentingTapTarget = false
         if autoGrade.tapBalanceOverlayText == "Segmenting neutral region…" {
             autoGrade.tapBalanceOverlayText = nil
         }
-        cancelActiveVisuals()
     }
 
     public func setFrontierSettings(_ settings: FrontierRollSettings) {
@@ -620,7 +621,7 @@ extension RollManager {
         cancelTransientAdjustWork()
         previewer?.setFrontierSettings(settings)
         originalAdjustImages = [:]
-        _ = originalGen.next()
+        _ = cancellationTokens.original.next()
         refreshAllPreviews()
         if showOriginal {
             ensureOriginalPreviewsLoaded()
@@ -637,7 +638,7 @@ extension RollManager {
         cancelTransientAdjustWork()
         previewer?.setPrintLut(lut)
         originalAdjustImages = [:]
-        _ = originalGen.next()
+        _ = cancellationTokens.original.next()
         refreshAllPreviews()
         if showOriginal {
             ensureOriginalPreviewsLoaded()
@@ -760,7 +761,7 @@ extension RollManager {
         }
         if invalidatedOriginal {
             originalAdjustImages = origImages
-            _ = originalGen.next()
+            _ = cancellationTokens.original.next()
         }
         if !dirtyIndices.isEmpty {
             refreshEditedPreviews(editedIndices: dirtyIndices)
@@ -798,7 +799,7 @@ extension RollManager {
         }
         frameEdits = edits
         originalAdjustImages = origImages
-        _ = originalGen.next()
+        _ = cancellationTokens.original.next()
         refreshEditedPreviews(editedIndices: dirtyIndices)
         if showOriginal {
             ensureOriginalPreviewsLoaded()

@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Synchronization
 @preconcurrency import PakonImage
 import PakonImageVision
 import PakonImageLabDirector
@@ -15,7 +16,7 @@ extension RollManager {
         scope: AutoGrade.AutoGradeScope? = nil,
         moodMode: AutoGrade.MoodMode? = nil,
         bwGrade: BWGrade? = nil,
-        onComplete: (() -> Void)? = nil
+        onComplete: (@MainActor @Sendable () -> Void)? = nil
     ) {
         guard !autoGrade.isAutoGrading, !isBusy, let prev = previewer, !boxes.isEmpty else {
             return
@@ -101,11 +102,20 @@ extension RollManager {
 
         let visionService = autoGrade.services.vision
         previewQueue.async { [weak self] in
-            var statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: items.count)
-            var imagesByPos = [ImageU8?](repeating: nil, count: items.count)
-            var rpdsByPos = [ImageF32?](repeating: nil, count: items.count)
-            var sbaDeltasByPos = [SIMD3<Float>?](repeating: nil, count: items.count)
-            let statsLock = NSLock()
+            struct CollectedFrameStats {
+                var statsByPos: [AutoGrade.FrameStats?]
+                var imagesByPos: [ImageU8?]
+                var rpdsByPos: [ImageF32?]
+                var sbaDeltasByPos: [SIMD3<Float>?]
+
+                init(count: Int) {
+                    self.statsByPos = [AutoGrade.FrameStats?](repeating: nil, count: count)
+                    self.imagesByPos = [ImageU8?](repeating: nil, count: count)
+                    self.rpdsByPos = [ImageF32?](repeating: nil, count: count)
+                    self.sbaDeltasByPos = [SIMD3<Float>?](repeating: nil, count: count)
+                }
+            }
+            let collected = Mutex(CollectedFrameStats(count: items.count))
             let maxWorkers = min(items.count, min(max(2, ProcessInfo.processInfo.activeProcessorCount / 2), 6))
 
             if items.count == 1 {
@@ -124,10 +134,13 @@ extension RollManager {
                         let sbaDelta = autoEngine.usesPreLutRpdInputs
                             ? prev.frameSbaColorDeltaRPD(index: item.index)
                             : nil
-                        imagesByPos[0] = img
-                        rpdsByPos[0] = rpd
-                        sbaDeltasByPos[0] = sbaDelta
-                        statsByPos[0] = AutoGrade.analyze(image: img)
+                        let st = AutoGrade.analyze(image: img)
+                        collected.withLock { c in
+                            c.imagesByPos[0] = img
+                            c.rpdsByPos[0] = rpd
+                            c.sbaDeltasByPos[0] = sbaDelta
+                            c.statsByPos[0] = st
+                        }
                     }
                 }
             } else {
@@ -151,12 +164,12 @@ extension RollManager {
                                     ? prev.frameSbaColorDeltaRPD(index: item.index)
                                     : nil
                                 let st = AutoGrade.analyze(image: img)
-                                statsLock.lock()
-                                imagesByPos[pos] = img
-                                rpdsByPos[pos] = rpd
-                                sbaDeltasByPos[pos] = sbaDelta
-                                statsByPos[pos] = st
-                                statsLock.unlock()
+                                collected.withLock { c in
+                                    c.imagesByPos[pos] = img
+                                    c.rpdsByPos[pos] = rpd
+                                    c.sbaDeltasByPos[pos] = sbaDelta
+                                    c.statsByPos[pos] = st
+                                }
                             }
                         }
                     }
@@ -165,12 +178,15 @@ extension RollManager {
 
             guard counter.current() == gen else { return }
 
-            var analyzedEntries: [(index: Int, stats: AutoGrade.FrameStats, image: ImageU8, rpd: ImageF32?, sbaDelta: SIMD3<Float>?)] = []
-            analyzedEntries.reserveCapacity(items.count)
-            for pos in 0..<items.count {
-                if let st = statsByPos[pos], let img = imagesByPos[pos] {
-                    analyzedEntries.append((index: items[pos].index, stats: st, image: img, rpd: rpdsByPos[pos], sbaDelta: sbaDeltasByPos[pos]))
+            let analyzedEntries: [(index: Int, stats: AutoGrade.FrameStats, image: ImageU8, rpd: ImageF32?, sbaDelta: SIMD3<Float>?)] = collected.withLock { c in
+                var out: [(index: Int, stats: AutoGrade.FrameStats, image: ImageU8, rpd: ImageF32?, sbaDelta: SIMD3<Float>?)] = []
+                out.reserveCapacity(items.count)
+                for pos in 0..<items.count {
+                    if let st = c.statsByPos[pos], let img = c.imagesByPos[pos] {
+                        out.append((index: items[pos].index, stats: st, image: img, rpd: c.rpdsByPos[pos], sbaDelta: c.sbaDeltasByPos[pos]))
+                    }
                 }
+                return out
             }
 
             guard !analyzedEntries.isEmpty else {

@@ -1,5 +1,6 @@
 import Foundation
 import os
+import Synchronization
 
 public enum LogLevel: Int, CaseIterable, Codable, Sendable, Comparable, Identifiable {
     case debug = 0
@@ -42,79 +43,118 @@ public enum LogLevel: Int, CaseIterable, Codable, Sendable, Comparable, Identifi
     }
 }
 
-public final class AppLogger: @unchecked Sendable {
+public final class AppLogger: Sendable {
     public static let shared = AppLogger()
     public static let subsystem = "com.pakon.scanner"
     public static let maxFileBytes: UInt64 = 10 * 1024 * 1024
     public static let maxRingLines = 500
     private static let errorSyncIntervalNs: UInt64 = 250_000_000
 
-    private let lock = NSLock()
+    private struct LogState {
+        var logFileURL: URL?
+        var minLevel: LogLevel = .debug
+        var ring: [String?] = Array(repeating: nil, count: AppLogger.maxRingLines)
+        var ringHead: Int = 0
+        var ringCount: Int = 0
+        var loggersByCategory: [String: Logger] = [:]
+        let isoFormatter: ISO8601DateFormatter = {
+            let f = ISO8601DateFormatter()
+            f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+            return f
+        }()
+
+        mutating func clearRing() {
+            ring = Array(repeating: nil, count: AppLogger.maxRingLines)
+            ringHead = 0
+            ringCount = 0
+        }
+    }
+
+    private struct IOState {
+        var fileURL: URL?
+        var fileHandle: FileHandle?
+        var writtenBytes: UInt64 = 0
+        var lastSyncNs: UInt64 = 0
+        var pendingSync = false
+        var syncWorkItem: DispatchWorkItem?
+
+        mutating func closeHandle() {
+            syncWorkItem?.cancel()
+            syncWorkItem = nil
+            pendingSync = false
+            if let fh = fileHandle {
+                try? fh.close()
+                fileHandle = nil
+            }
+            writtenBytes = 0
+        }
+
+        mutating func openHandleIfNeeded() {
+            guard fileHandle == nil, let url = fileURL else { return }
+            let fm = FileManager.default
+            try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            if !fm.fileExists(atPath: url.path) {
+                fm.createFile(atPath: url.path, contents: nil)
+            }
+            if let fh = try? FileHandle(forWritingTo: url) {
+                let offset = (try? fh.seekToEnd()) ?? 0
+                fileHandle = fh
+                writtenBytes = offset
+            }
+        }
+    }
+
+    private let state = Mutex(LogState())
+    private let ioState = Mutex(IOState())
     private let ioQueue = DispatchQueue(label: "com.pakon.scanner.logger.io", qos: .utility)
-    private var logFileURL: URL?
-    private var minLevel: LogLevel = .debug
-    private var ring: [String?] = Array(repeating: nil, count: maxRingLines)
-    private var ringHead: Int = 0
-    private var ringCount: Int = 0
-    private var loggersByCategory: [String: Logger] = [:]
-    private let isoFormatter: ISO8601DateFormatter = {
-        let f = ISO8601DateFormatter()
-        f.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        return f
-    }()
+
     private static let stderrEchoEnabled: Bool = {
         isatty(STDERR_FILENO) != 0 || ProcessInfo.processInfo.environment["PAKON_LOG_STDERR"] == "1"
     }()
 
-    // Owned exclusively by ioQueue:
-    private var ioFileURL: URL?
-    private var ioFileHandle: FileHandle?
-    private var ioWrittenBytes: UInt64 = 0
-    private var ioLastSyncNs: UInt64 = 0
-    private var ioPendingSync = false
-    private var ioSyncWorkItem: DispatchWorkItem?
-
     public init() {}
 
     deinit {
-        try? ioFileHandle?.close()
+        ioState.withLock { io in
+            try? io.fileHandle?.close()
+        }
     }
 
     public func configure(logFileURL: URL, level: LogLevel) {
         let fm = FileManager.default
         try? fm.createDirectory(at: logFileURL.deletingLastPathComponent(), withIntermediateDirectories: true)
 
-        lock.lock()
-        self.logFileURL = logFileURL
-        self.minLevel = Self.effectiveLevel(requested: level)
-        lock.unlock()
+        let effective = Self.effectiveLevel(requested: level)
+        state.withLock { st in
+            st.logFileURL = logFileURL
+            st.minLevel = effective
+        }
 
         ioQueue.sync {
-            self.closeHandleOnIOQueue()
-            self.ioFileURL = logFileURL
-            if !fm.fileExists(atPath: logFileURL.path) {
-                fm.createFile(atPath: logFileURL.path, contents: nil)
+            self.ioState.withLock { io in
+                io.closeHandle()
+                io.fileURL = logFileURL
+                if !fm.fileExists(atPath: logFileURL.path) {
+                    fm.createFile(atPath: logFileURL.path, contents: nil)
+                }
+                io.openHandleIfNeeded()
             }
-            self.openHandleIfNeededOnIOQueue()
         }
     }
 
     public func setLevel(_ level: LogLevel) {
-        lock.lock()
-        self.minLevel = Self.effectiveLevel(requested: level)
-        lock.unlock()
+        let effective = Self.effectiveLevel(requested: level)
+        state.withLock { st in
+            st.minLevel = effective
+        }
     }
 
     public var level: LogLevel {
-        lock.lock()
-        defer { lock.unlock() }
-        return minLevel
+        state.withLock { $0.minLevel }
     }
 
     public var currentLogFileURL: URL? {
-        lock.lock()
-        defer { lock.unlock() }
-        return logFileURL
+        state.withLock { $0.logFileURL }
     }
 
     private static func effectiveLevel(requested: LogLevel) -> LogLevel {
@@ -146,36 +186,36 @@ public final class AppLogger: @unchecked Sendable {
             .trimmingCharacters(in: .newlines)
         guard !cleaned.isEmpty else { return }
 
-        lock.lock()
-        guard level >= minLevel else {
-            lock.unlock()
-            return
+        let prepared: (line: String, osLog: Logger, hasLogFile: Bool)? = state.withLock { st in
+            guard level >= st.minLevel else { return nil }
+            let stamp = st.isoFormatter.string(from: Date())
+            let line = "[\(stamp)] [\(level.label)] [\(category)] \(cleaned)"
+
+            if st.ringCount < Self.maxRingLines {
+                let idx = (st.ringHead + st.ringCount) % Self.maxRingLines
+                st.ring[idx] = line
+                st.ringCount += 1
+            } else {
+                st.ring[st.ringHead] = line
+                st.ringHead = (st.ringHead + 1) % Self.maxRingLines
+            }
+
+            let osLog = st.loggersByCategory[category] ?? {
+                let l = Logger(subsystem: Self.subsystem, category: category)
+                st.loggersByCategory[category] = l
+                return l
+            }()
+
+            return (line, osLog, st.logFileURL != nil)
         }
-        let stamp = isoFormatter.string(from: Date())
-        let line = "[\(stamp)] [\(level.label)] [\(category)] \(cleaned)"
-
-        if ringCount < Self.maxRingLines {
-            let idx = (ringHead + ringCount) % Self.maxRingLines
-            ring[idx] = line
-            ringCount += 1
-        } else {
-            ring[ringHead] = line
-            ringHead = (ringHead + 1) % Self.maxRingLines
-        }
-
-        let osLog = loggersByCategory[category] ?? {
-            let l = Logger(subsystem: Self.subsystem, category: category)
-            loggersByCategory[category] = l
-            return l
-        }()
-
-        let hasLogFile = logFileURL != nil
-        lock.unlock()
+        guard let prepared else { return }
 
         let echoStderr = Self.stderrEchoEnabled
-        if hasLogFile || echoStderr {
-            let payload = hasLogFile ? Data((line + "\n").utf8) : Data()
+        if prepared.hasLogFile || echoStderr {
+            let payload = prepared.hasLogFile ? Data((prepared.line + "\n").utf8) : Data()
             let syncAfterWrite = (level == .error)
+            let line = prepared.line
+            let hasLogFile = prepared.hasLogFile
             ioQueue.async {
                 if hasLogFile {
                     self.writeToFileOnIOQueue(payload, sync: syncAfterWrite)
@@ -189,46 +229,53 @@ public final class AppLogger: @unchecked Sendable {
 
         switch level {
         case .debug:
-            osLog.debug("\(cleaned, privacy: .public)")
+            prepared.osLog.debug("\(cleaned, privacy: .public)")
         case .info:
-            osLog.info("\(cleaned, privacy: .public)")
+            prepared.osLog.info("\(cleaned, privacy: .public)")
         case .warn:
-            osLog.warning("\(cleaned, privacy: .public)")
+            prepared.osLog.warning("\(cleaned, privacy: .public)")
         case .error:
-            osLog.error("\(cleaned, privacy: .public)")
+            prepared.osLog.error("\(cleaned, privacy: .public)")
         }
     }
 
     public func recentLines(limit: Int = 200) -> [String] {
-        lock.lock()
-        defer { lock.unlock() }
-        let count = min(max(0, limit), ringCount)
-        guard count > 0 else { return [] }
-        let startOffset = ringCount - count
-        var out: [String] = []
-        out.reserveCapacity(count)
-        for i in 0..<count {
-            let idx = (ringHead + startOffset + i) % Self.maxRingLines
-            if let s = ring[idx] {
-                out.append(s)
+        state.withLock { st in
+            let count = min(max(0, limit), st.ringCount)
+            guard count > 0 else { return [] }
+            let startOffset = st.ringCount - count
+            var out: [String] = []
+            out.reserveCapacity(count)
+            for i in 0..<count {
+                let idx = (st.ringHead + startOffset + i) % Self.maxRingLines
+                if let s = st.ring[idx] {
+                    out.append(s)
+                }
             }
+            return out
         }
-        return out
     }
 
     public func flush() {
         ioQueue.sync {
-            self.ioSyncWorkItem?.cancel()
-            self.ioSyncWorkItem = nil
-            self.ioPendingSync = false
-            try? self.ioFileHandle?.synchronize()
-            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
+            self.ioState.withLock { io in
+                io.syncWorkItem?.cancel()
+                io.syncWorkItem = nil
+                io.pendingSync = false
+                try? io.fileHandle?.synchronize()
+                io.lastSyncNs = DispatchTime.now().uptimeNanoseconds
+            }
         }
     }
 
     public func readFileTailAsync(maxBytes: Int = 65536, completion: @escaping @Sendable (String) -> Void) {
         ioQueue.async { [weak self] in
-            guard let self, let url = self.ioFileURL, let fh = try? FileHandle(forReadingFrom: url) else {
+            guard let self else {
+                completion("")
+                return
+            }
+            let url = self.ioState.withLock { $0.fileURL }
+            guard let url, let fh = try? FileHandle(forReadingFrom: url) else {
                 completion("")
                 return
             }
@@ -247,8 +294,8 @@ public final class AppLogger: @unchecked Sendable {
 
     public func readFileTail(maxBytes: Int = 65536) -> String {
         ioQueue.sync {
-            guard let url = self.ioFileURL else { return "" }
-            guard let fh = try? FileHandle(forReadingFrom: url) else { return "" }
+            let url = self.ioState.withLock { $0.fileURL }
+            guard let url, let fh = try? FileHandle(forReadingFrom: url) else { return "" }
             defer { try? fh.close() }
             let end = (try? fh.seekToEnd()) ?? 0
             let start = end > UInt64(maxBytes) ? end - UInt64(maxBytes) : 0
@@ -258,116 +305,90 @@ public final class AppLogger: @unchecked Sendable {
         }
     }
 
-    private func clearRingUnlocked() {
-        ring = Array(repeating: nil, count: Self.maxRingLines)
-        ringHead = 0
-        ringCount = 0
-    }
-
     public func clearLogFile() {
-        lock.lock()
-        clearRingUnlocked()
-        lock.unlock()
+        state.withLock { $0.clearRing() }
 
         ioQueue.sync {
-            self.closeHandleOnIOQueue()
-            guard let url = self.ioFileURL else { return }
-            try? Data().write(to: url, options: .atomic)
-            self.openHandleIfNeededOnIOQueue()
-            try? self.ioFileHandle?.synchronize()
-            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
+            self.clearLogFileOnIOQueue()
         }
     }
 
     public func clearLogFileAsync() {
-        lock.lock()
-        clearRingUnlocked()
-        lock.unlock()
+        state.withLock { $0.clearRing() }
 
         ioQueue.async {
-            self.closeHandleOnIOQueue()
-            guard let url = self.ioFileURL else { return }
+            self.clearLogFileOnIOQueue()
+        }
+    }
+
+    private func clearLogFileOnIOQueue() {
+        ioState.withLock { io in
+            io.closeHandle()
+            guard let url = io.fileURL else { return }
             try? Data().write(to: url, options: .atomic)
-            self.openHandleIfNeededOnIOQueue()
-            try? self.ioFileHandle?.synchronize()
-            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
-        }
-    }
-
-    private func closeHandleOnIOQueue() {
-        ioSyncWorkItem?.cancel()
-        ioSyncWorkItem = nil
-        ioPendingSync = false
-        if let fh = ioFileHandle {
-            try? fh.close()
-            ioFileHandle = nil
-        }
-        ioWrittenBytes = 0
-    }
-
-    private func openHandleIfNeededOnIOQueue() {
-        guard ioFileHandle == nil, let url = ioFileURL else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: nil)
-        }
-        if let fh = try? FileHandle(forWritingTo: url) {
-            let offset = (try? fh.seekToEnd()) ?? 0
-            ioFileHandle = fh
-            ioWrittenBytes = offset
+            io.openHandleIfNeeded()
+            try? io.fileHandle?.synchronize()
+            io.lastSyncNs = DispatchTime.now().uptimeNanoseconds
         }
     }
 
     private func writeToFileOnIOQueue(_ data: Data, sync: Bool) {
-        guard let url = ioFileURL else { return }
-        if ioFileHandle == nil {
-            openHandleIfNeededOnIOQueue()
-        }
-        if ioWrittenBytes > Self.maxFileBytes {
-            closeHandleOnIOQueue()
-            let fm = FileManager.default
-            let rotated = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".1")
-            if rename(url.path, rotated.path) == 0 {
-                fm.createFile(atPath: url.path, contents: nil)
+        let scheduledSync: (delayNs: Int, item: DispatchWorkItem)? = ioState.withLock { io in
+            guard let url = io.fileURL else { return nil }
+            if io.fileHandle == nil {
+                io.openHandleIfNeeded()
             }
-            openHandleIfNeededOnIOQueue()
-        }
-        guard let fh = ioFileHandle else { return }
-        do {
-            try fh.write(contentsOf: data)
-            ioWrittenBytes += UInt64(data.count)
-            if sync {
-                let now = DispatchTime.now().uptimeNanoseconds
-                let elapsed = (ioLastSyncNs > 0 && now >= ioLastSyncNs) ? (now - ioLastSyncNs) : Self.errorSyncIntervalNs
-                if elapsed >= Self.errorSyncIntervalNs {
-                    ioSyncWorkItem?.cancel()
-                    ioSyncWorkItem = nil
-                    ioPendingSync = false
-                    try fh.synchronize()
-                    ioLastSyncNs = now
-                } else {
-                    ioPendingSync = true
-                    if ioSyncWorkItem == nil {
-                        let remainingNs = Self.errorSyncIntervalNs - elapsed
-                        let item = DispatchWorkItem { [weak self] in
-                            guard let self else { return }
-                            self.ioSyncWorkItem = nil
-                            guard self.ioPendingSync, let fh = self.ioFileHandle else { return }
-                            self.ioPendingSync = false
-                            try? fh.synchronize()
-                            self.ioLastSyncNs = DispatchTime.now().uptimeNanoseconds
+            if io.writtenBytes > Self.maxFileBytes {
+                io.closeHandle()
+                let fm = FileManager.default
+                let rotated = url.deletingLastPathComponent().appendingPathComponent(url.lastPathComponent + ".1")
+                if rename(url.path, rotated.path) == 0 {
+                    fm.createFile(atPath: url.path, contents: nil)
+                }
+                io.openHandleIfNeeded()
+            }
+            guard let fh = io.fileHandle else { return nil }
+            do {
+                try fh.write(contentsOf: data)
+                io.writtenBytes += UInt64(data.count)
+                if sync {
+                    let now = DispatchTime.now().uptimeNanoseconds
+                    let elapsed = (io.lastSyncNs > 0 && now >= io.lastSyncNs) ? (now - io.lastSyncNs) : Self.errorSyncIntervalNs
+                    if elapsed >= Self.errorSyncIntervalNs {
+                        io.syncWorkItem?.cancel()
+                        io.syncWorkItem = nil
+                        io.pendingSync = false
+                        try fh.synchronize()
+                        io.lastSyncNs = now
+                    } else {
+                        io.pendingSync = true
+                        if io.syncWorkItem == nil {
+                            let remainingNs = Self.errorSyncIntervalNs - elapsed
+                            let item = DispatchWorkItem { [weak self] in
+                                guard let self else { return }
+                                self.ioState.withLock { io in
+                                    io.syncWorkItem = nil
+                                    guard io.pendingSync, let fh = io.fileHandle else { return }
+                                    io.pendingSync = false
+                                    try? fh.synchronize()
+                                    io.lastSyncNs = DispatchTime.now().uptimeNanoseconds
+                                }
+                            }
+                            io.syncWorkItem = item
+                            return (Int(min(remainingNs, UInt64(Int.max))), item)
                         }
-                        ioSyncWorkItem = item
-                        ioQueue.asyncAfter(
-                            deadline: .now() + .nanoseconds(Int(min(remainingNs, UInt64(Int.max)))),
-                            execute: item
-                        )
                     }
                 }
+            } catch {
+                io.closeHandle()
             }
-        } catch {
-            closeHandleOnIOQueue()
+            return nil
+        }
+        if let scheduledSync {
+            ioQueue.asyncAfter(
+                deadline: .now() + .nanoseconds(scheduledSync.delayNs),
+                execute: scheduledSync.item
+            )
         }
     }
 }

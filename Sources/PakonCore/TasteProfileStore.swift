@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import PakonFoundation
 import PakonImageCore
 import PakonImageContracts
@@ -8,7 +9,7 @@ import PakonCoreBase
 ///
 /// Learns per-stock and global user tweak priors via outlier-clipped exponential moving average (EMA)
 /// across all 16 Auto Grade controls, including `whites` and `blacks`.
-public final class TasteProfileStore: @unchecked Sendable {
+public final class TasteProfileStore: Sendable {
     public struct TasteVector: Codable, Equatable, Sendable {
         public var red: Double
         public var green: Double
@@ -28,6 +29,43 @@ public final class TasteProfileStore: @unchecked Sendable {
         public var shadowBlue: Double
 
         public static let zero = TasteVector()
+
+        struct TasteAxis: Sendable {
+            let vectorKeyPath: WritableKeyPath<TasteVector, Double> & Sendable
+            let codingKey: CodingKeys
+            let autoGradeKeyPath: WritableKeyPath<AutoGrade.Result, Int32> & Sendable
+            let adjustKeyPath: WritableKeyPath<Adjust, Int32> & Sendable
+            let biasKeyPath: WritableKeyPath<AutoGrade.TasteBias, Double> & Sendable
+            let feedbackLimit: Double
+            let biasCap: Double
+        }
+
+        enum CodingKeys: String, CodingKey, Sendable {
+            case red, green, blue
+            case brightness, contrast, saturation
+            case lights, darks, whites, blacks
+            case highlightRed, highlightGreen, highlightBlue
+            case shadowRed, shadowGreen, shadowBlue
+        }
+
+        static let axes: [TasteAxis] = [
+            TasteAxis(vectorKeyPath: \.red, codingKey: .red, autoGradeKeyPath: \.red, adjustKeyPath: \.red, biasKeyPath: \.redOffset, feedbackLimit: FeedbackLimits.rgb, biasCap: BiasCaps.rgb),
+            TasteAxis(vectorKeyPath: \.green, codingKey: .green, autoGradeKeyPath: \.green, adjustKeyPath: \.green, biasKeyPath: \.greenOffset, feedbackLimit: FeedbackLimits.rgb, biasCap: BiasCaps.rgb),
+            TasteAxis(vectorKeyPath: \.blue, codingKey: .blue, autoGradeKeyPath: \.blue, adjustKeyPath: \.blue, biasKeyPath: \.blueOffset, feedbackLimit: FeedbackLimits.rgb, biasCap: BiasCaps.rgb),
+            TasteAxis(vectorKeyPath: \.brightness, codingKey: .brightness, autoGradeKeyPath: \.brightness, adjustKeyPath: \.brightness, biasKeyPath: \.brightnessOffset, feedbackLimit: FeedbackLimits.brightness, biasCap: BiasCaps.brightness),
+            TasteAxis(vectorKeyPath: \.contrast, codingKey: .contrast, autoGradeKeyPath: \.contrast, adjustKeyPath: \.contrast, biasKeyPath: \.contrastOffset, feedbackLimit: FeedbackLimits.contrast, biasCap: BiasCaps.contrast),
+            TasteAxis(vectorKeyPath: \.saturation, codingKey: .saturation, autoGradeKeyPath: \.saturation, adjustKeyPath: \.saturation, biasKeyPath: \.saturationOffset, feedbackLimit: FeedbackLimits.saturation, biasCap: BiasCaps.saturation),
+            TasteAxis(vectorKeyPath: \.lights, codingKey: .lights, autoGradeKeyPath: \.lights, adjustKeyPath: \.lights, biasKeyPath: \.lightsOffset, feedbackLimit: FeedbackLimits.zoneTone, biasCap: BiasCaps.zoneTone),
+            TasteAxis(vectorKeyPath: \.darks, codingKey: .darks, autoGradeKeyPath: \.darks, adjustKeyPath: \.darks, biasKeyPath: \.darksOffset, feedbackLimit: FeedbackLimits.zoneTone, biasCap: BiasCaps.zoneTone),
+            TasteAxis(vectorKeyPath: \.whites, codingKey: .whites, autoGradeKeyPath: \.whites, adjustKeyPath: \.whites, biasKeyPath: \.whitesOffset, feedbackLimit: FeedbackLimits.zoneTone, biasCap: BiasCaps.zoneTone),
+            TasteAxis(vectorKeyPath: \.blacks, codingKey: .blacks, autoGradeKeyPath: \.blacks, adjustKeyPath: \.blacks, biasKeyPath: \.blacksOffset, feedbackLimit: FeedbackLimits.zoneTone, biasCap: BiasCaps.zoneTone),
+            TasteAxis(vectorKeyPath: \.highlightRed, codingKey: .highlightRed, autoGradeKeyPath: \.highlightRed, adjustKeyPath: \.highlightRed, biasKeyPath: \.highlightRedOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
+            TasteAxis(vectorKeyPath: \.highlightGreen, codingKey: .highlightGreen, autoGradeKeyPath: \.highlightGreen, adjustKeyPath: \.highlightGreen, biasKeyPath: \.highlightGreenOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
+            TasteAxis(vectorKeyPath: \.highlightBlue, codingKey: .highlightBlue, autoGradeKeyPath: \.highlightBlue, adjustKeyPath: \.highlightBlue, biasKeyPath: \.highlightBlueOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
+            TasteAxis(vectorKeyPath: \.shadowRed, codingKey: .shadowRed, autoGradeKeyPath: \.shadowRed, adjustKeyPath: \.shadowRed, biasKeyPath: \.shadowRedOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
+            TasteAxis(vectorKeyPath: \.shadowGreen, codingKey: .shadowGreen, autoGradeKeyPath: \.shadowGreen, adjustKeyPath: \.shadowGreen, biasKeyPath: \.shadowGreenOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
+            TasteAxis(vectorKeyPath: \.shadowBlue, codingKey: .shadowBlue, autoGradeKeyPath: \.shadowBlue, adjustKeyPath: \.shadowBlue, biasKeyPath: \.shadowBlueOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
+        ]
 
         public init(
             red: Double = 0,
@@ -66,132 +104,59 @@ public final class TasteProfileStore: @unchecked Sendable {
         }
 
         public init(from decoder: Decoder) throws {
+            self = .zero
             let c = try decoder.container(keyedBy: CodingKeys.self)
-            self.red = try c.decodeIfPresent(Double.self, forKey: .red) ?? 0
-            self.green = try c.decodeIfPresent(Double.self, forKey: .green) ?? 0
-            self.blue = try c.decodeIfPresent(Double.self, forKey: .blue) ?? 0
-            self.brightness = try c.decodeIfPresent(Double.self, forKey: .brightness) ?? 0
-            self.contrast = try c.decodeIfPresent(Double.self, forKey: .contrast) ?? 0
-            self.saturation = try c.decodeIfPresent(Double.self, forKey: .saturation) ?? 0
-            self.lights = try c.decodeIfPresent(Double.self, forKey: .lights) ?? 0
-            self.darks = try c.decodeIfPresent(Double.self, forKey: .darks) ?? 0
-            self.whites = try c.decodeIfPresent(Double.self, forKey: .whites) ?? 0
-            self.blacks = try c.decodeIfPresent(Double.self, forKey: .blacks) ?? 0
-            self.highlightRed = try c.decodeIfPresent(Double.self, forKey: .highlightRed) ?? 0
-            self.highlightGreen = try c.decodeIfPresent(Double.self, forKey: .highlightGreen) ?? 0
-            self.highlightBlue = try c.decodeIfPresent(Double.self, forKey: .highlightBlue) ?? 0
-            self.shadowRed = try c.decodeIfPresent(Double.self, forKey: .shadowRed) ?? 0
-            self.shadowGreen = try c.decodeIfPresent(Double.self, forKey: .shadowGreen) ?? 0
-            self.shadowBlue = try c.decodeIfPresent(Double.self, forKey: .shadowBlue) ?? 0
+            for axis in Self.axes {
+                self[keyPath: axis.vectorKeyPath] = try c.decodeIfPresent(Double.self, forKey: axis.codingKey) ?? 0
+            }
         }
 
         static func clippedDelta(autoGrade: AutoGrade.Result, finalAdjust: Adjust) -> TasteVector {
-            TasteVector(
-                red: clip(Double(finalAdjust.red - autoGrade.red), maxAbs: FeedbackLimits.rgb),
-                green: clip(Double(finalAdjust.green - autoGrade.green), maxAbs: FeedbackLimits.rgb),
-                blue: clip(Double(finalAdjust.blue - autoGrade.blue), maxAbs: FeedbackLimits.rgb),
-                brightness: clip(Double(finalAdjust.brightness - autoGrade.brightness), maxAbs: FeedbackLimits.brightness),
-                contrast: clip(Double(finalAdjust.contrast - autoGrade.contrast), maxAbs: FeedbackLimits.contrast),
-                saturation: clip(Double(finalAdjust.saturation - autoGrade.saturation), maxAbs: FeedbackLimits.saturation),
-                lights: clip(Double(finalAdjust.lights - autoGrade.lights), maxAbs: FeedbackLimits.zoneTone),
-                darks: clip(Double(finalAdjust.darks - autoGrade.darks), maxAbs: FeedbackLimits.zoneTone),
-                whites: clip(Double(finalAdjust.whites - autoGrade.whites), maxAbs: FeedbackLimits.zoneTone),
-                blacks: clip(Double(finalAdjust.blacks - autoGrade.blacks), maxAbs: FeedbackLimits.zoneTone),
-                highlightRed: clip(Double(finalAdjust.highlightRed - autoGrade.highlightRed), maxAbs: FeedbackLimits.crossoverRGB),
-                highlightGreen: clip(Double(finalAdjust.highlightGreen - autoGrade.highlightGreen), maxAbs: FeedbackLimits.crossoverRGB),
-                highlightBlue: clip(Double(finalAdjust.highlightBlue - autoGrade.highlightBlue), maxAbs: FeedbackLimits.crossoverRGB),
-                shadowRed: clip(Double(finalAdjust.shadowRed - autoGrade.shadowRed), maxAbs: FeedbackLimits.crossoverRGB),
-                shadowGreen: clip(Double(finalAdjust.shadowGreen - autoGrade.shadowGreen), maxAbs: FeedbackLimits.crossoverRGB),
-                shadowBlue: clip(Double(finalAdjust.shadowBlue - autoGrade.shadowBlue), maxAbs: FeedbackLimits.crossoverRGB)
-            )
+            var out = TasteVector.zero
+            for axis in axes {
+                let delta = Double(finalAdjust[keyPath: axis.adjustKeyPath] - autoGrade[keyPath: axis.autoGradeKeyPath])
+                out[keyPath: axis.vectorKeyPath] = clip(delta, maxAbs: axis.feedbackLimit)
+            }
+            return out
         }
 
         func updatingEMA(with sample: TasteVector, alpha: Double) -> TasteVector {
             let a = min(max(alpha, 0.0), 1.0)
             let inv = 1.0 - a
-            return TasteVector(
-                red: inv * red + a * sample.red,
-                green: inv * green + a * sample.green,
-                blue: inv * blue + a * sample.blue,
-                brightness: inv * brightness + a * sample.brightness,
-                contrast: inv * contrast + a * sample.contrast,
-                saturation: inv * saturation + a * sample.saturation,
-                lights: inv * lights + a * sample.lights,
-                darks: inv * darks + a * sample.darks,
-                whites: inv * whites + a * sample.whites,
-                blacks: inv * blacks + a * sample.blacks,
-                highlightRed: inv * highlightRed + a * sample.highlightRed,
-                highlightGreen: inv * highlightGreen + a * sample.highlightGreen,
-                highlightBlue: inv * highlightBlue + a * sample.highlightBlue,
-                shadowRed: inv * shadowRed + a * sample.shadowRed,
-                shadowGreen: inv * shadowGreen + a * sample.shadowGreen,
-                shadowBlue: inv * shadowBlue + a * sample.shadowBlue
-            )
+            var out = TasteVector.zero
+            for axis in Self.axes {
+                let kp = axis.vectorKeyPath
+                out[keyPath: kp] = inv * self[keyPath: kp] + a * sample[keyPath: kp]
+            }
+            return out
         }
 
         func blended(with other: TasteVector, selfWeight: Double, scale: Double) -> TasteVector {
             let w = min(max(selfWeight, 0.0), 1.0)
             let ow = 1.0 - w
-            return TasteVector(
-                red: (w * red + ow * other.red) * scale,
-                green: (w * green + ow * other.green) * scale,
-                blue: (w * blue + ow * other.blue) * scale,
-                brightness: (w * brightness + ow * other.brightness) * scale,
-                contrast: (w * contrast + ow * other.contrast) * scale,
-                saturation: (w * saturation + ow * other.saturation) * scale,
-                lights: (w * lights + ow * other.lights) * scale,
-                darks: (w * darks + ow * other.darks) * scale,
-                whites: (w * whites + ow * other.whites) * scale,
-                blacks: (w * blacks + ow * other.blacks) * scale,
-                highlightRed: (w * highlightRed + ow * other.highlightRed) * scale,
-                highlightGreen: (w * highlightGreen + ow * other.highlightGreen) * scale,
-                highlightBlue: (w * highlightBlue + ow * other.highlightBlue) * scale,
-                shadowRed: (w * shadowRed + ow * other.shadowRed) * scale,
-                shadowGreen: (w * shadowGreen + ow * other.shadowGreen) * scale,
-                shadowBlue: (w * shadowBlue + ow * other.shadowBlue) * scale
-            )
+            var out = TasteVector.zero
+            for axis in Self.axes {
+                let kp = axis.vectorKeyPath
+                out[keyPath: kp] = (w * self[keyPath: kp] + ow * other[keyPath: kp]) * scale
+            }
+            return out
         }
 
         func scaled(by scale: Double) -> TasteVector {
-            TasteVector(
-                red: red * scale,
-                green: green * scale,
-                blue: blue * scale,
-                brightness: brightness * scale,
-                contrast: contrast * scale,
-                saturation: saturation * scale,
-                lights: lights * scale,
-                darks: darks * scale,
-                whites: whites * scale,
-                blacks: blacks * scale,
-                highlightRed: highlightRed * scale,
-                highlightGreen: highlightGreen * scale,
-                highlightBlue: highlightBlue * scale,
-                shadowRed: shadowRed * scale,
-                shadowGreen: shadowGreen * scale,
-                shadowBlue: shadowBlue * scale
-            )
+            var out = TasteVector.zero
+            for axis in Self.axes {
+                let kp = axis.vectorKeyPath
+                out[keyPath: kp] = self[keyPath: kp] * scale
+            }
+            return out
         }
 
         func toCappedTasteBias() -> AutoGrade.TasteBias {
-            AutoGrade.TasteBias(
-                redOffset: Self.clip(red, maxAbs: BiasCaps.rgb),
-                greenOffset: Self.clip(green, maxAbs: BiasCaps.rgb),
-                blueOffset: Self.clip(blue, maxAbs: BiasCaps.rgb),
-                brightnessOffset: Self.clip(brightness, maxAbs: BiasCaps.brightness),
-                contrastOffset: Self.clip(contrast, maxAbs: BiasCaps.contrast),
-                saturationOffset: Self.clip(saturation, maxAbs: BiasCaps.saturation),
-                lightsOffset: Self.clip(lights, maxAbs: BiasCaps.zoneTone),
-                darksOffset: Self.clip(darks, maxAbs: BiasCaps.zoneTone),
-                whitesOffset: Self.clip(whites, maxAbs: BiasCaps.zoneTone),
-                blacksOffset: Self.clip(blacks, maxAbs: BiasCaps.zoneTone),
-                highlightRedOffset: Self.clip(highlightRed, maxAbs: BiasCaps.crossoverRGB),
-                highlightGreenOffset: Self.clip(highlightGreen, maxAbs: BiasCaps.crossoverRGB),
-                highlightBlueOffset: Self.clip(highlightBlue, maxAbs: BiasCaps.crossoverRGB),
-                shadowRedOffset: Self.clip(shadowRed, maxAbs: BiasCaps.crossoverRGB),
-                shadowGreenOffset: Self.clip(shadowGreen, maxAbs: BiasCaps.crossoverRGB),
-                shadowBlueOffset: Self.clip(shadowBlue, maxAbs: BiasCaps.crossoverRGB)
-            )
+            var bias = AutoGrade.TasteBias.zero
+            for axis in Self.axes {
+                bias[keyPath: axis.biasKeyPath] = Self.clip(self[keyPath: axis.vectorKeyPath], maxAbs: axis.biasCap)
+            }
+            return bias
         }
 
         private static func clip(_ v: Double, maxAbs: Double) -> Double {
@@ -283,15 +248,19 @@ public final class TasteProfileStore: @unchecked Sendable {
         static let crossoverRGB: Double = 40.0
     }
 
+    private struct StoreState {
+        var document = ProfileDocument()
+        var hasLoaded = false
+    }
+
     public static let defaultEMAAlpha: Double = 0.22
     public static let filename = "taste_profile.json"
 
     public let fileURL: URL
     private let emaAlpha: Double
-    private let fm: FileManager
-    private let lock = NSLock()
-    private var document: ProfileDocument
-    private var hasLoaded: Bool = false
+    // Accessed exclusively on the serial `ioQueue`.
+    nonisolated(unsafe) private let fm: FileManager
+    private let state = Mutex(StoreState())
 
     public convenience init(paths: AppPaths = .live(), fileManager: FileManager = .default) {
         self.init(
@@ -305,15 +274,12 @@ public final class TasteProfileStore: @unchecked Sendable {
         self.fileURL = fileURL
         self.emaAlpha = min(max(emaAlpha, 0.05), 1.0)
         self.fm = fileManager
-        self.document = ProfileDocument()
         loadAsync()
     }
 
     /// Asynchronously warms the profile from disk on the internal serial I/O queue.
     public func loadAsync() {
-        lock.lock()
-        let alreadyLoaded = hasLoaded
-        lock.unlock()
+        let alreadyLoaded = state.withLock { $0.hasLoaded }
         guard !alreadyLoaded else { return }
         ioQueue.async { [weak self] in
             self?.loadIfNeededOnQueue()
@@ -362,10 +328,10 @@ public final class TasteProfileStore: @unchecked Sendable {
     /// Reloads the profile from disk (useful when another instance or migration updated the file).
     public func reload() {
         let loaded = Self.loadFromDisk(url: fileURL)
-        lock.lock()
-        document = loaded
-        hasLoaded = true
-        lock.unlock()
+        state.withLock { st in
+            st.document = loaded
+            st.hasLoaded = true
+        }
     }
 
     /// Records a user's adjustment relative to the Auto Grade baseline for both global and stock-specific EMA priors.
@@ -383,52 +349,13 @@ public final class TasteProfileStore: @unchecked Sendable {
         let sample = TasteVector.clippedDelta(autoGrade: autoGrade, finalAdjust: finalAdjust)
         let now = Date()
 
-        lock.lock()
-        let nextGlobalCount = document.globalSampleCount + 1
-        let globalRate = adaptiveAlpha(sampleCount: nextGlobalCount)
-        document.global = document.global.updatingEMA(with: sample, alpha: globalRate)
-        document.globalSampleCount = nextGlobalCount
-
-        var stockRecord = document.stocks[effectiveKey] ?? StockTasteRecord(
-            stockKey: effectiveKey,
-            displayName: effectiveDisplay,
-            sampleCount: 0,
-            vector: .zero,
-            updatedAt: now
-        )
-        let nextStockCount = stockRecord.sampleCount + 1
-        let stockRate = adaptiveAlpha(sampleCount: nextStockCount)
-        stockRecord.vector = stockRecord.vector.updatingEMA(with: sample, alpha: stockRate)
-        stockRecord.sampleCount = nextStockCount
-        stockRecord.displayName = effectiveDisplay
-        stockRecord.updatedAt = now
-        document.stocks[effectiveKey] = stockRecord
-        document.updatedAt = now
-        let snapshot = document
-        lock.unlock()
-
-        schedulePersist(snapshot)
-    }
-
-    /// Records a batch of user feedback entries with a single lock acquisition and single async disk write.
-    public func recordFeedbackBatch(_ entries: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)]) {
-        guard !entries.isEmpty else { return }
-        ensureLoaded()
-        let now = Date()
-        lock.lock()
-        for entry in entries {
-            let normKey = Self.normalizeStockKey(entry.stockKey)
-            let effectiveKey = normKey.isEmpty ? "unknown" : normKey
-            let trimmedDisplay = entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-            let effectiveDisplay = trimmedDisplay.isEmpty ? effectiveKey : trimmedDisplay
-            let sample = TasteVector.clippedDelta(autoGrade: entry.autoGrade, finalAdjust: entry.finalAdjust)
-
-            let nextGlobalCount = document.globalSampleCount + 1
+        let snapshot: ProfileDocument = state.withLock { st in
+            let nextGlobalCount = st.document.globalSampleCount + 1
             let globalRate = adaptiveAlpha(sampleCount: nextGlobalCount)
-            document.global = document.global.updatingEMA(with: sample, alpha: globalRate)
-            document.globalSampleCount = nextGlobalCount
+            st.document.global = st.document.global.updatingEMA(with: sample, alpha: globalRate)
+            st.document.globalSampleCount = nextGlobalCount
 
-            var stockRecord = document.stocks[effectiveKey] ?? StockTasteRecord(
+            var stockRecord = st.document.stocks[effectiveKey] ?? StockTasteRecord(
                 stockKey: effectiveKey,
                 displayName: effectiveDisplay,
                 sampleCount: 0,
@@ -441,11 +368,50 @@ public final class TasteProfileStore: @unchecked Sendable {
             stockRecord.sampleCount = nextStockCount
             stockRecord.displayName = effectiveDisplay
             stockRecord.updatedAt = now
-            document.stocks[effectiveKey] = stockRecord
+            st.document.stocks[effectiveKey] = stockRecord
+            st.document.updatedAt = now
+            return st.document
         }
-        document.updatedAt = now
-        let snapshot = document
-        lock.unlock()
+
+        schedulePersist(snapshot)
+    }
+
+    /// Records a batch of user feedback entries with a single lock acquisition and single async disk write.
+    public func recordFeedbackBatch(_ entries: [(stockKey: String, displayName: String, autoGrade: AutoGrade.Result, finalAdjust: Adjust)]) {
+        guard !entries.isEmpty else { return }
+        ensureLoaded()
+        let now = Date()
+        let snapshot: ProfileDocument = state.withLock { st in
+            for entry in entries {
+                let normKey = Self.normalizeStockKey(entry.stockKey)
+                let effectiveKey = normKey.isEmpty ? "unknown" : normKey
+                let trimmedDisplay = entry.displayName.trimmingCharacters(in: .whitespacesAndNewlines)
+                let effectiveDisplay = trimmedDisplay.isEmpty ? effectiveKey : trimmedDisplay
+                let sample = TasteVector.clippedDelta(autoGrade: entry.autoGrade, finalAdjust: entry.finalAdjust)
+
+                let nextGlobalCount = st.document.globalSampleCount + 1
+                let globalRate = adaptiveAlpha(sampleCount: nextGlobalCount)
+                st.document.global = st.document.global.updatingEMA(with: sample, alpha: globalRate)
+                st.document.globalSampleCount = nextGlobalCount
+
+                var stockRecord = st.document.stocks[effectiveKey] ?? StockTasteRecord(
+                    stockKey: effectiveKey,
+                    displayName: effectiveDisplay,
+                    sampleCount: 0,
+                    vector: .zero,
+                    updatedAt: now
+                )
+                let nextStockCount = stockRecord.sampleCount + 1
+                let stockRate = adaptiveAlpha(sampleCount: nextStockCount)
+                stockRecord.vector = stockRecord.vector.updatingEMA(with: sample, alpha: stockRate)
+                stockRecord.sampleCount = nextStockCount
+                stockRecord.displayName = effectiveDisplay
+                stockRecord.updatedAt = now
+                st.document.stocks[effectiveKey] = stockRecord
+            }
+            st.document.updatedAt = now
+            return st.document
+        }
 
         schedulePersist(snapshot)
     }
@@ -458,89 +424,86 @@ public final class TasteProfileStore: @unchecked Sendable {
     /// Returns a safely capped `TasteBias` blending global and stock-specific priors scaled by sample confidence.
     public func tasteBias(for stockKey: String?) -> AutoGrade.TasteBias {
         ensureLoaded()
-        lock.lock()
-        defer { lock.unlock() }
+        return state.withLock { st in
+            guard st.document.globalSampleCount > 0 else { return .zero }
 
-        guard document.globalSampleCount > 0 else { return .zero }
+            let globalConf = min(1.0, Double(st.document.globalSampleCount) / 8.0)
+            let normKey = Self.normalizeStockKey(stockKey)
+            if !normKey.isEmpty, let stock = st.document.stocks[normKey], stock.sampleCount > 0 {
+                let stockConf = min(1.0, Double(stock.sampleCount) / 5.0)
+                let stockWeight = min(0.85, Double(stock.sampleCount) / (Double(stock.sampleCount) + 2.0))
+                let confidence = max(stockConf, globalConf * 0.65)
+                return stock.vector
+                    .blended(with: st.document.global, selfWeight: stockWeight, scale: confidence)
+                    .toCappedTasteBias()
+            }
 
-        let globalConf = min(1.0, Double(document.globalSampleCount) / 8.0)
-        let normKey = Self.normalizeStockKey(stockKey)
-        if !normKey.isEmpty, let stock = document.stocks[normKey], stock.sampleCount > 0 {
-            let stockConf = min(1.0, Double(stock.sampleCount) / 5.0)
-            let stockWeight = min(0.85, Double(stock.sampleCount) / (Double(stock.sampleCount) + 2.0))
-            let confidence = max(stockConf, globalConf * 0.65)
-            return stock.vector
-                .blended(with: document.global, selfWeight: stockWeight, scale: confidence)
-                .toCappedTasteBias()
+            return st.document.global.scaled(by: globalConf).toCappedTasteBias()
         }
-
-        return document.global.scaled(by: globalConf).toCappedTasteBias()
     }
 
     public func summary() -> AutoGrade.TasteProfileSummary {
         ensureLoaded()
-        lock.lock()
-        defer { lock.unlock() }
+        return state.withLock { st in
+            guard st.document.globalSampleCount > 0 else {
+                return .empty
+            }
 
-        guard document.globalSampleCount > 0 else {
-            return .empty
-        }
-
-        let stockSummaries = document.stocks.values
-            .sorted { lhs, rhs in
-                if lhs.sampleCount != rhs.sampleCount {
-                    return lhs.sampleCount > rhs.sampleCount
+            let stockSummaries = st.document.stocks.values
+                .sorted { lhs, rhs in
+                    if lhs.sampleCount != rhs.sampleCount {
+                        return lhs.sampleCount > rhs.sampleCount
+                    }
+                    return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
                 }
-                return lhs.displayName.localizedCaseInsensitiveCompare(rhs.displayName) == .orderedAscending
-            }
-            .map { rec in
-                AutoGrade.LearnedStockTasteSummary(
-                    stockKey: rec.stockKey,
-                    displayName: rec.displayName,
-                    sampleCount: rec.sampleCount,
-                    redDelta: rec.vector.red,
-                    greenDelta: rec.vector.green,
-                    blueDelta: rec.vector.blue,
-                    brightnessDelta: rec.vector.brightness,
-                    contrastDelta: rec.vector.contrast,
-                    saturationDelta: rec.vector.saturation,
-                    lightsDelta: rec.vector.lights,
-                    darksDelta: rec.vector.darks,
-                    whitesDelta: rec.vector.whites,
-                    blacksDelta: rec.vector.blacks,
-                    highlightRedDelta: rec.vector.highlightRed,
-                    highlightGreenDelta: rec.vector.highlightGreen,
-                    highlightBlueDelta: rec.vector.highlightBlue,
-                    shadowRedDelta: rec.vector.shadowRed,
-                    shadowGreenDelta: rec.vector.shadowGreen,
-                    shadowBlueDelta: rec.vector.shadowBlue,
-                    updatedAt: rec.updatedAt
-                )
-            }
+                .map { rec in
+                    AutoGrade.LearnedStockTasteSummary(
+                        stockKey: rec.stockKey,
+                        displayName: rec.displayName,
+                        sampleCount: rec.sampleCount,
+                        redDelta: rec.vector.red,
+                        greenDelta: rec.vector.green,
+                        blueDelta: rec.vector.blue,
+                        brightnessDelta: rec.vector.brightness,
+                        contrastDelta: rec.vector.contrast,
+                        saturationDelta: rec.vector.saturation,
+                        lightsDelta: rec.vector.lights,
+                        darksDelta: rec.vector.darks,
+                        whitesDelta: rec.vector.whites,
+                        blacksDelta: rec.vector.blacks,
+                        highlightRedDelta: rec.vector.highlightRed,
+                        highlightGreenDelta: rec.vector.highlightGreen,
+                        highlightBlueDelta: rec.vector.highlightBlue,
+                        shadowRedDelta: rec.vector.shadowRed,
+                        shadowGreenDelta: rec.vector.shadowGreen,
+                        shadowBlueDelta: rec.vector.shadowBlue,
+                        updatedAt: rec.updatedAt
+                    )
+                }
 
-        return AutoGrade.TasteProfileSummary(
-            totalSamples: document.globalSampleCount,
-            stockCount: stockSummaries.count,
-            globalBiasSummary: Self.formatGlobalSummary(document.global, sampleCount: document.globalSampleCount),
-            stocks: stockSummaries
-        )
+            return AutoGrade.TasteProfileSummary(
+                totalSamples: st.document.globalSampleCount,
+                stockCount: stockSummaries.count,
+                globalBiasSummary: Self.formatGlobalSummary(st.document.global, sampleCount: st.document.globalSampleCount),
+                stocks: stockSummaries
+            )
+        }
     }
 
     public func reset() {
-        lock.lock()
-        document = ProfileDocument()
-        hasLoaded = true
+        state.withLock { st in
+            st.document = ProfileDocument()
+            st.hasLoaded = true
+        }
         let url = fileURL
-        lock.unlock()
-        ioQueue.async { [fm] in
-            try? fm.removeItem(at: url)
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            try? self.fm.removeItem(at: url)
         }
     }
 
     private func ensureLoaded() {
-        lock.lock()
-        let loaded = hasLoaded
-        lock.unlock()
+        let loaded = state.withLock { $0.hasLoaded }
         guard !loaded else { return }
         ioQueue.sync {
             loadIfNeededOnQueue()
@@ -548,17 +511,15 @@ public final class TasteProfileStore: @unchecked Sendable {
     }
 
     private func loadIfNeededOnQueue() {
-        lock.lock()
-        let alreadyLoaded = hasLoaded
-        lock.unlock()
+        let alreadyLoaded = state.withLock { $0.hasLoaded }
         guard !alreadyLoaded else { return }
         let loaded = Self.loadFromDisk(url: fileURL)
-        lock.lock()
-        if !hasLoaded {
-            document = loaded
-            hasLoaded = true
+        state.withLock { st in
+            if !st.hasLoaded {
+                st.document = loaded
+                st.hasLoaded = true
+            }
         }
-        lock.unlock()
     }
 
     private func adaptiveAlpha(sampleCount: Int) -> Double {
@@ -621,9 +582,9 @@ public final class TasteProfileStore: @unchecked Sendable {
 
     private func schedulePersist(_ snapshot: ProfileDocument) {
         let url = fileURL
-        let fm = self.fm
-        ioQueue.async {
-            Self.writeSnapshot(snapshot, to: url, fm: fm)
+        ioQueue.async { [weak self] in
+            guard let self else { return }
+            Self.writeSnapshot(snapshot, to: url, fm: self.fm)
         }
     }
 

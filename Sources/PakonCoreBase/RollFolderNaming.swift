@@ -47,7 +47,7 @@ public enum RollFolderNaming {
         "LPT0", "LPT1", "LPT2", "LPT3", "LPT4", "LPT5", "LPT6", "LPT7", "LPT8", "LPT9",
     ]
 
-    public static func assertNoSymlink(at url: URL) throws {
+    public static func assertNoSymlink(at url: URL) throws(OrderError) {
         var path = url.path
         while path.count > 1 && path.hasSuffix("/") {
             path.removeLast()
@@ -64,7 +64,7 @@ public enum RollFolderNaming {
         _ raw: String,
         subject: String = "Order name",
         disallowSkippableWorkSubdirs: Bool = false
-    ) throws -> String {
+    ) throws(OrderError) -> String {
         let name = raw
             .precomposedStringWithCanonicalMapping
             .trimmingCharacters(in: .whitespacesAndNewlines)
@@ -103,7 +103,7 @@ public enum RollFolderNaming {
         return name
     }
 
-    public static func validateScanRollName(_ raw: String) throws -> String {
+    public static func validateScanRollName(_ raw: String) throws(OrderError) -> String {
         try validateCustomName(raw, subject: "Roll name", disallowSkippableWorkSubdirs: true)
     }
 

@@ -156,7 +156,18 @@ public struct AppPaths: Equatable, Sendable {
 }
 
 public enum WorkDirPaths {
-    public static let exportFormatSubdirs = ["jpeg", "tiff", "raw", "nlp", "raw_tiff", "planar"]
+    /// Single source of truth for per-format export subdirectory names shared by
+    /// work-directory scanning (`WorkDirPaths`, `WorkDirIndexStore`) and export staging (`OrderManager`).
+    public enum ExportFormatSubdir: String, CaseIterable, Sendable {
+        case jpeg = "jpeg"
+        case tiff = "tiff"
+        case raw = "raw"
+        case nlp = "nlp"
+        case rawTiff = "raw_tiff"
+        case planar = "planar"
+    }
+
+    public static let exportFormatSubdirs: [String] = ExportFormatSubdir.allCases.map(\.rawValue)
     public static let exportFormatSubdirSet: Set<String> = Set(exportFormatSubdirs)
 
     public static func isSkippableWorkSubdir(_ url: URL) -> Bool {

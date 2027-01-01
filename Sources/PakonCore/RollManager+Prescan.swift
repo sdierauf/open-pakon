@@ -12,19 +12,8 @@ import PakonSidecar
 
 @MainActor
 extension RollManager {
-    public func runPrescan(onReady: (() -> Void)? = nil) {
-        guard let url = openedURL, !isBusy, !export.isExporting else { return }
-        rollSessionGen &+= 1
-        let sessionGen = rollSessionGen
-        let cancelFlag = AtomicFlag(false)
-        prescanCancelFlag = cancelFlag
-        setActivityPhase(.prescanning)
-        lastError = nil
-        progressStep = "Starting prescan..."
-        progressFraction = 0.0
-
-        let tempDir = paths.tempDir
-        let env = buildEnv()
+    public func runPrescan(onReady: (@MainActor @Sendable () -> Void)? = nil) {
+        guard let source = rollSource, !isBusy, !export.isExporting else { return }
         let userSetFilm = userModifiedFilm
         let userSetFmt = userModifiedFormat
         let userSetEngine = userModifiedEngine
@@ -32,77 +21,53 @@ extension RollManager {
         let fallbackFilm = film
         let fallbackFmt = format
         let defaultIce = settingsController.settings.lastIce
-        let isPlanar = isPlanarRoll
+        let tempDir = paths.tempDir
+        let env = buildEnv()
         let t0 = Date()
-        isRestoringEdits = true
-        meta = nil
-        previewStripImage = nil
-        boxes = []
-        boxesDirty = false
-        selectedBoxID = nil
-        frameEdits = []
-        selectedFrameIndices = []
-        primarySelectedFrameIndex = nil
-        adjustImages = [:]
-        originalAdjustImages = [:]
-        previewer = nil
-        previewerSignature = nil
-        previewRenderInFlight = false
-        dirtyPreviewIndices.removeAll()
-        inFlightDirtyIndices.removeAll()
-        focusedPreviewRequest = nil
-        showOriginal = false
-        isRestoringEdits = false
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
-        cancelActiveVisuals()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
-        resetAutoGradeSessionState()
-        resetUndoHistory()
-        AppLogger.shared.info("prescan start url=\(url.lastPathComponent) planar=\(isPlanar) film=\(fallbackFilm.name) format=\(fallbackFmt.rawValue)", category: "image")
+
+        let sessionGen = resetRollState(for: source, preserveRollOptions: true)
+        let cancelFlag = AtomicFlag(false)
+        prescanCancelFlag = cancelFlag
+        setActivityPhase(.prescanning)
+        progressStep = "Starting prescan..."
+        progressFraction = 0.0
+        AppLogger.shared.info("prescan start url=\(source.url.lastPathComponent) planar=\(source.isPlanar) film=\(fallbackFilm.name) format=\(fallbackFmt.rawValue)", category: "image")
 
         let scStore = self.sidecarStore
         rollJobQueue.async { [weak self] in
             scStore.drain()
             AppPaths.clearTempDir(tempDir, full: true)
-            let resolved: ResolvedRawSidecarMetadata? = isPlanar
-                ? nil
-                : Self.resolveRawSidecarMetadata(url: url, sidecarStore: scStore)
+            let resolved: ResolvedRawSidecarMetadata? = source.sidecarRawURL.map {
+                Self.resolveRawSidecarMetadata(url: $0, sidecarStore: scStore)
+            }
             let effectiveFilm = userSetFilm ? fallbackFilm : (resolved?.resolvedFilm ?? fallbackFilm)
             let effectiveFmt = userSetFmt ? fallbackFmt : (resolved?.sideFmt ?? fallbackFmt)
-            if !isPlanar {
+            if let rawURL = source.sidecarRawURL {
                 if userSetFilm || resolved?.sideFilm == nil {
-                    scStore.writeSection(url, section: .film, value: effectiveFilm.name)
+                    scStore.writeSection(rawURL, section: .film, value: effectiveFilm.name)
                 }
                 if userSetFmt || resolved?.sideFmt == nil {
-                    scStore.writeSection(url, section: .format, value: effectiveFmt.rawValue)
+                    scStore.writeSection(rawURL, section: .format, value: effectiveFmt.rawValue)
                 }
             }
             do {
-                let m: RollMeta
-                if isPlanar {
-                    m = try PlanarFolder.assemblePlanarRoll(env: env, dir: url, film: effectiveFilm, cancel: cancelFlag) { step, frac in
-                        Task { @MainActor [weak self] in
-                            guard let self, self.rollSessionGen == sessionGen else { return }
-                            self.progressStep = step
-                            self.progressFraction = frac
-                        }
-                    }
-                } else {
-                    m = try RollEngine.prescan(env: env, rawURL: url, film: effectiveFilm, format: effectiveFmt, cancel: cancelFlag) { step, frac in
-                        Task { @MainActor [weak self] in
-                            guard let self, self.rollSessionGen == sessionGen else { return }
-                            self.progressStep = step
-                            self.progressFraction = frac
-                        }
+                let m = try source.assembleRoll(
+                    env: env,
+                    film: effectiveFilm,
+                    format: effectiveFmt,
+                    cancel: cancelFlag
+                ) { [weak self] step, frac in
+                    Task { @MainActor [weak self] in
+                        guard let self, self.rollSessionGen == sessionGen else { return }
+                        self.progressStep = step
+                        self.progressFraction = frac
                     }
                 }
 
-                let sidecarSnap: SidecarSnapshot? = isPlanar ? nil : scStore.readSnapshot(for: url)
+                let sidecarSnap: SidecarSnapshot? = source.sidecarRawURL.map { scStore.readSnapshot(for: $0) }
                 var initialBoxes = m.boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
-                if !isPlanar, let restored = Self.restoreSavedBoxes(url: url, meta: m, snapshot: sidecarSnap) {
+                if let rawURL = source.sidecarRawURL,
+                   let restored = Self.restoreSavedBoxes(url: rawURL, meta: m, snapshot: sidecarSnap) {
                     initialBoxes = restored
                 }
                 initialBoxes.sort { ($0.r0, $0.r1) < ($1.r0, $1.r1) }
@@ -171,7 +136,7 @@ extension RollManager {
         format = newFormat
         isApplyingInferredSelection = false
 
-        let rawURL = isPlanarRoll ? nil : openedURL
+        let rawURL = rollSource?.sidecarRawURL
         if let rawURL {
             sidecarStore.enqueueSection(rawURL, section: .format, value: newFormat.rawValue)
         }
@@ -222,12 +187,8 @@ extension RollManager {
                     self.dirtyPreviewIndices.removeAll()
                     self.inFlightDirtyIndices.removeAll()
                     self.focusedPreviewRequest = nil
-                    _ = self.previewGen.next()
-                    _ = self.previewDiscardGen.next()
-                    _ = self.originalGen.next()
-                    self.cancelActiveVisuals()
-                    _ = self.loupeGen.next()
-                    _ = self.eyedropperGen.next()
+                    self.pendingVisualsRequest = nil
+                    self.cancellationTokens.invalidateAll()
                     self.resetAutoGradeSessionState()
                     self.persistBoxes()
                     self.scheduleSidecarEditsSave()
@@ -279,7 +240,7 @@ extension RollManager {
             userPreference: oldFilm.isGrey ? settingsController.settings.lastIce : useICE
         )
 
-        let rawURL = isPlanarRoll ? nil : openedURL
+        let rawURL = rollSource?.sidecarRawURL
         if let rawURL {
             sidecarStore.enqueueSection(rawURL, section: .film, value: newFilm.name)
         }
@@ -291,12 +252,8 @@ extension RollManager {
         dirtyPreviewIndices.removeAll()
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
-        cancelActiveVisuals()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
+        pendingVisualsRequest = nil
+        cancellationTokens.invalidateAll()
         let preservedAutoOriented = polarityFlipped ? Set<UUID>() : autoGrade.runtime.autoOrientedBoxIDsSnapshot()
         resetAutoGradeSessionState()
         if !preservedAutoOriented.isEmpty {
@@ -422,12 +379,8 @@ extension RollManager {
                     self.dirtyPreviewIndices.removeAll()
                     self.inFlightDirtyIndices.removeAll()
                     self.focusedPreviewRequest = nil
-                    _ = self.previewGen.next()
-                    _ = self.previewDiscardGen.next()
-                    _ = self.originalGen.next()
-                    self.cancelActiveVisuals()
-                    _ = self.loupeGen.next()
-                    _ = self.eyedropperGen.next()
+                    self.pendingVisualsRequest = nil
+                    self.cancellationTokens.invalidateAll()
                     self.resetAutoGradeSessionState()
                     self.persistBoxes()
                     self.resetEditsToBoxCount()
@@ -494,16 +447,10 @@ extension RollManager {
         }
 
         let targetID = trackingBoxID ?? selectedBoxID
-        if let targetID, let newBoxIdx = boxes.firstIndex(where: { $0.id == targetID }) {
-            isSyncingBoxSelection = true
+        if let targetID, boxes.contains(where: { $0.id == targetID }) {
             selectedBoxID = targetID
-            selectedBoxIndex = newBoxIdx
-            isSyncingBoxSelection = false
         } else {
-            isSyncingBoxSelection = true
             selectedBoxID = boxes.first?.id
-            selectedBoxIndex = boxes.isEmpty ? nil : 0
-            isSyncingBoxSelection = false
         }
         return reordered
     }
@@ -539,9 +486,7 @@ extension RollManager {
         primarySelectedFrameIndex = newIdx
         boxesDirty = true
         previewerSignature = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
+        cancellationTokens.invalidatePreviews()
         persistBoxes()
         scheduleSidecarEditsSave()
     }
@@ -568,9 +513,7 @@ extension RollManager {
         }
         boxesDirty = true
         previewerSignature = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
+        cancellationTokens.invalidatePreviews()
         persistBoxes()
         scheduleSidecarEditsSave()
     }
@@ -657,9 +600,7 @@ extension RollManager {
         }
         boxesDirty = true
         previewerSignature = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
+        cancellationTokens.invalidatePreviews()
         persistBoxes()
         scheduleSidecarEditsSave()
     }
@@ -678,9 +619,7 @@ extension RollManager {
         let reordered = sortBoxesPreservingEdits(trackingBoxID: trackedID)
         boxesDirty = true
         previewerSignature = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
+        cancellationTokens.invalidatePreviews()
         persistBoxes()
         if reordered {
             scheduleSidecarEditsSave()
@@ -698,9 +637,7 @@ extension RollManager {
         boxes[index].c1 = clampedC1
         boxesDirty = true
         previewerSignature = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
+        cancellationTokens.invalidatePreviews()
         persistBoxes()
     }
 
@@ -723,9 +660,7 @@ extension RollManager {
             }
             boxesDirty = true
             previewerSignature = nil
-            _ = previewGen.next()
-            _ = previewDiscardGen.next()
-            _ = originalGen.next()
+            cancellationTokens.invalidatePreviews()
             persistBoxes()
         }
         rollEdgeInset = clamped
@@ -735,7 +670,7 @@ extension RollManager {
         let reordered = sortBoxesPreservingEdits()
         boxesDirty = false
         previewerSignature = nil
-        guard !isPlanarRoll, let url = openedURL, let m = meta else { return }
+        guard let url = rollSource?.sidecarRawURL, let m = meta else { return }
         sidecarStore.enqueueCrops(url: url, rows: m.rows, cols: m.cols, boxes: boxes.map(\.asArray))
         if reordered {
             scheduleSidecarEditsSave()
@@ -743,13 +678,13 @@ extension RollManager {
     }
 
     public func resetEditsToBoxCount() {
-        isRestoringEdits = true
-        frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
-        isRestoringEdits = false
+        withoutSideEffects(restoringEdits: true) {
+            frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
+        }
         selectedFrameIndices = boxes.isEmpty ? [] : [0]
         primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
         originalAdjustImages = [:]
-        _ = originalGen.next()
+        _ = cancellationTokens.original.next()
     }
 
 

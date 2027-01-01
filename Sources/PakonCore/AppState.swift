@@ -46,6 +46,10 @@ public struct RecentFileItem: Identifiable, Equatable, Sendable {
     public var exportedOrderURL: URL?
     public var exportedFrameCount: Int?
 
+    public var rollSource: RollSource {
+        isPlanarFolder ? .planarFolder(url) : .rawFile(url)
+    }
+
     public init(
         id: String,
         url: URL,
@@ -124,50 +128,26 @@ public final class SpaceBarState: ObservableObject {
     @Published public var rollHasMeta: Bool = false
     @Published public var rollHasOpenedURL: Bool = false
     @Published public var rollHasBoxes: Bool = false
-    private var isSyncingRollPhase: Bool = false
-    @Published public var rollActivityPhase: RollActivityPhase = .idle {
-        didSet {
-            guard !isSyncingRollPhase else { return }
-            isSyncingRollPhase = true
-            defer { isSyncingRollPhase = false }
-            let busy = rollActivityPhase.isBusy
-            if rollBusy != busy {
-                rollBusy = busy
-            }
-            let title = rollActivityPhase.defaultTitle
-            if rollBusyTitle != title {
-                rollBusyTitle = title
-            }
-        }
-    }
-    @Published public var rollBusy: Bool = false {
-        didSet {
-            guard !isSyncingRollPhase else { return }
-            isSyncingRollPhase = true
-            defer { isSyncingRollPhase = false }
-            if !rollBusy {
+    @Published public var rollActivityPhase: RollActivityPhase = .idle
+
+    public var rollBusy: Bool {
+        get { rollActivityPhase.isBusy }
+        set {
+            if !newValue {
                 if rollActivityPhase != .idle {
                     rollActivityPhase = .idle
                 }
-                if !rollBusyTitle.isEmpty {
-                    rollBusyTitle = ""
-                }
-            } else {
-                let inferred: RollActivityPhase = rollBusyTitle.localizedCaseInsensitiveContains("preview")
-                    ? .preparingPreviews
-                    : .prescanning
-                if rollActivityPhase != inferred {
-                    rollActivityPhase = inferred
-                }
+            } else if rollActivityPhase == .idle {
+                rollActivityPhase = .prescanning
             }
         }
     }
-    @Published public var rollBusyTitle: String = "" {
-        didSet {
-            guard !isSyncingRollPhase, rollBusy else { return }
-            isSyncingRollPhase = true
-            defer { isSyncingRollPhase = false }
-            let inferred: RollActivityPhase = rollBusyTitle.localizedCaseInsensitiveContains("preview")
+
+    public var rollBusyTitle: String {
+        get { rollActivityPhase.defaultTitle }
+        set {
+            guard rollActivityPhase.isBusy else { return }
+            let inferred: RollActivityPhase = newValue.localizedCaseInsensitiveContains("preview")
                 ? .preparingPreviews
                 : .prescanning
             if rollActivityPhase != inferred {
@@ -325,7 +305,7 @@ public final class AppState: ObservableObject {
                 self?.spaceBarState.rollHasMeta = hasMeta
             }
             .store(in: &cancellables)
-        roll.$openedURL
+        roll.$rollSource
             .map { $0 != nil }
             .removeDuplicates()
             .sink { [weak self] hasURL in
@@ -357,16 +337,24 @@ public final class AppState: ObservableObject {
                 self?.spaceBarState.rollExporting = exporting
             }
             .store(in: &cancellables)
-        let syncActiveRollPill: () -> Void = { [weak self] in
-            self?.syncSpaceBarActiveRoll()
+        Publishers.CombineLatest4(
+            roll.$rollSource.removeDuplicates(),
+            roll.$film.removeDuplicates(),
+            roll.$dxFilmOverride.removeDuplicates(),
+            roll.$meta.map { $0?.dx?.name }.removeDuplicates()
+        )
+        .combineLatest($settings.map(\.resolvedWorkDir).removeDuplicates())
+        .sink { [weak self] rollTuple, workDir in
+            let (source, film, dxOverride, metaDxName) = rollTuple
+            self?.syncSpaceBarActiveRoll(
+                source: source,
+                film: film,
+                dxFilmOverride: dxOverride,
+                metaDxName: metaDxName,
+                workDir: workDir
+            )
         }
-        roll.$openedURL.removeDuplicates().sink { _ in syncActiveRollPill() }.store(in: &cancellables)
-        roll.$isPlanarRoll.removeDuplicates().sink { _ in syncActiveRollPill() }.store(in: &cancellables)
-        roll.$film.removeDuplicates().sink { _ in syncActiveRollPill() }.store(in: &cancellables)
-        roll.$dxFilmOverride.removeDuplicates().sink { _ in syncActiveRollPill() }.store(in: &cancellables)
-        roll.$meta.removeDuplicates().sink { _ in syncActiveRollPill() }.store(in: &cancellables)
-        $settings.map(\.workDir).removeDuplicates().sink { _ in syncActiveRollPill() }.store(in: &cancellables)
-        syncSpaceBarActiveRoll()
+        .store(in: &cancellables)
 
         // Pre-decode EEPROM archive summaries off the main thread whenever archives change
         scanner.$eepromArchives
@@ -387,7 +375,7 @@ public final class AppState: ObservableObject {
         // Keep CommandMenuStore narrowly synchronized with only menu-bar-relevant booleans/enums
         $space.removeDuplicates().sink { [weak self] v in self?.commandMenu.space = v }.store(in: &cancellables)
         $activeTheme.removeDuplicates().sink { [weak self] v in self?.commandMenu.activeTheme = v }.store(in: &cancellables)
-        roll.$isBusy.removeDuplicates().sink { [weak self] v in self?.commandMenu.isBusy = v }.store(in: &cancellables)
+        roll.$activityPhase.map(\.isBusy).removeDuplicates().sink { [weak self] v in self?.commandMenu.isBusy = v }.store(in: &cancellables)
         roll.export.$isExporting.removeDuplicates().sink { [weak self] v in self?.commandMenu.isExporting = v }.store(in: &cancellables)
         roll.$canUndoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canUndoFrames = v }.store(in: &cancellables)
         roll.$canRedoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canRedoFrames = v }.store(in: &cancellables)
@@ -406,8 +394,8 @@ public final class AppState: ObservableObject {
             .store(in: &cancellables)
         roll.$copiedGrade.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasCopiedGrade = v }.store(in: &cancellables)
         roll.autoGrade.$labDirectorBarVisible.removeDuplicates().sink { [weak self] v in self?.commandMenu.labDirectorBarVisible = v }.store(in: &cancellables)
-        roll.$openedURL.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasOpenedRoll = v }.store(in: &cancellables)
-        roll.autoGrade.$isAutoGrading.combineLatest(roll.$isBusy, roll.$hasPreviewer, roll.$boxes.map { !$0.isEmpty })
+        roll.$rollSource.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasOpenedRoll = v }.store(in: &cancellables)
+        roll.autoGrade.$isAutoGrading.combineLatest(roll.$activityPhase.map(\.isBusy), roll.$hasPreviewer, roll.$boxes.map { !$0.isEmpty })
             .map { isGrading, busy, hasPrev, hasBoxes in !isGrading && !busy && hasPrev && hasBoxes }
             .removeDuplicates()
             .sink { [weak self] v in self?.commandMenu.canAutoGradeRoll = v }
@@ -569,24 +557,30 @@ public final class AppState: ObservableObject {
         saveSettings()
     }
 
-    private func syncSpaceBarActiveRoll() {
-        let url = roll.openedURL
-        let isPlanar = roll.isPlanarRoll
+    private func syncSpaceBarActiveRoll(
+        source: RollSource?,
+        film: FilmKind,
+        dxFilmOverride: String,
+        metaDxName: String?,
+        workDir: URL
+    ) {
+        let url = source?.url
+        let isPlanar = source?.isPlanar ?? false
         if spaceBarState.activeRollURL != url {
             spaceBarState.activeRollURL = url
         }
         if spaceBarState.activeRollIsPlanar != isPlanar {
             spaceBarState.activeRollIsPlanar = isPlanar
         }
-        let nextName = url.map { rollDisplayName(for: $0, isPlanar: isPlanar) }
+        let nextName = source?.displayName(in: workDir)
         if spaceBarState.activeRollName != nextName {
             spaceBarState.activeRollName = nextName
         }
-        let filmLabel = roll.film.shortBadge
-        let ovrFilm = roll.dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+        let filmLabel = film.shortBadge
+        let ovrFilm = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let dxName = !ovrFilm.isEmpty
             ? ovrFilm
-            : (roll.meta?.dx?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+            : (metaDxName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
         let nextBadge = dxName.isEmpty ? filmLabel : "\(filmLabel) · \(dxName)"
         if spaceBarState.activeRollBadge != nextBadge {
             spaceBarState.activeRollBadge = nextBadge
@@ -602,13 +596,8 @@ public final class AppState: ObservableObject {
     }
 
     public func rollDisplayName(for url: URL, isPlanar: Bool = false) -> String {
-        if isPlanar {
-            return url.lastPathComponent
-        }
-        if let folder = Self.nestedRollFolder(for: url, in: settings.resolvedWorkDir) {
-            return folder.lastPathComponent
-        }
-        return url.lastPathComponent
+        let source: RollSource = isPlanar ? .planarFolder(url) : .rawFile(url)
+        return source.displayName(in: settings.resolvedWorkDir)
     }
 
     /// Inspects a candidate export order directory and returns metadata if it contains
@@ -741,7 +730,7 @@ public final class AppState: ObservableObject {
         if isDir.boolValue {
             if !PlanarFolder.planarFiles(in: url).isEmpty {
                 openPlanarAndProcess(url, startPrescan: startPrescan)
-                return roll.openedURL == url ? .openedPlanar(url) : .unsupported(url)
+                return roll.rollSource == .planarFolder(url) ? .openedPlanar(url) : .unsupported(url)
             }
             let raws = WorkDirIndexStore.directNonPlanarRawFiles(in: url)
             if raws.count == 1, let only = raws.first {
@@ -765,7 +754,7 @@ public final class AppState: ObservableObject {
         lastCompletedScanURL = nil
         completedScanNotice = nil
         roll.openPlanarFolder(dir)
-        guard roll.openedURL == dir else { return }
+        guard roll.rollSource == .planarFolder(dir) else { return }
         space = .frames
         if startPrescan {
             roll.runPrescan()

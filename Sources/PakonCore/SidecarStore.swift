@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import PakonSidecar
 
 /// Single-read decoded snapshot of all sections in a `.raw.json` sidecar (and any legacy files).
@@ -23,27 +24,22 @@ public struct SidecarSnapshot: @unchecked Sendable {
 /// Serialized sidecar persistence coordinator owning all `.pakon.json` reads and writes.
 /// Unifies debounced `.edits` writes and coalesced `.crops` writes behind a single queue
 /// so `openRaw`, `runPrescan`, and `applicationShouldTerminate` can deterministically flush.
-public final class SidecarStore: @unchecked Sendable {
+public final class SidecarStore: Sendable {
+    private struct PendingState {
+        var editsTimer: DispatchWorkItem?
+        var pendingEdits: [URL: (url: URL, payload: PersistedRollEdits)] = [:]
+        var pendingEditsFirstDirtyAt: [URL: Date] = [:]
+        var pendingCrops: [URL: (url: URL, rows: Int, cols: Int, boxes: [[Int]])] = [:]
+        var onWriteError: (@Sendable (URL, SidecarSection, Error) -> Void)?
+    }
+
     private let queue = DispatchQueue(label: "pakon.sidecar.store", qos: .utility)
-    private let lock = NSLock()
-    private var pendingEditsTimer: DispatchWorkItem?
-    private var pendingEdits: [URL: (url: URL, payload: PersistedRollEdits)] = [:]
-    private var pendingEditsFirstDirtyAt: [URL: Date] = [:]
-    private var pendingCrops: [URL: (url: URL, rows: Int, cols: Int, boxes: [[Int]])] = [:]
-    private var _onWriteError: (@Sendable (URL, SidecarSection, Error) -> Void)?
+    private let state = Mutex(PendingState())
 
     /// Invoked on a background thread (outside internal locks) whenever a sidecar write or encoding fails.
     public var onWriteError: (@Sendable (URL, SidecarSection, Error) -> Void)? {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _onWriteError
-        }
-        set {
-            lock.lock()
-            _onWriteError = newValue
-            lock.unlock()
-        }
+        get { state.withLock { $0.onWriteError } }
+        set { state.withLock { $0.onWriteError = newValue } }
     }
 
     public init() {}
@@ -100,39 +96,48 @@ public final class SidecarStore: @unchecked Sendable {
     ) {
         let now = Date()
         let key = url.standardizedFileURL
-        lock.lock()
-        pendingEdits[key] = (url: url, payload: payload)
-        let firstDirty = pendingEditsFirstDirtyAt[key] ?? now
-        pendingEditsFirstDirtyAt[key] = firstDirty
-        let oldestDirty = pendingEditsFirstDirtyAt.values.min() ?? firstDirty
-        let elapsed = now.timeIntervalSince(oldestDirty)
+        enum Action {
+            case flushNow
+            case schedule(delay: TimeInterval, item: DispatchWorkItem)
+        }
+        let action: Action = state.withLock { st in
+            st.pendingEdits[key] = (url: url, payload: payload)
+            let firstDirty = st.pendingEditsFirstDirtyAt[key] ?? now
+            st.pendingEditsFirstDirtyAt[key] = firstDirty
+            let oldestDirty = st.pendingEditsFirstDirtyAt.values.min() ?? firstDirty
+            let elapsed = now.timeIntervalSince(oldestDirty)
 
-        if elapsed >= maxDebounceSeconds {
-            pendingEditsTimer?.cancel()
-            pendingEditsTimer = nil
-            lock.unlock()
+            if elapsed >= maxDebounceSeconds {
+                st.editsTimer?.cancel()
+                st.editsTimer = nil
+                return .flushNow
+            }
+
+            let delay = min(debounceSeconds, max(0, maxDebounceSeconds - elapsed))
+            st.editsTimer?.cancel()
+            let item = DispatchWorkItem { [weak self] in
+                self?.drainPendingEditsAsync()
+            }
+            st.editsTimer = item
+            return .schedule(delay: delay, item: item)
+        }
+
+        switch action {
+        case .flushNow:
             queue.async { [weak self] in
                 self?.writePendingEditsOnQueue()
             }
-            return
+        case .schedule(let delay, let item):
+            queue.asyncAfter(deadline: .now() + delay, execute: item)
         }
-
-        let delay = min(debounceSeconds, max(0, maxDebounceSeconds - elapsed))
-        pendingEditsTimer?.cancel()
-        let item = DispatchWorkItem { [weak self] in
-            self?.drainPendingEditsAsync()
-        }
-        pendingEditsTimer = item
-        lock.unlock()
-        queue.asyncAfter(deadline: .now() + delay, execute: item)
     }
 
     /// Queues a coalesced `.crops` write on the serialized queue.
     public func enqueueCrops(url: URL, rows: Int, cols: Int, boxes: [[Int]]) {
         let key = url.standardizedFileURL
-        lock.lock()
-        pendingCrops[key] = (url: url, rows: rows, cols: cols, boxes: boxes)
-        lock.unlock()
+        state.withLock { st in
+            st.pendingCrops[key] = (url: url, rows: rows, cols: cols, boxes: boxes)
+        }
         queue.async { [weak self] in
             self?.writePendingCropsOnQueue()
         }
@@ -141,11 +146,11 @@ public final class SidecarStore: @unchecked Sendable {
     /// Immediately cancels pending debounce timers, enqueues any dirty `.edits`/`.crops`,
     /// and returns without waiting (safe for `@MainActor` callers that do not need to block).
     public func flushAsync() {
-        lock.lock()
-        pendingEditsTimer?.cancel()
-        pendingEditsTimer = nil
-        let hasWork = !pendingEdits.isEmpty || !pendingCrops.isEmpty
-        lock.unlock()
+        let hasWork: Bool = state.withLock { st in
+            st.editsTimer?.cancel()
+            st.editsTimer = nil
+            return !st.pendingEdits.isEmpty || !st.pendingCrops.isEmpty
+        }
         guard hasWork else { return }
         queue.async { [weak self] in
             self?.writePendingEditsOnQueue()
@@ -157,10 +162,10 @@ public final class SidecarStore: @unchecked Sendable {
     /// Safe to call from `applicationShouldTerminate` or background jobs before `consolidate`.
     @discardableResult
     public func flushAndWait(timeout: TimeInterval = 2.0) -> Bool {
-        lock.lock()
-        pendingEditsTimer?.cancel()
-        pendingEditsTimer = nil
-        lock.unlock()
+        state.withLock { st in
+            st.editsTimer?.cancel()
+            st.editsTimer = nil
+        }
 
         let sem = DispatchSemaphore(value: 0)
         queue.async { [weak self] in
@@ -178,36 +183,31 @@ public final class SidecarStore: @unchecked Sendable {
 
     private func notifyWriteError(url: URL, section: SidecarSection, error: Error) {
         AppLogger.shared.error("sidecar write failed url=\(url.lastPathComponent) section=\(section.key): \(error.localizedDescription)", category: "sidecar")
-        lock.lock()
-        let handler = _onWriteError
-        lock.unlock()
+        let handler = state.withLock { $0.onWriteError }
         handler?(url, section, error)
     }
 
     private func drainPendingEditsAsync() {
-        lock.lock()
-        pendingEditsTimer = nil
-        lock.unlock()
+        state.withLock { $0.editsTimer = nil }
         writePendingEditsOnQueue()
     }
 
     private func writePendingEditsOnQueue() {
         while true {
-            lock.lock()
-            guard !pendingEdits.isEmpty else {
-                lock.unlock()
-                return
-            }
-            let sortedKeys = pendingEdits.keys.sorted { $0.path < $1.path }
-            var batch: [(url: URL, payload: PersistedRollEdits)] = []
-            batch.reserveCapacity(sortedKeys.count)
-            for key in sortedKeys {
-                if let snap = pendingEdits.removeValue(forKey: key) {
-                    batch.append(snap)
+            let batch: [(url: URL, payload: PersistedRollEdits)] = state.withLock { st in
+                guard !st.pendingEdits.isEmpty else { return [] }
+                let sortedKeys = st.pendingEdits.keys.sorted { $0.path < $1.path }
+                var out: [(url: URL, payload: PersistedRollEdits)] = []
+                out.reserveCapacity(sortedKeys.count)
+                for key in sortedKeys {
+                    if let snap = st.pendingEdits.removeValue(forKey: key) {
+                        out.append(snap)
+                    }
+                    st.pendingEditsFirstDirtyAt.removeValue(forKey: key)
                 }
-                pendingEditsFirstDirtyAt.removeValue(forKey: key)
+                return out
             }
-            lock.unlock()
+            guard !batch.isEmpty else { return }
 
             for snap in batch {
                 do {
@@ -225,20 +225,19 @@ public final class SidecarStore: @unchecked Sendable {
 
     private func writePendingCropsOnQueue() {
         while true {
-            lock.lock()
-            guard !pendingCrops.isEmpty else {
-                lock.unlock()
-                return
-            }
-            let sortedKeys = pendingCrops.keys.sorted { $0.path < $1.path }
-            var batch: [(url: URL, rows: Int, cols: Int, boxes: [[Int]])] = []
-            batch.reserveCapacity(sortedKeys.count)
-            for key in sortedKeys {
-                if let snap = pendingCrops.removeValue(forKey: key) {
-                    batch.append(snap)
+            let batch: [(url: URL, rows: Int, cols: Int, boxes: [[Int]])] = state.withLock { st in
+                guard !st.pendingCrops.isEmpty else { return [] }
+                let sortedKeys = st.pendingCrops.keys.sorted { $0.path < $1.path }
+                var out: [(url: URL, rows: Int, cols: Int, boxes: [[Int]])] = []
+                out.reserveCapacity(sortedKeys.count)
+                for key in sortedKeys {
+                    if let snap = st.pendingCrops.removeValue(forKey: key) {
+                        out.append(snap)
+                    }
                 }
+                return out
             }
-            lock.unlock()
+            guard !batch.isEmpty else { return }
 
             for snap in batch {
                 let payload: [String: Any] = [

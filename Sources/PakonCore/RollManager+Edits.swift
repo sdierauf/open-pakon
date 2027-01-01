@@ -85,30 +85,23 @@ extension RollManager {
     }
 
     func applyFrameSnapshot(_ snap: FrameUndoSnapshot) {
-        isRestoringEdits = true
-        boxes = snap.boxes
-        frameEdits = Self.resizedEdits(snap.frameEdits, toCount: snap.boxes.count)
-        if let f = snap.format {
-            format = f
-            if !isPlanarRoll, let rawURL = openedURL {
-                sidecarStore.enqueueSection(rawURL, section: .format, value: f.rawValue)
+        withoutSideEffects(restoringEdits: true) {
+            boxes = snap.boxes
+            frameEdits = Self.resizedEdits(snap.frameEdits, toCount: snap.boxes.count)
+            if let f = snap.format {
+                format = f
+                if let rawURL = rollSource?.sidecarRawURL {
+                    sidecarStore.enqueueSection(rawURL, section: .format, value: f.rawValue)
+                }
             }
+            if let inset = snap.rollEdgeInset { rollEdgeInset = inset }
         }
-        if let inset = snap.rollEdgeInset { rollEdgeInset = inset }
-        isRestoringEdits = false
 
-        isSyncingBoxSelection = true
         if let idx = snap.selectedBoxIndex, boxes.indices.contains(idx) {
-            selectedBoxIndex = idx
             selectedBoxID = boxes[idx].id
-        } else if !boxes.isEmpty {
-            selectedBoxIndex = 0
-            selectedBoxID = boxes[0].id
         } else {
-            selectedBoxIndex = nil
-            selectedBoxID = nil
+            selectedBoxID = boxes.first?.id
         }
-        isSyncingBoxSelection = false
 
         let validSel = Set(selectedFrameIndices.filter { boxes.indices.contains($0) })
         if validSel.isEmpty {
@@ -128,12 +121,8 @@ extension RollManager {
         dirtyPreviewIndices.removeAll()
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
-        cancelActiveVisuals()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
+        pendingVisualsRequest = nil
+        cancellationTokens.invalidateAll()
         resetAutoGradeSessionState()
         if !snap.autoOrientedBoxIDs.isEmpty {
             autoGrade.runtime.markAutoOrientedBoxes(Array(snap.autoOrientedBoxIDs))
@@ -169,19 +158,15 @@ extension RollManager {
         let lutChanged = (printLut != snap.printLut)
         let frontierSettingsChanged = (frontierSettings != snap.frontierSettings)
 
-        isApplyingUndoRedo = true
-        isApplyingInferredSelection = true
-        isRestoringEdits = true
-        frameEdits = Self.resizedEdits(snap.frameEdits, toCount: boxes.count)
-        engine = snap.colorEngine
-        printLut = snap.printLut
-        frontierSettings = snap.frontierSettings
-        isRestoringEdits = false
-        isApplyingInferredSelection = false
-        isApplyingUndoRedo = false
+        withoutSideEffects(restoringEdits: true, applyingInferredSelection: true, applyingUndoRedo: true) {
+            frameEdits = Self.resizedEdits(snap.frameEdits, toCount: boxes.count)
+            engine = snap.colorEngine
+            printLut = snap.printLut
+            frontierSettings = snap.frontierSettings
+        }
 
         originalAdjustImages = [:]
-        _ = originalGen.next()
+        _ = cancellationTokens.original.next()
         if frontierSettingsChanged || lutChanged || needsRebuild {
             cancelTransientAdjustWork()
         }
@@ -194,8 +179,7 @@ extension RollManager {
             dirtyPreviewIndices.removeAll()
             inFlightDirtyIndices.removeAll()
             focusedPreviewRequest = nil
-            _ = previewGen.next()
-            _ = previewDiscardGen.next()
+            cancellationTokens.invalidatePreviews(includeOriginal: false)
             ensurePreviewerReady()
         } else {
             if lutChanged {
@@ -396,7 +380,7 @@ extension RollManager {
     }
 
     public func cancelActiveVisuals() {
-        _ = visualsGen.next()
+        _ = cancellationTokens.visuals.next()
         pendingVisualsRequest = nil
     }
 
@@ -423,7 +407,7 @@ extension RollManager {
         guard !visualsInFlight, let req = pendingVisualsRequest else { return }
         pendingVisualsRequest = nil
         visualsInFlight = true
-        let counter = visualsGen
+        let counter = cancellationTokens.visuals
         let gen = counter.current()
         let sessionGen = rollSessionGen
         let cg = req.image
@@ -460,7 +444,7 @@ extension RollManager {
     public func applyNeutralEyedropper(normalizedPoint: CGPoint, for index: Int) {
         guard let prev = previewer, boxes.indices.contains(index) else { return }
         let sessionGen = rollSessionGen
-        let counter = eyedropperGen
+        let counter = cancellationTokens.eyedropper
         let gen = counter.next()
         let expectedBox = boxes[index]
         let crop = makeFrameCrop(at: index)

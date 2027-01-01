@@ -396,41 +396,46 @@ final class WorkIndexCounter: Sendable {
     }
 }
 
-final class TileBatchStreamer: @unchecked Sendable {
-    private let lock = NSLock()
-    private var pending: [Int: CGImage] = [:]
-    private var lastFlushTime: CFAbsoluteTime
+final class TileBatchStreamer: Sendable {
+    private struct BufferState {
+        var pending: [Int: CGImage] = [:]
+        var lastFlushTime: CFAbsoluteTime
+    }
+
+    private let state: Mutex<BufferState>
     private let minInterval: CFAbsoluteTime
     private let onFlush: @Sendable ([Int: CGImage]) -> Void
 
     init(minInterval: CFAbsoluteTime = 0.06, onFlush: @escaping @Sendable ([Int: CGImage]) -> Void) {
-        self.lastFlushTime = CFAbsoluteTimeGetCurrent()
+        self.state = Mutex(BufferState(lastFlushTime: CFAbsoluteTimeGetCurrent()))
         self.minInterval = minInterval
         self.onFlush = onFlush
     }
 
     func record(_ index: Int, image: CGImage, forceFlush: Bool = false) {
-        var batch: [Int: CGImage]?
-        lock.lock()
-        pending[index] = image
-        let now = CFAbsoluteTimeGetCurrent()
-        if forceFlush || (now - lastFlushTime) >= minInterval {
-            batch = pending
-            pending.removeAll(keepingCapacity: true)
-            lastFlushTime = now
+        let batch: [Int: CGImage]? = state.withLock { st in
+            st.pending[index] = image
+            let now = CFAbsoluteTimeGetCurrent()
+            if forceFlush || (now - st.lastFlushTime) >= minInterval {
+                let flushed = st.pending
+                st.pending.removeAll(keepingCapacity: true)
+                st.lastFlushTime = now
+                return flushed
+            }
+            return nil
         }
-        lock.unlock()
         if let batch, !batch.isEmpty {
             onFlush(batch)
         }
     }
 
     func flush() {
-        lock.lock()
-        let batch = pending
-        pending.removeAll(keepingCapacity: true)
-        lastFlushTime = CFAbsoluteTimeGetCurrent()
-        lock.unlock()
+        let batch: [Int: CGImage] = state.withLock { st in
+            let flushed = st.pending
+            st.pending.removeAll(keepingCapacity: true)
+            st.lastFlushTime = CFAbsoluteTimeGetCurrent()
+            return flushed
+        }
         if !batch.isEmpty {
             onFlush(batch)
         }
@@ -441,8 +446,30 @@ final class TileBatchStreamer: @unchecked Sendable {
 public final class RollManager: ObservableObject {
     static let maxUndoDepth = 50
 
-    @Published public var openedURL: URL?
-    @Published public var isPlanarRoll: Bool = false
+    @Published public var rollSource: RollSource?
+
+    public var openedURL: URL? {
+        get { rollSource?.url }
+        set {
+            if let url = newValue {
+                if case .planarFolder = rollSource {
+                    rollSource = .planarFolder(url)
+                } else {
+                    rollSource = .rawFile(url)
+                }
+            } else {
+                rollSource = nil
+            }
+        }
+    }
+
+    public var isPlanarRoll: Bool {
+        get { rollSource?.isPlanar ?? false }
+        set {
+            guard let url = rollSource?.url else { return }
+            rollSource = newValue ? .planarFolder(url) : .rawFile(url)
+        }
+    }
     @Published public var film: FilmKind = .c41 {
         didSet {
             if !isApplyingInferredSelection {
@@ -540,16 +567,12 @@ public final class RollManager: ObservableObject {
             resetEdits[i].adjust = defaultAdjust
         }
 
-        isRestoringEdits = true
-        isApplyingInferredSelection = true
-        isApplyingUndoRedo = true
-        userModifiedEngine = true
-        engine = target
-        frontierSettings = FrontierRollSettings()
-        frameEdits = resetEdits
-        isApplyingUndoRedo = false
-        isApplyingInferredSelection = false
-        isRestoringEdits = false
+        withoutSideEffects(restoringEdits: true, applyingInferredSelection: true, applyingUndoRedo: true) {
+            userModifiedEngine = true
+            engine = target
+            frontierSettings = FrontierRollSettings()
+            frameEdits = resetEdits
+        }
 
         previewer = nil
         previewerSignature = nil
@@ -558,9 +581,7 @@ public final class RollManager: ObservableObject {
         dirtyPreviewIndices.removeAll()
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
+        cancellationTokens.invalidatePreviews()
         scheduleSidecarEditsSave()
         ensurePreviewerReady()
     }
@@ -568,7 +589,7 @@ public final class RollManager: ObservableObject {
         didSet {
             if useICE != oldValue && !isRestoringEdits && previewer != nil {
                 originalAdjustImages = [:]
-                _ = originalGen.next()
+                _ = cancellationTokens.original.next()
                 refreshAllPreviews()
                 if showOriginal {
                     ensureOriginalPreviewsLoaded()
@@ -610,51 +631,28 @@ public final class RollManager: ObservableObject {
     }
     @Published public var rollEdgeInset: Int = 0
 
-    private var isSyncingActivityPhase: Bool = false
+    @Published public internal(set) var activityPhase: RollActivityPhase = .idle
 
-    @Published public internal(set) var activityPhase: RollActivityPhase = .idle {
-        didSet {
-            guard !isSyncingActivityPhase else { return }
-            isSyncingActivityPhase = true
-            defer { isSyncingActivityPhase = false }
-            let busy = activityPhase.isBusy
-            if isBusy != busy {
-                isBusy = busy
-            }
-            let title = activityPhase.defaultTitle
-            if busyTitle != title {
-                busyTitle = title
-            }
-        }
-    }
-    @Published public internal(set) var isBusy: Bool = false {
-        didSet {
-            guard !isSyncingActivityPhase else { return }
-            isSyncingActivityPhase = true
-            defer { isSyncingActivityPhase = false }
-            if !isBusy {
+    public internal(set) var isBusy: Bool {
+        get { activityPhase.isBusy }
+        set {
+            if !newValue {
                 if activityPhase != .idle {
                     activityPhase = .idle
                 }
-                if !busyTitle.isEmpty {
-                    busyTitle = ""
-                }
             } else if activityPhase == .idle {
-                let inferred: RollActivityPhase = (busyTitle == RollActivityPhase.preparingPreviews.defaultTitle) ? .preparingPreviews : .prescanning
-                activityPhase = inferred
-                let title = inferred.defaultTitle
-                if busyTitle != title {
-                    busyTitle = title
-                }
+                activityPhase = .prescanning
             }
         }
     }
-    @Published public internal(set) var busyTitle: String = "" {
-        didSet {
-            guard !isSyncingActivityPhase, isBusy else { return }
-            isSyncingActivityPhase = true
-            defer { isSyncingActivityPhase = false }
-            let inferred: RollActivityPhase = (busyTitle == RollActivityPhase.preparingPreviews.defaultTitle) ? .preparingPreviews : .prescanning
+
+    public internal(set) var busyTitle: String {
+        get { activityPhase.defaultTitle }
+        set {
+            guard activityPhase.isBusy else { return }
+            let inferred: RollActivityPhase = (newValue == RollActivityPhase.preparingPreviews.defaultTitle)
+                ? .preparingPreviews
+                : .prescanning
             if activityPhase != inferred {
                 activityPhase = inferred
             }
@@ -671,20 +669,14 @@ public final class RollManager: ObservableObject {
     @Published public internal(set) var meta: RollMeta?
     @Published public internal(set) var previewStripImage: CGImage?
     @Published public var boxes: [FrameBox] = []
-    @Published public var selectedBoxID: UUID? {
-        didSet {
-            guard !isSyncingBoxSelection else { return }
-            isSyncingBoxSelection = true
-            defer { isSyncingBoxSelection = false }
-            selectedBoxIndex = selectedBoxID.flatMap { sid in boxes.firstIndex(where: { $0.id == sid }) }
+    @Published public var selectedBoxID: UUID?
+
+    public var selectedBoxIndex: Int? {
+        get {
+            selectedBoxID.flatMap { sid in boxes.firstIndex(where: { $0.id == sid }) }
         }
-    }
-    @Published public var selectedBoxIndex: Int? {
-        didSet {
-            guard !isSyncingBoxSelection else { return }
-            isSyncingBoxSelection = true
-            defer { isSyncingBoxSelection = false }
-            if let idx = selectedBoxIndex, boxes.indices.contains(idx) {
+        set {
+            if let idx = newValue, boxes.indices.contains(idx) {
                 selectedBoxID = boxes[idx].id
             } else {
                 selectedBoxID = nil
@@ -798,7 +790,26 @@ public final class RollManager: ObservableObject {
     var isApplyingInferredSelection: Bool = false
     var isRestoringEdits: Bool = false
     var isApplyingUndoRedo: Bool = false
-    var isSyncingBoxSelection: Bool = false
+
+    func withoutSideEffects(
+        restoringEdits: Bool = false,
+        applyingInferredSelection: Bool = false,
+        applyingUndoRedo: Bool = false,
+        _ body: () -> Void
+    ) {
+        let prevRestoring = isRestoringEdits
+        let prevInferred = isApplyingInferredSelection
+        let prevUndoRedo = isApplyingUndoRedo
+        if restoringEdits { isRestoringEdits = true }
+        if applyingInferredSelection { isApplyingInferredSelection = true }
+        if applyingUndoRedo { isApplyingUndoRedo = true }
+        defer {
+            isRestoringEdits = prevRestoring
+            isApplyingInferredSelection = prevInferred
+            isApplyingUndoRedo = prevUndoRedo
+        }
+        body()
+    }
 
     var frameHistory = UndoHistory<FrameUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
     var adjustHistory = UndoHistory<AdjustUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
@@ -821,7 +832,7 @@ public final class RollManager: ObservableObject {
                 hasPreviewer = available
             }
             if previewer !== oldValue {
-                _ = previewDiscardGen.next()
+                _ = cancellationTokens.previewDiscard.next()
                 _ = autoGradeGen.next()
                 if autoGrade.isAutoGrading {
                     autoGrade.isAutoGrading = false
@@ -830,12 +841,7 @@ public final class RollManager: ObservableObject {
         }
     }
     var previewerSignature: String?
-    let previewGen = PreviewGenCounter()
-    let previewDiscardGen = PreviewGenCounter()
-    let originalGen = PreviewGenCounter()
-    let visualsGen = PreviewGenCounter()
-    let loupeGen = PreviewGenCounter()
-    let eyedropperGen = PreviewGenCounter()
+    public let cancellationTokens = RollCancellationTokens()
     var previewRenderInFlight: Bool = false
     var dirtyPreviewIndices: Set<Int> = []
     var inFlightDirtyIndices: Set<Int> = []
@@ -912,12 +918,7 @@ public final class RollManager: ObservableObject {
     }
 
     public var rollContainerFolder: URL? {
-        guard let url = openedURL else { return nil }
-        let workDir = resolvedWorkDir
-        if isPlanarRoll {
-            return WorkDirPaths.nestedRollFolder(for: url.appendingPathComponent("placeholder.raw"), in: workDir)
-        }
-        return WorkDirPaths.nestedRollFolder(for: url, in: workDir)
+        rollSource?.containerFolder(in: resolvedWorkDir)
     }
 
     nonisolated static func sanitizeOrderSlug(_ rawName: String) -> String {
@@ -935,20 +936,9 @@ public final class RollManager: ObservableObject {
         return slug
     }
 
-    public static func defaultOrderSlug(for url: URL, isPlanar: Bool, workDir: URL? = nil) -> String {
-        let rawName: String
-        if isPlanar {
-            rawName = url.lastPathComponent
-        } else if let workDir, let folder = WorkDirPaths.nestedRollFolder(for: url, in: workDir) {
-            rawName = folder.lastPathComponent
-        } else {
-            rawName = url.deletingPathExtension().lastPathComponent
-        }
-        let slug = sanitizeOrderSlug(rawName)
-        guard !slug.isEmpty, (try? OrderManager.validateCustomName(slug)) != nil else {
-            return ""
-        }
-        return slug
+    nonisolated public static func defaultOrderSlug(for url: URL, isPlanar: Bool, workDir: URL? = nil) -> String {
+        let source: RollSource = isPlanar ? .planarFolder(url) : .rawFile(url)
+        return source.defaultOrderSlug(workDir: workDir)
     }
 
 
@@ -971,7 +961,7 @@ public final class RollManager: ObservableObject {
     }
 
     func scheduleSidecarEditsSave() {
-        guard !isRestoringEdits, !isPlanarRoll, meta != nil, let url = openedURL else { return }
+        guard !isRestoringEdits, meta != nil, let url = rollSource?.sidecarRawURL else { return }
         let filmOvr = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let isoOvr = dxIsoOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let defaultOrient = Orient()
@@ -1051,69 +1041,78 @@ public final class RollManager: ObservableObject {
         }
     }
 
-    public func openRaw(_ url: URL) {
-        labDirectorBeforeImages.removeAll()
-        flushPendingSidecarSave()
-        prescanCancelFlag?.value = true
-        prescanCancelFlag = nil
-        exportCancelFlag?.value = true
-        exportCancelFlag = nil
+    /// Unified session reset shared by `openRaw`, `openPlanarFolder`, `closeRoll`, and `runPrescan`.
+    /// When `preserveRollOptions` is `false` (switching or closing a roll), also flushes pending sidecars,
+    /// cancels in-flight jobs, resets user-selected roll options and export state, and updates `rollSource`.
+    @discardableResult
+    func resetRollState(for source: RollSource?, preserveRollOptions: Bool = false) -> UInt64 {
         rollSessionGen &+= 1
         let sessionGen = rollSessionGen
-        isRestoringEdits = true
-        isApplyingInferredSelection = true
-        userModifiedFilm = false
-        userModifiedFormat = false
-        userModifiedEngine = false
-        userModifiedPrintLut = false
-        printLut = settingsController.settings.printLut
-        frontierSettings = FrontierRollSettings()
-        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
-        isApplyingInferredSelection = false
-        setActivityPhase(.idle)
-        lastError = nil
-        openedURL = url
-        isPlanarRoll = false
-        inferredFilm = nil
-        meta = nil
-        previewStripImage = nil
-        boxes = []
-        boxesDirty = false
-        selectedBoxID = nil
-        frameEdits = []
-        selectedFrameIndices = []
-        primarySelectedFrameIndex = nil
-        adjustImages = [:]
-        originalAdjustImages = [:]
-        showOriginal = false
-        adjustPageStart = 0
-        rollEdgeInset = 0
-        dxFilmOverride = ""
-        dxIsoOverride = ""
-        let workDir = resolvedWorkDir
-        previewer = nil
-        previewerSignature = nil
-        previewRenderInFlight = false
-        dirtyPreviewIndices.removeAll()
-        inFlightDirtyIndices.removeAll()
-        focusedPreviewRequest = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
-        cancelActiveVisuals()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
-        resetAutoGradeSessionState()
-        export.resetForNewRoll(defaultOrderName: Self.defaultOrderSlug(for: url, isPlanar: false, workDir: workDir))
-        isRestoringEdits = false
-        resetUndoHistory()
 
-        let expectedURL = url
+        if !preserveRollOptions {
+            flushPendingSidecarSave()
+            prescanCancelFlag?.value = true
+            prescanCancelFlag = nil
+            exportCancelFlag?.value = true
+            exportCancelFlag = nil
+        }
+
+        withoutSideEffects(restoringEdits: true, applyingInferredSelection: !preserveRollOptions) {
+            if !preserveRollOptions {
+                userModifiedFilm = false
+                userModifiedFormat = false
+                userModifiedEngine = false
+                userModifiedPrintLut = false
+                printLut = settingsController.settings.printLut
+                frontierSettings = FrontierRollSettings()
+                engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
+                setActivityPhase(.idle)
+                rollSource = source
+                inferredFilm = nil
+                adjustPageStart = 0
+                rollEdgeInset = 0
+                dxFilmOverride = ""
+                dxIsoOverride = ""
+            }
+            lastError = nil
+            meta = nil
+            previewStripImage = nil
+            boxes = []
+            boxesDirty = false
+            selectedBoxID = nil
+            frameEdits = []
+            selectedFrameIndices = []
+            primarySelectedFrameIndex = nil
+            adjustImages = [:]
+            originalAdjustImages = [:]
+            showOriginal = false
+            previewer = nil
+            previewerSignature = nil
+            previewRenderInFlight = false
+            dirtyPreviewIndices.removeAll()
+            inFlightDirtyIndices.removeAll()
+            focusedPreviewRequest = nil
+            pendingVisualsRequest = nil
+            cancellationTokens.invalidateAll()
+            resetAutoGradeSessionState()
+            if !preserveRollOptions {
+                let defaultOrderName = source?.defaultOrderSlug(workDir: resolvedWorkDir) ?? ""
+                export.resetForNewRoll(defaultOrderName: defaultOrderName)
+            }
+        }
+        resetUndoHistory()
+        return sessionGen
+    }
+
+    public func openRaw(_ url: URL) {
+        let source = RollSource.rawFile(url)
+        let sessionGen = resetRollState(for: source)
+
         let scStore = self.sidecarStore
         rollJobQueue.async { [weak self] in
             let resolved = Self.resolveRawSidecarMetadata(url: url, sidecarStore: scStore)
             Task { @MainActor [weak self] in
-                guard let self, self.rollSessionGen == sessionGen, self.openedURL == expectedURL else { return }
+                guard let self, self.rollSessionGen == sessionGen, self.rollSource == source else { return }
                 self.applyResolvedSidecarMetadata(resolved)
                 AppLogger.shared.info("openRaw \(url.lastPathComponent) film=\(self.film.name) inferred=\(self.inferredFilm?.name ?? "nil") format=\(self.format.rawValue)", category: "image")
             }
@@ -1212,66 +1211,13 @@ public final class RollManager: ObservableObject {
     public func openPlanarFolder(_ dir: URL) {
         let files = PlanarFolder.planarFiles(in: dir)
         guard !files.isEmpty else {
-            if openedURL == nil {
+            if rollSource == nil {
                 lastError = "No planar RAWs found in \(dir.path)"
             }
             AppLogger.shared.warn("openPlanarFolder empty: \(dir.path)", category: "image")
             return
         }
-        flushPendingSidecarSave()
-        labDirectorBeforeImages.removeAll()
-        lastError = nil
-        prescanCancelFlag?.value = true
-        prescanCancelFlag = nil
-        exportCancelFlag?.value = true
-        exportCancelFlag = nil
-        rollSessionGen &+= 1
-        isRestoringEdits = true
-        isApplyingInferredSelection = true
-        userModifiedFilm = false
-        userModifiedFormat = false
-        userModifiedEngine = false
-        userModifiedPrintLut = false
-        printLut = settingsController.settings.printLut
-        frontierSettings = FrontierRollSettings()
-        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
-        isApplyingInferredSelection = false
-        setActivityPhase(.idle)
-        openedURL = dir
-        isPlanarRoll = true
-        inferredFilm = nil
-        meta = nil
-        previewStripImage = nil
-        boxes = []
-        boxesDirty = false
-        selectedBoxID = nil
-        frameEdits = []
-        selectedFrameIndices = []
-        primarySelectedFrameIndex = nil
-        adjustImages = [:]
-        originalAdjustImages = [:]
-        showOriginal = false
-        adjustPageStart = 0
-        rollEdgeInset = 0
-        dxFilmOverride = ""
-        dxIsoOverride = ""
-        let workDir = resolvedWorkDir
-        previewer = nil
-        previewerSignature = nil
-        previewRenderInFlight = false
-        dirtyPreviewIndices.removeAll()
-        inFlightDirtyIndices.removeAll()
-        focusedPreviewRequest = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
-        cancelActiveVisuals()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
-        resetAutoGradeSessionState()
-        export.resetForNewRoll(defaultOrderName: Self.defaultOrderSlug(for: dir, isPlanar: true, workDir: workDir))
-        isRestoringEdits = false
-        resetUndoHistory()
+        resetRollState(for: .planarFolder(dir))
         AppLogger.shared.info("openPlanarFolder \(dir.lastPathComponent) (\(files.count) files)", category: "image")
     }
 
@@ -1339,57 +1285,8 @@ public final class RollManager: ObservableObject {
     }
 
     public func closeRoll() {
-        labDirectorBeforeImages.removeAll()
         guard !export.isExporting, !isBusy else { return }
-        flushPendingSidecarSave()
-        prescanCancelFlag?.value = true
-        prescanCancelFlag = nil
-        rollSessionGen &+= 1
-        isRestoringEdits = true
-        isApplyingInferredSelection = true
-        userModifiedFilm = false
-        userModifiedFormat = false
-        userModifiedEngine = false
-        userModifiedPrintLut = false
-        printLut = settingsController.settings.printLut
-        frontierSettings = FrontierRollSettings()
-        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
-        isApplyingInferredSelection = false
-        openedURL = nil
-        isPlanarRoll = false
-        inferredFilm = nil
-        meta = nil
-        previewStripImage = nil
-        boxes = []
-        boxesDirty = false
-        selectedBoxID = nil
-        frameEdits = []
-        selectedFrameIndices = []
-        primarySelectedFrameIndex = nil
-        adjustImages = [:]
-        originalAdjustImages = [:]
-        showOriginal = false
-        adjustPageStart = 0
-        rollEdgeInset = 0
-        dxFilmOverride = ""
-        dxIsoOverride = ""
-        lastError = nil
-        previewer = nil
-        previewerSignature = nil
-        previewRenderInFlight = false
-        dirtyPreviewIndices.removeAll()
-        inFlightDirtyIndices.removeAll()
-        focusedPreviewRequest = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
-        cancelActiveVisuals()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
-        resetAutoGradeSessionState()
-        export.resetForNewRoll(defaultOrderName: "")
-        isRestoringEdits = false
-        resetUndoHistory()
+        resetRollState(for: nil)
     }
 
     public func cancelPrescan() {
@@ -1543,7 +1440,7 @@ public final class RollManager: ObservableObject {
         selectedFrameIndices = boxes.isEmpty ? [] : [0]
         primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
         originalAdjustImages = [:]
-        _ = originalGen.next()
+        _ = cancellationTokens.original.next()
         resetUndoHistory()
     }
 
@@ -1641,12 +1538,8 @@ public final class RollManager: ObservableObject {
         self.dirtyPreviewIndices.removeAll()
         self.inFlightDirtyIndices.removeAll()
         self.focusedPreviewRequest = nil
-        _ = previewGen.next()
-        _ = previewDiscardGen.next()
-        _ = originalGen.next()
-        cancelActiveVisuals()
-        _ = loupeGen.next()
-        _ = eyedropperGen.next()
+        self.pendingVisualsRequest = nil
+        self.cancellationTokens.invalidateAll()
         isRestoringEdits = false
         resetUndoHistory()
     }

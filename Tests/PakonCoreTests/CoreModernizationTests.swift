@@ -1916,9 +1916,9 @@ struct CoreModernizationTests {
         do {
             try OrderManager.validateExportTarget(outDir: realOrder, formats: [.contact])
             Issue.record("Expected symlinkBlocked for contact_sheet.jpg")
-        } catch let err as OrderError {
-            guard case .symlinkBlocked = err else {
-                Issue.record("Expected symlinkBlocked, got \(err)")
+        } catch {
+            guard case .symlinkBlocked = error else {
+                Issue.record("Expected symlinkBlocked, got \(error)")
                 return
             }
         }
@@ -3629,5 +3629,143 @@ struct CoreModernizationTests {
         #expect(psiSanitized.saturation == 10)
         #expect(psiSanitized.frontierHighlights == 0 && psiSanitized.frontierShadows == 0)
         #expect(psiSanitized.frontierShadowSlope == 0 && psiSanitized.frontierMidtoneSlope == 0 && psiSanitized.frontierHighlightSlope == 0)
+    }
+
+    @MainActor
+    @Test("RollSource discriminated enum provides consistent url, sidecar, naming, and folder metadata")
+    func rollSourceSemanticsAndCompatibility() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-roll-source")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let workDir = paths.defaultWorkDir
+        let nestedDir = workDir.appendingPathComponent("portra-tokyo", isDirectory: true)
+        let nestedRaw = nestedDir.appendingPathComponent("scan.raw")
+        let looseRaw = root.appendingPathComponent("loose_roll.raw")
+        let planarDir = workDir.appendingPathComponent("planar-set", isDirectory: true)
+
+        let rawSource = RollSource.rawFile(nestedRaw)
+        #expect(rawSource.url == nestedRaw)
+        #expect(!rawSource.isPlanar)
+        #expect(rawSource.supportsSidecar)
+        #expect(rawSource.sidecarRawURL == nestedRaw)
+        #expect(rawSource.containerFolder(in: workDir)?.lastPathComponent == "portra-tokyo")
+        #expect(rawSource.displayName(in: workDir) == "portra-tokyo")
+        #expect(rawSource.defaultOrderSlug(workDir: workDir) == "portra-tokyo")
+        #expect(RollManager.defaultOrderSlug(for: nestedRaw, isPlanar: false, workDir: workDir) == "portra-tokyo")
+
+        let looseSource = RollSource.rawFile(looseRaw)
+        #expect(looseSource.containerFolder(in: workDir) == nil)
+        #expect(looseSource.displayName(in: workDir) == "loose_roll.raw")
+        #expect(looseSource.defaultOrderSlug(workDir: workDir) == "loose_roll")
+
+        let planarSource = RollSource.planarFolder(planarDir)
+        #expect(planarSource.url == planarDir)
+        #expect(planarSource.isPlanar)
+        #expect(!planarSource.supportsSidecar)
+        #expect(planarSource.sidecarRawURL == nil)
+        #expect(planarSource.containerFolder(in: workDir)?.lastPathComponent == "planar-set")
+        #expect(planarSource.displayName(in: workDir) == "planar-set")
+        #expect(planarSource.defaultOrderSlug(workDir: workDir) == "planar-set")
+        #expect(RollManager.defaultOrderSlug(for: planarDir, isPlanar: true, workDir: workDir) == "planar-set")
+
+        // RollManager computed accessors stay synchronized with rollSource
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.roll.rollSource = rawSource
+        #expect(app.roll.openedURL == nestedRaw)
+        #expect(!app.roll.isPlanarRoll)
+        #expect(app.spaceBarState.rollHasOpenedURL)
+        #expect(!app.spaceBarState.activeRollIsPlanar)
+        #expect(app.spaceBarState.activeRollName == "portra-tokyo")
+
+        app.roll.rollSource = planarSource
+        #expect(app.roll.openedURL == planarDir)
+        #expect(app.roll.isPlanarRoll)
+        #expect(app.spaceBarState.activeRollIsPlanar)
+        #expect(app.spaceBarState.activeRollName == "planar-set")
+
+        app.roll.openedURL = nil
+        #expect(app.roll.rollSource == nil)
+        #expect(!app.roll.isPlanarRoll)
+        #expect(!app.spaceBarState.rollHasOpenedURL)
+    }
+
+    @MainActor
+    @Test("RollCancellationTokens invalidates preview, visual, and all token groups cleanly and selectedBoxIndex stays computed")
+    func rollCancellationTokensAndComputedBoxSelection() throws {
+        let tokens = RollCancellationTokens()
+        let p0 = tokens.preview.current()
+        let pd0 = tokens.previewDiscard.current()
+        let o0 = tokens.original.current()
+        let v0 = tokens.visuals.current()
+        let l0 = tokens.loupe.current()
+        let e0 = tokens.eyedropper.current()
+
+        tokens.invalidatePreviews(includeOriginal: false)
+        #expect(tokens.preview.current() == p0 + 1)
+        #expect(tokens.previewDiscard.current() == pd0 + 1)
+        #expect(tokens.original.current() == o0)
+        #expect(tokens.visuals.current() == v0)
+        #expect(tokens.loupe.current() == l0)
+        #expect(tokens.eyedropper.current() == e0)
+
+        tokens.invalidatePreviews()
+        #expect(tokens.preview.current() == p0 + 2)
+        #expect(tokens.previewDiscard.current() == pd0 + 2)
+        #expect(tokens.original.current() == o0 + 1)
+        #expect(tokens.visuals.current() == v0)
+
+        tokens.invalidateVisuals()
+        #expect(tokens.preview.current() == p0 + 2)
+        #expect(tokens.visuals.current() == v0 + 1)
+        #expect(tokens.loupe.current() == l0 + 1)
+        #expect(tokens.eyedropper.current() == e0 + 1)
+
+        tokens.invalidateAll()
+        #expect(tokens.preview.current() == p0 + 3)
+        #expect(tokens.previewDiscard.current() == pd0 + 3)
+        #expect(tokens.original.current() == o0 + 2)
+        #expect(tokens.visuals.current() == v0 + 2)
+        #expect(tokens.loupe.current() == l0 + 2)
+        #expect(tokens.eyedropper.current() == e0 + 2)
+
+        // Computed selectedBoxIndex stays in sync with selectedBoxID and boxes reordering
+        let (root, paths) = try makeTempPaths(prefix: "pakon-box-sel")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let b1 = FrameBox(r0: 100, c0: 0, r1: 200, c1: 100)
+        let b2 = FrameBox(r0: 10, c0: 0, r1: 90, c1: 100)
+        app.roll.boxes = [b1, b2]
+        app.roll.selectedBoxIndex = 0
+        #expect(app.roll.selectedBoxID == b1.id)
+        #expect(app.roll.selectedBoxIndex == 0)
+
+        // Reordering boxes immediately updates computed selectedBoxIndex without stale sync flags
+        app.roll.boxes = [b2, b1]
+        #expect(app.roll.selectedBoxID == b1.id)
+        #expect(app.roll.selectedBoxIndex == 1)
+
+        app.roll.selectedBoxIndex = 99
+        #expect(app.roll.selectedBoxID == nil)
+        #expect(app.roll.selectedBoxIndex == nil)
+    }
+
+    @Test("ExportFormatSubdir unifies WorkDirPaths and OrderManager subdir names with typed OrderError throws")
+    func exportFormatSubdirUnityAndTypedThrows() throws {
+        let mappedSubdirs = Set(ExportFormat.allCases.compactMap(OrderManager.subdirName(for:)))
+        #expect(mappedSubdirs == WorkDirPaths.exportFormatSubdirSet)
+        #expect(WorkDirPaths.exportFormatSubdirs.count == WorkDirPaths.ExportFormatSubdir.allCases.count)
+        #expect(OrderManager.subdirName(for: .contact) == nil)
+        #expect(OrderManager.subdir(for: .rawTiff) == .rawTiff)
+
+        do {
+            _ = try RollFolderNaming.validateCustomName("CON")
+            Issue.record("Expected invalidName error")
+        } catch {
+            // Typed throws(OrderError) lets catch bind `error` as `OrderError` directly without casting
+            let typed: OrderError = error
+            guard case .invalidName = typed else {
+                Issue.record("Expected .invalidName, got \(typed)")
+                return
+            }
+        }
     }
 }
