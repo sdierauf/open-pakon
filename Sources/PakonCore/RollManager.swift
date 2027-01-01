@@ -1528,8 +1528,12 @@ public final class RollManager: ObservableObject {
 
     public func applyAutoGradeResults(_ grades: [Int: AutoGrade.Result]) {
         guard !grades.isEmpty else { return }
-        let isFrontier = (engine == .frontier && !film.isGrey && film != .slide)
-        let satRange = isFrontier ? Adjust.frontierSaturationRange : Adjust.saturationRange
+        let autoEngine = AutoGradeEngines.resolve(
+            isGrey: film.isGrey,
+            isSlide: film == .slide,
+            engineKind: engine,
+            printLut: printLut
+        )
         var edits = frameEdits
         var editsChanged = false
         var dirtyIndices: Set<Int> = []
@@ -1538,44 +1542,8 @@ public final class RollManager: ObservableObject {
         for (idx, grade) in grades where edits.indices.contains(idx) {
             let old = edits[idx]
             var next = old
-            next.adjust.red = min(max(grade.red, -500), 500)
-            next.adjust.green = min(max(grade.green, -500), 500)
-            next.adjust.blue = min(max(grade.blue, -500), 500)
-            next.adjust.brightness = min(max(grade.brightness, -500), 500)
-            next.adjust.contrast = min(max(grade.contrast, -500), 500)
-            next.adjust.saturation = min(max(grade.saturation, satRange.lowerBound), satRange.upperBound)
-            if isFrontier {
-                next.adjust.lights = 0
-                next.adjust.darks = 0
-                next.adjust.whites = 0
-                next.adjust.blacks = 0
-                next.adjust.highlightRed = 0
-                next.adjust.highlightGreen = 0
-                next.adjust.highlightBlue = 0
-                next.adjust.shadowRed = 0
-                next.adjust.shadowGreen = 0
-                next.adjust.shadowBlue = 0
-                next.adjust.clahe = 0
-                next.adjust.shadowToe = nil
-                next.adjust.frontierHighlights = 0
-                next.adjust.frontierShadows = 0
-                next.adjust.frontierShadowSlope = 0
-                next.adjust.frontierMidtoneSlope = 0
-                next.adjust.frontierHighlightSlope = 0
-            } else {
-                next.adjust.lights = min(max(grade.lights, -500), 500)
-                next.adjust.darks = min(max(grade.darks, -500), 500)
-                next.adjust.whites = min(max(grade.whites, -500), 500)
-                next.adjust.blacks = min(max(grade.blacks, -500), 500)
-                next.adjust.highlightRed = min(max(grade.highlightRed, -500), 500)
-                next.adjust.highlightGreen = min(max(grade.highlightGreen, -500), 500)
-                next.adjust.highlightBlue = min(max(grade.highlightBlue, -500), 500)
-                next.adjust.shadowRed = min(max(grade.shadowRed, -500), 500)
-                next.adjust.shadowGreen = min(max(grade.shadowGreen, -500), 500)
-                next.adjust.shadowBlue = min(max(grade.shadowBlue, -500), 500)
-                next.adjust.shadowToe = grade.shadowToe
-            }
-            // Preserve sharpness, clahe, tone, orient, and skip untouched.
+            autoEngine.apply(grade: grade, scope: .all, to: &next.adjust, bwGrade: nil)
+            // Preserve sharpness, tone, orient, and skip untouched (Frontier sanitizes clahe to 0).
             if next != old {
                 edits[idx] = next
                 editsChanged = true

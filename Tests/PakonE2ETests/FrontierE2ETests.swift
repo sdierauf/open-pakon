@@ -587,7 +587,7 @@ struct FrontierE2ETests {
         #expect(try decodeRGBPixels(try #require(midSkipFiles[1].tiffURL)) == decodeRGBPixels(try #require(fullFiles[2].tiffURL)))
     }
 
-    @Test("Frontier AutoGrade V2 converges on colour-cast frames with zero unsupported zone/crossover/shadowToe fields")
+    @Test("Frontier AutoGrade V2 converges on colour-cast and split-crossover frames with zero unsupported zone-tone/shadowToe fields")
     func frontierAutoGradeV2ConvergenceAndConstraints() async throws {
         let root = try TestFixtures.makeTempDir(prefix: "pakon-frontier-agv2")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -628,33 +628,145 @@ struct FrontierE2ETests {
         // Warm cast (R > G > B) -> solver cools Red down and warms/lifts Blue relative to Red
         #expect(res0.red < -20 && res0.blue > 20 && res0.red < res0.blue)
         #expect(res0.lights == 0 && res0.darks == 0 && res0.whites == 0 && res0.blacks == 0)
-        #expect(res0.highlightRed == 0 && res0.highlightGreen == 0 && res0.highlightBlue == 0)
-        #expect(res0.shadowRed == 0 && res0.shadowGreen == 0 && res0.shadowBlue == 0)
         #expect(res0.shadowToe == nil)
-        #expect(res0.saturation >= -5 && res0.saturation <= 5)
+        #expect(res0.saturation >= Adjust.frontierSaturationRange.lowerBound && res0.saturation <= Adjust.frontierSaturationRange.upperBound)
 
-        // Verify ClosedLoopSolver convergence on Frontier target spec (globalOnly + rpdGain=0.52 + saturationStepScale=2.0)
+        // Split-crossover roll (warm/orange highlights + cool/blue shadows) -> Frontier AutoGrade solves Pro-DI highlight/shadow crossover
+        var crossImg = ImageU8(rows: h, cols: w, channels: 3)
+        for y in 0..<h {
+            for x in 0..<w {
+                let t = Double(x) / Double(w - 1)
+                let base = 24.0 + t * 208.0
+                let hiW = max(0.0, (t - 0.55) / 0.45)
+                let shW = max(0.0, (0.45 - t) / 0.45)
+                let rScale = 1.0 + hiW * 0.16 - shW * 0.42
+                let bScale = 1.0 - hiW * 0.18 + shW * 0.55
+                let r = UInt8(min(250, max(5, Int((base * rScale).rounded()))))
+                let g = UInt8(min(250, max(5, Int(base.rounded()))))
+                let b = UInt8(min(250, max(5, Int((base * bScale).rounded()))))
+                let off = (y * w + x) * 3
+                crossImg.data[off] = r; crossImg.data[off + 1] = g; crossImg.data[off + 2] = b
+            }
+        }
+        var crossOpts = options
+        crossOpts.scope = .crossoverOnly
+        crossOpts.filmPhysics = AutoGrade.FilmPhysicsInput(
+            filmStockName: "Portra 400",
+            nominalISO: 400,
+            dmin: [8000, 10000, 13000],
+            isGrey: false,
+            isSlide: false,
+            engineKind: .frontier,
+            printLut: .kodak
+        )
+        let crossOut = AutoGrade.solveV2(images: [(0, crossImg, nil), (1, crossImg, nil)], options: crossOpts)
+        let crossRes = try #require(crossOut.results[0]?.result)
+        #expect(crossRes.lights == 0 && crossRes.darks == 0 && crossRes.whites == 0 && crossRes.blacks == 0)
+        #expect(crossRes.red == 0 && crossRes.green == 0 && crossRes.blue == 0)
+        #expect(crossRes.highlightRed < crossRes.highlightBlue, "Warm highlights must get cooled on Frontier crossover solve (\(crossRes.highlightRed) vs \(crossRes.highlightBlue))")
+        #expect(crossRes.shadowRed > 0 && crossRes.shadowGreen < 0, "Aged green-cool shadow fog must get corrected on Frontier crossover solve (R=\(crossRes.shadowRed), G=\(crossRes.shadowGreen), B=\(crossRes.shadowBlue))")
+        #expect(crossRes.highlightRed + crossRes.highlightGreen + crossRes.highlightBlue == 0)
+        #expect(crossRes.shadowRed + crossRes.shadowGreen + crossRes.shadowBlue == 0)
+
+        // Verify ClosedLoopSolver convergence on Frontier target spec (globalOnly + allowCrossover + rpdGain=0.52 + crossoverGain=0.45 + saturationStepScale=1.0)
         let samples = ClosedLoopSolver.samplePixels(from: castImg, postPfdRpd: nil, semantic: nil, maxSamples: 144)
         let meanA = samples.map(\.oklab.a).reduce(0, +) / Float(max(1, samples.count))
         let meanB = samples.map(\.oklab.b).reduce(0, +) / Float(max(1, samples.count))
         let frontierTarget = ClosedLoopSolver.TargetSpec(
             targetMidL: 0.55, targetWhiteL: 0.92, targetBlackL: 0.05, targetHighL: 0.80, targetShadowL: 0.18,
             targetNeutralShiftAB: SIMD2<Float>(-meanA, -meanB),
-            preferredSaturation: res0.saturation, minSaturation: -5, maxSaturation: 5,
+            targetHighlightShiftAB: SIMD2<Float>(-0.015, -0.020),
+            targetShadowShiftAB: SIMD2<Float>(0.012, 0.015),
+            preferredSaturation: res0.saturation, minSaturation: -10, maxSaturation: 10,
             isGrey: false, scope: .all, moodMode: .neutral,
-            globalOnly: true, rpdGain: 0.52, saturationStepScale: 2.0
+            shadowCrossLimit: 60, maxShadowGreen: 15,
+            globalOnly: true, allowCrossover: true, rpdGain: 0.52, crossoverGain: 0.45, saturationStepScale: 1.0
         )
         let preState = ClosedLoopSolver.solvePreSaturation(samples: samples, target: frontierTarget)
         let clSolved = ClosedLoopSolver.finalizeWithSaturation(preState, saturation: res0.saturation, samples: samples, target: frontierTarget)
         let solvedAdj = Adjust(
             red: clSolved.result.red, green: clSolved.result.green, blue: clSolved.result.blue,
-            brightness: clSolved.result.brightness, contrast: clSolved.result.contrast, saturation: clSolved.result.saturation
+            brightness: clSolved.result.brightness, contrast: clSolved.result.contrast, saturation: clSolved.result.saturation,
+            highlightRed: clSolved.result.highlightRed, highlightGreen: clSolved.result.highlightGreen, highlightBlue: clSolved.result.highlightBlue,
+            shadowRed: clSolved.result.shadowRed, shadowGreen: clSolved.result.shadowGreen, shadowBlue: clSolved.result.shadowBlue
         )
         let initialLoss = ClosedLoopSolver.evaluate(samples: samples, adjust: Adjust(), target: frontierTarget)
         let solvedLoss = ClosedLoopSolver.evaluate(samples: samples, adjust: solvedAdj, target: frontierTarget)
         #expect(solvedLoss.colorError < initialLoss.colorError)
+        #expect(solvedLoss.crossoverError < initialLoss.crossoverError)
         #expect(solvedLoss.total < initialLoss.total)
-        #expect(clSolved.result.lights == 0 && clSolved.result.highlightRed == 0 && clSolved.result.shadowBlue == 0)
+        #expect(clSolved.result.lights == 0 && clSolved.result.darks == 0 && clSolved.result.whites == 0 && clSolved.result.blacks == 0)
+        #expect(clSolved.result.highlightRed < clSolved.result.highlightBlue)
+        #expect(clSolved.result.shadowRed > clSolved.result.shadowBlue)
+
+        // Moderate realistic Frontier shadow crossover target (|targetShadowShiftAB| ~ 0.004) must not be shrunk away by regularization
+        let moderateShTarget = ClosedLoopSolver.TargetSpec(
+            targetShadowShiftAB: SIMD2<Float>(0.0016, 0.0038),
+            isGrey: false, scope: .crossoverOnly, moodMode: .neutral,
+            shadowConfidence: 0.4,
+            shadowCrossLimit: 60, maxShadowGreen: 15,
+            globalOnly: true, allowCrossover: true, rpdGain: 0.52, crossoverGain: 0.45, saturationStepScale: 1.0
+        )
+        let modShSolved = ClosedLoopSolver.solve(samples: samples, target: moderateShTarget).result
+        #expect(modShSolved.shadowRed >= 25 && modShSolved.shadowBlue <= -25,
+                "Moderate Frontier shadow target must converge cleanly without L2 over-shrinkage (got R=\(modShSolved.shadowRed), G=\(modShSolved.shadowGreen), B=\(modShSolved.shadowBlue))")
+
+        // Frontier TasteBias: closed-loop and open-loop paths stay calibrated (no 2.22x over-amplification)
+        // and open-loop enforces shadowCrossLimit + maxShadowGreen.
+        let bias = AutoGrade.TasteBias(
+            highlightRedOffset: 40, highlightGreenOffset: 0, highlightBlueOffset: -40,
+            shadowRedOffset: -15, shadowGreenOffset: 30, shadowBlueOffset: -15
+        )
+        var biasedCLOpts = options
+        biasedCLOpts.scope = .crossoverOnly
+        biasedCLOpts.useClosedLoop = true
+        biasedCLOpts.tasteBias = bias
+        let biasedCL = try #require(AutoGrade.solveV2(images: [(0, castImg, nil)], options: biasedCLOpts).results[0]?.result)
+        var biasedOLOpts = biasedCLOpts
+        biasedOLOpts.useClosedLoop = false
+        let biasedOL = try #require(AutoGrade.solveV2(images: [(0, castImg, nil)], options: biasedOLOpts).results[0]?.result)
+        #expect(biasedCL.highlightRed > 15 && biasedCL.highlightRed <= 65,
+                "Closed-loop Frontier TasteBias highlightRed should stay near +40 (not 2.22x amplified): got \(biasedCL.highlightRed)")
+        #expect(biasedOL.shadowGreen <= 11 && abs(biasedOL.shadowRed) <= 60 && abs(biasedOL.shadowBlue) <= 60,
+                "Open-loop Frontier TasteBias must enforce maxShadowGreen (11) and shadowCrossLimit (60): got (\(biasedOL.shadowRed), \(biasedOL.shadowGreen), \(biasedOL.shadowBlue))")
+        #expect(biasedOL.highlightRed + biasedOL.highlightGreen + biasedOL.highlightBlue == 0)
+        #expect(biasedOL.shadowRed + biasedOL.shadowGreen + biasedOL.shadowBlue == 0)
+
+        // Exact zero-sum projection under extreme out-of-range initial crossover & open-loop TasteBias
+        let extremeInitial = AutoGrade.Result(
+            highlightRed: 500, highlightGreen: -250, highlightBlue: -250,
+            shadowRed: -100, shadowGreen: 200, shadowBlue: -100
+        )
+        let extremePre = ClosedLoopSolver.solvePreSaturation(samples: samples, initial: extremeInitial, target: moderateShTarget).result
+        #expect(abs(extremePre.highlightRed) <= 320 && abs(extremePre.highlightGreen) <= 320 && abs(extremePre.highlightBlue) <= 320)
+        #expect(extremePre.highlightRed + extremePre.highlightGreen + extremePre.highlightBlue == 0)
+        #expect(abs(extremePre.shadowRed) <= 60 && abs(extremePre.shadowGreen) <= 60 && abs(extremePre.shadowBlue) <= 60)
+        #expect(extremePre.shadowGreen <= 15)
+        #expect(extremePre.shadowRed + extremePre.shadowGreen + extremePre.shadowBlue == 0)
+
+        var extremeBiasOpts = biasedOLOpts
+        extremeBiasOpts.tasteBias = AutoGrade.TasteBias(
+            highlightRedOffset: 450, highlightGreenOffset: -225, highlightBlueOffset: -225,
+            shadowRedOffset: -120, shadowGreenOffset: 240, shadowBlueOffset: -120
+        )
+        let extremeOL = try #require(AutoGrade.solveV2(images: [(0, castImg, nil)], options: extremeBiasOpts).results[0]?.result)
+        #expect(abs(extremeOL.highlightRed) <= 320 && abs(extremeOL.highlightGreen) <= 320 && abs(extremeOL.highlightBlue) <= 320)
+        #expect(extremeOL.highlightRed + extremeOL.highlightGreen + extremeOL.highlightBlue == 0)
+        #expect(abs(extremeOL.shadowRed) <= 60 && extremeOL.shadowGreen <= 11 && abs(extremeOL.shadowBlue) <= 60)
+        #expect(extremeOL.shadowRed + extremeOL.shadowGreen + extremeOL.shadowBlue == 0)
+
+        // Verify AutoGradeEngines factory resolves Pakon, Frontier, Slide, and B&W engine mixins cleanly
+        #expect(AutoGradeEngines.resolve(isGrey: false, isSlide: false, engineKind: .frontier) is FrontierAutoGradeEngine)
+        #expect(AutoGradeEngines.resolve(isGrey: false, isSlide: false, engineKind: .psi3premium) is PakonAutoGradeEngine)
+        #expect(AutoGradeEngines.resolve(isGrey: false, isSlide: true, engineKind: .frontier) is SlideAutoGradeEngine)
+        #expect(AutoGradeEngines.resolve(isGrey: true, isSlide: false, engineKind: .frontier) is BWAutoGradeEngine)
+
+        // Backwards compatibility: globalOnly: true with default allowCrossover == nil still disables crossover
+        var strictGlobalTarget = frontierTarget
+        strictGlobalTarget.allowCrossover = nil
+        let strictSolved = ClosedLoopSolver.solve(samples: samples, target: strictGlobalTarget)
+        #expect(strictSolved.result.highlightRed == 0 && strictSolved.result.highlightGreen == 0 && strictSolved.result.highlightBlue == 0)
+        #expect(strictSolved.result.shadowRed == 0 && strictSolved.result.shadowGreen == 0 && strictSolved.result.shadowBlue == 0)
 
         for scopeCase in [AutoGrade.AutoGradeScope.colorOnly, .toneOnly] {
             var scopedOpts = options
@@ -662,9 +774,10 @@ struct FrontierE2ETests {
             let scopedOut = AutoGrade.solveV2(images: [(0, castImg, nil)], options: scopedOpts)
             let scopedRes = try #require(scopedOut.results[0]?.result)
             #expect(scopedRes.lights == 0 && scopedRes.darks == 0 && scopedRes.whites == 0 && scopedRes.blacks == 0)
-            #expect(scopedRes.highlightRed == 0 && scopedRes.shadowBlue == 0)
+            #expect(scopedRes.highlightRed == 0 && scopedRes.highlightGreen == 0 && scopedRes.highlightBlue == 0)
+            #expect(scopedRes.shadowRed == 0 && scopedRes.shadowGreen == 0 && scopedRes.shadowBlue == 0)
             #expect(scopedRes.shadowToe == nil)
-            #expect(scopedRes.saturation >= -5 && scopedRes.saturation <= 5)
+            #expect(scopedRes.saturation >= Adjust.frontierSaturationRange.lowerBound && scopedRes.saturation <= Adjust.frontierSaturationRange.upperBound)
         }
 
         // 2. End-to-end RollManager.autoGradeSelectedFrames on a colour-cast Frontier C-41 roll
@@ -793,12 +906,45 @@ struct FrontierE2ETests {
             #expect(a.darks == 0)
             #expect(a.whites == 0)
             #expect(a.blacks == 0)
-            #expect(a.highlightRed == 0 && a.highlightGreen == 0 && a.highlightBlue == 0)
-            #expect(a.shadowRed == 0 && a.shadowGreen == 0 && a.shadowBlue == 0)
+            #expect(a.clahe == 0)
             #expect(a.shadowToe == nil)
-            #expect(a.saturation >= -5 && a.saturation <= 5)
+            #expect(a.saturation >= Adjust.frontierSaturationRange.lowerBound && a.saturation <= Adjust.frontierSaturationRange.upperBound)
             #expect(a.frontierHighlights == 0)
             #expect(a.frontierShadows == 0)
+            #expect(a.frontierShadowSlope == 0)
+            #expect(a.frontierMidtoneSlope == 0)
+            #expect(a.frontierHighlightSlope == 0)
         }
+
+        // Verify RollManager.applyAutoGradeResults applies crossover & zeroes Pakon-only fields on Frontier
+        roll.applyAutoGradeResults([
+            0: AutoGrade.Result(
+                red: -15, green: 5, blue: 10, brightness: 20, contrast: 15, saturation: 2,
+                lights: 50, darks: -40, whites: 30, blacks: -20,
+                highlightRed: -35, highlightGreen: 5, highlightBlue: 30,
+                shadowRed: 20, shadowGreen: -10, shadowBlue: -10
+            )
+        ])
+        let applied0 = roll.frameEdits[0].adjust
+        #expect(applied0.highlightRed == -35 && applied0.highlightGreen == 5 && applied0.highlightBlue == 30)
+        #expect(applied0.shadowRed == 20 && applied0.shadowGreen == -10 && applied0.shadowBlue == -10)
+        #expect(applied0.lights == 0 && applied0.darks == 0 && applied0.whites == 0 && applied0.blacks == 0 && applied0.clahe == 0)
+
+        // Verify .toneOnly on Frontier preserves existing highlight/shadow color balance
+        roll.autoGradeSelectedFrames(scope: .toneOnly, moodMode: .neutral)
+        let toneDone = await waitUntil(timeout: 30.0) { !roll.autoGrade.isAutoGrading }
+        #expect(toneDone)
+        #expect(roll.frameEdits[0].adjust.highlightRed == -35 && roll.frameEdits[0].adjust.highlightBlue == 30)
+        #expect(roll.frameEdits[0].adjust.shadowRed == 20 && roll.frameEdits[0].adjust.shadowBlue == -10)
+
+        // Verify .crossoverOnly on Frontier sanitizes stale Pakon fields (e.g. clahe/lights) while preserving WB
+        let savedRed = roll.frameEdits[0].adjust.red
+        roll.frameEdits[0].adjust.clahe = 20
+        roll.frameEdits[0].adjust.lights = 40
+        roll.autoGradeSelectedFrames(scope: .crossoverOnly, moodMode: .neutral)
+        let crossDone = await waitUntil(timeout: 30.0) { !roll.autoGrade.isAutoGrading }
+        #expect(crossDone)
+        #expect(roll.frameEdits[0].adjust.red == savedRed)
+        #expect(roll.frameEdits[0].adjust.clahe == 0 && roll.frameEdits[0].adjust.lights == 0)
     }
 }
