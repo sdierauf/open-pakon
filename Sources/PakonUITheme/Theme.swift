@@ -65,6 +65,8 @@ public struct ThemePaletteKey: EnvironmentKey {
 }
 
 public extension EnvironmentValues {
+    // Note: SwiftUI's `@Entry` macro requires the Xcode `SwiftUIMacros` plugin, which is absent
+    // in standalone CommandLineTools builds; explicit `EnvironmentKey` keeps `swift build` green.
     var brutalPalette: ThemePalette {
         get { self[ThemePaletteKey.self] }
         set { self[ThemePaletteKey.self] = newValue }
@@ -262,18 +264,7 @@ public struct BrutalCard<Content: View>: View {
         .foregroundColor(palette.ink)
         .padding(padding)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface.allowsHitTesting(false))
-        .overlay(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
-                .allowsHitTesting(false)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
-                .offset(x: 3, y: 3)
-                .allowsHitTesting(false)
-        )
+        .brutalChrome()
     }
 }
 
@@ -1284,18 +1275,243 @@ public struct BrutalDisclosureCard<Content: View>: View {
         }
         .foregroundColor(palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(palette.surface.allowsHitTesting(false))
-        .overlay(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .stroke(palette.border, lineWidth: BrutalTheme.borderWidth)
-                .allowsHitTesting(false)
-        )
-        .background(
-            RoundedRectangle(cornerRadius: BrutalTheme.radius)
-                .fill(palette.shadow)
-                .offset(x: 3, y: 3)
-                .allowsHitTesting(false)
-        )
+        .brutalChrome()
+    }
+}
+
+public struct BrutalChromeModifier: ViewModifier {
+    @Environment(\.brutalPalette) private var palette
+    public let fill: Color?
+    public let border: Color?
+    public let borderWidth: CGFloat
+    public let cornerRadius: CGFloat
+    public let shadowOffset: CGFloat
+
+    public init(
+        fill: Color? = nil,
+        border: Color? = nil,
+        borderWidth: CGFloat = BrutalTheme.borderWidth,
+        cornerRadius: CGFloat = BrutalTheme.radius,
+        shadowOffset: CGFloat = 3
+    ) {
+        self.fill = fill
+        self.border = border
+        self.borderWidth = borderWidth
+        self.cornerRadius = cornerRadius
+        self.shadowOffset = shadowOffset
+    }
+
+    public func body(content: Content) -> some View {
+        content
+            .background((fill ?? palette.surface).allowsHitTesting(false))
+            .overlay(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .stroke(border ?? palette.border, lineWidth: borderWidth)
+                    .allowsHitTesting(false)
+            )
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(shadowOffset > 0 ? palette.shadow : Color.clear)
+                    .offset(x: shadowOffset, y: shadowOffset)
+                    .allowsHitTesting(false)
+            )
+    }
+}
+
+public struct HoverCursorModifier: ViewModifier {
+    public let cursor: NSCursor?
+
+    public init(cursor: NSCursor?) {
+        self.cursor = cursor
+    }
+
+    public func body(content: Content) -> some View {
+        content
+            .onContinuousHover { phase in
+                switch phase {
+                case .active:
+                    cursor?.set()
+                case .ended:
+                    if cursor != nil {
+                        NSCursor.arrow.set()
+                    }
+                }
+            }
+            .onChange(of: cursor != nil) { oldActive, newActive in
+                if oldActive && !newActive {
+                    NSCursor.arrow.set()
+                }
+            }
+    }
+}
+
+@MainActor
+private final class LocalKeyMonitorHolder: ObservableObject {
+    nonisolated(unsafe) private var monitor: Any?
+    var handler: (NSEvent) -> NSEvent? = { $0 }
+
+    func start() {
+        guard monitor == nil else { return }
+        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self else { return event }
+            return self.handler(event)
+        }
+    }
+
+    func stop() {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+            monitor = nil
+        }
+    }
+
+    deinit {
+        if let m = monitor {
+            NSEvent.removeMonitor(m)
+        }
+    }
+}
+
+public struct LocalKeyMonitorModifier: ViewModifier {
+    @StateObject private var holder = LocalKeyMonitorHolder()
+    public let handler: (NSEvent) -> NSEvent?
+
+    public init(handler: @escaping (NSEvent) -> NSEvent?) {
+        self.handler = handler
+    }
+
+    public func body(content: Content) -> some View {
+        holder.handler = handler
+        return content
+            .onAppear {
+                holder.handler = handler
+                holder.start()
+            }
+            .onDisappear {
+                holder.stop()
+            }
+    }
+}
+
+public extension View {
+    func brutalChrome(
+        fill: Color? = nil,
+        border: Color? = nil,
+        borderWidth: CGFloat = BrutalTheme.borderWidth,
+        cornerRadius: CGFloat = BrutalTheme.radius,
+        shadowOffset: CGFloat = 3
+    ) -> some View {
+        modifier(BrutalChromeModifier(
+            fill: fill,
+            border: border,
+            borderWidth: borderWidth,
+            cornerRadius: cornerRadius,
+            shadowOffset: shadowOffset
+        ))
+    }
+
+    func hoverCursor(_ cursor: NSCursor?) -> some View {
+        modifier(HoverCursorModifier(cursor: cursor))
+    }
+
+    func localKeyDownMonitor(_ handler: @escaping (NSEvent) -> NSEvent?) -> some View {
+        modifier(LocalKeyMonitorModifier(handler: handler))
+    }
+}
+
+private struct OptionalHelpModifier: ViewModifier {
+    let text: String?
+
+    @ViewBuilder
+    func body(content: Content) -> some View {
+        if let text, !text.isEmpty {
+            content.help(text)
+        } else {
+            content
+        }
+    }
+}
+
+public struct BrutalDropdownMenu<Option: Hashable>: View {
+    @Environment(\.brutalPalette) private var palette
+    public let options: [Option]
+    public let selection: Option
+    public let label: (Option) -> String
+    public let isOptionEnabled: (Option) -> Bool
+    public let optionHelp: ((Option) -> String)?
+    public let disabled: Bool
+    public let accessibilityLabel: String
+    public let helpText: String?
+    public let onSelect: (Option) -> Void
+
+    public init(
+        options: [Option],
+        selection: Option,
+        label: @escaping (Option) -> String,
+        isOptionEnabled: @escaping (Option) -> Bool = { _ in true },
+        optionHelp: ((Option) -> String)? = nil,
+        disabled: Bool = false,
+        accessibilityLabel: String,
+        helpText: String? = nil,
+        onSelect: @escaping (Option) -> Void
+    ) {
+        self.options = options
+        self.selection = selection
+        self.label = label
+        self.isOptionEnabled = isOptionEnabled
+        self.optionHelp = optionHelp
+        self.disabled = disabled
+        self.accessibilityLabel = accessibilityLabel
+        self.helpText = helpText
+        self.onSelect = onSelect
+    }
+
+    public var body: some View {
+        let selectedLabel = label(selection)
+        Menu {
+            ForEach(options, id: \.self) { option in
+                let enabled = isOptionEnabled(option)
+                Button {
+                    onSelect(option)
+                } label: {
+                    HStack {
+                        Text(label(option))
+                        if selection == option {
+                            Image(systemName: "checkmark")
+                        }
+                    }
+                }
+                .disabled(!enabled)
+                .modifier(OptionalHelpModifier(text: optionHelp?(option)))
+            }
+        } label: {
+            HStack(spacing: 6) {
+                Text(selectedLabel)
+                    .font(.system(size: 10.5, weight: .bold, design: .monospaced))
+                    .foregroundColor(disabled ? palette.muted : palette.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 4)
+                Image(systemName: "chevron.up.chevron.down")
+                    .font(.system(size: 9, weight: .bold))
+                    .foregroundColor(palette.muted)
+            }
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 5)
+            .background(disabled ? palette.surface2 : palette.surface)
+            .overlay(
+                RoundedRectangle(cornerRadius: 3)
+                    .stroke(disabled ? palette.tab : palette.border, lineWidth: 1.5)
+            )
+            .contentShape(Rectangle())
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .disabled(disabled)
+        .opacity(disabled ? 0.55 : 1.0)
+        .accessibilityLabel(accessibilityLabel)
+        .accessibilityValue(selectedLabel)
+        .modifier(OptionalHelpModifier(text: helpText))
     }
 }
 

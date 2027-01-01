@@ -39,12 +39,7 @@ extension RollManager {
     }
 
     func pushFrameUndoSnapshot(_ snap: FrameUndoSnapshot? = nil) {
-        let resolved = snap ?? currentFrameSnapshot()
-        if frameUndoStack.count >= Self.maxUndoDepth {
-            frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
-        }
-        frameUndoStack.append(resolved)
-        frameRedoStack.removeAll()
+        frameHistory.push(snap ?? currentFrameSnapshot())
         syncUndoAvailability()
     }
 
@@ -54,12 +49,8 @@ extension RollManager {
             lastNudgeUndoSelection = []
             lastNudgeUndoTime = nil
         }
-        if adjustUndoStack.count >= Self.maxUndoDepth {
-            adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
-        }
-        adjustUndoStack.append(snap)
+        adjustHistory.push(snap)
         adjustUndoEpoch &+= 1
-        adjustRedoStack.removeAll()
         syncUndoAvailability()
     }
 
@@ -82,23 +73,13 @@ extension RollManager {
     }
 
     public func undoFrames() {
-        guard let snap = frameUndoStack.popLast() else { return }
-        let redoSnap = currentFrameSnapshot()
-        if frameRedoStack.count >= Self.maxUndoDepth {
-            frameRedoStack.removeFirst(frameRedoStack.count - Self.maxUndoDepth + 1)
-        }
-        frameRedoStack.append(redoSnap)
+        guard let snap = frameHistory.undo(current: currentFrameSnapshot()) else { return }
         applyFrameSnapshot(snap)
         syncUndoAvailability()
     }
 
     public func redoFrames() {
-        guard let snap = frameRedoStack.popLast() else { return }
-        let undoSnap = currentFrameSnapshot()
-        if frameUndoStack.count >= Self.maxUndoDepth {
-            frameUndoStack.removeFirst(frameUndoStack.count - Self.maxUndoDepth + 1)
-        }
-        frameUndoStack.append(undoSnap)
+        guard let snap = frameHistory.redo(current: currentFrameSnapshot()) else { return }
         applyFrameSnapshot(snap)
         syncUndoAvailability()
     }
@@ -163,32 +144,22 @@ extension RollManager {
 
     public func undoAdjust() {
         cancelLabDirector()
-        guard let snap = adjustUndoStack.popLast() else { return }
+        guard let snap = adjustHistory.undo(current: currentAdjustSnapshot()) else { return }
         clearLabDirectorCompare()
         lastNudgeUndoField = nil
         lastNudgeUndoSelection = []
         lastNudgeUndoTime = nil
-        let redoSnap = currentAdjustSnapshot()
-        if adjustRedoStack.count >= Self.maxUndoDepth {
-            adjustRedoStack.removeFirst(adjustRedoStack.count - Self.maxUndoDepth + 1)
-        }
-        adjustRedoStack.append(redoSnap)
         applyAdjustSnapshot(snap)
         syncUndoAvailability()
     }
 
     public func redoAdjust() {
         cancelLabDirector()
-        guard let snap = adjustRedoStack.popLast() else { return }
+        guard let snap = adjustHistory.redo(current: currentAdjustSnapshot()) else { return }
         clearLabDirectorCompare()
         lastNudgeUndoField = nil
         lastNudgeUndoSelection = []
         lastNudgeUndoTime = nil
-        let undoSnap = currentAdjustSnapshot()
-        if adjustUndoStack.count >= Self.maxUndoDepth {
-            adjustUndoStack.removeFirst(adjustUndoStack.count - Self.maxUndoDepth + 1)
-        }
-        adjustUndoStack.append(undoSnap)
         applyAdjustSnapshot(snap)
         syncUndoAvailability()
     }
@@ -253,48 +224,9 @@ extension RollManager {
 
     public func pasteGradeToSelection(colourOnly: Bool = false) {
         guard let clip = copiedGrade, !selectedFrameIndices.isEmpty else { return }
-        let activeEngine = engine
+        let profile = engine.profile
         applyEditToSelection { edit in
-            var adj = clip.adjust
-            if activeEngine == .frontier {
-                adj.lights = 0
-                adj.darks = 0
-                adj.whites = 0
-                adj.blacks = 0
-                adj.clahe = 0
-                adj.shadowToe = nil
-                adj.saturation = min(
-                    max(adj.saturation, Adjust.frontierSaturationRange.lowerBound),
-                    Adjust.frontierSaturationRange.upperBound
-                )
-                adj.frontierHighlights = min(
-                    max(adj.frontierHighlights, Adjust.frontierHyperToneRange.lowerBound),
-                    Adjust.frontierHyperToneRange.upperBound
-                )
-                adj.frontierShadows = min(
-                    max(adj.frontierShadows, Adjust.frontierHyperToneRange.lowerBound),
-                    Adjust.frontierHyperToneRange.upperBound
-                )
-                adj.frontierShadowSlope = min(
-                    max(adj.frontierShadowSlope, Adjust.frontierSlopeRange.lowerBound),
-                    Adjust.frontierSlopeRange.upperBound
-                )
-                adj.frontierMidtoneSlope = min(
-                    max(adj.frontierMidtoneSlope, Adjust.frontierSlopeRange.lowerBound),
-                    Adjust.frontierSlopeRange.upperBound
-                )
-                adj.frontierHighlightSlope = min(
-                    max(adj.frontierHighlightSlope, Adjust.frontierSlopeRange.lowerBound),
-                    Adjust.frontierSlopeRange.upperBound
-                )
-            } else {
-                adj.frontierHighlights = 0
-                adj.frontierShadows = 0
-                adj.frontierShadowSlope = 0
-                adj.frontierMidtoneSlope = 0
-                adj.frontierHighlightSlope = 0
-            }
-            edit.adjust = adj
+            edit.adjust = profile.copyingRelevantFields(from: clip.adjust, into: edit.adjust)
             if !colourOnly {
                 edit.orient = clip.orient
                 edit.skip = clip.skip
@@ -318,7 +250,7 @@ extension RollManager {
         let activeEngine = engine
         let now = Date()
         let selection = selectedFrameIndices
-        let shouldCoalesce = !adjustUndoStack.isEmpty
+        let shouldCoalesce = adjustHistory.canUndo
             && (lastNudgeUndoField == field)
             && (lastNudgeUndoSelection == selection)
             && (lastNudgeUndoTime.map { now.timeIntervalSince($0) < 0.6 } ?? false)

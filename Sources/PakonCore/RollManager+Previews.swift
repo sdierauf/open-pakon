@@ -61,6 +61,31 @@ extension RollManager {
         } : nil)
     }
 
+    func makePreviewExportRequest(meta m: RollMeta, crops: [FrameCrop]) -> ExportRequest {
+        ExportRequest(
+            ribbonURL: m.ribbon,
+            irRibbonURL: m.irRibbon,
+            irNoiseURL: m.irNoise,
+            outDir: paths.tempDir,
+            film: film,
+            engine: engine,
+            printLut: printLut,
+            frames: crops,
+            dmin: m.dmin,
+            formats: [.jpeg],
+            useICE: film.effectiveICE(requested: useICE, hasIR: m.ir),
+            blackPoint: false,
+            colourLock: nil,
+            rawURL: openedURL,
+            baseK: m.baseK,
+            dxFilmOverride: parsedDxOverride(meta: m),
+            leader: m.leader,
+            dutyRatio: m.dutyRatio,
+            allRollBoxes: boxes.map(\.asArray),
+            frontierSettings: frontierSettings
+        )
+    }
+
     public func preparePreviewer(onReady: (() -> Void)? = nil) {
         guard let m = meta, !isBusy else { return }
         cancelTransientAdjustWork()
@@ -68,8 +93,7 @@ extension RollManager {
         let cancelFlag = AtomicFlag(false)
         prescanCancelFlag = cancelFlag
         let sessionGen = rollSessionGen
-        isBusy = true
-        busyTitle = "PREPARING PREVIEWS"
+        setActivityPhase(.preparingPreviews)
         lastError = nil
         progressStep = "Loading frame previews..."
         progressFraction = 0.0
@@ -82,31 +106,9 @@ extension RollManager {
         let curFilmISO = resolvedFilmISO(meta: m)
         let curPrintLut = printLut
         let curFrontierSettings = frontierSettings
-        let dxOverride = parsedDxOverride(meta: m)
+        let req = makePreviewExportRequest(meta: m, crops: crops)
         let t0 = Date()
-        AppLogger.shared.info("preparePreviewer frames=\(crops.count) engine=\(engine.rawValue) lut=\(curPrintLut.rawValue) ice=\(useICE && m.ir)", category: "image")
-        let req = ExportRequest(
-            ribbonURL: m.ribbon,
-            irRibbonURL: m.irRibbon,
-            irNoiseURL: m.irNoise,
-            outDir: paths.tempDir,
-            film: film,
-            engine: engine,
-            printLut: curPrintLut,
-            frames: crops,
-            dmin: m.dmin,
-            formats: [.jpeg],
-            useICE: useICE && m.ir,
-            blackPoint: false,
-            colourLock: nil,
-            rawURL: openedURL,
-            baseK: m.baseK,
-            dxFilmOverride: dxOverride,
-            leader: m.leader,
-            dutyRatio: m.dutyRatio,
-            allRollBoxes: boxes.map(\.asArray),
-            frontierSettings: curFrontierSettings
-        )
+        AppLogger.shared.info("preparePreviewer frames=\(crops.count) engine=\(engine.rawValue) lut=\(curPrintLut.rawValue) ice=\(req.useICE)", category: "image")
 
         rollJobQueue.async { [weak self] in
             do {
@@ -133,7 +135,7 @@ extension RollManager {
                     self.previewerSignature = sig
                     self.originalAdjustImages = [:]
                     _ = self.originalGen.next()
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.refreshAllPreviews()
                     onReady?()
                 }
@@ -142,7 +144,7 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.progressStep = "Cancelled"
                     self.progressFraction = 0.0
                     self.lastError = nil
@@ -152,7 +154,7 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.lastError = error.localizedDescription
                 }
             }

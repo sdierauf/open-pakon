@@ -1,34 +1,105 @@
 import Foundation
 import PakonImage
 
+/// Declarative descriptor tying an `AdjustField` to its `Adjust` storage keyPath, default, and engine-aware range.
+public struct AdjustAxisDescriptor: @unchecked Sendable {
+    public let keyPath: WritableKeyPath<Adjust, Int32>
+    public let defaultValue: Int32
+    private let fixedRange: ClosedRange<Int32>?
+    private let rangeResolver: (@Sendable (ColorEngineKind) -> ClosedRange<Int32>)?
+
+    public init(
+        keyPath: WritableKeyPath<Adjust, Int32>,
+        range: ClosedRange<Int32>,
+        defaultValue: Int32 = 0
+    ) {
+        self.keyPath = keyPath
+        self.defaultValue = defaultValue
+        self.fixedRange = range
+        self.rangeResolver = nil
+    }
+
+    public init(
+        keyPath: WritableKeyPath<Adjust, Int32>,
+        defaultValue: Int32 = 0,
+        rangeForEngine: @escaping @Sendable (ColorEngineKind) -> ClosedRange<Int32>
+    ) {
+        self.keyPath = keyPath
+        self.defaultValue = defaultValue
+        self.fixedRange = nil
+        self.rangeResolver = rangeForEngine
+    }
+
+    public func range(for engine: ColorEngineKind) -> ClosedRange<Int32> {
+        if let rangeResolver {
+            return rangeResolver(engine)
+        }
+        return fixedRange ?? (-500...500)
+    }
+}
+
 /// Single source of truth for `AdjustField` clamping, defaults, read/write, and diffs.
 public enum AdjustFieldOps {
-    public static func range(for field: AdjustField, engine: ColorEngineKind = .psi3) -> ClosedRange<Int32> {
+    private static let standardRange: ClosedRange<Int32> = -500...500
+
+    /// Exhaustive descriptor lookup backed by `WritableKeyPath<Adjust, Int32>` and `ColorEngineKind.profile`.
+    public static func descriptor(for field: AdjustField) -> AdjustAxisDescriptor {
         switch field {
-        case .cyan, .magenta, .yellow,
-             .highlightCyan, .highlightMagenta, .highlightYellow,
-             .shadowCyan, .shadowMagenta, .shadowYellow,
-             .density, .lights, .darks, .whites, .blacks, .contrast:
-            return -500...500
-        case .saturation:
-            return engine == .frontier ? Adjust.frontierSaturationRange : Adjust.saturationRange
+        case .cyan:
+            return AdjustAxisDescriptor(keyPath: \.red, range: standardRange)
+        case .magenta:
+            return AdjustAxisDescriptor(keyPath: \.green, range: standardRange)
+        case .yellow:
+            return AdjustAxisDescriptor(keyPath: \.blue, range: standardRange)
+        case .highlightCyan:
+            return AdjustAxisDescriptor(keyPath: \.highlightRed, range: standardRange)
+        case .highlightMagenta:
+            return AdjustAxisDescriptor(keyPath: \.highlightGreen, range: standardRange)
+        case .highlightYellow:
+            return AdjustAxisDescriptor(keyPath: \.highlightBlue, range: standardRange)
+        case .shadowCyan:
+            return AdjustAxisDescriptor(keyPath: \.shadowRed, range: standardRange)
+        case .shadowMagenta:
+            return AdjustAxisDescriptor(keyPath: \.shadowGreen, range: standardRange)
+        case .shadowYellow:
+            return AdjustAxisDescriptor(keyPath: \.shadowBlue, range: standardRange)
+        case .density:
+            return AdjustAxisDescriptor(keyPath: \.brightness, range: standardRange)
+        case .lights:
+            return AdjustAxisDescriptor(keyPath: \.lights, range: standardRange)
+        case .darks:
+            return AdjustAxisDescriptor(keyPath: \.darks, range: standardRange)
+        case .whites:
+            return AdjustAxisDescriptor(keyPath: \.whites, range: standardRange)
+        case .blacks:
+            return AdjustAxisDescriptor(keyPath: \.blacks, range: standardRange)
+        case .contrast:
+            return AdjustAxisDescriptor(keyPath: \.contrast, range: standardRange)
         case .clahe:
-            return 0...100
+            return AdjustAxisDescriptor(keyPath: \.clahe, range: 0...100, defaultValue: FrameEdit.defaultClahe)
+        case .saturation:
+            return AdjustAxisDescriptor(keyPath: \.saturation, rangeForEngine: { $0.profile.saturationRange })
         case .sharpness:
-            return 0...200
-        case .frontierHighlights, .frontierShadows:
-            return Adjust.frontierHyperToneRange
-        case .frontierShadowSlope, .frontierMidtoneSlope, .frontierHighlightSlope:
-            return Adjust.frontierSlopeRange
+            return AdjustAxisDescriptor(keyPath: \.sharpness, range: 0...200, defaultValue: FrameEdit.defaultSharpness)
+        case .frontierHighlights:
+            return AdjustAxisDescriptor(keyPath: \.frontierHighlights, range: Adjust.frontierHyperToneRange)
+        case .frontierShadows:
+            return AdjustAxisDescriptor(keyPath: \.frontierShadows, range: Adjust.frontierHyperToneRange)
+        case .frontierShadowSlope:
+            return AdjustAxisDescriptor(keyPath: \.frontierShadowSlope, range: Adjust.frontierSlopeRange)
+        case .frontierMidtoneSlope:
+            return AdjustAxisDescriptor(keyPath: \.frontierMidtoneSlope, range: Adjust.frontierSlopeRange)
+        case .frontierHighlightSlope:
+            return AdjustAxisDescriptor(keyPath: \.frontierHighlightSlope, range: Adjust.frontierSlopeRange)
         }
     }
 
+    public static func range(for field: AdjustField, engine: ColorEngineKind = .psi3) -> ClosedRange<Int32> {
+        descriptor(for: field).range(for: engine)
+    }
+
     public static func defaultValue(for field: AdjustField) -> Int {
-        switch field {
-        case .sharpness: return Int(FrameEdit.defaultSharpness)
-        case .clahe: return Int(FrameEdit.defaultClahe)
-        default: return 0
-        }
+        Int(descriptor(for: field).defaultValue)
     }
 
     public static func clamp(_ value: Int32, for field: AdjustField, engine: ColorEngineKind = .psi3) -> Int32 {
@@ -37,60 +108,13 @@ public enum AdjustFieldOps {
     }
 
     public static func value(for field: AdjustField, in edit: FrameEdit) -> Int {
-        switch field {
-        case .cyan: return Int(edit.adjust.red)
-        case .magenta: return Int(edit.adjust.green)
-        case .yellow: return Int(edit.adjust.blue)
-        case .highlightCyan: return Int(edit.adjust.highlightRed)
-        case .highlightMagenta: return Int(edit.adjust.highlightGreen)
-        case .highlightYellow: return Int(edit.adjust.highlightBlue)
-        case .shadowCyan: return Int(edit.adjust.shadowRed)
-        case .shadowMagenta: return Int(edit.adjust.shadowGreen)
-        case .shadowYellow: return Int(edit.adjust.shadowBlue)
-        case .density: return Int(edit.adjust.brightness)
-        case .lights: return Int(edit.adjust.lights)
-        case .darks: return Int(edit.adjust.darks)
-        case .whites: return Int(edit.adjust.whites)
-        case .blacks: return Int(edit.adjust.blacks)
-        case .contrast: return Int(edit.adjust.contrast)
-        case .clahe: return Int(edit.adjust.clahe)
-        case .saturation: return Int(edit.adjust.saturation)
-        case .sharpness: return Int(edit.adjust.sharpness)
-        case .frontierHighlights: return Int(edit.adjust.frontierHighlights)
-        case .frontierShadows: return Int(edit.adjust.frontierShadows)
-        case .frontierShadowSlope: return Int(edit.adjust.frontierShadowSlope)
-        case .frontierMidtoneSlope: return Int(edit.adjust.frontierMidtoneSlope)
-        case .frontierHighlightSlope: return Int(edit.adjust.frontierHighlightSlope)
-        }
+        Int(edit.adjust[keyPath: descriptor(for: field).keyPath])
     }
 
     public static func setValue(_ val: Int32, for field: AdjustField, in edit: inout FrameEdit, engine: ColorEngineKind = .psi3) {
-        let clamped = clamp(val, for: field, engine: engine)
-        switch field {
-        case .cyan: edit.adjust.red = clamped
-        case .magenta: edit.adjust.green = clamped
-        case .yellow: edit.adjust.blue = clamped
-        case .highlightCyan: edit.adjust.highlightRed = clamped
-        case .highlightMagenta: edit.adjust.highlightGreen = clamped
-        case .highlightYellow: edit.adjust.highlightBlue = clamped
-        case .shadowCyan: edit.adjust.shadowRed = clamped
-        case .shadowMagenta: edit.adjust.shadowGreen = clamped
-        case .shadowYellow: edit.adjust.shadowBlue = clamped
-        case .density: edit.adjust.brightness = clamped
-        case .lights: edit.adjust.lights = clamped
-        case .darks: edit.adjust.darks = clamped
-        case .whites: edit.adjust.whites = clamped
-        case .blacks: edit.adjust.blacks = clamped
-        case .contrast: edit.adjust.contrast = clamped
-        case .clahe: edit.adjust.clahe = clamped
-        case .saturation: edit.adjust.saturation = clamped
-        case .sharpness: edit.adjust.sharpness = clamped
-        case .frontierHighlights: edit.adjust.frontierHighlights = clamped
-        case .frontierShadows: edit.adjust.frontierShadows = clamped
-        case .frontierShadowSlope: edit.adjust.frontierShadowSlope = clamped
-        case .frontierMidtoneSlope: edit.adjust.frontierMidtoneSlope = clamped
-        case .frontierHighlightSlope: edit.adjust.frontierHighlightSlope = clamped
-        }
+        let desc = descriptor(for: field)
+        let r = desc.range(for: engine)
+        edit.adjust[keyPath: desc.keyPath] = min(max(val, r.lowerBound), r.upperBound)
     }
 
     public static func nudge(_ field: AdjustField, by delta: Int, in edit: inout FrameEdit, engine: ColorEngineKind = .psi3) {

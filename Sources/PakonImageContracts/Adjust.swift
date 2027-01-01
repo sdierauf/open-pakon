@@ -354,4 +354,10 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var claheStrength: Float {
         clahe > 0 ? min(max(Float(Double(clahe) * 0.01), 0.0), 1.0) : 0.0
     }
+
+    public func sanitized(for engine: ColorEngineKind) -> Adjust {
+        var copy = self
+        engine.profile.sanitize(&copy)
+        return copy
+    }
 }

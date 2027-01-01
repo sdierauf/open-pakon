@@ -342,9 +342,12 @@ extension AdjustView {
     func singleFrameStage(index idx: Int) -> some View {
         let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
         let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
-        let activeLoupeCG: CGImage? = local.isLoupeMode
-            ? ((roll.showOriginal || autoGrade.isShowingLabDirectorBefore) ? roll.displayImage(for: idx) : (local.loupeImage ?? roll.displayImage(for: idx)))
-            : nil
+        let loupeSession = local.loupeSession
+        let activeLoupeCG: CGImage? = loupeSession.flatMap { session in
+            (roll.showOriginal || autoGrade.isShowingLabDirectorBefore)
+                ? roll.displayImage(for: idx)
+                : (session.image ?? roll.displayImage(for: idx))
+        }
 
         GeometryReader { geo in
             let pad: CGFloat = 16
@@ -352,13 +355,13 @@ extension AdjustView {
             let availH = max(80, geo.size.height - pad * 2)
 
             ZStack {
-                if let loupeCG = activeLoupeCG {
+                if let loupeCG = activeLoupeCG, let session = loupeSession {
                     let imgW = CGFloat(loupeCG.width)
                     let imgH = CGFloat(loupeCG.height)
                     let maxX = max(0, (imgW - availW) * 0.5)
                     let maxY = max(0, (imgH - availH) * 0.5)
-                    let clampedX = min(max(local.loupePanOffset.width, -maxX), maxX)
-                    let clampedY = min(max(local.loupePanOffset.height, -maxY), maxY)
+                    let clampedX = min(max(session.panOffset.width, -maxX), maxX)
+                    let clampedY = min(max(session.panOffset.height, -maxY), maxY)
 
                     ZStack {
                         Image(decorative: loupeCG, scale: 1.0)
@@ -380,27 +383,26 @@ extension AdjustView {
                     .onTapGesture {
                         canvasFocused = true
                     }
-                    .onContinuousHover { phase in
-                        switch phase {
-                        case .active: NSCursor.openHand.set()
-                        case .ended: NSCursor.arrow.set()
-                        }
-                    }
+                    .hoverCursor(.openHand)
                     .gesture(
                         DragGesture()
                             .onChanged { g in
                                 canvasFocused = true
                                 NSCursor.closedHand.set()
-                                let rawX = local.loupeDragStartOffset.width + g.translation.width
-                                let rawY = local.loupeDragStartOffset.height + g.translation.height
-                                local.loupePanOffset = CGSize(
-                                    width: min(max(rawX, -maxX), maxX),
-                                    height: min(max(rawY, -maxY), maxY)
-                                )
+                                local.updateLoupeSession { s in
+                                    let rawX = s.dragStartOffset.width + g.translation.width
+                                    let rawY = s.dragStartOffset.height + g.translation.height
+                                    s.panOffset = CGSize(
+                                        width: min(max(rawX, -maxX), maxX),
+                                        height: min(max(rawY, -maxY), maxY)
+                                    )
+                                }
                             }
                             .onEnded { _ in
                                 NSCursor.openHand.set()
-                                local.loupeDragStartOffset = local.loupePanOffset
+                                local.updateLoupeSession { s in
+                                    s.dragStartOffset = s.panOffset
+                                }
                             }
                     )
                 } else if let cg = roll.displayImage(for: idx) {
@@ -431,15 +433,7 @@ extension AdjustView {
                             )
                     )
                     .contentShape(Rectangle())
-                    .onContinuousHover { phase in
-                        guard local.isEyedropperMode || local.isTapToBalanceArmed else { return }
-                        switch phase {
-                        case .active:
-                            NSCursor.crosshair.set()
-                        case .ended:
-                            NSCursor.arrow.set()
-                        }
-                    }
+                    .hoverCursor((local.isEyedropperMode || local.isTapToBalanceArmed) ? .crosshair : nil)
                     .gesture(
                         SpatialTapGesture()
                             .onEnded { event in
@@ -513,8 +507,8 @@ extension AdjustView {
                     } else if autoGrade.isShowingLabDirectorBefore {
                         stageBadge("BEFORE LAB", bg: palette.accent, fg: palette.accentInk)
                     }
-                    if local.isLoupeMode {
-                        if local.isLoupeLoading {
+                    if let session = loupeSession {
+                        if session.isLoading {
                             HStack(spacing: 4) {
                                 ProgressView()
                                     .controlSize(.mini)
@@ -594,55 +588,54 @@ extension AdjustView {
         if local.isLoupeMode {
             exitLoupeMode()
         } else {
-            local.isEyedropperMode = false
-            local.isLoupeMode = true
-            local.loupePanOffset = .zero
-            local.loupeDragStartOffset = .zero
+            local.toolMode = .loupe(LoupeSession())
             refreshLoupeImage()
         }
     }
 
     func exitLoupeMode() {
         local.isLoupeMode = false
-        local.isLoupeLoading = false
-        local.loupeImage = nil
-        local.loupeFrameIndex = nil
-        local.loupePanOffset = .zero
-        local.loupeDragStartOffset = .zero
         roll.cancelLoupeRequests()
     }
 
     func refreshLoupeImage() {
         guard roll.adjustViewMode == .one, local.isLoupeMode, let idx = activeFrameIndex else { return }
-        if local.loupeFrameIndex != idx {
-            local.loupeImage = nil
-            local.loupePanOffset = .zero
-            local.loupeDragStartOffset = .zero
+        local.updateLoupeSession { session in
+            if session.frameIndex != idx {
+                session.image = nil
+                session.panOffset = .zero
+                session.dragStartOffset = .zero
+            }
         }
         if roll.showOriginal || autoGrade.isShowingLabDirectorBefore {
             roll.cancelLoupeRequests()
-            local.loupeFrameIndex = idx
-            local.isLoupeLoading = false
+            local.updateLoupeSession { session in
+                session.frameIndex = idx
+                session.isLoading = false
+            }
             return
         }
         if let existing = roll.displayImage(for: idx) {
             roll.cancelLoupeRequests()
-            local.loupeImage = existing
-            local.loupeFrameIndex = idx
-            local.isLoupeLoading = false
+            local.updateLoupeSession { session in
+                session.image = existing
+                session.frameIndex = idx
+                session.isLoading = false
+            }
             return
         }
-        local.loupeFrameIndex = idx
-        local.isLoupeLoading = true
+        local.updateLoupeSession { session in
+            session.frameIndex = idx
+            session.isLoading = true
+        }
         let requestedKey = activeLoupeKey
         roll.requestLoupeImage(for: idx) { cg in
-            guard local.isLoupeMode, activeFrameIndex == idx else {
-                local.isLoupeLoading = false
-                return
-            }
-            local.loupeImage = cg
-            if activeLoupeKey == requestedKey || cg != nil {
-                local.isLoupeLoading = false
+            guard local.isLoupeMode, activeFrameIndex == idx else { return }
+            local.updateLoupeSession { session in
+                session.image = cg
+                if activeLoupeKey == requestedKey || cg != nil {
+                    session.isLoading = false
+                }
             }
         }
     }

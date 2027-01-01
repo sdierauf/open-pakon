@@ -124,8 +124,56 @@ public final class SpaceBarState: ObservableObject {
     @Published public var rollHasMeta: Bool = false
     @Published public var rollHasOpenedURL: Bool = false
     @Published public var rollHasBoxes: Bool = false
-    @Published public var rollBusy: Bool = false
-    @Published public var rollBusyTitle: String = ""
+    private var isSyncingRollPhase: Bool = false
+    @Published public var rollActivityPhase: RollActivityPhase = .idle {
+        didSet {
+            guard !isSyncingRollPhase else { return }
+            isSyncingRollPhase = true
+            defer { isSyncingRollPhase = false }
+            let busy = rollActivityPhase.isBusy
+            if rollBusy != busy {
+                rollBusy = busy
+            }
+            if busy {
+                let title = rollActivityPhase.defaultTitle
+                if rollBusyTitle != title {
+                    rollBusyTitle = title
+                }
+            }
+        }
+    }
+    @Published public var rollBusy: Bool = false {
+        didSet {
+            guard !isSyncingRollPhase else { return }
+            isSyncingRollPhase = true
+            defer { isSyncingRollPhase = false }
+            if !rollBusy {
+                if rollActivityPhase != .idle {
+                    rollActivityPhase = .idle
+                }
+            } else {
+                let inferred: RollActivityPhase = rollBusyTitle.localizedCaseInsensitiveContains("preview")
+                    ? .preparingPreviews
+                    : .prescanning
+                if rollActivityPhase != inferred {
+                    rollActivityPhase = inferred
+                }
+            }
+        }
+    }
+    @Published public var rollBusyTitle: String = "" {
+        didSet {
+            guard !isSyncingRollPhase, rollBusy else { return }
+            isSyncingRollPhase = true
+            defer { isSyncingRollPhase = false }
+            let inferred: RollActivityPhase = rollBusyTitle.localizedCaseInsensitiveContains("preview")
+                ? .preparingPreviews
+                : .prescanning
+            if rollActivityPhase != inferred {
+                rollActivityPhase = inferred
+            }
+        }
+    }
     @Published public var rollAutoGrading: Bool = false
     @Published public var rollExporting: Bool = false
     @Published public var activeRollURL: URL? = nil
@@ -138,8 +186,8 @@ public final class SpaceBarState: ObservableObject {
     public func isSpaceBusy(_ s: AppSpace) -> Bool {
         switch s {
         case .scan: return scannerBusy
-        case .frames: return rollBusy && !rollBusyTitle.localizedCaseInsensitiveContains("preview")
-        case .adjust: return (rollBusy && rollBusyTitle.localizedCaseInsensitiveContains("preview")) || rollAutoGrading
+        case .frames: return rollActivityPhase.targetSpace == .frames
+        case .adjust: return rollActivityPhase.targetSpace == .adjust || rollAutoGrading
         case .export: return rollExporting
         default: return false
         }
@@ -290,16 +338,18 @@ public final class AppState: ObservableObject {
                 self?.spaceBarState.rollHasBoxes = hasBoxes
             }
             .store(in: &cancellables)
-        roll.$isBusy
+        roll.$activityPhase
             .removeDuplicates()
-            .sink { [weak self] busy in
-                self?.spaceBarState.rollBusy = busy
+            .sink { [weak self] phase in
+                self?.spaceBarState.rollActivityPhase = phase
             }
             .store(in: &cancellables)
         roll.$busyTitle
             .removeDuplicates()
             .sink { [weak self] title in
-                self?.spaceBarState.rollBusyTitle = title
+                if self?.spaceBarState.rollBusyTitle != title {
+                    self?.spaceBarState.rollBusyTitle = title
+                }
             }
             .store(in: &cancellables)
         roll.autoGrade.$isAutoGrading
@@ -539,12 +589,7 @@ public final class AppState: ObservableObject {
         if spaceBarState.activeRollName != nextName {
             spaceBarState.activeRollName = nextName
         }
-        let filmLabel: String
-        switch roll.film {
-        case .c41: filmLabel = "C-41"
-        case .bw, .bwc41: filmLabel = "B&W"
-        case .slide: filmLabel = "Slide"
-        }
+        let filmLabel = roll.film.shortBadge
         let ovrFilm = roll.dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let dxName = !ovrFilm.isEmpty
             ? ovrFilm

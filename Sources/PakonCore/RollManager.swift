@@ -2,6 +2,7 @@ import Foundation
 import CoreGraphics
 import ImageIO
 import Combine
+import Synchronization
 import PakonProto
 @preconcurrency import PakonImage
 import PakonImageVision
@@ -9,7 +10,7 @@ import PakonImageLabDirector
 import PakonScan
 import PakonSidecar
 
-public struct FrameEdit: Codable, Equatable, Sendable {
+public struct FrameEdit: Codable, Equatable, Hashable, Sendable {
     public static let defaultSharpness: Int32 = 67
     public static let defaultClahe: Int32 = 20
 
@@ -351,27 +352,48 @@ public struct HistogramData: Equatable, Sendable {
     }
 }
 
-final class PreviewGenCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: UInt64 = 0
+public enum RollActivityPhase: Equatable, Sendable {
+    case idle
+    case prescanning
+    case reframing
+    case changingFilm
+    case preparingPreviews
 
-    func next() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        value &+= 1
-        return value
+    public var isBusy: Bool {
+        self != .idle
     }
 
-    func current() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
+    public var defaultTitle: String {
+        switch self {
+        case .idle: return ""
+        case .prescanning, .reframing, .changingFilm: return "PRESCAN / PROCESSING"
+        case .preparingPreviews: return "PREPARING PREVIEWS"
+        }
+    }
+
+    public var targetSpace: AppSpace? {
+        switch self {
+        case .idle: return nil
+        case .prescanning, .reframing, .changingFilm: return .frames
+        case .preparingPreviews: return .adjust
+        }
     }
 }
 
-final class WorkIndexCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var nextIndex: Int = 0
+final class PreviewGenCounter: Sendable {
+    private let value = Atomic<UInt64>(0)
+
+    func next() -> UInt64 {
+        value.wrappingAdd(1, ordering: .acquiringAndReleasing).newValue
+    }
+
+    func current() -> UInt64 {
+        value.load(ordering: .acquiring)
+    }
+}
+
+final class WorkIndexCounter: Sendable {
+    private let nextIndex = Atomic<Int>(0)
     private let count: Int
 
     init(count: Int) {
@@ -379,12 +401,8 @@ final class WorkIndexCounter: @unchecked Sendable {
     }
 
     func next() -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard nextIndex < count else { return nil }
-        let idx = nextIndex
-        nextIndex += 1
-        return idx
+        let idx = nextIndex.wrappingAdd(1, ordering: .acquiringAndReleasing).oldValue
+        return (idx >= 0 && idx < count) ? idx : nil
     }
 }
 
@@ -511,11 +529,8 @@ public final class RollManager: ObservableObject {
     }
 
     nonisolated static func sanitizedEngine(_ candidate: ColorEngineKind, film: FilmKind, repoRoot: URL) -> ColorEngineKind {
-        guard candidate == .frontier else { return candidate }
-        if film == .c41 && RollEngine.isFrontierAvailable(repoRoot: repoRoot) {
-            return .frontier
-        }
-        return .psi3
+        let frontierAvailable = (candidate == .frontier) ? RollEngine.isFrontierAvailable(repoRoot: repoRoot) : true
+        return candidate.profile.isAvailable(for: film, frontierAssetsPresent: frontierAvailable) ? candidate : .psi3
     }
 
     public func switchColorEngine(to newEngine: ColorEngineKind) {
@@ -578,7 +593,7 @@ public final class RollManager: ObservableObject {
 
 
     public var effectivePreviewICE: Bool {
-        useICE && (meta?.ir == true) && film != .bw
+        film.effectiveICE(requested: useICE, hasIR: meta?.ir == true)
     }
     @Published public var showClippingOverlay: Bool = false
     @Published public var dxFilmOverride: String = "" {
@@ -605,8 +620,54 @@ public final class RollManager: ObservableObject {
     }
     @Published public var rollEdgeInset: Int = 0
 
-    @Published public internal(set) var isBusy: Bool = false
-    @Published public internal(set) var busyTitle: String = "PRESCAN / PROCESSING"
+    private var isSyncingActivityPhase: Bool = false
+
+    @Published public internal(set) var activityPhase: RollActivityPhase = .idle {
+        didSet {
+            guard !isSyncingActivityPhase else { return }
+            isSyncingActivityPhase = true
+            defer { isSyncingActivityPhase = false }
+            let busy = activityPhase.isBusy
+            if isBusy != busy {
+                isBusy = busy
+            }
+            if busy {
+                let title = activityPhase.defaultTitle
+                if busyTitle != title {
+                    busyTitle = title
+                }
+            }
+        }
+    }
+    @Published public internal(set) var isBusy: Bool = false {
+        didSet {
+            guard !isSyncingActivityPhase else { return }
+            isSyncingActivityPhase = true
+            defer { isSyncingActivityPhase = false }
+            if !isBusy {
+                if activityPhase != .idle {
+                    activityPhase = .idle
+                }
+            } else if activityPhase == .idle {
+                activityPhase = (busyTitle == RollActivityPhase.preparingPreviews.defaultTitle) ? .preparingPreviews : .prescanning
+            }
+        }
+    }
+    @Published public internal(set) var busyTitle: String = "PRESCAN / PROCESSING" {
+        didSet {
+            guard !isSyncingActivityPhase, isBusy else { return }
+            isSyncingActivityPhase = true
+            defer { isSyncingActivityPhase = false }
+            let inferred: RollActivityPhase = (busyTitle == RollActivityPhase.preparingPreviews.defaultTitle) ? .preparingPreviews : .prescanning
+            if activityPhase != inferred {
+                activityPhase = inferred
+            }
+        }
+    }
+
+    func setActivityPhase(_ phase: RollActivityPhase) {
+        activityPhase = phase
+    }
     @Published public internal(set) var progressStep: String = ""
     @Published public internal(set) var progressFraction: Double = 0.0
     @Published public internal(set) var lastError: String?
@@ -743,10 +804,8 @@ public final class RollManager: ObservableObject {
     var isApplyingUndoRedo: Bool = false
     var isSyncingBoxSelection: Bool = false
 
-    var frameUndoStack: [FrameUndoSnapshot] = []
-    var frameRedoStack: [FrameUndoSnapshot] = []
-    var adjustUndoStack: [AdjustUndoSnapshot] = []
-    var adjustRedoStack: [AdjustUndoSnapshot] = []
+    var frameHistory = UndoHistory<FrameUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
+    var adjustHistory = UndoHistory<AdjustUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
     var continuousEditDepth: Int = 0
     var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
     var lastNudgeUndoField: AdjustField?
@@ -898,10 +957,8 @@ public final class RollManager: ObservableObject {
 
 
     func resetUndoHistory() {
-        frameUndoStack.removeAll()
-        frameRedoStack.removeAll()
-        adjustUndoStack.removeAll()
-        adjustRedoStack.removeAll()
+        frameHistory.clear()
+        adjustHistory.clear()
         continuousEditDepth = 0
         pendingContinuousAdjustSnapshot = nil
         lastNudgeUndoField = nil
@@ -911,10 +968,10 @@ public final class RollManager: ObservableObject {
     }
 
     func syncUndoAvailability() {
-        canUndoFrames = !frameUndoStack.isEmpty
-        canRedoFrames = !frameRedoStack.isEmpty
-        canUndoAdjust = !adjustUndoStack.isEmpty
-        canRedoAdjust = !adjustRedoStack.isEmpty
+        canUndoFrames = frameHistory.canUndo
+        canRedoFrames = frameHistory.canRedo
+        canUndoAdjust = adjustHistory.canUndo
+        canRedoAdjust = adjustHistory.canRedo
     }
 
     func scheduleSidecarEditsSave() {
@@ -1124,13 +1181,7 @@ public final class RollManager: ObservableObject {
         let skipFilm = self.userModifiedFilm || (respectCapturedFlags && userSetFilm)
         if !skipFilm, let resolvedFilm = resolved.resolvedFilm {
             self.film = resolvedFilm
-            if resolvedFilm == .bw {
-                self.useICE = false
-            } else if resolvedFilm == .bwc41 {
-                self.useICE = true
-            } else {
-                self.useICE = defaultIce ?? self.settingsController.settings.lastIce
-            }
+            self.useICE = resolvedFilm.defaultICE(userPreference: defaultIce ?? self.settingsController.settings.lastIce)
         }
         let skipFormat = self.userModifiedFormat || (respectCapturedFlags && userSetFormat)
         if !skipFormat, let sideFmt = resolved.sideFmt {
@@ -1274,35 +1325,22 @@ public final class RollManager: ObservableObject {
 
     public func currentExportSignature() -> Int {
         var hasher = Hasher()
-        hasher.combine(film.name)
-        hasher.combine(engine.rawValue)
-        hasher.combine(printLut.rawValue)
-        hasher.combine(frontierSettings.faceDetector)
-        hasher.combine(frontierSettings.underOver.rawValue)
-        hasher.combine(frontierSettings.look.rawValue)
+        hasher.combine(film)
+        hasher.combine(engine)
+        hasher.combine(printLut)
+        hasher.combine(frontierSettings)
         hasher.combine(useICE)
         hasher.combine(dxFilmOverride)
         hasher.combine(dxIsoOverride)
         hasher.combine(export.jpegQuality)
         hasher.combine(boxes.count)
         for b in boxes {
-            hasher.combine(b.r0); hasher.combine(b.c0); hasher.combine(b.r1); hasher.combine(b.c1)
+            hasher.combine(b.r0)
+            hasher.combine(b.c0)
+            hasher.combine(b.r1)
+            hasher.combine(b.c1)
         }
-        hasher.combine(frameEdits.count)
-        for e in frameEdits {
-            hasher.combine(e.skip)
-            hasher.combine(e.orient.rotate); hasher.combine(e.orient.flipH); hasher.combine(e.orient.flipV)
-            hasher.combine(e.adjust.red); hasher.combine(e.adjust.green); hasher.combine(e.adjust.blue)
-            hasher.combine(e.adjust.brightness); hasher.combine(e.adjust.contrast); hasher.combine(e.adjust.saturation)
-            hasher.combine(e.adjust.lights); hasher.combine(e.adjust.darks)
-            hasher.combine(e.adjust.whites); hasher.combine(e.adjust.blacks)
-            hasher.combine(e.adjust.sharpness)
-            hasher.combine(e.adjust.clahe)
-            hasher.combine(e.adjust.highlightRed); hasher.combine(e.adjust.highlightGreen); hasher.combine(e.adjust.highlightBlue)
-            hasher.combine(e.adjust.shadowRed); hasher.combine(e.adjust.shadowGreen); hasher.combine(e.adjust.shadowBlue)
-            hasher.combine(e.adjust.frontierHighlights); hasher.combine(e.adjust.frontierShadows)
-            hasher.combine(e.adjust.frontierShadowSlope); hasher.combine(e.adjust.frontierMidtoneSlope); hasher.combine(e.adjust.frontierHighlightSlope)
-        }
+        hasher.combine(frameEdits)
         return hasher.finalize()
     }
 

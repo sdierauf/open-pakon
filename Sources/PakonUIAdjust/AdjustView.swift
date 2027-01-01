@@ -99,31 +99,42 @@ public enum AdjustShortcut {
     }
 }
 
-final class AdjustKeyMonitor {
-    private var monitor: Any?
+struct LoupeSession: Equatable {
+    var isLoading: Bool = false
+    var image: CGImage? = nil
+    var frameIndex: Int? = nil
+    var panOffset: CGSize = .zero
+    var dragStartOffset: CGSize = .zero
 
-    func start(handler: @escaping (NSEvent) -> NSEvent?) {
-        guard monitor == nil else { return }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown, handler: handler)
+    static func == (lhs: LoupeSession, rhs: LoupeSession) -> Bool {
+        lhs.isLoading == rhs.isLoading
+            && lhs.image === rhs.image
+            && lhs.frameIndex == rhs.frameIndex
+            && lhs.panOffset == rhs.panOffset
+            && lhs.dragStartOffset == rhs.dragStartOffset
     }
+}
 
-    func stop() {
-        if let m = monitor {
-            NSEvent.removeMonitor(m)
-            monitor = nil
-        }
-    }
-
-    deinit {
-        stop()
-    }
+struct LoupeRenderKey: Equatable {
+    let frameIndex: Int
+    let effectiveICE: Bool
+    let engine: ColorEngineKind
+    let printLut: PrintLutKind
+    let frontierSettings: FrontierRollSettings
+    let adjust: Adjust
+    let orient: Orient
 }
 
 enum StageToolMode: Equatable {
     case none
-    case loupe
+    case loupe(LoupeSession)
     case eyedropper
     case tapBalance
+
+    var isLoupe: Bool {
+        if case .loupe = self { return true }
+        return false
+    }
 }
 
 @MainActor
@@ -151,20 +162,38 @@ final class AdjustLocalState: ObservableObject {
         }
     }
     var isLoupeMode: Bool {
-        get { toolMode == .loupe }
+        get { toolMode.isLoupe }
         set {
             if newValue {
-                toolMode = .loupe
-            } else if toolMode == .loupe {
+                if !toolMode.isLoupe {
+                    toolMode = .loupe(LoupeSession())
+                }
+            } else if toolMode.isLoupe {
                 toolMode = .none
             }
         }
     }
-    @Published var isLoupeLoading: Bool = false
-    @Published var loupeImage: CGImage? = nil
-    @Published var loupeFrameIndex: Int? = nil
-    @Published var loupePanOffset: CGSize = .zero
-    @Published var loupeDragStartOffset: CGSize = .zero
+    var loupeSession: LoupeSession? {
+        get {
+            if case .loupe(let session) = toolMode {
+                return session
+            }
+            return nil
+        }
+        set {
+            if let session = newValue {
+                toolMode = .loupe(session)
+            } else if toolMode.isLoupe {
+                toolMode = .none
+            }
+        }
+    }
+    func updateLoupeSession(_ mutate: (inout LoupeSession) -> Void) {
+        guard case .loupe(var session) = toolMode else { return }
+        mutate(&session)
+        toolMode = .loupe(session)
+    }
+
     @Published var colorZone: ColorBalanceZone = .global
     @Published var histogram: HistogramData = HistogramData()
     @Published var clippingOverlayCG: CGImage? = nil
@@ -175,7 +204,6 @@ final class AdjustLocalState: ObservableObject {
     var lastVisualFrameIndex: Int? = nil
     var lastGridCols: Int = 1
     var shiftSelectionAnchor: Int? = nil
-    let keyMonitor = AdjustKeyMonitor()
 }
 
 public struct AdjustView: View {
@@ -232,22 +260,20 @@ public struct AdjustView: View {
         ].joined(separator: "|")
     }
 
-    var activeLoupeKey: String {
+    var activeLoupeKey: LoupeRenderKey? {
         guard roll.adjustViewMode == .one, local.isLoupeMode, let idx = activeFrameIndex else {
-            return "off"
+            return nil
         }
         let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
-        return [
-            "\(idx)",
-            "\(roll.effectivePreviewICE)",
-            "\(roll.engine.rawValue)",
-            "\(roll.printLut.rawValue)",
-            "\(roll.frontierSettings.faceDetector)",
-            "\(roll.frontierSettings.underOver.rawValue)",
-            "\(roll.frontierSettings.look.rawValue)",
-            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.whites),\(edit.adjust.blacks),\(edit.adjust.contrast),\(edit.adjust.clahe),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.frontierHighlights),\(edit.adjust.frontierShadows),\(edit.adjust.frontierShadowSlope),\(edit.adjust.frontierMidtoneSlope),\(edit.adjust.frontierHighlightSlope),\(edit.adjust.tone.rawValue)",
-            "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)"
-        ].joined(separator: "|")
+        return LoupeRenderKey(
+            frameIndex: idx,
+            effectiveICE: roll.effectivePreviewICE,
+            engine: roll.engine,
+            printLut: roll.printLut,
+            frontierSettings: roll.frontierSettings,
+            adjust: edit.adjust,
+            orient: edit.orient
+        )
     }
 
     public static func frameDisplayAspect(box: FrameBox, orient: Orient, baseK: Int = 1) -> CGFloat {
@@ -322,7 +348,21 @@ public struct AdjustView: View {
     }
 
     public var body: some View {
+        let appRef = app
+        let rollRef = roll
+        let autoGradeRef = autoGrade
+        let localRef = local
         mainLayout
+            .localKeyDownMonitor { [weak appRef, weak rollRef, weak autoGradeRef, weak localRef] event in
+                guard let appRef, let rollRef, let autoGradeRef, let localRef else { return event }
+                return handleKeyDownEvent(
+                    event,
+                    app: appRef,
+                    roll: rollRef,
+                    autoGrade: autoGradeRef,
+                    local: localRef
+                )
+            }
             .modifier(AdjustObserversModifier(
                 roll: roll,
                 local: local,
@@ -372,25 +412,22 @@ public struct AdjustView: View {
 
     func handleOnAppear() {
         canvasFocused = true
-        installKeyMonitor()
         snapPageStart(to: roll.primarySelectedFrameIndex)
         roll.ensurePreviewerReady()
         syncActiveFrameVisuals()
     }
 
     func handleOnDisappear() {
-        local.keyMonitor.stop()
         if local.isScrubbing {
             local.isScrubbing = false
             roll.commitContinuousEdit()
         }
-        local.isEyedropperMode = false
-        local.isTapToBalanceArmed = false
         local.shiftSelectionAnchor = nil
         if autoGrade.labDirectorBarVisible {
             autoGrade.labDirectorBarVisible = false
         }
-        exitLoupeMode()
+        local.toolMode = .none
+        roll.cancelLoupeRequests()
         NSCursor.arrow.set()
         if roll.showOriginal {
             roll.setShowOriginal(false)
@@ -403,9 +440,8 @@ public struct AdjustView: View {
     func handleModeChange(_ newMode: AdjustViewMode) {
         local.shiftSelectionAnchor = nil
         if newMode != .one {
-            local.isEyedropperMode = false
-            local.isTapToBalanceArmed = false
-            exitLoupeMode()
+            local.toolMode = .none
+            roll.cancelLoupeRequests()
             NSCursor.arrow.set()
         }
         snapPageStart(to: roll.primarySelectedFrameIndex)
@@ -430,23 +466,6 @@ public struct AdjustView: View {
             roll.ensureOriginalPreviewsLoaded()
         }
         syncActiveFrameVisuals()
-    }
-
-    func installKeyMonitor() {
-        let appRef = app
-        let rollRef = roll
-        let autoGradeRef = autoGrade
-        let localRef = local
-        local.keyMonitor.start { [weak appRef, weak rollRef, weak autoGradeRef, weak localRef] event in
-            guard let appRef, let rollRef, let autoGradeRef, let localRef else { return event }
-            return handleKeyDownEvent(
-                event,
-                app: appRef,
-                roll: rollRef,
-                autoGrade: autoGradeRef,
-                local: localRef
-            )
-        }
     }
 
     func handleKeyDownEvent(
@@ -573,14 +592,14 @@ public struct AdjustView: View {
             toggleLoupeMode()
             return nil
         case "i":
-            guard roll.adjustViewMode == .one, frameCount > 0, !roll.film.isGrey else { return event }
+            guard roll.adjustViewMode == .one, frameCount > 0, roll.film.supportsColorWBTools else { return event }
             if !local.isEyedropperMode && roll.showOriginal {
                 roll.setShowOriginal(false)
             }
             local.isEyedropperMode.toggle()
             return nil
         case "b":
-            guard roll.adjustViewMode == .one, frameCount > 0, !roll.isBusy, !roll.film.isGrey else { return event }
+            guard roll.adjustViewMode == .one, frameCount > 0, !roll.isBusy, roll.film.supportsColorWBTools else { return event }
             if !local.isTapToBalanceArmed && roll.showOriginal {
                 roll.setShowOriginal(false)
             }
@@ -700,17 +719,19 @@ public struct AdjustView: View {
         }
 
         if roll.adjustViewMode == .one, local.isLoupeMode {
-            if local.loupeFrameIndex != idx {
-                local.loupePanOffset = .zero
-                local.loupeDragStartOffset = .zero
-                local.loupeImage = nil
-                local.loupeFrameIndex = idx
-            }
-            if !roll.showOriginal,
-               let existing = roll.displayImage(for: idx),
-               (local.loupeImage !== existing || local.isLoupeLoading) {
-                local.loupeImage = existing
-                local.isLoupeLoading = false
+            local.updateLoupeSession { session in
+                if session.frameIndex != idx {
+                    session.panOffset = .zero
+                    session.dragStartOffset = .zero
+                    session.image = nil
+                    session.frameIndex = idx
+                }
+                if !roll.showOriginal,
+                   let existing = roll.displayImage(for: idx),
+                   (session.image !== existing || session.isLoading) {
+                    session.image = existing
+                    session.isLoading = false
+                }
             }
         }
 
@@ -816,7 +837,7 @@ private struct AdjustObserversModifier: ViewModifier {
     @ObservedObject var roll: RollManager
     @ObservedObject var local: AdjustLocalState
     let activeVisualKey: String
-    let activeLoupeKey: String
+    let activeLoupeKey: LoupeRenderKey?
     let onAppearAction: () -> Void
     let onDisappearAction: () -> Void
     let onModeChange: (AdjustViewMode) -> Void
@@ -846,15 +867,11 @@ private struct AdjustObserversModifier: ViewModifier {
             .onChange(of: local.toolMode) { _, mode in
                 switch mode {
                 case .eyedropper, .tapBalance:
-                    local.isLoupeLoading = false
-                    local.loupeImage = nil
-                    local.loupeFrameIndex = nil
-                    local.loupePanOffset = .zero
-                    local.loupeDragStartOffset = .zero
                     roll.cancelLoupeRequests()
                 case .loupe:
                     break
                 case .none:
+                    roll.cancelLoupeRequests()
                     NSCursor.arrow.set()
                 }
             }

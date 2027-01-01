@@ -199,22 +199,45 @@ struct FrontierUITests {
         )
         #expect(psi3Metrics.sampleBytes != lightFrontierSample)
 
-        // Verify AdjustInspectorView & AdjustView source contracts for Frontier UI wiring
+        // Verify declarative EngineInspectorProfile schema contracts for Frontier vs PSI 3
+        let frontierProfile = ColorEngineKind.frontier.inspectorProfile
+        let psiProfile = ColorEngineKind.psi3.inspectorProfile
+        #expect(frontierProfile.showsFrontierRollSettings)
+        #expect(!frontierProfile.showsPrintLutControl)
+        #expect(!psiProfile.showsFrontierRollSettings)
+        #expect(psiProfile.showsPrintLutControl)
+
+        let frontierSections = frontierProfile.adjustmentSections(for: .c41)
+        #expect(frontierSections.map(\.title) == ["FRONTIER HYPER-TONE", "PRO-DI GRADATION", "TONE & DETAIL"])
+        let hyperSpecs = frontierSections[0].sliderSpecs
+        #expect(hyperSpecs.map(\.field) == [.frontierHighlights, .frontierShadows])
+        #expect(hyperSpecs.allSatisfy { $0.range == -25...25 && $0.scaleToInternal == 2 && $0.isBipolar })
+
+        let slopeSpecs = frontierSections[1].sliderSpecs
+        #expect(slopeSpecs.map(\.field) == [.frontierHighlightSlope, .frontierMidtoneSlope, .frontierShadowSlope])
+        #expect(slopeSpecs.allSatisfy { $0.range == -10...10 && $0.scaleToInternal == 10 && $0.isBipolar })
+
+        let frontierToneItems = frontierSections[2].items
+        #expect(frontierToneItems.contains { if case .frontierHyperSharpness = $0 { return true }; return false })
+        let frontierToneFields = frontierSections[2].sliderSpecs.map(\.field)
+        #expect(frontierToneFields == [.density, .contrast, .saturation])
+
+        let psiSections = psiProfile.adjustmentSections(for: .c41)
+        #expect(psiSections.map(\.title) == ["TONE & DETAIL"])
+        #expect(psiSections[0].sliderSpecs.map(\.field) == [
+            .density, .lights, .darks, .whites, .blacks, .contrast, .clahe, .saturation, .sharpness
+        ])
+
+        // Verify AdjustInspectorView Roll Settings & readout formatting wiring
         let inspectorSrc = try String(
             contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustInspectorView.swift"),
             encoding: .utf8
         )
         #expect(inspectorSrc.contains("ROLL SETTINGS"))
-        #expect(inspectorSrc.contains("if roll.engine == .frontier && roll.film == .c41"))
         #expect(inspectorSrc.contains("FACE DETECTOR"))
         #expect(inspectorSrc.contains("UNDER / OVER"))
         #expect(inspectorSrc.contains("FrontierUnderOverLevel.allCases"))
         #expect(inspectorSrc.contains("roll.setFrontierSettings"))
-        #expect(inspectorSrc.contains("FRONTIER HYPER-TONE"))
-        #expect(inspectorSrc.contains("field: .frontierHighlights"))
-        #expect(inspectorSrc.contains("field: .frontierShadows"))
-        #expect(inspectorSrc.contains("range: -25...25"))
-        #expect(inspectorSrc.contains("scaleToInternal: 2"))
         #expect(inspectorSrc.contains("if Int(scaleToInternal) == 2 && primaryInternal % 2 != 0"))
         #expect(inspectorSrc.contains("String(format: \"%+.1f\", scaled)"))
         #expect(inspectorSrc.contains("HYPER-SHARPNESS"))
@@ -224,15 +247,8 @@ struct FrontierUITests {
         #expect(inspectorSrc.contains("(3, \"High\", 200)"))
         #expect(inspectorSrc.contains("FRONTIER LOOK"))
         #expect(inspectorSrc.contains("FrontierLook.allCases"))
-        #expect(inspectorSrc.contains("PRO-DI GRADATION"))
-        #expect(inspectorSrc.contains("field: .frontierHighlightSlope"))
-        #expect(inspectorSrc.contains("field: .frontierMidtoneSlope"))
-        #expect(inspectorSrc.contains("field: .frontierShadowSlope"))
         #expect(inspectorSrc.contains("if isMixed {\n                    Text(\"Mixed\")"))
-        #expect(inspectorSrc.contains("range: -10...10"))
-        #expect(!inspectorSrc.contains("Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled."))
-        #expect(inspectorSrc.contains("if !isFrontier {"))
-        #expect(inspectorSrc.contains("if roll.film != .slide && roll.engine != .frontier {"))
+        #expect(inspectorSrc.contains("BrutalDropdownMenu"))
         #expect(inspectorSrc.contains("roll.switchColorEngine(to: kind)"))
     }
 
@@ -272,20 +288,52 @@ struct FrontierUITests {
             #expect(local.colorZone == .highlights)
         }
 
+        // Verify LoupeRenderKey sensitivity across all Frontier settings & slopes, and StageToolMode.loupe cleanup
+        let baseKey = LoupeRenderKey(
+            frameIndex: 0,
+            effectiveICE: false,
+            engine: .frontier,
+            printLut: .modern,
+            frontierSettings: FrontierRollSettings(),
+            adjust: Adjust(),
+            orient: Orient()
+        )
+        #expect(baseKey != LoupeRenderKey(
+            frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
+            frontierSettings: FrontierRollSettings(faceDetector: false), adjust: Adjust(), orient: Orient()
+        ))
+        #expect(baseKey != LoupeRenderKey(
+            frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
+            frontierSettings: FrontierRollSettings(underOver: .strong), adjust: Adjust(), orient: Orient()
+        ))
+        #expect(baseKey != LoupeRenderKey(
+            frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
+            frontierSettings: FrontierRollSettings(look: .vivid), adjust: Adjust(), orient: Orient()
+        ))
+        #expect(baseKey != LoupeRenderKey(
+            frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
+            frontierSettings: FrontierRollSettings(), adjust: Adjust(frontierHighlights: 4), orient: Orient()
+        ))
+        #expect(baseKey != LoupeRenderKey(
+            frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
+            frontierSettings: FrontierRollSettings(), adjust: Adjust(frontierMidtoneSlope: 10), orient: Orient()
+        ))
+
+        local.toolMode = .loupe(LoupeSession(isLoading: true, frameIndex: 0, panOffset: CGSize(width: 20, height: -10)))
+        #expect(local.isLoupeMode)
+        #expect(local.loupeSession?.panOffset == CGSize(width: 20, height: -10))
+        local.isEyedropperMode = true
+        #expect(!local.isLoupeMode)
+        #expect(local.loupeSession == nil)
+
         let adjustSrc = try String(
             contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustView.swift"),
             encoding: .utf8
         )
         #expect(adjustSrc.contains("case 48:"))
         #expect(!adjustSrc.contains("if roll.engine == .frontier {\n                local.colorZone = .global"))
-        #expect(adjustSrc.contains("roll.frontierSettings.faceDetector"))
-        #expect(adjustSrc.contains("roll.frontierSettings.underOver.rawValue"))
-        #expect(adjustSrc.contains("roll.frontierSettings.look.rawValue"))
-        #expect(adjustSrc.contains("edit.adjust.frontierHighlights"))
-        #expect(adjustSrc.contains("edit.adjust.frontierShadows"))
-        #expect(adjustSrc.contains("edit.adjust.frontierShadowSlope"))
-        #expect(adjustSrc.contains("edit.adjust.frontierMidtoneSlope"))
-        #expect(adjustSrc.contains("edit.adjust.frontierHighlightSlope"))
+        #expect(adjustSrc.contains("struct LoupeRenderKey: Equatable"))
+        #expect(adjustSrc.contains(".localKeyDownMonitor"))
 
         // 3. RollManager frontierSettings + Frontier sliders mutate export signature and field states
         let (root, app) = try makeFrontierApp(film: .c41, engine: .frontier, frameCount: 2)

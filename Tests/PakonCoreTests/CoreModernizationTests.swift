@@ -3355,4 +3355,237 @@ struct CoreModernizationTests {
         #expect(!roll.autoGrade.hasLabDirectorCompare)
         #expect(!roll.autoGrade.isRunningLabDirector)
     }
+
+    @MainActor
+    @Test("B&W ICE previewer request disables ICE even when useICE and IR are true, and FilmKind capabilities stay consistent")
+    func bwPreviewerRequestDisablesICEAndFilmCapabilities() throws {
+        // FilmKind capabilities matrix
+        #expect(FilmKind.c41.shortBadge == "C-41")
+        #expect(FilmKind.bw.shortBadge == "B&W")
+        #expect(FilmKind.bwc41.shortBadge == "B&W")
+        #expect(FilmKind.slide.shortBadge == "Slide")
+        #expect(!FilmKind.c41.detailedLabel.isEmpty && !FilmKind.bw.detailedLabel.isEmpty)
+        #expect(!FilmKind.bw.supportsICE)
+        #expect(FilmKind.c41.supportsICE && FilmKind.bwc41.supportsICE && FilmKind.slide.supportsICE)
+        #expect(FilmKind.bw.defaultICE(userPreference: true) == false)
+        #expect(FilmKind.bwc41.defaultICE(userPreference: false) == true)
+        #expect(FilmKind.c41.defaultICE(userPreference: false) == false)
+        #expect(FilmKind.c41.defaultICE(userPreference: true) == true)
+        #expect(FilmKind.slide.defaultICE(userPreference: false) == false)
+        #expect(FilmKind.c41.supportsColorWBTools && FilmKind.slide.supportsColorWBTools)
+        #expect(!FilmKind.bw.supportsColorWBTools && !FilmKind.bwc41.supportsColorWBTools)
+        #expect(FilmKind.bw.supportsBWToneControls && FilmKind.bwc41.supportsBWToneControls)
+        #expect(!FilmKind.c41.supportsBWToneControls && !FilmKind.slide.supportsBWToneControls)
+        #expect(FilmKind.bw.iceUnavailableReason(hasIR: true) != nil)
+        #expect(FilmKind.c41.iceUnavailableReason(hasIR: false) != nil)
+        #expect(FilmKind.c41.iceUnavailableReason(hasIR: true) == nil)
+        #expect(FilmKind.bw.scratchRemovalTitle.localizedCaseInsensitiveContains("B&W"))
+
+        // Live previewer ExportRequest must enforce film.effectiveICE(requested:hasIR:)
+        let (root, paths) = try makeTempPaths(prefix: "pakon-bw-ice-preview")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+        let irMeta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            irRibbon: paths.tempDir.appendingPathComponent("ir.npy"),
+            ir: true,
+            rows: 400,
+            cols: 200,
+            previewRows: 100,
+            previewCols: 50,
+            boxes: [[0, 0, 200, 200]],
+            oem: true,
+            engines: [],
+            baseK: 1,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        let noIrMeta = RollMeta(
+            ribbon: irMeta.ribbon,
+            ir: false,
+            rows: 400,
+            cols: 200,
+            previewRows: 100,
+            previewCols: 50,
+            boxes: [[0, 0, 200, 200]],
+            oem: true,
+            engines: [],
+            baseK: 1,
+            preview: irMeta.preview
+        )
+        roll.boxes = [FrameBox(r0: 0, c0: 0, r1: 200, c1: 200)]
+        roll.frameEdits = [FrameEdit()]
+        let crops = roll.makeFrameCrops(forAll: true)
+
+        // Regression: Silver B&W with useICE=true and meta.ir=true MUST still pass useICE=false
+        roll.film = .bw
+        roll.useICE = true
+        roll.meta = irMeta
+        #expect(roll.effectivePreviewICE == false)
+        #expect(roll.makePreviewExportRequest(meta: irMeta, crops: crops).useICE == false)
+
+        // C-41, B&W C-41, and Slide with IR + useICE=true pass useICE=true; without IR pass false
+        for supportedFilm in [FilmKind.c41, .bwc41, .slide] {
+            roll.film = supportedFilm
+            roll.useICE = true
+            roll.meta = irMeta
+            #expect(roll.effectivePreviewICE == true)
+            #expect(roll.makePreviewExportRequest(meta: irMeta, crops: crops).useICE == true)
+            #expect(roll.makePreviewExportRequest(meta: noIrMeta, crops: crops).useICE == false)
+            roll.useICE = false
+            #expect(roll.makePreviewExportRequest(meta: irMeta, crops: crops).useICE == false)
+        }
+    }
+
+    @Test("UndoHistory enforces bounded maxDepth, pushes/undoes/redoes symmetrically, and clears redo on new push")
+    func undoHistoryBoundedBehavior() {
+        var history = UndoHistory<Int>(maxDepth: 3)
+        #expect(!history.canUndo && !history.canRedo)
+        #expect(history.undo(current: 0) == nil)
+        #expect(history.redo(current: 0) == nil)
+
+        // Push 4 snapshots into depth-3 history -> oldest (1) evicted
+        history.push(1)
+        history.push(2)
+        history.push(3)
+        history.push(4)
+        #expect(history.undoCount == 3)
+        #expect(history.canUndo && !history.canRedo)
+
+        // Undo through 4 -> 3 -> 2 -> nil
+        #expect(history.undo(current: 5) == 4)
+        #expect(history.canRedo && history.redoCount == 1)
+        #expect(history.undo(current: 4) == 3)
+        #expect(history.undo(current: 3) == 2)
+        #expect(history.undo(current: 2) == nil)
+        #expect(!history.canUndo && history.redoCount == 3)
+
+        // Redo restores 3 -> 4, then new push clears remaining redo (5)
+        #expect(history.redo(current: 2) == 3)
+        #expect(history.redo(current: 3) == 4)
+        #expect(history.redoCount == 1)
+        history.push(40)
+        #expect(!history.canRedo && history.redoCount == 0)
+
+        history.clear()
+        #expect(!history.canUndo && !history.canRedo)
+    }
+
+    @MainActor
+    @Test("RollActivityPhase.targetSpace drives SpaceBarState busy indicators cleanly")
+    func rollActivityPhaseAndSpaceBarState() throws {
+        #expect(RollActivityPhase.idle.targetSpace == nil)
+        #expect(!RollActivityPhase.idle.isBusy)
+        #expect(RollActivityPhase.prescanning.targetSpace == .frames)
+        #expect(RollActivityPhase.reframing.targetSpace == .frames)
+        #expect(RollActivityPhase.changingFilm.targetSpace == .frames)
+        #expect(RollActivityPhase.preparingPreviews.targetSpace == .adjust)
+
+        let (root, paths) = try makeTempPaths(prefix: "pakon-activity-phase")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+
+        app.roll.setActivityPhase(.reframing)
+        #expect(app.roll.isBusy)
+        #expect(app.roll.busyTitle == "PRESCAN / PROCESSING")
+        #expect(app.spaceBarState.rollActivityPhase == .reframing)
+        #expect(app.spaceBarState.isSpaceBusy(.frames))
+        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+
+        app.roll.setActivityPhase(.preparingPreviews)
+        #expect(app.roll.isBusy)
+        #expect(app.roll.busyTitle == "PREPARING PREVIEWS")
+        #expect(app.spaceBarState.rollActivityPhase == .preparingPreviews)
+        #expect(!app.spaceBarState.isSpaceBusy(.frames))
+        #expect(app.spaceBarState.isSpaceBusy(.adjust))
+
+        app.roll.setActivityPhase(.idle)
+        #expect(!app.roll.isBusy)
+        #expect(app.spaceBarState.rollActivityPhase == .idle)
+        #expect(!app.spaceBarState.isSpaceBusy(.frames))
+        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+    }
+
+    @Test("AdjustFieldOps KeyPath descriptor table preserves exact ranges, defaults, clamping, and diffs for all 23 fields")
+    func adjustFieldOpsKeyPathDescriptorParity() {
+        #expect(AdjustField.allCases.count == 23)
+        for field in AdjustField.allCases {
+            let desc = AdjustFieldOps.descriptor(for: field)
+            let rangePSI = AdjustFieldOps.range(for: field, engine: .psi3)
+            let rangeFrontier = AdjustFieldOps.range(for: field, engine: .frontier)
+            #expect(rangePSI == desc.range(for: .psi3))
+            #expect(rangeFrontier == desc.range(for: .frontier))
+
+            var edit = FrameEdit()
+            #expect(AdjustFieldOps.value(for: field, in: edit) == AdjustFieldOps.defaultValue(for: field))
+
+            // Clamp above upper bound
+            AdjustFieldOps.setValue(rangePSI.upperBound + 999, for: field, in: &edit, engine: .psi3)
+            #expect(AdjustFieldOps.value(for: field, in: edit) == Int(rangePSI.upperBound))
+            #expect(edit.adjust[keyPath: desc.keyPath] == rangePSI.upperBound)
+
+            // Clamp below lower bound
+            AdjustFieldOps.setValue(rangePSI.lowerBound - 999, for: field, in: &edit, engine: .psi3)
+            #expect(AdjustFieldOps.value(for: field, in: edit) == Int(rangePSI.lowerBound))
+
+            // Reset restores defaultValue
+            AdjustFieldOps.reset(field, in: &edit, engine: .psi3)
+            #expect(AdjustFieldOps.value(for: field, in: edit) == AdjustFieldOps.defaultValue(for: field))
+
+            // Single-field diff detection
+            let target: Int32 = rangePSI.upperBound > desc.defaultValue ? (desc.defaultValue + 1) : (desc.defaultValue - 1)
+            AdjustFieldOps.setValue(target, for: field, in: &edit, engine: .psi3)
+            #expect(AdjustFieldOps.changedFields(from: FrameEdit(), to: edit) == [field])
+        }
+    }
+
+    @Test("ColorEngineProfile sanitizes engine-specific Adjust fields and reports availability accurately")
+    func colorEngineProfileSanitizeAndAvailability() {
+        // Availability
+        #expect(ColorEngineKind.psi3.profile.isAvailable(for: .bw, frontierAssetsPresent: false))
+        #expect(ColorEngineKind.psi24.profile.isAvailable(for: .slide, frontierAssetsPresent: false))
+        #expect(ColorEngineKind.frontier.profile.isAvailable(for: .c41, frontierAssetsPresent: true))
+        #expect(!ColorEngineKind.frontier.profile.isAvailable(for: .c41, frontierAssetsPresent: false))
+        #expect(!ColorEngineKind.frontier.profile.isAvailable(for: .bw, frontierAssetsPresent: true))
+        #expect(!ColorEngineKind.frontier.profile.isAvailable(for: .slide, frontierAssetsPresent: true))
+
+        // Frontier sanitization scrubs PSI tone zones + CLAHE + shadowToe, preserves Pro-DI color zones, clamps Frontier fields
+        let rich = Adjust(
+            red: 25,
+            brightness: 15,
+            contrast: 10,
+            sharpness: 133,
+            clahe: 45,
+            saturation: 18,
+            lights: 80,
+            darks: -60,
+            whites: 40,
+            blacks: -30,
+            highlightRed: 20,
+            shadowBlue: -25,
+            shadowToe: ShadowToe(floor: 0.02, ceiling: 0.25, lift: 0.4),
+            frontierHighlights: 90,
+            frontierShadows: -90,
+            frontierShadowSlope: 150,
+            frontierMidtoneSlope: -150,
+            frontierHighlightSlope: 50
+        )
+        let frontierSanitized = rich.sanitized(for: .frontier)
+        #expect(frontierSanitized.red == 25)
+        #expect(frontierSanitized.lights == 0 && frontierSanitized.darks == 0)
+        #expect(frontierSanitized.whites == 0 && frontierSanitized.blacks == 0)
+        #expect(frontierSanitized.clahe == 0 && frontierSanitized.shadowToe == nil)
+        #expect(frontierSanitized.highlightRed == 20 && frontierSanitized.shadowBlue == -25)
+        #expect(frontierSanitized.saturation == 10)
+        #expect(frontierSanitized.frontierHighlights == 50 && frontierSanitized.frontierShadows == -50)
+        #expect(frontierSanitized.frontierShadowSlope == 100 && frontierSanitized.frontierMidtoneSlope == -100)
+        #expect(frontierSanitized.frontierHighlightSlope == 50)
+
+        // PSI sanitization strips Frontier fields and clamps saturation while keeping PSI zones/CLAHE/shadowToe
+        let psiSanitized = rich.sanitized(for: .psi3)
+        #expect(psiSanitized.lights == 80 && psiSanitized.darks == -60)
+        #expect(psiSanitized.clahe == 45 && psiSanitized.shadowToe != nil)
+        #expect(psiSanitized.saturation == 10)
+        #expect(psiSanitized.frontierHighlights == 0 && psiSanitized.frontierShadows == 0)
+        #expect(psiSanitized.frontierShadowSlope == 0 && psiSanitized.frontierMidtoneSlope == 0 && psiSanitized.frontierHighlightSlope == 0)
+    }
 }

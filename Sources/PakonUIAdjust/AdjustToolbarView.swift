@@ -114,7 +114,7 @@ extension AdjustView {
                     .frame(height: 18)
 
                 if isOneUp {
-                    let isGrey = roll.film.isGrey
+                    let supportsColorWB = roll.film.supportsColorWBTools
                     Text("1-UP")
                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                         .foregroundColor(palette.muted)
@@ -129,21 +129,21 @@ extension AdjustView {
                     }
                     .help("Inspect full-resolution 100% preview (1-Up mode, Z)")
 
-                    compactToolButton("WB Dropper (I)", active: local.isEyedropperMode, disabled: frameCount == 0 || isGrey) {
+                    compactToolButton("WB Dropper (I)", active: local.isEyedropperMode, disabled: frameCount == 0 || !supportsColorWB) {
                         if !local.isEyedropperMode && roll.showOriginal {
                             roll.setShowOriginal(false)
                         }
                         local.isEyedropperMode.toggle()
                     }
-                    .help(isGrey ? "WB Dropper is disabled for B&W film" : "Click a neutral area to balance color (1-Up mode, I)")
+                    .help(!supportsColorWB ? "WB Dropper is disabled for B&W film" : "Click a neutral area to balance color (1-Up mode, I)")
 
-                    compactToolButton("Region WB (B)", active: local.isTapToBalanceArmed, disabled: frameCount == 0 || roll.isBusy || isGrey) {
+                    compactToolButton("Region WB (B)", active: local.isTapToBalanceArmed, disabled: frameCount == 0 || roll.isBusy || !supportsColorWB) {
                         if !local.isTapToBalanceArmed && roll.showOriginal {
                             roll.setShowOriginal(false)
                         }
                         toggleTapToBalance()
                     }
-                    .help(isGrey ? "Region WB is disabled for B&W film" : "Click a neutral object or surface to segment the region and balance color (1-Up mode, B)")
+                    .help(!supportsColorWB ? "Region WB is disabled for B&W film" : "Click a neutral object or surface to segment the region and balance color (1-Up mode, B)")
                 } else {
                     Text("1-Up (Space / ↩): Clip (J) · Loupe (Z) · WB (I) · Region WB (B)")
                         .font(.system(size: 10, design: .monospaced))
