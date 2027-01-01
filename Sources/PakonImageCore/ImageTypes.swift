@@ -1,5 +1,6 @@
 import Foundation
 import Accelerate
+import Synchronization
 import PakonFoundation
 import PakonProto
 @_exported import PakonImageContracts
@@ -406,15 +407,10 @@ public struct Balance: Equatable, Sendable {
 }
 
 public struct Table3D: Equatable, Sendable {
-    private static let tokenLock = NSLock()
-    private static var nextTokenValue: UInt64 = 1
+    private static let nextToken = Atomic<UInt64>(1)
 
     private static func allocateCacheToken() -> UInt64 {
-        tokenLock.lock()
-        let token = nextTokenValue
-        nextTokenValue &+= 1
-        tokenLock.unlock()
-        return token
+        nextToken.wrappingAdd(1, ordering: .relaxed).oldValue
     }
 
     public let n: Int
@@ -960,8 +956,7 @@ public struct SlidePath {
 
     public static func load(posMatrix: Matrix3x10, profilesDir: URL) throws -> SlidePath {
         let link = try ICCLink.read(url: profilesDir.appendingPathComponent("ColRevLut1.pf"))
-        let rommData = try PakonImageResources.loadData("romm.srgb52.u8")
-        let romm = try Table3D.fromU8(n: 52, bytes: rommData)
+        let romm = try ResourceTableCache.shared.table(named: "romm.srgb52.u8", n: 52)
         return SlidePath(posMatrix: posMatrix, lut: Colour.cachedC41Lut, link: link, romm: romm)
     }
 }

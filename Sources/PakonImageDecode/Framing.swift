@@ -85,59 +85,20 @@ public enum Framing {
         }
     }
 
-    private static func readBandMatrix(
-        ribbon: ImageU16,
+    private static func readBandMatrix<S: RibbonU16Source>(
+        source: S,
         rowRange: Range<Int>,
         bands: Int,
         positive: Bool
     ) -> [Float] {
         let count = max(0, rowRange.count)
-        guard count > 0, bands > 0 else { return [] }
-        let rowStrideBytes = ribbon.cols * ribbon.channels * 2
-        var out = [Float](repeating: positive ? 0.0 : 255.0, count: count * bands)
-        ribbon.data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            out.withUnsafeMutableBufferPointer { dst in
-                guard let dstBase = dst.baseAddress else { return }
-                for i in 0..<count {
-                    let y = rowRange.lowerBound + i
-                    if y >= 0 && y < ribbon.rows {
-                        fillRowBandMeansRaw(
-                            base.advanced(by: y * rowStrideBytes),
-                            cols: ribbon.cols,
-                            channels: ribbon.channels,
-                            bands: bands,
-                            positive: positive,
-                            dst: dstBase.advanced(by: i * bands)
-                        )
-                    }
-                }
-            }
-        }
-        return out
-    }
-
-    private static func readBandMatrix(
-        mapped: NpyArray,
-        rowRange: Range<Int>,
-        bands: Int,
-        positive: Bool
-    ) -> [Float] {
-        let count = max(0, rowRange.count)
-        guard count > 0, bands > 0,
-              mapped.shape.count == 3,
-              mapped.descr == "<u2" || mapped.descr == "|u2" else { return [] }
-        let rows = mapped.shape[0]
-        let cols = mapped.shape[1]
-        let ch = mapped.shape[2]
-        let rowCount = cols * ch
-        guard rows > 0, rowCount > 0 else { return [] }
+        let rowCount = source.cols * source.channels
+        guard count > 0, bands > 0, source.rows > 0, rowCount > 0 else { return [] }
         let rowStrideBytes = rowCount * 2
-        let safeRows = min(rows, max(0, mapped.payloadCountBytes / rowStrideBytes))
         var out = [Float](repeating: positive ? 0.0 : 255.0, count: count * bands)
-        mapped.data.withUnsafeBytes { raw in
-            guard let rawBase = raw.baseAddress else { return }
-            let base = rawBase.advanced(by: mapped.payloadOffset)
+        source.withU16PayloadBytes { raw in
+            guard let base = raw.baseAddress else { return }
+            let safeRows = min(source.rows, raw.count / rowStrideBytes)
             out.withUnsafeMutableBufferPointer { dst in
                 guard let dstBase = dst.baseAddress else { return }
                 for i in 0..<count {
@@ -145,8 +106,8 @@ public enum Framing {
                     if y >= 0 && y < safeRows {
                         fillRowBandMeansRaw(
                             base.advanced(by: y * rowStrideBytes),
-                            cols: cols,
-                            channels: ch,
+                            cols: source.cols,
+                            channels: source.channels,
                             bands: bands,
                             positive: positive,
                             dst: dstBase.advanced(by: i * bands)
@@ -158,94 +119,62 @@ public enum Framing {
         return out
     }
 
-    public static func rowMeanBin(ribbon: ImageU16, row: Int, positive: Bool) -> Int {
-        guard row >= 0, row < ribbon.rows else { return positive ? 0 : 255 }
-        let rowCount = ribbon.cols * ribbon.channels
+    public static func rowMeanBin<S: RibbonU16Source>(source: S, row: Int, positive: Bool) -> Int {
+        guard row >= 0, row < source.rows else { return positive ? 0 : 255 }
+        let rowCount = source.cols * source.channels
         guard rowCount > 0 else { return positive ? 0 : 255 }
         let rowStrideBytes = rowCount * 2
-        return ribbon.data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return positive ? 0 : 255 }
+        return source.withU16PayloadBytes { raw in
+            guard let base = raw.baseAddress, (row + 1) * rowStrideBytes <= raw.count else {
+                return positive ? 0 : 255
+            }
             return rowMeanBinRaw(base.advanced(by: row * rowStrideBytes), count: rowCount, positive: positive)
         }
     }
 
+    public static func rowMeanBin(ribbon: ImageU16, row: Int, positive: Bool) -> Int {
+        rowMeanBin(source: ribbon, row: row, positive: positive)
+    }
+
     public static func rowMeanBin(mapped: NpyArray, row: Int, positive: Bool) -> Int {
-        guard mapped.shape.count == 3,
-              mapped.descr == "<u2" || mapped.descr == "|u2" else { return positive ? 0 : 255 }
-        let rows = mapped.shape[0]
-        let cols = mapped.shape[1]
-        let ch = mapped.shape[2]
-        let rowCount = cols * ch
-        guard rows > 0, rowCount > 0 else { return positive ? 0 : 255 }
+        guard let src = try? MappedRibbonU16(mapped) else { return positive ? 0 : 255 }
+        return rowMeanBin(source: src, row: row, positive: positive)
+    }
+
+    public static func profile<S: RibbonU16Source>(source: S, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
+        guard block > 0 else { return [] }
+        let rowCount = source.cols * source.channels
+        guard source.rows > 0, rowCount > 0 else { return [] }
         let rowStrideBytes = rowCount * 2
-        let maxAvailRows = max(0, mapped.payloadCountBytes / rowStrideBytes)
-        let safeRows = min(rows, maxAvailRows)
-        guard row >= 0, row < safeRows else { return positive ? 0 : 255 }
-        return mapped.data.withUnsafeBytes { raw in
-            guard let rawBase = raw.baseAddress else { return positive ? 0 : 255 }
-            let base = rawBase.advanced(by: mapped.payloadOffset)
-            return rowMeanBinRaw(base.advanced(by: row * rowStrideBytes), count: rowCount, positive: positive)
+        return source.withU16PayloadBytes { raw in
+            guard let base = raw.baseAddress else { return [] }
+            let safeRows = min(source.rows, raw.count / rowStrideBytes)
+            let r0 = max(0, min(rowRange?.lowerBound ?? 0, safeRows))
+            let r1 = max(r0, min(rowRange?.upperBound ?? safeRows, safeRows))
+            let availRows = r1 - r0
+            let n = availRows / block
+            guard n > 0 else { return [] }
+            var out = [Int](unsafeUninitializedCapacity: n) { _, initializedCount in
+                initializedCount = n
+            }
+            out.withUnsafeMutableBufferPointer { dst in
+                guard let dstBase = dst.baseAddress else { return }
+                parallelRows(n) { i in
+                    let rowIdx = r0 + i * block
+                    dstBase[i] = rowMeanBinRaw(base.advanced(by: rowIdx * rowStrideBytes), count: rowCount, positive: positive)
+                }
+            }
+            return out
         }
     }
 
     public static func profile(ribbon: ImageU16, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
-        guard block > 0 else { return [] }
-        let r0 = max(0, min(rowRange?.lowerBound ?? 0, ribbon.rows))
-        let r1 = max(r0, min(rowRange?.upperBound ?? ribbon.rows, ribbon.rows))
-        let availRows = r1 - r0
-        let n = availRows / block
-        guard n > 0 else { return [] }
-        let rowCount = ribbon.cols * ribbon.channels
-        guard rowCount > 0 else { return [] }
-        let rowStrideBytes = rowCount * 2
-        var out = [Int](unsafeUninitializedCapacity: n) { _, initializedCount in
-            initializedCount = n
-        }
-        ribbon.data.withUnsafeBytes { raw in
-            guard let base = raw.baseAddress else { return }
-            out.withUnsafeMutableBufferPointer { dst in
-                guard let dstBase = dst.baseAddress else { return }
-                parallelRows(n) { i in
-                    let rowIdx = r0 + i * block
-                    dstBase[i] = rowMeanBinRaw(base.advanced(by: rowIdx * rowStrideBytes), count: rowCount, positive: positive)
-                }
-            }
-        }
-        return out
+        profile(source: ribbon, rowRange: rowRange, block: block, positive: positive)
     }
 
     public static func profile(mapped: NpyArray, rowRange: Range<Int>? = nil, block: Int, positive: Bool) -> [Int] {
-        guard block > 0,
-              mapped.shape.count == 3,
-              mapped.descr == "<u2" || mapped.descr == "|u2" else { return [] }
-        let rows = mapped.shape[0]
-        let cols = mapped.shape[1]
-        let ch = mapped.shape[2]
-        let rowCount = cols * ch
-        guard rows > 0, rowCount > 0 else { return [] }
-        let rowStrideBytes = rowCount * 2
-        let maxAvailRows = max(0, mapped.payloadCountBytes / rowStrideBytes)
-        let safeRows = min(rows, maxAvailRows)
-        let r0 = max(0, min(rowRange?.lowerBound ?? 0, safeRows))
-        let r1 = max(r0, min(rowRange?.upperBound ?? safeRows, safeRows))
-        let availRows = r1 - r0
-        let n = availRows / block
-        guard n > 0 else { return [] }
-        var out = [Int](unsafeUninitializedCapacity: n) { _, initializedCount in
-            initializedCount = n
-        }
-        mapped.data.withUnsafeBytes { raw in
-            guard let rawBase = raw.baseAddress else { return }
-            let base = rawBase.advanced(by: mapped.payloadOffset)
-            out.withUnsafeMutableBufferPointer { dst in
-                guard let dstBase = dst.baseAddress else { return }
-                parallelRows(n) { i in
-                    let rowIdx = r0 + i * block
-                    dstBase[i] = rowMeanBinRaw(base.advanced(by: rowIdx * rowStrideBytes), count: rowCount, positive: positive)
-                }
-            }
-        }
-        return out
+        guard let src = try? MappedRibbonU16(mapped) else { return [] }
+        return profile(source: src, rowRange: rowRange, block: block, positive: positive)
     }
 
     public static func profile(mapped: NpyArray, positive: Bool, block: Int, rowRange: Range<Int>? = nil) -> [Int] {
@@ -1048,21 +977,21 @@ public enum Framing {
         return (widths, pitches)
     }
 
-    static func measureSegment(
-        ribbon: ImageU16,
+    static func measureSegment<S: RibbonU16Source>(
+        source: S,
         rowRange: Range<Int>? = nil,
         positive: Bool,
         format: FrameFormat
     ) -> SegmentMeasurement {
-        let (block, nomLength, nomPitch) = geometry(width: ribbon.cols, format: format)
-        let bands = bandCount(forCols: ribbon.cols)
-        let r0 = max(0, min(rowRange?.lowerBound ?? 0, ribbon.rows))
-        let r1 = max(r0, min(rowRange?.upperBound ?? ribbon.rows, ribbon.rows))
+        let (block, nomLength, nomPitch) = geometry(width: source.cols, format: format)
+        let bands = bandCount(forCols: source.cols)
+        let r0 = max(0, min(rowRange?.lowerBound ?? 0, source.rows))
+        let r1 = max(r0, min(rowRange?.upperBound ?? source.rows, source.rows))
         let rows = r1 - r0
         guard rows > 0 else {
             return SegmentMeasurement(widths: [], pitches: [], runLeftEdges: [], runRightEdges: [], bands: bands, bestT: 0)
         }
-        let prof = profile(ribbon: ribbon, rowRange: r0..<r1, block: block, positive: positive)
+        let prof = profile(source: source, rowRange: r0..<r1, block: block, positive: positive)
         let measured = measureCleanRuns(
             prof: prof,
             rows: rows,
@@ -1072,61 +1001,7 @@ public enum Framing {
             nomPitch: nomPitch,
             readBands: { localRange in
                 readBandMatrix(
-                    ribbon: ribbon,
-                    rowRange: (r0 + localRange.lowerBound)..<(r0 + localRange.upperBound),
-                    bands: bands,
-                    positive: positive
-                )
-            }
-        )
-        let shapeL = learnRollShape(measured.runL, isLeft: true, bands: bands)
-        let shapeR = learnRollShape(measured.runR, isLeft: false, bands: bands)
-        let (widths, pitches) = summarizeRuns(
-            runLeftEdges: measured.runL,
-            runRightEdges: measured.runR,
-            shapeL: shapeL,
-            shapeR: shapeR,
-            bands: bands,
-            nomLength: nomLength,
-            nomPitch: nomPitch
-        )
-        return SegmentMeasurement(
-            widths: widths,
-            pitches: pitches,
-            runLeftEdges: measured.runL,
-            runRightEdges: measured.runR,
-            bands: bands,
-            bestT: measured.bestT
-        )
-    }
-
-    static func measureSegment(
-        mapped: NpyArray,
-        rowRange: Range<Int>? = nil,
-        positive: Bool,
-        format: FrameFormat
-    ) -> SegmentMeasurement {
-        let rowsTotal = mapped.shape.count >= 1 ? mapped.shape[0] : 0
-        let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
-        let (block, nomLength, nomPitch) = geometry(width: cols, format: format)
-        let bands = bandCount(forCols: cols)
-        let r0 = max(0, min(rowRange?.lowerBound ?? 0, rowsTotal))
-        let r1 = max(r0, min(rowRange?.upperBound ?? rowsTotal, rowsTotal))
-        let rows = r1 - r0
-        guard rows > 0 else {
-            return SegmentMeasurement(widths: [], pitches: [], runLeftEdges: [], runRightEdges: [], bands: bands, bestT: 0)
-        }
-        let prof = profile(mapped: mapped, rowRange: r0..<r1, block: block, positive: positive)
-        let measured = measureCleanRuns(
-            prof: prof,
-            rows: rows,
-            block: block,
-            bands: bands,
-            nomLength: nomLength,
-            nomPitch: nomPitch,
-            readBands: { localRange in
-                readBandMatrix(
-                    mapped: mapped,
+                    source: source,
                     rowRange: (r0 + localRange.lowerBound)..<(r0 + localRange.upperBound),
                     bands: bands,
                     positive: positive
@@ -1450,8 +1325,8 @@ public enum Framing {
         return (deduped, effLength, effPitch)
     }
 
-    public static func frameGrid(
-        ribbon: ImageU16,
+    public static func frameGrid<S: RibbonU16Source>(
+        source: S,
         rowRange: Range<Int>? = nil,
         positive: Bool,
         format: FrameFormat,
@@ -1459,7 +1334,7 @@ public enum Framing {
         forcedPitch: Int? = nil
     ) -> (starts: [Int], length: Int, pitch: Int) {
         frameGrid(
-            ribbon: ribbon,
+            source: source,
             rowRange: rowRange,
             positive: positive,
             format: format,
@@ -1470,8 +1345,8 @@ public enum Framing {
         )
     }
 
-    static func frameGrid(
-        ribbon: ImageU16,
+    static func frameGrid<S: RibbonU16Source>(
+        source: S,
         rowRange: Range<Int>? = nil,
         positive: Bool,
         format: FrameFormat,
@@ -1480,10 +1355,10 @@ public enum Framing {
         forcedShapeL: [Double]? = nil,
         forcedShapeR: [Double]? = nil
     ) -> (starts: [Int], length: Int, pitch: Int) {
-        let (block, nomLength, nomPitch) = geometry(width: ribbon.cols, format: format)
+        let (block, nomLength, nomPitch) = geometry(width: source.cols, format: format)
         return frameGridImpl(
-            rowsTotal: ribbon.rows,
-            cols: ribbon.cols,
+            rowsTotal: source.rows,
+            cols: source.cols,
             rowRange: rowRange,
             block: block,
             nomLength: nomLength,
@@ -1492,17 +1367,35 @@ public enum Framing {
             forcedPitch: forcedPitch,
             forcedShapeL: forcedShapeL,
             forcedShapeR: forcedShapeR,
-            makeProfile: { range, b in profile(ribbon: ribbon, rowRange: range, block: b, positive: positive) },
+            makeProfile: { range, b in profile(source: source, rowRange: range, block: b, positive: positive) },
             makeReadBands: { r0, bands in
                 { localRange in
                     readBandMatrix(
-                        ribbon: ribbon,
+                        source: source,
                         rowRange: (r0 + localRange.lowerBound)..<(r0 + localRange.upperBound),
                         bands: bands,
                         positive: positive
                     )
                 }
             }
+        )
+    }
+
+    public static func frameGrid(
+        ribbon: ImageU16,
+        rowRange: Range<Int>? = nil,
+        positive: Bool,
+        format: FrameFormat,
+        forcedLength: Int? = nil,
+        forcedPitch: Int? = nil
+    ) -> (starts: [Int], length: Int, pitch: Int) {
+        frameGrid(
+            source: ribbon,
+            rowRange: rowRange,
+            positive: positive,
+            format: format,
+            forcedLength: forcedLength,
+            forcedPitch: forcedPitch
         )
     }
 
@@ -1514,53 +1407,18 @@ public enum Framing {
         forcedLength: Int? = nil,
         forcedPitch: Int? = nil
     ) -> (starts: [Int], length: Int, pitch: Int) {
-        frameGrid(
-            mapped: mapped,
+        guard let src = try? MappedRibbonU16(mapped) else {
+            let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
+            let (_, nomLength, nomPitch) = geometry(width: cols, format: format)
+            return ([], forcedLength ?? nomLength, forcedPitch ?? nomPitch)
+        }
+        return frameGrid(
+            source: src,
             rowRange: rowRange,
             positive: positive,
             format: format,
             forcedLength: forcedLength,
-            forcedPitch: forcedPitch,
-            forcedShapeL: nil,
-            forcedShapeR: nil
-        )
-    }
-
-    static func frameGrid(
-        mapped: NpyArray,
-        rowRange: Range<Int>? = nil,
-        positive: Bool,
-        format: FrameFormat,
-        forcedLength: Int? = nil,
-        forcedPitch: Int? = nil,
-        forcedShapeL: [Double]? = nil,
-        forcedShapeR: [Double]? = nil
-    ) -> (starts: [Int], length: Int, pitch: Int) {
-        let rowsTotal = mapped.shape.count >= 1 ? mapped.shape[0] : 0
-        let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
-        let (block, nomLength, nomPitch) = geometry(width: cols, format: format)
-        return frameGridImpl(
-            rowsTotal: rowsTotal,
-            cols: cols,
-            rowRange: rowRange,
-            block: block,
-            nomLength: nomLength,
-            nomPitch: nomPitch,
-            forcedLength: forcedLength,
-            forcedPitch: forcedPitch,
-            forcedShapeL: forcedShapeL,
-            forcedShapeR: forcedShapeR,
-            makeProfile: { range, b in profile(mapped: mapped, rowRange: range, block: b, positive: positive) },
-            makeReadBands: { r0, bands in
-                { localRange in
-                    readBandMatrix(
-                        mapped: mapped,
-                        rowRange: (r0 + localRange.lowerBound)..<(r0 + localRange.upperBound),
-                        bands: bands,
-                        positive: positive
-                    )
-                }
-            }
+            forcedPitch: forcedPitch
         )
     }
 }

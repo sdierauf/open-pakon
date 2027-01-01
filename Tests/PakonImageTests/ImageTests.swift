@@ -3946,4 +3946,239 @@ struct ImageTests {
         }
         #expect(FilmClassifier.inferFilmKind(rgb: dyeRgb, irLane: true, ir: dyeIr) == .bwc41)
     }
+
+    @Test("MappedRibbonU16 validates dtype/shape/overflow/bounds and matches ImageU16 bit-for-bit across RibbonU16Source algorithms")
+    func mappedRibbonU16ValidationAndRibbonU16SourceParity() throws {
+        // 1. Validation rejections
+        let dummyData = Data(repeating: 0, count: 64)
+        #expect(throws: Error.self) {
+            _ = try MappedRibbonU16(NpyArray(descr: "<f4", shape: [2, 2, 3], data: dummyData, payloadOffset: 0))
+        }
+        #expect(throws: Error.self) {
+            _ = try MappedRibbonU16(NpyArray(descr: ">u2", shape: [2, 2, 3], data: dummyData, payloadOffset: 0))
+        }
+        #expect(throws: Error.self) {
+            _ = try MappedRibbonU16(NpyArray(descr: "<u2", shape: [2, 2], data: dummyData, payloadOffset: 0))
+        }
+        #expect(throws: Error.self) {
+            _ = try MappedRibbonU16(NpyArray(descr: "<u2", shape: [-1, 2, 3], data: dummyData, payloadOffset: 0))
+        }
+        #expect(throws: Error.self) {
+            _ = try MappedRibbonU16(NpyArray(descr: "<u2", shape: [Int.max / 2, 4, 3], data: dummyData, payloadOffset: 0))
+        }
+        #expect(throws: Error.self) {
+            // Needs 4 * 4 * 3 * 2 = 96 bytes, only 64 available
+            _ = try MappedRibbonU16(NpyArray(descr: "<u2", shape: [4, 4, 3], data: dummyData, payloadOffset: 0))
+        }
+        #expect(throws: Error.self) {
+            _ = try MappedRibbonU16(NpyArray(descr: "<u2", shape: [2, 2, 3], data: dummyData, payloadOffset: -1))
+        }
+        #expect(throws: Error.self) {
+            _ = try MappedRibbonU16(NpyArray(descr: "<u2", shape: [0, 2, 3], data: dummyData, payloadOffset: 65))
+        }
+
+        // Accepts "|u2" and 0-row ribbons
+        let pipeValid = try MappedRibbonU16(NpyArray(descr: "|u2", shape: [2, 2, 3], data: dummyData, payloadOffset: 0))
+        #expect(pipeValid.rows == 2 && pipeValid.cols == 2 && pipeValid.channels == 3)
+        let emptyValid = try MappedRibbonU16(NpyArray(descr: "<u2", shape: [0, 8, 3], data: Data(), payloadOffset: 0))
+        #expect(emptyValid.rows == 0 && emptyValid.cols == 8 && emptyValid.channels == 3)
+
+        // 2. Bit-exact parity between ImageU16 and MappedRibbonU16
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-ribbon-src-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let rows = 360, cols = 64
+        var img = ImageU16(rows: rows, cols: cols, channels: 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                if y < 25 {
+                    // Open gate
+                    img[y, x, 0] = 62000; img[y, x, 1] = 62000; img[y, x, 2] = 62000
+                } else if y < 90 {
+                    // Clear film leader
+                    img[y, x, 0] = 44000; img[y, x, 1] = 35000; img[y, x, 2] = 27000
+                } else if y < 190 || (y >= 220 && y < 320) {
+                    // Exposed frames with spatial gradient
+                    let localY = (y < 190) ? (y - 90) : (y - 220)
+                    img[y, x, 0] = UInt16(12000 + localY * 120 + x * 40)
+                    img[y, x, 1] = UInt16(6000 + localY * 220 + x * 70)
+                    img[y, x, 2] = UInt16(4000 + localY * 240 + x * 80)
+                } else {
+                    // Interframe gap
+                    img[y, x, 0] = 43500; img[y, x, 1] = 34500; img[y, x, 2] = 26500
+                }
+            }
+        }
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        try Npy.writeImageU16(ribURL, img)
+        let npy = try Npy.mapRead(ribURL)
+        let mapped = try MappedRibbonU16(npy)
+
+        // Downsampling & shrink parity
+        #expect(img.downsampleBoxAvg(step: 1) == mapped.downsampleBoxAvg(step: 1))
+        #expect(img.downsampleBoxAvg(step: 2) == mapped.downsampleBoxAvg(step: 2))
+        #expect(img.downsampleBoxAvg(step: 3) == mapped.downsampleBoxAvg(step: 3))
+        #expect(img.shrinkBoxAvg(maxPx: 90) == mapped.shrinkBoxAvg(maxPx: 90))
+        #expect(RollEngine.downsampleBoxAvg(img, step: 3) == (try RollEngine.downsampleBoxAvg(mapped: npy, step: 3)))
+
+        // Framing & Strips parity
+        #expect(Framing.rowMeanBin(ribbon: img, row: 110, positive: false) == Framing.rowMeanBin(mapped: npy, row: 110, positive: false))
+        #expect(Framing.profile(ribbon: img, block: 4, positive: false) == Framing.profile(mapped: npy, block: 4, positive: false))
+        let gridImg = Framing.frameGrid(ribbon: img, positive: false, format: .full)
+        let gridMap = Framing.frameGrid(mapped: npy, positive: false, format: .full)
+        #expect(gridImg.starts == gridMap.starts && gridImg.length == gridMap.length && gridImg.pitch == gridMap.pitch)
+        let strips = [StripInfo(start: 0, end: rows, fed: 1)]
+        let fsImg = Strips.frameStrips(rgb: img, strips: strips, positive: false, format: .full)
+        let fsMap = Strips.frameStrips(mapped: npy, strips: strips, positive: false, format: .full)
+        #expect(fsImg.starts == fsMap.starts && fsImg.length == fsMap.length && fsImg.pitch == fsMap.pitch)
+
+        // RollEngine analysis parity
+        let frameRows = [(90, 190), (220, 320)]
+        #expect(RollEngine.dmin(img) == RollEngine.dmin(mapped: npy))
+        #expect(RollEngine.filmBase(rgb: img, firstFrame: 90, rowsPerMm: 10.0) == RollEngine.filmBase(mapped: npy, firstFrame: 90, rowsPerMm: 10.0))
+        #expect(RollEngine.measureInterframeDmin(rgb: img, frameRows: frameRows) == RollEngine.measureInterframeDmin(mapped: npy, frameRows: frameRows))
+        #expect(RollEngine.measureRollRedDensityScale(rgb: img, frameRows: frameRows) == RollEngine.measureRollRedDensityScale(mapped: npy, frameRows: frameRows))
+    }
+
+    @Test("SlidePath.load reuses cached romm.srgb52.u8 Table3D cacheToken across calls")
+    func slidePathLoadReusesCachedRommTableToken() throws {
+        let profilesDir = repoRoot().appendingPathComponent("profiles")
+        let sp1 = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
+        let sp2 = try SlidePath.load(posMatrix: Colour.posMatrixDefault(), profilesDir: profilesDir)
+        let cachedRomm = try ResourceTableCache.shared.table(named: "romm.srgb52.u8", n: 52)
+        #expect(sp1.romm.cacheToken == sp2.romm.cacheToken)
+        #expect(sp1.romm.cacheToken == cachedRomm.cacheToken)
+    }
+
+    @Test("Slide ICE export propagates isSlide=true so extractCleanedCrop and exportFrames match preview highlight protection")
+    func slideIceExportPropagatesIsSlideFlagAndMatchesPreview() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-slide-ice-exp-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let h = 40, w = 40
+        var rgb = ImageU16(rows: h, cols: w, channels: 3)
+        var ir = PlaneU16(rows: h, cols: w)
+        for y in 0..<h {
+            for x in 0..<w {
+                // Bright slide highlight surrounded by slightly brighter pixels so healing visibly changes (20, 20)
+                let baseVal: UInt16 = (y == 20 && x == 20) ? 50000 : 58000
+                rgb[y, x, 0] = baseVal
+                rgb[y, x, 1] = baseVal
+                rgb[y, x, 2] = baseVal
+                if y == 20 && x == 20 {
+                    // ~7% IR dip characteristic of E-6 dye highlight transmittance
+                    ir[y, x] = UInt16(58000.0 * 0.93)
+                } else {
+                    ir[y, x] = 58000
+                }
+            }
+        }
+        let ribURL = dir.appendingPathComponent("ribbon.npy")
+        let irURL = dir.appendingPathComponent("ir_ribbon.npy")
+        let noiseURL = dir.appendingPathComponent("ir_noise.npy")
+        try Npy.writeImageU16(ribURL, rgb)
+        try Npy.writePlaneU16(irURL, ir)
+        let irNoise = [Float](repeating: 1.0, count: w)
+        try Npy.writeF32(noiseURL, irNoise)
+
+        let ribArr = try Npy.mapRead(ribURL)
+        let irArr = try Npy.mapRead(irURL)
+        let crop = FrameCrop(r0: 0, c0: 0, r1: h, c1: w)
+        let dpi: UInt32 = 2117
+
+        let cleanedNeg = try RollEngine.extractCleanedCrop(
+            ribbonArr: ribArr,
+            irArr: irArr,
+            irNoise: irNoise,
+            dpi: dpi,
+            crop: crop,
+            useICE: true,
+            preferGPU: false,
+            isSlide: false
+        )
+        let cleanedSlide = try RollEngine.extractCleanedCrop(
+            ribbonArr: ribArr,
+            irArr: irArr,
+            irNoise: irNoise,
+            dpi: dpi,
+            crop: crop,
+            useICE: true,
+            preferGPU: false,
+            isSlide: true
+        )
+        // Negative ICE heals the 7% IR dip upward toward 58000; slide ICE preserves the 50000 highlight pixel.
+        #expect(cleanedNeg[20, 20, 0] > cleanedSlide[20, 20, 0])
+        #expect(cleanedSlide[20, 20, 0] == 50000)
+
+        // End-to-end exportFrames (without previewer cache) must propagate isSlide=true when film == .slide
+        let env = RollEnv(repoRoot: repoRoot(), tempDir: dir.appendingPathComponent("tmp"), preferGPU: false)
+        let req = ExportRequest(
+            ribbonURL: ribURL,
+            irRibbonURL: irURL,
+            irNoiseURL: noiseURL,
+            outDir: dir.appendingPathComponent("out"),
+            film: .slide,
+            engine: .psi3,
+            frames: [crop],
+            formats: [.planar],
+            useICE: true,
+            baseK: 0
+        )
+        let files = try RollEngine.exportFrames(env: env, req: req)
+        let planarURL = try #require(files.first?.planarURL)
+        let exportedRaw = try PlanarFolder.decodePlanar(planarURL)
+        // Verify the exported slide pixel at (20, 20) was NOT overwritten by negative-mode ICE inpainting.
+        // Planar write encodes (v - 300) / 4 and decode restores 4 * q + 300, so tolerance is <= 4.
+        #expect(abs(Int(exportedRaw[20, 20, 0]) - Int(cleanedSlide[20, 20, 0])) <= 4)
+        #expect(abs(Int(exportedRaw[20, 20, 0]) - Int(cleanedNeg[20, 20, 0])) > 1000)
+    }
+
+    @Test("RollRenderer selects focused ColorRenderBackend conformers with expected capabilities")
+    func rollRendererSelectsFocusedColorRenderBackends() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-backends-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+
+        let cropImg = ImageU16.filled(rows: 32, cols: 32, channels: 3, value: 24000)
+        let dummyRib = dir.appendingPathComponent("unused.npy")
+        let eepromDir = try? TestFixtures.eepromDir("F135-2233")
+
+        // 1. Slide backend
+        let slideEnv = RollEnv(repoRoot: repoRoot(), tempDir: dir, eepromDir: nil, preferGPU: false)
+        let slideReq = ExportRequest(ribbonURL: dummyRib, outDir: dir, film: .slide, engine: .psi3, frames: [])
+        let slideR = try RollRenderer(env: slideEnv, req: slideReq, crops: [cropImg], rollFrames: nil, slideFlare: [10, 20, 30])
+        #expect(slideR.backend is SlideRenderBackend)
+        #expect(!slideR.usesPreOrientedInput && !slideR.usesPostPfdFastPath && !slideR.supportsPsi24Decisions)
+        #expect(slideR.maxExportWorkersCap == nil && slideR.oem == nil && slideR.flare == [10, 20, 30])
+
+        // 2. Fallback backend (no EEPROM + PSI 3)
+        let fallbackReq = ExportRequest(ribbonURL: dummyRib, outDir: dir, film: .c41, engine: .psi3, frames: [], dmin: [48000, 44000, 40000])
+        let fallbackR = try RollRenderer(env: slideEnv, req: fallbackReq, crops: [cropImg], rollFrames: nil)
+        #expect(fallbackR.backend is FallbackRenderBackend)
+        #expect(!fallbackR.usesPreOrientedInput && !fallbackR.usesPostPfdFastPath && !fallbackR.supportsPsi24Decisions)
+        #expect(fallbackR.oem == nil)
+
+        // 3. PSI 2.4 backend (C-41, works with or without EEPROM)
+        let psi24Req = ExportRequest(ribbonURL: dummyRib, outDir: dir, film: .c41, engine: .psi24, frames: [], dmin: [48000, 44000, 40000])
+        let psi24R = try RollRenderer(env: slideEnv, req: psi24Req, crops: [cropImg], rollFrames: nil)
+        #expect(psi24R.backend is PSI24RenderBackend)
+        #expect(!psi24R.usesPreOrientedInput && !psi24R.usesPostPfdFastPath && psi24R.supportsPsi24Decisions)
+        #expect(psi24R.oem != nil)
+
+        // 4. OEM RPD backend (B&W on PSI 2.4 or C-41 on PSI 3 with EEPROM)
+        let bwPsi24Req = ExportRequest(ribbonURL: dummyRib, outDir: dir, film: .bw, engine: .psi24, frames: [], dmin: [48000, 44000, 40000])
+        let bwR = try RollRenderer(env: slideEnv, req: bwPsi24Req, crops: [cropImg], rollFrames: nil)
+        #expect(bwR.backend is OemRpdRenderBackend)
+        #expect(!bwR.usesPostPfdFastPath && !bwR.supportsPsi24Decisions)
+
+        if let eep = eepromDir {
+            let eepEnv = RollEnv(repoRoot: repoRoot(), tempDir: dir, eepromDir: eep, preferGPU: false)
+            let psi3Req = ExportRequest(ribbonURL: dummyRib, outDir: dir, film: .c41, engine: .psi3, frames: [], dmin: [48000, 44000, 40000])
+            let psi3R = try RollRenderer(env: eepEnv, req: psi3Req, crops: [cropImg], rollFrames: nil)
+            #expect(psi3R.backend is OemRpdRenderBackend)
+            #expect(psi3R.usesPostPfdFastPath && !psi3R.usesPreOrientedInput && !psi3R.supportsPsi24Decisions)
+        }
+    }
 }

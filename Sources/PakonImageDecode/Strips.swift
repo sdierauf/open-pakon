@@ -141,12 +141,17 @@ public enum Strips {
         return StripPlan(ranges: ranges, strips: outStrips, reordered: reordered, moved: moved)
     }
 
-    public static func frameStrips(rgb: ImageU16, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
+    public static func frameStrips<S: RibbonU16Source>(
+        source: S,
+        strips: [StripInfo],
+        positive: Bool,
+        format: FrameFormat
+    ) -> (starts: [Int], length: Int, pitch: Int) {
         if strips.isEmpty {
-            return Framing.frameGrid(ribbon: rgb, positive: positive, format: format)
+            return Framing.frameGrid(source: source, positive: positive, format: format)
         }
-        let rows = rgb.rows
-        let (block, nomLength, nomPitch) = Framing.geometry(width: rgb.cols, format: format)
+        let rows = source.rows
+        let (block, nomLength, nomPitch) = Framing.geometry(width: source.cols, format: format)
         let minStripRows = nomLength * 88 / 100
         let validRanges: [Range<Int>] = strips.compactMap { st in
             let lo = max(0, min(st.start, rows))
@@ -159,7 +164,7 @@ public enum Strips {
         }
         if validRanges.count == 1 {
             let r = validRanges[0]
-            let (s, len, pitch) = Framing.frameGrid(ribbon: rgb, rowRange: r, positive: positive, format: format)
+            let (s, len, pitch) = Framing.frameGrid(source: source, rowRange: r, positive: positive, format: format)
             return (s.map { $0 + r.lowerBound }, len, pitch)
         }
         var allWidths: [Int] = []
@@ -169,7 +174,7 @@ public enum Strips {
         var stripRuns: [(runL: [[Int?]], runR: [[Int?]])] = []
         var bands = 1
         for r in validRanges {
-            let m = Framing.measureSegment(ribbon: rgb, rowRange: r, positive: positive, format: format)
+            let m = Framing.measureSegment(source: source, rowRange: r, positive: positive, format: format)
             bands = m.bands
             allRunL.append(contentsOf: m.runLeftEdges)
             allRunR.append(contentsOf: m.runRightEdges)
@@ -200,7 +205,7 @@ public enum Strips {
         var starts: [Int] = []
         for r in validRanges {
             let (s, _, _) = Framing.frameGrid(
-                ribbon: rgb,
+                source: source,
                 rowRange: r,
                 positive: positive,
                 format: format,
@@ -214,77 +219,16 @@ public enum Strips {
         return (starts, effLength, effPitch)
     }
 
+    public static func frameStrips(rgb: ImageU16, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
+        frameStrips(source: rgb, strips: strips, positive: positive, format: format)
+    }
+
     public static func frameStrips(mapped: NpyArray, strips: [StripInfo], positive: Bool, format: FrameFormat) -> (starts: [Int], length: Int, pitch: Int) {
-        if strips.isEmpty {
-            return Framing.frameGrid(mapped: mapped, positive: positive, format: format)
-        }
-        let rows = mapped.shape.count >= 1 ? mapped.shape[0] : 0
-        let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
-        let (block, nomLength, nomPitch) = Framing.geometry(width: cols, format: format)
-        let minStripRows = nomLength * 88 / 100
-        let validRanges: [Range<Int>] = strips.compactMap { st in
-            let lo = max(0, min(st.start, rows))
-            let hi = max(lo, min(st.end, rows))
-            let r = lo..<hi
-            return r.count >= minStripRows ? r : nil
-        }
-        guard !validRanges.isEmpty else {
+        guard let src = try? MappedRibbonU16(mapped) else {
+            let cols = mapped.shape.count >= 2 ? mapped.shape[1] : 0
+            let (_, nomLength, nomPitch) = Framing.geometry(width: cols, format: format)
             return ([], nomLength, nomPitch)
         }
-        if validRanges.count == 1 {
-            let r = validRanges[0]
-            let (s, len, pitch) = Framing.frameGrid(mapped: mapped, rowRange: r, positive: positive, format: format)
-            return (s.map { $0 + r.lowerBound }, len, pitch)
-        }
-        var allWidths: [Int] = []
-        var allPitches: [Int] = []
-        var allRunL: [[Int?]] = []
-        var allRunR: [[Int?]] = []
-        var stripRuns: [(runL: [[Int?]], runR: [[Int?]])] = []
-        var bands = 1
-        for r in validRanges {
-            let m = Framing.measureSegment(mapped: mapped, rowRange: r, positive: positive, format: format)
-            bands = m.bands
-            allRunL.append(contentsOf: m.runLeftEdges)
-            allRunR.append(contentsOf: m.runRightEdges)
-            stripRuns.append((m.runLeftEdges, m.runRightEdges))
-        }
-        let shapeL = Framing.learnRollShape(allRunL, isLeft: true, bands: bands)
-        let shapeR = Framing.learnRollShape(allRunR, isLeft: false, bands: bands)
-        for sr in stripRuns {
-            let (w, p) = Framing.summarizeRuns(
-                runLeftEdges: sr.runL,
-                runRightEdges: sr.runR,
-                shapeL: shapeL,
-                shapeR: shapeR,
-                bands: bands,
-                nomLength: nomLength,
-                nomPitch: nomPitch
-            )
-            allWidths.append(contentsOf: w)
-            allPitches.append(contentsOf: p)
-        }
-        let (effLength, effPitch) = Framing.consistentGeometry(
-            widths: allWidths,
-            pitches: allPitches,
-            nomLength: nomLength,
-            nomPitch: nomPitch,
-            block: block
-        )
-        var starts: [Int] = []
-        for r in validRanges {
-            let (s, _, _) = Framing.frameGrid(
-                mapped: mapped,
-                rowRange: r,
-                positive: positive,
-                format: format,
-                forcedLength: effLength,
-                forcedPitch: effPitch,
-                forcedShapeL: shapeL,
-                forcedShapeR: shapeR
-            )
-            starts.append(contentsOf: s.map { $0 + r.lowerBound })
-        }
-        return (starts, effLength, effPitch)
+        return frameStrips(source: src, strips: strips, positive: positive, format: format)
     }
 }

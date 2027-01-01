@@ -3,8 +3,6 @@ import CoreGraphics
 import PakonProto
 import PakonSidecar
 
-
-
 public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
     public static let smallPreviewMaxPx = 640
     public static let previewMaxPx = 16384
@@ -20,6 +18,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
     private let baseK: Int
     private let dpi: UInt32
     private let renderer: RollRenderer
+
     private struct BigCacheKey: Hashable {
         let index: Int
         let r0: Int
@@ -71,6 +70,11 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let colourLocked: Bool
     }
 
+    private enum EngineCacheVariant: Hashable {
+        case preOriented(orient: Orient, frontierSettings: FrontierRollSettings)
+        case standard(colourLocked: Bool, filmISO: UInt32?, printLut: PrintLutKind)
+    }
+
     private struct UnorientedCacheKey: Hashable {
         let index: Int
         let size: String
@@ -78,13 +82,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let c0: Int
         let r1: Int
         let c1: Int
-        let orient: Orient?
         let adj: Adjust?
-        let colourLocked: Bool
         let icePreview: Bool
-        let filmISO: UInt32?
-        let printLut: PrintLutKind
-        let frontierSettings: FrontierRollSettings?
+        let variant: EngineCacheVariant
     }
 
     private let lock = NSLock()
@@ -198,13 +198,20 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
     public func frameImageU8(index i: Int, size: String, crop: FrameCrop, original: Bool = false, icePreview: Bool = false) throws -> ImageU8 {
         let isBig = (size == "big" || size == "full")
         let effectiveICE = icePreview && meta.ir && irRibbonURL != nil && film != .bw
-        let preOriented = renderer.usesPreOrientedInput
-        let colourLocked = renderer.isColourLocked()
-        let filmISO = preOriented ? nil : renderer.currentFilmISO()
-        let printLut: PrintLutKind = preOriented ? .kodak : renderer.currentPrintLut()
-        let frontierSettings: FrontierRollSettings? = preOriented ? renderer.currentFrontierSettings() : nil
         let cleanedAdj = original ? nil : crop.adj?.cleaned
+        let preOriented = renderer.usesPreOrientedInput
         let rollIdx = preOriented ? (crop.rollFrameIndex ?? i) : i
+
+        let variant: EngineCacheVariant = if preOriented {
+            .preOriented(orient: crop.orient, frontierSettings: renderer.currentFrontierSettings())
+        } else {
+            .standard(
+                colourLocked: renderer.isColourLocked(),
+                filmISO: cleanedAdj == nil ? nil : renderer.currentFilmISO(),
+                printLut: renderer.currentPrintLut()
+            )
+        }
+
         let u8Key = UnorientedCacheKey(
             index: rollIdx,
             size: isBig ? "big" : size,
@@ -212,13 +219,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             c0: crop.c0,
             r1: crop.r1,
             c1: crop.c1,
-            orient: preOriented ? crop.orient : nil,
             adj: cleanedAdj,
-            colourLocked: colourLocked,
             icePreview: effectiveICE,
-            filmISO: cleanedAdj == nil ? nil : filmISO,
-            printLut: printLut,
-            frontierSettings: frontierSettings
+            variant: variant
         )
         lock.lock()
         if let cached = unorientedCache.get(u8Key) {
@@ -228,51 +231,96 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         lock.unlock()
 
         let unoriented: ImageU8
-        if preOriented {
-            let part: ImageU16
-            if effectiveICE {
-                let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
-                part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
-            } else if isBig {
-                part = try loadBigPart(index: i, crop: crop).0
-            } else {
-                part = try loadSmallPart(index: i, crop: crop)
-            }
+        switch variant {
+        case .preOriented(_, let frontierSettings):
+            let part = try loadRawOrCleanedPart(index: i, crop: crop, isBig: isBig, effectiveICE: effectiveICE)
             let orientedPart = crop.orient.apply(part, baseK: baseK)
             let partHash = Self.frontierPartHash(isBig: isBig, effectiveICE: effectiveICE, crop: crop)
-            let (_, rendered) = try renderer.renderFrontier(
-                rollFrameIndex: rollIdx,
-                orientedPart: orientedPart,
+            let (_, rendered) = try renderer.render(
+                frameIndex: rollIdx,
+                part: orientedPart,
                 adj: cleanedAdj,
+                film: film,
                 needU8: true,
                 isPreview: true,
                 partHash: partHash,
                 frontierSettings: frontierSettings
             )
             unoriented = rendered
-        } else if renderer.usesPostPfdFastPath {
-            let pfdEntry = try loadPostPfdEntry(
-                index: i,
-                crop: crop,
-                isBig: isBig,
-                effectiveICE: effectiveICE,
-                colourLocked: colourLocked
-            )
-            let (_, rendered) = try renderer.renderFromPostPfdBase(
-                postPfd: pfdEntry.rpd,
-                rows: pfdEntry.rows,
-                cols: pfdEntry.cols,
-                adj: cleanedAdj,
-                film: film,
-                filmISO: .explicit(filmISO),
-                printLut: .explicit(printLut)
-            )
-            unoriented = rendered
-        } else if effectiveICE {
+
+        case .standard(let colourLocked, let filmISO, let printLut):
+            if renderer.usesPostPfdFastPath {
+                let pfdEntry = try loadPostPfdEntry(
+                    index: i,
+                    crop: crop,
+                    isBig: isBig,
+                    effectiveICE: effectiveICE,
+                    colourLocked: colourLocked
+                )
+                let (_, rendered) = try renderer.renderFromPostPfdBase(
+                    postPfd: pfdEntry.rpd,
+                    rows: pfdEntry.rows,
+                    cols: pfdEntry.cols,
+                    adj: cleanedAdj,
+                    film: film,
+                    filmISO: .explicit(filmISO),
+                    printLut: .explicit(printLut)
+                )
+                unoriented = rendered
+            } else {
+                let (part, decisions) = try loadStandardPartAndDecisions(
+                    index: i,
+                    crop: crop,
+                    isBig: isBig,
+                    effectiveICE: effectiveICE,
+                    colourLocked: colourLocked,
+                    cleanedAdj: cleanedAdj
+                )
+                let (_, rendered) = try renderer.render(
+                    frameIndex: i,
+                    part: part,
+                    adj: cleanedAdj,
+                    decisions: decisions,
+                    film: film,
+                    isPreview: true,
+                    filmISO: .explicit(filmISO),
+                    printLut: .explicit(printLut)
+                )
+                unoriented = rendered
+            }
+        }
+
+        lock.lock()
+        unorientedCache.put(u8Key, unoriented, cost: unoriented.data.count)
+        lock.unlock()
+        return preOriented ? unoriented : crop.orient.applyU8(unoriented, baseK: baseK)
+    }
+
+    public func renderFullResForLoupe(index i: Int, crop: FrameCrop, icePreview: Bool = false) throws -> ImageU8 {
+        try frameImageU8(index: i, size: "big", crop: crop, original: false, icePreview: icePreview)
+    }
+
+    private func loadRawOrCleanedPart(index i: Int, crop: FrameCrop, isBig: Bool, effectiveICE: Bool) throws -> ImageU16 {
+        if effectiveICE {
             let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
-            let part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
+            return isBig ? fullCleaned : fullCleaned.shrinkBoxAvg(maxPx: Self.smallPreviewMaxPx)
+        }
+        return isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
+    }
+
+    private func loadStandardPartAndDecisions(
+        index i: Int,
+        crop: FrameCrop,
+        isBig: Bool,
+        effectiveICE: Bool,
+        colourLocked: Bool,
+        cleanedAdj: Adjust?
+    ) throws -> (part: ImageU16, decisions: HqParams?) {
+        if effectiveICE {
+            let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
+            let part = isBig ? fullCleaned : fullCleaned.shrinkBoxAvg(maxPx: Self.smallPreviewMaxPx)
             let decisions: HqParams?
-            if isBig, renderer.engine == .psi24 && !renderer.grey {
+            if isBig && renderer.supportsPsi24Decisions {
                 let fieldKey = Psi24FieldKey(
                     index: i,
                     r0: crop.r0,
@@ -302,32 +350,18 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             } else {
                 decisions = nil
             }
-            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: decisions, film: film, filmISO: .explicit(filmISO), printLut: .explicit(printLut))
-            unoriented = rendered
-        } else if isBig {
-            let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
-            let decisions: HqParams?
-            if let bf = origBase, renderer.engine == .psi24 && !renderer.grey {
-                decisions = renderer.decisionsFrom(baseField: bf, width: fullPart.cols, height: fullPart.rows, adj: cleanedAdj)
-            } else {
-                decisions = nil
-            }
-            let (_, rendered) = try renderer.render(frameIndex: i, part: fullPart, adj: cleanedAdj, decisions: decisions, film: film, filmISO: .explicit(filmISO), printLut: .explicit(printLut))
-            unoriented = rendered
-        } else {
-            let part = try loadSmallPart(index: i, crop: crop)
-            let (_, rendered) = try renderer.render(frameIndex: i, part: part, adj: cleanedAdj, decisions: nil, film: film, filmISO: .explicit(filmISO), printLut: .explicit(printLut))
-            unoriented = rendered
+            return (part, decisions)
         }
-
-        lock.lock()
-        unorientedCache.put(u8Key, unoriented, cost: unoriented.data.count)
-        lock.unlock()
-        return preOriented ? unoriented : crop.orient.applyU8(unoriented, baseK: baseK)
-    }
-
-    public func renderFullResForLoupe(index i: Int, crop: FrameCrop, icePreview: Bool = false) throws -> ImageU8 {
-        try frameImageU8(index: i, size: "big", crop: crop, original: false, icePreview: icePreview)
+        if isBig {
+            let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
+            let decisions: HqParams? = if let bf = origBase, renderer.supportsPsi24Decisions {
+                renderer.decisionsFrom(baseField: bf, width: fullPart.cols, height: fullPart.rows, adj: cleanedAdj)
+            } else {
+                nil
+            }
+            return (fullPart, decisions)
+        }
+        return (try loadSmallPart(index: i, crop: crop), nil)
     }
 
     private func loadPostPfdEntry(
@@ -337,13 +371,14 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         effectiveICE: Bool,
         colourLocked: Bool
     ) throws -> (rpd: [Float], rows: Int, cols: Int) {
+        let hasNra = renderer.nra != nil
         let pfdKey = PostPfdKey(
             index: i,
             r0: crop.r0,
             c0: crop.c0,
             r1: crop.r1,
             c1: crop.c1,
-            useNra: renderer.nra != nil,
+            useNra: hasNra,
             isBig: isBig,
             useICE: effectiveICE,
             colourLocked: colourLocked
@@ -356,7 +391,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         }
 
         let pfdEntry: (rpd: [Float], rows: Int, cols: Int)
-        if renderer.nra != nil {
+        if hasNra {
             let postKey = PostNraKey(
                 index: i,
                 r0: crop.r0,
@@ -375,21 +410,8 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             if let hit = cachedBase {
                 entry = hit
             } else {
-                let part: ImageU16
-                if effectiveICE {
-                    let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
-                    part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
-                } else {
-                    part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
-                }
-                let oem = renderer.oem!
-                let base = Colour.computePostNraBase(
-                    rgb: part,
-                    matrix: oem.negMatrix,
-                    lut: oem.lut,
-                    nra: renderer.nra,
-                    preferGPU: renderer.preferGPU
-                )
+                let part = try loadRawOrCleanedPart(index: i, crop: crop, isBig: isBig, effectiveICE: effectiveICE)
+                let base = renderer.computePostNraBase(rgb: part)
                 entry = (base: base, rows: part.rows, cols: part.cols)
                 let cost = entry.base.count * MemoryLayout<UInt16>.stride
                 lock.lock()
@@ -404,13 +426,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             )
             pfdEntry = (rpd: rpd, rows: entry.rows, cols: entry.cols)
         } else {
-            let part: ImageU16
-            if effectiveICE {
-                let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
-                part = isBig ? fullCleaned : Self.shrinkImageU16(fullCleaned, maxPx: Self.smallPreviewMaxPx)
-            } else {
-                part = isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
-            }
+            let part = try loadRawOrCleanedPart(index: i, crop: crop, isBig: isBig, effectiveICE: effectiveICE)
             let rpd = renderer.computePostPfdBase(frameIndex: i, rgb: part)
             pfdEntry = (rpd: rpd, rows: part.rows, cols: part.cols)
         }
@@ -478,78 +494,21 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
 
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
         let irArr = try getIrRibbon()
-        let part = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
-        let cleaned: ImageU16
-        if let irArr = irArr {
-            let irPart = try irArr.readCropPlaneU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
-            let xc0 = max(0, crop.c0)
-            let nLo = min(xc0, irNoise.count)
-            let nHi = min(irNoise.count, xc0 + irPart.cols)
-            let noiseSlice = Array(irNoise[nLo..<nHi])
-            cleaned = ICE.cleanFrame(
-                raw: part,
-                ir: irPart,
-                irNoise: noiseSlice,
-                dpi: dpi,
-                preferGPU: renderer.preferGPU,
-                needMask: false,
-                isSlide: film == .slide
-            ).0
-        } else {
-            cleaned = part
-        }
+        let cleaned = try RollEngine.extractCleanedCrop(
+            ribbonArr: rib,
+            irArr: irArr,
+            irNoise: irNoise,
+            dpi: dpi,
+            crop: crop,
+            useICE: irArr != nil,
+            preferGPU: renderer.preferGPU,
+            isSlide: film == .slide
+        )
         let iceCost = cleaned.data.count * MemoryLayout<UInt16>.stride
         lock.lock()
         iceCropCache.put(key, cleaned, cost: iceCost)
         lock.unlock()
         return cleaned
-    }
-
-    private static func shrinkImageU16(_ img: ImageU16, maxPx: Int) -> ImageU16 {
-        let chH = img.rows, chW = img.cols, ch = img.channels
-        guard chH > 0, chW > 0, ch > 0 else { return img }
-        let targetMax = max(1, maxPx)
-        let f = max(1, (max(chH, chW) + targetMax - 1) / targetMax)
-        if f <= 1 { return img }
-        let oh = max(1, chH / f)
-        let ow = max(1, chW / f)
-        let fy = min(f, chH)
-        let fx = min(f, chW)
-        let area = UInt64(fy) * UInt64(fx)
-        let halfArea = area / 2
-        var out = ImageU16(uninitializedRows: oh, cols: ow, channels: ch)
-        let accCount = ow * ch
-        var acc = [UInt64](repeating: 0, count: accCount)
-        let rowStride = chW * ch
-        img.data.withUnsafeBufferPointer { srcBuf in
-            out.data.withUnsafeMutableBufferPointer { dstBuf in
-                acc.withUnsafeMutableBufferPointer { accBuf in
-                    guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress, let accPtr = accBuf.baseAddress else { return }
-                    for oy in 0..<oh {
-                        memset(accPtr, 0, accCount * MemoryLayout<UInt64>.stride)
-                        let sy0 = oy * f
-                        for dy in 0..<fy {
-                            let rowPtr = src.advanced(by: (sy0 + dy) * rowStride)
-                            for ox in 0..<ow {
-                                let blkPtr = rowPtr.advanced(by: ox * f * ch)
-                                let ap = ox * ch
-                                for dx in 0..<fx {
-                                    let sp = dx * ch
-                                    for k in 0..<ch {
-                                        accPtr[ap + k] &+= UInt64(blkPtr[sp + k])
-                                    }
-                                }
-                            }
-                        }
-                        let dRow = dst.advanced(by: oy * accCount)
-                        for j in 0..<accCount {
-                            dRow[j] = UInt16((accPtr[j] &+ halfArea) / area)
-                        }
-                    }
-                }
-            }
-        }
-        return out
     }
 
     private func loadSmallPart(index i: Int, crop: FrameCrop) throws -> ImageU16 {
@@ -582,7 +541,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         // Interactive previews skip dust removal (ICE runs at full resolution during export).
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
         let resized = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
-        let baseF = (renderer.engine == .psi24 && !renderer.grey) ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
+        let baseF = renderer.supportsPsi24Decisions ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
         let bigCost = resized.data.count * MemoryLayout<UInt16>.stride + (baseF?.count ?? 0) * MemoryLayout<Float>.stride
         lock.lock()
         bigCache.put(key, (resized, baseF), cost: bigCost)
@@ -590,4 +549,3 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         return (resized, baseF)
     }
 }
-

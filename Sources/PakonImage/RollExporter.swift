@@ -61,173 +61,12 @@ public enum RollEngine {
 
     /// Parallel box-averaging downsample over each `step × step` block.
     public static func downsampleBoxAvg(_ img: ImageU16, step: Int) -> ImageU16 {
-        if step <= 1 { return img }
-        let h = img.rows, w = img.cols, ch = img.channels
-        guard h > 0, w > 0, ch > 0 else {
-            return ImageU16(rows: 0, cols: 0, channels: ch)
-        }
-        let oh = max(1, h / step)
-        let ow = max(1, w / step)
-        let fy = min(step, h)
-        let fx = min(step, w)
-        let area = UInt64(fy) * UInt64(fx)
-        let halfArea = area / 2
-        let rowStride = w * ch
-        let accCount = ow * ch
-        var out = ImageU16(uninitializedRows: oh, cols: ow, channels: ch)
-
-        img.data.withUnsafeBufferPointer { srcBuf in
-            out.data.withUnsafeMutableBufferPointer { dstBuf in
-                guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
-                parallelRowRanges(oh) { oyRange in
-                    var acc = [UInt64](repeating: 0, count: accCount)
-                    acc.withUnsafeMutableBufferPointer { accBuf in
-                        guard let accPtr = accBuf.baseAddress else { return }
-                        for oy in oyRange {
-                            memset(accPtr, 0, accCount * MemoryLayout<UInt64>.stride)
-                            let sy0 = oy * step
-                            if ch == 3 {
-                                let blkStride = step * 3
-                                for dy in 0..<fy {
-                                    let rowPtr = src.advanced(by: (sy0 + dy) * rowStride)
-                                    for ox in 0..<ow {
-                                        let blkPtr = rowPtr.advanced(by: ox * blkStride)
-                                        var s0: UInt64 = 0
-                                        var s1: UInt64 = 0
-                                        var s2: UInt64 = 0
-                                        var idx = 0
-                                        for _ in 0..<fx {
-                                            s0 &+= UInt64(blkPtr[idx])
-                                            s1 &+= UInt64(blkPtr[idx + 1])
-                                            s2 &+= UInt64(blkPtr[idx + 2])
-                                            idx &+= 3
-                                        }
-                                        let ap = ox * 3
-                                        accPtr[ap] &+= s0
-                                        accPtr[ap + 1] &+= s1
-                                        accPtr[ap + 2] &+= s2
-                                    }
-                                }
-                            } else {
-                                let blkStride = step * ch
-                                for dy in 0..<fy {
-                                    let rowPtr = src.advanced(by: (sy0 + dy) * rowStride)
-                                    for ox in 0..<ow {
-                                        let blkPtr = rowPtr.advanced(by: ox * blkStride)
-                                        let ap = ox * ch
-                                        for dx in 0..<fx {
-                                            let p = dx * ch
-                                            for c in 0..<ch {
-                                                accPtr[ap + c] &+= UInt64(blkPtr[p + c])
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let dRow = dst.advanced(by: oy * accCount)
-                            for j in 0..<accCount {
-                                dRow[j] = UInt16((accPtr[j] &+ halfArea) / area)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return out
+        img.downsampleBoxAvg(step: step)
     }
 
     /// Parallel box-averaging downsample directly over a memory-mapped 3D `<u2` ribbon.
     public static func downsampleBoxAvg(mapped: NpyArray, step: Int) throws -> ImageU16 {
-        guard mapped.descr == "<u2" || mapped.descr == "|u2" else {
-            throw PakonImageError.message("npy: expected <u2, got \(mapped.descr)")
-        }
-        guard mapped.shape.count == 3 else {
-            throw PakonImageError.message("npy: expected 3D shape, got \(mapped.shape)")
-        }
-        let h = mapped.shape[0], w = mapped.shape[1], ch = mapped.shape[2]
-        guard h > 0, w > 0, ch > 0 else {
-            return ImageU16(rows: 0, cols: 0, channels: max(ch, 0))
-        }
-        let (rc, ov1) = h.multipliedReportingOverflow(by: w)
-        let (elems, ov2) = rc.multipliedReportingOverflow(by: ch)
-        let (needBytes, ov3) = elems.multipliedReportingOverflow(by: 2)
-        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, needBytes <= mapped.data.count - mapped.payloadOffset else {
-            throw PakonImageError.message("npy: truncated payload")
-        }
-        if step <= 1 {
-            return try mapped.readCropU16(r0: 0, c0: 0, r1: h, c1: w)
-        }
-        let oh = max(1, h / step)
-        let ow = max(1, w / step)
-        let fy = min(step, h)
-        let fx = min(step, w)
-        let area = UInt64(fy) * UInt64(fx)
-        let halfArea = area / 2
-        let rowStrideBytes = w * ch * 2
-        let accCount = ow * ch
-        var out = ImageU16(uninitializedRows: oh, cols: ow, channels: ch)
-
-        mapped.data.withUnsafeBytes { raw in
-            guard let rawBase = raw.baseAddress else { return }
-            let srcBase = rawBase.advanced(by: mapped.payloadOffset)
-            out.data.withUnsafeMutableBufferPointer { dstBuf in
-                guard let dst = dstBuf.baseAddress else { return }
-                parallelRowRanges(oh) { oyRange in
-                    var acc = [UInt64](repeating: 0, count: accCount)
-                    acc.withUnsafeMutableBufferPointer { accBuf in
-                        guard let accPtr = accBuf.baseAddress else { return }
-                        for oy in oyRange {
-                            memset(accPtr, 0, accCount * MemoryLayout<UInt64>.stride)
-                            let sy0 = oy * step
-                            if ch == 3 {
-                                let blkStrideBytes = step * 6
-                                for dy in 0..<fy {
-                                    let rowPtr = srcBase.advanced(by: (sy0 + dy) * rowStrideBytes)
-                                    for ox in 0..<ow {
-                                        let blkPtr = rowPtr.advanced(by: ox * blkStrideBytes)
-                                        var s0: UInt64 = 0
-                                        var s1: UInt64 = 0
-                                        var s2: UInt64 = 0
-                                        var byteOff = 0
-                                        for _ in 0..<fx {
-                                            s0 &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self).littleEndian)
-                                            s1 &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self).littleEndian)
-                                            s2 &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self).littleEndian)
-                                            byteOff &+= 6
-                                        }
-                                        let ap = ox * 3
-                                        accPtr[ap] &+= s0
-                                        accPtr[ap + 1] &+= s1
-                                        accPtr[ap + 2] &+= s2
-                                    }
-                                }
-                            } else {
-                                let pxBytes = ch * 2
-                                let blkStrideBytes = step * pxBytes
-                                for dy in 0..<fy {
-                                    let rowPtr = srcBase.advanced(by: (sy0 + dy) * rowStrideBytes)
-                                    for ox in 0..<ow {
-                                        let blkPtr = rowPtr.advanced(by: ox * blkStrideBytes)
-                                        let ap = ox * ch
-                                        for dx in 0..<fx {
-                                            let pBytes = dx * pxBytes
-                                            for c in 0..<ch {
-                                                accPtr[ap + c] &+= UInt64(blkPtr.loadUnaligned(fromByteOffset: pBytes &+ c &* 2, as: UInt16.self).littleEndian)
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                            let dRow = dst.advanced(by: oy * accCount)
-                            for j in 0..<accCount {
-                                dRow[j] = UInt16((accPtr[j] &+ halfArea) / area)
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return out
+        try MappedRibbonU16(mapped).downsampleBoxAvg(step: step)
     }
 
     internal static func transformD4(_ a: ImageU16, code: Int) -> ImageU16 {
@@ -331,18 +170,9 @@ public enum RollEngine {
         return g >= 0.5 ? hi - d * Float(1.0 - g) : lo + d * Float(g)
     }
 
-    internal static func dmin(mapped: NpyArray) -> [Float] {
-        guard mapped.descr == "<u2" || mapped.descr == "|u2", mapped.shape.count == 3 else {
-            return [1, 1, 1]
-        }
-        let n = mapped.shape[0], w = mapped.shape[1], chs = mapped.shape[2]
-        guard n > 0, w > 0, chs == 3 else { return [1, 1, 1] }
-        let (rc, ov1) = n.multipliedReportingOverflow(by: w)
-        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
-        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
-        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else {
-            return [1, 1, 1]
-        }
+    internal static func dmin<S: RibbonU16Source>(_ source: S) -> [Float] {
+        let n = source.rows, w = source.cols
+        guard n > 0, w > 0, source.channels == 3 else { return [1, 1, 1] }
         let nwin = 12
         let winRows = 1500
         let satCut = 63000
@@ -350,9 +180,8 @@ public enum RollEngine {
         let rowStrideBytes = w * 6
 
         var bands = [Float](repeating: 0, count: nwin * 3)
-        mapped.data.withUnsafeBytes { raw in
-            guard let rawBase = raw.baseAddress else { return }
-            let srcBase = rawBase.advanced(by: mapped.payloadOffset)
+        source.withU16PayloadBytes { raw in
+            guard let srcBase = raw.baseAddress, raw.count >= n * rowStrideBytes else { return }
             bands.withUnsafeMutableBufferPointer { bandBuf in
                 guard let outBands = bandBuf.baseAddress else { return }
                 parallelRows(nwin, minChunk: 1) { bw in
@@ -372,9 +201,9 @@ public enum RollEngine {
                                     let rowPtr = srcBase.advanced(by: y * rowStrideBytes)
                                     var byteOff = 0
                                     for _ in 0..<w {
-                                        let v0 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self).littleEndian)
-                                        let v1 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self).littleEndian)
-                                        let v2 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self).littleEndian)
+                                        let v0 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)))
+                                        let v1 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self)))
+                                        let v2 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self)))
                                         p0[v0] &+= 1
                                         p1[v1] &+= 1
                                         p2[v2] &+= 1
@@ -410,6 +239,11 @@ public enum RollEngine {
             }
             return max(Stats.median(&col), 1.0)
         }
+    }
+
+    internal static func dmin(mapped: NpyArray) -> [Float] {
+        guard let src = try? MappedRibbonU16(mapped) else { return [1, 1, 1] }
+        return dmin(src)
     }
 
     private static let slideFallbackGammaLut: [UInt8] = {
@@ -599,6 +433,105 @@ public enum RollEngine {
         return Output.toU8(.rgb(small))
     }
 
+    private final class PrescanWriteTask {
+        private let group = DispatchGroup()
+        private let lock = NSLock()
+        private var error: Error?
+        private var waited = false
+
+        func run(_ work: @escaping () throws -> Void) {
+            group.enter()
+            DispatchQueue.global(qos: .userInitiated).async {
+                defer { self.group.leave() }
+                do {
+                    try work()
+                } catch {
+                    self.lock.lock()
+                    if self.error == nil { self.error = error }
+                    self.lock.unlock()
+                }
+            }
+        }
+
+        func waitIgnoringError() {
+            guard !waited else { return }
+            waited = true
+            group.wait()
+        }
+
+        func waitAndThrow() throws {
+            waitIgnoringError()
+            lock.lock()
+            let err = error
+            lock.unlock()
+            if let err { throw err }
+        }
+    }
+
+    private enum PrescanMaterialization {
+        case mapped(MappedRibbonU16)
+        case inMemory(ImageU16, writeTask: PrescanWriteTask)
+    }
+
+    private struct PrescanAnalysisResult {
+        let rows: Int
+        let cols: Int
+        let boxes: [[Int]]
+        let dmin: [Float]
+        let leader: [Double]?
+        let previewScale: Int
+        let previewRows: Int
+        let previewCols: Int
+    }
+
+    private static func analyzeAndRenderPreview<S: RibbonU16Source>(
+        source: S,
+        env: RollEnv,
+        film: FilmKind,
+        format: FrameFormat,
+        strips: [StripInfo],
+        previewURL: URL,
+        cancel: AtomicFlag?,
+        emit: (String, Double) -> Void
+    ) throws -> PrescanAnalysisResult {
+        let rows = source.rows
+        let cols = source.cols
+        emit("Framing", 0.65)
+        let (starts, length, _) = Strips.frameStrips(source: source, strips: strips, positive: !film.isNegative, format: format)
+        let boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
+        let dminVals = dmin(source)
+        let rowsPerMm = Double(Framing.geometry(width: cols, format: .full).length) / 36.0
+        let leaderVals = (film.isNegative ? boxes.first?[0] : nil).flatMap {
+            filmBase(source, firstFrame: $0, rowsPerMm: rowsPerMm)
+        }
+
+        if cancel?.value == true { throw PakonImageError.cancelled }
+        emit("Rendering preview strip", 0.85)
+        let previewScale = previewStripScale(rows: rows, cols: cols)
+        let rowPairs = boxes.map { ($0[0], $0[2]) }
+        let redScale = (film == .c41) ? measureRollRedDensityScale(source, frameRows: rowPairs) : 1.0
+        let (previewRows, previewCols): (Int, Int) = try {
+            let previewRGB: ImageU8 = try {
+                let small = source.downsampleBoxAvg(step: previewScale)
+                return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
+            }()
+            let dims = (previewRGB.rows, previewRGB.cols)
+            try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
+            return dims
+        }()
+
+        return PrescanAnalysisResult(
+            rows: rows,
+            cols: cols,
+            boxes: boxes,
+            dmin: dminVals,
+            leader: leaderVals,
+            previewScale: previewScale,
+            previewRows: previewRows,
+            previewCols: previewCols
+        )
+    }
+
     private static func streamRepackedRibbon(
         rgb: ImageU16,
         ir: PlaneU16?,
@@ -609,56 +542,27 @@ public enum RollEngine {
         irNoiseFile: URL?
     ) throws {
         let cols = rgb.cols
-        let writeGroup = DispatchGroup()
-        let writeQueue = DispatchQueue.global(qos: .userInitiated)
-        let writeLock = NSLock()
-        var writeError: Error?
-        func recordWriteError(_ err: Error) {
-            writeLock.lock()
-            if writeError == nil { writeError = err }
-            writeLock.unlock()
+        let writeTask = PrescanWriteTask()
+        writeTask.run {
+            try Npy.writeRows3(ribbonFile, rgb, ranges: ranges)
         }
-
-        writeGroup.enter()
-        writeQueue.async {
-            defer { writeGroup.leave() }
-            do {
-                try Npy.writeRows3(ribbonFile, rgb, ranges: ranges)
-            } catch {
-                recordWriteError(error)
-            }
-        }
-
         if let ir = ir, let fj = flat, let irF = irFile, let noiseF = irNoiseFile {
-            writeGroup.enter()
-            writeQueue.async {
-                defer { writeGroup.leave() }
-                do {
-                    try Npy.writeRows2(irF, ir, ranges: ranges)
-                    try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
-                } catch {
-                    recordWriteError(error)
-                }
+            writeTask.run {
+                try Npy.writeRows2(irF, ir, ranges: ranges)
+                try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
             }
         }
-
-        writeGroup.wait()
-        if let err = writeError { throw err }
+        try writeTask.waitAndThrow()
     }
 
     public static func rerenderPreviewStrip(env: RollEnv, meta: RollMeta, film: FilmKind) throws -> URL {
-        let mapped = try Npy.mapRead(meta.ribbon)
-        guard mapped.shape.count == 3 else {
-            throw PakonImageError.message("\(meta.ribbon.path): expected 3D shape, got \(mapped.shape)")
-        }
-        let rows = mapped.shape[0]
-        let cols = mapped.shape[1]
-        let previewScale = previewStripScale(rows: rows, cols: cols)
-        let dminVals: [Float] = meta.dmin.count == 3 ? meta.dmin.map(Float.init) : dmin(mapped: mapped)
+        let mapped = try MappedRibbonU16(try Npy.mapRead(meta.ribbon))
+        let previewScale = previewStripScale(rows: mapped.rows, cols: mapped.cols)
+        let dminVals: [Float] = meta.dmin.count == 3 ? meta.dmin.map(Float.init) : dmin(mapped)
         let rowPairs = meta.boxes.compactMap { $0.count >= 3 ? ($0[0], $0[2]) : nil }
-        let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
+        let redScale = (film == .c41) ? measureRollRedDensityScale(mapped, frameRows: rowPairs) : 1.0
         let previewRGB: ImageU8 = try {
-            let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
+            let small = mapped.downsampleBoxAvg(step: previewScale)
             return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
         }()
         try Output.writeJpeg(url: meta.preview, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
@@ -691,20 +595,13 @@ public enum RollEngine {
         let ribOpts = RibbonOptions(layout: env.rowLayout, eepromDir: env.eepromDir, noFlat: env.noFlat)
         let hasStripsSidecar = Sidecar.get(rawURL, section: .strips) != nil
 
-        let rows: Int
-        let cols: Int
         let hasIr: Bool
         var irFile: URL?
         var irNoiseFile: URL?
         let strips: [StripInfo]
-        let boxes: [[Int]]
-        let dminVals: [Float]
-        let previewScale: Int
-        let previewRows: Int
-        let previewCols: Int
         let moved: Bool
-        let leaderVals: [Double]?
         let dutyRatioVals: [Double]?
+        let materialization: PrescanMaterialization
 
         if !hasStripsSidecar {
             let streamed = try RibbonBuilder.streamBuild(
@@ -720,8 +617,6 @@ public enum RollEngine {
             }
             if cancel?.value == true { throw PakonImageError.cancelled }
 
-            rows = streamed.rows
-            cols = streamed.cols
             hasIr = allowIR && streamed.hasIR
             if hasIr {
                 irFile = irCandidate
@@ -733,31 +628,7 @@ public enum RollEngine {
             strips = []
             moved = false
             dutyRatioVals = computeDutyRatio(flat: streamed.flat)
-
-            let mapped = try Npy.mapRead(ribbonFile)
-            emit("Framing", 0.65)
-            let (starts, length, _) = Strips.frameStrips(mapped: mapped, strips: strips, positive: !film.isNegative, format: format)
-            boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
-            dminVals = dmin(mapped: mapped)
-            let rowsPerMm = Double(Framing.geometry(width: cols, format: .full).length) / 36.0
-            leaderVals = (film.isNegative ? boxes.first?[0] : nil).flatMap {
-                filmBase(mapped: mapped, firstFrame: $0, rowsPerMm: rowsPerMm)
-            }
-
-            if cancel?.value == true { throw PakonImageError.cancelled }
-            emit("Rendering preview strip", 0.85)
-            previewScale = previewStripScale(rows: rows, cols: cols)
-            let rowPairs = boxes.map { ($0[0], $0[2]) }
-            let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
-            (previewRows, previewCols) = try {
-                let previewRGB: ImageU8 = try {
-                    let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
-                    return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
-                }()
-                let dims = (previewRGB.rows, previewRGB.cols)
-                try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
-                return dims
-            }()
+            materialization = .mapped(try MappedRibbonU16(try Npy.mapRead(ribbonFile)))
         } else {
             var rib = try RibbonBuilder.build(rawURL: rawURL, options: ribOpts, cancel: cancel) { step, frac in
                 emit(step, 0.55 * frac)
@@ -765,7 +636,7 @@ public enum RollEngine {
             if cancel?.value == true { throw PakonImageError.cancelled }
 
             let plan = Strips.planForRaw(rawURL, rows: rib.rgb.rows, rowSamples: rib.info.layout.rowSamples)
-            cols = rib.rgb.cols
+            let cols = rib.rgb.cols
             hasIr = allowIR && (rib.ir != nil && rib.flat != nil)
             moved = plan?.moved != nil
             dutyRatioVals = computeDutyRatio(flat: rib.flat)
@@ -780,7 +651,6 @@ public enum RollEngine {
 
             if let pl = plan, pl.repacked {
                 strips = pl.strips
-                rows = pl.ranges.reduce(0) { $0 + max(0, min($1.upperBound, rib.rgb.rows) - max($1.lowerBound, 0)) }
                 try streamRepackedRibbon(
                     rgb: rib.rgb,
                     ir: hasIr ? rib.ir : nil,
@@ -793,103 +663,57 @@ public enum RollEngine {
                 // Free full raw buffers before memory-mapping the packed ribbon.
                 rib.rgb = ImageU16(rows: 0, cols: 0, channels: 3)
                 rib.ir = nil
-
-                let mapped = try Npy.mapRead(ribbonFile)
-                emit("Framing", 0.65)
-                let (starts, length, _) = Strips.frameStrips(mapped: mapped, strips: strips, positive: !film.isNegative, format: format)
-                boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
-                dminVals = dmin(mapped: mapped)
-                let rowsPerMm = Double(Framing.geometry(width: cols, format: .full).length) / 36.0
-                leaderVals = (film.isNegative ? boxes.first?[0] : nil).flatMap {
-                    filmBase(mapped: mapped, firstFrame: $0, rowsPerMm: rowsPerMm)
-                }
-
-                if cancel?.value == true { throw PakonImageError.cancelled }
-                emit("Rendering preview strip", 0.85)
-                previewScale = previewStripScale(rows: rows, cols: cols)
-                let rowPairs = boxes.map { ($0[0], $0[2]) }
-                let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
-                (previewRows, previewCols) = try {
-                    let previewRGB: ImageU8 = try {
-                        let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
-                        return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
-                    }()
-                    let dims = (previewRGB.rows, previewRGB.cols)
-                    try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
-                    return dims
-                }()
+                materialization = .mapped(try MappedRibbonU16(try Npy.mapRead(ribbonFile)))
             } else {
                 strips = plan?.strips ?? []
-                rows = rib.rgb.rows
                 let rgbSnapshot = rib.rgb
                 let irSnapshot = hasIr ? rib.ir : nil
                 let flatSnapshot = rib.flat
+                let capturedIrFile = irFile
+                let capturedNoiseFile = irNoiseFile
 
-                // Write ribbon.npy and ir_ribbon.npy concurrently in the background while framing, dmin, and preview.jpg run.
-                let writeGroup = DispatchGroup()
-                let writeQueue = DispatchQueue.global(qos: .userInitiated)
-                let writeLock = NSLock()
-                var writeError: Error?
-                func recordWriteError(_ err: Error) {
-                    writeLock.lock()
-                    if writeError == nil { writeError = err }
-                    writeLock.unlock()
+                // Write ribbon.npy and ir_ribbon.npy concurrently while framing, dmin, and preview.jpg run.
+                let writeTask = PrescanWriteTask()
+                writeTask.run {
+                    try Npy.writeImageU16(ribbonFile, rgbSnapshot)
                 }
-
-                writeGroup.enter()
-                writeQueue.async {
-                    defer { writeGroup.leave() }
-                    do {
-                        try Npy.writeImageU16(ribbonFile, rgbSnapshot)
-                    } catch {
-                        recordWriteError(error)
+                if let ir = irSnapshot, let fj = flatSnapshot, let irF = capturedIrFile, let noiseF = capturedNoiseFile {
+                    writeTask.run {
+                        try Npy.writePlaneU16(irF, ir)
+                        try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
                     }
                 }
-
-                if let ir = irSnapshot, let fj = flatSnapshot, let irF = irFile, let noiseF = irNoiseFile {
-                    writeGroup.enter()
-                    writeQueue.async {
-                        defer { writeGroup.leave() }
-                        do {
-                            try Npy.writePlaneU16(irF, ir)
-                            try Npy.writeF32(noiseF, ICE.irNoiseFactor(flat: fj, width: cols))
-                        } catch {
-                            recordWriteError(error)
-                        }
-                    }
-                }
-                var waitedWrite = false
-                defer { if !waitedWrite { writeGroup.wait() } }
-
-                emit("Framing", 0.65)
-                let (starts, length, _) = Strips.frameStrips(rgb: rgbSnapshot, strips: strips, positive: !film.isNegative, format: format)
-                boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
-                dminVals = BalanceEngine.dmin(rgb: rgbSnapshot)
-                let rowsPerMm = Double(Framing.geometry(width: cols, format: .full).length) / 36.0
-                leaderVals = (film.isNegative ? boxes.first?[0] : nil).flatMap {
-                    filmBase(rgb: rgbSnapshot, firstFrame: $0, rowsPerMm: rowsPerMm)
-                }
-
-                if cancel?.value == true { throw PakonImageError.cancelled }
-                emit("Rendering preview strip", 0.85)
-                previewScale = previewStripScale(rows: rows, cols: cols)
-                let rowPairs = boxes.map { ($0[0], $0[2]) }
-                let redScale = (film == .c41) ? measureRollRedDensityScale(rgb: rgbSnapshot, frameRows: rowPairs) : 1.0
-                (previewRows, previewCols) = try {
-                    let previewRGB: ImageU8 = try {
-                        let small = downsampleBoxAvg(rgbSnapshot, step: previewScale)
-                        return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
-                    }()
-                    let dims = (previewRGB.rows, previewRGB.cols)
-                    try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
-                    return dims
-                }()
-
-                emit("Saving ribbon", 0.95)
-                writeGroup.wait()
-                waitedWrite = true
-                if let err = writeError { throw err }
+                materialization = .inMemory(rgbSnapshot, writeTask: writeTask)
             }
+        }
+
+        let analysis: PrescanAnalysisResult
+        switch materialization {
+        case .mapped(let src):
+            analysis = try analyzeAndRenderPreview(
+                source: src,
+                env: env,
+                film: film,
+                format: format,
+                strips: strips,
+                previewURL: previewURL,
+                cancel: cancel,
+                emit: emit
+            )
+        case .inMemory(let rgbSnapshot, let writeTask):
+            defer { writeTask.waitIgnoringError() }
+            analysis = try analyzeAndRenderPreview(
+                source: rgbSnapshot,
+                env: env,
+                film: film,
+                format: format,
+                strips: strips,
+                previewURL: previewURL,
+                cancel: cancel,
+                emit: emit
+            )
+            emit("Saving ribbon", 0.95)
+            try writeTask.waitAndThrow()
         }
 
         let prodTable = ProdTable.read(url: ProdTable.path(repoRoot: env.repoRoot))
@@ -901,14 +725,14 @@ public enum RollEngine {
             irRibbon: irFile,
             irNoise: irNoiseFile,
             ir: hasIr,
-            rows: rows,
-            cols: cols,
-            previewScale: previewScale,
-            previewRows: previewRows,
-            previewCols: previewCols,
-            dmin: dminVals.map(Double.init),
+            rows: analysis.rows,
+            cols: analysis.cols,
+            previewScale: analysis.previewScale,
+            previewRows: analysis.previewRows,
+            previewCols: analysis.previewCols,
+            dmin: analysis.dmin.map(Double.init),
             strips: strips,
-            boxes: boxes,
+            boxes: analysis.boxes,
             moved: moved,
             oem: env.eepromDir != nil,
             oemNote: env.eepromDir == nil ? "No EEPROM archive found" : nil,
@@ -916,7 +740,7 @@ public enum RollEngine {
             engines: engines(env: env, film: film),
             baseK: 1,
             preview: previewURL,
-            leader: leaderVals,
+            leader: analysis.leader,
             dutyRatio: dutyRatioVals
         )
     }
@@ -942,24 +766,15 @@ public enum RollEngine {
 
     /// Ports `sba::film_base`: per-channel 99.9th percentile over central 3/4 width of clear
     /// film between film arrival (first row below 90% of open gate) and `firstFrame`.
-    public static func filmBase(
-        mapped: NpyArray,
+    public static func filmBase<S: RibbonU16Source>(
+        _ source: S,
         firstFrame: Int,
         rowsPerMm: Double,
         marginMm: Double = 1.0,
         minMm: Double = 2.0
     ) -> [Double]? {
-        guard mapped.descr == "<u2" || mapped.descr == "|u2", mapped.shape.count == 3 else {
-            return nil
-        }
-        let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
-        guard rows > 0, cols > 0, chs == 3 else { return nil }
-        let (rc, ov1) = rows.multipliedReportingOverflow(by: cols)
-        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
-        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
-        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else {
-            return nil
-        }
+        let rows = source.rows, cols = source.cols
+        guard rows > 0, cols > 0, source.channels == 3 else { return nil }
         let c0 = cols / 8
         let c1 = cols - cols / 8
         let ff = min(max(firstFrame, 0), rows)
@@ -967,16 +782,15 @@ public enum RollEngine {
 
         let rowStrideBytes = cols * 6
         let spanCols = c1 - c0
-        return mapped.data.withUnsafeBytes { raw -> [Double]? in
-            guard let rawBase = raw.baseAddress else { return nil }
-            let srcBase = rawBase.advanced(by: mapped.payloadOffset)
+        return source.withU16PayloadBytes { raw -> [Double]? in
+            guard let srcBase = raw.baseAddress, raw.count >= rows * rowStrideBytes else { return nil }
 
             @inline(__always) func rowMean(_ r: Int) -> Float {
                 let rowPtr = srcBase.advanced(by: r * rowStrideBytes)
                 var sum = 0.0
                 var byteOff = c0 * 6 + 2 // channel 1 (green)
                 for _ in 0..<spanCols {
-                    sum += Double(rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self).littleEndian)
+                    sum += Double(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)))
                     byteOff &+= 6
                 }
                 return Float(sum / Double(spanCols))
@@ -1021,9 +835,9 @@ public enum RollEngine {
                             let rowPtr = srcBase.advanced(by: r * rowStrideBytes)
                             var byteOff = c0 * 6
                             for _ in 0..<spanCols {
-                                let v0 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self).littleEndian)
-                                let v1 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self).littleEndian)
-                                let v2 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self).littleEndian)
+                                let v0 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)))
+                                let v1 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self)))
+                                let v2 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self)))
                                 p0[v0] &+= 1
                                 p1[v1] &+= 1
                                 p2[v2] &+= 1
@@ -1042,273 +856,43 @@ public enum RollEngine {
     }
 
     public static func filmBase(
+        mapped: NpyArray,
+        firstFrame: Int,
+        rowsPerMm: Double,
+        marginMm: Double = 1.0,
+        minMm: Double = 2.0
+    ) -> [Double]? {
+        guard let src = try? MappedRibbonU16(mapped) else { return nil }
+        return filmBase(src, firstFrame: firstFrame, rowsPerMm: rowsPerMm, marginMm: marginMm, minMm: minMm)
+    }
+
+    public static func filmBase(
         rgb: ImageU16,
         firstFrame: Int,
         rowsPerMm: Double,
         marginMm: Double = 1.0,
         minMm: Double = 2.0
     ) -> [Double]? {
-        let rows = rgb.rows, cols = rgb.cols, chs = rgb.channels
-        guard rows > 0, cols > 0, chs == 3, rgb.data.count >= rows * cols * 3 else { return nil }
-        let c0 = cols / 8
-        let c1 = cols - cols / 8
-        let ff = min(max(firstFrame, 0), rows)
-        guard ff > 0, c0 < c1 else { return nil }
-
-        let rowStride = cols * 3
-        let spanCols = c1 - c0
-        return rgb.data.withUnsafeBufferPointer { buf -> [Double]? in
-            guard let src = buf.baseAddress else { return nil }
-
-            @inline(__always) func rowMean(_ r: Int) -> Float {
-                let rowOff = r * rowStride
-                var sum = 0.0
-                var idx = rowOff + c0 * 3 + 1
-                for _ in 0..<spanCols {
-                    sum += Double(src[idx])
-                    idx &+= 3
-                }
-                return Float(sum / Double(spanCols))
-            }
-
-            let k = min(ff, max(1, Int(2.0 * rowsPerMm)))
-            var head = [Float]()
-            head.reserveCapacity(k)
-            var gate = -Float.infinity
-            for r in 0..<k {
-                let m = rowMean(r)
-                gate = max(gate, m)
-                head.append(m)
-            }
-            let thr = Float(0.9 * Double(gate))
-            var firstOpt = head.firstIndex(where: { $0 < thr })
-            if firstOpt == nil {
-                for r in k..<ff {
-                    if rowMean(r) < thr {
-                        firstOpt = r
-                        break
-                    }
-                }
-            }
-            guard let first = firstOpt else { return nil }
-            let margin = Int(marginMm * rowsPerMm)
-            let r0 = first + margin
-            let r1 = firstFrame - margin
-            guard r0 >= 0, r1 <= rows, r1 > r0, Double(r1 - r0) >= minMm * rowsPerMm else { return nil }
-
-            let total = (r1 - r0) * spanCols
-            var h0 = [UInt32](repeating: 0, count: 65536)
-            var h1 = [UInt32](repeating: 0, count: 65536)
-            var h2 = [UInt32](repeating: 0, count: 65536)
-            return h0.withUnsafeMutableBufferPointer { b0 in
-                h1.withUnsafeMutableBufferPointer { b1 in
-                    h2.withUnsafeMutableBufferPointer { b2 in
-                        let p0 = b0.baseAddress!
-                        let p1 = b1.baseAddress!
-                        let p2 = b2.baseAddress!
-                        for r in r0..<r1 {
-                            var idx = r * rowStride + c0 * 3
-                            for _ in 0..<spanCols {
-                                p0[Int(src[idx])] &+= 1
-                                p1[Int(src[idx + 1])] &+= 1
-                                p2[Int(src[idx + 2])] &+= 1
-                                idx &+= 3
-                            }
-                        }
-                        return [
-                            Double(histogramPercentile(p0, limit: 65536, count: total, pct: 99.9)),
-                            Double(histogramPercentile(p1, limit: 65536, count: total, pct: 99.9)),
-                            Double(histogramPercentile(p2, limit: 65536, count: total, pct: 99.9))
-                        ]
-                    }
-                }
-            }
-        }
+        filmBase(rgb, firstFrame: firstFrame, rowsPerMm: rowsPerMm, marginMm: marginMm, minMm: minMm)
     }
 
     public static func autoframe(ribbonURL: URL, film: FilmKind, format: FrameFormat, strips: [StripInfo]) throws -> AutoframeResult {
-        let mapped = try Npy.mapRead(ribbonURL)
-        guard mapped.shape.count == 3 else {
-            throw PakonImageError.message("\(ribbonURL.path): expected 3D shape, got \(mapped.shape)")
-        }
-        let rows = mapped.shape[0]
-        let cols = mapped.shape[1]
-        let (starts, length, pitch) = Strips.frameStrips(mapped: mapped, strips: strips, positive: !film.isNegative, format: format)
-        let boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
+        let mapped = try MappedRibbonU16(try Npy.mapRead(ribbonURL))
+        let (starts, length, pitch) = Strips.frameStrips(source: mapped, strips: strips, positive: !film.isNegative, format: format)
+        let boxes = starts.map { [$0, 0, min($0 + length, mapped.rows), mapped.cols] }
         return AutoframeResult(boxes: boxes, length: length, pitch: pitch)
     }
 
-    public static func measureInterframeDmin(rgb: ImageU16, frameRows: [(Int, Int)]) -> [Double]? {
-        let rows = rgb.rows, cols = rgb.cols
-        guard frameRows.count >= 2, cols >= 10 else { return nil }
+    public static func measureInterframeDmin<S: RibbonU16Source>(_ source: S, frameRows: [(Int, Int)]) -> [Double]? {
+        let rows = source.rows, cols = source.cols
+        guard rows > 0, cols >= 10, source.channels == 3, frameRows.count >= 2 else { return nil }
         let sorted = frameRows.sorted { $0.0 < $1.0 }
         let c0 = cols / 5
         let c1 = max(c0 + 1, cols - c0)
+        let rowStrideBytes = cols * 6
         var perGap: [[Float]] = [[], [], []]
-        for idx in 0..<(sorted.count - 1) {
-            let gapStart = sorted[idx].1
-            let gapEnd = sorted[idx + 1].0
-            if gapEnd < gapStart + 6 { continue }
-            let trim = max((gapEnd - gapStart) / 5, 1)
-            let r0 = max(0, gapStart + trim)
-            let r1 = min(rows, gapEnd - trim)
-            if r1 <= r0 { continue }
-            var ch: [[Float]] = [[], [], []]
-            for r in r0..<r1 {
-                var x = c0
-                while x < c1 {
-                    for c in 0..<3 {
-                        let v = Float(rgb[r, x, c])
-                        if v > 4000.0 && v < 63000.0 { ch[c].append(v) }
-                    }
-                    x += 4
-                }
-            }
-            if ch.allSatisfy({ !$0.isEmpty }) {
-                for c in 0..<3 { perGap[c].append(Stats.median(&ch[c])) }
-            }
-        }
-        if perGap[0].isEmpty { return nil }
-        return (0..<3).map { Double(Stats.median(&perGap[$0])) }
-    }
-
-    private static func resolveRedDensityScale(medR: Double, medRef: Double) -> Double {
-        let triggerRedSpanRatio = 0.72
-        let targetRedSpanRatio = 0.90
-        let maxRedDensityScale = 1.65
-        guard medRef > 0.0, medR > 0.0 else { return 1.0 }
-        let ratio = medR / medRef
-        // Only boost red density when severe compression is detected so normal
-        // blue-heavy or lower-cyan-gamma rolls aren't quadratically distorted.
-        guard ratio < triggerRedSpanRatio else { return 1.0 }
-        return min(max(targetRedSpanRatio / ratio, 1.0), maxRedDensityScale)
-    }
-
-    public static func measureRollRedDensityScale(rgb: ImageU16, frameRows: [(Int, Int)]) -> Double {
-        let minRefSpan = 0.15
-        let minRedSpan = 0.05
-        let rows = rgb.rows, cols = rgb.cols
-        if frameRows.isEmpty || cols < 10 { return 1.0 }
-        let c0 = cols / 10, c1 = max(c0 + 1, cols - c0)
-        let stepC = max((c1 - c0) / 64, 1)
-        var spansR: [Float] = []
-        var spansRef: [Float] = []
-
-        for (rawA, rawB) in frameRows {
-            let a = max(0, min(rawA, rows)), b = max(a, min(rawB, rows))
-            if b <= a + 10 { continue }
-            let h = b - a
-            let r0 = a + h / 10, r1 = max(r0 + 1, b - h / 10)
-            let stepR = max((r1 - r0) / 64, 1)
-            var ch: [[Float]] = [[], [], []]
-            var r = r0
-            while r < r1 {
-                var x = c0
-                while x < c1 {
-                    let p0 = rgb[r, x, 0], p1 = rgb[r, x, 1], p2 = rgb[r, x, 2]
-                    if p0 < 63000 && p1 < 63000 && p2 < 63000 {
-                        ch[0].append(max(Float(p0) - rawBlack, 1.0))
-                        ch[1].append(max(Float(p1) - rawBlack, 1.0))
-                        ch[2].append(max(Float(p2) - rawBlack, 1.0))
-                    }
-                    x += stepC
-                }
-                r += stepR
-            }
-            let n = ch[0].count
-            if n < 16 { continue }
-            let loIdx = (n * 2) / 100
-            let hiIdx = ((n - 1) * 98) / 100
-            var span = [0.0, 0.0, 0.0]
-            for c in 0..<3 {
-                let lo = Double(Stats.kth(&ch[c], loIdx))
-                let hi = Double(Stats.kth(&ch[c], hiIdx))
-                span[c] = max(0.0, log10(max(hi, 1.0) / max(lo, 1.0)))
-            }
-            let refSpan = 0.5 * (span[1] + span[2])
-            if refSpan >= minRefSpan && span[0] >= minRedSpan {
-                spansR.append(Float(span[0]))
-                spansRef.append(Float(refSpan))
-            }
-        }
-        if spansR.isEmpty { return 1.0 }
-        let medR = Double(Stats.median(&spansR))
-        let medRef = Double(Stats.median(&spansRef))
-        return resolveRedDensityScale(medR: medR, medRef: medRef)
-    }
-
-    internal static func scaleNegMatrixRed(_ matrix: Matrix3x10, scale rs: Double) -> Matrix3x10 {
-        if rs == 1.0 { return matrix }
-        let rs2 = rs * rs
-        return matrix.map { row in
-            guard row.count >= 8 else { return row }
-            var r = row
-            r[0] = Float(Double(r[0]) * rs)
-            r[3] = Float(Double(r[3]) * rs2)
-            r[6] = Float(Double(r[6]) * rs)
-            r[7] = Float(Double(r[7]) * rs)
-            return r
-        }
-    }
-
-    public static func extractCleanedCrop(
-        ribbonArr: NpyArray,
-        irArr: NpyArray?,
-        irNoise: [Float],
-        dpi: UInt32,
-        crop: FrameCrop,
-        useICE: Bool,
-        preferGPU: Bool = true
-    ) throws -> ImageU16 {
-        let part = try ribbonArr.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
-        if useICE, let irArr = irArr {
-            let irPart = try irArr.readCropPlaneU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
-            let xc0 = max(0, crop.c0)
-            let nLo = min(xc0, irNoise.count)
-            let nHi = min(irNoise.count, xc0 + irPart.cols)
-            let noiseSlice = Array(irNoise[nLo..<nHi])
-            let (cleaned, _) = ICE.cleanFrame(raw: part, ir: irPart, irNoise: noiseSlice, dpi: dpi, preferGPU: preferGPU, needMask: false)
-            return cleaned
-        }
-        return part
-    }
-
-    public static func extractCleanedCrop(
-        ribbonURL: URL,
-        irURL: URL?,
-        irNoise: [Float],
-        dpi: UInt32,
-        crop: FrameCrop,
-        useICE: Bool,
-        preferGPU: Bool = true
-    ) throws -> ImageU16 {
-        let ribbonArr = try Npy.mapRead(ribbonURL)
-        let irArr: NpyArray? = useICE ? try irURL.map { try Npy.mapRead($0) } : nil
-        return try extractCleanedCrop(
-            ribbonArr: ribbonArr,
-            irArr: irArr,
-            irNoise: irNoise,
-            dpi: dpi,
-            crop: crop,
-            useICE: useICE,
-            preferGPU: preferGPU
-        )
-    }
-
-    public static func measureInterframeDmin(mapped: NpyArray, frameRows: [(Int, Int)]) -> [Double]? {
-        guard mapped.shape.count == 3, mapped.descr == "<u2" || mapped.descr == "|u2" else { return nil }
-        let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
-        guard rows > 0, cols >= 10, chs == 3, frameRows.count >= 2 else { return nil }
-        let (rc, ov1) = rows.multipliedReportingOverflow(by: cols)
-        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
-        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
-        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else { return nil }
-        let sorted = frameRows.sorted { $0.0 < $1.0 }
-        let c0 = cols / 5
-        let c1 = max(c0 + 1, cols - c0)
-        var perGap: [[Float]] = [[], [], []]
-        mapped.data.withUnsafeBytes { raw in
-            let src = raw.baseAddress!.advanced(by: mapped.payloadOffset).assumingMemoryBound(to: UInt16.self)
+        source.withU16PayloadBytes { raw in
+            guard let srcBase = raw.baseAddress, raw.count >= rows * rowStrideBytes else { return }
             for idx in 0..<(sorted.count - 1) {
                 let gapStart = sorted[idx].1
                 let gapEnd = sorted[idx + 1].0
@@ -1319,12 +903,12 @@ public enum RollEngine {
                 if r1 <= r0 { continue }
                 var ch: [[Float]] = [[], [], []]
                 for r in r0..<r1 {
-                    let rowOff = r * cols * 3
+                    let rowPtr = srcBase.advanced(by: r * rowStrideBytes)
                     var x = c0
                     while x < c1 {
-                        let p = rowOff + x * 3
+                        let p = x * 6
                         for c in 0..<3 {
-                            let v = Float(src[p + c])
+                            let v = Float(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: p &+ c &* 2, as: UInt16.self)))
                             if v > 4000.0 && v < 63000.0 { ch[c].append(v) }
                         }
                         x += 4
@@ -1339,23 +923,40 @@ public enum RollEngine {
         return (0..<3).map { Double(Stats.median(&perGap[$0])) }
     }
 
-    public static func measureRollRedDensityScale(mapped: NpyArray, frameRows: [(Int, Int)]) -> Double {
-        guard mapped.shape.count == 3, mapped.descr == "<u2" || mapped.descr == "|u2" else { return 1.0 }
-        let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
-        guard rows > 0, cols >= 10, chs == 3, !frameRows.isEmpty else { return 1.0 }
-        let (rc, ov1) = rows.multipliedReportingOverflow(by: cols)
-        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
-        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
-        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else { return 1.0 }
+    public static func measureInterframeDmin(rgb: ImageU16, frameRows: [(Int, Int)]) -> [Double]? {
+        measureInterframeDmin(rgb, frameRows: frameRows)
+    }
+
+    public static func measureInterframeDmin(mapped: NpyArray, frameRows: [(Int, Int)]) -> [Double]? {
+        guard let src = try? MappedRibbonU16(mapped) else { return nil }
+        return measureInterframeDmin(src, frameRows: frameRows)
+    }
+
+    private static func resolveRedDensityScale(medR: Double, medRef: Double) -> Double {
+        let triggerRedSpanRatio = 0.72
+        let targetRedSpanRatio = 0.90
+        let maxRedDensityScale = 1.65
+        guard medRef > 0.0, medR > 0.0 else { return 1.0 }
+        let ratio = medR / medRef
+        // Only boost red density when severe compression is detected so normal
+        // blue-heavy or lower-cyan-gamma rolls aren't quadratically distorted.
+        guard ratio < triggerRedSpanRatio else { return 1.0 }
+        return min(max(targetRedSpanRatio / ratio, 1.0), maxRedDensityScale)
+    }
+
+    public static func measureRollRedDensityScale<S: RibbonU16Source>(_ source: S, frameRows: [(Int, Int)]) -> Double {
+        let rows = source.rows, cols = source.cols
+        guard rows > 0, cols >= 10, source.channels == 3, !frameRows.isEmpty else { return 1.0 }
         let minRefSpan = 0.15
         let minRedSpan = 0.05
         let c0 = cols / 10, c1 = max(c0 + 1, cols - c0)
         let stepC = max((c1 - c0) / 64, 1)
+        let rowStrideBytes = cols * 6
         var spansR: [Float] = []
         var spansRef: [Float] = []
 
-        mapped.data.withUnsafeBytes { raw in
-            let src = raw.baseAddress!.advanced(by: mapped.payloadOffset).assumingMemoryBound(to: UInt16.self)
+        source.withU16PayloadBytes { raw in
+            guard let srcBase = raw.baseAddress, raw.count >= rows * rowStrideBytes else { return }
             for (rawA, rawB) in frameRows {
                 let a = max(0, min(rawA, rows)), b = max(a, min(rawB, rows))
                 if b <= a + 10 { continue }
@@ -1365,11 +966,13 @@ public enum RollEngine {
                 var ch: [[Float]] = [[], [], []]
                 var r = r0
                 while r < r1 {
-                    let rowOff = r * cols * 3
+                    let rowPtr = srcBase.advanced(by: r * rowStrideBytes)
                     var x = c0
                     while x < c1 {
-                        let p = rowOff + x * 3
-                        let p0 = src[p], p1 = src[p + 1], p2 = src[p + 2]
+                        let p = x * 6
+                        let p0 = UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: p, as: UInt16.self))
+                        let p1 = UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: p &+ 2, as: UInt16.self))
+                        let p2 = UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: p &+ 4, as: UInt16.self))
                         if p0 < 63000 && p1 < 63000 && p2 < 63000 {
                             ch[0].append(max(Float(p0) - rawBlack, 1.0))
                             ch[1].append(max(Float(p1) - rawBlack, 1.0))
@@ -1400,6 +1003,84 @@ public enum RollEngine {
         let medR = Double(Stats.median(&spansR))
         let medRef = Double(Stats.median(&spansRef))
         return resolveRedDensityScale(medR: medR, medRef: medRef)
+    }
+
+    public static func measureRollRedDensityScale(rgb: ImageU16, frameRows: [(Int, Int)]) -> Double {
+        measureRollRedDensityScale(rgb, frameRows: frameRows)
+    }
+
+    public static func measureRollRedDensityScale(mapped: NpyArray, frameRows: [(Int, Int)]) -> Double {
+        guard let src = try? MappedRibbonU16(mapped) else { return 1.0 }
+        return measureRollRedDensityScale(src, frameRows: frameRows)
+    }
+
+    internal static func scaleNegMatrixRed(_ matrix: Matrix3x10, scale rs: Double) -> Matrix3x10 {
+        if rs == 1.0 { return matrix }
+        let rs2 = rs * rs
+        return matrix.map { row in
+            guard row.count >= 8 else { return row }
+            var r = row
+            r[0] = Float(Double(r[0]) * rs)
+            r[3] = Float(Double(r[3]) * rs2)
+            r[6] = Float(Double(r[6]) * rs)
+            r[7] = Float(Double(r[7]) * rs)
+            return r
+        }
+    }
+
+    public static func extractCleanedCrop(
+        ribbonArr: NpyArray,
+        irArr: NpyArray?,
+        irNoise: [Float],
+        dpi: UInt32,
+        crop: FrameCrop,
+        useICE: Bool,
+        preferGPU: Bool = true,
+        isSlide: Bool = false
+    ) throws -> ImageU16 {
+        let part = try ribbonArr.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
+        if useICE, let irArr = irArr {
+            let irPart = try irArr.readCropPlaneU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
+            let xc0 = max(0, crop.c0)
+            let nLo = min(xc0, irNoise.count)
+            let nHi = min(irNoise.count, xc0 + irPart.cols)
+            let noiseSlice = Array(irNoise[nLo..<nHi])
+            let (cleaned, _) = ICE.cleanFrame(
+                raw: part,
+                ir: irPart,
+                irNoise: noiseSlice,
+                dpi: dpi,
+                preferGPU: preferGPU,
+                needMask: false,
+                isSlide: isSlide
+            )
+            return cleaned
+        }
+        return part
+    }
+
+    public static func extractCleanedCrop(
+        ribbonURL: URL,
+        irURL: URL?,
+        irNoise: [Float],
+        dpi: UInt32,
+        crop: FrameCrop,
+        useICE: Bool,
+        preferGPU: Bool = true,
+        isSlide: Bool = false
+    ) throws -> ImageU16 {
+        let ribbonArr = try Npy.mapRead(ribbonURL)
+        let irArr: NpyArray? = useICE ? try irURL.map { try Npy.mapRead($0) } : nil
+        return try extractCleanedCrop(
+            ribbonArr: ribbonArr,
+            irArr: irArr,
+            irNoise: irNoise,
+            dpi: dpi,
+            crop: crop,
+            useICE: useICE,
+            preferGPU: preferGPU,
+            isSlide: isSlide
+        )
     }
 
     private static func shrinkFramesParallel(
@@ -1488,7 +1169,7 @@ public enum RollEngine {
         progress?("Balancing roll", 0.6)
         let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
         if cancel?.value == true { throw PakonImageError.cancelled }
-        let redScale = (req.film == .c41 && req.engine != .frontier)
+        let redScale = RollRenderer.needsRedDensityScale(engine: req.engine, film: req.film)
             ? measureRollRedDensityScale(mapped: ribArr, frameRows: req.frames.map { ($0.r0, $0.r1) })
             : 1.0
         if cancel?.value == true { throw PakonImageError.cancelled }
@@ -1595,8 +1276,8 @@ public enum RollEngine {
         let needsTurnedRaw = needsRaw || needsNlp || needsRawTiff || needsPlanar
 
         let rowPairs = req.frames.map { ($0.r0, $0.r1) }
-        let isFrontierC41 = (req.engine == .frontier && req.film == .c41)
-        let needsRedScale = req.film == .c41 && !isFrontierC41 && (
+        let wantsRedScaleForEngine = RollRenderer.needsRedDensityScale(engine: req.engine, film: req.film)
+        let needsRedScale = wantsRedScaleForEngine && (
             needsRaw ||
             (needsRendered && existingRenderer == nil) ||
             (!needsRendered && needsNlp && existingRenderer?.oem?.negMatrix == nil)
@@ -1614,9 +1295,9 @@ public enum RollEngine {
                 nlpNegMatrix = existing.oem?.negMatrix
             } else {
                 progress?("Balancing roll", 0.05)
-                let cropsForBalance: [ImageU16] = isFrontierC41
-                    ? []
-                    : try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600, cancel: cancel)
+                let cropsForBalance: [ImageU16] = RollRenderer.needsBalanceCrops(engine: req.engine, film: req.film)
+                    ? try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600, cancel: cancel)
+                    : []
                 let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
                 let r = try RollRenderer(
                     env: env,
@@ -1651,7 +1332,7 @@ public enum RollEngine {
                 rawNegMat = nil
             }
             if let negMat = rawNegMat {
-                nlpNegMatrix = (req.film == .c41 && !isFrontierC41 && redScale > 1.0)
+                nlpNegMatrix = (wantsRedScaleForEngine && redScale > 1.0)
                     ? scaleNegMatrixRed(negMat, scale: redScale)
                     : negMat
             }
@@ -1713,8 +1394,8 @@ public enum RollEngine {
             physicalMemory: Int64(ProcessInfo.processInfo.physicalMemory),
             framePx: maxFramePx
         )
-        if isFrontierC41 {
-            maxWorkers = min(maxWorkers, 3)
+        if let cap = renderer?.maxExportWorkersCap {
+            maxWorkers = min(maxWorkers, cap)
         }
         let suppressNestedParallel = min(total, maxWorkers) > 1
         let sem = DispatchSemaphore(value: maxWorkers)
@@ -1757,7 +1438,8 @@ public enum RollEngine {
                                 dpi: dpi,
                                 crop: crop,
                                 useICE: effectiveUseICE,
-                                preferGPU: env.preferGPU
+                                preferGPU: env.preferGPU,
+                                isSlide: req.film == .slide
                             )
                         }
                     } else {
@@ -1768,25 +1450,20 @@ public enum RollEngine {
                     var tiffURL: URL?
                     var contactThumb: CGImage?
                     if needsRendered, let r = renderer, let full = fullOpt {
-                        let pos16: Picture16
-                        let u8: ImageU8
-                        let alreadyOriented: Bool
-                        if r.usesPreOrientedInput {
-                            let oriented = crop.orient.apply(full, baseK: req.baseK)
-                            (pos16, u8) = try r.renderFrontier(
-                                rollFrameIndex: rollIdx,
-                                orientedPart: oriented,
-                                adj: crop.adj,
-                                needU8: needsU8,
-                                isPreview: false,
-                                frontierSettings: req.frontierSettings
-                            )
-                            alreadyOriented = true
-                        } else {
-                            let renderIdx = (existingRenderer != nil) ? rollIdx : i
-                            (pos16, u8) = try r.render(frameIndex: renderIdx, part: full, adj: crop.adj, film: req.film, needU8: needsU8, filmISO: .explicit(exportFilmISO), printLut: .explicit(req.printLut))
-                            alreadyOriented = false
-                        }
+                        let renderIdx = (existingRenderer != nil) ? rollIdx : i
+                        let (pos16, u8, alreadyOriented) = try r.renderExportFrame(
+                            renderIndex: renderIdx,
+                            rollFrameIndex: rollIdx,
+                            unorientedPart: full,
+                            orient: crop.orient,
+                            baseK: req.baseK,
+                            adj: crop.adj,
+                            film: req.film,
+                            needU8: needsU8,
+                            filmISO: .explicit(exportFilmISO),
+                            printLut: .explicit(req.printLut),
+                            frontierSettings: req.frontierSettings
+                        )
 
                         if needsU8 {
                             let turnedU8 = alreadyOriented ? u8 : crop.orient.applyU8(u8, baseK: req.baseK)

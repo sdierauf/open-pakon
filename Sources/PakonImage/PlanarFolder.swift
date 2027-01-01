@@ -231,30 +231,20 @@ public enum PlanarFolder {
         }
 
         if cancel?.value == true { throw PakonImageError.cancelled }
-        let mapped = try Npy.mapRead(ribbonURL)
-        let dmin = RollEngine.dmin(mapped: mapped)
+        let mapped = try MappedRibbonU16(try Npy.mapRead(ribbonURL))
+        let dmin = RollEngine.dmin(mapped)
         progress?("Building preview", 0.70)
 
         let previewFile = env.tempDir.appendingPathComponent("preview.jpg")
         let previewScale = RollEngine.previewStripScale(rows: totalRows, cols: targetWidth)
         let (previewRows, previewCols): (Int, Int) = try {
-            let previewRGB: ImageU8 = try {
-                let small = try RollEngine.downsampleBoxAvg(mapped: mapped, step: previewScale)
-                if film.isGrey {
-                    let greyLut = Colour.cachedC41Lut
-                    let m = Colour.psi24NegMatrixDefault()
-                    let t = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
-                    return RollEngine.renderPreviewStripRowsInChunks(small) { chunk in
-                        Colour.renderOemScp(rgb: chunk, matrix: m, lut: greyLut, table: t, grey: true, preferGPU: env.preferGPU)
-                    }
-                } else if film == .slide {
-                    return try RollEngine.renderPreviewStripImage(env: env, small: small, dmin: dmin, film: .slide)
-                } else {
-                    let rpd = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
-                    let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
-                    return Fallback.renderJpeg(rgb: inv, rpdTable: rpd)
-                }
-            }()
+            let small = mapped.downsampleBoxAvg(step: previewScale)
+            let previewRGB = try RollEngine.renderPreviewStripImage(
+                env: env,
+                small: small,
+                dmin: dmin,
+                film: film
+            )
             let dims = (previewRGB.rows, previewRGB.cols)
             try Output.writeJpeg(url: previewFile, img: Output.previewStrip(previewRGB), quality: RollEngine.previewStripJpegQuality, film: nil)
             return dims
