@@ -1247,7 +1247,11 @@ public final class RollManager: ObservableObject {
               let src = CGImageSourceCreateWithData(data as CFData, nil) else {
             return nil
         }
-        return CGImageSourceCreateImageAtIndex(src, 0, nil)
+        let opts: [CFString: Any] = [
+            kCGImageSourceShouldCache: true,
+            kCGImageSourceShouldCacheImmediately: true
+        ]
+        return CGImageSourceCreateImageAtIndex(src, 0, opts as CFDictionary)
     }
 
     public func clearLastError() {

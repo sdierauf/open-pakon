@@ -675,6 +675,129 @@ struct UIScreenshotTests {
         #expect(mFrm.width > 0 && mFrm.height > 0 && mFrm.luminanceStdDev > 0.05)
     }
 
+    @Test("StripTileLayout slices wide strips below GPU texture limits and trims leader cleanly")
+    func stripTileLayoutSlicesAndTrimsAccurately() {
+        // Single-tile strip passes through unsplit and bypasses LazyHStack.
+        let narrow = Self.makeGradientCGImage(width: 1200, height: 120, seed: 2)
+        let narrowTiles = StripTileLayout.slice(image: narrow, maxTileWidth: 2048)
+        #expect(narrowTiles.count == 1)
+        #expect(narrowTiles[0].srcX0 == 0 && narrowTiles[0].srcWidth == 1200)
+        let narrowPartition = StripTileLayout.partitionForLazyStrip(visibleTiles: narrowTiles, tileWidth: 2048)
+        #expect(narrowPartition.leadingPartialTile?.srcWidth == 1200)
+        #expect(narrowPartition.lazyTiles.isEmpty)
+
+        let wide = Self.makeGradientCGImage(width: 20_000, height: 120, seed: 3)
+        let tiles = StripTileLayout.slice(image: wide, maxTileWidth: 2048)
+        #expect(tiles.count == 10)
+        var cursor = 0
+        for tile in tiles {
+            #expect(tile.srcX0 == cursor)
+            #expect(tile.srcWidth > 0 && tile.srcWidth <= 2048)
+            #expect(tile.image.width == tile.srcWidth)
+            #expect(tile.image.height == 120)
+            cursor += tile.srcWidth
+        }
+        #expect(cursor == 20_000)
+
+        // Zero and negative trim keep all tiles verbatim.
+        #expect(StripTileLayout.visibleTiles(from: tiles, trimSrcX: 0) == tiles)
+        #expect(StripTileLayout.visibleTiles(from: tiles, trimSrcX: -50) == tiles)
+
+        // Exact tile-boundary trim produces zero partial leading tile.
+        let boundaryTrimmed = StripTileLayout.visibleTiles(from: tiles, trimSrcX: 4096)
+        #expect(boundaryTrimmed.count == 8)
+        #expect(boundaryTrimmed.first?.srcX0 == 4096)
+        let boundaryPartition = StripTileLayout.partitionForLazyStrip(visibleTiles: boundaryTrimmed, tileWidth: 2048)
+        #expect(boundaryPartition.leadingPartialTile == nil)
+        #expect(boundaryPartition.lazyTiles.count == 8)
+
+        // Mid-tile trim splits out the partial leading tile so LazyHStack sees uniform stride.
+        let trimmed = StripTileLayout.visibleTiles(from: tiles, trimSrcX: 3000)
+        #expect(trimmed.count == 9)
+        #expect(trimmed.first?.srcX0 == 3000)
+        #expect(trimmed.first?.srcWidth == 4096 - 3000)
+        #expect(trimmed.first?.image.width == 4096 - 3000)
+        var trimCursor = 3000
+        for tile in trimmed {
+            #expect(tile.srcX0 == trimCursor)
+            #expect(tile.image.width == tile.srcWidth)
+            trimCursor += tile.srcWidth
+        }
+        #expect(trimCursor == 20_000)
+
+        let partition = StripTileLayout.partitionForLazyStrip(visibleTiles: trimmed, tileWidth: 2048)
+        #expect(partition.leadingPartialTile?.srcX0 == 3000)
+        #expect(partition.leadingPartialTile?.srcWidth == 1096)
+        #expect(partition.lazyTiles.count == 8)
+        #expect(partition.lazyTiles.first?.srcX0 == 4096)
+        for tile in partition.lazyTiles.dropLast() {
+            #expect(tile.srcWidth == 2048)
+        }
+
+        // At or past end returns empty cleanly.
+        #expect(StripTileLayout.visibleTiles(from: tiles, trimSrcX: 20_000).isEmpty)
+        #expect(StripTileLayout.visibleTiles(from: tiles, trimSrcX: 25_000).isEmpty)
+    }
+
+    @Test("FramesView renders tiled strip wider than 16384 px cleanly")
+    func renderHighResTiledFramesStrip() async throws {
+        let root = FileManager.default.temporaryDirectory
+            .appendingPathComponent("pakon-tiled-strip-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let paths = AppPaths(
+            appSupportDir: root.appendingPathComponent("appSupport"),
+            logFileURL: root.appendingPathComponent("logs/pakon.log"),
+            defaultWorkDir: root.appendingPathComponent("work"),
+            tempDir: root.appendingPathComponent("tmp"),
+            resourceRoot: root
+        )
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let rawURL = root.appendingPathComponent("work/highres_roll.raw")
+        let highResStrip = Self.makeGradientCGImage(width: 24_000, height: 600, seed: 5)
+        let boxes = (0..<12).map { i -> [Int] in
+            let r0 = 4000 + i * 3200
+            return [r0, 0, r0 + 3000, 2000]
+        }
+        let meta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: true,
+            rows: 48_000,
+            cols: 2000,
+            previewScale: 2,
+            previewRows: 24_000,
+            previewCols: 600,
+            dmin: [1.0, 1.0, 1.0],
+            boxes: boxes,
+            oem: true,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        let frameBoxes = boxes.map { FrameBox(r0: $0[0], c0: $0[1], r1: $0[2], c1: $0[3]) }
+        app.roll.applyMockState(
+            openedURL: rawURL,
+            inferredFilm: .c41,
+            meta: meta,
+            previewStripImage: highResStrip,
+            boxes: frameBoxes,
+            frameEdits: Array(repeating: FrameEdit(), count: boxes.count),
+            adjustImages: [:],
+            exportedFrames: [],
+            exportedOrderDir: nil,
+            contactSheetURL: nil
+        )
+        app.space = .frames
+        let metricsStart = try await Self.renderWindowScreenshot(app: app, outURL: nil)
+        #expect(metricsStart.width > 0 && metricsStart.height > 0)
+        #expect(metricsStart.meanLuminance > 0.25)
+        #expect(metricsStart.luminanceStdDev > 0.05)
+
+        // Jump to the last frame to exercise uniform-stride LazyHStack scroll targeting.
+        app.roll.selectedBoxID = frameBoxes.last?.id
+        let metricsEnd = try await Self.renderWindowScreenshot(app: app, outURL: nil)
+        #expect(metricsEnd.width > 0 && metricsEnd.height > 0)
+        #expect(metricsEnd.meanLuminance > 0.25)
+        #expect(metricsEnd.luminanceStdDev > 0.05)
+    }
+
     @Test("All 6 AppThemes expose palettes matching isDark")
     func paletteMatchesIsDark() {
         for theme in AppTheme.allCases {

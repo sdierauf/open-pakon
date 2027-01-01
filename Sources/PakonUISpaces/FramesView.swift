@@ -28,6 +28,12 @@ final class LocalKeyMonitor {
     }
 }
 
+enum FramesZoom {
+    static let minScale: CGFloat = 0.5
+    static let maxScale: CGFloat = 4.0
+    static let step: CGFloat = 0.25
+}
+
 @MainActor
 final class FramesLocalState: ObservableObject {
     @Published var zoomScale: CGFloat = 1.0
@@ -43,6 +49,36 @@ final class FramesLocalState: ObservableObject {
     var lastNudgeTime: Date? = nil
     var lastNudgeBoxID: UUID? = nil
     var persistDebounceItem: DispatchWorkItem? = nil
+
+    private var cachedStripSource: CGImage? = nil
+    private var cachedStripTiles: [StripTile] = []
+    private var cachedVisibleTrimX: Int? = nil
+    private var cachedVisibleTiles: [StripTile] = []
+
+    func visibleStripTiles(for cg: CGImage, trimSrcX: Int) -> [StripTile] {
+        let clampedTrim = min(max(0, trimSrcX), cg.width)
+        if let src = cachedStripSource, src === cg {
+            if cachedVisibleTrimX == clampedTrim {
+                return cachedVisibleTiles
+            }
+        } else {
+            cachedStripSource = cg
+            cachedStripTiles = StripTileLayout.slice(image: cg)
+            cachedVisibleTrimX = nil
+            cachedVisibleTiles.removeAll(keepingCapacity: false)
+        }
+        let visible = StripTileLayout.visibleTiles(from: cachedStripTiles, trimSrcX: clampedTrim)
+        cachedVisibleTrimX = clampedTrim
+        cachedVisibleTiles = visible
+        return visible
+    }
+
+    func clearStripTileCache() {
+        cachedStripSource = nil
+        cachedStripTiles.removeAll(keepingCapacity: false)
+        cachedVisibleTrimX = nil
+        cachedVisibleTiles.removeAll(keepingCapacity: false)
+    }
 
     func clearPendingNudge() {
         lastNudgeBoxID = nil
@@ -136,9 +172,20 @@ public struct FramesView: View {
         .onAppear {
             installKeyMonitor()
         }
+        .onChange(of: roll.isBusy) { _, busy in
+            if busy {
+                local.clearStripTileCache()
+            }
+        }
+        .onChange(of: roll.previewStripImage.map(ObjectIdentifier.init)) { _, newID in
+            if newID == nil {
+                local.clearStripTileCache()
+            }
+        }
         .onDisappear {
             removeKeyMonitor()
             local.clearPendingNudge()
+            local.clearStripTileCache()
             NSCursor.arrow.set()
             if roll.boxesDirty {
                 roll.persistBoxes()
@@ -189,8 +236,8 @@ public struct FramesView: View {
                 Spacer(minLength: 8)
 
                 HStack(spacing: 4) {
-                    BrutalButton("−", kind: .ghost, disabled: local.zoomScale <= 0.5) {
-                        local.zoomScale = max(0.5, local.zoomScale - 0.25)
+                    BrutalButton("−", kind: .ghost, disabled: local.zoomScale <= FramesZoom.minScale) {
+                        local.zoomScale = max(FramesZoom.minScale, local.zoomScale - FramesZoom.step)
                     }
                     .accessibilityLabel("Zoom out")
                     .help("Zoom Out (−)")
@@ -205,8 +252,8 @@ public struct FramesView: View {
                     .buttonStyle(.plain)
                     .help("Reset zoom to 100% (0)")
                     .accessibilityLabel("Reset zoom to 100 percent")
-                    BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= 2.5) {
-                        local.zoomScale = min(2.5, local.zoomScale + 0.25)
+                    BrutalButton("+", kind: .ghost, disabled: local.zoomScale >= FramesZoom.maxScale) {
+                        local.zoomScale = min(FramesZoom.maxScale, local.zoomScale + FramesZoom.step)
                     }
                     .accessibilityLabel("Zoom in")
                     .help("Zoom In (+)")
@@ -611,10 +658,10 @@ private enum FramesKeyRouter {
 
         if mods.isDisjoint(with: [.control, .option]) {
             if chars == "=" || chars == "+" {
-                local.zoomScale = min(2.5, local.zoomScale + 0.25)
+                local.zoomScale = min(FramesZoom.maxScale, local.zoomScale + FramesZoom.step)
                 return nil
             } else if chars == "-" {
-                local.zoomScale = max(0.5, local.zoomScale - 0.25)
+                local.zoomScale = max(FramesZoom.minScale, local.zoomScale - FramesZoom.step)
                 return nil
             } else if chars == "0" {
                 local.zoomScale = 1.0

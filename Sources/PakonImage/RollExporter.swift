@@ -412,17 +412,117 @@ public enum RollEngine {
         }
     }
 
-    private static func renderSlidePreviewFallback(_ small: ImageU16) -> ImageU8 {
-        let count = small.rows * small.cols * 3
-        var out = [UInt8](repeating: 0, count: count)
+    private static let slideFallbackGammaLut: [UInt8] = {
         let denom = max(65535.0 - rawBlack, 1.0)
         let invGamma: Float = 1.0 / 2.2
-        for i in 0..<count {
-            let lin = max(0.0, min(1.0, (Float(small.data[i]) - rawBlack) / denom))
+        return (0..<65536).map { v in
+            let lin = max(0.0, min(1.0, (Float(v) - rawBlack) / denom))
             let g = powf(lin, invGamma)
-            out[i] = UInt8(max(0.0, min(255.0, g * 255.0 + 0.5)))
+            return UInt8(max(0.0, min(255.0, g * 255.0 + 0.5)))
         }
-        return ImageU8(rows: small.rows, cols: small.cols, channels: 3, data: out)
+    }()
+
+    private static func renderSlidePreviewFallback(_ small: ImageU16) -> ImageU8 {
+        let h = small.rows, w = small.cols
+        guard h > 0, w > 0, small.channels == 3, small.data.count == h * w * 3 else {
+            return ImageU8(rows: max(h, 0), cols: max(w, 0), channels: 3)
+        }
+        var out = ImageU8(uninitializedRows: h, cols: w, channels: 3)
+        let rowElems = w * 3
+        small.data.withUnsafeBufferPointer { srcBuf in
+            out.data.withUnsafeMutableBufferPointer { dstBuf in
+                slideFallbackGammaLut.withUnsafeBufferPointer { lutBuf in
+                    guard let sp = srcBuf.baseAddress, let dp = dstBuf.baseAddress, let lp = lutBuf.baseAddress else { return }
+                    parallelRowRanges(h) { yRange in
+                        let start = yRange.lowerBound * rowElems
+                        let end = yRange.upperBound * rowElems
+                        for i in start..<end {
+                            dp[i] = lp[Int(sp[i])]
+                        }
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    /// Maximum long-axis pixel dimension of the rotated preview strip JPEG.
+    /// Kept safely below JPEG's 65,535 px 16-bit SOF limit.
+    public static let previewStripMaxLongAxis = 64_000
+
+    /// Target short-axis (strip height) pixel resolution for the Frames preview strip.
+    public static let previewStripTargetHeight = 1_000
+
+    internal static let previewStripJpegQuality = 90
+
+    /// Computes the integer box-average downsampling factor for the Frames preview strip.
+    /// Uses ceiling division on both axes so the rotated preview JPEG never exceeds
+    /// `previewStripMaxLongAxis` × `previewStripTargetHeight`, delivering crisp ~667–1,000 px
+    /// strip height on Base-16 rolls so frame borders are easy to align.
+    public static func previewStripScale(rows: Int, cols: Int) -> Int {
+        guard rows > 0, cols > 0 else { return 1 }
+        let byLong = (rows / previewStripMaxLongAxis) + (rows % previewStripMaxLongAxis == 0 ? 0 : 1)
+        let byShort = (cols / previewStripTargetHeight) + (cols % previewStripTargetHeight == 0 ? 0 : 1)
+        return max(byLong, byShort, 1)
+    }
+
+    /// Applies a pointwise U16->U16 strip renderer in bounded row chunks (~4 MP / 24 MB each)
+    /// and packs directly into 8-bit RGB, keeping GPU buffer allocations bounded and avoiding
+    /// pinning oversized buffers in `MetalEngine`'s shared buffer pool.
+    internal static func renderPreviewStripRowsInChunks(
+        _ img: ImageU16,
+        maxChunkPixels: Int = 4_000_000,
+        renderChunk: (ImageU16) -> ImageU16
+    ) -> ImageU8 {
+        let h = img.rows, w = img.cols, ch = img.channels
+        guard h > 0, w > 0, ch == 3 else {
+            return ImageU8(rows: max(h, 0), cols: max(w, 0), channels: max(ch, 0))
+        }
+        let (hw, ov1) = h.multipliedReportingOverflow(by: w)
+        let (totalElems, ov2) = hw.multipliedReportingOverflow(by: 3)
+        guard !ov1, !ov2, img.data.count == totalElems else {
+            return ImageU8(rows: 0, cols: 0, channels: 3)
+        }
+        let safeMaxPixels = max(1, maxChunkPixels)
+        let chunkRows = max(1, safeMaxPixels / w)
+        if h <= chunkRows {
+            return Output.toU8(.rgb(renderChunk(img)))
+        }
+        let rowElems = w * 3
+        var out = ImageU8(uninitializedRows: h, cols: w, channels: 3)
+        var y0 = 0
+        while y0 < h {
+            autoreleasepool {
+                let y1 = min(h, y0 + chunkRows)
+                let rowsCount = y1 - y0
+                let startElem = y0 * rowElems
+                let elemCount = rowsCount * rowElems
+                let sliceData = [UInt16](unsafeUninitializedCapacity: elemCount) { dst, initCount in
+                    img.data.withUnsafeBufferPointer { src in
+                        guard let sp = src.baseAddress, let dp = dst.baseAddress else {
+                            initCount = 0
+                            return
+                        }
+                        memcpy(dp, sp.advanced(by: startElem), elemCount * MemoryLayout<UInt16>.stride)
+                        initCount = elemCount
+                    }
+                }
+                let chunkImg = ImageU16(rows: rowsCount, cols: w, channels: 3, data: sliceData)
+                let renderedU8 = Output.toU8(.rgb(renderChunk(chunkImg)))
+                precondition(
+                    renderedU8.rows == rowsCount && renderedU8.cols == w && renderedU8.channels == 3 && renderedU8.data.count == elemCount,
+                    "renderPreviewStripRowsInChunks: chunk output mismatch (\(renderedU8.rows)x\(renderedU8.cols)x\(renderedU8.channels), expected \(rowsCount)x\(w)x3)"
+                )
+                out.data.withUnsafeMutableBufferPointer { dst in
+                    renderedU8.data.withUnsafeBufferPointer { src in
+                        guard let dp = dst.baseAddress, let sp = src.baseAddress else { return }
+                        memcpy(dp.advanced(by: startElem), sp, elemCount)
+                    }
+                }
+                y0 = y1
+            }
+        }
+        return out
     }
 
     internal static func renderPreviewStripImage(
@@ -445,27 +545,41 @@ public enum RollEngine {
                 let lut = Colour.cachedC41Lut
                 let sb = BalanceEngine.nativeSceneBalance(crops: [small], matrix: negMat, lut: lut, premium: false)
                 let bal = sb.shifts?.first.map { Balance(gain: [1, 1, 1], offset: $0) } ?? Balance()
-                let rendered = Colour.renderOemScp(
-                    rgb: small,
-                    matrix: negMat,
-                    lut: lut,
-                    table: rpdTable,
-                    scpU: sb.scpLuts,
-                    bal: bal,
-                    grey: film.isGrey,
-                    preferGPU: env.preferGPU
-                )
-                return Output.toU8(.rgb(rendered))
-            }
-            let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
-            let j = Fallback.renderJpeg(rgb: inv, rpdTable: rpdTable)
-            if film.isGrey {
-                var gData = [UInt8](repeating: 0, count: j.rows * j.cols * 3)
-                for i in 0..<(j.rows * j.cols) {
-                    let yVal = UInt8(min(max(0.2126 * Float(j.data[3 * i]) + 0.7152 * Float(j.data[3 * i + 1]) + 0.0722 * Float(j.data[3 * i + 2]), 0), 255))
-                    gData[3 * i] = yVal; gData[3 * i + 1] = yVal; gData[3 * i + 2] = yVal
+                return renderPreviewStripRowsInChunks(small) { chunk in
+                    Colour.renderOemScp(
+                        rgb: chunk,
+                        matrix: negMat,
+                        lut: lut,
+                        table: rpdTable,
+                        scpU: sb.scpLuts,
+                        bal: bal,
+                        grey: film.isGrey,
+                        preferGPU: env.preferGPU
+                    )
                 }
-                return ImageU8(rows: j.rows, cols: j.cols, channels: 3, data: gData)
+            }
+            var j: ImageU8 = {
+                let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
+                return Fallback.renderJpeg(rgb: inv, rpdTable: rpdTable)
+            }()
+            if film.isGrey, j.rows > 0, j.cols > 0, j.channels == 3 {
+                let w = j.cols
+                let rowElems = w * 3
+                j.data.withUnsafeMutableBufferPointer { buf in
+                    guard let p = buf.baseAddress else { return }
+                    parallelRowRanges(j.rows) { yRange in
+                        for y in yRange {
+                            let rowBase = y * rowElems
+                            for x in 0..<w {
+                                let o = rowBase + x * 3
+                                let yVal = UInt8(min(max(0.2126 * Float(p[o]) + 0.7152 * Float(p[o + 1]) + 0.0722 * Float(p[o + 2]), 0), 255))
+                                p[o] = yVal
+                                p[o + 1] = yVal
+                                p[o + 2] = yVal
+                            }
+                        }
+                    }
+                }
             }
             return j
         }
@@ -476,8 +590,9 @@ public enum RollEngine {
             }
             if let posMat = eepromPosMatrix,
                let slidePath = try? SlidePath.load(posMatrix: posMat, profilesDir: env.profilesDir) {
-                let rendered = Slide.renderSlide(rgb: small, slidePath: slidePath, flare: nil, preferGPU: env.preferGPU)
-                return Output.toU8(.rgb(rendered))
+                return renderPreviewStripRowsInChunks(small) { chunk in
+                    Slide.renderSlide(rgb: chunk, slidePath: slidePath, flare: nil, preferGPU: env.preferGPU)
+                }
             }
             return renderSlidePreviewFallback(small)
         }
@@ -538,13 +653,15 @@ public enum RollEngine {
         }
         let rows = mapped.shape[0]
         let cols = mapped.shape[1]
-        let previewScale = max(rows / 16000, cols / 400, 1)
-        let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
+        let previewScale = previewStripScale(rows: rows, cols: cols)
         let dminVals: [Float] = meta.dmin.count == 3 ? meta.dmin.map(Float.init) : dmin(mapped: mapped)
         let rowPairs = meta.boxes.compactMap { $0.count >= 3 ? ($0[0], $0[2]) : nil }
         let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
-        let previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
-        try Output.writeJpeg(url: meta.preview, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
+        let previewRGB: ImageU8 = try {
+            let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
+            return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
+        }()
+        try Output.writeJpeg(url: meta.preview, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
         return meta.preview
     }
 
@@ -583,7 +700,8 @@ public enum RollEngine {
         let boxes: [[Int]]
         let dminVals: [Float]
         let previewScale: Int
-        let previewRGB: ImageU8
+        let previewRows: Int
+        let previewCols: Int
         let moved: Bool
         let leaderVals: [Double]?
         let dutyRatioVals: [Double]?
@@ -628,12 +746,18 @@ public enum RollEngine {
 
             if cancel?.value == true { throw PakonImageError.cancelled }
             emit("Rendering preview strip", 0.85)
-            previewScale = max(rows / 16000, cols / 400, 1)
-            let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
+            previewScale = previewStripScale(rows: rows, cols: cols)
             let rowPairs = boxes.map { ($0[0], $0[2]) }
             let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
-            previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
-            try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
+            (previewRows, previewCols) = try {
+                let previewRGB: ImageU8 = try {
+                    let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
+                    return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
+                }()
+                let dims = (previewRGB.rows, previewRGB.cols)
+                try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
+                return dims
+            }()
         } else {
             var rib = try RibbonBuilder.build(rawURL: rawURL, options: ribOpts, cancel: cancel) { step, frac in
                 emit(step, 0.55 * frac)
@@ -682,12 +806,18 @@ public enum RollEngine {
 
                 if cancel?.value == true { throw PakonImageError.cancelled }
                 emit("Rendering preview strip", 0.85)
-                previewScale = max(rows / 16000, cols / 400, 1)
-                let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
+                previewScale = previewStripScale(rows: rows, cols: cols)
                 let rowPairs = boxes.map { ($0[0], $0[2]) }
                 let redScale = (film == .c41) ? measureRollRedDensityScale(mapped: mapped, frameRows: rowPairs) : 1.0
-                previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
-                try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
+                (previewRows, previewCols) = try {
+                    let previewRGB: ImageU8 = try {
+                        let small = try downsampleBoxAvg(mapped: mapped, step: previewScale)
+                        return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
+                    }()
+                    let dims = (previewRGB.rows, previewRGB.cols)
+                    try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
+                    return dims
+                }()
             } else {
                 strips = plan?.strips ?? []
                 rows = rib.rgb.rows
@@ -742,12 +872,18 @@ public enum RollEngine {
 
                 if cancel?.value == true { throw PakonImageError.cancelled }
                 emit("Rendering preview strip", 0.85)
-                previewScale = max(rows / 16000, cols / 400, 1)
-                let small = downsampleBoxAvg(rgbSnapshot, step: previewScale)
+                previewScale = previewStripScale(rows: rows, cols: cols)
                 let rowPairs = boxes.map { ($0[0], $0[2]) }
                 let redScale = (film == .c41) ? measureRollRedDensityScale(rgb: rgbSnapshot, frameRows: rowPairs) : 1.0
-                previewRGB = try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
-                try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
+                (previewRows, previewCols) = try {
+                    let previewRGB: ImageU8 = try {
+                        let small = downsampleBoxAvg(rgbSnapshot, step: previewScale)
+                        return try renderPreviewStripImage(env: env, small: small, dmin: dminVals, film: film, redDensityScale: redScale)
+                    }()
+                    let dims = (previewRGB.rows, previewRGB.cols)
+                    try Output.writeJpeg(url: previewURL, img: Output.previewStrip(previewRGB), quality: previewStripJpegQuality, film: nil)
+                    return dims
+                }()
 
                 emit("Saving ribbon", 0.95)
                 writeGroup.wait()
@@ -768,8 +904,8 @@ public enum RollEngine {
             rows: rows,
             cols: cols,
             previewScale: previewScale,
-            previewRows: previewRGB.rows,
-            previewCols: previewRGB.cols,
+            previewRows: previewRows,
+            previewCols: previewCols,
             dmin: dminVals.map(Double.init),
             strips: strips,
             boxes: boxes,

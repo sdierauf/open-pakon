@@ -7,6 +7,125 @@ import PakonImage
 import PakonUITheme
 
 
+public struct StripTile: Identifiable, Equatable {
+    public let id: Int
+    public let srcX0: Int
+    public let srcWidth: Int
+    public let image: CGImage
+
+    public static func == (lhs: StripTile, rhs: StripTile) -> Bool {
+        lhs.id == rhs.id
+            && lhs.srcX0 == rhs.srcX0
+            && lhs.srcWidth == rhs.srcWidth
+            && lhs.image === rhs.image
+    }
+}
+
+public struct StripVisibleLayout: Equatable {
+    public let leadingPartialTile: StripTile?
+    public let lazyTiles: [StripTile]
+
+    public var firstSrcX0: Int? {
+        leadingPartialTile?.srcX0 ?? lazyTiles.first?.srcX0
+    }
+}
+
+public enum StripTileLayout {
+    public static let maxTileSourceWidth = 2048
+
+    public static func slice(image cg: CGImage, maxTileWidth: Int = maxTileSourceWidth) -> [StripTile] {
+        let totalW = cg.width
+        let totalH = cg.height
+        guard totalW > 0, totalH > 0 else { return [] }
+        let step = max(1, maxTileWidth)
+        if totalW <= step {
+            return [StripTile(id: 0, srcX0: 0, srcWidth: totalW, image: cg)]
+        }
+        var tiles: [StripTile] = []
+        tiles.reserveCapacity((totalW / step) + 1)
+        var x = 0
+        var idx = 0
+        while x < totalW {
+            let w = min(step, totalW - x)
+            guard let sub = cg.cropping(to: CGRect(x: x, y: 0, width: w, height: totalH)) else {
+                // Never drop an interior tile and shift downstream tiles out of alignment.
+                return [StripTile(id: 0, srcX0: 0, srcWidth: totalW, image: cg)]
+            }
+            tiles.append(StripTile(id: idx, srcX0: x, srcWidth: w, image: sub))
+            x += w
+            idx += 1
+        }
+        return tiles
+    }
+
+    public static func visibleTiles(from tiles: [StripTile], trimSrcX: Int) -> [StripTile] {
+        let trim = max(0, trimSrcX)
+        guard trim > 0 else { return tiles }
+        var result: [StripTile] = []
+        result.reserveCapacity(tiles.count)
+        for tile in tiles {
+            let tileEnd = tile.srcX0 + tile.srcWidth
+            if tileEnd <= trim {
+                continue
+            }
+            if tile.srcX0 < trim {
+                let localX = trim - tile.srcX0
+                let remW = tile.srcWidth - localX
+                if remW > 0,
+                   let cropped = tile.image.cropping(to: CGRect(x: localX, y: 0, width: remW, height: tile.image.height)) {
+                    result.append(StripTile(id: tile.id, srcX0: trim, srcWidth: remW, image: cropped))
+                } else {
+                    // Preserve original boundary tile so outer leadingTrimPx keeps downstream alignment intact.
+                    result.append(tile)
+                }
+            } else {
+                result.append(tile)
+            }
+        }
+        return result
+    }
+
+    /// Splits visible tiles into an optional partial leading tile (rendered eagerly outside
+    /// `LazyHStack`) and uniform-stride tiles for `LazyHStack`, so SwiftUI's lazy layout
+    /// never misestimates unrealized tile positions during `ScrollViewReader` jumps.
+    public static func partitionForLazyStrip(
+        visibleTiles: [StripTile],
+        tileWidth: Int = maxTileSourceWidth
+    ) -> StripVisibleLayout {
+        guard let first = visibleTiles.first else {
+            return StripVisibleLayout(leadingPartialTile: nil, lazyTiles: [])
+        }
+        let step = max(1, tileWidth)
+        if visibleTiles.count == 1 || first.srcX0 % step != 0 || first.srcWidth != step {
+            return StripVisibleLayout(
+                leadingPartialTile: first,
+                lazyTiles: Array(visibleTiles.dropFirst())
+            )
+        }
+        return StripVisibleLayout(leadingPartialTile: nil, lazyTiles: visibleTiles)
+    }
+}
+
+private struct StripTileImageView: View, Equatable {
+    let image: CGImage
+    let width: CGFloat
+    let height: CGFloat
+
+    static func == (lhs: StripTileImageView, rhs: StripTileImageView) -> Bool {
+        lhs.image === rhs.image
+            && lhs.width == rhs.width
+            && lhs.height == rhs.height
+    }
+
+    var body: some View {
+        Image(decorative: image, scale: 1.0)
+            .resizable()
+            .interpolation(.high)
+            .frame(width: width, height: height)
+    }
+}
+
+
 struct FrameOverlayView: View, Equatable {
     let index: Int
     let box: FrameBox
@@ -178,13 +297,25 @@ extension FramesView {
                 let naturalW = max(CGFloat(cg.width), 1)
                 let naturalH = max(CGFloat(cg.height), 1)
                 let aspect = naturalW / naturalH
-                let baseH = min(max(geo.size.height - 96, 220), 340)
+                let baseH = min(max(geo.size.height - 96, 220), 480)
                 let displayH = baseH * local.zoomScale
                 let fullDisplayW = max(200, displayH * aspect)
                 let rows = max(CGFloat(m.rows), 1)
                 let viewStartRow = activeStartRow
                 let hiddenLeftPx = CGFloat(viewStartRow) / rows * fullDisplayW
                 let visibleW = max(200, fullDisplayW - hiddenLeftPx)
+                let trimRatio = min(1.0, max(0.0, Double(hiddenLeftPx) / Double(fullDisplayW)))
+                let trimSrcX = min(cg.width, max(0, Int(floor(trimRatio * Double(cg.width)))))
+                let visibleTiles = local.visibleStripTiles(for: cg, trimSrcX: trimSrcX)
+                let tilePartition = StripTileLayout.partitionForLazyStrip(visibleTiles: visibleTiles)
+                let firstTileX0 = tilePartition.firstSrcX0.map { CGFloat($0) / naturalW * fullDisplayW } ?? 0
+                let leadingTrimPx = max(0, hiddenLeftPx - firstTileX0)
+                let fullTileDisplayW = CGFloat(StripTileLayout.maxTileSourceWidth) / naturalW * fullDisplayW
+                let leadingPartialW: CGFloat = tilePartition.leadingPartialTile.map {
+                    CGFloat($0.srcWidth) / naturalW * fullDisplayW
+                } ?? 0
+                let lazyStackW = CGFloat(tilePartition.lazyTiles.count) * fullTileDisplayW
+                let totalStripStackW = leadingPartialW + lazyStackW
                 let anchors = buildScrollAnchors(
                     boxes: boxes,
                     rows: rows,
@@ -211,27 +342,49 @@ extension FramesView {
                                 .frame(width: visibleW, height: 1, alignment: .topLeading)
                                 .allowsHitTesting(false)
 
-                                Image(decorative: cg, scale: 1.0)
-                                    .resizable()
-                                    .interpolation(.high)
-                                    .frame(width: fullDisplayW, height: displayH)
-                                    .offset(x: -hiddenLeftPx)
-                                    .frame(width: visibleW, height: displayH, alignment: .leading)
-                                    .clipped()
-                                    .border(palette.border, width: 2)
-                                    .contentShape(Rectangle())
-                                    .gesture(
-                                        SpatialTapGesture(coordinateSpace: .named("framesStrip"))
-                                            .onEnded { value in
-                                                handleStripTap(
-                                                    location: value.location,
-                                                    meta: m,
-                                                    fullWidth: fullDisplayW,
-                                                    hiddenLeftPx: hiddenLeftPx,
+                                HStack(alignment: .top, spacing: 0) {
+                                    if let leadingTile = tilePartition.leadingPartialTile {
+                                        StripTileImageView(
+                                            image: leadingTile.image,
+                                            width: max(0, leadingPartialW),
+                                            height: displayH
+                                        )
+                                        .equatable()
+                                    }
+                                    if !tilePartition.lazyTiles.isEmpty {
+                                        LazyHStack(spacing: 0) {
+                                            ForEach(tilePartition.lazyTiles) { tile in
+                                                let tileDisplayW = CGFloat(tile.srcWidth) / naturalW * fullDisplayW
+                                                StripTileImageView(
+                                                    image: tile.image,
+                                                    width: max(0, tileDisplayW),
                                                     height: displayH
                                                 )
+                                                .equatable()
+                                                .frame(width: fullTileDisplayW, height: displayH, alignment: .leading)
                                             }
-                                    )
+                                        }
+                                        .frame(width: lazyStackW, height: displayH, alignment: .leading)
+                                    }
+                                }
+                                .frame(width: totalStripStackW, height: displayH, alignment: .leading)
+                                .offset(x: -leadingTrimPx)
+                                .frame(width: visibleW, height: displayH, alignment: .leading)
+                                .clipped()
+                                .border(palette.border, width: 2)
+                                .contentShape(Rectangle())
+                                .gesture(
+                                    SpatialTapGesture(coordinateSpace: .named("framesStrip"))
+                                        .onEnded { value in
+                                            handleStripTap(
+                                                location: value.location,
+                                                meta: m,
+                                                fullWidth: fullDisplayW,
+                                                hiddenLeftPx: hiddenLeftPx,
+                                                height: displayH
+                                            )
+                                        }
+                                )
 
                                 ForEach(Array(boxes.enumerated()), id: \.element.id) { idx, box in
                                     FrameOverlayView(
