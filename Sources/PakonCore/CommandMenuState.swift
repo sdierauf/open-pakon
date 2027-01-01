@@ -96,6 +96,10 @@ public struct CommandMenuState: Equatable, Sendable {
         !isEditingText && space == .adjust && hasSelectedFrames && hasFrameEdits
     }
 
+    public var canToggleSkip: Bool {
+        !isEditingText && space == .adjust && hasSelectedFrames && hasFrameEdits && !isBusy
+    }
+
     public var canPasteGrade: Bool {
         !isEditingText && space == .adjust && hasCopiedGrade && hasSelectedFrames
     }

@@ -164,11 +164,10 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
     - **SATURATION** (`h` / `y`)
     - **SHARPNESS** (`0…100`)
     - **B&W TONE** *(B&W rolls only)*: `None`, `Warm`, `Cold`, `Sepia`
-- **Orientation & Frame Options:** `↺ −90°` (`[`), `↻ +90°` (`]`), `Flip H` (`m`), `Flip V` (`v`), **Skip frame on export (`X`)**, and **Reset Selected Frame(s) (`⇧⌘⌫`)**.
+- **Orientation & Frame Options:** `↺ −90°` (`[`), `↻ +90°` (`]`), `Flip H` (`m`), `Flip V` (`v`), and **Reset Selected Frame(s) (`⇧⌘⌫`)**. (Press `x` or use **Roll → Toggle Skip on Export** to skip/unskip selected frame(s).)
 - **Roll Settings (`ENTIRE ROLL`):**
   - **Colour Engine:** Switch between **PSI 3**, **PSI 3 Premium**, and **PSI 2.4** (65³ CMM + EBP).
-  - **Roll Colour Lock:** Locks scene balance across the entire roll for consistent lighting series (e.g., studio or overcast sequences).
-  - **Anchor black point:** Anchors black point across the roll.
+  - **Print LUT:** Switch between **Modern** and **Kodak RA-4** (non-slide rolls).
   - **Roll-adaptive C-41 red normalization:** Automatically scales the C-41 negative matrix red density for low-red-slope emulsions (such as **Opticolor 200**), preventing heavy red/cyan shifts without manual intervention.
 
 ---

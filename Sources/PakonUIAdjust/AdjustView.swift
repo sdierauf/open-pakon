@@ -239,10 +239,8 @@ public struct AdjustView: View {
         return [
             "\(idx)",
             "\(roll.effectivePreviewICE)",
-            "\(roll.colourLock)",
             "\(roll.engine.rawValue)",
             "\(roll.printLut.rawValue)",
-            "\(roll.blackPoint)",
             "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.whites),\(edit.adjust.blacks),\(edit.adjust.contrast),\(edit.adjust.clahe),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
             "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)"
         ].joined(separator: "|")
@@ -567,8 +565,8 @@ public struct AdjustView: View {
             roll.adjustViewMode = .roll
             return nil
         case "x":
-            guard !roll.selectedFrameIndices.isEmpty else { return event }
-            roll.setSkipForSelection(!primaryEdit.skip)
+            guard !roll.isBusy, !roll.selectedFrameIndices.isEmpty else { return event }
+            roll.toggleSkipForSelection()
             return nil
         case "j":
             guard roll.adjustViewMode == .one else { return event }
@@ -846,9 +844,6 @@ private struct AdjustObserversModifier: ViewModifier {
                 }
             }
             .onChange(of: roll.engine) { _, _ in
-                roll.ensurePreviewerReady()
-            }
-            .onChange(of: roll.blackPoint) { _, _ in
                 roll.ensurePreviewerReady()
             }
             .onChange(of: local.toolMode) { _, mode in

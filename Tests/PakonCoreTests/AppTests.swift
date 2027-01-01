@@ -154,7 +154,6 @@ struct AppTests {
         s.lastFilm = "bw"
         s.lastFormat = "half"
         s.lastEngine = "psi24"
-        s.colourLock = true
         let customExport = root.appendingPathComponent("exports")
         s.exportDir = customExport.path
         try store.saveSettings(s)
@@ -163,7 +162,6 @@ struct AppTests {
         #expect(reloaded.filmKind == .bw)
         #expect(reloaded.frameFormat == .half)
         #expect(reloaded.colorEngine == .psi24)
-        #expect(reloaded.colourLock == true)
         #expect(reloaded.lastBase == 16)
         #expect(reloaded.effectiveBase == 16)
         #expect(reloaded.hasCustomExportDir)
@@ -367,7 +365,7 @@ struct AppTests {
     }
 
     @MainActor
-    @Test("RollManager preview signature reflects boxes, film, engine, and blackPoint changes")
+    @Test("RollManager preview signature reflects boxes, film, engine, and ICE changes")
     func rollManagerPreviewSignatureInvalidation() throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -379,7 +377,7 @@ struct AppTests {
         let s1 = app.roll.currentPreviewSignature()
         app.roll.boxes[0].r0 = 25
         let s2 = app.roll.currentPreviewSignature()
-        app.roll.blackPoint.toggle()
+        app.roll.useICE.toggle()
         let s3 = app.roll.currentPreviewSignature()
 
         #expect(s0 != s1)
@@ -525,17 +523,20 @@ struct AppTests {
 
     @Test("AppSettings decodes partial JSON resiliently and expands tilde paths")
     func appSettingsResilientPartialDecodingAndTildeExpansion() throws {
-        let partial = Data(#"{"lastFilm":"bw","exportDir":"  ~/PakonExports  ","rawBorders":true}"#.utf8)
+        let partial = Data(#"{"lastFilm":"bw","exportDir":"  ~/PakonExports  ","rawBorders":true,"colourLock":true}"#.utf8)
         let decoded = try JSONDecoder().decode(AppSettings.self, from: partial)
         #expect(decoded.filmKind == .bw)
         #expect(decoded.frameFormat == .full)
         #expect(decoded.colorEngine == .psi3)
         #expect(decoded.lastBase == 16)
         #expect(decoded.lastIce == true)
-        #expect(decoded.colourLock == false)
         #expect(decoded.exportFormatSet == Set([.jpeg, .contact]))
         #expect(decoded.resolvedExportDir.path == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("PakonExports").path)
         #expect(decoded.resolvedWorkDir.path == FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("pakon").path)
+
+        let reencoded = try JSONEncoder().encode(decoded)
+        let reencodedDict = try #require(JSONSerialization.jsonObject(with: reencoded) as? [String: Any])
+        #expect(reencodedDict["colourLock"] == nil)
     }
 
     @Test("ScannerManager.beginTeardownWait returns nil when idle")
@@ -573,7 +574,7 @@ struct AppTests {
     }
 
     @MainActor
-    @Test("Sidecar .edits persistence round-trips colorEngine, colourLock, anchorBlackPoint, and frameEdits")
+    @Test("Sidecar .edits persistence round-trips colorEngine, printLut, DX overrides, and frameEdits")
     func sidecarEditsRoundTrip() async throws {
         let (root, paths) = try makeTempPaths()
         defer { try? FileManager.default.removeItem(at: root) }
@@ -608,8 +609,7 @@ struct AppTests {
         )
 
         app.roll.engine = .psi24
-        app.roll.colourLock = true
-        app.roll.blackPoint = true
+        app.roll.setPrintLut(.kodak)
         app.roll.dxFilmOverride = "Portra 400"
         app.roll.dxIsoOverride = "400"
 
@@ -635,11 +635,12 @@ struct AppTests {
         }
         #expect(flushed)
         let dict = try #require(Sidecar.getDict(rawURL, section: .edits))
+        #expect(dict["colourLock"] == nil)
+        #expect(dict["anchorBlackPoint"] == nil)
         let jsonData = try JSONSerialization.data(withJSONObject: dict, options: [])
         let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: jsonData)
         #expect(decoded.colorEngine == "psi24")
-        #expect(decoded.colourLock == true)
-        #expect(decoded.anchorBlackPoint == true)
+        #expect(decoded.printLut == PrintLutKind.kodak.rawValue)
         #expect(decoded.dxFilmOverride == "Portra 400")
         #expect(decoded.dxIsoOverride == "400")
         #expect(decoded.frames.count == 2)
@@ -656,8 +657,7 @@ struct AppTests {
         let restored = await Self.waitUntil(timeout: 5.0) {
             reloaded.roll.openedURL == rawURL &&
             reloaded.roll.engine == .psi24 &&
-            reloaded.roll.colourLock &&
-            reloaded.roll.blackPoint
+            reloaded.roll.printLut == .kodak
         }
         #expect(restored)
         #expect(reloaded.roll.dxFilmOverride == "Portra 400")
@@ -1875,8 +1875,6 @@ struct AppTests {
         try Data(repeating: 0x33, count: 64).write(to: rawURL)
         let persisted = PersistedRollEdits(
             colorEngine: "psi3premium",
-            colourLock: false,
-            anchorBlackPoint: false,
             frames: app.roll.frameEdits
         )
         let encoded = try JSONEncoder().encode(persisted)

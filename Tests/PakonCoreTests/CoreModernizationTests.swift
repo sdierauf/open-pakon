@@ -38,6 +38,7 @@ struct CoreModernizationTests {
         #expect(!editing.canResetSelection)
         #expect(!editing.canCopyGrade)
         #expect(!editing.canPasteGrade)
+        #expect(!editing.canToggleSkip)
         #expect(editing.canToggleLabDirector)
         #expect(!editing.canRefreshWorkFolder)
 
@@ -64,6 +65,41 @@ struct CoreModernizationTests {
         #expect(adjustReady.canResetSelection)
         #expect(adjustReady.canCopyGrade)
         #expect(adjustReady.canPasteGrade)
+        #expect(adjustReady.canToggleSkip)
+
+        let adjustBusy = CommandMenuState(
+            space: .adjust,
+            isEditingText: false,
+            isBusy: true,
+            canUndoFrames: false,
+            canRedoFrames: false,
+            canUndoAdjust: true,
+            canRedoAdjust: false,
+            canAutoGradeRoll: false,
+            hasBoxes: true,
+            hasSelectedFrames: true,
+            hasFrameEdits: true,
+            hasSelectedEditsToReset: true,
+            hasCopiedGrade: true
+        )
+        #expect(!adjustBusy.canToggleSkip)
+
+        let adjustNoEdits = CommandMenuState(
+            space: .adjust,
+            isEditingText: false,
+            isBusy: false,
+            canUndoFrames: false,
+            canRedoFrames: false,
+            canUndoAdjust: false,
+            canRedoAdjust: false,
+            canAutoGradeRoll: true,
+            hasBoxes: true,
+            hasSelectedFrames: true,
+            hasFrameEdits: false,
+            hasSelectedEditsToReset: false,
+            hasCopiedGrade: false
+        )
+        #expect(!adjustNoEdits.canToggleSkip)
 
         let home = CommandMenuState(
             space: .home,
@@ -82,6 +118,7 @@ struct CoreModernizationTests {
         #expect(home.canRefreshWorkFolder)
         #expect(!home.canUndo)
         #expect(!home.canAutoGrade)
+        #expect(!home.canToggleSkip)
 
         let noSelection = CommandMenuState(
             space: .adjust,
@@ -98,6 +135,47 @@ struct CoreModernizationTests {
             hasCopiedGrade: false
         )
         #expect(!noSelection.canAutoGrade)
+        #expect(!noSelection.canToggleSkip)
+    }
+
+    @MainActor
+    @Test("toggleSkipForSelection falls back to first selected frame when primary is nil or outside selection")
+    func toggleSkipForSelectionPrimaryFallback() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-toggle-skip")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
+        roll.applyMockState(
+            openedURL: root.appendingPathComponent("roll.raw"),
+            meta: nil,
+            previewStripImage: nil,
+            boxes: [
+                FrameBox(r0: 0, c0: 0, r1: 64, c1: 64),
+                FrameBox(r0: 70, c0: 0, r1: 134, c1: 64),
+                FrameBox(r0: 140, c0: 0, r1: 204, c1: 64),
+            ],
+            frameEdits: [FrameEdit(skip: false), FrameEdit(skip: true), FrameEdit(skip: true)],
+            adjustImages: [:]
+        )
+
+        // Primary is nil, selected frame 2 is skipped -> toggling must unskip frame 2
+        roll.selectedFrameIndices = [2]
+        roll.primarySelectedFrameIndex = nil
+        roll.toggleSkipForSelection()
+        #expect(roll.frameEdits[2].skip == false)
+
+        // Primary points outside selection (frame 0, not skipped), selected frame 1 is skipped -> must unskip frame 1
+        roll.selectedFrameIndices = [1]
+        roll.primarySelectedFrameIndex = 0
+        roll.toggleSkipForSelection()
+        #expect(roll.frameEdits[1].skip == false)
+        #expect(roll.frameEdits[0].skip == false)
+
+        // Multi-selection uses primary when inside selection
+        roll.selectedFrameIndices = [0, 1]
+        roll.primarySelectedFrameIndex = 1
+        roll.toggleSkipForSelection()
+        #expect(roll.frameEdits[0].skip == true)
+        #expect(roll.frameEdits[1].skip == true)
     }
 
     @Test("AdjustFieldOps clamps, defaults, nudges, resets, and reports diffs accurately")
@@ -133,8 +211,6 @@ struct CoreModernizationTests {
         let store = SidecarStore()
         let payload = PersistedRollEdits(
             colorEngine: ColorEngineKind.psi3.rawValue,
-            colourLock: true,
-            anchorBlackPoint: true,
             dxFilmOverride: "Portra 400",
             dxIsoOverride: "400",
             frames: [FrameEdit(adjust: Adjust(red: 15, brightness: -20))]
@@ -144,7 +220,7 @@ struct CoreModernizationTests {
 
         let snap = store.readSnapshot(for: rawURL)
         let edits = try #require(snap.dict(for: .edits))
-        #expect(edits["colourLock"] as? Bool == true)
+        #expect(edits["colorEngine"] as? String == ColorEngineKind.psi3.rawValue)
         #expect(edits["dxFilmOverride"] as? String == "Portra 400")
     }
 
@@ -266,7 +342,6 @@ struct CoreModernizationTests {
         roll.film = .bw
         roll.format = .half
         roll.engine = .psi24
-        roll.colourLock = true
         roll.useICE = true
 
         #expect(savedCount == 1)
@@ -1342,7 +1417,6 @@ struct CoreModernizationTests {
         """
         let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(json.utf8))
         #expect(decoded.colorEngine == "psi3")
-        #expect(decoded.colourLock == true)
         #expect(decoded.dxFilmOverride == "Portra 400")
         #expect(decoded.frames.count == 2)
 
@@ -1456,8 +1530,6 @@ struct CoreModernizationTests {
         """
         let decoded = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(malformedJSON.utf8))
         #expect(decoded.colorEngine == ColorEngineKind.psi3.rawValue)
-        #expect(decoded.colourLock == false)
-        #expect(decoded.anchorBlackPoint == false)
         #expect(decoded.dxFilmOverride == nil)
         #expect(decoded.dxIsoOverride == nil)
         #expect(decoded.frames.count == 2)
@@ -1490,8 +1562,6 @@ struct CoreModernizationTests {
         // 3. Valid JSON round-trip preserves explicit sharpness: 0 identically
         let original = PersistedRollEdits(
             colorEngine: ColorEngineKind.psi3.rawValue,
-            colourLock: true,
-            anchorBlackPoint: true,
             dxFilmOverride: "Gold 200",
             dxIsoOverride: "200",
             frames: [
@@ -2288,7 +2358,6 @@ struct CoreModernizationTests {
             private let lock = NSLock()
             var recorded: [(index: Int, size: String, original: Bool)] = []
             var hasIR: Bool { false }
-            func setColourLock(_ on: Bool) {}
             func frameJpeg(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> Data { Data() }
             func frameCGImage(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> CGImage? {
                 lock.lock()
@@ -2363,13 +2432,12 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("Original (Space) preview upgrades from small proxy to full-res big in 1-up, respects ICE, and invalidates on colourLock")
+    @Test("Original (Space) preview upgrades from small proxy to full-res big in 1-up, respects ICE, and invalidates on printLut")
     func originalPreviewUpgradesToHighResAndTracksRollSettings() async throws {
         final class OriginalRecordingPreviewer: RollPreviewing, @unchecked Sendable {
             private let lock = NSLock()
             var recorded: [(index: Int, size: String, original: Bool, icePreview: Bool)] = []
             var hasIR: Bool { true }
-            func setColourLock(_ on: Bool) {}
             func frameJpeg(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> Data { Data() }
             func frameCGImage(index i: Int, size: String, crop: FrameCrop, original: Bool, icePreview: Bool) throws -> CGImage? {
                 lock.lock()
@@ -2469,9 +2537,9 @@ struct CoreModernizationTests {
         let navSnap = rec.snapshot()
         #expect(navSnap.contains { $0.index == 2 && $0.original && $0.size == "big" })
 
-        // 4. Toggling colourLock while Original is on invalidates and re-renders active frame at big.
+        // 4. Switching printLut while Original is on invalidates and re-renders active frame at big.
         rec.clear()
-        roll.setColourLock(true)
+        roll.setPrintLut(roll.printLut == .kodak ? .modern : .kodak)
         #expect(await waitUntil { roll.originalAdjustImages[2]?.width == 64 && rec.snapshot().contains { $0.index == 2 && $0.original && $0.size == "big" } })
     }
 

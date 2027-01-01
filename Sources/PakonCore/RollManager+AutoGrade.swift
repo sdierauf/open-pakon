@@ -71,9 +71,7 @@ extension RollManager {
         )
 
         let sessionGen = rollSessionGen
-        let startColourLock = colourLock
         let startPrintLut = printLut
-        prev.setColourLock(startColourLock)
         prev.setPrintLut(startPrintLut)
         let counter = autoGrade.generation
         let gen = counter.next()
@@ -117,7 +115,7 @@ extension RollManager {
                         let rpd = (!isGrey && !isSlide)
                             ? prev.framePostPfdRpd(index: item.index, size: "small", crop: item.crop, icePreview: false)
                             : nil
-                        let sbaDelta = (!isGrey && !isSlide && !startColourLock)
+                        let sbaDelta = (!isGrey && !isSlide)
                             ? prev.frameSbaColorDeltaRPD(index: item.index)
                             : nil
                         imagesByPos[0] = img
@@ -143,7 +141,7 @@ extension RollManager {
                                 let rpd = (!isGrey && !isSlide)
                                     ? prev.framePostPfdRpd(index: item.index, size: "small", crop: item.crop, icePreview: false)
                                     : nil
-                                let sbaDelta = (!isGrey && !isSlide && !startColourLock)
+                                let sbaDelta = (!isGrey && !isSlide)
                                     ? prev.frameSbaColorDeltaRPD(index: item.index)
                                     : nil
                                 let st = AutoGrade.analyze(image: img)
@@ -317,7 +315,6 @@ extension RollManager {
                     guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
                     self.autoGrade.isAutoGrading = false
                     guard self.previewer === prev,
-                          self.colourLock == startColourLock,
                           self.printLut == startPrintLut else { return }
                     for item in items {
                         guard self.boxes.indices.contains(item.index),

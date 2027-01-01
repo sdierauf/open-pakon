@@ -16,7 +16,7 @@ extension RollManager {
 
     public func currentPreviewSignature() -> String {
         let boxStr = boxes.map { "\($0.r0),\($0.c0),\($0.r1),\($0.c1)" }.joined(separator: ";")
-        return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(blackPoint)|\(boxStr)"
+        return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(boxStr)"
     }
 
     func resolvedFilmISO(overrideText: String, meta m: RollMeta? = nil) -> UInt32? {
@@ -38,7 +38,6 @@ extension RollManager {
         guard let prev = previewer, previewerSignature == currentPreviewSignature() else {
             return nil
         }
-        prev.setColourLock(colourLock)
         prev.setFilmISO(resolvedFilmISO())
         prev.setPrintLut(printLut)
         return prev
@@ -79,7 +78,6 @@ extension RollManager {
         let crops = makeFrameCrops(forAll: true)
         let env = buildEnv()
         let sig = currentPreviewSignature()
-        let curColourLock = colourLock
         let curFilmISO = resolvedFilmISO(meta: m)
         let curPrintLut = printLut
         let dxOverride = parsedDxOverride(meta: m)
@@ -97,7 +95,7 @@ extension RollManager {
             dmin: m.dmin,
             formats: [.jpeg],
             useICE: useICE && m.ir,
-            blackPoint: blackPoint,
+            blackPoint: false,
             colourLock: nil,
             rawURL: openedURL,
             baseK: m.baseK,
@@ -114,7 +112,6 @@ extension RollManager {
                     }
                 }
                 if cancelFlag.value { throw PakonImageError.cancelled }
-                prev.setColourLock(curColourLock)
                 prev.setFilmISO(curFilmISO)
                 prev.setPrintLut(curPrintLut)
                 let dt = Date().timeIntervalSince(t0)
@@ -122,7 +119,6 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
-                    prev.setColourLock(self.colourLock)
                     prev.setFilmISO(self.resolvedFilmISO(meta: m))
                     prev.setPrintLut(self.printLut)
                     self.previewer = prev
@@ -571,7 +567,7 @@ extension RollManager {
 
     /// Cancels in-flight adjust-stage background work (Lab Director, loupe, eyedropper,
     /// tap-to-balance, ring-around, and active histogram/clipping overlays) when roll-wide
-    /// rendering state (`printLut`, `colourLock`, `engine`, `blackPoint`) changes.
+    /// rendering state (`printLut`, `engine`) changes.
     func cancelTransientAdjustWork() {
         cancelLabDirector()
         clearLabDirectorCompare()
@@ -589,21 +585,6 @@ extension RollManager {
             _ = autoGrade.runtime.ringAroundGen.next()
         }
         cancelActiveVisuals()
-    }
-
-    public func setColourLock(_ on: Bool) {
-        guard colourLock != on else { return }
-        colourLock = on
-        _ = autoGrade.generation.next()
-        autoGrade.isAutoGrading = false
-        cancelTransientAdjustWork()
-        previewer?.setColourLock(on)
-        originalAdjustImages = [:]
-        _ = originalGen.next()
-        refreshAllPreviews()
-        if showOriginal {
-            ensureOriginalPreviewsLoaded()
-        }
     }
 
     /// Switches the active 52^3 print LUT (`Modern` vs `Kodak RA-4`) instantly on the live
@@ -666,7 +647,7 @@ extension RollManager {
     public func setSkipForSelection(_ skip: Bool) {
         var edits = frameEdits
         var changed = false
-        for i in selectedFrameIndices where i < edits.count {
+        for i in selectedFrameIndices where edits.indices.contains(i) {
             if edits[i].skip != skip {
                 edits[i].skip = skip
                 changed = true
@@ -678,6 +659,14 @@ extension RollManager {
             }
             frameEdits = edits
         }
+    }
+
+    public func toggleSkipForSelection() {
+        let valid = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
+        guard let idx = (primarySelectedFrameIndex.flatMap { valid.contains($0) ? $0 : nil }) ?? valid.first else {
+            return
+        }
+        setSkipForSelection(!frameEdits[idx].skip)
     }
 
     public func applyEditToSelection(_ mutate: (inout FrameEdit) -> Void) {

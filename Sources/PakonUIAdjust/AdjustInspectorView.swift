@@ -388,16 +388,6 @@ extension AdjustView {
 
                             BrutalDivider(thickness: 1, subtle: true)
 
-                            BrutalCheckbox("Skip frame on export (X)", isOn: Binding(
-                                get: { primaryEdit.skip },
-                                set: { v in
-                                    roll.setSkipForSelection(v)
-                                    canvasFocused = true
-                                }
-                            ))
-                            .disabled(noSelection)
-                            .opacity(noSelection ? 0.55 : 1.0)
-
                             let resetDisabled = noSelection || !selectionHasEdits
                             Button {
                                 guard confirmResetIfNeeded() else { return }
@@ -613,27 +603,6 @@ extension AdjustView {
                         .help(lutDisabledReason ?? "\(roll.printLut.displayName) — \(roll.printLut.about)")
                     }
                 }
-
-                BrutalCheckbox("Roll Color Lock", isOn: Binding(
-                    get: { roll.colourLock },
-                    set: { v in
-                        app.settings.colourLock = v
-                        app.saveSettings()
-                        roll.setColourLock(v)
-                        canvasFocused = true
-                    }
-                ))
-                .help("Lock color balance across the entire roll instead of balancing each frame independently")
-
-                BrutalCheckbox("Anchor black point", isOn: Binding(
-                    get: { roll.blackPoint },
-                    set: { v in
-                        roll.blackPoint = v
-                        roll.ensurePreviewerReady()
-                        canvasFocused = true
-                    }
-                ))
-                .help("Anchor the roll's black point to film base density across frames")
             }
             .padding(8)
             .disabled(roll.isBusy)

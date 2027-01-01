@@ -3,7 +3,7 @@ import Combine
 import PakonCoreBase
 
 /// Single source of truth for global persistent application defaults.
-/// Per-roll sidecar overrides (active roll's film/format/engine/colourLock/blackPoint/useICE/DX overrides)
+/// Per-roll sidecar overrides (active roll's film/format/engine/printLut/useICE/DX overrides)
 /// live strictly on RollManager / RollSessionStore / GradeEditStore and NEVER mutate this controller.
 @MainActor
 public final class SettingsController: ObservableObject {

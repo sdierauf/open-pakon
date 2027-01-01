@@ -278,8 +278,6 @@ extension RollManager {
         let engineKind = engine
         let printLutKind = printLut
         let shouldUseICE = useICE && m.ir && filmKind != .bw
-        let shouldBlackPoint = blackPoint
-        let shouldLockColour = colourLock
         let rawURL = openedURL
         let fmtNames = formats.map(\.rawValue).sorted().joined(separator: ",")
 
@@ -344,8 +342,8 @@ extension RollManager {
                 dmin: m.dmin,
                 formats: formats,
                 useICE: shouldUseICE,
-                blackPoint: shouldBlackPoint,
-                lockRollColour: shouldLockColour,
+                blackPoint: false,
+                lockRollColour: false,
                 rawURL: rawURL,
                 baseK: m.baseK,
                 jpegQuality: quality,

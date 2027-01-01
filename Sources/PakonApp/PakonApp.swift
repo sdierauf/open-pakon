@@ -238,6 +238,7 @@ private struct PakonCommands: Commands {
     private var canResetSelection: Bool { menuState.canResetSelection }
     private var canCopyGrade: Bool { menuState.canCopyGrade }
     private var canPasteGrade: Bool { menuState.canPasteGrade }
+    private var canToggleSkip: Bool { menuState.canToggleSkip }
 
     private func switchSpace(_ space: AppSpace) {
         if app.isSpaceAvailable(space) {
@@ -416,6 +417,13 @@ private struct PakonCommands: Commands {
             .disabled(!canPasteGrade)
 
             Divider()
+
+            Button("Toggle Skip on Export") {
+                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
+                guard app.space == .adjust, !roll.isBusy else { return }
+                roll.toggleSkipForSelection()
+            }
+            .disabled(!canToggleSkip)
 
             Button("Reset Selected Frame(s)") {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }

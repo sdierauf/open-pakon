@@ -5,7 +5,6 @@ import CoreGraphics
 /// `RollPreviewStore` can be unit-tested cleanly with an in-memory `FakeRollPreviewer`.
 public protocol RollPreviewing: AnyObject, Sendable {
     var hasIR: Bool { get }
-    func setColourLock(_ on: Bool)
     func setFilmISO(_ iso: UInt32?)
     func setPrintLut(_ lut: PrintLutKind)
     func frameImageU8(

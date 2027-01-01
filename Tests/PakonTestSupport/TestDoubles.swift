@@ -50,8 +50,6 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
         self.gate = gate
     }
 
-    public func setColourLock(_ on: Bool) {}
-
     public func setFilmISO(_ iso: UInt32?) {
         stateLock.lock()
         _recordedFilmISOs.append(iso)

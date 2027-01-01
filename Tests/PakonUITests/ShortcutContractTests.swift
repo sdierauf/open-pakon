@@ -122,6 +122,8 @@ struct ShortcutContractTests {
         #expect(pakonAppSrc.contains("keyboardShortcut(\"c\", modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"v\", modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"v\", modifiers: [.command, .option, .shift])"))
+        #expect(pakonAppSrc.contains("Button(\"Toggle Skip on Export\")"))
+        #expect(pakonAppSrc.contains(".disabled(!canToggleSkip)"))
         #expect(pakonAppSrc.contains("keyboardShortcut(.delete, modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"w\", modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"/\", modifiers: .command)"))
@@ -136,7 +138,14 @@ struct ShortcutContractTests {
 
         let adjustSrc = try String(contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustView.swift"), encoding: .utf8)
         #expect(adjustSrc.contains("case \"b\":"))
+        #expect(adjustSrc.contains("case \"x\":"))
+        #expect(adjustSrc.contains("roll.toggleSkipForSelection()"))
         #expect(!adjustSrc.contains("å"))
+
+        let inspectorSrc = try String(contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustInspectorView.swift"), encoding: .utf8)
+        #expect(!inspectorSrc.contains("Skip frame on export"))
+        #expect(!inspectorSrc.contains("Roll Color Lock"))
+        #expect(!inspectorSrc.contains("Anchor black point"))
     }
 
     @Test("KeyboardShortcutsSheetView renders cleanly across light and dark themes")

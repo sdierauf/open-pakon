@@ -94,8 +94,6 @@ public struct FrameBox: Identifiable, Equatable, Sendable {
 public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public var colorEngine: String
     public var printLut: String?
-    public var colourLock: Bool
-    public var anchorBlackPoint: Bool
     public var dxFilmOverride: String?
     public var dxIsoOverride: String?
     public var frames: [FrameEdit]
@@ -104,8 +102,6 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public init(
         colorEngine: String = ColorEngineKind.psi3.rawValue,
         printLut: String? = nil,
-        colourLock: Bool = false,
-        anchorBlackPoint: Bool = false,
         dxFilmOverride: String? = nil,
         dxIsoOverride: String? = nil,
         frames: [FrameEdit] = [],
@@ -113,8 +109,6 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     ) {
         self.colorEngine = colorEngine
         self.printLut = printLut
-        self.colourLock = colourLock
-        self.anchorBlackPoint = anchorBlackPoint
         self.dxFilmOverride = dxFilmOverride
         self.dxIsoOverride = dxIsoOverride
         self.frames = frames
@@ -125,8 +119,6 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.colorEngine = (try? c.decodeIfPresent(String.self, forKey: .colorEngine)) ?? ColorEngineKind.psi3.rawValue
         self.printLut = (try? c.decodeIfPresent(String.self, forKey: .printLut)) ?? nil
-        self.colourLock = (try? c.decodeIfPresent(Bool.self, forKey: .colourLock)) ?? false
-        self.anchorBlackPoint = (try? c.decodeIfPresent(Bool.self, forKey: .anchorBlackPoint)) ?? false
         self.dxFilmOverride = (try? c.decodeIfPresent(String.self, forKey: .dxFilmOverride)) ?? nil
         self.dxIsoOverride = (try? c.decodeIfPresent(String.self, forKey: .dxIsoOverride)) ?? nil
         if c.contains(.frames), (try? c.decodeNil(forKey: .frames)) != true {
@@ -198,23 +190,17 @@ public struct FrameUndoSnapshot: Equatable, Sendable {
 
 public struct AdjustUndoSnapshot: Equatable, Sendable {
     public var frameEdits: [FrameEdit]
-    public var colourLock: Bool
     public var colorEngine: ColorEngineKind
     public var printLut: PrintLutKind
-    public var anchorBlackPoint: Bool
 
     public init(
         frameEdits: [FrameEdit],
-        colourLock: Bool,
         colorEngine: ColorEngineKind,
-        printLut: PrintLutKind = .modern,
-        anchorBlackPoint: Bool
+        printLut: PrintLutKind = .modern
     ) {
         self.frameEdits = frameEdits
-        self.colourLock = colourLock
         self.colorEngine = colorEngine
         self.printLut = printLut
-        self.anchorBlackPoint = anchorBlackPoint
     }
 }
 
@@ -453,10 +439,8 @@ public final class RollManager: ObservableObject {
                 if continuousEditDepth == 0 {
                     pushAdjustUndo(AdjustUndoSnapshot(
                         frameEdits: frameEdits,
-                        colourLock: colourLock,
                         colorEngine: oldValue,
-                        printLut: printLut,
-                        anchorBlackPoint: blackPoint
+                        printLut: printLut
                     ))
                 }
                 scheduleSidecarEditsSave()
@@ -476,10 +460,8 @@ public final class RollManager: ObservableObject {
                 if continuousEditDepth == 0 {
                     pushAdjustUndo(AdjustUndoSnapshot(
                         frameEdits: frameEdits,
-                        colourLock: colourLock,
                         colorEngine: engine,
-                        printLut: oldValue,
-                        anchorBlackPoint: blackPoint
+                        printLut: oldValue
                     ))
                 }
                 scheduleSidecarEditsSave()
@@ -495,42 +477,6 @@ public final class RollManager: ObservableObject {
                 if showOriginal {
                     ensureOriginalPreviewsLoaded()
                 }
-            }
-        }
-    }
-    @Published public var colourLock: Bool = false {
-        didSet {
-            if colourLock != oldValue {
-                _ = autoGrade.generation.next()
-                autoGrade.isAutoGrading = false
-            }
-            if colourLock != oldValue && !isRestoringEdits && !isApplyingUndoRedo && meta != nil {
-                if continuousEditDepth == 0 {
-                    pushAdjustUndo(AdjustUndoSnapshot(
-                        frameEdits: frameEdits,
-                        colourLock: oldValue,
-                        colorEngine: engine,
-                        printLut: printLut,
-                        anchorBlackPoint: blackPoint
-                    ))
-                }
-                scheduleSidecarEditsSave()
-            }
-        }
-    }
-    @Published public var blackPoint: Bool = false {
-        didSet {
-            if blackPoint != oldValue && !isRestoringEdits && !isApplyingUndoRedo && meta != nil {
-                if continuousEditDepth == 0 {
-                    pushAdjustUndo(AdjustUndoSnapshot(
-                        frameEdits: frameEdits,
-                        colourLock: colourLock,
-                        colorEngine: engine,
-                        printLut: printLut,
-                        anchorBlackPoint: oldValue
-                    ))
-                }
-                scheduleSidecarEditsSave()
             }
         }
     }
@@ -776,7 +722,6 @@ public final class RollManager: ObservableObject {
         self.engine = s.colorEngine
         self.printLut = s.printLut
         self.useICE = s.lastIce
-        self.colourLock = s.colourLock
         self.isApplyingInferredSelection = false
         self.isRestoringEdits = false
         VisionFeaturePrintProvider.install()
@@ -891,8 +836,6 @@ public final class RollManager: ObservableObject {
         let payload = PersistedRollEdits(
             colorEngine: engine.rawValue,
             printLut: printLut.rawValue,
-            colourLock: colourLock,
-            anchorBlackPoint: blackPoint,
             dxFilmOverride: filmOvr.isEmpty ? nil : filmOvr,
             dxIsoOverride: isoOvr.isEmpty ? nil : isoOvr,
             frames: frameEdits,
@@ -1100,8 +1043,6 @@ public final class RollManager: ObservableObject {
             if !skipPrintLut {
                 self.printLut = Self.resolvedPersistedPrintLut(savedEdits.printLut)
             }
-            self.colourLock = savedEdits.colourLock
-            self.blackPoint = savedEdits.anchorBlackPoint
             self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
             self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
         }
@@ -1220,8 +1161,6 @@ public final class RollManager: ObservableObject {
         hasher.combine(engine.rawValue)
         hasher.combine(printLut.rawValue)
         hasher.combine(useICE)
-        hasher.combine(colourLock)
-        hasher.combine(blackPoint)
         hasher.combine(dxFilmOverride)
         hasher.combine(dxIsoOverride)
         hasher.combine(export.jpegQuality)
@@ -1410,8 +1349,6 @@ public final class RollManager: ObservableObject {
             if !userModifiedPrintLut {
                 printLut = Self.resolvedPersistedPrintLut(saved.printLut)
             }
-            colourLock = saved.colourLock
-            blackPoint = saved.anchorBlackPoint
             dxFilmOverride = saved.dxFilmOverride ?? ""
             dxIsoOverride = saved.dxIsoOverride ?? ""
             frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)

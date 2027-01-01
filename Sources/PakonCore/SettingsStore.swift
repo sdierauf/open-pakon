@@ -14,7 +14,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var lastBase: Int
     public var lastIce: Bool
     public var lastExportFormats: [String]
-    public var colourLock: Bool
     public var logLevel: String
     public var jpegQuality: Int
     public var audioCuesEnabled: Bool
@@ -37,7 +36,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         lastBase: Int = 16,
         lastIce: Bool = true,
         lastExportFormats: [String] = ["jpeg", "contact"],
-        colourLock: Bool = false,
         logLevel: String = "info",
         jpegQuality: Int = 95,
         audioCuesEnabled: Bool = true,
@@ -59,7 +57,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastBase = lastBase
         self.lastIce = lastIce
         self.lastExportFormats = lastExportFormats
-        self.colourLock = colourLock
         self.logLevel = logLevel
         self.jpegQuality = jpegQuality
         self.audioCuesEnabled = audioCuesEnabled
@@ -84,7 +81,6 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.lastBase = try c.decodeIfPresent(Int.self, forKey: .lastBase) ?? 16
         self.lastIce = try c.decodeIfPresent(Bool.self, forKey: .lastIce) ?? true
         self.lastExportFormats = try c.decodeIfPresent([String].self, forKey: .lastExportFormats) ?? ["jpeg", "contact"]
-        self.colourLock = try c.decodeIfPresent(Bool.self, forKey: .colourLock) ?? false
         self.logLevel = try c.decodeIfPresent(String.self, forKey: .logLevel) ?? "info"
         self.jpegQuality = try c.decodeIfPresent(Int.self, forKey: .jpegQuality) ?? 95
         self.audioCuesEnabled = try c.decodeIfPresent(Bool.self, forKey: .audioCuesEnabled) ?? true
