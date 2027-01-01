@@ -546,7 +546,9 @@ struct MetalParityTests {
     @Test("MetalBufferLease RAII returns pooled buffers on normal/early exit and supports Optional borrowing helpers")
     func metalBufferLeaseRaiiAndOptionalBorrowing() throws {
         let metal = try #require(MetalEngine.shared)
-        let testLen = 3 * 1024 * 1024
+        // Use a size bucket larger than any synthetic test frame buffer so concurrent Metal tests
+        // cannot race on the shared global pool while verifying exact buffer reuse.
+        let testLen = 43 * 1024 * 1024
 
         // 1. Normal scope exit returns shared buffer to pool for immediate reuse
         var leasedId: ObjectIdentifier?
@@ -600,34 +602,36 @@ struct MetalParityTests {
         #expect(emptyBuf == nil)
         #expect(emptyDownload == nil)
 
-        var optId: ObjectIdentifier?
-        let optFloatCount = 1_250_000 // ~5 MB, above other tests' scratch sizes so pool reuse is deterministic
+        // Verify leaseSharedBuffer(uploading:) + non-consuming Optional borrowing helpers
         do {
-            var sample = [Float](repeating: 0, count: optFloatCount)
-            sample[0] = 1.25
-            sample[1] = -2.5
-            sample[2] = 3.75
-            sample[3] = 42.0
-            sample[optFloatCount - 1] = 99.5
+            let sample: [Float] = [1.25, -2.5, 3.75, 42.0, 99.5]
             let optLease: MetalBufferLease? = metal.leaseSharedBuffer(uploading: sample)
             let optHasLease = optLease.hasLease
             #expect(optHasLease)
             let optBorrowedBuf = optLease.borrowedBuffer
             let borrowed = try #require(optBorrowedBuf)
-            optId = ObjectIdentifier(borrowed)
             // Borrowing helpers must not consume optLease
             let stillHasLease = optLease.hasLease
             #expect(stillHasLease)
             let readBack: [Float]? = optLease.downloadArray(count: sample.count, as: Float.self)
-            #expect(readBack?.count == optFloatCount)
-            #expect(readBack?[0] == 1.25 && readBack?[1] == -2.5 && readBack?[2] == 3.75 && readBack?[3] == 42.0)
-            #expect(readBack?[optFloatCount - 1] == 99.5)
+            #expect(readBack == sample)
             let borrowedAgain = optLease.borrowedBuffer
             #expect(borrowedAgain === borrowed)
         }
-        // After scope exit, the leased buffer is back in the shared pool
+
+        // Verify Optional<MetalBufferLease> RAII pool return in an isolated size bucket
+        let optPoolLen = 45 * 1024 * 1024
+        var optId: ObjectIdentifier?
+        do {
+            let optLease: MetalBufferLease? = metal.leaseBuffer(minLength: optPoolLen, privateStorage: false)
+            let optBorrowedBuf = optLease.borrowedBuffer
+            let borrowed = try #require(optBorrowedBuf)
+            optId = ObjectIdentifier(borrowed)
+            let stillHasLease = optLease.hasLease
+            #expect(stillHasLease)
+        }
         if let id = optId {
-            guard let reused = metal.leaseBuffer(minLength: optFloatCount * MemoryLayout<Float>.stride, privateStorage: false) else {
+            guard let reused = metal.leaseBuffer(minLength: optPoolLen, privateStorage: false) else {
                 Issue.record("Failed to reacquire optional shared buffer")
                 return
             }

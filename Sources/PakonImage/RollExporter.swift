@@ -305,7 +305,6 @@ public enum RollEngine {
     private final class PrescanWriteTask: @unchecked Sendable {
         private let group = DispatchGroup()
         private let errorState = Mutex<Error?>(nil)
-        private let waitedState = Mutex<Bool>(false)
 
         func run(_ work: @escaping () throws -> Void) {
             group.enter()
@@ -322,18 +321,11 @@ public enum RollEngine {
         }
 
         func waitIgnoringError() {
-            let shouldWait = waitedState.withLock { waited -> Bool in
-                guard !waited else { return false }
-                waited = true
-                return true
-            }
-            if shouldWait {
-                group.wait()
-            }
+            group.wait()
         }
 
         func waitAndThrow() throws {
-            waitIgnoringError()
+            group.wait()
             if let err = errorState.withLock({ $0 }) {
                 throw err
             }
@@ -1269,6 +1261,7 @@ public enum RollEngine {
         if let cap = renderer?.maxExportWorkersCap {
             maxWorkers = min(maxWorkers, cap)
         }
+        let exportColourLocked = renderer?.isColourLocked() ?? false
         let suppressNestedParallel = min(total, maxWorkers) > 1
         let sem = DispatchSemaphore(value: maxWorkers)
         let queueQoS: DispatchQoS = (thermalState == .serious || thermalState == .critical) ? .utility : .userInitiated
@@ -1334,6 +1327,7 @@ public enum RollEngine {
                             needU8: needsU8,
                             filmISO: .explicit(exportFilmISO),
                             printLut: .explicit(req.printLut),
+                            colourLocked: .explicit(exportColourLocked),
                             frontierSettings: req.frontierSettings
                         )
 

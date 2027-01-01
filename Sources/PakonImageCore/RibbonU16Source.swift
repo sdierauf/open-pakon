@@ -26,7 +26,7 @@ public extension RibbonU16Source {
         let w = max(cols, 0)
         let ch = max(channels, 0)
         guard h > 0, w > 0, ch > 0 else {
-            return ImageU16(rows: h, cols: w, channels: ch)
+            return ImageU16(rows: 0, cols: 0, channels: ch, data: [])
         }
         let (rowElems, ovRow) = w.multipliedReportingOverflow(by: ch)
         let (strideBytes, ovStride) = rowElems.multipliedReportingOverflow(by: MemoryLayout<UInt16>.stride)
@@ -64,8 +64,6 @@ public extension RibbonU16Source {
         let ow = max(1, w / effStep)
         let fy = min(effStep, h)
         let fx = min(effStep, w)
-        let area = UInt64(fy) * UInt64(fx)
-        let halfArea = area / 2
 
         let (pxBytes, ovPx) = ch.multipliedReportingOverflow(by: MemoryLayout<UInt16>.stride)
         let (strideBytes, ovStride) = w.multipliedReportingOverflow(by: pxBytes)
@@ -85,6 +83,9 @@ public extension RibbonU16Source {
         guard !ovPx, !ovStride, !ovNeed, !ovAcc, !ovOutElems else {
             return ImageU16(rows: 0, cols: 0, channels: ch, data: [])
         }
+        // Safe from overflow: h * w * ch * 2 <= Int.max implies fy * fx <= h * w < 2^62.
+        let area = UInt64(fy) * UInt64(fx)
+        let halfArea = area / 2
 
         return withU16PayloadBytes { raw in
             guard let srcBase = raw.baseAddress, raw.count >= needBytes else {

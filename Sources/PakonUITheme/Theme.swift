@@ -1356,7 +1356,9 @@ public struct HoverCursorModifier: ViewModifier {
             .onDisappear {
                 if state.isHovered {
                     state.isHovered = false
-                    NSCursor.arrow.set()
+                    if cursor != nil {
+                        NSCursor.arrow.set()
+                    }
                 }
             }
     }
