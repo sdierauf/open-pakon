@@ -26,38 +26,31 @@ let package = Package(
         ),
         .target(
             name: "PakonFoundation",
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonImageContracts",
             dependencies: ["PakonProto"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonSidecar",
             dependencies: ["PakonFoundation"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonProto",
             dependencies: ["PakonFoundation"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonUSB",
             dependencies: ["CPakonIOKit", "PakonProto"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonScan",
             dependencies: ["PakonProto", "PakonUSB", "PakonSidecar"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonImageCore",
             dependencies: ["PakonFoundation", "PakonProto", "PakonSidecar", "PakonImageContracts"],
             resources: [.copy("Resources")],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
             ]
@@ -65,7 +58,6 @@ let package = Package(
         .target(
             name: "PakonImageMetal",
             dependencies: ["PakonImageCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Metal"),
             ]
@@ -74,7 +66,6 @@ let package = Package(
             name: "PakonImageAutoGrade",
             dependencies: ["PakonImageCore", "PakonImageContracts"],
             exclude: ["README.md"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
             ]
@@ -82,7 +73,6 @@ let package = Package(
         .target(
             name: "PakonImageVision",
             dependencies: ["PakonImageCore", "PakonImageContracts", "PakonImageAutoGrade"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("CoreVideo"),
@@ -92,7 +82,6 @@ let package = Package(
         .target(
             name: "PakonImageLabDirector",
             dependencies: ["PakonImageCore", "PakonImageContracts", "PakonImageAutoGrade"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("CoreGraphics"),
                 .linkedFramework("FoundationModels"),
@@ -101,7 +90,6 @@ let package = Package(
         .target(
             name: "PakonImageDecode",
             dependencies: ["PakonProto", "PakonSidecar", "PakonImageCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
             ]
@@ -109,7 +97,6 @@ let package = Package(
         .target(
             name: "PakonImageOutput",
             dependencies: ["PakonFoundation", "PakonSidecar", "PakonImageCore"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
                 .linkedFramework("CoreGraphics"),
@@ -121,7 +108,6 @@ let package = Package(
         .target(
             name: "PakonImageColour",
             dependencies: ["PakonImageCore", "PakonImageMetal"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
             ]
@@ -129,12 +115,10 @@ let package = Package(
         .target(
             name: "PakonImageClean",
             dependencies: ["PakonImageCore", "PakonImageMetal"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonImageLive",
             dependencies: ["PakonProto", "PakonImageCore", "PakonImageDecode", "PakonImageColour"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("CoreGraphics"),
             ]
@@ -142,7 +126,6 @@ let package = Package(
         .target(
             name: "PakonImageFrontier",
             dependencies: ["PakonFoundation", "PakonImageCore", "PakonImageContracts", "PakonImageMetal", "PakonProto"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Metal"),
             ]
@@ -162,7 +145,6 @@ let package = Package(
                 "PakonImageClean",
                 "PakonImageFrontier",
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("Accelerate"),
                 .linkedFramework("Metal"),
@@ -174,7 +156,6 @@ let package = Package(
         .target(
             name: "PakonCoreBase",
             dependencies: ["PakonFoundation"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonCoreScanner",
@@ -186,7 +167,6 @@ let package = Package(
                 "PakonImageLive",
                 "PakonCoreBase",
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("CoreGraphics"),
             ]
@@ -194,12 +174,10 @@ let package = Package(
         .target(
             name: "PakonCore",
             dependencies: ["PakonFoundation", "PakonProto", "PakonScan", "PakonSidecar", "PakonImage", "PakonImageContracts", "PakonImageVision", "PakonImageLabDirector", "PakonCoreBase", "PakonCoreScanner"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonUITheme",
             dependencies: ["PakonCoreBase"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
             ]
@@ -207,7 +185,6 @@ let package = Package(
         .target(
             name: "PakonUIAdjust",
             dependencies: ["PakonCore", "PakonImage", "PakonProto", "PakonUITheme"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AppKit"),
@@ -216,7 +193,6 @@ let package = Package(
         .target(
             name: "PakonUISpaces",
             dependencies: ["PakonCore", "PakonImage", "PakonProto", "PakonUITheme"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AppKit"),
@@ -226,7 +202,6 @@ let package = Package(
         .target(
             name: "PakonUI",
             dependencies: ["PakonCore", "PakonImage", "PakonUITheme", "PakonUIAdjust", "PakonUISpaces"],
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AppKit"),
@@ -237,7 +212,6 @@ let package = Package(
             name: "Pakon",
             dependencies: ["PakonUI", "PakonUISpaces", "PakonCore", "PakonImage"],
             path: "Sources/PakonApp",
-            swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
                 .linkedFramework("SwiftUI"),
                 .linkedFramework("AppKit"),
@@ -247,7 +221,6 @@ let package = Package(
         .target(
             name: "PakonTestFixtures",
             path: "Tests/PakonTestFixtures",
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
             name: "PakonTestSupport",
@@ -266,32 +239,26 @@ let package = Package(
                 "PakonCore",
             ],
             path: "Tests/PakonTestSupport",
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonSidecarTests",
             dependencies: ["PakonSidecar", "PakonFoundation", "PakonTestFixtures"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonProtoTests",
             dependencies: ["PakonProto", "PakonTestFixtures"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonUSBTests",
             dependencies: ["CPakonIOKit", "PakonUSB", "PakonProto", "PakonTestFixtures"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonScanTests",
             dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonTestFixtures"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonImageFrontierTests",
             dependencies: ["PakonImageFrontier", "PakonImageCore", "PakonImageContracts", "PakonProto", "PakonTestFixtures"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonImageTests",
@@ -313,7 +280,6 @@ let package = Package(
                 "PakonScan",
                 "PakonTestFixtures",
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonCoreTests",
@@ -334,7 +300,6 @@ let package = Package(
                 "PakonTestFixtures",
                 "PakonTestSupport",
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonUITests",
@@ -352,7 +317,6 @@ let package = Package(
                 "PakonScan",
                 "PakonTestFixtures",
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(
             name: "PakonE2ETests",
@@ -369,7 +333,6 @@ let package = Package(
                 "PakonTestFixtures",
                 "PakonTestSupport",
             ],
-            swiftSettings: [.swiftLanguageMode(.v5)]
         ),
     ]
 )
