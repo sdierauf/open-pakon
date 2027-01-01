@@ -109,9 +109,42 @@ struct FrameTileView: View, Equatable {
 }
 
 
-extension AdjustView {
+struct AdjustStageAreaView: View {
+    @Environment(\.brutalPalette) private var palette
+    let app: AppState
+    let roll: RollManager
+    let autoGrade: AutoGradeStore
+    let local: AdjustLocalState
+    let onFocusCanvas: () -> Void
+
+    private var frameCount: Int { roll.boxes.count }
+
+    private var visibleIndices: [Int] {
+        guard frameCount > 0 else { return [] }
+        switch roll.adjustViewMode {
+        case .roll:
+            return Array(0..<frameCount)
+        case .one:
+            let idx = min(max(0, roll.primarySelectedFrameIndex ?? roll.adjustPageStart), frameCount - 1)
+            return [idx]
+        }
+    }
+
+    private func currentMedianAspect(for indices: [Int]) -> CGFloat {
+        let baseK = roll.meta?.baseK ?? 1
+        let aspects: [CGFloat] = indices.compactMap { idx in
+            if let cg = roll.displayImage(for: idx), cg.width > 0, cg.height > 0 {
+                return CGFloat(cg.width) / CGFloat(cg.height)
+            }
+            guard idx < roll.boxes.count else { return nil }
+            let orient = idx < roll.frameEdits.count ? roll.frameEdits[idx].orient : Orient()
+            return AdjustView.frameDisplayAspect(box: roll.boxes[idx], orient: orient, baseK: baseK)
+        }
+        return AdjustView.medianAspectRatio(of: aspects)
+    }
+
     @ViewBuilder
-    var stageArea: some View {
+    var body: some View {
         let errorMessage = (roll.lastError?.isEmpty == false) ? roll.lastError : nil
         let indices = visibleIndices
         let hasAnyVisibleImage = indices.contains { roll.displayImage(for: $0) != nil }
@@ -132,7 +165,7 @@ extension AdjustView {
             ZStack {
                 Color.clear
                     .contentShape(Rectangle())
-                    .onTapGesture { canvasFocused = true }
+                    .onTapGesture { onFocusCanvas() }
                 BrutalCard(roll.busyTitle, padding: 18) {
                     VStack(alignment: .leading, spacing: 12) {
                         BrutalProgressBar(
@@ -170,7 +203,7 @@ extension AdjustView {
                 } else {
                     GeometryReader { geo in
                         let medianAspect = currentMedianAspect(for: indices)
-                        let layout = Self.gridLayout(
+                        let layout = AdjustView.gridLayout(
                             for: indices.count,
                             in: geo.size,
                             viewMode: roll.adjustViewMode,
@@ -188,8 +221,8 @@ extension AdjustView {
                                         let pos = r * layout.cols + c
                                         if pos < indices.count {
                                             let idx = indices[pos]
-                                            let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
-                                            let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
+                                            let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : AdjustView.defaultEdit
+                                            let isEdited = (edit.adjust != AdjustView.defaultEdit.adjust) || (edit.orient != AdjustView.defaultEdit.orient)
                                             FrameTileView(
                                                 index: idx,
                                                 image: roll.displayImage(for: idx),
@@ -205,7 +238,7 @@ extension AdjustView {
                                                     let flags = NSEvent.modifierFlags
                                                     local.shiftSelectionAnchor = nil
                                                     roll.selectFrame(index: idx, shift: flags.contains(.shift), command: flags.contains(.command))
-                                                    canvasFocused = true
+                                                    onFocusCanvas()
                                                 },
                                                 onDoubleTap: {
                                                     let flags = NSEvent.modifierFlags
@@ -214,7 +247,7 @@ extension AdjustView {
                                                     roll.selectFrame(index: idx, shift: false, command: false)
                                                     roll.adjustViewMode = .one
                                                     roll.adjustPageStart = idx
-                                                    canvasFocused = true
+                                                    onFocusCanvas()
                                                 }
                                             )
                                             .equatable()
@@ -231,7 +264,7 @@ extension AdjustView {
                             if autoGrade.isShowingLabDirectorBefore {
                                 Button {
                                     roll.toggleLabDirectorBefore()
-                                    canvasFocused = true
+                                    onFocusCanvas()
                                 } label: {
                                     stageBadge("BEFORE LAB DIRECTOR  ·  PRESS \(AppShortcuts.toggleLabBefore) TO RETURN", bg: palette.accent, fg: palette.accentInk)
                                 }
@@ -254,7 +287,7 @@ extension AdjustView {
                             }
                         }
                         .contentShape(Rectangle())
-                        .onTapGesture { canvasFocused = true }
+                        .onTapGesture { onFocusCanvas() }
                         .onAppear { local.lastGridCols = layout.cols }
                         .onChange(of: layout.cols) { _, cols in local.lastGridCols = cols }
                     }
@@ -313,7 +346,7 @@ extension AdjustView {
                 .truncationMode(.middle)
         } trailing: {
             HStack(spacing: 10) {
-                compactToolButton("Retry", disabled: roll.isBusy || roll.meta == nil) {
+                AdjustCompactToolButton(title: "Retry", disabled: roll.isBusy || roll.meta == nil, onFocusCanvas: onFocusCanvas) {
                     retryPreviews()
                 }
                 BrutalDismissButton(
@@ -330,13 +363,13 @@ extension AdjustView {
 
     func retryPreviews() {
         roll.preparePreviewer()
-        canvasFocused = true
+        onFocusCanvas()
     }
 
     @ViewBuilder
     func singleFrameStage(index idx: Int) -> some View {
-        let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : Self.defaultEdit
-        let isEdited = (edit.adjust != Self.defaultEdit.adjust) || (edit.orient != Self.defaultEdit.orient)
+        let edit = idx < roll.frameEdits.count ? roll.frameEdits[idx] : AdjustView.defaultEdit
+        let isEdited = (edit.adjust != AdjustView.defaultEdit.adjust) || (edit.orient != AdjustView.defaultEdit.orient)
         let loupeSession = local.loupeSession
         let activeLoupeCG: CGImage? = loupeSession.flatMap { session in
             (roll.showOriginal || autoGrade.isShowingLabDirectorBefore)
@@ -376,13 +409,13 @@ extension AdjustView {
                     .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
                     .contentShape(Rectangle())
                     .onTapGesture {
-                        canvasFocused = true
+                        onFocusCanvas()
                     }
                     .hoverCursor(.openHand)
                     .gesture(
                         DragGesture()
                             .onChanged { g in
-                                canvasFocused = true
+                                onFocusCanvas()
                                 NSCursor.closedHand.set()
                                 local.updateLoupeSession { s in
                                     let rawX = s.dragStartOffset.width + g.translation.width
@@ -432,7 +465,7 @@ extension AdjustView {
                     .gesture(
                         SpatialTapGesture()
                             .onEnded { event in
-                                canvasFocused = true
+                                onFocusCanvas()
                                 let pt = AutoGradeUIHelpers.normalizedTapPoint(
                                     event.location,
                                     in: CGSize(width: fitW, height: fitH)
@@ -463,7 +496,7 @@ extension AdjustView {
             .frame(width: availW, height: availH)
             .contentShape(Rectangle())
             .onTapGesture {
-                canvasFocused = true
+                onFocusCanvas()
             }
             .overlay(alignment: .topLeading) {
                 HStack(spacing: 6) {
@@ -551,22 +584,6 @@ extension AdjustView {
         }
     }
 
-    func toggleTapToBalance() {
-        guard frameCount > 0, !roll.isBusy else { return }
-        if local.isTapToBalanceArmed {
-            local.isTapToBalanceArmed = false
-            return
-        }
-        if roll.adjustViewMode != .one, let idx = activeFrameIndex {
-            roll.selectFrame(index: idx, shift: false, command: false)
-            roll.adjustViewMode = .one
-            roll.adjustPageStart = idx
-        }
-        local.isEyedropperMode = false
-        exitLoupeMode()
-        local.isTapToBalanceArmed = true
-    }
-
     func stageBadge(_ text: String, bg: Color, fg: Color) -> some View {
         Text(text)
             .font(.system(size: 10, weight: .bold, design: .monospaced))
@@ -576,64 +593,4 @@ extension AdjustView {
             .background(bg)
             .overlay(Rectangle().stroke(palette.border, lineWidth: 1.5))
     }
-
-
-    func toggleLoupeMode() {
-        guard roll.adjustViewMode == .one else { return }
-        if local.isLoupeMode {
-            exitLoupeMode()
-        } else {
-            local.toolMode = .loupe(LoupeSession())
-            refreshLoupeImage()
-        }
-    }
-
-    func exitLoupeMode() {
-        local.isLoupeMode = false
-        roll.cancelLoupeRequests()
-    }
-
-    func refreshLoupeImage() {
-        guard roll.adjustViewMode == .one, local.isLoupeMode, let idx = activeFrameIndex else { return }
-        local.updateLoupeSession { session in
-            if session.frameIndex != idx {
-                session.image = nil
-                session.panOffset = .zero
-                session.dragStartOffset = .zero
-            }
-        }
-        if roll.showOriginal || autoGrade.isShowingLabDirectorBefore {
-            roll.cancelLoupeRequests()
-            local.updateLoupeSession { session in
-                session.frameIndex = idx
-                session.isLoading = false
-            }
-            return
-        }
-        if let existing = roll.displayImage(for: idx) {
-            roll.cancelLoupeRequests()
-            local.updateLoupeSession { session in
-                session.image = existing
-                session.frameIndex = idx
-                session.isLoading = false
-            }
-            return
-        }
-        local.updateLoupeSession { session in
-            session.frameIndex = idx
-            session.isLoading = true
-        }
-        let requestedKey = activeLoupeKey
-        roll.requestLoupeImage(for: idx) { cg in
-            guard local.isLoupeMode, activeFrameIndex == idx else { return }
-            local.updateLoupeSession { session in
-                session.image = cg
-                if activeLoupeKey == requestedKey || cg != nil {
-                    session.isLoading = false
-                }
-            }
-        }
-    }
-
-
 }

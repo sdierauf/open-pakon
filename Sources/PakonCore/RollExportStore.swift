@@ -1,30 +1,32 @@
 import Foundation
 import CoreGraphics
+import Observation
 import Synchronization
 import PakonImage
 
-/// Narrow `@MainActor` store owning export options, progress, and last export artifacts.
-/// Owned by `RollManager` with NO `objectWillChange` relay.
+/// Narrow `@MainActor` `@Observable` store owning export options, progress, and last export artifacts.
+/// Owned by `RollManager`.
 @MainActor
-public final class RollExportStore: ObservableObject {
-    @Published public var exportOrderName: String = ""
-    @Published public var exportDestinationRootOverride: URL? = nil
-    @Published public var jpegQuality: Int = 95
-    @Published public var advancedFormatsExpanded: Bool = false
+@Observable
+public final class RollExportStore {
+    public var exportOrderName: String = ""
+    public var exportDestinationRootOverride: URL? = nil
+    public var jpegQuality: Int = 95
+    public var advancedFormatsExpanded: Bool = false
 
-    @Published public internal(set) var isExporting: Bool = false
-    @Published public internal(set) var exportProgressStep: String = ""
-    @Published public internal(set) var exportProgressFraction: Double = 0.0
-    @Published public internal(set) var exportedFrames: [FrameFiles] = []
-    @Published public internal(set) var exportedOrderDir: URL?
-    @Published public internal(set) var contactSheetURL: URL?
-    @Published public internal(set) var contactSheetImage: CGImage?
-    @Published public internal(set) var lastExportError: String?
-    @Published public internal(set) var exportedRollSignature: Int?
-    @Published public var destinationPreview: ExportDestinationPreview?
+    public internal(set) var isExporting: Bool = false
+    public internal(set) var exportProgressStep: String = ""
+    public internal(set) var exportProgressFraction: Double = 0.0
+    public internal(set) var exportedFrames: [FrameFiles] = []
+    public internal(set) var exportedOrderDir: URL?
+    public internal(set) var contactSheetURL: URL?
+    public internal(set) var contactSheetImage: CGImage?
+    public internal(set) var lastExportError: String?
+    public internal(set) var exportedRollSignature: Int?
+    public var destinationPreview: ExportDestinationPreview?
 
     private let previewTask = Mutex<Task<Void, Never>?>(nil)
-    private var previewGen: UInt64 = 0
+    @ObservationIgnored private var previewGen: UInt64 = 0
 
     public init(settings: AppSettings) {
         self.jpegQuality = settings.jpegQuality

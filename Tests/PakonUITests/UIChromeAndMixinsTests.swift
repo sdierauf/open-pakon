@@ -1,10 +1,12 @@
 import AppKit
+import Observation
 import SwiftUI
 import Testing
 import PakonCore
 import PakonProto
 import PakonUITheme
 import PakonUISpaces
+@testable import PakonUIAdjust
 
 @MainActor
 private final class MockConfirmationDialogService: ConfirmationDialogService {
@@ -155,5 +157,31 @@ struct UIChromeAndMixinsTests {
             hosting.cacheDisplay(in: hosting.bounds, to: rep)
             #expect(rep.pixelsWide > 0 && rep.pixelsHigh > 0)
         }
+    }
+
+    @Test("AdjustLocalState isolates loupe pan updates from activeToolKind and @ObservationIgnored scrubbing flags")
+    @MainActor
+    func adjustLocalStateObservationIsolation() {
+        let local = AdjustLocalState()
+        local.toolMode = .loupe(LoupeSession(isLoading: false, frameIndex: 0, panOffset: .zero))
+
+        let toolbarInvalidated = AtomicFlag(false)
+        withObservationTracking {
+            _ = local.isLoupeMode
+            _ = local.hasActiveTool
+            _ = local.isScrubbing
+        } onChange: {
+            toolbarInvalidated.value = true
+        }
+
+        // High-frequency loupe pan & scrubbing flag mutations must NOT invalidate toolbar tool-kind observers
+        local.isScrubbing = true
+        local.updateLoupeSession { $0.panOffset = CGSize(width: 42, height: -18) }
+        #expect(!toolbarInvalidated.value)
+
+        // Switching tool kind DOES invalidate
+        local.isEyedropperMode = true
+        #expect(toolbarInvalidated.value)
+        #expect(local.activeToolKind == .eyedropper)
     }
 }

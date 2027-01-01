@@ -1,4 +1,5 @@
 import SwiftUI
+import Observation
 import Synchronization
 import UniformTypeIdentifiers
 import PakonCore
@@ -21,20 +22,21 @@ private enum FilmTab: Hashable {
 }
 
 @MainActor
-private final class ScanLocalState: ObservableObject {
+@Observable
+private final class ScanLocalState {
     struct RequestKey: Equatable {
         let workDirPath: String
         let film: FilmKind
         let trimmedRollName: String
     }
 
-    @Published var logExpanded: Bool = false
-    @Published var cachedDestinationPreview: ScanDestinationPreview? = nil
-    @Published var cachedRequestKey: RequestKey? = nil
-    @Published var lastSequentialNumber: String = "000001"
+    var logExpanded: Bool = false
+    var cachedDestinationPreview: ScanDestinationPreview? = nil
+    var cachedRequestKey: RequestKey? = nil
+    var lastSequentialNumber: String = "000001"
 
     private let previewTask = Mutex<Task<Void, Never>?>(nil)
-    private var previewGen: UInt64 = 0
+    @ObservationIgnored private var previewGen: UInt64 = 0
 
     deinit {
         previewTask.withLock { task in
@@ -97,13 +99,13 @@ private final class ScanLocalState: ObservableObject {
 public struct ScanView: View {
     @Environment(\.brutalPalette) private var palette
     @Environment(\.confirmationDialogs) private var confirmationDialogs
-    @ObservedObject private var app: AppState
-    @ObservedObject private var scanner: ScannerManager
-    @StateObject private var local = ScanLocalState()
+    private let app: AppState
+    private let scanner: ScannerManager
+    @ViewState private var local = ScanLocalState()
 
     public init(app: AppState) {
-        self._app = ObservedObject(wrappedValue: app)
-        self._scanner = ObservedObject(wrappedValue: app.scanner)
+        self.app = app
+        self.scanner = app.scanner
     }
 
     private let filmOptions: [(FilmTab, String)] = [
@@ -271,6 +273,8 @@ public struct ScanView: View {
     }
 
     public var body: some View {
+        @Bindable var scanner = scanner
+        @Bindable var local = local
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 if let traceMode = scanner.transport.traceMode {
@@ -735,7 +739,7 @@ public struct ScanView: View {
 
 private struct ScanTelemetryBar: View {
     @Environment(\.brutalPalette) private var palette
-    @ObservedObject var telemetry: ScanTelemetryState
+    let telemetry: ScanTelemetryState
     let scanStrips: Bool
     let calibrationStatus: CalibrationCacheStatus
     let isWarm: Bool
@@ -885,7 +889,7 @@ private struct ScanTelemetryBar: View {
 
 private struct LiveStripPreviewCard: View {
     @Environment(\.brutalPalette) private var palette
-    @ObservedObject var livePreview: LivePreviewState
+    let livePreview: LivePreviewState
     let isScanning: Bool
 
     var body: some View {

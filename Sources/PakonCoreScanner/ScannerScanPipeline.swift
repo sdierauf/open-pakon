@@ -1,6 +1,5 @@
 import Foundation
 import CoreGraphics
-import Combine
 import PakonProto
 import PakonUSB
 import PakonScan

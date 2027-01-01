@@ -1,5 +1,5 @@
 import Foundation
-import Combine
+import Observation
 import CoreGraphics
 import Testing
 @testable import PakonCore
@@ -357,8 +357,8 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("RollManager remaps autoGrade anchorFrames/diagnoses/lastResults when deleting a frame box and syncs CommandMenuStore")
-    func rollManagerAutoGradeRemapAndCommandMenuStore() throws {
+    @Test("RollManager remaps autoGrade anchorFrames/diagnoses/lastResults when deleting a frame box and reflects live commandMenuState")
+    func rollManagerAutoGradeRemapAndCommandMenuState() throws {
         let (root, paths) = try makeTempPaths(prefix: "pakon-ag-remap")
         defer { try? FileManager.default.removeItem(at: root) }
         let app = AppState(paths: paths, configureSharedLogger: false)
@@ -386,12 +386,13 @@ struct CoreModernizationTests {
         #expect(roll.autoGrade.diagnoses[1]?.summary == "f2")
         #expect(roll.autoGrade.diagnoses[2] == nil)
 
-        // CommandMenuStore reflects live AppState/RollManager state without observing heavy updates
+        // AppState.commandMenuState reflects live AppState/RollManager state directly
         app.space = .adjust
-        #expect(app.commandMenu.space == .adjust)
-        #expect(app.commandMenu.hasBoxes == true)
-        #expect(app.commandMenu.hasSelectedFrames == true)
-        #expect(app.commandMenu.hasFrameEdits == true)
+        let menuState = app.commandMenuState
+        #expect(menuState.space == .adjust)
+        #expect(menuState.hasBoxes == true)
+        #expect(menuState.hasSelectedFrames == true)
+        #expect(menuState.hasFrameEdits == true)
     }
 
     @MainActor
@@ -477,7 +478,7 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("UX invariants: Original auto-exit on edit, non-interrupting completeScan, CommandMenuStore text/sheet guards, SpaceBarState scoping")
+    @Test("UX invariants: Original auto-exit on edit, non-interrupting completeScan, commandMenuState text/sheet guards, space-busy scoping")
     func uxBehavioralInvariants() throws {
         let (root, paths) = try makeTempPaths(prefix: "pakon-ux-inv")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -504,23 +505,23 @@ struct CoreModernizationTests {
         app.dismissCompletedScanNotice()
         #expect(app.completedScanNotice == nil)
 
-        // 3. CommandMenuStore keeps Undo/Redo enabled while editing text
-        app.commandMenu.space = .adjust
-        app.commandMenu.hasBoxes = true
-        app.commandMenu.isBusy = false
-        app.commandMenu.isEditingText = true
-        #expect(app.commandMenu.state().canUndo)
-        #expect(app.commandMenu.state().canRedo)
+        // 3. commandMenuState keeps Undo/Redo enabled while editing text
+        app.space = .adjust
+        app.isEditingText = true
+        #expect(app.commandMenuState.canUndo)
+        #expect(app.commandMenuState.canRedo)
+        app.isEditingText = false
 
-        // 4. SpaceBarState scopes busy indicators by active phase
-        app.spaceBarState.rollActivityPhase = .prescanning
-        #expect(app.spaceBarState.rollBusyTitle == "PRESCAN / PROCESSING")
-        #expect(app.spaceBarState.isSpaceBusy(.frames))
-        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
-        app.spaceBarState.rollActivityPhase = .preparingPreviews
-        #expect(app.spaceBarState.rollBusyTitle == "PREPARING PREVIEWS")
-        #expect(!app.spaceBarState.isSpaceBusy(.frames))
-        #expect(app.spaceBarState.isSpaceBusy(.adjust))
+        // 4. AppState scopes space busy indicators by active roll phase
+        app.roll.setActivityPhase(.prescanning)
+        #expect(app.rollBusyTitle == "PRESCAN / PROCESSING")
+        #expect(app.isSpaceBusy(.frames))
+        #expect(!app.isSpaceBusy(.adjust))
+        app.roll.setActivityPhase(.preparingPreviews)
+        #expect(app.rollBusyTitle == "PREPARING PREVIEWS")
+        #expect(!app.isSpaceBusy(.frames))
+        #expect(app.isSpaceBusy(.adjust))
+        app.roll.setActivityPhase(.idle)
 
         // 5. Export error isolation
         roll.export.clearExportError()
@@ -3473,8 +3474,8 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("RollActivityPhase.targetSpace drives SpaceBarState busy indicators cleanly")
-    func rollActivityPhaseAndSpaceBarState() throws {
+    @Test("RollActivityPhase.targetSpace drives AppState busy indicators and @Observable tracking cleanly")
+    func rollActivityPhaseAndSpaceBusyState() throws {
         #expect(RollActivityPhase.idle.targetSpace == nil)
         #expect(!RollActivityPhase.idle.isBusy)
         #expect(RollActivityPhase.prescanning.targetSpace == .frames)
@@ -3489,62 +3490,65 @@ struct CoreModernizationTests {
         app.roll.setActivityPhase(.reframing)
         #expect(app.roll.isBusy)
         #expect(app.roll.busyTitle == "PRESCAN / PROCESSING")
-        #expect(app.spaceBarState.rollActivityPhase == .reframing)
-        #expect(app.spaceBarState.isSpaceBusy(.frames))
-        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.roll.activityPhase == .reframing)
+        #expect(app.isSpaceBusy(.frames))
+        #expect(!app.isSpaceBusy(.adjust))
 
         app.roll.setActivityPhase(.preparingPreviews)
         #expect(app.roll.isBusy)
         #expect(app.roll.busyTitle == "PREPARING PREVIEWS")
-        #expect(app.spaceBarState.rollActivityPhase == .preparingPreviews)
-        #expect(!app.spaceBarState.isSpaceBusy(.frames))
-        #expect(app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.roll.activityPhase == .preparingPreviews)
+        #expect(!app.isSpaceBusy(.frames))
+        #expect(app.isSpaceBusy(.adjust))
 
         app.roll.setActivityPhase(.idle)
         #expect(!app.roll.isBusy)
         #expect(app.roll.busyTitle.isEmpty)
-        #expect(app.spaceBarState.rollActivityPhase == .idle)
-        #expect(app.spaceBarState.rollBusyTitle.isEmpty)
-        #expect(!app.spaceBarState.isSpaceBusy(.frames))
-        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.roll.activityPhase == .idle)
+        #expect(app.rollBusyTitle.isEmpty)
+        #expect(!app.isSpaceBusy(.frames))
+        #expect(!app.isSpaceBusy(.adjust))
 
         // Regression: .preparingPreviews -> .idle -> .prescanning must clear busyTitle and never flash .adjust busy
         app.roll.setActivityPhase(.preparingPreviews)
-        #expect(app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.isSpaceBusy(.adjust))
         #expect(app.roll.busyTitle == "PREPARING PREVIEWS")
 
         app.roll.setActivityPhase(.idle)
         #expect(app.roll.busyTitle.isEmpty)
-        #expect(app.spaceBarState.rollBusyTitle.isEmpty)
-        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.rollBusyTitle.isEmpty)
+        #expect(!app.isSpaceBusy(.adjust))
 
-        var observedPhases: [RollActivityPhase] = []
-        let sub = app.spaceBarState.$rollActivityPhase.dropFirst().sink { phase in
-            observedPhases.append(phase)
+        let observedPhaseChange = AtomicFlag(false)
+        withObservationTracking {
+            _ = app.isSpaceBusy(.frames)
+        } onChange: {
+            observedPhaseChange.value = true
         }
-        defer { sub.cancel() }
 
         app.roll.setActivityPhase(.prescanning)
-        #expect(observedPhases == [.prescanning])
-        #expect(!observedPhases.contains(where: { $0.targetSpace == .adjust }))
+        #expect(observedPhaseChange.value)
         #expect(app.roll.activityPhase == .prescanning)
         #expect(app.roll.busyTitle == "PRESCAN / PROCESSING")
-        #expect(app.spaceBarState.rollActivityPhase == .prescanning)
-        #expect(app.spaceBarState.rollBusyTitle == "PRESCAN / PROCESSING")
-        #expect(app.spaceBarState.isSpaceBusy(.frames))
-        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.rollBusyTitle == "PRESCAN / PROCESSING")
+        #expect(app.isSpaceBusy(.frames))
+        #expect(!app.isSpaceBusy(.adjust))
 
         // Also verify legacy roll.isBusy = true after idle never inherits stale "PREPARING PREVIEWS"
         app.roll.setActivityPhase(.preparingPreviews)
         app.roll.setActivityPhase(.idle)
-        observedPhases.removeAll()
+        observedPhaseChange.value = false
+        withObservationTracking {
+            _ = app.roll.activityPhase
+        } onChange: {
+            observedPhaseChange.value = true
+        }
         app.roll.isBusy = true
-        #expect(observedPhases == [.prescanning])
-        #expect(!observedPhases.contains(where: { $0.targetSpace == .adjust }))
+        #expect(observedPhaseChange.value)
         #expect(app.roll.activityPhase == .prescanning)
         #expect(app.roll.busyTitle == "PRESCAN / PROCESSING")
-        #expect(app.spaceBarState.isSpaceBusy(.frames))
-        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.isSpaceBusy(.frames))
+        #expect(!app.isSpaceBusy(.adjust))
         app.roll.setActivityPhase(.idle)
     }
 
@@ -3668,25 +3672,25 @@ struct CoreModernizationTests {
         #expect(planarSource.defaultOrderSlug(workDir: workDir) == "planar-set")
         #expect(RollManager.defaultOrderSlug(for: planarDir, isPlanar: true, workDir: workDir) == "planar-set")
 
-        // RollManager computed accessors stay synchronized with rollSource
+        // RollManager & AppState computed accessors stay synchronized with rollSource
         let app = AppState(paths: paths, configureSharedLogger: false)
         app.roll.rollSource = rawSource
         #expect(app.roll.openedURL == nestedRaw)
         #expect(!app.roll.isPlanarRoll)
-        #expect(app.spaceBarState.rollHasOpenedURL)
-        #expect(!app.spaceBarState.activeRollIsPlanar)
-        #expect(app.spaceBarState.activeRollName == "portra-tokyo")
+        #expect(app.activeRollURL == nestedRaw)
+        #expect(!app.activeRollIsPlanar)
+        #expect(app.activeRollName == "portra-tokyo")
 
         app.roll.rollSource = planarSource
         #expect(app.roll.openedURL == planarDir)
         #expect(app.roll.isPlanarRoll)
-        #expect(app.spaceBarState.activeRollIsPlanar)
-        #expect(app.spaceBarState.activeRollName == "planar-set")
+        #expect(app.activeRollIsPlanar)
+        #expect(app.activeRollName == "planar-set")
 
         app.roll.rollSource = nil
         #expect(app.roll.openedURL == nil)
         #expect(!app.roll.isPlanarRoll)
-        #expect(!app.spaceBarState.rollHasOpenedURL)
+        #expect(app.activeRollURL == nil)
     }
 
     @MainActor
@@ -3837,5 +3841,38 @@ struct CoreModernizationTests {
         try? await Task.sleep(for: .milliseconds(320))
         #expect(!computeRan.value)
         #expect(exportStore.destinationPreview == nil)
+    }
+
+    @MainActor
+    @Test("@Observable stores isolate @ObservationIgnored plumbing from UI invalidations")
+    func observablePlumbingIsolation() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-obs-iso")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+
+        // Reading app.space must not invalidate when @ObservationIgnored fields or unrelated properties change
+        let spaceInvalidated = AtomicFlag(false)
+        withObservationTracking {
+            _ = app.space
+            _ = app.didBootstrap
+            _ = app.roll.rollSessionGen
+            _ = app.roll.continuousEditDepth
+            _ = app.roll.previewRenderInFlight
+            _ = app.roll.autoGrade.pendingAutoOrientOnAdjust
+        } onChange: {
+            spaceInvalidated.value = true
+        }
+
+        app.didBootstrap = true
+        app.roll.rollSessionGen &+= 1
+        app.roll.continuousEditDepth = 1
+        app.roll.previewRenderInFlight = true
+        app.roll.autoGrade.pendingAutoOrientOnAdjust = true
+        app.roll.showOriginal = true
+        #expect(!spaceInvalidated.value)
+
+        // Mutating app.space itself DOES trigger observation
+        app.space = .adjust
+        #expect(spaceInvalidated.value)
     }
 }

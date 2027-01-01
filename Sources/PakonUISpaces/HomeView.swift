@@ -1,32 +1,34 @@
 import SwiftUI
 import AppKit
 import ImageIO
+import Observation
 import UniformTypeIdentifiers
 import PakonCore
 import PakonImage
 import PakonUITheme
 
 @MainActor
-private final class HomeLocalState: ObservableObject {
-    @Published var showAllRecentRaws: Bool = false
-    @Published var showAllRecentOrders: Bool = false
+@Observable
+private final class HomeLocalState {
+    var showAllRecentRaws: Bool = false
+    var showAllRecentOrders: Bool = false
     static let defaultRecentCap = 12
 }
 
 public struct HomeView: View {
     @Environment(\.brutalPalette) private var palette
     @Environment(\.confirmationDialogs) private var confirmationDialogs
-    @ObservedObject var app: AppState
-    @ObservedObject private var scanner: ScannerManager
-    @ObservedObject private var roll: RollManager
-    @ObservedObject private var export: RollExportStore
-    @StateObject private var local = HomeLocalState()
+    let app: AppState
+    private let scanner: ScannerManager
+    private let roll: RollManager
+    private let export: RollExportStore
+    @ViewState private var local = HomeLocalState()
 
     public init(app: AppState) {
         self.app = app
-        self._scanner = ObservedObject(wrappedValue: app.scanner)
-        self._roll = ObservedObject(wrappedValue: app.roll)
-        self._export = ObservedObject(wrappedValue: app.roll.export)
+        self.scanner = app.scanner
+        self.roll = app.roll
+        self.export = app.roll.export
     }
 
     private var activeRollDXName: String? {
@@ -477,32 +479,27 @@ private enum HomeFormatting {
     }
 }
 
-@MainActor
-private final class RowHoverState: ObservableObject {
-    @Published var isHovered = false
-}
-
 private struct BrutalListRow<Content: View>: View {
     @Environment(\.brutalPalette) private var palette
     let action: () -> Void
     @ViewBuilder let content: (_ isHovered: Bool) -> Content
-    @StateObject private var hover = RowHoverState()
+    @ViewState private var isHovered = false
 
     var body: some View {
         Button(action: action) {
-            content(hover.isHovered)
+            content(isHovered)
                 .padding(.horizontal, 10)
                 .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .background(hover.isHovered ? palette.paper : palette.surface2)
+                .background(isHovered ? palette.paper : palette.surface2)
                 .overlay(
                     Rectangle()
-                        .stroke(palette.border, lineWidth: hover.isHovered ? 1.5 : 1)
+                        .stroke(palette.border, lineWidth: isHovered ? 1.5 : 1)
                 )
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onHover { hover.isHovered = $0 }
+        .onHover { isHovered = $0 }
         .transaction { $0.animation = nil }
     }
 }
@@ -512,8 +509,8 @@ private struct RecentScanRow: View {
     let item: RecentFileItem
     let onOpen: () -> Void
     let onReveal: () -> Void
-    @StateObject private var openHover = RowHoverState()
-    @StateObject private var revealHover = RowHoverState()
+    @ViewState private var openHovered = false
+    @ViewState private var revealHovered = false
 
     private var metadataLine: String {
         var parts: [String] = []
@@ -591,10 +588,10 @@ private struct RecentScanRow: View {
 
                     Text("Open")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
-                        .foregroundColor(openHover.isHovered ? palette.accentInk : palette.ink)
+                        .foregroundColor(openHovered ? palette.accentInk : palette.ink)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 4)
-                        .background(openHover.isHovered ? palette.accent : palette.surface)
+                        .background(openHovered ? palette.accent : palette.surface)
                         .overlay(
                             RoundedRectangle(cornerRadius: 2)
                                 .stroke(palette.border, lineWidth: 1)
@@ -603,20 +600,20 @@ private struct RecentScanRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover { openHover.isHovered = $0 }
+            .onHover { openHovered = $0 }
 
             Button(action: onReveal) {
                 HStack(spacing: 4) {
                     Image(systemName: "arrow.up.forward.square")
                         .font(.system(size: 10, weight: .bold))
-                        .foregroundColor(revealHover.isHovered ? palette.accentInk : palette.ink)
+                        .foregroundColor(revealHovered ? palette.accentInk : palette.ink)
                     Text("Reveal")
                         .font(.system(size: 10, weight: .bold, design: .monospaced))
-                        .foregroundColor(revealHover.isHovered ? palette.accentInk : palette.ink)
+                        .foregroundColor(revealHovered ? palette.accentInk : palette.ink)
                 }
                 .padding(.horizontal, 7)
                 .padding(.vertical, 4)
-                .background(revealHover.isHovered ? palette.accent : palette.surface)
+                .background(revealHovered ? palette.accent : palette.surface)
                 .overlay(
                     RoundedRectangle(cornerRadius: 2)
                         .stroke(palette.border, lineWidth: 1)
@@ -624,16 +621,16 @@ private struct RecentScanRow: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .onHover { revealHover.isHovered = $0 }
+            .onHover { revealHovered = $0 }
             .help("Reveal in Finder")
         }
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background((openHover.isHovered || revealHover.isHovered) ? palette.paper : palette.surface2)
+        .background((openHovered || revealHovered) ? palette.paper : palette.surface2)
         .overlay(
             Rectangle()
-                .stroke(palette.border, lineWidth: (openHover.isHovered || revealHover.isHovered) ? 1.5 : 1)
+                .stroke(palette.border, lineWidth: (openHovered || revealHovered) ? 1.5 : 1)
         )
         .transaction { $0.animation = nil }
     }
@@ -703,9 +700,10 @@ private struct RecentOrderRow: View {
 }
 
 @MainActor
-private final class ContactSheetThumbLoader: ObservableObject {
-    @Published var image: CGImage?
-    private var activeKey: String?
+@Observable
+private final class ContactSheetThumbLoader {
+    var image: CGImage?
+    @ObservationIgnored private var activeKey: String?
 
     func sync(url: URL?, modified: Date) {
         guard let url else {
@@ -735,7 +733,7 @@ private struct ContactSheetThumbView: View {
     let url: URL?
     let modified: Date
     var isFolder: Bool = true
-    @StateObject private var loader = ContactSheetThumbLoader()
+    @ViewState private var loader = ContactSheetThumbLoader()
 
     var body: some View {
         Group {

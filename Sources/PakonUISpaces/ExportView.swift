@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 import PakonCore
 import PakonImage
 import PakonProto
@@ -12,19 +13,20 @@ public enum ExportOverwriteChoice: Equatable, Sendable {
 }
 
 @MainActor
-private final class ExportLocalState: ObservableObject {
-    @Published var selectedFormats: Set<ExportFormat> = [.jpeg, .contact]
-    @Published var hoveredFileURL: URL? = nil
-    @Published var exportedFilesExpanded: Bool = false
-    var didInitFormats: Bool = false
+@Observable
+private final class ExportLocalState {
+    var selectedFormats: Set<ExportFormat> = [.jpeg, .contact]
+    var hoveredFileURL: URL? = nil
+    var exportedFilesExpanded: Bool = false
+    @ObservationIgnored var didInitFormats: Bool = false
 }
 
 public struct ExportView: View {
     @Environment(\.brutalPalette) private var palette
-    @ObservedObject var app: AppState
-    @ObservedObject private var roll: RollManager
-    @ObservedObject private var export: RollExportStore
-    @StateObject private var local = ExportLocalState()
+    let app: AppState
+    private let roll: RollManager
+    private let export: RollExportStore
+    @ViewState private var local = ExportLocalState()
     private let confirmOverwrite: (@MainActor (ExportDestinationPreview) -> ExportOverwriteChoice)?
 
     public init(
@@ -32,8 +34,8 @@ public struct ExportView: View {
         confirmOverwrite: (@MainActor (ExportDestinationPreview) -> ExportOverwriteChoice)? = nil
     ) {
         self.app = app
-        self._roll = ObservedObject(wrappedValue: app.roll)
-        self._export = ObservedObject(wrappedValue: app.roll.export)
+        self.roll = app.roll
+        self.export = app.roll.export
         self.confirmOverwrite = confirmOverwrite
     }
 
@@ -286,6 +288,8 @@ public struct ExportView: View {
     }
 
     private var orderOutputCard: some View {
+        @Bindable var export = export
+        @Bindable var roll = roll
         let preview = destinationPreview
         return BrutalCard("Order Output", padding: 12) {
             VStack(alignment: .leading, spacing: 10) {
@@ -440,6 +444,7 @@ public struct ExportView: View {
     }
 
     private var exportFormatsCard: some View {
+        @Bindable var export = export
         let jpegSelected = local.selectedFormats.contains(.jpeg)
         let iceUnavailable = iceUnavailableReason
         let iceEnabled = iceUnavailable == nil
@@ -601,7 +606,8 @@ public struct ExportView: View {
     }
 
     private func exportedFramesCard(outDir: URL) -> some View {
-        BrutalDisclosureCard(
+        @Bindable var local = local
+        return BrutalDisclosureCard(
             "Exported Files: \(outDir.lastPathComponent)",
             badge: "\(export.exportedFrames.count)",
             padding: 12,

@@ -2,6 +2,19 @@ import SwiftUI
 import AppKit
 import PakonCoreBase
 
+/// Lightweight `DynamicProperty` wrapper over `SwiftUI.State` that works without `SwiftUIMacros`
+/// under standalone macOS 27 CommandLineTools while preserving full SwiftUI state storage & bindings.
+@propertyWrapper
+public struct ViewState<Value>: DynamicProperty {
+    private var storage: SwiftUI.State<Value>
+    public init(wrappedValue: Value) { self.storage = SwiftUI.State(wrappedValue: wrappedValue) }
+    public var wrappedValue: Value {
+        get { storage.wrappedValue }
+        nonmutating set { storage.wrappedValue = newValue }
+    }
+    public var projectedValue: Binding<Value> { storage.projectedValue }
+}
+
 public struct ThemePalette: Equatable, Sendable {
     public let paper: Color
     public let surface: Color
@@ -465,15 +478,10 @@ private struct BrutalButtonClickSurface: NSViewRepresentable {
     }
 }
 
-@MainActor
-private final class BrutalButtonPressState: ObservableObject {
-    @Published var isPressed: Bool = false
-}
-
 private struct BrutalButtonStyleBody: View {
     @Environment(\.brutalPalette) private var palette
     @Environment(\.isEnabled) private var isEnabled
-    @StateObject private var pressState = BrutalButtonPressState()
+    @ViewState private var isPressed: Bool = false
     let configuration: PrimitiveButtonStyleConfiguration
     let kind: BrutalButtonStyleKind
     let disabled: Bool
@@ -498,7 +506,7 @@ private struct BrutalButtonStyleBody: View {
 
     var body: some View {
         let effectiveDisabled = disabled || !isEnabled
-        let pressed = pressState.isPressed && !effectiveDisabled
+        let pressed = isPressed && !effectiveDisabled
         let shift: CGFloat = pressed ? 1.5 : 0
         let shadowOffset: CGFloat = effectiveDisabled ? 0 : (pressed ? 0.5 : 2)
 
@@ -528,8 +536,8 @@ private struct BrutalButtonStyleBody: View {
                 isEnabled: !effectiveDisabled,
                 identifier: identifier,
                 onPressedChange: { next in
-                    if pressState.isPressed != next {
-                        pressState.isPressed = next
+                    if isPressed != next {
+                        isPressed = next
                     }
                 },
                 onTrigger: {
@@ -853,11 +861,6 @@ public struct KeyHintChip: View {
     }
 }
 
-@MainActor
-private final class BipolarSliderDragState: ObservableObject {
-    @Published var isDragging = false
-}
-
 /// Dark-mode-immune brutalist slider supporting both centered bipolar tracks and unipolar ranges.
 public struct BrutalBipolarSlider: View {
     @Environment(\.brutalPalette) private var palette
@@ -872,7 +875,7 @@ public struct BrutalBipolarSlider: View {
     public let onEditingChanged: ((Bool) -> Void)?
     public let onReset: (() -> Void)?
 
-    @StateObject private var dragState = BipolarSliderDragState()
+    @ViewState private var isDragging = false
 
     private let trackHeight: CGFloat = 7
     private let thumbWidth: CGFloat = 10
@@ -1003,7 +1006,7 @@ public struct BrutalBipolarSlider: View {
                     )
                     .overlay(
                         Rectangle()
-                            .fill(dragState.isDragging ? palette.surface : palette.ink)
+                            .fill(isDragging ? palette.surface : palette.ink)
                             .frame(width: 2, height: 7)
                     )
                     .position(x: thumbCenterX, y: height / 2)
@@ -1013,15 +1016,15 @@ public struct BrutalBipolarSlider: View {
             .gesture(
                 DragGesture(minimumDistance: 3)
                     .onChanged { gesture in
-                        if !dragState.isDragging {
-                            dragState.isDragging = true
+                        if !isDragging {
+                            isDragging = true
                             onEditingChanged?(true)
                         }
                         updateValue(at: gesture.location.x, width: width)
                     }
                     .onEnded { _ in
-                        if dragState.isDragging {
-                            dragState.isDragging = false
+                        if isDragging {
+                            isDragging = false
                             onEditingChanged?(false)
                         }
                     }
@@ -1029,7 +1032,7 @@ public struct BrutalBipolarSlider: View {
             .simultaneousGesture(
                 TapGesture(count: 2)
                     .onEnded {
-                        dragState.isDragging = false
+                        isDragging = false
                         onReset?()
                     }
                     .exclusively(before:
@@ -1062,7 +1065,7 @@ public struct BrutalBipolarSlider: View {
     }
 
     private func thumbFillColor(activeColor: Color) -> Color {
-        if dragState.isDragging {
+        if isDragging {
             return activeColor
         }
         return palette.surface
@@ -1370,7 +1373,7 @@ public struct BrutalChromeModifier: ViewModifier {
 }
 
 @MainActor
-private final class HoverCursorState: ObservableObject {
+private final class HoverCursorState {
     private static weak var activeOwner: HoverCursorState?
     var isHovered = false
 
@@ -1392,7 +1395,7 @@ private final class HoverCursorState: ObservableObject {
 
 public struct HoverCursorModifier: ViewModifier {
     public let cursor: NSCursor?
-    @StateObject private var state = HoverCursorState()
+    @ViewState private var state = HoverCursorState()
 
     public init(cursor: NSCursor?) {
         self.cursor = cursor
@@ -1422,7 +1425,7 @@ public struct HoverCursorModifier: ViewModifier {
 }
 
 @MainActor
-private final class LocalKeyMonitorHolder: ObservableObject {
+private final class LocalKeyMonitorHolder {
     nonisolated(unsafe) private var monitor: Any?
     private var activeMask: NSEvent.EventTypeMask?
     var handler: (NSEvent) -> NSEvent? = { $0 }
@@ -1465,7 +1468,7 @@ private final class LocalKeyMonitorHolder: ObservableObject {
 }
 
 public struct LocalKeyMonitorModifier: ViewModifier {
-    @StateObject private var holder = LocalKeyMonitorHolder()
+    @ViewState private var holder = LocalKeyMonitorHolder()
     public let matching: NSEvent.EventTypeMask
     public let handler: (NSEvent) -> NSEvent?
 

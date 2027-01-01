@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 import Synchronization
 import PakonCore
 import PakonImage
@@ -7,16 +8,17 @@ import PakonProto
 import PakonUITheme
 
 @MainActor
-private final class SettingsLocalState: ObservableObject {
-    @Published var firmwareHistory: [FirmwareLoadRecord] = []
-    @Published var recentLogLines: [String] = []
-    @Published var advancedAutoGradeExpanded: Bool = false
-    @Published var firmwareHistoryExpanded: Bool = false
-    @Published var diagnosticsExpanded: Bool = false
-    @Published var copiedLogPath: Bool = false
+@Observable
+private final class SettingsLocalState {
+    var firmwareHistory: [FirmwareLoadRecord] = []
+    var recentLogLines: [String] = []
+    var advancedAutoGradeExpanded: Bool = false
+    var firmwareHistoryExpanded: Bool = false
+    var diagnosticsExpanded: Bool = false
+    var copiedLogPath: Bool = false
 
     private let firmwareHistoryTask = Mutex<Task<Void, Never>?>(nil)
-    private var firmwareHistoryGen: UInt64 = 0
+    @ObservationIgnored private var firmwareHistoryGen: UInt64 = 0
 
     deinit {
         firmwareHistoryTask.withLock { task in
@@ -52,17 +54,12 @@ private final class SettingsLocalState: ObservableObject {
     }
 }
 
-@MainActor
-private final class ThemeCardHoverState: ObservableObject {
-    @Published var isHovered: Bool = false
-}
-
 private struct ThemeSwatchCard: View {
     @Environment(\.brutalPalette) private var palette
     let theme: AppTheme
     let isActive: Bool
     let action: () -> Void
-    @StateObject private var hover = ThemeCardHoverState()
+    @ViewState private var isHovered: Bool = false
 
     var body: some View {
         let p = BrutalTheme.palette(for: theme)
@@ -181,7 +178,7 @@ private struct ThemeSwatchCard: View {
                     .allowsHitTesting(false)
             )
             .brutalChrome(
-                fill: isActive ? palette.surface : (hover.isHovered ? palette.surface : palette.surface2),
+                fill: isActive ? palette.surface : (isHovered ? palette.surface : palette.surface2),
                 borderWidth: isActive ? 2 : 1.5,
                 shadowOffset: isActive ? 3 : 2
             )
@@ -189,7 +186,7 @@ private struct ThemeSwatchCard: View {
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isActive ? .isSelected : [])
-        .onHover { hover.isHovered = $0 }
+        .onHover { isHovered = $0 }
         .transaction { $0.animation = nil }
     }
 }
@@ -197,16 +194,17 @@ private struct ThemeSwatchCard: View {
 public struct SettingsView: View {
     @Environment(\.brutalPalette) private var palette
     @Environment(\.confirmationDialogs) private var confirmationDialogs
-    @ObservedObject var app: AppState
-    @ObservedObject var autoGrade: AutoGradeStore
-    @StateObject private var local = SettingsLocalState()
+    let app: AppState
+    let autoGrade: AutoGradeStore
+    @ViewState private var local = SettingsLocalState()
 
     public init(app: AppState) {
         self.app = app
-        self._autoGrade = ObservedObject(wrappedValue: app.roll.autoGrade)
+        self.autoGrade = app.roll.autoGrade
     }
 
     public var body: some View {
+        @Bindable var local = local
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 BrutalCard("Appearance & Theme") {
@@ -517,6 +515,7 @@ public struct SettingsView: View {
     }
 
     private var autoGradeUnifiedCard: some View {
+        @Bindable var local = local
         let activeBWGrade = app.settings.resolvedAutoGradeBWGrade
         let taste = autoGrade.learnedTasteSummary
 

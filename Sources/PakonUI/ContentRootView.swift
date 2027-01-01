@@ -1,14 +1,16 @@
 import SwiftUI
+import Observation
 import PakonUITheme
 import AppKit
 import UniformTypeIdentifiers
 import PakonCore
 
 @MainActor
-private final class ContentRootLocalState: ObservableObject {
-    @Published var isDropTargeted: Bool = false
-    @Published var dropNotice: String? = nil
-    private var clearTask: Task<Void, Never>?
+@Observable
+private final class ContentRootLocalState {
+    var isDropTargeted: Bool = false
+    var dropNotice: String? = nil
+    @ObservationIgnored private var clearTask: Task<Void, Never>?
 
     func showNotice(_ message: String) {
         clearTask?.cancel()
@@ -28,14 +30,16 @@ private final class ContentRootLocalState: ObservableObject {
 
 public struct ContentRootView: View {
     @Environment(\.confirmationDialogs) private var confirmationDialogs
-    @ObservedObject public var app: AppState
-    @StateObject private var local = ContentRootLocalState()
+    public let app: AppState
+    @ViewState private var local = ContentRootLocalState()
 
     public init(app: AppState) {
         self.app = app
     }
 
     public var body: some View {
+        @Bindable var app = app
+        @Bindable var local = local
         let palette = BrutalTheme.palette(for: app.activeTheme)
         VStack(spacing: 0) {
             ZStack {

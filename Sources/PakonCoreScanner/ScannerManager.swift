@@ -1,6 +1,6 @@
 import Foundation
 import CoreGraphics
-import Combine
+import Observation
 import Synchronization
 import PakonProto
 import PakonUSB
@@ -127,9 +127,10 @@ public struct ScanDestinationPreview: Equatable, Sendable {
 }
 
 @MainActor
-public final class LivePreviewState: ObservableObject {
-    @Published public private(set) var image: CGImage?
-    @Published public private(set) var seq: UInt64 = 0
+@Observable
+public final class LivePreviewState {
+    public private(set) var image: CGImage?
+    public private(set) var seq: UInt64 = 0
 
     public init() {}
 
@@ -279,12 +280,13 @@ public final class LivePreviewPump: Sendable {
 }
 
 @MainActor
-public final class ScanTelemetryState: ObservableObject {
-    @Published public private(set) var scanPhase: ScanPhase = .idle
-    @Published public private(set) var scanBytesWritten: UInt64 = 0
-    @Published public private(set) var scanRowsApprox: Int = 0
-    @Published public private(set) var scanStripCount: Int = 0
-    @Published public private(set) var liveDxLabel: String? = nil
+@Observable
+public final class ScanTelemetryState {
+    public private(set) var scanPhase: ScanPhase = .idle
+    public private(set) var scanBytesWritten: UInt64 = 0
+    public private(set) var scanRowsApprox: Int = 0
+    public private(set) var scanStripCount: Int = 0
+    public private(set) var liveDxLabel: String? = nil
 
     public init() {}
 
@@ -364,15 +366,22 @@ public final class ScanTelemetryState: ObservableObject {
 }
 
 @MainActor
-public final class ScannerManager: ObservableObject {
-    @Published public internal(set) var presence: ScannerPresence = .disconnected
-    @Published public internal(set) var operation: ScannerOperationKind = .idle
-    @Published public internal(set) var logLines: [LogLine] = []
-    @Published public internal(set) var statusText: String = "Scanner not connected"
-    @Published public internal(set) var activeScanURL: URL?
-    @Published public internal(set) var lastScanURL: URL?
-    @Published public internal(set) var eepromArchives: [URL] = []
-    @Published public internal(set) var calibrationStatus: CalibrationCacheStatus = .unavailable
+@Observable
+public final class ScannerManager {
+    public internal(set) var presence: ScannerPresence = .disconnected
+    public internal(set) var operation: ScannerOperationKind = .idle
+    public internal(set) var logLines: [LogLine] = []
+    public internal(set) var statusText: String = "Scanner not connected"
+    public internal(set) var activeScanURL: URL?
+    public internal(set) var lastScanURL: URL?
+    public internal(set) var eepromArchives: [URL] = [] {
+        didSet {
+            if oldValue != eepromArchives {
+                onEepromArchivesChanged?(eepromArchives)
+            }
+        }
+    }
+    public internal(set) var calibrationStatus: CalibrationCacheStatus = .unavailable
 
     public var logs: [String] { logLines.map(\.text) }
 
@@ -383,7 +392,7 @@ public final class ScannerManager: ObservableObject {
     public var scanStripCount: Int { telemetry.scanStripCount }
     public var liveDxLabel: String? { telemetry.liveDxLabel }
 
-    @Published public var scanFilm: FilmKind = .c41 {
+    public var scanFilm: FilmKind = .c41 {
         didSet {
             if oldValue != scanFilm {
                 if scanFilm == .bw && scanIr {
@@ -396,7 +405,7 @@ public final class ScannerManager: ObservableObject {
             }
         }
     }
-    @Published public var scanIr: Bool = true {
+    public var scanIr: Bool = true {
         didSet {
             if scanFilm == .bw && scanIr {
                 scanIr = false
@@ -411,10 +420,10 @@ public final class ScannerManager: ObservableObject {
             }
         }
     }
-    @Published public var scanStrips: Bool = false
-    @Published public var scanRecalibrate: Bool = false
-    @Published public var scanIgnoreLamp: Bool = false
-    @Published public var scanRollName: String = ""
+    public var scanStrips: Bool = false
+    public var scanRecalibrate: Bool = false
+    public var scanIgnoreLamp: Bool = false
+    public var scanRollName: String = ""
 
     public let livePreview = LivePreviewState()
     public var liveImage: CGImage? { livePreview.image }
@@ -426,18 +435,19 @@ public final class ScannerManager: ObservableObject {
     let audioCuesEnabledProvider: (@MainActor @Sendable () -> Bool)?
     let workDirProvider: (@MainActor @Sendable () -> URL)?
     let onFirmwareLoadRecorded: (@Sendable (FirmwareLoadRecord) -> Void)?
+    @ObservationIgnored public var onEepromArchivesChanged: (@MainActor ([URL]) -> Void)?
 
     let usbQueue = DispatchQueue(label: "pakon.usb.ops", qos: .userInitiated)
     let liveRenderQueue = DispatchQueue(label: "pakon.live.render", qos: .userInitiated)
-    private var hotplug: AnyObject?
-    private var pollTimer: Timer?
-    var stopFlag = AtomicFlag(false)
-    var checkedWarmKeys: Set<String> = []
-    var scanSessionID: UInt64 = 0
-    var activeLivePump: LivePreviewPump?
-    private var nextLogID: UInt64 = 0
-    private var lastDeviceSig: String = "<uninitialized>"
-    var playedWaitingCue = false
+    @ObservationIgnored private var hotplug: AnyObject?
+    @ObservationIgnored private var pollTimer: Timer?
+    @ObservationIgnored var stopFlag = AtomicFlag(false)
+    @ObservationIgnored var checkedWarmKeys: Set<String> = []
+    @ObservationIgnored var scanSessionID: UInt64 = 0
+    @ObservationIgnored var activeLivePump: LivePreviewPump?
+    @ObservationIgnored private var nextLogID: UInt64 = 0
+    @ObservationIgnored private var lastDeviceSig: String = "<uninitialized>"
+    @ObservationIgnored var playedWaitingCue = false
     final class OpTracker: Sendable {
         let group = DispatchGroup()
         private let activeCount = Atomic<Int>(0)
@@ -775,9 +785,9 @@ public final class ScannerManager: ObservableObject {
         logLines.removeAll()
     }
 
-    private var refreshGen: UInt64 = 0
-    private var archiveReloadGen: UInt64 = 0
-    var pendingDeviceRefresh = false
+    @ObservationIgnored private var refreshGen: UInt64 = 0
+    @ObservationIgnored private var archiveReloadGen: UInt64 = 0
+    @ObservationIgnored var pendingDeviceRefresh = false
 
     func finishOperationAndRefreshIfNeeded(forceRefresh: Bool = false) {
         let shouldRefresh = pendingDeviceRefresh || forceRefresh

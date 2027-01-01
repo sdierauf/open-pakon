@@ -5,14 +5,14 @@ import PakonUITheme
 
 public struct LabDirectorBarView: View {
     @Environment(\.brutalPalette) private var palette
-    @ObservedObject private var roll: RollManager
-    @ObservedObject private var autoGrade: AutoGradeStore
+    private let roll: RollManager
+    private let autoGrade: AutoGradeStore
     private let onDismissFocus: (() -> Void)?
     @FocusState private var promptFocused: Bool
 
     public init(roll: RollManager, onDismissFocus: (() -> Void)? = nil) {
-        self._roll = ObservedObject(wrappedValue: roll)
-        self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
+        self.roll = roll
+        self.autoGrade = roll.autoGrade
         self.onDismissFocus = onDismissFocus
     }
 
@@ -41,6 +41,7 @@ public struct LabDirectorBarView: View {
     }
 
     public var body: some View {
+        @Bindable var autoGrade = autoGrade
         VStack(alignment: .leading, spacing: 6) {
             // Header row: title, shortcut badge, availability, spinner, dismiss
             HStack(spacing: 8) {

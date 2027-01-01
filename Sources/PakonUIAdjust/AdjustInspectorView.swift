@@ -5,47 +5,77 @@ import PakonImage
 import PakonUITheme
 
 
-extension AdjustView {
-    var inspectorSidebar: some View {
+private struct AdjustHistogramCardView: View {
+    @Environment(\.brutalPalette) private var palette
+    let roll: RollManager
+    let local: AdjustLocalState
+
+    var body: some View {
+        BrutalCard("Histogram", padding: 8, spacing: 5) {
+            VStack(alignment: .leading, spacing: 3) {
+                BrutalHistogramView(
+                    r: local.histogram.r,
+                    g: local.histogram.g,
+                    b: local.histogram.b,
+                    luma: local.histogram.luma,
+                    clippedLowPct: local.histogram.clippedLowPct,
+                    clippedHighPct: local.histogram.clippedHighPct,
+                    height: 46
+                )
+
+                HStack {
+                    Text(String(format: "LO %.1f%%", local.histogram.clippedLowPct))
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundColor(local.histogram.clippedLowPct > 0.5 ? palette.ink : palette.muted)
+                    Spacer()
+                    if let idx = AdjustView.activeFrameIndex(for: roll) {
+                        Text("FRAME #\(idx + 1)")
+                            .font(.system(size: 9, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.muted)
+                    }
+                    Spacer()
+                    Text(String(format: "HI %.1f%%", local.histogram.clippedHighPct))
+                        .font(.system(size: 9, weight: .semibold, design: .monospaced))
+                        .foregroundColor(local.histogram.clippedHighPct > 0.5 ? palette.ink : palette.muted)
+                }
+            }
+        }
+    }
+}
+
+struct AdjustInspectorSidebarView: View {
+    @Environment(\.brutalPalette) private var palette
+    @Environment(\.confirmationDialogs) private var confirmationDialogs
+    let app: AppState
+    let roll: RollManager
+    let local: AdjustLocalState
+    let onFocusCanvas: () -> Void
+    let onRefreshLoupe: () -> Void
+    let onSyncVisuals: () -> Void
+
+    private var activeFrameIndex: Int? {
+        AdjustView.activeFrameIndex(for: roll)
+    }
+
+    private var primaryEdit: FrameEdit {
+        if let idx = roll.primarySelectedFrameIndex, idx < roll.frameEdits.count {
+            return roll.frameEdits[idx]
+        }
+        return roll.frameEdits.first ?? FrameEdit()
+    }
+
+    var body: some View {
         let noSelection = roll.selectedFrameIndices.isEmpty
         return VStack(spacing: 0) {
             ScrollView {
                 VStack(alignment: .leading, spacing: 7) {
-                    BrutalCard("Histogram", padding: 8, spacing: 5) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            BrutalHistogramView(
-                                r: local.histogram.r,
-                                g: local.histogram.g,
-                                b: local.histogram.b,
-                                luma: local.histogram.luma,
-                                clippedLowPct: local.histogram.clippedLowPct,
-                                clippedHighPct: local.histogram.clippedHighPct,
-                                height: 46
-                            )
-
-                            HStack {
-                                Text(String(format: "LO %.1f%%", local.histogram.clippedLowPct))
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(local.histogram.clippedLowPct > 0.5 ? palette.ink : palette.muted)
-                                Spacer()
-                                if let idx = activeFrameIndex {
-                                    Text("FRAME #\(idx + 1)")
-                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
-                                        .foregroundColor(palette.muted)
-                                }
-                                Spacer()
-                                Text(String(format: "HI %.1f%%", local.histogram.clippedHighPct))
-                                    .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                    .foregroundColor(local.histogram.clippedHighPct > 0.5 ? palette.ink : palette.muted)
-                            }
-                        }
-                    }
+                    AdjustHistogramCardView(roll: roll, local: local)
 
                     BrutalCard("Auto Grade", padding: 8, spacing: 5) {
                         AutoGradeControlsView(
                             roll: roll,
                             activeFrameIndex: activeFrameIndex,
-                            onFocusCanvas: { canvasFocused = true }
+                            onFocusCanvas: onFocusCanvas
                         )
                     }
 
@@ -80,7 +110,7 @@ extension AdjustView {
                                     if roll.selectionHasActiveColor(in: activeZone) {
                                         Button("Reset") {
                                             roll.resetSelectedColorZone(activeZone)
-                                            canvasFocused = true
+                                            onFocusCanvas()
                                         }
                                         .buttonStyle(.plain)
                                         .font(.system(size: 8, weight: .bold, design: .monospaced))
@@ -99,7 +129,7 @@ extension AdjustView {
                                         let hasActive = roll.selectionHasActiveColor(in: zone)
                                         Button {
                                             local.colorZone = zone
-                                            canvasFocused = true
+                                            onFocusCanvas()
                                         } label: {
                                             HStack(spacing: 3) {
                                                 Text(zone.displayName)
@@ -164,7 +194,7 @@ extension AdjustView {
                                         get: { primaryEdit.adjust.tone },
                                         set: { v in
                                             roll.applyEditToSelection { $0.adjust.tone = v }
-                                            canvasFocused = true
+                                            onFocusCanvas()
                                         }
                                     ),
                                     compact: true
@@ -200,7 +230,7 @@ extension AdjustView {
                             Button {
                                 guard confirmResetIfNeeded() else { return }
                                 roll.resetSelectedEdits()
-                                canvasFocused = true
+                                onFocusCanvas()
                             } label: {
                                 Text(resetButtonTitle)
                                     .font(.system(size: 11, weight: .semibold))
@@ -344,7 +374,7 @@ extension AdjustView {
                         accessibilityLabel: "Color Engine",
                         helpText: engineAvailabilityHelp(for: roll.engine)
                     ) { kind in
-                        defer { canvasFocused = true }
+                        defer { onFocusCanvas() }
                         guard isEngineAvailable(kind), roll.engine != kind else { return }
                         app.settings.lastEngine = kind.rawValue
                         app.saveSettings()
@@ -365,7 +395,7 @@ extension AdjustView {
                             accessibilityLabel: "Frontier Look",
                             helpText: "\(roll.frontierSettings.look.displayName) — \(roll.frontierSettings.look.about)"
                         ) { look in
-                            defer { canvasFocused = true }
+                            defer { onFocusCanvas() }
                             guard roll.frontierSettings.look != look else { return }
                             var next = roll.frontierSettings
                             next.look = look
@@ -384,7 +414,7 @@ extension AdjustView {
                                 var next = roll.frontierSettings
                                 next.faceDetector = newVal
                                 roll.setFrontierSettings(next)
-                                canvasFocused = true
+                                onFocusCanvas()
                             }
                         ))
                         .toggleStyle(.switch)
@@ -407,7 +437,7 @@ extension AdjustView {
                                     var next = roll.frontierSettings
                                     next.underOver = newLevel
                                     roll.setFrontierSettings(next)
-                                    canvasFocused = true
+                                    onFocusCanvas()
                                 }
                             ),
                             compact: true
@@ -431,7 +461,7 @@ extension AdjustView {
                             accessibilityLabel: "Print LUT",
                             helpText: lutDisabledReason ?? "\(roll.printLut.displayName) — \(roll.printLut.about)"
                         ) { lut in
-                            defer { canvasFocused = true }
+                            defer { onFocusCanvas() }
                             guard roll.printLut != lut else { return }
                             app.settings.lastPrintLut = lut.rawValue
                             app.saveSettings()
@@ -459,7 +489,7 @@ extension AdjustView {
         let bgColor = disabled ? palette.surface2 : (active ? palette.accent : palette.surface2)
         return Button(action: {
             action()
-            canvasFocused = true
+            onFocusCanvas()
         }) {
             HStack(spacing: 4) {
                 Text(label)
@@ -511,7 +541,7 @@ extension AdjustView {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
                         roll.resetSelectedField(.sharpness)
-                        canvasFocused = true
+                        onFocusCanvas()
                     }
                     .help("Double-click to reset hyper-sharpness")
                 Spacer()
@@ -526,7 +556,7 @@ extension AdjustView {
                     let isSelected = activeBucket == b.idx
                     Button {
                         Self.applyFieldValue(b.value, for: .sharpness, on: roll)
-                        canvasFocused = true
+                        onFocusCanvas()
                     } label: {
                         Text(b.label)
                             .font(.system(size: 9.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
@@ -628,7 +658,7 @@ extension AdjustView {
                     : "Double-click to reset \(title.lowercased())")
                 .onTapGesture(count: 2) {
                     roll.resetSelectedField(field)
-                    canvasFocused = true
+                    onFocusCanvas()
                 }
 
                 Spacer()
@@ -637,7 +667,7 @@ extension AdjustView {
                     let fine = NSEvent.modifierFlags.contains(.option)
                     let delta = fine ? max(1, nudgeInternalDelta / 2) : nudgeInternalDelta
                     roll.nudgeSelectedFrames(field: field, delta: -delta)
-                    canvasFocused = true
+                    onFocusCanvas()
                 } label: {
                     Text("−")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -657,7 +687,7 @@ extension AdjustView {
                     .contentShape(Rectangle())
                     .onTapGesture(count: 2) {
                         roll.resetSelectedField(field)
-                        canvasFocused = true
+                        onFocusCanvas()
                     }
                     .help("Double-click to reset \(title.lowercased())")
 
@@ -665,7 +695,7 @@ extension AdjustView {
                     let fine = NSEvent.modifierFlags.contains(.option)
                     let delta = fine ? max(1, nudgeInternalDelta / 2) : nudgeInternalDelta
                     roll.nudgeSelectedFrames(field: field, delta: delta)
-                    canvasFocused = true
+                    onFocusCanvas()
                 } label: {
                     Text("+")
                         .font(.system(size: 11, weight: .bold, design: .monospaced))
@@ -700,16 +730,16 @@ extension AdjustView {
                         roll.beginContinuousEdit()
                     } else {
                         roll.commitContinuousEdit()
-                        canvasFocused = true
+                        onFocusCanvas()
                         if roll.adjustViewMode == .one && local.isLoupeMode {
-                            refreshLoupeImage()
+                            onRefreshLoupe()
                         }
-                        syncActiveFrameVisuals()
+                        onSyncVisuals()
                     }
                 },
                 onReset: {
                     roll.resetSelectedField(field)
-                    canvasFocused = true
+                    onFocusCanvas()
                 }
             )
         }

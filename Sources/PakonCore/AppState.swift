@@ -1,5 +1,5 @@
 import Foundation
-import Combine
+import Observation
 #if canImport(OSLog)
 import OSLog
 #endif
@@ -121,75 +121,28 @@ public struct EepromArchiveSummary: Equatable, Identifiable, Sendable {
 }
 
 @MainActor
-public final class SpaceBarState: ObservableObject {
-    @Published public var space: AppSpace = .home
-    @Published public var scannerPresence: ScannerPresence = .disconnected
-    @Published public var scannerBusy: Bool = false
-    @Published public var rollHasMeta: Bool = false
-    @Published public var rollHasOpenedURL: Bool = false
-    @Published public var rollHasBoxes: Bool = false
-    @Published public var rollActivityPhase: RollActivityPhase = .idle
-
-    public var rollBusy: Bool {
-        get { rollActivityPhase.isBusy }
-        set {
-            if !newValue {
-                if rollActivityPhase != .idle {
-                    rollActivityPhase = .idle
-                }
-            } else if rollActivityPhase == .idle {
-                rollActivityPhase = .prescanning
+@Observable
+public final class AppState {
+    public var space: AppSpace = .home {
+        didSet {
+            if oldValue != space {
+                AppLogger.shared.info("space -> \(space.rawValue)", category: "ui")
             }
         }
     }
-
-    public var rollBusyTitle: String {
-        rollActivityPhase.defaultTitle
-    }
-    @Published public var rollAutoGrading: Bool = false
-    @Published public var rollExporting: Bool = false
-    @Published public var activeRollURL: URL? = nil
-    @Published public var activeRollName: String? = nil
-    @Published public var activeRollBadge: String = ""
-    @Published public var activeRollIsPlanar: Bool = false
-
-    public init() {}
-
-    public func isSpaceBusy(_ s: AppSpace) -> Bool {
-        switch s {
-        case .scan: return scannerBusy
-        case .frames: return rollActivityPhase.targetSpace == .frames
-        case .adjust: return rollActivityPhase.targetSpace == .adjust || rollAutoGrading
-        case .export: return rollExporting
-        default: return false
-        }
-    }
-
-    public func isSpaceAvailable(_ s: AppSpace) -> Bool {
-        switch s {
-        case .home, .scan, .frames, .settings:
-            return true
-        case .adjust, .export:
-            return rollHasMeta && rollHasBoxes
-        }
-    }
-}
-
-@MainActor
-public final class AppState: ObservableObject {
-    @Published public var space: AppSpace = .home
-    @Published public var settings: AppSettings
-    @Published public var activeTheme: AppTheme
-    @Published public private(set) var workDirExists: Bool = true
-    @Published public var recentRaws: [RecentFileItem] = []
-    @Published public var recentOrders: [RecentFileItem] = []
-    @Published public var calCacheBytes: Int64 = 0
-    @Published public var lastCompletedScanURL: URL? = nil
-    @Published public var completedScanNotice: URL? = nil
-    @Published public var isQuittingHardwareTeardown: Bool = false
-    @Published public var showShortcutsSheet: Bool = false
-    @Published public private(set) var eepromSummaries: [EepromArchiveSummary] = []
-    @Published public private(set) var metalDeviceName: String = "Detecting..."
+    public var settings: AppSettings
+    public var activeTheme: AppTheme
+    public private(set) var workDirExists: Bool = true
+    public var recentRaws: [RecentFileItem] = []
+    public var recentOrders: [RecentFileItem] = []
+    public var calCacheBytes: Int64 = 0
+    public var lastCompletedScanURL: URL? = nil
+    public var completedScanNotice: URL? = nil
+    public var isQuittingHardwareTeardown: Bool = false
+    public var showShortcutsSheet: Bool = false
+    public var isEditingText: Bool = false
+    public private(set) var eepromSummaries: [EepromArchiveSummary] = []
+    public private(set) var metalDeviceName: String = "Detecting..."
 
     public let paths: AppPaths
     public let settingsStore: SettingsStore
@@ -197,20 +150,17 @@ public final class AppState: ObservableObject {
     private let configureSharedLogger: Bool
     public let scanner: ScannerManager
     public let roll: RollManager
-    public let spaceBarState: SpaceBarState
-    public let commandMenu: CommandMenuStore
-    public var didBootstrap: Bool = false
+    @ObservationIgnored public var didBootstrap: Bool = false
 
-    private var cancellables: Set<AnyCancellable> = []
     private let workQueue = DispatchQueue(label: "pakon.app.work", qos: .utility)
     private let diagnosticsQueue = DispatchQueue(label: "pakon.app.diagnostics", qos: .background)
-    private var lastListedWorkDir: URL?
-    private var lastListedExportDir: URL?
-    private var lastWorkDirScanAt: Date?
-    private var workDirScanInFlight: Bool = false
-    internal private(set) var workDirScanCount: Int = 0
-    private var workDirListingGen: UInt64 = 0
-    private var eepromSummaryGen: UInt64 = 0
+    @ObservationIgnored private var lastListedWorkDir: URL?
+    @ObservationIgnored private var lastListedExportDir: URL?
+    @ObservationIgnored private var lastWorkDirScanAt: Date?
+    @ObservationIgnored private var workDirScanInFlight: Bool = false
+    @ObservationIgnored internal private(set) var workDirScanCount: Int = 0
+    @ObservationIgnored private var workDirListingGen: UInt64 = 0
+    @ObservationIgnored private var eepromSummaryGen: UInt64 = 0
 
     #if canImport(OSLog)
     @available(macOS 12.0, *)
@@ -253,8 +203,6 @@ public final class AppState: ObservableObject {
             loadArchivesSynchronously: false
         )
         self.roll = RollManager(paths: paths, settingsStore: store, settingsController: controller)
-        self.spaceBarState = SpaceBarState()
-        self.commandMenu = CommandMenuStore()
 
         controller.onSettingsSaved = { [weak self] saved in
             guard let self else { return }
@@ -269,136 +217,13 @@ public final class AppState: ObservableObject {
             }
         }
 
-        // Keep SpaceBarState narrowly synchronized with only the low-frequency status values it displays
-        $space
-            .removeDuplicates()
-            .sink { [weak self] newSpace in
-                self?.spaceBarState.space = newSpace
-            }
-            .store(in: &cancellables)
-        scanner.$presence
-            .removeDuplicates()
-            .sink { [weak self] presence in
-                self?.spaceBarState.scannerPresence = presence
-            }
-            .store(in: &cancellables)
-        scanner.$operation
-            .map { $0 != .idle }
-            .removeDuplicates()
-            .sink { [weak self] busy in
-                self?.spaceBarState.scannerBusy = busy
-            }
-            .store(in: &cancellables)
-        roll.$meta
-            .map { $0 != nil }
-            .removeDuplicates()
-            .sink { [weak self] hasMeta in
-                self?.spaceBarState.rollHasMeta = hasMeta
-            }
-            .store(in: &cancellables)
-        roll.$rollSource
-            .map { $0 != nil }
-            .removeDuplicates()
-            .sink { [weak self] hasURL in
-                self?.spaceBarState.rollHasOpenedURL = hasURL
-            }
-            .store(in: &cancellables)
-        roll.$boxes
-            .map { !$0.isEmpty }
-            .removeDuplicates()
-            .sink { [weak self] hasBoxes in
-                self?.spaceBarState.rollHasBoxes = hasBoxes
-            }
-            .store(in: &cancellables)
-        roll.$activityPhase
-            .removeDuplicates()
-            .sink { [weak self] phase in
-                self?.spaceBarState.rollActivityPhase = phase
-            }
-            .store(in: &cancellables)
-        roll.autoGrade.$isAutoGrading
-            .removeDuplicates()
-            .sink { [weak self] grading in
-                self?.spaceBarState.rollAutoGrading = grading
-            }
-            .store(in: &cancellables)
-        roll.export.$isExporting
-            .removeDuplicates()
-            .sink { [weak self] exporting in
-                self?.spaceBarState.rollExporting = exporting
-            }
-            .store(in: &cancellables)
-        Publishers.CombineLatest4(
-            roll.$rollSource.removeDuplicates(),
-            roll.$film.removeDuplicates(),
-            roll.$dxFilmOverride.removeDuplicates(),
-            roll.$meta.map { $0?.dx?.name }.removeDuplicates()
-        )
-        .combineLatest($settings.map(\.resolvedWorkDir).removeDuplicates())
-        .sink { [weak self] rollTuple, workDir in
-            let (source, film, dxOverride, metaDxName) = rollTuple
-            self?.syncSpaceBarActiveRoll(
-                source: source,
-                film: film,
-                dxFilmOverride: dxOverride,
-                metaDxName: metaDxName,
-                workDir: workDir
-            )
-        }
-        .store(in: &cancellables)
-
         // Pre-decode EEPROM archive summaries off the main thread whenever archives change
-        scanner.$eepromArchives
-            .removeDuplicates()
-            .sink { [weak self] dirs in
-                self?.refreshEepromSummariesAsync(for: dirs)
-            }
-            .store(in: &cancellables)
-
-        $space
-            .dropFirst()
-            .removeDuplicates()
-            .sink { newSpace in
-                AppLogger.shared.info("space -> \(newSpace.rawValue)", category: "ui")
-            }
-            .store(in: &cancellables)
-
-        // Keep CommandMenuStore narrowly synchronized with only menu-bar-relevant booleans/enums
-        $space.removeDuplicates().sink { [weak self] v in self?.commandMenu.space = v }.store(in: &cancellables)
-        $activeTheme.removeDuplicates().sink { [weak self] v in self?.commandMenu.activeTheme = v }.store(in: &cancellables)
-        roll.$activityPhase.map(\.isBusy).removeDuplicates().sink { [weak self] v in self?.commandMenu.isBusy = v }.store(in: &cancellables)
-        roll.export.$isExporting.removeDuplicates().sink { [weak self] v in self?.commandMenu.isExporting = v }.store(in: &cancellables)
-        roll.$canUndoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canUndoFrames = v }.store(in: &cancellables)
-        roll.$canRedoFrames.removeDuplicates().sink { [weak self] v in self?.commandMenu.canRedoFrames = v }.store(in: &cancellables)
-        roll.$canUndoAdjust.removeDuplicates().sink { [weak self] v in self?.commandMenu.canUndoAdjust = v }.store(in: &cancellables)
-        roll.$canRedoAdjust.removeDuplicates().sink { [weak self] v in self?.commandMenu.canRedoAdjust = v }.store(in: &cancellables)
-        roll.$boxes.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasBoxes = v }.store(in: &cancellables)
-        roll.$selectedFrameIndices.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasSelectedFrames = v }.store(in: &cancellables)
-        roll.$frameEdits.map { !$0.isEmpty }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasFrameEdits = v }.store(in: &cancellables)
-        roll.$selectedFrameIndices.combineLatest(roll.$frameEdits)
-            .map { indices, edits in
-                let def = FrameEdit()
-                return indices.contains { idx in idx < edits.count && edits[idx] != def }
-            }
-            .removeDuplicates()
-            .sink { [weak self] v in self?.commandMenu.hasSelectedEditsToReset = v }
-            .store(in: &cancellables)
-        roll.$copiedGrade.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasCopiedGrade = v }.store(in: &cancellables)
-        roll.autoGrade.$labDirectorBarVisible.removeDuplicates().sink { [weak self] v in self?.commandMenu.labDirectorBarVisible = v }.store(in: &cancellables)
-        roll.$rollSource.map { $0 != nil }.removeDuplicates().sink { [weak self] v in self?.commandMenu.hasOpenedRoll = v }.store(in: &cancellables)
-        roll.autoGrade.$isAutoGrading.combineLatest(roll.$activityPhase.map(\.isBusy), roll.$hasPreviewer, roll.$boxes.map { !$0.isEmpty })
-            .map { isGrading, busy, hasPrev, hasBoxes in !isGrading && !busy && hasPrev && hasBoxes }
-            .removeDuplicates()
-            .sink { [weak self] v in self?.commandMenu.canAutoGradeRoll = v }
-            .store(in: &cancellables)
-        spaceBarState.$rollHasMeta.combineLatest(spaceBarState.$rollHasBoxes)
-            .map { $0 && $1 }
-            .removeDuplicates()
-            .sink { [weak self] hasRoll in
-                self?.commandMenu.canAccessAdjust = hasRoll
-                self?.commandMenu.canAccessExport = hasRoll
-            }
-            .store(in: &cancellables)
+        self.scanner.onEepromArchivesChanged = { [weak self] dirs in
+            self?.refreshEepromSummariesAsync(for: dirs)
+        }
+        if !self.scanner.eepromArchives.isEmpty {
+            self.refreshEepromSummariesAsync(for: self.scanner.eepromArchives)
+        }
 
         self.roll.workDirProvider = { [weak self] in
             guard let self else { return store.loadSettings().resolvedWorkDir }
@@ -548,34 +373,60 @@ public final class AppState: ObservableObject {
         saveSettings()
     }
 
-    private func syncSpaceBarActiveRoll(
-        source: RollSource?,
-        film: FilmKind,
-        dxFilmOverride: String,
-        metaDxName: String?,
-        workDir: URL
-    ) {
-        let url = source?.url
-        let isPlanar = source?.isPlanar ?? false
-        if spaceBarState.activeRollURL != url {
-            spaceBarState.activeRollURL = url
-        }
-        if spaceBarState.activeRollIsPlanar != isPlanar {
-            spaceBarState.activeRollIsPlanar = isPlanar
-        }
-        let nextName = source?.displayName(in: workDir)
-        if spaceBarState.activeRollName != nextName {
-            spaceBarState.activeRollName = nextName
-        }
-        let filmLabel = film.shortBadge
-        let ovrFilm = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+    public var activeRollURL: URL? {
+        roll.openedURL
+    }
+
+    public var activeRollIsPlanar: Bool {
+        roll.isPlanarRoll
+    }
+
+    public var activeRollName: String? {
+        roll.rollSource?.displayName(in: settings.resolvedWorkDir)
+    }
+
+    public var activeRollBadge: String {
+        let filmLabel = roll.film.shortBadge
+        let ovrFilm = roll.dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
         let dxName = !ovrFilm.isEmpty
             ? ovrFilm
-            : (metaDxName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
-        let nextBadge = dxName.isEmpty ? filmLabel : "\(filmLabel) · \(dxName)"
-        if spaceBarState.activeRollBadge != nextBadge {
-            spaceBarState.activeRollBadge = nextBadge
+            : (roll.meta?.dx?.name?.trimmingCharacters(in: .whitespacesAndNewlines) ?? "")
+        return dxName.isEmpty ? filmLabel : "\(filmLabel) · \(dxName)"
+    }
+
+    public var rollBusyTitle: String {
+        roll.activityPhase.defaultTitle
+    }
+
+    public var commandMenuState: CommandMenuState {
+        commandMenuState(isEditingText: isEditingText)
+    }
+
+    public func commandMenuState(isEditingText: Bool) -> CommandMenuState {
+        let def = FrameEdit()
+        let hasSelectedEditsToReset = roll.selectedFrameIndices.contains { idx in
+            idx < roll.frameEdits.count && roll.frameEdits[idx] != def
         }
+        let canAutoGradeRoll = !roll.autoGrade.isAutoGrading
+            && !roll.isBusy
+            && roll.hasPreviewer
+            && !roll.boxes.isEmpty
+        return CommandMenuState(
+            space: space,
+            isEditingText: isEditingText,
+            isBusy: roll.isBusy,
+            canUndoFrames: roll.canUndoFrames,
+            canRedoFrames: roll.canRedoFrames,
+            canUndoAdjust: roll.canUndoAdjust,
+            canRedoAdjust: roll.canRedoAdjust,
+            canAutoGradeRoll: canAutoGradeRoll,
+            hasBoxes: !roll.boxes.isEmpty,
+            hasSelectedFrames: !roll.selectedFrameIndices.isEmpty,
+            hasFrameEdits: !roll.frameEdits.isEmpty,
+            hasSelectedEditsToReset: hasSelectedEditsToReset,
+            hasCopiedGrade: roll.hasCopiedGrade,
+            hasOpenedRoll: roll.rollSource != nil
+        )
     }
 
     nonisolated private static func isSkippableWorkSubdir(_ url: URL) -> Bool {
@@ -786,7 +637,13 @@ public final class AppState: ObservableObject {
     }
 
     public func isSpaceBusy(_ s: AppSpace) -> Bool {
-        spaceBarState.isSpaceBusy(s)
+        switch s {
+        case .scan: return scanner.hasActiveHardwareOperation
+        case .frames: return roll.activityPhase.targetSpace == .frames
+        case .adjust: return roll.activityPhase.targetSpace == .adjust || roll.autoGrade.isAutoGrading
+        case .export: return roll.export.isExporting
+        default: return false
+        }
     }
 
     public func isSpaceAvailable(_ s: AppSpace) -> Bool {

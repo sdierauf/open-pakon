@@ -3,31 +3,25 @@ import PakonCore
 import PakonImage
 import PakonUITheme
 
-@MainActor
-private final class SpaceBarLocalState: ObservableObject {
-    @Published var showScannerPopover: Bool = false
-}
-
 public struct SpaceBarView: View {
     @Environment(\.brutalPalette) private var palette
     private let app: AppState
-    @ObservedObject private var state: SpaceBarState
-    @StateObject private var local = SpaceBarLocalState()
+    @ViewState private var showScannerPopover: Bool = false
 
     public init(app: AppState) {
         self.app = app
-        self._state = ObservedObject(wrappedValue: app.spaceBarState)
     }
 
     private func disabledTooltip(for sp: AppSpace) -> String? {
-        guard !state.isSpaceAvailable(sp) else { return nil }
+        guard !app.isSpaceAvailable(sp) else { return nil }
+        let hasMeta = app.roll.meta != nil
         switch sp {
         case .adjust:
-            return state.rollHasMeta
+            return hasMeta
                 ? "Add at least one frame crop in Frames to adjust"
                 : "Open a roll to adjust frames"
         case .export:
-            return state.rollHasMeta
+            return hasMeta
                 ? "Add at least one frame crop in Frames to export"
                 : "Open a roll and crop frames to export"
         default:
@@ -36,27 +30,29 @@ public struct SpaceBarView: View {
     }
 
     public var body: some View {
+        let scannerPresence = app.scanner.presence
+        let scannerBusy = app.scanner.hasActiveHardwareOperation
         HStack(spacing: 8) {
             Button {
-                local.showScannerPopover.toggle()
+                showScannerPopover.toggle()
             } label: {
                 HStack(spacing: 6) {
-                    StatusDot(color: state.scannerPresence.dotColor(in: palette), pulsing: state.scannerBusy)
-                    Text(state.scannerPresence.label)
+                    StatusDot(color: scannerPresence.dotColor(in: palette), pulsing: scannerBusy)
+                    Text(scannerPresence.label)
                         .font(.system(size: 11, weight: .semibold, design: .monospaced))
-                        .foregroundColor(local.showScannerPopover ? palette.accentInk : palette.ink)
+                        .foregroundColor(showScannerPopover ? palette.accentInk : palette.ink)
                         .lineLimit(1)
                 }
                 .padding(.horizontal, 9)
                 .padding(.vertical, 6)
-                .background(local.showScannerPopover ? palette.accent : palette.surface)
+                .background(showScannerPopover ? palette.accent : palette.surface)
                 .overlay(RoundedRectangle(cornerRadius: 3).stroke(palette.border, lineWidth: 1.5))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
             .help("Scanner status & USB connection")
-            .accessibilityLabel("Scanner status: \(state.scannerPresence.label)")
-            .popover(isPresented: $local.showScannerPopover, arrowEdge: .top) {
+            .accessibilityLabel("Scanner status: \(scannerPresence.label)")
+            .popover(isPresented: $showScannerPopover, arrowEdge: .top) {
                 ScannerPopoverContent(app: app)
                     .environment(\.brutalPalette, palette)
                     .preferredColorScheme(palette.isDark ? .dark : .light)
@@ -72,9 +68,9 @@ public struct SpaceBarView: View {
                             .frame(height: 18)
                             .padding(.horizontal, 2)
                     }
-                    let active = state.space == sp
-                    let enabled = state.isSpaceAvailable(sp)
-                    let busy = state.isSpaceBusy(sp)
+                    let active = app.space == sp
+                    let enabled = app.isSpaceAvailable(sp)
+                    let busy = app.isSpaceBusy(sp)
                     let tabButton = Button {
                         let prevSpace = app.space
                         if prevSpace == .frames && sp == .adjust {
@@ -123,8 +119,8 @@ public struct SpaceBarView: View {
 
             Spacer(minLength: 8)
 
-            if state.activeRollURL != nil {
-                ActiveRollPill(app: app, state: state)
+            if app.activeRollURL != nil {
+                ActiveRollPill(app: app)
             }
 
             Button {
@@ -156,12 +152,12 @@ public struct SpaceBarView: View {
 
 private struct ScannerPopoverContent: View {
     @Environment(\.brutalPalette) private var palette
-    @ObservedObject var app: AppState
-    @ObservedObject private var scanner: ScannerManager
+    let app: AppState
+    private let scanner: ScannerManager
 
     init(app: AppState) {
         self.app = app
-        self._scanner = ObservedObject(wrappedValue: app.scanner)
+        self.scanner = app.scanner
     }
 
     private var eepromStatus: (text: String, color: Color) {
@@ -240,16 +236,15 @@ private struct ScannerPopoverContent: View {
 private struct ActiveRollPill: View {
     @Environment(\.brutalPalette) private var palette
     private let app: AppState
-    @ObservedObject private var state: SpaceBarState
 
-    init(app: AppState, state: SpaceBarState) {
+    init(app: AppState) {
         self.app = app
-        self._state = ObservedObject(wrappedValue: state)
     }
 
     var body: some View {
-        if let displayName = state.activeRollName {
-            let isOnAdjust = state.space == .adjust
+        if let displayName = app.activeRollName {
+            let isOnAdjust = app.space == .adjust
+            let activeBadge = app.activeRollBadge
             let pillContent = HStack(spacing: 6) {
                 Text(displayName)
                     .font(.system(size: 11, weight: .semibold, design: .monospaced))
@@ -257,7 +252,7 @@ private struct ActiveRollPill: View {
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .layoutPriority(0)
-                Text(state.activeRollBadge)
+                Text(activeBadge)
                     .font(.system(size: 10, weight: .bold, design: .monospaced))
                     .foregroundColor(palette.accentInk)
                     .lineLimit(1)
@@ -277,10 +272,10 @@ private struct ActiveRollPill: View {
             if isOnAdjust {
                 pillContent
                     .help("Active roll: \(displayName)")
-                    .accessibilityLabel("Active roll: \(displayName), \(state.activeRollBadge)")
+                    .accessibilityLabel("Active roll: \(displayName), \(activeBadge)")
             } else {
                 Button {
-                    if state.isSpaceAvailable(.adjust) {
+                    if app.isSpaceAvailable(.adjust) {
                         app.space = .adjust
                     } else {
                         app.space = .frames
@@ -290,7 +285,7 @@ private struct ActiveRollPill: View {
                 }
                 .buttonStyle(.plain)
                 .help("Jump to \(displayName)")
-                .accessibilityLabel("Jump to active roll \(displayName), \(state.activeRollBadge)")
+                .accessibilityLabel("Jump to active roll \(displayName), \(activeBadge)")
             }
         }
     }

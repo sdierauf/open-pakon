@@ -1,7 +1,7 @@
 import Foundation
 import CoreGraphics
 import ImageIO
-import Combine
+import Observation
 import Synchronization
 import PakonProto
 @preconcurrency import PakonImage
@@ -443,10 +443,11 @@ final class TileBatchStreamer: Sendable {
 }
 
 @MainActor
-public final class RollManager: ObservableObject {
+@Observable
+public final class RollManager {
     static let maxUndoDepth = 50
 
-    @Published public var rollSource: RollSource?
+    public var rollSource: RollSource?
 
     public var openedURL: URL? {
         rollSource?.url
@@ -455,22 +456,22 @@ public final class RollManager: ObservableObject {
     public var isPlanarRoll: Bool {
         rollSource?.isPlanar ?? false
     }
-    @Published public var film: FilmKind = .c41 {
+    public var film: FilmKind = .c41 {
         didSet {
             if !isApplyingInferredSelection {
                 userModifiedFilm = true
             }
         }
     }
-    @Published public var inferredFilm: FilmKind?
-    @Published public var format: FrameFormat = .full {
+    public var inferredFilm: FilmKind?
+    public var format: FrameFormat = .full {
         didSet {
             if !isApplyingInferredSelection {
                 userModifiedFormat = true
             }
         }
     }
-    @Published public var engine: ColorEngineKind = .psi3 {
+    public var engine: ColorEngineKind = .psi3 {
         didSet {
             if !isApplyingInferredSelection {
                 userModifiedEngine = true
@@ -488,7 +489,7 @@ public final class RollManager: ObservableObject {
             }
         }
     }
-    @Published public internal(set) var printLut: PrintLutKind = .modern {
+    public internal(set) var printLut: PrintLutKind = .modern {
         didSet {
             if !isApplyingInferredSelection && !isRestoringEdits {
                 userModifiedPrintLut = true
@@ -510,7 +511,7 @@ public final class RollManager: ObservableObject {
             }
         }
     }
-    @Published public var frontierSettings: FrontierRollSettings = FrontierRollSettings() {
+    public var frontierSettings: FrontierRollSettings = FrontierRollSettings() {
         didSet {
             if frontierSettings != oldValue {
                 _ = autoGrade.generation.next()
@@ -570,7 +571,7 @@ public final class RollManager: ObservableObject {
         scheduleSidecarEditsSave()
         ensurePreviewerReady()
     }
-    @Published public var useICE: Bool = true {
+    public var useICE: Bool = true {
         didSet {
             if useICE != oldValue && !isRestoringEdits && previewer != nil {
                 originalAdjustImages = [:]
@@ -584,22 +585,22 @@ public final class RollManager: ObservableObject {
     }
 
     // Tab-persistent UI state
-    @Published public var adjustViewMode: AdjustViewMode = .roll
-    @Published public var adjustPageStart: Int = 0
+    public var adjustViewMode: AdjustViewMode = .roll
+    public var adjustPageStart: Int = 0
 
 
     public var effectivePreviewICE: Bool {
         film.effectiveICE(requested: useICE, hasIR: meta?.ir == true)
     }
-    @Published public var showClippingOverlay: Bool = false
-    @Published public var dxFilmOverride: String = "" {
+    public var showClippingOverlay: Bool = false
+    public var dxFilmOverride: String = "" {
         didSet {
             if dxFilmOverride != oldValue && !isRestoringEdits {
                 scheduleSidecarEditsSave()
             }
         }
     }
-    @Published public var dxIsoOverride: String = "" {
+    public var dxIsoOverride: String = "" {
         didSet {
             if dxIsoOverride != oldValue && !isRestoringEdits {
                 scheduleSidecarEditsSave()
@@ -614,9 +615,9 @@ public final class RollManager: ObservableObject {
             }
         }
     }
-    @Published public var rollEdgeInset: Int = 0
+    public var rollEdgeInset: Int = 0
 
-    @Published public internal(set) var activityPhase: RollActivityPhase = .idle
+    public internal(set) var activityPhase: RollActivityPhase = .idle
 
     public internal(set) var isBusy: Bool {
         get { activityPhase.isBusy }
@@ -638,14 +639,14 @@ public final class RollManager: ObservableObject {
     func setActivityPhase(_ phase: RollActivityPhase) {
         activityPhase = phase
     }
-    @Published public internal(set) var progressStep: String = ""
-    @Published public internal(set) var progressFraction: Double = 0.0
-    @Published public internal(set) var lastError: String?
+    public internal(set) var progressStep: String = ""
+    public internal(set) var progressFraction: Double = 0.0
+    public internal(set) var lastError: String?
 
-    @Published public internal(set) var meta: RollMeta?
-    @Published public internal(set) var previewStripImage: CGImage?
-    @Published public var boxes: [FrameBox] = []
-    @Published public var selectedBoxID: UUID?
+    public internal(set) var meta: RollMeta?
+    public internal(set) var previewStripImage: CGImage?
+    public var boxes: [FrameBox] = []
+    public var selectedBoxID: UUID?
 
     public var selectedBoxIndex: Int? {
         get {
@@ -660,21 +661,21 @@ public final class RollManager: ObservableObject {
         }
     }
 
-    @Published public var frameEdits: [FrameEdit] = [] {
+    public var frameEdits: [FrameEdit] = [] {
         didSet {
             if !isRestoringEdits {
                 scheduleSidecarEditsSave()
             }
         }
     }
-    @Published public var selectedFrameIndices: Set<Int> = []
-    @Published public var primarySelectedFrameIndex: Int?
-    @Published public internal(set) var adjustImages: [Int: CGImage] = [:] {
+    public var selectedFrameIndices: Set<Int> = []
+    public var primarySelectedFrameIndex: Int?
+    public internal(set) var adjustImages: [Int: CGImage] = [:] {
         didSet {
             syncImageRevisions(old: oldValue, new: adjustImages)
         }
     }
-    @Published public internal(set) var originalAdjustImages: [Int: CGImage] = [:] {
+    public internal(set) var originalAdjustImages: [Int: CGImage] = [:] {
         didSet {
             if originalAdjustImages.isEmpty {
                 highResOriginalIndices.removeAll()
@@ -684,7 +685,7 @@ public final class RollManager: ObservableObject {
             syncImageRevisions(old: oldValue, new: originalAdjustImages)
         }
     }
-    @Published public internal(set) var imageRevisions: [Int: UInt64] = [:]
+    public internal(set) var imageRevisions: [Int: UInt64] = [:]
 
     private func syncImageRevisions(old: [Int: CGImage], new: [Int: CGImage]) {
         if adjustImages.isEmpty && originalAdjustImages.isEmpty {
@@ -716,17 +717,17 @@ public final class RollManager: ObservableObject {
             imageRevisions = next
         }
     }
-    @Published public var showOriginal: Bool = false
+    public var showOriginal: Bool = false
 
-    @Published public internal(set) var canUndoFrames: Bool = false
-    @Published public internal(set) var canRedoFrames: Bool = false
-    @Published public internal(set) var canUndoAdjust: Bool = false
-    @Published public internal(set) var canRedoAdjust: Bool = false
-    @Published public internal(set) var copiedGrade: GradeClipboard?
+    public internal(set) var canUndoFrames: Bool = false
+    public internal(set) var canRedoFrames: Bool = false
+    public internal(set) var canUndoAdjust: Bool = false
+    public internal(set) var canRedoAdjust: Bool = false
+    public internal(set) var copiedGrade: GradeClipboard?
 
     public var hasCopiedGrade: Bool { copiedGrade != nil }
 
-    @Published public internal(set) var hasPreviewer: Bool = false
+    public internal(set) var hasPreviewer: Bool = false
 
     public var canAutoGrade: Bool {
         !autoGrade.isAutoGrading && !isBusy && hasPreviewer && !boxes.isEmpty && !selectedFrameIndices.isEmpty
@@ -743,8 +744,8 @@ public final class RollManager: ObservableObject {
     var autoGradeRuntime: AutoGradeRuntimeState { autoGrade.runtime }
     var autoGradeGen: AutoGradeGenCounter { autoGrade.generation }
     public var tasteProfileStore: TasteProfileStore { autoGrade.tasteStore }
-    public var workDirProvider: (() -> URL)?
-    public var onExportComplete: (() -> Void)?
+    @ObservationIgnored public var workDirProvider: (() -> URL)?
+    @ObservationIgnored public var onExportComplete: (() -> Void)?
     public var boxesDirty: Bool = false
 
     struct FocusedPreviewRequest {
@@ -758,14 +759,14 @@ public final class RollManager: ObservableObject {
         var completion: @MainActor (HistogramData?, CGImage?) -> Void
     }
 
-    var rollSessionGen: UInt64 = 0
-    var userModifiedFilm: Bool = false
-    var userModifiedFormat: Bool = false
-    var userModifiedEngine: Bool = false
-    var userModifiedPrintLut: Bool = false
-    private(set) var isApplyingInferredSelection: Bool = false
-    private(set) var isRestoringEdits: Bool = false
-    private(set) var isApplyingUndoRedo: Bool = false
+    @ObservationIgnored var rollSessionGen: UInt64 = 0
+    @ObservationIgnored var userModifiedFilm: Bool = false
+    @ObservationIgnored var userModifiedFormat: Bool = false
+    @ObservationIgnored var userModifiedEngine: Bool = false
+    @ObservationIgnored var userModifiedPrintLut: Bool = false
+    @ObservationIgnored private(set) var isApplyingInferredSelection: Bool = false
+    @ObservationIgnored private(set) var isRestoringEdits: Bool = false
+    @ObservationIgnored private(set) var isApplyingUndoRedo: Bool = false
 
     @discardableResult
     func withoutSideEffects<T>(
@@ -788,21 +789,21 @@ public final class RollManager: ObservableObject {
         return try body()
     }
 
-    var frameHistory = UndoHistory<FrameUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
-    var adjustHistory = UndoHistory<AdjustUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
-    var continuousEditDepth: Int = 0
-    var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
-    var lastNudgeUndoField: AdjustField?
-    var lastNudgeUndoSelection: Set<Int> = []
-    var lastNudgeUndoTime: Date?
-    var labDirectorBeforeImages: [Int: CGImage] = [:]
-    var labDirectorCompareEpoch: UInt64 = 0
-    var adjustUndoEpoch: UInt64 = 0
+    @ObservationIgnored var frameHistory = UndoHistory<FrameUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
+    @ObservationIgnored var adjustHistory = UndoHistory<AdjustUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
+    @ObservationIgnored var continuousEditDepth: Int = 0
+    @ObservationIgnored var pendingContinuousAdjustSnapshot: AdjustUndoSnapshot?
+    @ObservationIgnored var lastNudgeUndoField: AdjustField?
+    @ObservationIgnored var lastNudgeUndoSelection: Set<Int> = []
+    @ObservationIgnored var lastNudgeUndoTime: Date?
+    @ObservationIgnored var labDirectorBeforeImages: [Int: CGImage] = [:]
+    @ObservationIgnored var labDirectorCompareEpoch: UInt64 = 0
+    @ObservationIgnored var adjustUndoEpoch: UInt64 = 0
 
-    var prescanCancelFlag: AtomicFlag?
-    var exportCancelFlag: AtomicFlag?
+    @ObservationIgnored var prescanCancelFlag: AtomicFlag?
+    @ObservationIgnored var exportCancelFlag: AtomicFlag?
 
-    public var previewer: (any RollPreviewing)? {
+    @ObservationIgnored public var previewer: (any RollPreviewing)? {
         didSet {
             let available = previewer != nil
             if hasPreviewer != available {
@@ -817,15 +818,15 @@ public final class RollManager: ObservableObject {
             }
         }
     }
-    var previewerSignature: String?
+    @ObservationIgnored var previewerSignature: String?
     public let cancellationTokens = RollCancellationTokens()
-    var previewRenderInFlight: Bool = false
-    var dirtyPreviewIndices: Set<Int> = []
-    var inFlightDirtyIndices: Set<Int> = []
-    var highResOriginalIndices: Set<Int> = []
-    var focusedPreviewRequest: FocusedPreviewRequest?
-    var visualsInFlight: Bool = false
-    var pendingVisualsRequest: PendingVisualsRequest?
+    @ObservationIgnored var previewRenderInFlight: Bool = false
+    @ObservationIgnored var dirtyPreviewIndices: Set<Int> = []
+    @ObservationIgnored var inFlightDirtyIndices: Set<Int> = []
+    @ObservationIgnored var highResOriginalIndices: Set<Int> = []
+    @ObservationIgnored var focusedPreviewRequest: FocusedPreviewRequest?
+    @ObservationIgnored var visualsInFlight: Bool = false
+    @ObservationIgnored var pendingVisualsRequest: PendingVisualsRequest?
     let previewQueue = DispatchQueue(label: "pakon.roll.preview", qos: .userInitiated, attributes: .concurrent)
     let rollJobQueue = DispatchQueue(label: "pakon.roll.jobs", qos: .userInitiated)
 

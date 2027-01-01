@@ -32,8 +32,8 @@ public enum AutoGradeUIHelpers {
 
 public struct AutoGradeControlsView: View {
     @Environment(\.brutalPalette) private var palette
-    @ObservedObject private var roll: RollManager
-    @ObservedObject private var autoGrade: AutoGradeStore
+    private let roll: RollManager
+    private let autoGrade: AutoGradeStore
     private let activeFrameIndex: Int?
     private let onFocusCanvas: () -> Void
 
@@ -42,8 +42,8 @@ public struct AutoGradeControlsView: View {
         activeFrameIndex: Int?,
         onFocusCanvas: @escaping () -> Void = {}
     ) {
-        self._roll = ObservedObject(wrappedValue: roll)
-        self._autoGrade = ObservedObject(wrappedValue: roll.autoGrade)
+        self.roll = roll
+        self.autoGrade = roll.autoGrade
         self.activeFrameIndex = activeFrameIndex
         self.onFocusCanvas = onFocusCanvas
     }

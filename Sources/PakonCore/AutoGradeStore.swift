@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Observation
 import PakonImage
 import PakonImageVision
 import PakonImageLabDirector
@@ -134,44 +135,45 @@ public struct AutoGradeServices: Sendable {
 
 // MARK: - Observable Store
 
-/// Narrow `@MainActor` store owning all Auto Grade V2, Lab Director,
-/// Tap Balance, and learned taste UI state. Owned by `RollManager` with NO `objectWillChange` relay.
+/// Narrow `@MainActor` `@Observable` store owning all Auto Grade V2, Lab Director,
+/// Tap Balance, and learned taste UI state. Owned by `RollManager`.
 @MainActor
-public final class AutoGradeStore: ObservableObject {
-    @Published public var moodMode: AutoGrade.MoodMode = .natural
-    @Published public var bwGrade: BWGrade = .classic25
-    @Published public var scope: AutoGrade.AutoGradeScope = .all
-    @Published public var useVision: Bool = true
-    @Published public var useLabDirector: Bool = true
-    @Published public var personalTasteEnabled: Bool = true
-    @Published public var autoOrientOnAdjust: Bool = true
-    public var pendingAutoOrientOnAdjust: Bool = false
+@Observable
+public final class AutoGradeStore {
+    public var moodMode: AutoGrade.MoodMode = .natural
+    public var bwGrade: BWGrade = .classic25
+    public var scope: AutoGrade.AutoGradeScope = .all
+    public var useVision: Bool = true
+    public var useLabDirector: Bool = true
+    public var personalTasteEnabled: Bool = true
+    public var autoOrientOnAdjust: Bool = true
+    @ObservationIgnored public var pendingAutoOrientOnAdjust: Bool = false
 
-    @Published public var diagnoses: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
-    @Published public var anchorFrames: Set<Int> = []
-    @Published public var sessionSummary: AutoGrade.AutoGradeSessionSummary? = nil
-    @Published public var labDirectorBarVisible: Bool = false
-    @Published public var labDirectorPrompt: String = ""
-    @Published public var isRunningLabDirector: Bool = false
-    @Published public var labDirectorCompletedCount: Int = 0
-    @Published public var labDirectorTotalCount: Int = 0
-    @Published public var labDirectorActiveFrameNumber: Int? = nil
-    @Published public var lastLabDirectorNote: AutoGrade.LabDirectorNote? = nil
-    @Published public var labDirectorAvailabilityText: String = ""
-    @Published public var hasLabDirectorCompare: Bool = false
-    @Published public var isShowingLabDirectorBefore: Bool = false
-    @Published public var isSegmentingTapTarget: Bool = false
-    @Published public var tapBalanceOverlayText: String? = nil
-    @Published public var learnedTasteSummary: AutoGrade.TasteProfileSummary = .empty
-    @Published public var statusText: String? = nil
-    @Published public var lastResults: [Int: AutoGrade.Result] = [:]
-    @Published public internal(set) var isAutoGrading: Bool = false
+    public var diagnoses: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
+    public var anchorFrames: Set<Int> = []
+    public var sessionSummary: AutoGrade.AutoGradeSessionSummary? = nil
+    public var labDirectorBarVisible: Bool = false
+    public var labDirectorPrompt: String = ""
+    public var isRunningLabDirector: Bool = false
+    public var labDirectorCompletedCount: Int = 0
+    public var labDirectorTotalCount: Int = 0
+    public var labDirectorActiveFrameNumber: Int? = nil
+    public var lastLabDirectorNote: AutoGrade.LabDirectorNote? = nil
+    public var labDirectorAvailabilityText: String = ""
+    public var hasLabDirectorCompare: Bool = false
+    public var isShowingLabDirectorBefore: Bool = false
+    public var isSegmentingTapTarget: Bool = false
+    public var tapBalanceOverlayText: String? = nil
+    public var learnedTasteSummary: AutoGrade.TasteProfileSummary = .empty
+    public var statusText: String? = nil
+    public var lastResults: [Int: AutoGrade.Result] = [:]
+    public internal(set) var isAutoGrading: Bool = false
 
     public let runtime: AutoGradeRuntimeState
     public let services: AutoGradeServices
     public let generation = AutoGradeGenCounter()
-    var recordedTasteAdjusts: [Int: Adjust] = [:]
-    var recordedTasteSessionGen: UInt64? = nil
+    @ObservationIgnored var recordedTasteAdjusts: [Int: Adjust] = [:]
+    @ObservationIgnored var recordedTasteSessionGen: UInt64? = nil
 
     public var tasteStore: TasteProfileStore { runtime.tasteStore }
 

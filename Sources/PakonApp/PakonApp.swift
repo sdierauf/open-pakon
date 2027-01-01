@@ -91,8 +91,8 @@ final class PakonAppDelegate: NSObject, NSApplicationDelegate {
     func syncTextEditingState() {
         guard let app = appState else { return }
         let editing = NSApp.keyWindow?.firstResponder is NSTextView
-        if app.commandMenu.isEditingText != editing {
-            app.commandMenu.isEditingText = editing
+        if app.isEditingText != editing {
+            app.isEditingText = editing
         }
     }
 
@@ -186,7 +186,7 @@ private struct AppKitAudioCuePlayer: AudioCuePlaying {
 @main
 struct PakonApp: App {
     @NSApplicationDelegateAdaptor(PakonAppDelegate.self) private var delegate
-    @StateObject private var app = AppState(audioCuePlayer: AppKitAudioCuePlayer())
+    @ViewState private var app = AppState(audioCuePlayer: AppKitAudioCuePlayer())
 
     var body: some Scene {
         Window("OpenPakon", id: "main") {
@@ -208,7 +208,7 @@ struct PakonApp: App {
         }
         .windowStyle(.titleBar)
         .commands {
-            PakonCommands(app: app, menu: app.commandMenu)
+            PakonCommands(app: app)
         }
     }
 }
@@ -224,32 +224,22 @@ private extension AppSpace {
         case .settings: return "6"
         }
     }
-
-    @MainActor
-    func isEnabled(in menu: CommandMenuStore) -> Bool {
-        switch self {
-        case .adjust: return menu.canAccessAdjust
-        case .export: return menu.canAccessExport
-        case .home, .scan, .frames, .settings: return true
-        }
-    }
 }
 
 @MainActor
 private struct PakonCommands: Commands {
     let app: AppState
-    @ObservedObject var menu: CommandMenuStore
     let confirmations: any ConfirmationDialogService = AppKitConfirmationDialogService.shared
 
     private var roll: RollManager { app.roll }
     private var autoGrade: AutoGradeStore { app.roll.autoGrade }
 
     private var isEditingText: Bool {
-        (NSApp.keyWindow?.firstResponder is NSTextView) || menu.isEditingText
+        (NSApp.keyWindow?.firstResponder is NSTextView) || app.isEditingText
     }
 
     private var menuState: CommandMenuState {
-        menu.state(isEditingText: isEditingText)
+        app.commandMenuState(isEditingText: isEditingText)
     }
 
     private var canUndo: Bool { menuState.canUndo }
@@ -299,7 +289,7 @@ private struct PakonCommands: Commands {
                 app.closeActiveRoll()
             }
             .keyboardShortcut("w", modifiers: [.command, .shift])
-            .disabled(!menu.hasOpenedRoll || menu.isBusy || menu.isExporting)
+            .disabled(!menuState.hasOpenedRoll || menuState.isBusy || roll.export.isExporting)
 
             Divider()
 
@@ -313,7 +303,7 @@ private struct PakonCommands: Commands {
             ForEach(AppSpace.allCases) { space in
                 Button(space.title) { switchSpace(space) }
                     .keyboardShortcut(space.shortcutKey, modifiers: .command)
-                    .disabled(!space.isEnabled(in: menu))
+                    .disabled(!app.isSpaceAvailable(space))
             }
 
             Divider()
@@ -323,7 +313,7 @@ private struct PakonCommands: Commands {
                     Toggle(
                         theme.displayName,
                         isOn: Binding(
-                            get: { menu.activeTheme == theme },
+                            get: { app.activeTheme == theme },
                             set: { isOn in
                                 if isOn {
                                     app.setTheme(theme)
@@ -383,7 +373,7 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("a", modifiers: [.command, .shift])
             .disabled(!canAutoGrade)
 
-            Button(menu.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
+            Button(autoGrade.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
                 if app.space == .adjust {
                     roll.toggleLabDirectorBar()
                 }

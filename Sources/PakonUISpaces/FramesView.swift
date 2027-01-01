@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Observation
 import UniformTypeIdentifiers
 import PakonCore
 import PakonProto
@@ -13,25 +14,26 @@ enum FramesZoom {
 }
 
 @MainActor
-final class FramesLocalState: ObservableObject {
-    @Published var zoomScale: CGFloat = 1.0
-    @Published var showLeader: Bool = false
-    @Published var frozenStartRow: Int? = nil
-    @Published var isRippleDragging: Bool = false
-    @Published var activeDragBoxID: UUID? = nil
+@Observable
+final class FramesLocalState {
+    var zoomScale: CGFloat = 1.0
+    var showLeader: Bool = false
+    var frozenStartRow: Int? = nil
+    var isRippleDragging: Bool = false
+    var activeDragBoxID: UUID? = nil
 
-    var dragStartBoxes: [UUID: (r0: Int, c0: Int, r1: Int, c1: Int)] = [:]
-    var dragStartOrder: [UUID] = []
-    var suppressNextSelectionScroll: Bool = false
-    var lastAutoScrolledPreview: URL? = nil
-    var lastNudgeTime: Date? = nil
-    var lastNudgeBoxID: UUID? = nil
-    var persistDebounceItem: DispatchWorkItem? = nil
+    @ObservationIgnored var dragStartBoxes: [UUID: (r0: Int, c0: Int, r1: Int, c1: Int)] = [:]
+    @ObservationIgnored var dragStartOrder: [UUID] = []
+    @ObservationIgnored var suppressNextSelectionScroll: Bool = false
+    @ObservationIgnored var lastAutoScrolledPreview: URL? = nil
+    @ObservationIgnored var lastNudgeTime: Date? = nil
+    @ObservationIgnored var lastNudgeBoxID: UUID? = nil
+    @ObservationIgnored var persistDebounceItem: DispatchWorkItem? = nil
 
-    private var cachedStripSource: CGImage? = nil
-    private var cachedStripTiles: [StripTile] = []
-    private var cachedVisibleTrimX: Int? = nil
-    private var cachedVisibleTiles: [StripTile] = []
+    @ObservationIgnored private var cachedStripSource: CGImage? = nil
+    @ObservationIgnored private var cachedStripTiles: [StripTile] = []
+    @ObservationIgnored private var cachedVisibleTrimX: Int? = nil
+    @ObservationIgnored private var cachedVisibleTiles: [StripTile] = []
 
     func visibleStripTiles(for cg: CGImage, trimSrcX: Int) -> [StripTile] {
         let clampedTrim = min(max(0, trimSrcX), cg.width)
@@ -81,14 +83,14 @@ public struct FramesView: View {
     @Environment(\.brutalPalette) var palette
     @Environment(\.confirmationDialogs) private var confirmationDialogs
     let app: AppState
-    @ObservedObject var roll: RollManager
-    @ObservedObject var export: RollExportStore
-    @StateObject var local = FramesLocalState()
+    let roll: RollManager
+    let export: RollExportStore
+    @ViewState var local = FramesLocalState()
 
     public init(app: AppState) {
         self.app = app
-        self._roll = ObservedObject(wrappedValue: app.roll)
-        self._export = ObservedObject(wrappedValue: app.roll.export)
+        self.roll = app.roll
+        self.export = app.roll.export
     }
 
     var boxes: [FrameBox] { roll.boxes }
@@ -347,7 +349,7 @@ public struct FramesView: View {
                 }
                 .fixedSize()
 
-                BrutalCheckbox("Show Leader", isOn: $local.showLeader)
+                BrutalCheckbox("Show Leader", isOn: Bindable(local).showLeader)
                     .fixedSize()
                     .disabled(meta == nil || roll.isPlanarRoll)
                     .help("Include unexposed film leader rows at the start of the strip (L)")
