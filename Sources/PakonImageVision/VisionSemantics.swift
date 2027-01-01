@@ -33,6 +33,148 @@ enum VisionPixelUtils {
         return v <= 0.04045 ? v / 12.92 : pow((v + 0.055) / 1.055, 2.4)
     }
 
+    @inline(__always)
+    static func luma(r: Double, g: Double, b: Double) -> Double {
+        0.2126 * r + 0.7152 * g + 0.0722 * b
+    }
+
+    @inline(__always)
+    static func unpackRGBNormalized(
+        _ ptr: UnsafePointer<UInt8>,
+        offset: Int,
+        channels: Int,
+        isGrey: Bool = false
+    ) -> (r: Double, g: Double, b: Double) {
+        let inv255 = 1.0 / 255.0
+        if channels >= 3 && !isGrey {
+            return (
+                Double(ptr[offset]) * inv255,
+                Double(ptr[offset + 1]) * inv255,
+                Double(ptr[offset + 2]) * inv255
+            )
+        }
+        let v = Double(ptr[offset]) * inv255
+        return (v, v, v)
+    }
+
+    @inline(__always)
+    static func unpackRGBNormalized(
+        _ data: [UInt8],
+        offset: Int,
+        channels: Int,
+        isGrey: Bool = false
+    ) -> (r: Double, g: Double, b: Double) {
+        let inv255 = 1.0 / 255.0
+        if channels >= 3 && !isGrey {
+            return (
+                Double(data[offset]) * inv255,
+                Double(data[offset + 1]) * inv255,
+                Double(data[offset + 2]) * inv255
+            )
+        }
+        let v = Double(data[offset]) * inv255
+        return (v, v, v)
+    }
+
+    @inline(__always)
+    static func unpackRGBNormalizedF(
+        _ data: [UInt8],
+        offset: Int,
+        channels: Int,
+        isGrey: Bool = false
+    ) -> (r: Float, g: Float, b: Float) {
+        let inv255: Float = 1.0 / 255.0
+        if channels >= 3 && !isGrey {
+            return (
+                Float(data[offset]) * inv255,
+                Float(data[offset + 1]) * inv255,
+                Float(data[offset + 2]) * inv255
+            )
+        }
+        let v = Float(data[offset]) * inv255
+        return (v, v, v)
+    }
+
+    /// Blue/cyan sky hue-chroma strength in `[0, 1]` shared by orientation and scene heuristics.
+    @inline(__always)
+    static func blueSkyStrength(
+        r: Double,
+        g: Double,
+        b: Double,
+        requireGreenAboveRed: Bool,
+        bias: Double,
+        scale: Double
+    ) -> Double {
+        guard (b - r) > 0.08 && b > 0.28 && (b + 0.04) >= g else { return 0.0 }
+        if requireGreenAboveRed && g < (r - 0.03) { return 0.0 }
+        return min(1.0, ((b - r) - bias) / scale)
+    }
+
+    /// Green-dominant foliage strength in `[0, 1]` shared by orientation and scene heuristics.
+    @inline(__always)
+    static func foliageStrength(
+        r: Double,
+        g: Double,
+        b: Double,
+        luma: Double,
+        minBlueGap: Double,
+        minLuma: Double,
+        maxLuma: Double,
+        exclusiveMaxLuma: Bool = false,
+        scale: Double
+    ) -> Double {
+        let lumaOk = luma >= minLuma && (exclusiveMaxLuma ? (luma < maxLuma) : (luma <= maxLuma))
+        guard lumaOk && (g - r) > 0.04 && (g - b) > minBlueGap else { return 0.0 }
+        return min(1.0, min((g - r) / scale, (g - b) / scale))
+    }
+
+    /// Iterates destination pixels and their corresponding source box windows `(yRange, xRange)`.
+    @inline(__always)
+    static func forEachBoxWindow(
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        _ body: (_ dstIdx: Int, _ yRange: Range<Int>, _ xRange: Range<Int>) -> Void
+    ) {
+        let sx = Double(srcW) / Double(dstW)
+        let sy = Double(srcH) / Double(dstH)
+        for dy in 0..<dstH {
+            let y0 = min(srcH - 1, Int(floor(Double(dy) * sy)))
+            let y1 = max(y0 + 1, min(srcH, Int(ceil(Double(dy + 1) * sy))))
+            let dstRow = dy * dstW
+            for dx in 0..<dstW {
+                let x0 = min(srcW - 1, Int(floor(Double(dx) * sx)))
+                let x1 = max(x0 + 1, min(srcW, Int(ceil(Double(dx + 1) * sx))))
+                body(dstRow + dx, y0..<y1, x0..<x1)
+            }
+        }
+    }
+
+    /// Shared 2D area box-averaging resampler for `[0, 1]` float masks.
+    @inline(__always)
+    static func boxAverageFloatMask(
+        srcW: Int,
+        srcH: Int,
+        dstW: Int,
+        dstH: Int,
+        sample: (_ x: Int, _ y: Int) -> Float
+    ) -> [Float] {
+        var out = [Float](repeating: 0.0, count: dstW * dstH)
+        forEachBoxWindow(srcW: srcW, srcH: srcH, dstW: dstW, dstH: dstH) { dstIdx, yRange, xRange in
+            var sum: Float = 0.0
+            var cnt = 0
+            for syIdx in yRange {
+                for sxIdx in xRange {
+                    sum += sample(sxIdx, syIdx)
+                    cnt += 1
+                }
+            }
+            out[dstIdx] = cnt > 0 ? clamp01(sum / Float(cnt)) : 0.0
+        }
+        return out
+    }
+
     /// Converts sRGB `[0, 1]` to Björn Ottosson's perceptual Oklab `(L, a, b)`.
     @inline(__always)
     static func srgbToOklab(_ r: Float, _ g: Float, _ b: Float) -> (L: Float, a: Float, b: Float) {
@@ -162,48 +304,40 @@ enum VisionPixelUtils {
             return ImageU8(rows: max(0, outHeight), cols: max(0, outWidth), channels: outCh)
         }
         var out = ImageU8(uninitializedRows: outHeight, cols: outWidth, channels: outCh)
-        let sx = Double(inW) / Double(outWidth)
-        let sy = Double(inH) / Double(outHeight)
 
         image.data.withUnsafeBufferPointer { srcBuf in
             out.data.withUnsafeMutableBufferPointer { dstBuf in
                 guard let src = srcBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
-                for dy in 0..<outHeight {
-                    let y0 = min(inH - 1, Int(floor(Double(dy) * sy)))
-                    let y1 = max(y0 + 1, min(inH, Int(ceil(Double(dy + 1) * sy))))
-                    for dx in 0..<outWidth {
-                        let x0 = min(inW - 1, Int(floor(Double(dx) * sx)))
-                        let x1 = max(x0 + 1, min(inW, Int(ceil(Double(dx + 1) * sx))))
-                        var c0 = 0
-                        var c1 = 0
-                        var c2 = 0
-                        var count = 0
-                        for syIdx in y0..<y1 {
-                            let rowOff = syIdx * inW * ch
-                            for sxIdx in x0..<x1 {
-                                let off = rowOff + sxIdx * ch
-                                if outCh == 3 {
-                                    c0 += Int(src[off])
-                                    c1 += Int(src[off + 1])
-                                    c2 += Int(src[off + 2])
-                                } else {
-                                    c0 += Int(src[off])
-                                }
-                                count += 1
-                            }
-                        }
-                        let dOff = (dy * outWidth + dx) * outCh
-                        if count > 0 {
+                forEachBoxWindow(srcW: inW, srcH: inH, dstW: outWidth, dstH: outHeight) { dstIdx, yRange, xRange in
+                    var c0 = 0
+                    var c1 = 0
+                    var c2 = 0
+                    var count = 0
+                    for syIdx in yRange {
+                        let rowOff = syIdx * inW * ch
+                        for sxIdx in xRange {
+                            let off = rowOff + sxIdx * ch
                             if outCh == 3 {
-                                dst[dOff] = UInt8(min(255, max(0, (c0 + count / 2) / count)))
-                                dst[dOff + 1] = UInt8(min(255, max(0, (c1 + count / 2) / count)))
-                                dst[dOff + 2] = UInt8(min(255, max(0, (c2 + count / 2) / count)))
+                                c0 += Int(src[off])
+                                c1 += Int(src[off + 1])
+                                c2 += Int(src[off + 2])
                             } else {
-                                dst[dOff] = UInt8(min(255, max(0, (c0 + count / 2) / count)))
+                                c0 += Int(src[off])
                             }
-                        } else {
-                            for k in 0..<outCh { dst[dOff + k] = 0 }
+                            count += 1
                         }
+                    }
+                    let dOff = dstIdx * outCh
+                    if count > 0 {
+                        if outCh == 3 {
+                            dst[dOff] = UInt8(min(255, max(0, (c0 + count / 2) / count)))
+                            dst[dOff + 1] = UInt8(min(255, max(0, (c1 + count / 2) / count)))
+                            dst[dOff + 2] = UInt8(min(255, max(0, (c2 + count / 2) / count)))
+                        } else {
+                            dst[dOff] = UInt8(min(255, max(0, (c0 + count / 2) / count)))
+                        }
+                    } else {
+                        for k in 0..<outCh { dst[dOff + k] = 0 }
                     }
                 }
             }
@@ -290,31 +424,12 @@ enum VisionPixelUtils {
             }
         }
 
-        var mask = [Float](repeating: 0.0, count: outWidth * outHeight)
-        let sx = Double(width) / Double(outWidth)
-        let sy = Double(height) / Double(outHeight)
-        for dy in 0..<outHeight {
-            let y0 = min(height - 1, Int(floor(Double(dy) * sy)))
-            let y1 = max(y0 + 1, min(height, Int(ceil(Double(dy + 1) * sy))))
-            for dx in 0..<outWidth {
-                let x0 = min(width - 1, Int(floor(Double(dx) * sx)))
-                let x1 = max(x0 + 1, min(width, Int(ceil(Double(dx + 1) * sx))))
-                var sum: Float = 0.0
-                var cnt = 0
-                for syIdx in y0..<y1 {
-                    for sxIdx in x0..<x1 {
-                        sum += sampleNormalized(x: sxIdx, y: syIdx)
-                        cnt += 1
-                    }
-                }
-                mask[dy * outWidth + dx] = cnt > 0 ? clamp01(sum / Float(cnt)) : 0.0
-            }
+        return boxAverageFloatMask(srcW: width, srcH: height, dstW: outWidth, dstH: outHeight) { x, y in
+            sampleNormalized(x: x, y: y)
         }
-        return mask
     }
 
     /// Synchronously extracts a float mask from a macOS 27 `CVReadOnlyPixelBuffer`.
-    @available(macOS 27.0, *)
     static func extractFloatMask(from readOnlyBuffer: CVReadOnlyPixelBuffer, outWidth: Int, outHeight: Int) -> [Float]? {
         readOnlyBuffer.withUnsafeBuffer { pb in
             extractFloatMask(from: pb, outWidth: outWidth, outHeight: outHeight)
@@ -377,13 +492,8 @@ enum VisionPixelUtils {
         outHeight: Int
     ) -> [Float]? {
         guard !observation.allInstances.isEmpty else { return nil }
-        let instanceID: Int
-        if #available(macOS 27.0, *) {
-            instanceID = observation.allInstancesMask.pixelBuffer.withUnsafeBuffer { pb in
-                readInstanceID(from: pb, normalizedX: x, normalizedY: y)
-            }
-        } else {
-            return nil
+        let instanceID = observation.allInstancesMask.pixelBuffer.withUnsafeBuffer { pb in
+            readInstanceID(from: pb, normalizedX: x, normalizedY: y)
         }
         guard instanceID > 0, observation.allInstances.contains(instanceID) else {
             return nil
@@ -485,28 +595,9 @@ enum VisionPixelUtils {
         if srcW == dstW && srcH == dstH {
             return mask
         }
-        var out = [Float](repeating: 0.0, count: dstW * dstH)
-        let sx = Double(srcW) / Double(dstW)
-        let sy = Double(srcH) / Double(dstH)
-        for dy in 0..<dstH {
-            let y0 = min(srcH - 1, Int(floor(Double(dy) * sy)))
-            let y1 = max(y0 + 1, min(srcH, Int(ceil(Double(dy + 1) * sy))))
-            for dx in 0..<dstW {
-                let x0 = min(srcW - 1, Int(floor(Double(dx) * sx)))
-                let x1 = max(x0 + 1, min(srcW, Int(ceil(Double(dx + 1) * sx))))
-                var sum: Float = 0.0
-                var cnt = 0
-                for syIdx in y0..<y1 {
-                    let row = syIdx * srcW
-                    for sxIdx in x0..<x1 {
-                        sum += mask[row + sxIdx]
-                        cnt += 1
-                    }
-                }
-                out[dy * dstW + dx] = cnt > 0 ? clamp01(sum / Float(cnt)) : 0.0
-            }
+        return boxAverageFloatMask(srcW: srcW, srcH: srcH, dstW: dstW, dstH: dstH) { x, y in
+            mask[y * srcW + x]
         }
-        return out
     }
 }
 
@@ -632,7 +723,7 @@ public enum VisionSemanticsAnalyzer {
         }
 
         let handler = ImageRequestHandler(cgImage)
-        var requests: [any VisionRequest] = [
+        let requests: [any VisionRequest] = [
             DetectFaceLandmarksRequest(.revision4),
             GenerateForegroundInstanceMaskRequest(),
             GeneratePersonInstanceMaskRequest(),
@@ -640,10 +731,8 @@ public enum VisionSemanticsAnalyzer {
             DetectHorizonRequest(),
             GenerateImageFeaturePrintRequest(),
             CalculateImageAestheticsScoresRequest(),
+            DetectLensSmudgeRequest(),
         ]
-        if #available(macOS 26.0, *) {
-            requests.append(DetectLensSmudgeRequest())
-        }
 
         var detectedFaces: [FaceObservation] = []
         var foregroundMask: [Float]?
@@ -897,7 +986,6 @@ public enum VisionSemanticsAnalyzer {
         var sumB = 0.0
         var sumW = 0.0
 
-        let inv255 = 1.0 / 255.0
         let totalCells = Double(gridSize * gridSize)
 
         for y in yMin...yMax {
@@ -930,15 +1018,12 @@ public enum VisionSemanticsAnalyzer {
                 var b = 0.0
                 if let rgb = workRGB, rgb.rows == gridSize, rgb.cols == gridSize {
                     let off = (y * gridSize + x) * rgb.channels
+                    let px = VisionPixelUtils.unpackRGBNormalized(rgb.data, offset: off, channels: rgb.channels, isGrey: isGrey)
+                    r = px.r; g = px.g; b = px.b
                     if rgb.channels >= 3 && !isGrey {
-                        r = Double(rgb.data[off]) * inv255
-                        g = Double(rgb.data[off + 1]) * inv255
-                        b = Double(rgb.data[off + 2]) * inv255
                         weight = skinLikelihood(r: r, g: g, b: b)
                     } else {
-                        let v = Double(rgb.data[off]) * inv255
-                        r = v; g = v; b = v
-                        weight = (v > 0.06 && v < 0.96) ? 1.0 : 0.2
+                        weight = (r > 0.06 && r < 0.96) ? 1.0 : 0.2
                     }
                 }
                 guard weight > 0.05 else { continue }
@@ -1040,7 +1125,6 @@ public enum VisionSemanticsAnalyzer {
         var skyMask = [Float](repeating: 0.0, count: count)
         var snowSum = 0.0
         var foliageSum = 0.0
-        let inv255 = 1.0 / 255.0
 
         for y in 0..<gridSize {
             let ny = (Double(y) + 0.5) / Double(gridSize)
@@ -1053,24 +1137,27 @@ public enum VisionSemanticsAnalyzer {
                 let nonSubj = Double(max(0.0, 1.0 - subj))
 
                 let off = idx * rgb.channels
+                let px = VisionPixelUtils.unpackRGBNormalized(rgb.data, offset: off, channels: rgb.channels, isGrey: isGrey)
                 if rgb.channels >= 3 && !isGrey {
-                    let r = Double(rgb.data[off]) * inv255
-                    let g = Double(rgb.data[off + 1]) * inv255
-                    let b = Double(rgb.data[off + 2]) * inv255
-                    let luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
+                    let r = px.r, g = px.g, b = px.b
+                    let luma = VisionPixelUtils.luma(r: r, g: g, b: b)
                     let mx = max(r, max(g, b))
                     let mn = min(r, min(g, b))
                     let chroma = mx - mn
                     let relChroma = chroma / max(mx, 0.08)
 
                     // Sky pixel: blue/cyan sky OR bright low-chroma overcast upper region.
-                    let isBlueSky = (b - r) > 0.08 && b > 0.28 && (b + 0.04) >= g && g >= (r - 0.03)
+                    let blueSky = VisionPixelUtils.blueSkyStrength(
+                        r: r, g: g, b: b,
+                        requireGreenAboveRed: true,
+                        bias: 0.05,
+                        scale: 0.20
+                    )
                     let isWarmSky = (r - b) > 0.16 && r > 0.55 && ny < 0.48 && skyTagConf >= 0.35
                     let isOvercastSky = luma > 0.62 && relChroma < 0.14 && ny < 0.48
                     var skyW = 0.0
-                    if isBlueSky {
-                        let strength = min(1.0, ((b - r) - 0.05) / 0.20)
-                        skyW = max(skyW, strength * (ny <= 0.65 ? 1.0 : skySpatialPrior))
+                    if blueSky > 0.0 {
+                        skyW = max(skyW, blueSky * (ny <= 0.65 ? 1.0 : skySpatialPrior))
                     }
                     if isWarmSky {
                         skyW = max(skyW, 0.75 * skySpatialPrior)
@@ -1087,12 +1174,19 @@ public enum VisionSemanticsAnalyzer {
                     }
 
                     // Foliage pixel: green-dominant mid-tone natural vegetation.
-                    if (g - r) > 0.04 && (g - b) > 0.05 && luma >= 0.10 && luma <= 0.82 {
-                        let strength = min(1.0, min((g - r) / 0.14, (g - b) / 0.14))
-                        foliageSum += strength * nonSubj
+                    let fol = VisionPixelUtils.foliageStrength(
+                        r: r, g: g, b: b,
+                        luma: luma,
+                        minBlueGap: 0.05,
+                        minLuma: 0.10,
+                        maxLuma: 0.82,
+                        scale: 0.14
+                    )
+                    if fol > 0.0 {
+                        foliageSum += fol * nonSubj
                     }
                 } else {
-                    let v = Double(rgb.data[off]) * inv255
+                    let v = px.r
                     if v >= 0.70 {
                         snowSum += nonSubj
                         if ny < 0.48 && (skyTagConf >= 0.35 || snowCloudTagConf >= 0.35) {

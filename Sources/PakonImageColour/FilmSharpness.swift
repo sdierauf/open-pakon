@@ -116,23 +116,39 @@ public enum FilmSharpness {
               p.chromaAmount.isFinite,
               p.maxChromaOvershoot.isFinite,
               OklabMath.isValidRGB(img) else { return }
+        Stage(params: p, preferGPU: preferGPU).execute(&img)
+    }
+
+    private struct Stage: AcceleratableImageStage {
+        typealias Input = ImageU16
+        typealias Output = Void
+        typealias Accelerator = MetalEngine
+
+        static let minGPUPixels = 16_384
+        let params: Params
+        let preferGPU: Bool
+
+        func runGPU(_ img: inout ImageU16, using metal: MetalEngine) -> Void? {
+            metal.applyFilmSharpness(
+                &img,
+                sigma: params.sigma,
+                iterations: params.iterations,
+                damping: params.damping,
+                contrastThreshold: params.contrastThreshold,
+                maxPerceptualOvershoot: params.maxPerceptualOvershoot,
+                chromaAmount: params.chromaAmount,
+                maxChromaOvershoot: params.maxChromaOvershoot
+            ) ? () : nil
+        }
+
+        func runCPU(_ img: inout ImageU16) {
+            FilmSharpness.applyCPU(&img, params: params)
+        }
+    }
+
+    private static func applyCPU(_ img: inout ImageU16, params p: Params) {
         let h = img.rows, w = img.cols
         let count = h * w
-
-        if preferGPU, count >= 16_384,
-           let metal = MetalEngine.shared,
-           metal.applyFilmSharpness(
-               &img,
-               sigma: p.sigma,
-               iterations: p.iterations,
-               damping: p.damping,
-               contrastThreshold: p.contrastThreshold,
-               maxPerceptualOvershoot: p.maxPerceptualOvershoot,
-               chromaAmount: p.chromaAmount,
-               maxChromaOvershoot: p.maxChromaOvershoot
-           ) {
-            return
-        }
 
         let eps: Float = 1e-4
         let maxOver = max(p.maxPerceptualOvershoot, 0.0)

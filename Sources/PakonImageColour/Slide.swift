@@ -155,163 +155,134 @@ public enum Slide {
         }
     }
 
-    public static func renderSlide(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, preferGPU: Bool = true) -> ImageU16 {
-        let h = rgb.rows
-        let w = rgb.cols
-        if h == 0 || w == 0 { return ImageU16(rows: h, cols: w, channels: 3) }
-        if preferGPU, w * h >= 500_000,
-           let gpuOut = MetalEngine.shared?.renderSlide(
-               rgb: rgb, slidePath: sp, densityLut: densityExactU16Lut, flare: flare, adj: nil, table: sp.romm
-           ) {
-            return gpuOut
-        }
-        let f0 = flare?[0] ?? 0, f1 = flare?[1] ?? 0, f2 = flare?[2] ?? 0
-        let fm = Colour.FastMatrix3x10(sp.posMatrix)
-        let n3 = h * w * 3
-        let clutN = sp.link.clut.n
-        let rommN = sp.romm.n
-        let inpNm1 = (sp.link.inp[0].count - 1, sp.link.inp[1].count - 1, sp.link.inp[2].count - 1)
-        let outNm1 = (sp.link.outp[0].count - 1, sp.link.outp[1].count - 1, sp.link.outp[2].count - 1)
-        let inv4095: Float = 1.0 / 4095.0
+    private struct RommAdjustParams {
+        let hasContrast: Bool
+        let ck: Float
+        let hasOff: Bool
+        let off: (Float, Float, Float)
+        let hasZone: Bool
+        let zone: ZoneAdjust
 
-        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
-            rgb.data.withUnsafeBufferPointer { srcBuf in
-                densityExactU16Lut.withUnsafeBufferPointer { dLutBuf in
-                    sp.link.inp[0].withUnsafeBufferPointer { in0B in
-                        sp.link.inp[1].withUnsafeBufferPointer { in1B in
-                            sp.link.inp[2].withUnsafeBufferPointer { in2B in
-                                sp.link.clut.data4.withUnsafeBufferPointer { clutBuf in
-                                    sp.link.outp[0].withUnsafeBufferPointer { out0B in
-                                        sp.link.outp[1].withUnsafeBufferPointer { out1B in
-                                            sp.link.outp[2].withUnsafeBufferPointer { out2B in
-                                                sp.romm.data4.withUnsafeBufferPointer { rommBuf in
-                                                    guard let src = srcBuf.baseAddress,
-                                                          let dLut = dLutBuf.baseAddress,
-                                                          let in0 = in0B.baseAddress, let in1 = in1B.baseAddress, let in2 = in2B.baseAddress,
-                                                          let clutPtr = clutBuf.baseAddress,
-                                                          let out0 = out0B.baseAddress, let out1 = out1B.baseAddress, let out2 = out2B.baseAddress,
-                                                          let rommPtr = rommBuf.baseAddress,
-                                                          let dst = dstBuf.baseAddress else { return }
-                                                    parallelRows(h) { y in
-                                                        let off = y * w * 3
-                                                        for x in 0..<w {
-                                                            let p = off + 3 * x
-                                                            let d0 = densityExactFast(src[p], flare: f0, lutPtr: dLut)
-                                                            let d1 = densityExactFast(src[p + 1], flare: f1, lutPtr: dLut)
-                                                            let d2 = densityExactFast(src[p + 2], flare: f2, lutPtr: dLut)
-                                                            let cmy = fm.eval(d0, d1, d2)
-                                                            let i0 = ICCLink.interpPtr(cmy.0 * inv4095, in0, inpNm1.0)
-                                                            let i1 = ICCLink.interpPtr(cmy.1 * inv4095, in1, inpNm1.1)
-                                                            let i2 = ICCLink.interpPtr(cmy.2 * inv4095, in2, inpNm1.2)
-                                                            let m = Table3D.lookup4(ptr: clutPtr, n: clutN, i0, i1, i2)
-                                                            let r0 = ICCLink.interpPtr(m.0, out0, outNm1.0)
-                                                            let r1 = ICCLink.interpPtr(m.1, out1, outNm1.1)
-                                                            let r2 = ICCLink.interpPtr(m.2, out2, outNm1.2)
-                                                            let srgb = Table3D.lookup4(ptr: rommPtr, n: rommN, r0, r1, r2)
-                                                            dst[p] = Colour.toU16(srgb.0)
-                                                            dst[p + 1] = Colour.toU16(srgb.1)
-                                                            dst[p + 2] = Colour.toU16(srgb.2)
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-            initializedCount = n3
+        var isActive: Bool { hasContrast || hasOff || hasZone }
+
+        init(_ adj: Adjust) {
+            self.hasContrast = adj.contrast != 0
+            self.ck = Float(1000.0 + Double(adj.contrast) / 2.0) * 0.001
+            self.off = adj.offsets
+            self.hasOff = adj.offsets.0 != 0 || adj.offsets.1 != 0 || adj.offsets.2 != 0
+            self.zone = adj.zoneAdjust
+            self.hasZone = adj.zoneAdjust.isActive
         }
-        return ImageU16(rows: h, cols: w, channels: 3, data: outData)
+
+        @inline(__always)
+        func apply(_ v: (Float, Float, Float)) -> (Float, Float, Float) {
+            var r0 = v.0, r1 = v.1, r2 = v.2
+            if hasContrast {
+                let pivot = Colour.contrastPivot
+                r0 = min(max((r0 - pivot) * ck + pivot, 0), 4095)
+                r1 = min(max((r1 - pivot) * ck + pivot, 0), 4095)
+                r2 = min(max((r2 - pivot) * ck + pivot, 0), 4095)
+            }
+            if hasOff {
+                r0 = min(max(r0 + off.0, 0), 4095)
+                r1 = min(max(r1 + off.1, 0), 4095)
+                r2 = min(max(r2 + off.2, 0), 4095)
+            }
+            if hasZone {
+                return Slide.applyRommZoneAdjust((r0, r1, r2), zone: zone)
+            }
+            return (r0, r1, r2)
+        }
     }
 
-    public static func renderSlideAdjusted(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, adj: Adjust, table: Table3D, preferGPU: Bool = true) -> ImageU16 {
+    private struct RenderStage: AcceleratableImageStage {
+        typealias Input = ImageU16
+        typealias Output = ImageU16
+        typealias Accelerator = MetalEngine
+
+        static let minGPUPixels = 500_000
+        let slidePath: SlidePath
+        let flare: [Float]?
+        let adj: Adjust?
+        let table: Table3D
+        let preferGPU: Bool
+
+        func runGPU(_ rgb: inout ImageU16, using metal: MetalEngine) -> ImageU16? {
+            metal.renderSlide(
+                rgb: rgb,
+                slidePath: slidePath,
+                densityLut: Slide.densityExactU16Lut,
+                flare: flare,
+                adj: adj,
+                table: table
+            )
+        }
+
+        func runCPU(_ rgb: inout ImageU16) -> ImageU16 {
+            Slide.renderCPU(rgb: rgb, slidePath: slidePath, flare: flare, adj: adj, table: table)
+        }
+    }
+
+    private static func render(
+        rgb: ImageU16,
+        slidePath sp: SlidePath,
+        flare: [Float]?,
+        adj: Adjust?,
+        table: Table3D,
+        preferGPU: Bool
+    ) -> ImageU16 {
         let h = rgb.rows
         let w = rgb.cols
         if h == 0 || w == 0 { return ImageU16(rows: h, cols: w, channels: 3) }
-        if preferGPU, w * h >= 500_000,
-           let gpuOut = MetalEngine.shared?.renderSlide(
-               rgb: rgb, slidePath: sp, densityLut: densityExactU16Lut, flare: flare, adj: adj, table: table
-           ) {
-            return gpuOut
-        }
+        return RenderStage(slidePath: sp, flare: flare, adj: adj, table: table, preferGPU: preferGPU).execute(rgb)
+    }
+
+    private static func renderCPU(
+        rgb: ImageU16,
+        slidePath sp: SlidePath,
+        flare: [Float]?,
+        adj: Adjust?,
+        table: Table3D
+    ) -> ImageU16 {
+        let h = rgb.rows
+        let w = rgb.cols
+        let n3 = h * w * 3
         let f0 = flare?[0] ?? 0, f1 = flare?[1] ?? 0, f2 = flare?[2] ?? 0
         let fm = Colour.FastMatrix3x10(sp.posMatrix)
-        let n3 = h * w * 3
-        let clutN = sp.link.clut.n
         let tblN = table.n
-        let inpNm1 = (sp.link.inp[0].count - 1, sp.link.inp[1].count - 1, sp.link.inp[2].count - 1)
-        let outNm1 = (sp.link.outp[0].count - 1, sp.link.outp[1].count - 1, sp.link.outp[2].count - 1)
         let inv4095: Float = 1.0 / 4095.0
 
-        if adj.sharpness == 0 {
-            let hasContrast = adj.contrast != 0
-            let ck = Float(1000.0 + Double(adj.contrast) / 2.0) * 0.001
-            let pivot = Colour.contrastPivot
-            let off = adj.offsets
-            let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
-            let zone = adj.zoneAdjust
-            let hasZone = zone.isActive
+        // Unsharp-free fused path (both plain renderSlide and renderSlideAdjusted with sharpness == 0).
+        if adj == nil || adj?.sharpness == 0 {
+            let rommAdj = adj.map(RommAdjustParams.init)
             let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
                 rgb.data.withUnsafeBufferPointer { srcBuf in
                     densityExactU16Lut.withUnsafeBufferPointer { dLutBuf in
-                        sp.link.inp[0].withUnsafeBufferPointer { in0B in
-                            sp.link.inp[1].withUnsafeBufferPointer { in1B in
-                                sp.link.inp[2].withUnsafeBufferPointer { in2B in
-                                    sp.link.clut.data4.withUnsafeBufferPointer { clutBuf in
-                                        sp.link.outp[0].withUnsafeBufferPointer { out0B in
-                                            sp.link.outp[1].withUnsafeBufferPointer { out1B in
-                                                sp.link.outp[2].withUnsafeBufferPointer { out2B in
-                                                    table.data4.withUnsafeBufferPointer { tblBuf in
-                                                        guard let src = srcBuf.baseAddress,
-                                                              let dLut = dLutBuf.baseAddress,
-                                                              let in0 = in0B.baseAddress, let in1 = in1B.baseAddress, let in2 = in2B.baseAddress,
-                                                              let clutPtr = clutBuf.baseAddress,
-                                                              let out0 = out0B.baseAddress, let out1 = out1B.baseAddress, let out2 = out2B.baseAddress,
-                                                              let tblPtr = tblBuf.baseAddress,
-                                                              let dst = dstBuf.baseAddress else { return }
-                                                        parallelRows(h) { y in
-                                                            let rowOff = y * w * 3
-                                                            for x in 0..<w {
-                                                                let p = rowOff + 3 * x
-                                                                let d0 = densityExactFast(src[p], flare: f0, lutPtr: dLut)
-                                                                let d1 = densityExactFast(src[p + 1], flare: f1, lutPtr: dLut)
-                                                                let d2 = densityExactFast(src[p + 2], flare: f2, lutPtr: dLut)
-                                                                let cmy = fm.eval(d0, d1, d2)
-                                                                let i0 = ICCLink.interpPtr(cmy.0 * inv4095, in0, inpNm1.0)
-                                                                let i1 = ICCLink.interpPtr(cmy.1 * inv4095, in1, inpNm1.1)
-                                                                let i2 = ICCLink.interpPtr(cmy.2 * inv4095, in2, inpNm1.2)
-                                                                let m = Table3D.lookup4(ptr: clutPtr, n: clutN, i0, i1, i2)
-                                                                var r0 = ICCLink.interpPtr(m.0, out0, outNm1.0) * 4095.0
-                                                                var r1 = ICCLink.interpPtr(m.1, out1, outNm1.1) * 4095.0
-                                                                var r2 = ICCLink.interpPtr(m.2, out2, outNm1.2) * 4095.0
-                                                                if hasContrast {
-                                                                    r0 = min(max((r0 - pivot) * ck + pivot, 0), 4095)
-                                                                    r1 = min(max((r1 - pivot) * ck + pivot, 0), 4095)
-                                                                    r2 = min(max((r2 - pivot) * ck + pivot, 0), 4095)
-                                                                }
-                                                                if hasOff {
-                                                                    r0 = min(max(r0 + off.0, 0), 4095)
-                                                                    r1 = min(max(r1 + off.1, 0), 4095)
-                                                                    r2 = min(max(r2 + off.2, 0), 4095)
-                                                                }
-                                                                if hasZone {
-                                                                    let z = applyRommZoneAdjust((r0, r1, r2), zone: zone)
-                                                                    r0 = z.0; r1 = z.1; r2 = z.2
-                                                                }
-                                                                let srgb = Table3D.lookup4(ptr: tblPtr, n: tblN, r0 * inv4095, r1 * inv4095, r2 * inv4095)
-                                                                dst[p] = Colour.toU16(srgb.0)
-                                                                dst[p + 1] = Colour.toU16(srgb.1)
-                                                                dst[p + 2] = Colour.toU16(srgb.2)
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                            }
+                        table.data4.withUnsafeBufferPointer { tblBuf in
+                            _ = sp.link.withContiguousPointers { link in
+                                guard let src = srcBuf.baseAddress,
+                                      let dLut = dLutBuf.baseAddress,
+                                      let tblPtr = tblBuf.baseAddress,
+                                      let dst = dstBuf.baseAddress else { return }
+                                parallelRows(h) { y in
+                                    let rowOff = y * w * 3
+                                    for x in 0..<w {
+                                        let p = rowOff + 3 * x
+                                        let d0 = densityExactFast(src[p], flare: f0, lutPtr: dLut)
+                                        let d1 = densityExactFast(src[p + 1], flare: f1, lutPtr: dLut)
+                                        let d2 = densityExactFast(src[p + 2], flare: f2, lutPtr: dLut)
+                                        let cmy = fm.eval(d0, d1, d2)
+                                        let r = link.apply(cmy.0 * inv4095, cmy.1 * inv4095, cmy.2 * inv4095)
+                                        let srgb: (Float, Float, Float)
+                                        if let rommAdj {
+                                            let a = rommAdj.apply((r.0 * 4095.0, r.1 * 4095.0, r.2 * 4095.0))
+                                            srgb = Table3D.lookup4(ptr: tblPtr, n: tblN, a.0 * inv4095, a.1 * inv4095, a.2 * inv4095)
+                                        } else {
+                                            srgb = Table3D.lookup4(ptr: tblPtr, n: tblN, r.0, r.1, r.2)
                                         }
+                                        dst[p] = Colour.toU16(srgb.0)
+                                        dst[p + 1] = Colour.toU16(srgb.1)
+                                        dst[p + 2] = Colour.toU16(srgb.2)
                                     }
                                 }
                             }
@@ -323,43 +294,30 @@ public enum Slide {
             return ImageU16(rows: h, cols: w, channels: 3, data: outData)
         }
 
+        // Sharpness path: evaluate ROMM float plane, apply tonal adjustments, unsharp, then 3D LUT.
+        let activeAdj = adj!
+        let rommAdj = RommAdjustParams(activeAdj)
         let rommData = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
             rgb.data.withUnsafeBufferPointer { srcBuf in
                 densityExactU16Lut.withUnsafeBufferPointer { dLutBuf in
-                    sp.link.inp[0].withUnsafeBufferPointer { in0B in
-                        sp.link.inp[1].withUnsafeBufferPointer { in1B in
-                            sp.link.inp[2].withUnsafeBufferPointer { in2B in
-                                sp.link.clut.data4.withUnsafeBufferPointer { clutBuf in
-                                    sp.link.outp[0].withUnsafeBufferPointer { out0B in
-                                        sp.link.outp[1].withUnsafeBufferPointer { out1B in
-                                            sp.link.outp[2].withUnsafeBufferPointer { out2B in
-                                                guard let src = srcBuf.baseAddress,
-                                                      let dLut = dLutBuf.baseAddress,
-                                                      let in0 = in0B.baseAddress, let in1 = in1B.baseAddress, let in2 = in2B.baseAddress,
-                                                      let clutPtr = clutBuf.baseAddress,
-                                                      let out0 = out0B.baseAddress, let out1 = out1B.baseAddress, let out2 = out2B.baseAddress,
-                                                      let dst = dstBuf.baseAddress else { return }
-                                                parallelRows(h) { y in
-                                                    let off = y * w * 3
-                                                    for x in 0..<w {
-                                                        let p = off + 3 * x
-                                                        let d0 = densityExactFast(src[p], flare: f0, lutPtr: dLut)
-                                                        let d1 = densityExactFast(src[p + 1], flare: f1, lutPtr: dLut)
-                                                        let d2 = densityExactFast(src[p + 2], flare: f2, lutPtr: dLut)
-                                                        let cmy = fm.eval(d0, d1, d2)
-                                                        let i0 = ICCLink.interpPtr(cmy.0 * inv4095, in0, inpNm1.0)
-                                                        let i1 = ICCLink.interpPtr(cmy.1 * inv4095, in1, inpNm1.1)
-                                                        let i2 = ICCLink.interpPtr(cmy.2 * inv4095, in2, inpNm1.2)
-                                                        let m = Table3D.lookup4(ptr: clutPtr, n: clutN, i0, i1, i2)
-                                                        dst[p] = ICCLink.interpPtr(m.0, out0, outNm1.0) * 4095.0
-                                                        dst[p + 1] = ICCLink.interpPtr(m.1, out1, outNm1.1) * 4095.0
-                                                        dst[p + 2] = ICCLink.interpPtr(m.2, out2, outNm1.2) * 4095.0
-                                                    }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                    _ = sp.link.withContiguousPointers { link in
+                        guard let src = srcBuf.baseAddress,
+                              let dLut = dLutBuf.baseAddress,
+                              let dst = dstBuf.baseAddress else { return }
+                        parallelRows(h) { y in
+                            let off = y * w * 3
+                            for x in 0..<w {
+                                let p = off + 3 * x
+                                let d0 = densityExactFast(src[p], flare: f0, lutPtr: dLut)
+                                let d1 = densityExactFast(src[p + 1], flare: f1, lutPtr: dLut)
+                                let d2 = densityExactFast(src[p + 2], flare: f2, lutPtr: dLut)
+                                let cmy = fm.eval(d0, d1, d2)
+                                let r = link.apply(cmy.0 * inv4095, cmy.1 * inv4095, cmy.2 * inv4095)
+                                let scaled = (r.0 * 4095.0, r.1 * 4095.0, r.2 * 4095.0)
+                                let out = rommAdj.isActive ? rommAdj.apply(scaled) : scaled
+                                dst[p] = out.0
+                                dst[p + 1] = out.1
+                                dst[p + 2] = out.2
                             }
                         }
                     }
@@ -368,43 +326,7 @@ public enum Slide {
             initializedCount = n3
         }
         var romm = ImageF32(rows: h, cols: w, channels: 3, data: rommData)
-        let hasContrast = adj.contrast != 0
-        let ck = Float(1000.0 + Double(adj.contrast) / 2.0) * 0.001
-        let pivot = Colour.contrastPivot
-        let off = adj.offsets
-        let hasOff = off.0 != 0 || off.1 != 0 || off.2 != 0
-        let zone = adj.zoneAdjust
-        let hasZone = zone.isActive
-        if hasContrast || hasOff || hasZone {
-            romm.data.withUnsafeMutableBufferPointer { buf in
-                guard let ptr = buf.baseAddress else { return }
-                parallelRows(h) { y in
-                    let rOff = y * w * 3
-                    for x in 0..<w {
-                        let idx = rOff + 3 * x
-                        var v0 = ptr[idx], v1 = ptr[idx + 1], v2 = ptr[idx + 2]
-                        if hasContrast {
-                            v0 = min(max((v0 - pivot) * ck + pivot, 0), 4095)
-                            v1 = min(max((v1 - pivot) * ck + pivot, 0), 4095)
-                            v2 = min(max((v2 - pivot) * ck + pivot, 0), 4095)
-                        }
-                        if hasOff {
-                            v0 = min(max(v0 + off.0, 0), 4095)
-                            v1 = min(max(v1 + off.1, 0), 4095)
-                            v2 = min(max(v2 + off.2, 0), 4095)
-                        }
-                        if hasZone {
-                            let z = applyRommZoneAdjust((v0, v1, v2), zone: zone)
-                            v0 = z.0; v1 = z.1; v2 = z.2
-                        }
-                        ptr[idx] = v0
-                        ptr[idx + 1] = v1
-                        ptr[idx + 2] = v2
-                    }
-                }
-            }
-        }
-        ICC.unsharp(&romm, amount: adj.sharpAmount)
+        ICC.unsharp(&romm, amount: activeAdj.sharpAmount)
         let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
             romm.data.withUnsafeBufferPointer { srcBuf in
                 table.data4.withUnsafeBufferPointer { tblBuf in
@@ -424,5 +346,13 @@ public enum Slide {
             initializedCount = n3
         }
         return ImageU16(rows: h, cols: w, channels: 3, data: outData)
+    }
+
+    public static func renderSlide(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, preferGPU: Bool = true) -> ImageU16 {
+        render(rgb: rgb, slidePath: sp, flare: flare, adj: nil, table: sp.romm, preferGPU: preferGPU)
+    }
+
+    public static func renderSlideAdjusted(rgb: ImageU16, slidePath sp: SlidePath, flare: [Float]? = nil, adj: Adjust, table: Table3D, preferGPU: Bool = true) -> ImageU16 {
+        render(rgb: rgb, slidePath: sp, flare: flare, adj: adj, table: table, preferGPU: preferGPU)
     }
 }

@@ -890,14 +890,27 @@ public enum EBP {
         }
     }
 
-    public static func hqApply(_ f: inout EbpFPlanes, params p: HqParams, opts: HqOptions = HqOptions()) {
-        let w = f.w, h = f.h
-        if w == 0 || h == 0 { return }
-        let n = w * h
+    private struct GainGammaStage: AcceleratableImageStage {
+        typealias Input = EbpFPlanes
+        typealias Output = Void
+        typealias Accelerator = MetalEngine
 
-        // 1+2. Fused Gain, Offset, and Gamma (Metal on large frames, single parallel CPU pass otherwise)
-        let useGpu = n >= 500_000 && (MetalEngine.shared?.applyEbpGainGamma(f: &f, params: p, lossModel: opts.lossModel) ?? false)
-        if !useGpu {
+        static let minGPUPixels = 500_000
+        let params: HqParams
+        let lossModel: Bool
+        let preferGPU: Bool
+
+        func runGPU(_ f: inout EbpFPlanes, using metal: MetalEngine) -> Void? {
+            metal.applyEbpGainGamma(f: &f, params: params, lossModel: lossModel) ? () : nil
+        }
+
+        func runCPU(_ f: inout EbpFPlanes) {
+            EBP.applyGainGammaCPU(&f, params: params, lossModel: lossModel)
+        }
+    }
+
+    private static func applyGainGammaCPU(_ f: inout EbpFPlanes, params p: HqParams, lossModel: Bool) {
+        let w = f.w, h = f.h
         let hasKnee = p.gain.knee != nil
         let l2 = p.gain.knee?[0] ?? 0
         let h2 = p.gain.knee?[1] ?? 0
@@ -931,7 +944,7 @@ public enum EBP {
 
         let pv = p.gain.p
         let g = p.gamma
-        let shrink = opts.lossModel
+        let shrink = lossModel
         let lutN = 4096
         let pvPowG = pow(pv, g)
         let inv255Pv = 1.0 / (255.0 * pv)
@@ -986,7 +999,15 @@ public enum EBP {
             }
         }
         f.p = [gp0, gp1, gp2]
-        }
+    }
+
+    public static func hqApply(_ f: inout EbpFPlanes, params p: HqParams, opts: HqOptions = HqOptions()) {
+        let w = f.w, h = f.h
+        if w == 0 || h == 0 { return }
+        let n = w * h
+
+        // 1+2. Fused Gain, Offset, and Gamma (Metal on large frames, single parallel CPU pass otherwise)
+        GainGammaStage(params: p, lossModel: opts.lossModel, preferGPU: true).execute(&f)
 
         // 3. Noise Filter
         if opts.noiseFilter && w >= 3 && h >= 3 {

@@ -512,16 +512,66 @@ extension ICE {
         return (out, done)
     }
 
+    private struct CleanFrameInput {
+        let raw: ImageU16
+        let ir: PlaneU16
+        let colNoise: [Float]
+    }
+
+    private struct CleanFrameStage: AcceleratableImageStage {
+        typealias Input = CleanFrameInput
+        typealias Output = (ImageU16, [Bool])
+        typealias Accelerator = MetalEngine
+
+        static let minGPUPixels = 0
+        let dpi: UInt32
+        let needMask: Bool
+        let isSlide: Bool
+        let preferGPU: Bool
+
+        func pixelCount(for input: CleanFrameInput) -> Int {
+            input.raw.rows * input.raw.cols
+        }
+
+        func canUseGPU(for input: CleanFrameInput) -> Bool {
+            !isSlide
+        }
+
+        func runGPU(_ input: inout CleanFrameInput, using metal: MetalEngine) -> (ImageU16, [Bool])? {
+            metal.cleanICEU16(
+                raw: input.raw,
+                ir: input.ir,
+                dpi: dpi,
+                metering: ICE.pakonMetering,
+                colNoise: input.colNoise,
+                needMask: needMask
+            )
+        }
+
+        func runCPU(_ input: inout CleanFrameInput) -> (ImageU16, [Bool]) {
+            ICE.cleanFrameCPU(
+                raw: input.raw,
+                ir: input.ir,
+                colNoise: input.colNoise,
+                dpi: dpi,
+                needMask: needMask,
+                isSlide: isSlide
+            )
+        }
+    }
+
     public static func cleanFrame(raw: ImageU16, ir: PlaneU16, irNoise: [Float], dpi: UInt32, preferGPU: Bool = true, needMask: Bool = true, isSlide: Bool = false) -> (ImageU16, [Bool]) {
+        let w = raw.cols
+        let tail = irTailFactor(ir)
+        let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
+        let input = CleanFrameInput(raw: raw, ir: ir, colNoise: k)
+        return CleanFrameStage(dpi: dpi, needMask: needMask, isSlide: isSlide, preferGPU: preferGPU).execute(input)
+    }
+
+    private static func cleanFrameCPU(raw: ImageU16, ir: PlaneU16, colNoise k: [Float], dpi: UInt32, needMask: Bool, isSlide: Bool) -> (ImageU16, [Bool]) {
         let h = raw.rows, w = raw.cols
         let n = h * w
         let n3 = n * 3
-        let tail = irTailFactor(ir)
-        let k = (0..<w).map { x in max(x < irNoise.count ? irNoise[x] : 1.0, tail[x]) }
-
-        if preferGPU, !isSlide, let gpuResult = MetalEngine.shared?.cleanICEU16(raw: raw, ir: ir, dpi: dpi, metering: pakonMetering, colNoise: k, needMask: needMask) {
-            return gpuResult
-        }
 
         let irFData = [Float](unsafeUninitializedCapacity: n) { dstBuf, initializedCount in
             if n > 0 {

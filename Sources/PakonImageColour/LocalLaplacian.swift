@@ -95,22 +95,39 @@ public enum LocalLaplacian {
               p.numLevels >= 2,
               p.fineLevelWeight.isFinite,
               OklabMath.isValidRGB(img) else { return }
+        let maxDepth = resolvedMaxDepth(width: img.cols, height: img.rows, override: p.maxDepth)
+        Stage(params: p, maxDepth: maxDepth, preferGPU: preferGPU).execute(&img)
+    }
+
+    private struct Stage: AcceleratableImageStage {
+        typealias Input = ImageU16
+        typealias Output = Void
+        typealias Accelerator = MetalEngine
+
+        static let minGPUPixels = 16_384
+        let params: Params
+        let maxDepth: Int
+        let preferGPU: Bool
+
+        func runGPU(_ img: inout ImageU16, using metal: MetalEngine) -> Void? {
+            metal.applyLocalLaplacian(
+                &img,
+                strength: params.strength,
+                sigmaR: params.sigmaR,
+                numLevels: params.numLevels,
+                fineLevelWeight: params.fineLevelWeight,
+                maxDepth: maxDepth
+            ) ? () : nil
+        }
+
+        func runCPU(_ img: inout ImageU16) {
+            LocalLaplacian.applyCPU(&img, params: params, maxDepth: maxDepth)
+        }
+    }
+
+    private static func applyCPU(_ img: inout ImageU16, params p: Params, maxDepth: Int) {
         let h = img.rows, w = img.cols
         let count0 = h * w
-        let maxDepth = resolvedMaxDepth(width: w, height: h, override: p.maxDepth)
-
-        if preferGPU, count0 >= 16_384,
-           let metal = MetalEngine.shared,
-           metal.applyLocalLaplacian(
-               &img,
-               strength: p.strength,
-               sigmaR: p.sigmaR,
-               numLevels: p.numLevels,
-               fineLevelWeight: p.fineLevelWeight,
-               maxDepth: maxDepth
-           ) {
-            return
-        }
 
         let (L, a, b) = OklabMath.extractOklabPlanes(img)
         let gaussL = buildGaussianPyramid(L, w: w, h: h, maxDepth: maxDepth)

@@ -79,11 +79,9 @@ public enum VisionTapSegmenter {
     /// // INTEGRATION_HOOK: UI may inspect this before offering an explicit download prompt.
     public static var isIterativeSegmentationAssetReady: Bool {
         get async {
-            if #available(macOS 27.0, *) {
-                let req = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5))
-                if case .ready = await req.assetStatus {
-                    return true
-                }
+            let req = GenerateIterativeSegmentationRequest(seedPoint: NormalizedPoint(x: 0.5, y: 0.5))
+            if case .ready = await req.assetStatus {
+                return true
             }
             return false
         }
@@ -141,80 +139,35 @@ public enum VisionTapSegmenter {
 
         let workRGB = VisionPixelUtils.resizeRGB(image, outWidth: size, outHeight: size)
         let isGrey = (image.channels == 1)
+        let cgImage = allowVision ? VisionPixelUtils.makeOwnedRGBACGImage(from: image) : nil
 
-        if allowVision, let cgImage = VisionPixelUtils.makeOwnedRGBACGImage(from: image) {
-            // Tier 1: macOS 27 iterative segmentation ONLY if asset is already local/ready.
-            if #available(macOS 27.0, *) {
-                let req = GenerateIterativeSegmentationRequest(
-                    seedPoint: NormalizedPoint(x: cx, y: 1.0 - cy)
-                )
-                req.qualityLevel = .balanced
-                for pt in includedPoints {
-                    try? req.addIncludedPoint(
-                        NormalizedPoint(
-                            x: VisionPixelUtils.clamp01(pt.x),
-                            y: 1.0 - VisionPixelUtils.clamp01(pt.y)
-                        )
-                    )
-                }
-                for pt in excludedPoints {
-                    try? req.addExcludedPoint(
-                        NormalizedPoint(
-                            x: VisionPixelUtils.clamp01(pt.x),
-                            y: 1.0 - VisionPixelUtils.clamp01(pt.y)
-                        )
-                    )
-                }
-                if case .ready = await req.assetStatus,
-                   let obs = try? await req.perform(on: cgImage),
-                   let mask = VisionPixelUtils.extractFloatMask(from: obs.pixelBuffer, outWidth: size, outHeight: size),
-                   VisionPixelUtils.mean(mask) > 0.0005 {
-                    return finalizeResult(
-                        mask: mask,
-                        workRGB: workRGB,
-                        isGrey: isGrey,
-                        width: size,
-                        height: size,
-                        backend: .iterativeSegmentation
-                    )
-                }
-            }
+        let context = TapSegmentationContext(
+            cgImage: cgImage,
+            workRGB: workRGB,
+            isGrey: isGrey,
+            seedX: cx,
+            seedY: cy,
+            includedPoints: includedPoints.map { TapSegmentationPoint(x: $0.x, y: $0.y) },
+            excludedPoints: excludedPoints.map { TapSegmentationPoint(x: $0.x, y: $0.y) },
+            maskSize: size,
+            allowVision: allowVision
+        )
 
-            // Tier 2: Foreground instance mask lookup at tap point.
-            let handler = ImageRequestHandler(cgImage)
-            if let obs = try? await handler.perform(GenerateForegroundInstanceMaskRequest()),
-               let mask = VisionPixelUtils.extractSingleInstanceMask(
-                   from: obs,
-                   atNormalizedX: cx,
-                   y: cy,
-                   outWidth: size,
-                   outHeight: size
-               ),
-               VisionPixelUtils.mean(mask) > 0.0005 {
+        for backend in backendChain {
+            if let mask = await backend.segment(context) {
                 return finalizeResult(
                     mask: mask,
                     workRGB: workRGB,
                     isGrey: isGrey,
                     width: size,
                     height: size,
-                    backend: .foregroundInstanceMask
+                    backend: backend.kind
                 )
             }
         }
 
-        // Tier 3: Deterministic bilateral Oklab region-growing fallback.
-        let mask = bilateralOklabRegionGrow(
-            workRGB: workRGB,
-            isGrey: isGrey,
-            width: size,
-            height: size,
-            seedX: cx,
-            seedY: cy,
-            includedPoints: includedPoints,
-            excludedPoints: excludedPoints
-        )
         return finalizeResult(
-            mask: mask,
+            mask: [Float](repeating: 0, count: size * size),
             workRGB: workRGB,
             isGrey: isGrey,
             width: size,
@@ -223,17 +176,23 @@ public enum VisionTapSegmenter {
         )
     }
 
+    private static let backendChain: [any TapSegmentationBackend] = [
+        IterativeSegmentationBackend(),
+        ForegroundInstanceBackend(),
+        BilateralOklabBackend(),
+    ]
+
     // MARK: - Tier 3: Deterministic Bilateral Oklab Region Growing
 
-    private static func bilateralOklabRegionGrow(
+    fileprivate static func bilateralOklabRegionGrow(
         workRGB: ImageU8,
         isGrey: Bool,
         width: Int,
         height: Int,
         seedX: Double,
         seedY: Double,
-        includedPoints: [(x: Double, y: Double)],
-        excludedPoints: [(x: Double, y: Double)],
+        includedPoints: [TapSegmentationPoint],
+        excludedPoints: [TapSegmentationPoint],
         seedThreshold: Float = 0.11,
         edgeThreshold: Float = 0.065
     ) -> [Float] {
@@ -242,25 +201,14 @@ public enum VisionTapSegmenter {
             return [Float](repeating: 0, count: max(0, count))
         }
 
-        let inv255: Float = 1.0 / 255.0
         var labL = [Float](repeating: 0, count: count)
         var labA = [Float](repeating: 0, count: count)
         var labB = [Float](repeating: 0, count: count)
 
         for i in 0..<count {
             let off = i * workRGB.channels
-            let r: Float
-            let g: Float
-            let b: Float
-            if workRGB.channels >= 3 && !isGrey {
-                r = Float(workRGB.data[off]) * inv255
-                g = Float(workRGB.data[off + 1]) * inv255
-                b = Float(workRGB.data[off + 2]) * inv255
-            } else {
-                let v = Float(workRGB.data[off]) * inv255
-                r = v; g = v; b = v
-            }
-            let lab = VisionPixelUtils.srgbToOklab(r, g, b)
+            let px = VisionPixelUtils.unpackRGBNormalizedF(workRGB.data, offset: off, channels: workRGB.channels, isGrey: isGrey)
+            let lab = VisionPixelUtils.srgbToOklab(px.r, px.g, px.b)
             labL[i] = lab.L
             labA[i] = lab.a
             labB[i] = lab.b
@@ -433,21 +381,11 @@ public enum VisionTapSegmenter {
             let w = Double(VisionPixelUtils.clamp01(mask[i]))
             guard w > 0.0 else { continue }
             let off = i * workRGB.channels
-            let r: Double
-            let g: Double
-            let b: Double
-            if workRGB.channels >= 3 && !isGrey {
-                r = Double(workRGB.data[off]) * inv255
-                g = Double(workRGB.data[off + 1]) * inv255
-                b = Double(workRGB.data[off + 2]) * inv255
-            } else {
-                let v = Double(workRGB.data[off]) * inv255
-                r = v; g = v; b = v
-            }
+            let px = VisionPixelUtils.unpackRGBNormalized(workRGB.data, offset: off, channels: workRGB.channels, isGrey: isGrey)
             sumW += w
-            sumR += r * w
-            sumG += g * w
-            sumB += b * w
+            sumR += px.r * w
+            sumG += px.g * w
+            sumB += px.b * w
         }
 
         let coverage = count > 0 ? VisionPixelUtils.clamp01(sumW / Double(count)) : 0.0
@@ -518,6 +456,107 @@ public enum VisionTapSegmenter {
             meanLuma: meanLuma,
             exposureNote: exposureNote,
             backend: backend
+        )
+    }
+}
+
+// MARK: - Tap Segmentation Backend Strategy Chain
+
+struct TapSegmentationPoint: Sendable {
+    let x: Double
+    let y: Double
+}
+
+struct TapSegmentationContext: Sendable {
+    let cgImage: CGImage?
+    let workRGB: ImageU8
+    let isGrey: Bool
+    let seedX: Double
+    let seedY: Double
+    let includedPoints: [TapSegmentationPoint]
+    let excludedPoints: [TapSegmentationPoint]
+    let maskSize: Int
+    let allowVision: Bool
+}
+
+protocol TapSegmentationBackend: Sendable {
+    var kind: TapSegmentBackend { get }
+    func segment(_ context: TapSegmentationContext) async -> [Float]?
+}
+
+struct IterativeSegmentationBackend: TapSegmentationBackend {
+    var kind: TapSegmentBackend { .iterativeSegmentation }
+
+    func segment(_ context: TapSegmentationContext) async -> [Float]? {
+        guard context.allowVision, let cgImage = context.cgImage else { return nil }
+        let req = GenerateIterativeSegmentationRequest(
+            seedPoint: NormalizedPoint(x: context.seedX, y: 1.0 - context.seedY)
+        )
+        req.qualityLevel = .balanced
+        for pt in context.includedPoints {
+            try? req.addIncludedPoint(
+                NormalizedPoint(
+                    x: VisionPixelUtils.clamp01(pt.x),
+                    y: 1.0 - VisionPixelUtils.clamp01(pt.y)
+                )
+            )
+        }
+        for pt in context.excludedPoints {
+            try? req.addExcludedPoint(
+                NormalizedPoint(
+                    x: VisionPixelUtils.clamp01(pt.x),
+                    y: 1.0 - VisionPixelUtils.clamp01(pt.y)
+                )
+            )
+        }
+        guard case .ready = await req.assetStatus,
+              let obs = try? await req.perform(on: cgImage),
+              let mask = VisionPixelUtils.extractFloatMask(
+                  from: obs.pixelBuffer,
+                  outWidth: context.maskSize,
+                  outHeight: context.maskSize
+              ),
+              VisionPixelUtils.mean(mask) > 0.0005 else {
+            return nil
+        }
+        return mask
+    }
+}
+
+struct ForegroundInstanceBackend: TapSegmentationBackend {
+    var kind: TapSegmentBackend { .foregroundInstanceMask }
+
+    func segment(_ context: TapSegmentationContext) async -> [Float]? {
+        guard context.allowVision, let cgImage = context.cgImage else { return nil }
+        let handler = ImageRequestHandler(cgImage)
+        guard let obs = try? await handler.perform(GenerateForegroundInstanceMaskRequest()),
+              let mask = VisionPixelUtils.extractSingleInstanceMask(
+                  from: obs,
+                  atNormalizedX: context.seedX,
+                  y: context.seedY,
+                  outWidth: context.maskSize,
+                  outHeight: context.maskSize
+              ),
+              VisionPixelUtils.mean(mask) > 0.0005 else {
+            return nil
+        }
+        return mask
+    }
+}
+
+struct BilateralOklabBackend: TapSegmentationBackend {
+    var kind: TapSegmentBackend { .bilateralOklabFallback }
+
+    func segment(_ context: TapSegmentationContext) async -> [Float]? {
+        VisionTapSegmenter.bilateralOklabRegionGrow(
+            workRGB: context.workRGB,
+            isGrey: context.isGrey,
+            width: context.maskSize,
+            height: context.maskSize,
+            seedX: context.seedX,
+            seedY: context.seedY,
+            includedPoints: context.includedPoints,
+            excludedPoints: context.excludedPoints
         )
     }
 }

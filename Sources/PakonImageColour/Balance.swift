@@ -1,7 +1,7 @@
 import Foundation
 import PakonImageCore
 
-public struct SceneBalanceResult {
+public struct SceneBalanceResult: Sendable {
     public var shifts: [[Float]]?
     public var scpLuts: [[UInt16]]?
     public var tones: [[Float]]?

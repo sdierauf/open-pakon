@@ -87,10 +87,8 @@ public enum AutoOrientDetector {
                         for obs in observations {
                             let conf = Double(VisionPixelUtils.clamp01(obs.confidence))
                             guard conf >= 0.40 else { continue }
-                            if #available(macOS 26.0, *) {
-                                guard obs.transcript.count >= 2 else { continue }
-                                if obs.textDirection == .rightToLeft { continue }
-                            }
+                            guard obs.transcript.count >= 2 else { continue }
+                            if obs.textDirection == .rightToLeft { continue }
                             let dx = Double(obs.topRight.x - obs.topLeft.x)
                             let dy = Double(obs.topRight.y - obs.topLeft.y)
                             let horizontal = dx > 0.0 && abs(dy) < dx * 0.45
@@ -233,7 +231,6 @@ public enum AutoOrientDetector {
         let botStart = min(h - 1, Int((Double(h) * 0.62).rounded()))
         let strideY = max(1, h / 48)
         let strideX = max(1, w / 48)
-        let inv255 = 1.0 / 255.0
 
         var topY = 0.0, botY = 0.0
         var topSky = 0.0, botSky = 0.0
@@ -251,24 +248,31 @@ public enum AutoOrientDetector {
                     var x = 0
                     while x < w {
                         let off = rowOff + x * ch
-                        let luma: Double
+                        let px = VisionPixelUtils.unpackRGBNormalized(ptr, offset: off, channels: ch)
+                        let luma = ch >= 3 ? VisionPixelUtils.luma(r: px.r, g: px.g, b: px.b) : px.r
                         var sky = 0.0
                         var ground = 0.0
                         if ch >= 3 {
-                            let r = Double(ptr[off]) * inv255
-                            let g = Double(ptr[off + 1]) * inv255
-                            let b = Double(ptr[off + 2]) * inv255
-                            luma = 0.2126 * r + 0.7152 * g + 0.0722 * b
-                            if (b - r) > 0.08 && b > 0.28 && (b + 0.04) >= g {
-                                sky = min(1.0, (b - r) / 0.25)
-                            }
-                            if (g - r) > 0.04 && (g - b) > 0.04 && luma < 0.75 {
-                                ground = min(1.0, min((g - r) / 0.16, (g - b) / 0.16))
+                            sky = VisionPixelUtils.blueSkyStrength(
+                                r: px.r, g: px.g, b: px.b,
+                                requireGreenAboveRed: false,
+                                bias: 0.0,
+                                scale: 0.25
+                            )
+                            let fol = VisionPixelUtils.foliageStrength(
+                                r: px.r, g: px.g, b: px.b,
+                                luma: luma,
+                                minBlueGap: 0.04,
+                                minLuma: -1.0,
+                                maxLuma: 0.75,
+                                exclusiveMaxLuma: true,
+                                scale: 0.16
+                            )
+                            if fol > 0.0 {
+                                ground = fol
                             } else if luma < 0.30 {
                                 ground = max(ground, (0.30 - luma) / 0.30 * 0.6)
                             }
-                        } else {
-                            luma = Double(ptr[off]) * inv255
                         }
 
                         if inTop {

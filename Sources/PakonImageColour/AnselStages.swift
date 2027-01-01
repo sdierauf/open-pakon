@@ -2,7 +2,7 @@ import Foundation
 import PakonImageCore
 import PakonImageMetal
 
-public final class Nra {
+public final class Nra: Sendable {
     public static let codes = 4096
     public static let windowSize = 11
     private static let knee = [700, 1000, 1300]
@@ -111,9 +111,32 @@ public final class Nra {
     public func apply(_ rgb: inout [UInt16], width w: Int, height h: Int, preferGPU: Bool = true) {
         precondition(rgb.count == w * h * 3)
         if w == 0 || h == 0 { return }
-        if preferGPU, w * h >= 500_000, let metal = MetalEngine.shared, metal.applyNra(&rgb, width: w, height: h, sigma: sigma) {
-            return
+        Stage(nra: self, width: w, height: h, preferGPU: preferGPU).execute(&rgb)
+    }
+
+    private struct Stage: AcceleratableImageStage {
+        typealias Input = [UInt16]
+        typealias Output = Void
+        typealias Accelerator = MetalEngine
+
+        static let minGPUPixels = 500_000
+        let nra: Nra
+        let width: Int
+        let height: Int
+        let preferGPU: Bool
+
+        func pixelCount(for input: [UInt16]) -> Int { width * height }
+
+        func runGPU(_ rgb: inout [UInt16], using metal: MetalEngine) -> Void? {
+            metal.applyNra(&rgb, width: width, height: height, sigma: nra.sigma) ? () : nil
         }
+
+        func runCPU(_ rgb: inout [UInt16]) {
+            nra.applyCPU(&rgb, width: width, height: height)
+        }
+    }
+
+    private func applyCPU(_ rgb: inout [UInt16], width w: Int, height h: Int) {
         let half = Self.windowSize / 2
         let pw = w + 2 * half
         let ph = h + 2 * half
@@ -206,7 +229,7 @@ public final class Nra {
     }
 }
 
-public struct Ast {
+public struct Ast: Sendable {
     public static let n = 4096
     public static let defaultConfig = Ast()
 
@@ -259,7 +282,7 @@ public struct Ast {
     }
 }
 
-public struct Citras {
+public struct Citras: Sendable {
     public static let defaultConfig = Citras()
 
     public let sigma: Double = 8.25
@@ -612,7 +635,7 @@ public struct Citras {
     }
 }
 
-public struct Pfd {
+public struct Pfd: Sendable {
     public static let n = 4096
     public static let defaultConfig = Pfd()
 

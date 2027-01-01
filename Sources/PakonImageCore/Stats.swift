@@ -3,7 +3,7 @@ import Accelerate
 
 public let rawBlack: Float = 300.0
 
-public enum PakonImageError: Error, LocalizedError, CustomStringConvertible {
+public enum PakonImageError: Error, LocalizedError, CustomStringConvertible, Sendable {
     case message(String)
     case cancelled
 
@@ -264,7 +264,7 @@ public struct ImageU8: Equatable, Sendable {
     }
 }
 
-public enum Picture16 {
+public enum Picture16: Sendable {
     case rgb(ImageU16)
     case grey(PlaneU16)
 
@@ -341,11 +341,14 @@ public func parallelRowRanges(_ count: Int, minChunk: Int = 16, _ body: (Range<I
     let chunks = min(count, ParallelContext.defaultChunks)
     let base = count / chunks
     let rem = count % chunks
-    DispatchQueue.concurrentPerform(iterations: chunks) { c in
-        let start = c * base + min(c, rem)
-        let end = start + base + (c < rem ? 1 : 0)
-        ParallelContext.withOuterParallelism {
-            body(start..<end)
+    withoutActuallyEscaping(body) { escapingBody in
+        nonisolated(unsafe) let fn = escapingBody
+        DispatchQueue.concurrentPerform(iterations: chunks) { c in
+            let start = c * base + min(c, rem)
+            let end = start + base + (c < rem ? 1 : 0)
+            ParallelContext.withOuterParallelism {
+                fn(start..<end)
+            }
         }
     }
 }

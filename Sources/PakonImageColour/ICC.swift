@@ -1,30 +1,35 @@
 import Foundation
+import Synchronization
 import PakonImageCore
 import PakonImageMetal
 
-public enum ICCInput {
+public enum ICCInput: Sendable {
     case link(ICCLink)
     case matrixTrc(gamma: [Double], m: [[Double]])
 
-    private static let cacheLock = NSLock()
-    private static var inputCache: [String: (mtime: Date?, input: ICCInput)] = [:]
+    private struct CachedInput: Sendable {
+        let mtime: Date?
+        let input: ICCInput
+    }
+
+    private static let inputCache = Mutex<[String: CachedInput]>([:])
 
     public static func read(url: URL) throws -> ICCInput {
         let key = url.standardizedFileURL.path
         let mtime = (try? FileManager.default.attributesOfItem(atPath: key)[.modificationDate]) as? Date
-        cacheLock.lock()
-        if let hit = inputCache[key], hit.mtime == mtime {
-            cacheLock.unlock()
-            return hit.input
+        if let hit = inputCache.withLock({ cache -> ICCInput? in
+            guard let entry = cache[key], entry.mtime == mtime else { return nil }
+            return entry.input
+        }) {
+            return hit
         }
-        cacheLock.unlock()
         let d = try Data(contentsOf: url)
         if let link = try? ICCLink.parse(d, source: url.path) {
             let res = ICCInput.link(link)
-            cacheLock.lock()
-            if inputCache.count >= 16 { inputCache.removeAll() }
-            inputCache[key] = (mtime: mtime, input: res)
-            cacheLock.unlock()
+            inputCache.withLock { cache in
+                if cache.count >= 16 { cache.removeAll() }
+                cache[key] = CachedInput(mtime: mtime, input: res)
+            }
             return res
         }
         func be32(_ p: Int) -> UInt32? {
@@ -50,10 +55,10 @@ public enum ICCInput {
             }
         }
         let parsed = ICCInput.matrixTrc(gamma: gamma, m: m)
-        cacheLock.lock()
-        if inputCache.count >= 16 { inputCache.removeAll() }
-        inputCache[key] = (mtime: mtime, input: parsed)
-        cacheLock.unlock()
+        inputCache.withLock { cache in
+            if cache.count >= 16 { cache.removeAll() }
+            cache[key] = CachedInput(mtime: mtime, input: parsed)
+        }
         return parsed
     }
 
@@ -212,12 +217,9 @@ public enum ICC {
         }
         let s = min(max(saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
         let cacheKey = "srgb_v10|\(folder.standardizedFileURL.path)|\(n)|\(s)|\(tone.rawValue)"
-        tableCacheLock.lock()
-        if let hit = adjustedTableCache.get(cacheKey) {
-            tableCacheLock.unlock()
+        if let hit = adjustedTableCache.withLock({ $0.get(cacheKey) }) {
             return hit
         }
-        tableCacheLock.unlock()
         var steps: [String] = []
         if let tp = tone.profileFilename { steps.append(tp) }
         let links = try steps.map { try ICCLink.read(url: folder.appendingPathComponent($0)) }
@@ -263,46 +265,58 @@ public enum ICC {
             }
         }
         let built = Table3D(n: n, data: data)
-        tableCacheLock.lock()
-        adjustedTableCache.put(cacheKey, built)
-        tableCacheLock.unlock()
+        adjustedTableCache.withLock { $0.put(cacheKey, built) }
         return built
     }
 
-    public static func applySrgbTable(_ img: inout ImageU16, table: Table3D, preferGPU: Bool = true) {
-        let w = img.cols
-        let h = img.rows
-        if w == 0 || h == 0 { return }
-        if preferGPU, w * h >= 500_000, MetalEngine.shared?.applyTable3DU16(&img, table: table) == true {
-            return
+    private struct SrgbTableStage: AcceleratableImageStage {
+        typealias Input = ImageU16
+        typealias Output = Void
+        typealias Accelerator = MetalEngine
+
+        static let minGPUPixels = 500_000
+        let table: Table3D
+        let preferGPU: Bool
+
+        func runGPU(_ img: inout ImageU16, using metal: MetalEngine) -> Void? {
+            metal.applyTable3DU16(&img, table: table) ? () : nil
         }
-        let tblN = table.n
-        let inv65535: Float = 1.0 / 65535.0
-        img.data.withUnsafeMutableBufferPointer { buf in
-            table.data4.withUnsafeBufferPointer { tblBuf in
-                guard let ptr = buf.baseAddress, let tblPtr = tblBuf.baseAddress else { return }
-                parallelRows(h) { y in
-                    let off = y * w * 3
-                    for x in 0..<w {
-                        let p = off + 3 * x
-                        let o = Table3D.lookupTetra4(
-                            ptr: tblPtr,
-                            n: tblN,
-                            Float(ptr[p]) * inv65535,
-                            Float(ptr[p + 1]) * inv65535,
-                            Float(ptr[p + 2]) * inv65535
-                        )
-                        ptr[p] = Colour.toU16(o.0)
-                        ptr[p + 1] = Colour.toU16(o.1)
-                        ptr[p + 2] = Colour.toU16(o.2)
+
+        func runCPU(_ img: inout ImageU16) {
+            let w = img.cols
+            let h = img.rows
+            let tblN = table.n
+            let inv65535: Float = 1.0 / 65535.0
+            img.data.withUnsafeMutableBufferPointer { buf in
+                table.data4.withUnsafeBufferPointer { tblBuf in
+                    guard let ptr = buf.baseAddress, let tblPtr = tblBuf.baseAddress else { return }
+                    parallelRows(h) { y in
+                        let off = y * w * 3
+                        for x in 0..<w {
+                            let p = off + 3 * x
+                            let o = Table3D.lookupTetra4(
+                                ptr: tblPtr,
+                                n: tblN,
+                                Float(ptr[p]) * inv65535,
+                                Float(ptr[p + 1]) * inv65535,
+                                Float(ptr[p + 2]) * inv65535
+                            )
+                            ptr[p] = Colour.toU16(o.0)
+                            ptr[p + 1] = Colour.toU16(o.1)
+                            ptr[p + 2] = Colour.toU16(o.2)
+                        }
                     }
                 }
             }
         }
     }
 
-    private static let tableCacheLock = NSLock()
-    private static let adjustedTableCache = LruCache<String, Table3D>(capacity: 24)
+    public static func applySrgbTable(_ img: inout ImageU16, table: Table3D, preferGPU: Bool = true) {
+        if img.cols == 0 || img.rows == 0 { return }
+        SrgbTableStage(table: table, preferGPU: preferGPU).execute(&img)
+    }
+
+    private static let adjustedTableCache = Mutex<LruCache<String, Table3D>>(LruCache(capacity: 24))
 
     public static func adjustedTable(
         base: Table3D,
@@ -321,12 +335,9 @@ public enum ICC {
         let isRpdProfile = isRpd ?? (profileName == "rpd.pf" || profileName == "rpd_24.pf")
         let identity = tableIdentity ?? "tok:\(base.cacheToken)"
         let cacheKey = "adj_v11|\(identity)|\(isRpdProfile ? 1 : 0)|\(input.standardizedFileURL.path)|\(base.n)|\(s)|\(tone.rawValue)"
-        tableCacheLock.lock()
-        if let hit = adjustedTableCache.get(cacheKey) {
-            tableCacheLock.unlock()
+        if let hit = adjustedTableCache.withLock({ $0.get(cacheKey) }) {
             return hit
         }
-        tableCacheLock.unlock()
 
         let folder = input.deletingLastPathComponent()
         let links = try steps.map { try ICCLink.read(url: folder.appendingPathComponent($0)) }
@@ -412,9 +423,7 @@ public enum ICC {
             }
         }
         let built = Table3D(n: n, data: data)
-        tableCacheLock.lock()
-        adjustedTableCache.put(cacheKey, built)
-        tableCacheLock.unlock()
+        adjustedTableCache.withLock { $0.put(cacheKey, built) }
         return built
     }
 

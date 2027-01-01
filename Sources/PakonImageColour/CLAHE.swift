@@ -109,16 +109,31 @@ public enum CLAHE {
     public static func apply(_ img: inout ImageU16, strength rawStrength: Float, preferGPU: Bool = true) {
         let strength = min(max(rawStrength, 0.0), 1.0)
         guard strength > 0, img.rows > 0, img.cols > 0, img.channels == 3 else { return }
+        guard img.data.count == img.rows * img.cols * 3 else { return }
+        Stage(strength: strength, preferGPU: preferGPU).execute(&img)
+    }
+
+    private struct Stage: AcceleratableImageStage {
+        typealias Input = ImageU16
+        typealias Output = Void
+        typealias Accelerator = MetalEngine
+
+        static let minGPUPixels = 16_384
+        let strength: Float
+        let preferGPU: Bool
+
+        func runGPU(_ img: inout ImageU16, using metal: MetalEngine) -> Void? {
+            metal.applyClahe(&img, strength: strength) ? () : nil
+        }
+
+        func runCPU(_ img: inout ImageU16) {
+            CLAHE.applyCPU(&img, strength: strength)
+        }
+    }
+
+    private static func applyCPU(_ img: inout ImageU16, strength: Float) {
         let h = img.rows
         let w = img.cols
-        let count = h * w
-        guard img.data.count == count * 3 else { return }
-
-        if preferGPU, count >= 16_384,
-           let metal = MetalEngine.shared,
-           metal.applyClahe(&img, strength: strength) {
-            return
-        }
 
         let tiles = gridSize * gridSize
         let totalBins = tiles * binCount
@@ -135,7 +150,7 @@ public enum CLAHE {
             img.data.withUnsafeBufferPointer { srcBuf in
                 guard let lut = lutBuf.baseAddress, let src = srcBuf.baseAddress else { return }
                 perChunkHists.withUnsafeMutableBufferPointer { chunkBuf in
-                    DispatchQueue.concurrentPerform(iterations: actualChunks) { cIdx in
+                    parallelRows(actualChunks, minChunk: 1) { cIdx in
                         let y0 = cIdx * rowsPerChunk
                         let y1 = min(y0 + rowsPerChunk, h)
                         chunkBuf[cIdx].withUnsafeMutableBufferPointer { hBuf in

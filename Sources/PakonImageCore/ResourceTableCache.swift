@@ -1,21 +1,26 @@
 import Foundation
+import Synchronization
 import PakonImageContracts
 
 /// Process-shared cache for bundled 52^3 `Table3D` lookup tables (shared by `RollRenderer`,
 /// `PlanarFolder`, and `LiveStrip` to avoid redundant disk reads and duplicate RAM copies).
-public final class ResourceTableCache: @unchecked Sendable {
+public final class ResourceTableCache: Sendable {
     public static let shared = ResourceTableCache()
-    private let lock = NSLock()
-    private var tables: [String: Table3D] = [:]
 
-    public init() {}
-
-    private struct CachedProdTable {
+    private struct CachedProdTable: Sendable {
         let mtime: Date?
         let size: Int64?
         let table: ProdTable
     }
-    private var prodTables: [String: CachedProdTable] = [:]
+
+    private struct CacheState: Sendable {
+        var tables: [String: Table3D] = [:]
+        var prodTables: [String: CachedProdTable] = [:]
+    }
+
+    private let state = Mutex<CacheState>(CacheState())
+
+    public init() {}
 
     public func prodTable(at url: URL) -> ProdTable {
         let key = url.resolvingSymlinksInPath().standardizedFileURL.path
@@ -23,39 +28,37 @@ public final class ResourceTableCache: @unchecked Sendable {
         let mtime = attrs?[.modificationDate] as? Date
         let size = (attrs?[.size] as? NSNumber)?.int64Value
 
-        lock.lock()
-        if let cached = prodTables[key], cached.mtime == mtime, cached.size == size {
-            lock.unlock()
-            return cached.table
+        if let cached = state.withLock({ state -> ProdTable? in
+            guard let entry = state.prodTables[key], entry.mtime == mtime, entry.size == size else {
+                return nil
+            }
+            return entry.table
+        }) {
+            return cached
         }
-        lock.unlock()
 
         let built = ProdTable.readUncached(url: url)
-        lock.lock()
-        prodTables[key] = CachedProdTable(mtime: mtime, size: size, table: built)
-        lock.unlock()
+        state.withLock { state in
+            state.prodTables[key] = CachedProdTable(mtime: mtime, size: size, table: built)
+        }
         return built
     }
 
     public func table(named name: String, n: Int = 52) throws -> Table3D {
         let key = "\(name)#\(n)"
-        lock.lock()
-        if let cached = tables[key] {
-            lock.unlock()
+        if let cached = state.withLock({ $0.tables[key] }) {
             return cached
         }
-        lock.unlock()
 
         let bytes = try PakonImageResources.loadData(name)
         let built = try Table3D.fromU8(n: n, bytes: bytes)
-        lock.lock()
-        if let existing = tables[key] {
-            lock.unlock()
-            return existing
+        return state.withLock { state in
+            if let existing = state.tables[key] {
+                return existing
+            }
+            state.tables[key] = built
+            return built
         }
-        tables[key] = built
-        lock.unlock()
-        return built
     }
 
     /// Loads (or builds and caches) the 52^3 RPD->sRGB `Table3D` for a `(ColorEngineKind, PrintLutKind)` pair.
@@ -66,30 +69,26 @@ public final class ResourceTableCache: @unchecked Sendable {
             return try table(named: engine.rpdTableResource, n: 52)
         case .modern:
             let key = "\(printLut.tableIdentity(for: engine))#52"
-            lock.lock()
-            if let cached = tables[key] {
-                lock.unlock()
+            if let cached = state.withLock({ $0.tables[key] }) {
                 return cached
             }
-            lock.unlock()
 
             let base = try table(named: engine.rpdTableResource, n: 52)
             let built = PrintLutBuilder.buildModernTable(from: base)
-            lock.lock()
-            if let existing = tables[key] {
-                lock.unlock()
-                return existing
+            return state.withLock { state in
+                if let existing = state.tables[key] {
+                    return existing
+                }
+                state.tables[key] = built
+                return built
             }
-            tables[key] = built
-            lock.unlock()
-            return built
         }
     }
 
     public func purge() {
-        lock.lock()
-        tables.removeAll()
-        prodTables.removeAll()
-        lock.unlock()
+        state.withLock { state in
+            state.tables.removeAll()
+            state.prodTables.removeAll()
+        }
     }
 }

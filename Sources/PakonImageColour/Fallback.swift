@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import PakonImageCore
 
 public enum Fallback {
@@ -101,10 +102,12 @@ public enum Fallback {
         guard n > 0 else { return ImageU8(rows: h, cols: w, channels: 3) }
 
         var out = ImageU8(uninitializedRows: h, cols: w, channels: 3)
-        var hist0 = [Int](repeating: 0, count: 256)
-        var hist1 = [Int](repeating: 0, count: 256)
-        var hist2 = [Int](repeating: 0, count: 256)
-        let histLock = NSLock()
+        struct RGBHist: Sendable {
+            var h0 = [Int](repeating: 0, count: 256)
+            var h1 = [Int](repeating: 0, count: 256)
+            var h2 = [Int](repeating: 0, count: 256)
+        }
+        let histMutex = Mutex<RGBHist>(RGBHist())
         let tblN = rpdTable.n
 
         rgb.data.withUnsafeBufferPointer { srcBuf in
@@ -141,18 +144,20 @@ public enum Fallback {
                                     lh2[b2] &+= 1
                                 }
                             }
-                            histLock.lock()
-                            for b in 0..<256 {
-                                hist0[b] &+= lh0[b]
-                                hist1[b] &+= lh1[b]
-                                hist2[b] &+= lh2[b]
+                            histMutex.withLock { hist in
+                                for b in 0..<256 {
+                                    hist.h0[b] &+= lh0[b]
+                                    hist.h1[b] &+= lh1[b]
+                                    hist.h2[b] &+= lh2[b]
+                                }
                             }
-                            histLock.unlock()
                         }
                     }
                 }
             }
         }
+
+        let (hist0, hist1, hist2) = histMutex.withLock { ($0.h0, $0.h1, $0.h2) }
 
         let invGamma = 1.0 / gamma
         func buildLut(_ hist: [Int]) -> [UInt8] {

@@ -1,7 +1,7 @@
 import Foundation
 import PakonImageCore
 
-public struct PSI24Tables {
+public struct PSI24Tables: Sendable {
     public let cmm: Table3D
     public let cmmLin: Table3D
     public let cmm8: Table3D

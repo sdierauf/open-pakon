@@ -617,7 +617,7 @@ public struct Falloff: Equatable, Sendable {
     }
 }
 
-public struct FalloffField {
+public struct FalloffField: Sendable {
     public let byRadius: [Float]
     public let maxVal: Float
     public let cx: Int
@@ -645,11 +645,23 @@ public struct FalloffField {
     }
 }
 
-public enum ToneScale {
+public enum ToneScale: Sendable {
     case point([Float])
     case citras([Float])
     case ast([Float])
     case pfd([Float])
+
+    public var isDeferred: Bool {
+        switch self {
+        case .citras, .ast, .pfd: return true
+        case .point: return false
+        }
+    }
+
+    public var pointCurve: [Float]? {
+        if case .point(let curve) = self { return curve }
+        return nil
+    }
 }
 
 public enum Colour {
@@ -701,7 +713,7 @@ public enum Colour {
 }
 
 
-public struct EbpPlanes {
+public struct EbpPlanes: Sendable {
     public var w: Int
     public var h: Int
     public var p: [[UInt16]]
@@ -719,7 +731,7 @@ public struct EbpPlanes {
     }
 }
 
-public struct EbpFPlanes {
+public struct EbpFPlanes: Sendable {
     public var w: Int
     public var h: Int
     public var p: [[Float]]
@@ -737,7 +749,7 @@ public struct EbpFPlanes {
     }
 }
 
-public struct GainInfo: Equatable {
+public struct GainInfo: Equatable, Sendable {
     public var lo: [Int32]
     public var hi: [Int32]
     public var lo2: Int32
@@ -761,12 +773,12 @@ public struct GainInfo: Equatable {
     }
 }
 
-public enum EbpGamma {
+public enum EbpGamma: Sendable {
     case auto(cap: Double)
     case fixed(Double)
 }
 
-public struct GammaEstimate {
+public struct GammaEstimate: Sendable {
     public var gamma: Double
     public var mean: Double
     public var median: Int32
@@ -778,7 +790,7 @@ public struct GammaEstimate {
     }
 }
 
-public struct HqParams {
+public struct HqParams: Sendable {
     public var gain: GainInfo
     public var gamma: Double
     public var nv: Double
@@ -792,7 +804,7 @@ public struct HqParams {
     }
 }
 
-public struct HqOptions {
+public struct HqOptions: Sendable {
     public var lossModel: Bool
     public var noiseFilter: Bool
 
@@ -803,15 +815,100 @@ public struct HqOptions {
 }
 
 
-public struct ICCLink {
+public struct ICCLink: Sendable {
     public let inp: [[Double]]
     public let clut: Table3D
     public let outp: [[Double]]
+
+    public let inpFlat: [Double]
+    public let inpOffsets: (Int, Int, Int)
+    public let inpNm1: (Int, Int, Int)
+    public let outpFlat: [Double]
+    public let outpOffsets: (Int, Int, Int)
+    public let outpNm1: (Int, Int, Int)
+
+    public struct ContiguousPointers {
+        public let in0: UnsafePointer<Double>
+        public let in1: UnsafePointer<Double>
+        public let in2: UnsafePointer<Double>
+        public let inpNm1: (Int, Int, Int)
+        public let clut: UnsafePointer<SIMD4<Float>>
+        public let clutN: Int
+        public let out0: UnsafePointer<Double>
+        public let out1: UnsafePointer<Double>
+        public let out2: UnsafePointer<Double>
+        public let outpNm1: (Int, Int, Int)
+
+        @inline(__always)
+        public func apply(_ x0: Float, _ x1: Float, _ x2: Float) -> (Float, Float, Float) {
+            let i0 = ICCLink.interpPtr(x0, in0, inpNm1.0)
+            let i1 = ICCLink.interpPtr(x1, in1, inpNm1.1)
+            let i2 = ICCLink.interpPtr(x2, in2, inpNm1.2)
+            let m = Table3D.lookup4(ptr: clut, n: clutN, i0, i1, i2)
+            return (
+                ICCLink.interpPtr(m.0, out0, outpNm1.0),
+                ICCLink.interpPtr(m.1, out1, outpNm1.1),
+                ICCLink.interpPtr(m.2, out2, outpNm1.2)
+            )
+        }
+    }
 
     public init(inp: [[Double]], clut: Table3D, outp: [[Double]]) {
         self.inp = inp
         self.clut = clut
         self.outp = outp
+        let (iFlat, iOff, iNm1) = Self.flattenCurves(inp)
+        let (oFlat, oOff, oNm1) = Self.flattenCurves(outp)
+        self.inpFlat = iFlat
+        self.inpOffsets = iOff
+        self.inpNm1 = iNm1
+        self.outpFlat = oFlat
+        self.outpOffsets = oOff
+        self.outpNm1 = oNm1
+    }
+
+    private static func flattenCurves(_ curves: [[Double]]) -> ([Double], (Int, Int, Int), (Int, Int, Int)) {
+        let c0 = curves.count > 0 ? curves[0] : []
+        let c1 = curves.count > 1 ? curves[1] : []
+        let c2 = curves.count > 2 ? curves[2] : []
+        var flat = [Double]()
+        flat.reserveCapacity(c0.count + c1.count + c2.count)
+        let o0 = 0
+        flat.append(contentsOf: c0)
+        let o1 = flat.count
+        flat.append(contentsOf: c1)
+        let o2 = flat.count
+        flat.append(contentsOf: c2)
+        return (flat, (o0, o1, o2), (c0.count - 1, c1.count - 1, c2.count - 1))
+    }
+
+    @inline(__always)
+    public func withContiguousPointers<R>(_ body: (ContiguousPointers) -> R) -> R? {
+        inpFlat.withUnsafeBufferPointer { inB in
+            clut.data4.withUnsafeBufferPointer { clutB in
+                outpFlat.withUnsafeBufferPointer { outB in
+                    guard let inBase = inB.baseAddress,
+                          let clutPtr = clutB.baseAddress,
+                          let outBase = outB.baseAddress,
+                          inpNm1.0 >= 0, inpNm1.1 >= 0, inpNm1.2 >= 0,
+                          outpNm1.0 >= 0, outpNm1.1 >= 0, outpNm1.2 >= 0 else {
+                        return nil
+                    }
+                    return body(ContiguousPointers(
+                        in0: inBase.advanced(by: inpOffsets.0),
+                        in1: inBase.advanced(by: inpOffsets.1),
+                        in2: inBase.advanced(by: inpOffsets.2),
+                        inpNm1: inpNm1,
+                        clut: clutPtr,
+                        clutN: clut.n,
+                        out0: outBase.advanced(by: outpOffsets.0),
+                        out1: outBase.advanced(by: outpOffsets.1),
+                        out2: outBase.advanced(by: outpOffsets.2),
+                        outpNm1: outpNm1
+                    ))
+                }
+            }
+        }
     }
 
     public static func iccTagOffset(in data: Data, signature sig: String) -> Int? {
@@ -832,24 +929,28 @@ public struct ICCLink {
         return nil
     }
 
-    private static let cacheLock = NSLock()
-    private static var linkCache: [String: (mtime: Date?, link: ICCLink)] = [:]
+    private struct CachedLink: Sendable {
+        let mtime: Date?
+        let link: ICCLink
+    }
+
+    private static let linkCache = Mutex<[String: CachedLink]>([:])
 
     public static func read(url: URL) throws -> ICCLink {
         let key = url.standardizedFileURL.path
         let mtime = (try? FileManager.default.attributesOfItem(atPath: key)[.modificationDate]) as? Date
-        cacheLock.lock()
-        if let hit = linkCache[key], hit.mtime == mtime {
-            cacheLock.unlock()
-            return hit.link
+        if let hit = linkCache.withLock({ cache -> ICCLink? in
+            guard let entry = cache[key], entry.mtime == mtime else { return nil }
+            return entry.link
+        }) {
+            return hit
         }
-        cacheLock.unlock()
         let d = try Data(contentsOf: url)
         let parsed = try parse(d, source: url.path)
-        cacheLock.lock()
-        if linkCache.count >= 24 { linkCache.removeAll() }
-        linkCache[key] = (mtime: mtime, link: parsed)
-        cacheLock.unlock()
+        linkCache.withLock { cache in
+            if cache.count >= 24 { cache.removeAll() }
+            cache[key] = CachedLink(mtime: mtime, link: parsed)
+        }
         return parsed
     }
 
@@ -941,7 +1042,7 @@ public struct ICCLink {
 }
 
 
-public struct SlidePath {
+public struct SlidePath: Sendable {
     public let posMatrix: Matrix3x10
     public let lut: [Float]
     public let link: ICCLink
@@ -1115,7 +1216,7 @@ public enum ICE {
         return (c, (irRaw - c * rRef) / (1.0 - c))
     }
 
-    public struct IceParams {
+    public struct IceParams: Sendable {
         public let c: Double
         public let irRef: Double
         public let theta: Double

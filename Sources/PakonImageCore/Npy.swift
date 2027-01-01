@@ -1,6 +1,7 @@
 import Foundation
+import Synchronization
 
-public struct NpyArray {
+public struct NpyArray: Sendable {
     public let descr: String
     public let shape: [Int]
     public let data: Data
@@ -225,8 +226,7 @@ public struct NpyArray {
 }
 
 public enum Npy {
-    private static let lock = NSLock()
-    private static var tmpSeq: UInt64 = 0
+    private static let tmpSeq = Atomic<UInt64>(0)
     private static let descrRegex = try! NSRegularExpression(pattern: #"'descr'\s*:\s*'([^']+)'"#)
     private static let shapeRegex = try! NSRegularExpression(pattern: #"'shape'\s*:\s*\(([^\)]*)\)"#)
 
@@ -251,10 +251,7 @@ public enum Npy {
     }
 
     private static func nextTmpURL(for target: URL) -> URL {
-        lock.lock()
-        tmpSeq += 1
-        let seq = tmpSeq
-        lock.unlock()
+        let seq = tmpSeq.wrappingAdd(1, ordering: .relaxed).newValue
         let name = ".\(target.lastPathComponent).\(ProcessInfo.processInfo.processIdentifier).\(seq).tmp"
         return target.deletingLastPathComponent().appendingPathComponent(name)
     }
