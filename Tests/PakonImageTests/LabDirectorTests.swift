@@ -804,4 +804,63 @@ struct LabDirectorTests {
         #expect(darkerShadows.brightnessDelta == 0)
         #expect(darkerShadows.lightsDelta == 0)
     }
+
+    @Test func directorControlSpecTableAndDirectiveSchemaOutputParity() {
+        #expect(DirectorControlSpec.all.count == 16)
+        #expect(Set(DirectorControlSpec.all.map(\.schemaKey)).count == 16)
+        #expect(Set(DirectorControlSpec.all.map(\.badgeLabel)).count == 16)
+        #expect(DirectorControlSpec.colorControls.count == 10)
+        #expect(DirectorControlSpec.colorRGBControls.count == 9)
+        #expect(DirectorControlSpec.toneControls.count == 6)
+        #expect(DirectorControlSpec.activeControls(isGrey: true).count == 6)
+        #expect(DirectorControlSpec.activeControls(isGrey: false).count == 16)
+
+        // FrameDirectiveOutput conforms to DirectiveSchemaOutput and validates directly without toDirectiveOutput().
+        var frameOut = FrameDirectiveOutput(note: "Boost punch on frame", redDelta: 999, contrastDelta: 45, confidence: 0.9)
+        frameOut.blacksDelta = -20
+        let colorValidated = LabDirectorTools.validateDirectiveOutput(frameOut, isGrey: false, usedAppleIntelligence: true)
+        #expect(colorValidated.summary == "Boost punch on frame")
+        #expect(colorValidated.contrastDelta == 45)
+        #expect(colorValidated.blacksDelta == -20)
+        #expect(colorValidated.redDelta == DirectorDeltaLimits.globalRGB.upperBound)
+        #expect(colorValidated.rationale == ["Boost punch on frame"])
+
+        let greyValidated = LabDirectorTools.validateDirectiveOutput(frameOut, isGrey: true, usedAppleIntelligence: true)
+        #expect(greyValidated.redDelta == 0)
+        #expect(greyValidated.contrastDelta == 45)
+        #expect(greyValidated.blacksDelta == -20)
+    }
+
+    @Test func darkroomRuleTableCoversCrossoversSaturationAndGuards() {
+        let ctx = sampleColorContext()
+
+        let teal = LabDirector.parseDeterministicDirective(prompt: "teal shadows and cool highlights", context: ctx)
+        #expect(teal.shadowRedDelta < 0)
+        #expect(teal.shadowGreenDelta > 0)
+        #expect(teal.shadowBlueDelta > 0)
+        #expect(teal.shadowRedDelta + teal.shadowGreenDelta + teal.shadowBlueDelta == 0)
+        #expect(teal.highlightRedDelta < 0)
+        #expect(teal.highlightBlueDelta > 0)
+        #expect(teal.highlightRedDelta + teal.highlightGreenDelta + teal.highlightBlueDelta == 0)
+
+        // "cyan shadows" must NOT trigger global red/cyan rule.
+        let cyanOnly = LabDirector.parseDeterministicDirective(prompt: "cyan shadows", context: ctx)
+        #expect(cyanOnly.redDelta == 0)
+        #expect(cyanOnly.shadowRedDelta < 0)
+
+        // Saturation scales with intensity.
+        let muted = LabDirector.parseDeterministicDirective(prompt: "more muted", context: ctx)
+        #expect(muted.saturationDelta == -1)
+        let veryVivid = LabDirector.parseDeterministicDirective(prompt: "much more vibrant", context: ctx)
+        #expect(veryVivid.saturationDelta == 2)
+
+        // Yellow & Red/Cyan axes stay zero-sum.
+        let lessYellow = LabDirector.parseDeterministicDirective(prompt: "less yellow", context: ctx)
+        #expect(lessYellow.blueDelta > 0)
+        #expect(lessYellow.redDelta + lessYellow.greenDelta + lessYellow.blueDelta == 0)
+
+        let moreRed = LabDirector.parseDeterministicDirective(prompt: "more red", context: ctx)
+        #expect(moreRed.redDelta > 0)
+        #expect(moreRed.redDelta + moreRed.greenDelta + moreRed.blueDelta == 0)
+    }
 }

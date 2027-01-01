@@ -254,4 +254,64 @@ struct SidecarTests {
         #expect(try Data(contentsOf: dest) == second)
         #expect(try files(in: d) == ["payload.json"])
     }
+
+    @Test func atomicFlagAndCounterLockFreeConcurrency() {
+        let flag = AtomicFlag()
+        #expect(!flag.value)
+        flag.value = true
+        #expect(flag.value)
+        flag.value = false
+        #expect(!flag.value)
+
+        let counter = AtomicCounter()
+        #expect(counter.current == 0)
+        #expect(counter.next() == 1)
+        #expect(counter.current == 1)
+        counter.reset(to: 10)
+        #expect(counter.current == 10)
+        counter.reset()
+        #expect(counter.current == 0)
+
+        let iterations = 1000
+        let seenLock = NSLock()
+        nonisolated(unsafe) var seen = Set<UInt64>()
+        DispatchQueue.concurrentPerform(iterations: iterations) { _ in
+            let v = counter.next()
+            seenLock.lock()
+            seen.insert(v)
+            seenLock.unlock()
+        }
+        #expect(counter.current == UInt64(iterations))
+        #expect(seen.count == iterations)
+        #expect(seen.min() == 1)
+        #expect(seen.max() == UInt64(iterations))
+    }
+
+    @Test func jsonValueCodableAndTypedSidecarThrows() throws {
+        let sample: JSONValue = .object([
+            "null": .null,
+            "bool": .bool(true),
+            "int": .integer(-42),
+            "uint": .unsigned(UInt64.max),
+            "double": .double(3.5),
+            "str": .string("kodak/portra"),
+            "arr": .array([.integer(1), .bool(false), .string("ok")]),
+        ])
+        let encoded = try JSONEncoder().encode(sample)
+        let decoded = try JSONDecoder().decode(JSONValue.self, from: encoded)
+        #expect(decoded == sample)
+
+        // Verify typed throws(SidecarError) binds `error` directly as `SidecarError` (which is `Sendable`).
+        func assertSendable<T: Sendable>(_ value: T) -> T { value }
+        do {
+            _ = try Sidecar.encodeJSONValueThrowing(Double.nan)
+            Issue.record("Expected SidecarError.invalidFormat for NaN")
+        } catch {
+            let typed: SidecarError = assertSendable(error)
+            guard case .invalidFormat = typed else {
+                Issue.record("Expected invalidFormat, got \(typed)")
+                return
+            }
+        }
+    }
 }

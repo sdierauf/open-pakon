@@ -1,24 +1,40 @@
-import Foundation
+import Synchronization
 
-/// Thread-safe boolean cancellation flag shared across hardware, decode, and roll pipelines.
-public final class AtomicFlag: @unchecked Sendable {
-    private let lock = NSLock()
-    private var _value: Bool
+/// Lock-free thread-safe boolean cancellation flag shared across hardware, decode, and roll pipelines.
+public final class AtomicFlag: Sendable {
+    private let storage: Atomic<Bool>
 
     public init(_ initial: Bool = false) {
-        self._value = initial
+        self.storage = Atomic(initial)
     }
 
     public var value: Bool {
-        get {
-            lock.lock()
-            defer { lock.unlock() }
-            return _value
-        }
-        set {
-            lock.lock()
-            _value = newValue
-            lock.unlock()
-        }
+        get { storage.load(ordering: .acquiring) }
+        set { storage.store(newValue, ordering: .releasing) }
+    }
+}
+
+/// Lock-free monotonic counter backed by `Synchronization.Atomic<UInt64>`.
+public final class AtomicCounter: Sendable {
+    private let storage: Atomic<UInt64>
+
+    public init(_ initial: UInt64 = 0) {
+        self.storage = Atomic(initial)
+    }
+
+    /// Atomically increments the counter by 1 and returns the new value.
+    @discardableResult
+    public func next() -> UInt64 {
+        storage.wrappingAdd(1, ordering: .acquiringAndReleasing).newValue
+    }
+
+    /// Returns the current value of the counter.
+    public var current: UInt64 {
+        storage.load(ordering: .acquiring)
+    }
+
+    /// Resets the counter to the specified value (defaults to `0`).
+    public func reset(to value: UInt64 = 0) {
+        storage.store(value, ordering: .releasing)
     }
 }
