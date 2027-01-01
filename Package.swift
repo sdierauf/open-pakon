@@ -141,8 +141,11 @@ let package = Package(
         ),
         .target(
             name: "PakonImageFrontier",
-            dependencies: ["PakonFoundation", "PakonImageCore", "PakonImageContracts", "PakonProto"],
-            swiftSettings: [.swiftLanguageMode(.v5)]
+            dependencies: ["PakonFoundation", "PakonImageCore", "PakonImageContracts", "PakonImageMetal", "PakonProto"],
+            swiftSettings: [.swiftLanguageMode(.v5)],
+            linkerSettings: [
+                .linkedFramework("Metal"),
+            ]
         ),
         .target(
             name: "PakonImage",

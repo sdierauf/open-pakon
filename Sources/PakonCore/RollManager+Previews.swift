@@ -371,15 +371,24 @@ extension RollManager {
         icePreview: Bool,
         counter: PreviewGenCounter,
         gen: UInt64,
+        discardCounter: PreviewGenCounter? = nil,
+        discardGen: UInt64 = 0,
         streamer: TileBatchStreamer,
         flushAfterCompletion: Bool
     ) {
         guard !items.isEmpty, counter.current() == gen else { return }
+        @inline(__always)
+        func mayDeliver() -> Bool {
+            if let dc = discardCounter {
+                return dc.current() == discardGen
+            }
+            return counter.current() == gen
+        }
         if items.count == 1 {
             let item = items[0]
             if counter.current() == gen,
                let cg = try? prev.frameCGImage(index: item.index, size: item.size, crop: item.crop, original: original, icePreview: icePreview),
-               counter.current() == gen {
+               mayDeliver() {
                 streamer.record(item.index, image: cg, forceFlush: flushAfterCompletion)
             }
         } else {
@@ -391,14 +400,14 @@ extension RollManager {
                         while counter.current() == gen, let k = nextIdx.next() {
                             let item = items[k]
                             if let cg = try? prev.frameCGImage(index: item.index, size: item.size, crop: item.crop, original: original, icePreview: icePreview),
-                               counter.current() == gen {
+                               mayDeliver() {
                                 streamer.record(item.index, image: cg, forceFlush: false)
                             }
                         }
                     }
                 }
             }
-            if flushAfterCompletion && counter.current() == gen {
+            if flushAfterCompletion && mayDeliver() {
                 streamer.flush()
             }
         }
@@ -407,6 +416,7 @@ extension RollManager {
     public func refreshAllPreviews() {
         guard previewer != nil else { return }
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         dirtyPreviewIndices = Set(0..<boxes.count)
         let focus = priorityVisibleIndices()
         if !focus.isEmpty {
@@ -431,6 +441,7 @@ extension RollManager {
             }
             guard !targetIndices.isEmpty else { return }
             _ = previewGen.next()
+            _ = previewDiscardGen.next()
             focusedPreviewRequest = FocusedPreviewRequest(indices: targetIndices)
             drainPendingPreviewRender()
             if showOriginal {
@@ -450,6 +461,7 @@ extension RollManager {
         let dirtyPool = dirtyPreviewIndices.union(inFlightDirtyIndices)
         guard vis.contains(where: { dirtyPool.contains($0) }) else { return }
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         focusedPreviewRequest = FocusedPreviewRequest(indices: vis)
         drainPendingPreviewRender()
     }
@@ -521,17 +533,22 @@ extension RollManager {
         let sessionGen = rollSessionGen
         let counter = previewGen
         let gen = counter.current()
+        let discardCounter = previewDiscardGen
+        let discardGen = discardCounter.current()
         let useIce = effectivePreviewICE
 
         previewQueue.async { [weak self] in
             let streamer = TileBatchStreamer { batch in
                 DispatchQueue.main.async {
                     MainActor.assumeIsolated {
-                        guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
+                        guard let self, self.rollSessionGen == sessionGen, discardCounter.current() == discardGen else { return }
+                        let isLatestGen = (counter.current() == gen)
                         var updated = self.adjustImages
                         for (k, v) in batch {
                             updated[k] = v
-                            self.inFlightDirtyIndices.remove(k)
+                            if isLatestGen {
+                                self.inFlightDirtyIndices.remove(k)
+                            }
                         }
                         self.adjustImages = updated
                     }
@@ -545,6 +562,8 @@ extension RollManager {
                 icePreview: useIce,
                 counter: counter,
                 gen: gen,
+                discardCounter: discardCounter,
+                discardGen: discardGen,
                 streamer: streamer,
                 flushAfterCompletion: true
             )
@@ -555,6 +574,8 @@ extension RollManager {
                 icePreview: useIce,
                 counter: counter,
                 gen: gen,
+                discardCounter: discardCounter,
+                discardGen: discardGen,
                 streamer: streamer,
                 flushAfterCompletion: true
             )

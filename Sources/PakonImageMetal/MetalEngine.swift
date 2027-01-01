@@ -50,6 +50,18 @@ public final class MetalEngine {
         "filmLapBlendFineKernel",
         "filmPyrAddKernel",
         "filmOklabToSrgbKernel",
+        "frontierChainKernel",
+        "frontierHtLumaKernel",
+        "frontierHtIirHKernel",
+        "frontierHtIirVKernel",
+        "frontierHtApplyKernel",
+        "frontierSharpLpf9VKernel",
+        "frontierSharpLpf9HKernel",
+        "frontierSharpLpf3HKernel",
+        "frontierSharpLpf3VKernel",
+        "frontierSharpClassifyKernel",
+        "frontierSharpYmixKernel",
+        "frontierFinishKernel",
     ]
 
     public let device: MTLDevice
@@ -74,6 +86,11 @@ public final class MetalEngine {
 
     private let iceSemaphore = DispatchSemaphore(value: 2)
     internal let filmPostSemaphore = DispatchSemaphore(value: 2)
+    internal let frontierSemaphore = DispatchSemaphore(value: 2)
+    internal let frontierCacheLock = NSLock()
+    internal var frontierCubeCache: [UInt64: FrontierCubeBuffers] = [:]
+    internal var frontierSharpCache: [UInt64: FrontierSharpBuffers] = [:]
+    internal var frontierStdtoneCache: [UInt64: FrontierStdtoneEntry] = [:]
     private let icePoolLock = NSLock()
     private var icePool: [IceScratch] = []
     private var iceIdleWorkItem: DispatchWorkItem?
@@ -555,6 +572,11 @@ public final class MetalEngine {
         u16LutCache.removeAll()
         d2fLutCache.removeAll()
         cacheLock.unlock()
+        frontierCacheLock.lock()
+        frontierCubeCache.removeAll()
+        frontierSharpCache.removeAll()
+        frontierStdtoneCache.removeAll()
+        frontierCacheLock.unlock()
     }
 
     public func dispatch1D(_ pso: MTLComputePipelineState, count: Int, encode: (MTLComputeCommandEncoder) -> Void) -> Bool {

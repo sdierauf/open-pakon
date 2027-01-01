@@ -148,6 +148,7 @@ extension RollManager {
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         cancelActiveVisuals()
         _ = loupeGen.next()
@@ -223,6 +224,7 @@ extension RollManager {
             inFlightDirtyIndices.removeAll()
             focusedPreviewRequest = nil
             _ = previewGen.next()
+            _ = previewDiscardGen.next()
             ensurePreviewerReady()
         } else {
             if lutChanged {

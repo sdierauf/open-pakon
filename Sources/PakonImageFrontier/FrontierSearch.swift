@@ -520,10 +520,12 @@ public enum FrontierSearch {
     public struct RustCascade: CascadeDispatch {
         public var p: FrontierCascade.Program
         public var image: [UInt8]
+        public var cache: FrontierCascade.DispatchCache?
 
-        public init(p: FrontierCascade.Program, image: [UInt8]) {
+        public init(p: FrontierCascade.Program, image: [UInt8], cache: FrontierCascade.DispatchCache? = nil) {
             self.p = p
             self.image = image
+            self.cache = cache
         }
 
         public mutating func dispatch(
@@ -544,7 +546,8 @@ public enum FrontierSearch {
                 lst: lst,
                 variant: variant,
                 pose: pose,
-                kind: kind
+                kind: kind,
+                cache: cache
             )
         }
     }
@@ -566,6 +569,19 @@ public enum FrontierSearch {
         l: inout List,
         cx: inout Ctx,
         sets: [[FrontierPyramid.Grey]],
+        tail: Int,
+        variant: Int,
+        pose: Int64,
+        mask: MaskRef?
+    ) throws -> Int {
+        try scanImpl(l: &l, cx: &cx, sets: sets, paddedSets: nil, tail: tail, variant: variant, pose: pose, mask: mask)
+    }
+
+    private static func scanImpl(
+        l: inout List,
+        cx: inout Ctx,
+        sets: [[FrontierPyramid.Grey]],
+        paddedSets: [[FrontierCascade.Level]]?,
         tail: Int,
         variant: Int,
         pose: Int64,
@@ -595,9 +611,17 @@ public enum FrontierSearch {
                 let ymax = rows - off
                 let xmax = cols - off
                 var levels = [FrontierCascade.Level]()
-                for r in 0..<3 where lev + r < set.count {
-                    let g = set[lev + r]
-                    levels.append(FrontierCascade.Level(p: g.p, rows: g.h, stride: g.w))
+                levels.reserveCapacity(3)
+                if let pSets = paddedSets, st < pSets.count {
+                    let pSet = pSets[st]
+                    for r in 0..<3 where lev + r < pSet.count {
+                        levels.append(pSet[lev + r])
+                    }
+                } else {
+                    for r in 0..<3 where lev + r < set.count {
+                        let g = set[lev + r]
+                        levels.append(FrontierCascade.Level(p: g.p, rows: g.h, stride: g.w))
+                    }
                 }
                 let scale = scaleQ10[st] >> lev
                 let xs16 = xs.map { Int16(truncatingIfNeeded: $0) }
@@ -632,16 +656,21 @@ public enum FrontierSearch {
                     if c >= 1 && found == 0 { found = 1 }
                 }
                 let (x2, y2) = refineList(xs: lst[0], ys: lst[1], sc: lst[2], ymax: ymax, xmax: xmax)
-                let z2 = [Int16](repeating: 0, count: x2.count)
-                let l2 = try cx.d.dispatch(
-                    levels: levels,
-                    first: lev,
-                    n: lev,
-                    lst: [x2, y2, z2],
-                    variant: Int(pose),
-                    pose: Int32(ang),
-                    kind: 1
-                )
+                let l2: Lst
+                if x2.isEmpty && cx.d is RustCascade {
+                    l2 = [[], [], []]
+                } else {
+                    let z2 = [Int16](repeating: 0, count: x2.count)
+                    l2 = try cx.d.dispatch(
+                        levels: levels,
+                        first: lev,
+                        n: lev,
+                        lst: [x2, y2, z2],
+                        variant: Int(pose),
+                        pose: Int32(ang),
+                        kind: 1
+                    )
+                }
                 if !l2[0].isEmpty {
                     head = try addNodes(
                         l: &l,
@@ -675,11 +704,15 @@ public enum FrontierSearch {
     ) throws -> (List, Int) {
         var l = List()
         var tail = l.newNode()
+        // Pre-pad pyramid levels once when using the real cascade VM so passes never copy levels.
+        let paddedSets: [[FrontierCascade.Level]]? = (cx.d is RustCascade)
+            ? sets.map { set in set.map { FrontierCascade.Level.makePadded(p: $0.p, rows: $0.h, stride: $0.w) } }
+            : nil
         if !order.isEmpty && order[0] != 0xff {
             var k = 0
             while l.countVerified(tail) == 0 {
                 let (a, b) = passOf(order[k])
-                tail = try scan(l: &l, cx: &cx, sets: sets, tail: tail, variant: b, pose: poseOf[a], mask: mask)
+                tail = try scanImpl(l: &l, cx: &cx, sets: sets, paddedSets: paddedSets, tail: tail, variant: b, pose: poseOf[a], mask: mask)
                 k += 1
                 if k == 12 { break }
                 guard k < order.count else { throw FrontierError.invalidData("order index") }

@@ -419,7 +419,8 @@ struct FrontierPakonRollAndEngineTests {
             adjust: Adjust(frontierHighlights: 20, frontierShadows: -10),
             settings: FrontierRollSettings()
         )
-        #expect(h.ht == .auto && h.mhtH == 20 && h.mhtS == -10)
+        // frontierShadows is negated into Fuji's mhtS so + brightens shadows and - darkens shadows.
+        #expect(h.ht == .auto && h.mhtH == 20 && h.mhtS == 10)
 
         let c = FrontierControls(
             adjust: Adjust(red: 25, green: 25, blue: -25, brightness: 25, contrast: 25, sharpness: 133, saturation: 2),
@@ -428,16 +429,22 @@ struct FrontierPakonRollAndEngineTests {
         #expect(c.c < 0.0 && abs(c.c + 0.7033) < 1e-3)
         #expect(c.d < 0.0 && abs(c.d + 0.3754) < 1e-3)
         #expect(abs(c.m - c.c) < 1e-12 && abs(c.y + c.c) < 1e-12 && c.ck == 1.25 && c.sat == 2 && c.sharp == 2)
+        #expect(abs((c.satGain ?? 0.0) - 1.28) < 1e-9)
 
         #expect([0, 67, 133, 200].map {
             FrontierControls(adjust: Adjust(sharpness: $0), settings: FrontierRollSettings()).sharp
         } == [0, 1, 2, 3])
-        // Clamping beyond [-5, 5] sat, [-50, 50] HT, and negative sharpness -> 0
+        // Clamping beyond [-10, 10] sat, [-50, 50] HT, and negative sharpness -> 0
         let clamped = FrontierControls(
-            adjust: Adjust(sharpness: -50, saturation: 10, frontierHighlights: 99, frontierShadows: -99),
+            adjust: Adjust(sharpness: -50, saturation: 18, frontierHighlights: 99, frontierShadows: -99),
             settings: FrontierRollSettings()
         )
-        #expect(clamped.sharp == 0 && clamped.sat == 5 && clamped.mhtH == 50 && clamped.mhtS == -50)
+        #expect(clamped.sharp == 0 && clamped.sat == 10 && clamped.mhtH == 50 && clamped.mhtS == 50)
+        #expect(abs((clamped.satGain ?? 0.0) - 2.40) < 1e-9)
+
+        let mono = FrontierControls(adjust: Adjust(saturation: -15), settings: FrontierRollSettings())
+        #expect(mono.sat == -10 && mono.satGain == 0.0)
+        #expect(def.sat == 0 && def.satGain == nil)
     }
 
     @Test("engine: faces and UO controls")
@@ -461,9 +468,133 @@ struct FrontierPakonRollAndEngineTests {
 
     @Test("engine: declared control ranges and Adjust defaults")
     func engineDeclaredControlRanges() {
-        #expect(Adjust.frontierSaturationRange == -5...5)
+        #expect(Adjust.frontierSaturationRange == -10...10)
         #expect(Adjust.frontierHyperToneRange == -50...50)
         #expect(FrontierUnderOverLevel.allCases.map(\.displayName) == ["Off", "Weak", "Normal", "Strong"])
+    }
+
+    @Test("engine: Metal GPU vs CPU parity, shadow/highlight polarity, and saturation punch")
+    func engineMetalParityPolarityAndSaturation() throws {
+        guard FrontierTestHelpers.assetsAvailable else { return }
+        let a = try FrontierTestHelpers.loadSharedAssets()
+        let h = 48, w = 64
+        var raw = [UInt16](repeating: 0, count: h * w * 3)
+        for r in 0..<h {
+            for c in 0..<w {
+                let b = (r * w + c) * 3
+                let t = Double(c) / Double(w - 1)
+                let band = Double(r) / Double(h - 1)
+                let baseR = 4500.0 + t * 28000.0 + (band - 0.5) * 3000.0
+                let baseG = 4500.0 + t * 26000.0 - (band - 0.5) * 2000.0
+                let baseB = 4500.0 + t * 24000.0 + sin(t * 6.0) * 2500.0
+                raw[b]     = UInt16(min(max(baseR, 500.0), 60000.0))
+                raw[b + 1] = UInt16(min(max(baseG, 500.0), 60000.0))
+                raw[b + 2] = UInt16(min(max(baseB, 500.0), 60000.0))
+            }
+        }
+        let img = ImageU16(rows: h, cols: w, channels: 3, data: raw)
+        let roll = try FrontierRoll(assets: a, frames: [img], matrix: a.profileMatrix(.pakonPcOni))
+
+        // 1. Metal GPU vs CPU parity across multiple slider combinations (HT + Sharp + Saturation + CMY + Density + Contrast)
+        let cases: [Adjust?] = [
+            nil,
+            Adjust(red: 40, green: -20, blue: 15, brightness: -25, contrast: 30, sharpness: 0, saturation: 5, frontierHighlights: 20, frontierShadows: 25),
+            Adjust(red: -30, brightness: 15, contrast: -20, sharpness: 133, saturation: 10, frontierHighlights: -25, frontierShadows: -30),
+            Adjust(sharpness: 200, saturation: -10),
+        ]
+        for adj in cases {
+            let ctrl = FrontierControls(adjust: adj, settings: FrontierRollSettings(faceDetector: false, underOver: .off))
+            let cpuU8 = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 1, controls: ctrl, workers: 1, preferGPU: false)
+            let gpuU8 = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 1, controls: ctrl, workers: 1, preferGPU: true)
+            #expect(cpuU8.rows == gpuU8.rows)
+            #expect(cpuU8.cols == gpuU8.cols)
+            #expect(cpuU8.data.count == gpuU8.data.count)
+            var maxDiffU8 = 0
+            for i in 0..<cpuU8.data.count {
+                let d = abs(Int(cpuU8.data[i]) - Int(gpuU8.data[i]))
+                if d > maxDiffU8 { maxDiffU8 = d }
+            }
+            #expect(maxDiffU8 <= 1, "Metal vs CPU U8 maxDiff=\(maxDiffU8) for adj=\(String(describing: adj))")
+
+            let (cpu16, _) = try roll.renderExport(frameIndex: 0, orientedPart: img, controls: ctrl, needU8: false, workers: 1, preferGPU: false)
+            let (gpu16, _) = try roll.renderExport(frameIndex: 0, orientedPart: img, controls: ctrl, needU8: false, workers: 1, preferGPU: true)
+            var maxDiffU16 = 0
+            for i in 0..<cpu16.data.count {
+                let d = abs(Int(cpu16.data[i]) - Int(gpu16.data[i]))
+                if d > maxDiffU16 { maxDiffU16 = d }
+            }
+            #expect(maxDiffU16 <= 64, "Metal vs CPU U16 maxDiff=\(maxDiffU16) for adj=\(String(describing: adj))")
+        }
+
+        // 2. Shadow & Highlight polarity: +frontierShadows lifts/brightens shadows, -frontierShadows deepens/darkens shadows
+        func meanLuma(_ u8: ImageU8, cols: Range<Int>) -> Double {
+            var sum = 0.0
+            var cnt = 0
+            for r in 0..<u8.rows {
+                for c in cols {
+                    let b = (r * u8.cols + c) * 3
+                    let luma = 0.299 * Double(u8.data[b]) + 0.587 * Double(u8.data[b + 1]) + 0.114 * Double(u8.data[b + 2])
+                    sum += luma
+                    cnt += 1
+                }
+            }
+            return sum / Double(max(cnt, 1))
+        }
+        let baseImg = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: nil, settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let shPlus = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(frontierShadows: 40), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let shMinus = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(frontierShadows: -40), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        var darkCols: [Int] = []
+        var brightCols: [Int] = []
+        for c in 0..<w {
+            let b = ((h / 2) * w + c) * 3
+            let s = Int(baseImg.data[b]) + Int(baseImg.data[b + 1]) + Int(baseImg.data[b + 2])
+            if s < 300 { darkCols.append(c) }
+            if s > 460 { brightCols.append(c) }
+        }
+        #expect(!darkCols.isEmpty, "Synthetic gradient must contain dark shadow columns")
+        #expect(!brightCols.isEmpty, "Synthetic gradient must contain bright highlight columns")
+        if let dMin = darkCols.min(), let dMax = darkCols.max() {
+            let lBase = meanLuma(baseImg, cols: dMin..<(dMax + 1))
+            let lPlus = meanLuma(shPlus, cols: dMin..<(dMax + 1))
+            let lMinus = meanLuma(shMinus, cols: dMin..<(dMax + 1))
+            #expect(lPlus > lBase + 1.0, "+frontierShadows must brighten shadows (lPlus=\(lPlus) vs lBase=\(lBase))")
+            #expect(lMinus < lBase - 1.0, "-frontierShadows must darken shadows (lMinus=\(lMinus) vs lBase=\(lBase))")
+        }
+        let hiPlus = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(frontierHighlights: 40), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let hiMinus = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(frontierHighlights: -40), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        if let bMin = brightCols.min(), let bMax = brightCols.max() {
+            let lBase = meanLuma(baseImg, cols: bMin..<(bMax + 1))
+            let lPlus = meanLuma(hiPlus, cols: bMin..<(bMax + 1))
+            let lMinus = meanLuma(hiMinus, cols: bMin..<(bMax + 1))
+            #expect(lPlus > lBase + 0.5, "+frontierHighlights must brighten highlights (lPlus=\(lPlus) vs lBase=\(lBase))")
+            #expect(lMinus < lBase - 0.5, "-frontierHighlights must darken highlights (lMinus=\(lMinus) vs lBase=\(lBase))")
+        }
+
+        // 3. Saturation monotonic punch (+5 and +10 noticeably richer than 0; -10 monochrome)
+        func meanChromaSpread(_ u8: ImageU8) -> Double {
+            var sum = 0.0
+            let n = u8.rows * u8.cols
+            for i in 0..<n {
+                let r = Double(u8.data[i * 3])
+                let g = Double(u8.data[i * 3 + 1])
+                let b = Double(u8.data[i * 3 + 2])
+                sum += max(r, max(g, b)) - min(r, min(g, b))
+            }
+            return sum / Double(max(n, 1))
+        }
+        let sat5 = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(saturation: 5), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let sat10 = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(saturation: 10), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let satM10 = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(saturation: -10), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let c0 = meanChromaSpread(baseImg)
+        let c5 = meanChromaSpread(sat5)
+        let c10 = meanChromaSpread(sat10)
+        let cm10 = meanChromaSpread(satM10)
+        #expect(c5 > c0 * 1.25, "saturation +5 should significantly boost chroma (\(c5) vs \(c0))")
+        #expect(c10 > c5 * 1.10, "saturation +10 should boost chroma further than +5 (\(c10) vs \(c5))")
+        // CHROMA=(1/3) collapses pre-LUT RGB to exact neutral; Fuji's RA-4 paper LUT carries a slight neutral-axis paper tint (~4-5/255).
+        let refMono = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(ht: .auto, sat: -9, facesOn: false, uo: 0), preferGPU: true)
+        #expect(satM10 == refMono, "saturation -10 must match exact monochrome CHROMA matrix")
+        #expect(cm10 < c0 * 0.35 && cm10 < 6.0, "saturation -10 should strongly desaturate toward Fuji paper neutral (\(cm10) vs \(c0))")
     }
 
     @Test("engine: matrix_for falls back to section A backup")

@@ -56,6 +56,20 @@ public enum FrontierUnits {
         return m
     }
 
+    /// Builds a neutral-preserving Frontier CHROMA 3x3 matrix for a continuous chroma multiplier
+    /// (`1.0` = identity, `0.0` = monochrome `(1/3, 1/3, 1/3)`). Equals `chromaMatrix(s)` when
+    /// `chromaGain == 1.0 + 0.06 * Double(s)`.
+    public static func chromaMatrixForScale(_ chromaGain: Double) -> [[Double]] {
+        let g = max(0.0, chromaGain)
+        let diag = (1.0 + 2.0 * g) / 3.0
+        let off = (1.0 - g) / 3.0
+        return [
+            [diag, off, off],
+            [off, diag, off],
+            [off, off, diag],
+        ]
+    }
+
     public static func contrastKey(_ ckey: Double) -> (Double, Double) {
         (-(ckey / 100.0) * 512.0, (100.0 + ckey) / 100.0)
     }

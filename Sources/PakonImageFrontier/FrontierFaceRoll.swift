@@ -115,9 +115,10 @@ public struct FrontierFaceRoll: Equatable, Sendable {
             guard let (p, image) = f.prog else {
                 throw FrontierError.missingInput("no cascade program and no dispatcher")
             }
+            let dispatchCache = try FrontierCascade.DispatchCache(p: p, image: image)
             let bs = (0..<n).map { ($0, $0 + 1) }
             det = try FrontierBanding.parMap(bands: bs, workers: workers) { j, _ in
-                let rc = FrontierSearch.RustCascade(p: p, image: image)
+                let rc = FrontierSearch.RustCascade(p: p, image: image, cache: dispatchCache)
                 var cx = FrontierSearch.Ctx(d: rc, vt: f.vt, pb: f.pb)
                 return try one(&cx, j)
             }

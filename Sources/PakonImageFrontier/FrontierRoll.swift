@@ -1,6 +1,8 @@
 import Foundation
+import Metal
 import PakonImageContracts
 import PakonImageCore
+import PakonImageMetal
 
 public enum FrontierHtMode: String, Sendable, Equatable, Hashable {
     case flags
@@ -18,6 +20,9 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
     public var y: Double
     public var ck: Double
     public var sat: Int64
+    /// Optional continuous chroma multiplier override (`1.0` = identity, `0.0` = mono).
+    /// When `nil`, `FrontierUnits.chromaMatrix(sat)` is used directly.
+    public var satGain: Double?
     public var sharp: Int64
     public var facesOn: Bool
     public var uo: UInt8
@@ -34,6 +39,7 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
         y: Double = 0.0,
         ck: Double = 0.0,
         sat: Int64 = 0,
+        satGain: Double? = nil,
         sharp: Int64 = 0,
         facesOn: Bool = true,
         uo: UInt8 = 0,
@@ -49,6 +55,7 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
         self.y = y
         self.ck = ck
         self.sat = sat
+        self.satGain = satGain
         self.sharp = sharp
         self.facesOn = facesOn
         self.uo = uo
@@ -59,14 +66,27 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
     public init(adjust: Adjust?, settings: FrontierRollSettings) {
         let a = adjust ?? Adjust()
         self.ht = .auto
+        // In Fuji's manual Hyper-Tone curve (`mht.i64`), `mhtH > 0` brightens highlights while
+        // `mhtS > 0` hardens (darkens) shadows. Negate `frontierShadows` so `+` lifts/brightens
+        // shadows and `-` deepens/darkens shadows, matching Pakon's `DARKS` control.
         self.mhtH = Int64(min(max(a.frontierHighlights, -50), 50))
-        self.mhtS = Int64(min(max(a.frontierShadows, -50), 50))
+        self.mhtS = -Int64(min(max(a.frontierShadows, -50), 50))
         self.d = -(Double(a.brightness) / 25.0) * (0.0256 / 0.0682)
         self.c = -(Double(a.red) / 25.0) * (0.0256 / 0.0364)
         self.m = -(Double(a.green) / 25.0) * (0.0256 / 0.0364)
         self.y = -(Double(a.blue) / 25.0) * (0.0256 / 0.0364)
         self.ck = Double(a.contrast) / 20.0
-        self.sat = Int64(min(max(a.saturation, -5), 5))
+        let clampedSat = Int64(min(max(a.saturation, Adjust.frontierSaturationRange.lowerBound), Adjust.frontierSaturationRange.upperBound))
+        self.sat = clampedSat
+        if clampedSat == 0 {
+            self.satGain = nil
+        } else if clampedSat > 0 {
+            // +14% chroma per step: +5 -> 1.70x (punchy Frontier pop), +10 -> 2.40x.
+            self.satGain = 1.0 + 0.14 * Double(clampedSat)
+        } else {
+            // Smooth desaturation from 0.90x at -1 down to exact monochrome (0.0x) at -10.
+            self.satGain = max(0.0, 1.0 + 0.10 * Double(clampedSat))
+        }
         self.sharp = Int64(min(max((max(0, Int(a.sharpness)) + 33) / 67, 0), 5))
         self.facesOn = settings.faceDetector
         self.uo = settings.underOver.level
@@ -394,6 +414,13 @@ public final class FrontierRoll: @unchecked Sendable {
         let hasUo: Bool
     }
 
+    private struct CachedPostEntry {
+        let key: PostCacheKey
+        let post: [Float]
+        let metalBuf: MTLBuffer?
+        let mid: [Double]?
+    }
+
     private struct RollCache {
         var clsOff: [Double]?
         var faceRoll: FrontierFaceRoll?
@@ -401,7 +428,7 @@ public final class FrontierRoll: @unchecked Sendable {
         var uoByKey: [UoKey: [FrontierUoFrame?]] = [:]
         var htStatImg: [HtStatKey: [Int32]] = [:]
         var htTables: [HtTableKey: [Int64]?] = [:]
-        var post16Cache: [(key: PostCacheKey, value: [Float])] = []
+        var post16Cache: [CachedPostEntry] = []
     }
 
     // MARK: - Stored roll state
@@ -1144,6 +1171,14 @@ public final class FrontierRoll: @unchecked Sendable {
         return min(max(analysisWorkers, 1), 3)
     }
 
+    /// Face detection & small-post roll analysis operate on tiny ~375px `posts` (~250 KB/frame),
+    /// so scaling across all active CPU cores stays well under a few MB/worker while cutting
+    /// roll-open face-detection latency dramatically.
+    private func effectiveSmallPostWorkers() -> Int {
+        if ParallelContext.isInOuterParallelism || analysisWorkers <= 1 { return 1 }
+        return max(1, min(posts.count, max(analysisWorkers, ProcessInfo.processInfo.activeProcessorCount)))
+    }
+
     private func postViews() -> [FrontierPostView] {
         posts.map { FrontierPostView(img: $0.img, h: $0.h, w: $0.w) }
     }
@@ -1210,7 +1245,7 @@ public final class FrontierRoll: @unchecked Sendable {
                 densS: 1.0,
                 densBeta: 0.0,
                 win: 3,
-                workers: effectiveAnalysisWorkers()
+                workers: effectiveSmallPostWorkers()
             )
             let off = res.frames.map(\.off)
             cacheLock.lock()
@@ -1248,7 +1283,7 @@ public final class FrontierRoll: @unchecked Sendable {
                 f: faces,
                 posts: pv,
                 known: nil,
-                workers: effectiveAnalysisWorkers()
+                workers: effectiveSmallPostWorkers()
             )
             cacheLock.lock()
             cache.clsOff = fr.off
@@ -1291,7 +1326,7 @@ public final class FrontierRoll: @unchecked Sendable {
                 an: an0, an0: an0, emuOff: emuOff, x: FrontierHtFlags.x0, cap: nil
             )
             let n = posts.count
-            let aw = max(1, min(effectiveAnalysisWorkers(), n))
+            let aw = effectiveSmallPostWorkers()
             let htBands = (0..<n).map { ($0, $0 + 1) }
             let htInfos = try FrontierBanding.parMap(bands: htBands, workers: aw) { i, _ in
                 try FrontierHtFlags.info(post: posts[i].img, f0: f0[i], blsl: nil, tbl: assets.htTbl)
@@ -1580,6 +1615,7 @@ public final class FrontierRoll: @unchecked Sendable {
             sharp: c.sharp,
             tone: nil,
             sat: c.sat,
+            satGain: c.satGain,
             ps: 0.0,
             pm: 0.0,
             ph: 0.0,
@@ -1605,7 +1641,8 @@ public final class FrontierRoll: @unchecked Sendable {
         orientedPart: ImageU16,
         partHash: UInt64,
         controls: FrontierControls,
-        workers: Int? = nil
+        workers: Int? = nil,
+        preferGPU: Bool = true
     ) throws -> ImageU8 {
         guard i >= 0, i < count else {
             throw FrontierError.invalidDimensions("FDIA: frame index \(i) out of range 0..<\(count)")
@@ -1620,21 +1657,38 @@ public final class FrontierRoll: @unchecked Sendable {
         let key = PostCacheKey(frame: i, h: h, w: w, partHash: partHash)
 
         cacheLock.lock()
-        var cachedPost: [Float]?
+        var cachedEntry: CachedPostEntry?
         if let idx = cache.post16Cache.firstIndex(where: { $0.key == key }) {
             let entry = cache.post16Cache.remove(at: idx)
             cache.post16Cache.append(entry)
-            cachedPost = entry.value
+            cachedEntry = entry
         }
         cacheLock.unlock()
 
-        let post: [Float]
-        if let cachedPost {
-            post = cachedPost
+        let entry: CachedPostEntry
+        if let cachedEntry {
+            if preferGPU && cachedEntry.metalBuf == nil, let metal = MetalEngine.shared,
+               let buf = metal.makeFrontierPostBuffer(cachedEntry.post) {
+                let upgraded = CachedPostEntry(key: key, post: cachedEntry.post, metalBuf: buf, mid: cachedEntry.mid)
+                cacheLock.lock()
+                if let idx = cache.post16Cache.firstIndex(where: { $0.key == key }) {
+                    cache.post16Cache[idx] = upgraded
+                }
+                cacheLock.unlock()
+                entry = upgraded
+            } else {
+                entry = cachedEntry
+            }
         } else {
             let computed = try FrontierRender16.postCodesFromU16(
                 raw: orientedPart.data, h: h, w: w, lut: ribbonDensityLut(), params: p
             )
+            let (_, x23, _, _) = try FrontierFit.renderFit(p.fit)
+            let midVal: [Double]? = (x23 != 1.0 && h > 0 && w > 0)
+                ? try FrontierPivot.pivotF32(post: computed, h: h, w: w)
+                : nil
+            let metalBuf: MTLBuffer? = preferGPU ? MetalEngine.shared?.makeFrontierPostBuffer(computed) : nil
+            let built = CachedPostEntry(key: key, post: computed, metalBuf: metalBuf, mid: midVal)
             cacheLock.lock()
             if let idx = cache.post16Cache.firstIndex(where: { $0.key == key }) {
                 cache.post16Cache.remove(at: idx)
@@ -1642,12 +1696,27 @@ public final class FrontierRoll: @unchecked Sendable {
             while cache.post16Cache.count >= Self.postCacheCap {
                 cache.post16Cache.removeFirst()
             }
-            cache.post16Cache.append((key: key, value: computed))
+            cache.post16Cache.append(built)
             cacheLock.unlock()
-            post = computed
+            entry = built
         }
 
-        let (f, _, _) = try FrontierRender16.render16FromPost(post: post, h: h, w: w, params: p)
+        if preferGPU,
+           let gpuRes = try FrontierRender16.render16FromPostGPU(
+               post: entry.post,
+               postBuf: entry.metalBuf,
+               cachedMid: entry.mid,
+               h: h,
+               w: w,
+               params: p,
+               needU8: true,
+               needU16: false
+           ),
+           let u8 = gpuRes.u8 {
+            return ImageU8(rows: h, cols: w, channels: 3, data: u8)
+        }
+
+        let (f, _, _) = try FrontierRender16.render16FromPost(post: entry.post, h: h, w: w, params: p)
         return ImageU8(rows: h, cols: w, channels: 3, data: FrontierRender16.toUInt8(f))
     }
 
@@ -1656,7 +1725,8 @@ public final class FrontierRoll: @unchecked Sendable {
         orientedPart: ImageU16,
         controls: FrontierControls,
         needU8: Bool = true,
-        workers: Int? = nil
+        workers: Int? = nil,
+        preferGPU: Bool = true
     ) throws -> (ImageU16, ImageU8) {
         guard i >= 0, i < count else {
             throw FrontierError.invalidDimensions("FDIA: frame index \(i) out of range 0..<\(count)")
@@ -1671,6 +1741,25 @@ public final class FrontierRoll: @unchecked Sendable {
         let post = try FrontierRender16.postCodesFromU16(
             raw: orientedPart.data, h: h, w: w, lut: ribbonDensityLut(), params: p
         )
+        if preferGPU,
+           let gpuRes = try FrontierRender16.render16FromPostGPU(
+               post: post,
+               postBuf: nil,
+               cachedMid: nil,
+               h: h,
+               w: w,
+               params: p,
+               needU8: needU8,
+               needU16: true
+           ),
+           let u16Data = gpuRes.u16,
+           (!needU8 || gpuRes.u8 != nil) {
+            let u16 = ImageU16(rows: h, cols: w, channels: 3, data: u16Data)
+            let u8 = needU8
+                ? ImageU8(rows: h, cols: w, channels: 3, data: gpuRes.u8!)
+                : ImageU8(rows: 0, cols: 0, channels: 3)
+            return (u16, u8)
+        }
         let (f, _, _) = try FrontierRender16.render16FromPost(post: post, h: h, w: w, params: p)
         let u16 = ImageU16(rows: h, cols: w, channels: 3, data: FrontierRender16.toUInt16(f))
         let u8 = needU8

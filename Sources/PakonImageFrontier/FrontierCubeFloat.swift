@@ -2,6 +2,19 @@ import Foundation
 import Darwin
 
 public struct FrontierFloatCube: Sendable {
+    private static let tokenLock = NSLock()
+    private static var nextToken: UInt64 = 1
+
+    private static func allocateCacheKey() -> UInt64 {
+        tokenLock.lock()
+        let key = nextToken
+        nextToken &+= 1
+        if nextToken == 0 { nextToken = 1 }
+        tokenLock.unlock()
+        return key
+    }
+
+    public let cacheKey: UInt64
     public let k: [Float]
     public let idx: [Int32]
     public let base: [Float]
@@ -22,6 +35,7 @@ public struct FrontierFloatCube: Sendable {
         guard idx.allSatisfy({ $0 >= 0 && Int($0) < n1 }) else {
             throw FrontierError.invalidData("idx entry out of range 0..<\(n1)")
         }
+        self.cacheKey = Self.allocateCacheKey()
         self.k = k
         self.idx = idx
         self.base = base

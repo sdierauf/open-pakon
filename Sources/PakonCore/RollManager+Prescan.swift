@@ -55,6 +55,7 @@ extension RollManager {
         showOriginal = false
         isRestoringEdits = false
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         cancelActiveVisuals()
         _ = loupeGen.next()
@@ -224,6 +225,7 @@ extension RollManager {
                     self.inFlightDirtyIndices.removeAll()
                     self.focusedPreviewRequest = nil
                     _ = self.previewGen.next()
+                    _ = self.previewDiscardGen.next()
                     _ = self.originalGen.next()
                     self.cancelActiveVisuals()
                     _ = self.loupeGen.next()
@@ -296,6 +298,7 @@ extension RollManager {
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         cancelActiveVisuals()
         _ = loupeGen.next()
@@ -428,6 +431,7 @@ extension RollManager {
                     self.inFlightDirtyIndices.removeAll()
                     self.focusedPreviewRequest = nil
                     _ = self.previewGen.next()
+                    _ = self.previewDiscardGen.next()
                     _ = self.originalGen.next()
                     self.cancelActiveVisuals()
                     _ = self.loupeGen.next()
@@ -544,6 +548,7 @@ extension RollManager {
         boxesDirty = true
         previewerSignature = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         persistBoxes()
         scheduleSidecarEditsSave()
@@ -572,6 +577,7 @@ extension RollManager {
         boxesDirty = true
         previewerSignature = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         persistBoxes()
         scheduleSidecarEditsSave()
@@ -660,6 +666,7 @@ extension RollManager {
         boxesDirty = true
         previewerSignature = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         persistBoxes()
         scheduleSidecarEditsSave()
@@ -680,6 +687,7 @@ extension RollManager {
         boxesDirty = true
         previewerSignature = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         persistBoxes()
         if reordered {
@@ -699,6 +707,7 @@ extension RollManager {
         boxesDirty = true
         previewerSignature = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         persistBoxes()
     }
@@ -723,6 +732,7 @@ extension RollManager {
             boxesDirty = true
             previewerSignature = nil
             _ = previewGen.next()
+            _ = previewDiscardGen.next()
             _ = originalGen.next()
             persistBoxes()
         }

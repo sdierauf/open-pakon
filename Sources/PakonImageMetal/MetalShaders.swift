@@ -2288,5 +2288,524 @@ extension MetalEngine {
         rgbOut[off + 1u] = ushort(clamp(claheLinToSrgb(lin.y) * 65535.0f + 0.5f, 0.0f, 65535.0f));
         rgbOut[off + 2u] = ushort(clamp(claheLinToSrgb(lin.z) * 65535.0f + 0.5f, 0.0f, 65535.0f));
     }
+
+    // MARK: - Fuji Frontier (FDIA) 16-bit Float Pipeline Kernels
+
+    struct FrontierChainUniforms {
+        uint count;
+        uint aLen;
+        uint bLen;
+        uint flags; // bit0: hasMid, bit1: hasFe, bit2: hasPostM
+        float x23;
+        float mid0;
+        float mid1;
+        float mid2;
+        float feM[9];
+        float feG[3];
+        float postM[9];
+        float _pad;
+    };
+
+    inline float frontierLutSample(device const float* lut, uint len, float v) {
+        if (isnan(v)) return v;
+        float hi = float(len - 1u);
+        float vc = clamp(v, 0.0f, hi);
+        uint i = min(uint(vc), len - 1u);
+        float frac = vc - float(i);
+        float t0 = lut[i];
+        if (i + 1u < len) {
+            return fma(lut[i + 1u] - t0, frac, t0);
+        }
+        return t0;
+    }
+
+    inline float3 frontierMatmul3(float3 x, constant float* m) {
+        return float3(
+            fma(x.z, m[2], fma(x.y, m[1], x.x * m[0])),
+            fma(x.z, m[5], fma(x.y, m[4], x.x * m[3])),
+            fma(x.z, m[8], fma(x.y, m[7], x.x * m[6]))
+        );
+    }
+
+    kernel void frontierChainKernel(
+        device const float* post [[buffer(0)]],
+        device const float* aLut [[buffer(1)]],
+        device const float* bLut [[buffer(2)]],
+        device float* x10 [[buffer(3)]],
+        constant FrontierChainUniforms& u [[buffer(4)]],
+        uint gid [[thread_position_in_grid]])
+    {
+        if (gid >= u.count) return;
+        uint b = gid * 3u;
+        float3 v = float3(post[b], post[b + 1u], post[b + 2u]);
+        if ((u.flags & 1u) != 0u) {
+            float3 mid = float3(u.mid0, u.mid1, u.mid2);
+            v = clamp(mid + u.x23 * (v - mid), 0.0f, 4095.0f);
+        }
+        if ((u.flags & 2u) != 0u) {
+            v = frontierMatmul3(v, u.feM);
+            v = clamp(v * float3(u.feG[0], u.feG[1], u.feG[2]), 0.0f, 4095.0f);
+        }
+        uint aLen = u.aLen;
+        v.x = frontierLutSample(aLut, aLen, v.x);
+        v.y = frontierLutSample(aLut + aLen, aLen, v.y);
+        v.z = frontierLutSample(aLut + 2u * aLen, aLen, v.z);
+        if ((u.flags & 4u) != 0u) {
+            v = frontierMatmul3(v, u.postM);
+        }
+        v = clamp(v, 0.0f, 4095.0f);
+        uint bLen = u.bLen;
+        x10[b]      = frontierLutSample(bLut, bLen, v.x);
+        x10[b + 1u] = frontierLutSample(bLut + bLen, bLen, v.y);
+        x10[b + 2u] = frontierLutSample(bLut + 2u * bLen, bLen, v.z);
+    }
+
+    struct FrontierHtUniforms {
+        uint w;
+        uint h;
+        uint extN;
+        float p;
+        float g;
+        float initS;
+        float w0;
+        float w1;
+        float w2;
+        uint taLen;
+    };
+
+    kernel void frontierHtLumaKernel(
+        device const float* x10 [[buffer(0)]],
+        device float* y [[buffer(1)]],
+        constant FrontierHtUniforms& u [[buffer(2)]],
+        uint gid [[thread_position_in_grid]])
+    {
+        uint n = u.w * u.h;
+        if (gid >= n) return;
+        uint b = gid * 3u;
+        y[gid] = (u.w0 * x10[b] + u.w1 * x10[b + 1u] + u.w2 * x10[b + 2u]) * (1.0f / 128.0f);
+    }
+
+    kernel void frontierHtIirHKernel(
+        device const float* yIn [[buffer(0)]],
+        device float* extBuf [[buffer(1)]],
+        device float* yOut [[buffer(2)]],
+        constant FrontierHtUniforms& u [[buffer(3)]],
+        uint row [[thread_position_in_grid]])
+    {
+        if (row >= u.h) return;
+        uint w = u.w;
+        uint extW = w + u.extN;
+        uint inOff = row * w;
+        uint extOff = row * extW;
+        float p = u.p;
+        float g = u.g;
+        float initS = u.initS;
+
+        float s = yIn[inOff] * initS;
+        for (uint c = 0u; c < w; ++c) {
+            s = s * p + yIn[inOff + c];
+            extBuf[extOff + c] = s * g;
+        }
+        float lastVal = yIn[inOff + w - 1u];
+        for (uint k = 0u; k < u.extN; ++k) {
+            s = s * p + lastVal;
+            extBuf[extOff + w + k] = s * g;
+        }
+        s = extBuf[extOff + extW - 1u] * initS;
+        for (int c = int(extW) - 1; c >= 0; --c) {
+            s = s * p + extBuf[extOff + uint(c)];
+            if (uint(c) < w) {
+                yOut[inOff + uint(c)] = s * g;
+            }
+        }
+    }
+
+    kernel void frontierHtIirVKernel(
+        device const float* yIn [[buffer(0)]],
+        device float* extBuf [[buffer(1)]],
+        device float* yOut [[buffer(2)]],
+        constant FrontierHtUniforms& u [[buffer(3)]],
+        uint col [[thread_position_in_grid]])
+    {
+        if (col >= u.w) return;
+        uint w = u.w;
+        uint h = u.h;
+        uint extH = h + u.extN;
+        float p = u.p;
+        float g = u.g;
+        float initS = u.initS;
+
+        float s = yIn[col] * initS;
+        for (uint r = 0u; r < h; ++r) {
+            s = s * p + yIn[r * w + col];
+            extBuf[r * w + col] = s * g;
+        }
+        float lastVal = yIn[(h - 1u) * w + col];
+        for (uint k = 0u; k < u.extN; ++k) {
+            s = s * p + lastVal;
+            extBuf[(h + k) * w + col] = s * g;
+        }
+        s = extBuf[(extH - 1u) * w + col] * initS;
+        for (int r = int(extH) - 1; r >= 0; --r) {
+            s = s * p + extBuf[uint(r) * w + col];
+            if (uint(r) < h) {
+                yOut[uint(r) * w + col] = s * g;
+            }
+        }
+    }
+
+    kernel void frontierHtApplyKernel(
+        device float* x10 [[buffer(0)]],
+        device const float* y1 [[buffer(1)]],
+        device const float* y2 [[buffer(2)]],
+        device const float* taLut [[buffer(3)]],
+        constant FrontierHtUniforms& u [[buffer(4)]],
+        uint gid [[thread_position_in_grid]])
+    {
+        uint n = u.w * u.h;
+        if (gid >= n) return;
+        float y1v = y1[gid];
+        float d = y1v - y2[gid];
+        float t = clamp(d, -511.0f, 511.0f);
+        float z = clamp(y1v - t, 0.0f, 1023.0f);
+        float corr = frontierLutSample(taLut, u.taLen, z) * 0.25f;
+        uint b = gid * 3u;
+        x10[b]      = clamp(x10[b]      + corr, 0.0f, 1023.0f);
+        x10[b + 1u] = clamp(x10[b + 1u] + corr, 0.0f, 1023.0f);
+        x10[b + 2u] = clamp(x10[b + 2u] + corr, 0.0f, 1023.0f);
+    }
+
+    struct FrontierSharpUniforms {
+        uint w;
+        uint h;
+        float w9_0;
+        float w9_1;
+        float w9_2;
+        float w9_3;
+        float w9_4;
+        float w3_0;
+        float w3_1;
+        float clipLo;
+        float clipHi;
+        uint qLutLen;
+    };
+
+    kernel void frontierSharpLpf9VKernel(
+        device const float* x10 [[buffer(0)]],
+        device float* tmpP [[buffer(1)]],
+        constant FrontierSharpUniforms& u [[buffer(2)]],
+        uint3 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h || pos.z >= 3u) return;
+        uint w = u.w, h = u.h, c = pos.z;
+        uint n = w * h;
+        uint idx = pos.y * w + pos.x;
+        float val;
+        if (h > 8u && pos.y >= 4u && pos.y < h - 4u) {
+            uint r = pos.y, col = pos.x;
+            float x0  = x10[idx * 3u + c];
+            float xm1 = x10[((r - 1u) * w + col) * 3u + c];
+            float xp1 = x10[((r + 1u) * w + col) * 3u + c];
+            float xm2 = x10[((r - 2u) * w + col) * 3u + c];
+            float xp2 = x10[((r + 2u) * w + col) * 3u + c];
+            float xm3 = x10[((r - 3u) * w + col) * 3u + c];
+            float xp3 = x10[((r + 3u) * w + col) * 3u + c];
+            float xm4 = x10[((r - 4u) * w + col) * 3u + c];
+            float xp4 = x10[((r + 4u) * w + col) * 3u + c];
+            val = (x0 * u.w9_0
+                + (xm1 + xp1) * u.w9_1
+                + (xm2 + xp2) * u.w9_2
+                + (xm3 + xp3) * u.w9_3
+                + (xm4 + xp4) * u.w9_4) * (1.0f / 256.0f);
+        } else {
+            val = x10[idx * 3u + c];
+        }
+        tmpP[c * n + idx] = val;
+    }
+
+    kernel void frontierSharpLpf9HKernel(
+        device const float* x10 [[buffer(0)]],
+        device const float* tmpP [[buffer(1)]],
+        device float* lp9P [[buffer(2)]],
+        device float* hp9P [[buffer(3)]],
+        constant FrontierSharpUniforms& u [[buffer(4)]],
+        uint3 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h || pos.z >= 3u) return;
+        uint w = u.w, h = u.h, c = pos.z;
+        uint n = w * h;
+        uint idx = pos.y * w + pos.x;
+        uint pIdx = c * n + idx;
+        float lp;
+        if (w > 8u && h > 4u && pos.y >= 2u && pos.y < h - 2u && pos.x >= 4u && pos.x < w - 4u) {
+            lp = (tmpP[pIdx] * u.w9_0
+                + (tmpP[pIdx - 1u] + tmpP[pIdx + 1u]) * u.w9_1
+                + (tmpP[pIdx - 2u] + tmpP[pIdx + 2u]) * u.w9_2
+                + (tmpP[pIdx - 3u] + tmpP[pIdx + 3u]) * u.w9_3
+                + (tmpP[pIdx - 4u] + tmpP[pIdx + 4u]) * u.w9_4) * (1.0f / 256.0f);
+        } else {
+            lp = tmpP[pIdx];
+        }
+        lp9P[pIdx] = lp;
+        hp9P[pIdx] = x10[idx * 3u + c] - lp;
+    }
+
+    kernel void frontierSharpLpf3HKernel(
+        device const float* x10 [[buffer(0)]],
+        device float* tmpP [[buffer(1)]],
+        constant FrontierSharpUniforms& u [[buffer(2)]],
+        uint3 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h || pos.z >= 3u) return;
+        uint w = u.w, h = u.h, c = pos.z;
+        uint n = w * h;
+        uint idx = pos.y * w + pos.x;
+        float val;
+        if (w > 8u && pos.x >= 4u && pos.x < w - 4u) {
+            float x0 = x10[idx * 3u + c];
+            float xm = x10[(idx - 1u) * 3u + c];
+            float xp = x10[(idx + 1u) * 3u + c];
+            val = u.w3_0 * x0 + u.w3_1 * (xm + xp);
+        } else {
+            val = x10[idx * 3u + c];
+        }
+        tmpP[c * n + idx] = val;
+    }
+
+    kernel void frontierSharpLpf3VKernel(
+        device const float* x10 [[buffer(0)]],
+        device const float* tmpP [[buffer(1)]],
+        device float* hp3P [[buffer(2)]],
+        constant FrontierSharpUniforms& u [[buffer(3)]],
+        uint3 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h || pos.z >= 3u) return;
+        uint w = u.w, h = u.h, c = pos.z;
+        uint n = w * h;
+        uint idx = pos.y * w + pos.x;
+        uint pIdx = c * n + idx;
+        float lp3;
+        if (h > 2u && w > 8u && pos.y >= 1u && pos.y < h - 1u && pos.x >= 4u && pos.x < w - 4u) {
+            lp3 = (u.w3_0 * tmpP[pIdx] + u.w3_1 * (tmpP[pIdx - w] + tmpP[pIdx + w])) * (1.0f / 16.0f);
+        } else {
+            lp3 = tmpP[pIdx];
+        }
+        hp3P[pIdx] = x10[idx * 3u + c] - lp3;
+    }
+
+    kernel void frontierSharpClassifyKernel(
+        device const float* hp9P [[buffer(0)]],
+        device const uchar* qLut [[buffer(1)]],
+        device const uchar* dirLut [[buffer(2)]],
+        device uchar* oriP [[buffer(3)]],
+        constant FrontierSharpUniforms& u [[buffer(4)]],
+        uint3 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h || pos.z >= 3u) return;
+        uint w = u.w, h = u.h, c = pos.z;
+        uint n = w * h;
+        uint idx = pos.y * w + pos.x;
+        uint pBase = c * n;
+        if (!(h > 4u && w > 6u && pos.y >= 2u && pos.y < h - 2u && pos.x >= 3u && pos.x < w - 3u)) {
+            oriP[pBase + idx] = 0;
+            return;
+        }
+        int gy = 0;
+        int gx = 0;
+        for (int dc = -2; dc <= 2; ++dc) {
+            uint col = uint(int(pos.x) + dc);
+            int rm2 = int(rint(hp9P[pBase + (pos.y - 2u) * w + col]));
+            int rm1 = int(rint(hp9P[pBase + (pos.y - 1u) * w + col]));
+            int r0  = int(rint(hp9P[pBase + pos.y * w + col]));
+            int rp1 = int(rint(hp9P[pBase + (pos.y + 1u) * w + col]));
+            int rp2 = int(rint(hp9P[pBase + (pos.y + 2u) * w + col]));
+            int t2 = rm2 + rm1;
+            int b2 = rp1 + rp2;
+            gy += (t2 - b2);
+            if (dc > 0) {
+                gx += (t2 + r0 + b2);
+            } else if (dc < 0) {
+                gx -= (t2 + r0 + b2);
+            }
+        }
+        int last = int(u.qLutLen) - 1;
+        int iy = clamp(((gy * 0x3333) >> 17) + 0x3ff, 0, last);
+        int ix = clamp(((gx * 0x3333) >> 17) + 0x3ff, 0, last);
+        oriP[pBase + idx] = dirLut[uint(qLut[iy]) * 55u + uint(qLut[ix])];
+    }
+
+    kernel void frontierSharpYmixKernel(
+        device const float* x10In [[buffer(0)]],
+        device const float* lp9P [[buffer(1)]],
+        device const float* hp9P [[buffer(2)]],
+        device const float* hp3P [[buffer(3)]],
+        device const uchar* oriP [[buffer(4)]],
+        device const int* tapOffsets [[buffer(5)]],
+        device const float* thC [[buffer(6)]],
+        device const float* thY [[buffer(7)]],
+        device const float* ymMed [[buffer(8)]],
+        device const float* ymFin [[buffer(9)]],
+        device const float* gMed [[buffer(10)]],
+        device const float* gFin [[buffer(11)]],
+        device float* x10Out [[buffer(12)]],
+        constant FrontierSharpUniforms& u [[buffer(13)]],
+        uint3 pos [[thread_position_in_grid]])
+    {
+        if (pos.x >= u.w || pos.y >= u.h || pos.z >= 3u) return;
+        uint w = u.w, h = u.h, c = pos.z;
+        uint n = w * h;
+        uint idx = pos.y * w + pos.x;
+        if (pos.y < 4u || pos.y >= h - 4u || pos.x < 4u || pos.x >= w - 4u) {
+            x10Out[idx * 3u + c] = x10In[idx * 3u + c];
+            return;
+        }
+        uint pBase = c * n;
+        uint o = uint(oriP[pBase + idx]);
+        uint o10 = o * 10u;
+        uint b0 = 0u * 80u + o10;
+        uint b1 = 1u * 80u + o10;
+        uint b2 = 2u * 80u + o10;
+        uint b3 = 3u * 80u + o10;
+        uint dxYBase = 4u * 80u;
+        uint dyYBase = 5u * 80u;
+
+        float ap = 0.0f;
+        float an = 0.0f;
+        float et = 0.0f;
+        int r = int(pos.y);
+        int col = int(pos.x);
+        for (uint k = 0u; k < 10u; ++k) {
+            uint apIdx = uint(r + tapOffsets[b1 + k]) * w + uint(col + tapOffsets[b0 + k]);
+            uint anIdx = uint(r + tapOffsets[b3 + k]) * w + uint(col + tapOffsets[b2 + k]);
+            uint tyIdx = uint(r + tapOffsets[dyYBase + k]) * w + uint(col + tapOffsets[dxYBase + k]);
+            ap += hp9P[pBase + apIdx];
+            an += hp9P[pBase + anIdx];
+            float y9t = (hp9P[tyIdx] + 2.0f * hp9P[n + tyIdx] + hp9P[2u * n + tyIdx]) * 0.25f;
+            et += fabs(y9t);
+        }
+        float eDir = fabs(ap - an);
+        float l9 = lp9P[pBase + idx];
+        float orig = x10In[idx * 3u + c];
+        float h3 = hp3P[pBase + idx];
+        float q = l9 * 0.25f;
+        float i5 = clamp(eDir - frontierLutSample(thC + c * 256u, 256u, q), 0.0f, 511.0f);
+        float i6 = clamp(max(et - frontierLutSample(thY, 256u, q), i5), 0.0f, 511.0f);
+        float wf = frontierLutSample(ymFin, 512u, i5);
+        float wm = frontierLutSample(ymMed, 512u, i5);
+        float yh9 = (hp9P[idx] + 2.0f * hp9P[n + idx] + hp9P[2u * n + idx]) * 0.25f;
+        float yh3 = (hp3P[idx] + 2.0f * hp3P[n + idx] + hp3P[2u * n + idx]) * 0.25f;
+        float gf = frontierLutSample(gFin + c * 512u, 512u, i6);
+        float gm = frontierLutSample(gMed + c * 512u, 512u, i6);
+        float fine = clamp((gf * (1.0f / 16.0f)) * ((yh3 * (64.0f - wf) + wf * h3) * (1.0f / 64.0f)), u.clipLo, u.clipHi);
+        float med = (gm * (1.0f / 64.0f)) * (((yh9 - yh3) * (64.0f - wm) + wm * ((orig - h3) - l9)) * (1.0f / 64.0f));
+        x10Out[idx * 3u + c] = clamp(l9 + h3 + med + fine, 0.0f, 1023.0f);
+    }
+
+    struct FrontierFinishUniforms {
+        uint count;
+        uint hasCm;
+        uint c3dN1;
+        uint outN1;
+        float c3dOutmax;
+        float outOutmax;
+        uint writeU8;
+        uint writeU16;
+        float cm[9];
+        float _pad[3];
+    };
+
+    inline uint frontierAxisIdx(float v) {
+        if (isnan(v) || v <= 0.0f) return 0u;
+        if (v >= 1023.0f) return 1023u;
+        return uint(int(trunc(v)));
+    }
+
+    inline float3 evalFrontierCube(
+        float3 p,
+        device const float* kp,
+        device const int* idxp,
+        device const float* basep,
+        device const float* invp,
+        uint n1,
+        float outmax)
+    {
+        uint j0 = frontierAxisIdx(p.x);
+        uint j1 = 1024u + frontierAxisIdx(p.y);
+        uint j2 = 2048u + frontierAxisIdx(p.z);
+
+        uint i0 = uint(idxp[j0]);
+        uint i1 = uint(idxp[j1]);
+        uint i2 = uint(idxp[j2]);
+
+        float w0 = min((p.x - basep[j0]) * invp[j0], 1.0f);
+        float w1 = min((p.y - basep[j1]) * invp[j1], 1.0f);
+        float w2 = min((p.z - basep[j2]) * invp[j2], 1.0f);
+
+        float b0 = 1.0f;
+        float b1 = w0;
+        float b2 = w1;
+        float b3 = w2;
+        float b4 = w0 * w1;
+        float b5 = w1 * w2;
+        float b6 = w0 * w2;
+        float b7 = w0 * w1 * w2;
+
+        uint rowOff = ((i0 * n1 + i1) * n1 + i2) * 24u;
+        device const float* row = kp + rowOff;
+
+        float3 acc = float3(0.0f);
+        acc = fma(float3(row[0],  row[1],  row[2]),  b0, acc);
+        acc = fma(float3(row[3],  row[4],  row[5]),  b1, acc);
+        acc = fma(float3(row[6],  row[7],  row[8]),  b2, acc);
+        acc = fma(float3(row[9],  row[10], row[11]), b3, acc);
+        acc = fma(float3(row[12], row[13], row[14]), b4, acc);
+        acc = fma(float3(row[15], row[16], row[17]), b5, acc);
+        acc = fma(float3(row[18], row[19], row[20]), b6, acc);
+        acc = fma(float3(row[21], row[22], row[23]), b7, acc);
+        return clamp(acc, 0.0f, outmax);
+    }
+
+    kernel void frontierFinishKernel(
+        device const float* x10 [[buffer(0)]],
+        device const float* stLut [[buffer(1)]],
+        device const float* c3dK [[buffer(2)]],
+        device const int* c3dIdx [[buffer(3)]],
+        device const float* c3dBase [[buffer(4)]],
+        device const float* c3dInv [[buffer(5)]],
+        device const float* outK [[buffer(6)]],
+        device const int* outIdx [[buffer(7)]],
+        device const float* outBase [[buffer(8)]],
+        device const float* outInv [[buffer(9)]],
+        device uchar* outU8 [[buffer(10)]],
+        device ushort* outU16 [[buffer(11)]],
+        constant FrontierFinishUniforms& u [[buffer(12)]],
+        uint gid [[thread_position_in_grid]])
+    {
+        if (gid >= u.count) return;
+        uint b = gid * 3u;
+        float3 t = float3(
+            frontierLutSample(stLut, 1024u, x10[b]),
+            frontierLutSample(stLut + 1024u, 1024u, x10[b + 1u]),
+            frontierLutSample(stLut + 2048u, 1024u, x10[b + 2u])
+        );
+        if (u.hasCm != 0u) {
+            t = frontierMatmul3(t, u.cm);
+        }
+        t = clamp(t, 0.0f, 1023.0f);
+        float3 a = evalFrontierCube(t, c3dK, c3dIdx, c3dBase, c3dInv, u.c3dN1, u.c3dOutmax);
+        a = clamp(a, 0.0f, 1023.0f);
+        float3 fin = evalFrontierCube(a, outK, outIdx, outBase, outInv, u.outN1, u.outOutmax);
+        float3 clamped = select(clamp(fin, 0.0f, 255.0f), float3(0.0f), isnan(fin));
+        if (u.writeU8 != 0u) {
+            outU8[b]      = uchar(round(clamped.x));
+            outU8[b + 1u] = uchar(round(clamped.y));
+            outU8[b + 2u] = uchar(round(clamped.z));
+        }
+        if (u.writeU16 != 0u) {
+            outU16[b]      = ushort(rint(clamped.x * 257.0f));
+            outU16[b + 1u] = ushort(rint(clamped.y * 257.0f));
+            outU16[b + 2u] = ushort(rint(clamped.z * 257.0f));
+        }
+    }
     """#
 }

@@ -98,12 +98,12 @@ extension AdjustView {
                                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                                         .tracking(0.7)
                                         .foregroundColor(palette.muted)
-                                    Text(isFrontier ? "(Global only)" : "(\(AppShortcuts.cycleColorZone))")
-                                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                                        .foregroundColor(palette.muted)
-                                        .help(isFrontier
-                                            ? "Frontier uses Fuji colour tables — Highlights and Shadows zones are disabled"
-                                            : "Cycle Color Balance zone (\(AppShortcuts.cycleColorZone) / ⇧\(AppShortcuts.cycleColorZone))")
+                                    if !isFrontier {
+                                        Text("(\(AppShortcuts.cycleColorZone))")
+                                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                            .foregroundColor(palette.muted)
+                                            .help("Cycle Color Balance zone (\(AppShortcuts.cycleColorZone) / ⇧\(AppShortcuts.cycleColorZone))")
+                                    }
                                     Spacer(minLength: 4)
                                     if isZoneScoped {
                                         Text(activeZone.displayName.uppercased())
@@ -133,47 +133,44 @@ extension AdjustView {
                                     }
                                 }
 
-                                HStack(spacing: 3) {
-                                    ForEach(ColorBalanceZone.allCases) { zone in
-                                        let isSelected = activeZone == zone
-                                        let zoneDisabled = isFrontier && zone != .global
-                                        let hasActive = !zoneDisabled && roll.selectionHasActiveColor(in: zone)
-                                        Button {
-                                            local.colorZone = zone
-                                            canvasFocused = true
-                                        } label: {
-                                            HStack(spacing: 3) {
-                                                Text(zone.displayName)
-                                                    .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
-                                                    .foregroundColor(zoneDisabled ? palette.muted : (isSelected ? palette.accentInk : palette.ink))
-                                                    .lineLimit(1)
-                                                if hasActive {
-                                                    Circle()
-                                                        .fill(isSelected ? palette.accentInk : palette.accent)
-                                                        .frame(width: 5, height: 5)
+                                if !isFrontier {
+                                    HStack(spacing: 3) {
+                                        ForEach(ColorBalanceZone.allCases) { zone in
+                                            let isSelected = activeZone == zone
+                                            let hasActive = roll.selectionHasActiveColor(in: zone)
+                                            Button {
+                                                local.colorZone = zone
+                                                canvasFocused = true
+                                            } label: {
+                                                HStack(spacing: 3) {
+                                                    Text(zone.displayName)
+                                                        .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
+                                                        .foregroundColor(isSelected ? palette.accentInk : palette.ink)
+                                                        .lineLimit(1)
+                                                    if hasActive {
+                                                        Circle()
+                                                            .fill(isSelected ? palette.accentInk : palette.accent)
+                                                            .frame(width: 5, height: 5)
+                                                    }
                                                 }
+                                                .frame(maxWidth: .infinity)
+                                                .padding(.horizontal, 2)
+                                                .padding(.vertical, 2.5)
+                                                .background(isSelected ? palette.accent : palette.surface)
+                                                .overlay(
+                                                    RoundedRectangle(cornerRadius: 2.5)
+                                                        .stroke(isSelected ? palette.border : palette.tab, lineWidth: isSelected ? 1.5 : 1)
+                                                )
+                                                .contentShape(Rectangle())
                                             }
-                                            .frame(maxWidth: .infinity)
-                                            .padding(.horizontal, 2)
-                                            .padding(.vertical, 2.5)
-                                            .background(isSelected ? palette.accent : (zoneDisabled ? palette.surface2 : palette.surface))
-                                            .overlay(
-                                                RoundedRectangle(cornerRadius: 2.5)
-                                                    .stroke(zoneDisabled ? palette.tab.opacity(0.6) : (isSelected ? palette.border : palette.tab), lineWidth: isSelected ? 1.5 : 1)
-                                            )
-                                            .contentShape(Rectangle())
+                                            .buttonStyle(.plain)
+                                            .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                            .transaction { $0.animation = nil }
+                                            .help("Edit \(zone.displayName) color balance")
                                         }
-                                        .buttonStyle(.plain)
-                                        .disabled(zoneDisabled)
-                                        .opacity(zoneDisabled ? 0.45 : 1.0)
-                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                        .transaction { $0.animation = nil }
-                                        .help(zoneDisabled
-                                            ? "Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled."
-                                            : "Edit \(zone.displayName) color balance")
                                     }
+                                    .padding(.bottom, 1)
                                 }
-                                .padding(.bottom, 1)
 
                                 bipolarFieldSlider(
                                     title: "CYAN – RED",
@@ -220,12 +217,6 @@ extension AdjustView {
                             )
 
                             if isFrontier {
-                                Text("Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled.")
-                                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                                    .foregroundColor(palette.muted)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                    .padding(.top, 3)
-
                                 HStack(spacing: 6) {
                                     Text("FRONTIER HYPER-TONE")
                                         .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -292,7 +283,7 @@ extension AdjustView {
                                     ? Color(red: 0.36, green: 0.40, blue: 0.48)
                                     : Color(red: 0.18, green: 0.20, blue: 0.24)
                             )
-                            Group {
+                            if !isFrontier {
                                 bipolarFieldSlider(
                                     title: "LIGHTS",
                                     shortcut: nil,
@@ -354,8 +345,6 @@ extension AdjustView {
                                         : Color(red: 0.08, green: 0.10, blue: 0.14)
                                 )
                             }
-                            .disabled(isFrontier)
-                            .opacity(isFrontier ? 0.45 : 1.0)
                             bipolarFieldSlider(
                                 title: "CONTRAST",
                                 shortcut: "g/t",
@@ -368,24 +357,24 @@ extension AdjustView {
                                 tint: palette.ink,
                                 negativeTint: palette.muted
                             )
-                            bipolarFieldSlider(
-                                title: "LOCAL CONTRAST",
-                                shortcut: nil,
-                                field: .clahe,
-                                range: 0...100,
-                                step: 1,
-                                scaleToInternal: 1,
-                                nudgeInternalDelta: 5,
-                                isBipolar: false,
-                                tint: palette.ink
-                            )
-                            .disabled(isFrontier)
-                            .opacity(isFrontier ? 0.45 : 1.0)
+                            if !isFrontier {
+                                bipolarFieldSlider(
+                                    title: "LOCAL CONTRAST",
+                                    shortcut: nil,
+                                    field: .clahe,
+                                    range: 0...100,
+                                    step: 1,
+                                    scaleToInternal: 1,
+                                    nudgeInternalDelta: 5,
+                                    isBipolar: false,
+                                    tint: palette.ink
+                                )
+                            }
                             bipolarFieldSlider(
                                 title: "SATURATION",
                                 shortcut: "h/y",
                                 field: .saturation,
-                                range: isFrontier ? -5...5 : -10...10,
+                                range: -10...10,
                                 step: 1,
                                 scaleToInternal: 1,
                                 nudgeInternalDelta: 1,
@@ -551,9 +540,6 @@ extension AdjustView {
     }
 
     private var printLutUnavailableReason: String? {
-        if roll.engine == .frontier {
-            return "Frontier uses Fuji's own colour tables."
-        }
         if !roll.engine.supportsPrintLut(for: roll.film) {
             return "Print LUT applies to PSI 3 and PSI 3 Premium color engines (and PSI 2.4 B&W). PSI 2.4 C-41 uses its own 65³ color matrix."
         }
@@ -688,7 +674,7 @@ extension AdjustView {
                     }
                 }
 
-                if roll.film != .slide {
+                if roll.film != .slide && roll.engine != .frontier {
                     let lutDisabledReason = printLutUnavailableReason
                     let lutDisabled = lutDisabledReason != nil
                     VStack(alignment: .leading, spacing: 3) {

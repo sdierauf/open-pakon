@@ -154,7 +154,7 @@ struct FrontierUITests {
 
         // Verify behavioral UI model contracts directly
         #expect(!ColorEngineKind.frontier.supportsPrintLut(for: .c41))
-        #expect(AdjustFieldOps.range(for: .saturation, engine: .frontier) == -5...5)
+        #expect(AdjustFieldOps.range(for: .saturation, engine: .frontier) == -10...10)
         #expect(AdjustFieldOps.range(for: .frontierHighlights, engine: .frontier) == -50...50)
         #expect(AdjustFieldOps.range(for: .frontierShadows, engine: .frontier) == -50...50)
 
@@ -223,27 +223,25 @@ struct FrontierUITests {
         #expect(inspectorSrc.contains("(2, \"Med\", 133)"))
         #expect(inspectorSrc.contains("(3, \"High\", 200)"))
         #expect(inspectorSrc.contains("if isMixed {\n                    Text(\"Mixed\")"))
-        #expect(inspectorSrc.contains("range: isFrontier ? -5...5 : -10...10"))
-        #expect(inspectorSrc.contains("Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled."))
-        #expect(inspectorSrc.contains("Frontier uses Fuji's own colour tables."))
-        #expect(inspectorSrc.contains(".disabled(zoneDisabled)"))
-        #expect(inspectorSrc.contains(".disabled(isFrontier)"))
-        #expect(inspectorSrc.contains(".disabled(lutDisabled)"))
+        #expect(inspectorSrc.contains("range: -10...10"))
+        #expect(!inspectorSrc.contains("Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled."))
+        #expect(inspectorSrc.contains("if !isFrontier {"))
+        #expect(inspectorSrc.contains("if roll.film != .slide && roll.engine != .frontier {"))
         #expect(inspectorSrc.contains("roll.switchColorEngine(to: kind)"))
     }
 
     @Test("AdjustShortcut saturation clamping, Tab colorZone lock, and activeLoupeKey on Frontier")
     func frontierShortcutsTabLockAndLoupeKey() throws {
-        // 1. AdjustShortcut.applyKey clamps saturation to -5...5 on Frontier
+        // 1. AdjustShortcut.applyKey clamps saturation to -10...10 on Frontier
         var edit = FrameEdit()
-        for _ in 0..<8 {
+        for _ in 0..<14 {
             #expect(AdjustShortcut.applyKey("y", to: &edit, engine: .frontier))
         }
-        #expect(edit.adjust.saturation == 5)
-        for _ in 0..<15 {
+        #expect(edit.adjust.saturation == 10)
+        for _ in 0..<25 {
             #expect(AdjustShortcut.applyKey("H", to: &edit, engine: .frontier))
         }
-        #expect(edit.adjust.saturation == -5)
+        #expect(edit.adjust.saturation == -10)
 
         // 2. Behavioral Tab colorZone lock & AdjustView source contract
         let (tabRoot, tabApp) = try makeFrontierApp(film: .c41, engine: .frontier, frameCount: 1)

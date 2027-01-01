@@ -547,6 +547,7 @@ public final class RollManager: ObservableObject {
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         scheduleSidecarEditsSave()
         ensurePreviewerReady()
@@ -758,6 +759,7 @@ public final class RollManager: ObservableObject {
                 hasPreviewer = available
             }
             if previewer !== oldValue {
+                _ = previewDiscardGen.next()
                 _ = autoGradeGen.next()
                 if autoGrade.isAutoGrading {
                     autoGrade.isAutoGrading = false
@@ -767,6 +769,7 @@ public final class RollManager: ObservableObject {
     }
     var previewerSignature: String?
     let previewGen = PreviewGenCounter()
+    let previewDiscardGen = PreviewGenCounter()
     let originalGen = PreviewGenCounter()
     let visualsGen = PreviewGenCounter()
     let loupeGen = PreviewGenCounter()
@@ -1035,6 +1038,7 @@ public final class RollManager: ObservableObject {
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         cancelActiveVisuals()
         _ = loupeGen.next()
@@ -1205,6 +1209,7 @@ public final class RollManager: ObservableObject {
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         cancelActiveVisuals()
         _ = loupeGen.next()
@@ -1333,6 +1338,7 @@ public final class RollManager: ObservableObject {
         inFlightDirtyIndices.removeAll()
         focusedPreviewRequest = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         cancelActiveVisuals()
         _ = loupeGen.next()
@@ -1621,6 +1627,7 @@ public final class RollManager: ObservableObject {
         self.inFlightDirtyIndices.removeAll()
         self.focusedPreviewRequest = nil
         _ = previewGen.next()
+        _ = previewDiscardGen.next()
         _ = originalGen.next()
         cancelActiveVisuals()
         _ = loupeGen.next()

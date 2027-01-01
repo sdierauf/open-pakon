@@ -1,4 +1,6 @@
 import Foundation
+import Metal
+import PakonImageMetal
 
 public enum FrontierRender16 {
     public static let postChunk: Int = 1 << 17
@@ -32,6 +34,7 @@ public enum FrontierRender16 {
         public var sharp: Int64
         public var tone: [Int64]?
         public var sat: Int64
+        public var satGain: Double?
         public var ps: Double
         public var pm: Double
         public var ph: Double
@@ -66,6 +69,7 @@ public enum FrontierRender16 {
             sharp: Int64,
             tone: [Int64]? = nil,
             sat: Int64,
+            satGain: Double? = nil,
             ps: Double = 0.0,
             pm: Double = 0.0,
             ph: Double = 0.0,
@@ -99,6 +103,7 @@ public enum FrontierRender16 {
             self.sharp = sharp
             self.tone = tone
             self.sat = sat
+            self.satGain = satGain
             self.ps = ps
             self.pm = pm
             self.ph = ph
@@ -271,7 +276,18 @@ public enum FrontierRender16 {
             stf[c] = p.smooth ? try FrontierSmooth.dequantize(t, n: smoothN) : t
         }
         let cm: [Double]?
-        if p.sat != 0 {
+        if let gain = p.satGain {
+            if abs(gain - 1.0) > 1e-12 {
+                let m = FrontierUnits.chromaMatrixForScale(gain)
+                cm = [
+                    m[0][0], m[0][1], m[0][2],
+                    m[1][0], m[1][1], m[1][2],
+                    m[2][0], m[2][1], m[2][2],
+                ]
+            } else {
+                cm = nil
+            }
+        } else if p.sat != 0 {
             let m = FrontierUnits.chromaMatrix(p.sat)
             cm = [
                 m[0][0], m[0][1], m[0][2],
@@ -380,6 +396,285 @@ public enum FrontierRender16 {
         }
 
         return try finishStage(x10: x10, h: h, w: w, ta: ta, mid: mid, params: p, workers: workers)
+    }
+
+    private static func hashU64(_ bytes: UnsafeRawBufferPointer, seed: UInt64 = 0xcbf29ce484222325) -> UInt64 {
+        var h = seed
+        let prime: UInt64 = 0x100000001b3
+        h ^= UInt64(bitPattern: Int64(bytes.count))
+        h = h &* prime
+        let nWords = bytes.count / 8
+        for i in 0..<nWords {
+            h ^= bytes.loadUnaligned(fromByteOffset: i * 8, as: UInt64.self)
+            h = h &* prime
+        }
+        for i in (nWords * 8)..<bytes.count {
+            h ^= UInt64(bytes[i])
+            h = h &* prime
+        }
+        return h
+    }
+
+    private static func makeSharpDesc(level: Int64, tables t: FrontierSharp.Tables) throws -> MetalFrontierSharpDesc {
+        let p = try FrontierSharp.paramFor(code: level, tables: t)
+        @inline(__always)
+        func getI16(_ off: Int) -> Float {
+            let u = UInt16(p[off]) | (UInt16(p[off + 1]) << 8)
+            return Float(Int16(bitPattern: u))
+        }
+        let w9: [Float] = [0, 1, 2, 3, 4].map { getI16(0x26b8 + 2 * $0) }
+        let qLut = Array(p[0..<0x800])
+        let dirLut = Array(p[0x7ff..<(0x7ff + 55 * 55)])
+        var tapOffsets = [Int32](repeating: 0, count: 6 * 8 * 10)
+        for j in 0..<6 {
+            for o in 0..<8 {
+                for k in 0..<10 {
+                    let b = p[0x13d0 + j * 80 + o * 10 + k]
+                    tapOffsets[(j * 8 + o) * 10 + k] = Int32(Int8(bitPattern: b)) - 4
+                }
+            }
+        }
+        let w3_0 = getI16(0x26ce)
+        let w3_1 = getI16(0x26d0)
+        let clipLo = getI16(0x26d8)
+        let clipHi = getI16(0x26da)
+        let ymMed = p[0x21b0..<(0x21b0 + 512)].map { Float($0) }
+        let ymFin = p[0x23b0..<(0x23b0 + 512)].map { Float($0) }
+        let thY = (0..<256).map { getI16(0x2cdc + 2 * $0) }
+        var thC = [Float]()
+        thC.reserveCapacity(3 * 256)
+        var gMed = [Float]()
+        gMed.reserveCapacity(3 * 512)
+        var gFin = [Float]()
+        gFin.reserveCapacity(3 * 512)
+        for c in 0..<3 {
+            for i in 0..<256 { thC.append(getI16(0x26dc + c * 0x200 + 2 * i)) }
+            for i in 0..<512 { gMed.append(Float(p[0x15b0 + c * 0x200 + i])) }
+            for i in 0..<512 { gFin.append(Float(p[0x1bb0 + c * 0x200 + i])) }
+        }
+        var key: UInt64 = 0xcbf29ce484222325 ^ UInt64(bitPattern: level)
+        key = key &* 0x100000001b3
+        key = p.withUnsafeBytes { hashU64($0, seed: key) }
+        return MetalFrontierSharpDesc(
+            cacheKey: key,
+            w9: w9,
+            w3_0: w3_0,
+            w3_1: w3_1,
+            clipLo: clipLo,
+            clipHi: clipHi,
+            qLut: qLut,
+            dirLut: dirLut,
+            tapOffsets: tapOffsets,
+            thC: thC,
+            thY: thY,
+            ymMed: ymMed,
+            ymFin: ymFin,
+            gMed: gMed,
+            gFin: gFin
+        )
+    }
+
+    /// Metal GPU fast path for `render16FromPost`, returning `nil` to fall back to CPU when
+    /// unsupported options (`tone`, `ci`) or Metal unavailability occur.
+    public static func render16FromPostGPU(
+        post: [Float],
+        postBuf existingBuf: MTLBuffer? = nil,
+        cachedMid: [Double]? = nil,
+        h: Int,
+        w: Int,
+        params p: Params,
+        needU8: Bool,
+        needU16: Bool
+    ) throws -> (u8: [UInt8]?, u16: [UInt16]?)? {
+        guard h > 0, w > 0, p.dcmy.count == 4, p.tone == nil, p.ci == 0.0,
+              let metal = MetalEngine.shared else {
+            return nil
+        }
+        let n = h * w
+        guard post.count == n * 3 else {
+            throw FrontierError.invalidDimensions("render16_from_post_gpu: post must be \(h)x\(w)x3, got \(post.count) values")
+        }
+        if case .auto = p.ht {
+            throw FrontierError.invalidData("render16_from_post_gpu: Ht::Auto requires lin; use render16()")
+        }
+
+        let (res, x23, fe, postM) = try FrontierFit.renderFit(p.fit)
+        let dc = FrontierUnits.dcmyOffsets(d: p.dcmy[0], c: p.dcmy[1], m: p.dcmy[2], y: p.dcmy[3])
+        let (a, b) = try FrontierFloatTables.floatTables(FrontierFloatTables.Params(
+            tab: p.tab,
+            res: res,
+            units: FrontierFloatTables.unitsOf(off: p.off, coff: p.coff, g: p.g, gb: p.gb, blsl: p.blsl, dcmy: dc, ckey: p.ck),
+            uo: p.uo?.map { ch in ch.map { Double($0) } },
+            bint: nil,
+            smooth: p.smooth,
+            analytic: false
+        ))
+        let mid: [Double]?
+        if x23 != 1.0 {
+            if let cm = cachedMid, cm.count == 3 {
+                mid = cm
+            } else {
+                mid = try FrontierPivot.pivotF32(post: post, h: h, w: w)
+            }
+        } else {
+            mid = nil
+        }
+
+        let ta: [Int64]?
+        switch p.ht {
+        case .off:
+            ta = nil
+        case .table(let t):
+            ta = t
+        case .auto:
+            return nil
+        case .flags(let tbl, let pd, let on, let preview):
+            if !on {
+                ta = nil
+            } else {
+                let img = try FrontierHtFlags.statImageUo(
+                    post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
+                    blsl: p.blsl, gb: p.gb, uo: p.uo, res: res, fe: fe, m: postM
+                )
+                ta = try FrontierHtFlags.tableOf(img: img, tbl: tbl, p: pd)
+            }
+        case .comp(let tbl, let pd, let preview):
+            let img = try FrontierHtFlags.statImageUo(
+                post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
+                blsl: p.blsl, gb: p.gb, uo: p.uo, res: res, fe: fe, m: postM
+            )
+            guard let resHt = try FrontierHtBlock.make(img, tbl: tbl, p: pd, par6: 0.0, par8: 0.0, force: false) else {
+                throw FrontierError.runtimeError("render16: ht_block found no tail point in the statistics image")
+            }
+            ta = resHt.active ? resHt.ta : nil
+        }
+
+        let htTaFloat: [Float]?
+        if let ta {
+            guard !ta.isEmpty else {
+                throw FrontierError.invalidData("hypertoneFloat: empty table")
+            }
+            let tafRaw = ta.map { Double($0) }
+            let taf = p.smooth ? try FrontierSmooth.dequantize(tafRaw, n: smoothN) : tafRaw
+            htTaFloat = taf.map { Float($0) }
+        } else {
+            htTaFloat = nil
+        }
+
+        let sharpDesc: MetalFrontierSharpDesc? = (p.sharp != 0 && h > 12 && w > 12)
+            ? try makeSharpDesc(level: p.sharp, tables: p.sharpTabs)
+            : nil
+
+        guard p.stdtone.count == 3 && p.stdtone.allSatisfy({ $0.count == 1024 }) else {
+            throw FrontierError.invalidData("finishFloat: STDTONE must be 3x1024")
+        }
+        let pro = p.ps != 0.0 || p.pm != 0.0 || p.ph != 0.0
+            || p.bs.contains(where: { $0 != 0.0 })
+            || p.bh.contains(where: { $0 != 0.0 })
+        let st: [[Int64]]
+        if pro {
+            let flat = p.stdtone[0] + p.stdtone[1] + p.stdtone[2]
+            let r = try FrontierRegamma.regamma(st: flat, ps: p.ps, pm: p.pm, ph: p.ph, bs: p.bs, bh: p.bh)
+            st = [Array(r[0..<1024]), Array(r[1024..<2048]), Array(r[2048..<3072])]
+        } else {
+            st = p.stdtone
+        }
+        var stFlat = [Float]()
+        stFlat.reserveCapacity(3072)
+        for c in 0..<3 {
+            let t = st[c].map { Double($0) }
+            let sf = p.smooth ? try FrontierSmooth.dequantize(t, n: smoothN) : t
+            for v in sf { stFlat.append(Float(v)) }
+        }
+        let stKey = stFlat.withUnsafeBytes { hashU64($0, seed: p.smooth ? 0x1234_5678_9abc_def0 : 0x0fed_cba9_8765_4321) }
+
+        let cmFloat: [Float]?
+        if let gain = p.satGain {
+            if abs(gain - 1.0) > 1e-12 {
+                let m = FrontierUnits.chromaMatrixForScale(gain)
+                cmFloat = [
+                    Float(m[0][0]), Float(m[0][1]), Float(m[0][2]),
+                    Float(m[1][0]), Float(m[1][1]), Float(m[1][2]),
+                    Float(m[2][0]), Float(m[2][1]), Float(m[2][2]),
+                ]
+            } else {
+                cmFloat = nil
+            }
+        } else if p.sat != 0 {
+            let m = FrontierUnits.chromaMatrix(p.sat)
+            cmFloat = [
+                Float(m[0][0]), Float(m[0][1]), Float(m[0][2]),
+                Float(m[1][0]), Float(m[1][1]), Float(m[1][2]),
+                Float(m[2][0]), Float(m[2][1]), Float(m[2][2]),
+            ]
+        } else {
+            cmFloat = nil
+        }
+
+        guard a.count == 3, b.count == 3, !a[0].isEmpty, !b[0].isEmpty,
+              a[0].count == a[1].count, a[0].count == a[2].count,
+              b[0].count == b[1].count, b[0].count == b[2].count else {
+            return nil
+        }
+        let aLen = a[0].count
+        let bLen = b[0].count
+        var aFlat = [Float]()
+        aFlat.reserveCapacity(3 * aLen)
+        for c in 0..<3 { for v in a[c] { aFlat.append(Float(v)) } }
+        var bFlat = [Float]()
+        bFlat.reserveCapacity(3 * bLen)
+        for c in 0..<3 { for v in b[c] { bFlat.append(Float(v)) } }
+
+        let postBuf: MTLBuffer
+        if let existingBuf {
+            postBuf = existingBuf
+        } else if let created = metal.makeFrontierPostBuffer(post) {
+            postBuf = created
+        } else {
+            return nil
+        }
+
+        let c3dDesc = MetalFrontierCubeDesc(
+            cacheKey: p.c3d.cacheKey,
+            k: p.c3d.k,
+            idx: p.c3d.idx,
+            base: p.c3d.base,
+            inv: p.c3d.inv,
+            n1: p.c3d.n1,
+            outmax: p.c3d.outmax
+        )
+        let outDesc = MetalFrontierCubeDesc(
+            cacheKey: p.out.cacheKey,
+            k: p.out.k,
+            idx: p.out.idx,
+            base: p.out.base,
+            inv: p.out.inv,
+            n1: p.out.n1,
+            outmax: p.out.outmax
+        )
+        let gpuParams = MetalFrontierRenderParams(
+            h: h,
+            w: w,
+            aLut: aFlat,
+            bLut: bFlat,
+            aLen: aLen,
+            bLen: bLen,
+            mid: mid.map { (Float($0[0]), Float($0[1]), Float($0[2])) },
+            x23: Float(mid != nil ? x23 : 1.0),
+            feM: fe?.matrix.map { Float($0) },
+            feG: fe?.gain.map { Float($0) },
+            postM: postM?.map { Float($0) },
+            htTa: htTaFloat,
+            sharp: sharpDesc,
+            stdtoneKey: stKey,
+            stdtoneLut: stFlat,
+            cm: cmFloat,
+            c3d: c3dDesc,
+            out: outDesc,
+            needU8: needU8,
+            needU16: needU16
+        )
+        return metal.renderFrontier(postBuf: postBuf, params: gpuParams)
     }
 
     public static func render16(

@@ -421,7 +421,8 @@ final class RollRenderer {
                 orientedPart: orientedPart,
                 partHash: partHash,
                 controls: controls,
-                workers: workers
+                workers: workers,
+                preferGPU: preferGPU
             )
             return (.rgb(ImageU16(rows: 0, cols: 0, channels: 3)), u8)
         } else {
@@ -430,7 +431,8 @@ final class RollRenderer {
                 orientedPart: orientedPart,
                 controls: controls,
                 needU8: needU8,
-                workers: workers
+                workers: workers,
+                preferGPU: preferGPU
             )
             return (.rgb(u16), u8)
         }

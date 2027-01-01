@@ -244,16 +244,16 @@ struct FrontierCoreTests {
     @Test("AdjustFieldOps and RollManager callers enforce Frontier saturation and Hyper-Tone clamping")
     func adjustFieldOpsAndCallerClamping() throws {
         // Direct AdjustFieldOps clamping
-        #expect(AdjustFieldOps.range(for: .saturation, engine: .frontier) == -5...5)
+        #expect(AdjustFieldOps.range(for: .saturation, engine: .frontier) == -10...10)
         #expect(AdjustFieldOps.range(for: .saturation, engine: .psi3) == -10...10)
         #expect(AdjustFieldOps.range(for: .frontierHighlights, engine: .frontier) == -50...50)
         #expect(AdjustFieldOps.range(for: .frontierShadows, engine: .frontier) == -50...50)
 
         var edit = FrameEdit()
-        AdjustFieldOps.setValue(9, for: .saturation, in: &edit, engine: .frontier)
-        #expect(edit.adjust.saturation == 5)
-        AdjustFieldOps.nudge(.saturation, by: -20, in: &edit, engine: .frontier)
-        #expect(edit.adjust.saturation == -5)
+        AdjustFieldOps.setValue(15, for: .saturation, in: &edit, engine: .frontier)
+        #expect(edit.adjust.saturation == 10)
+        AdjustFieldOps.nudge(.saturation, by: -30, in: &edit, engine: .frontier)
+        #expect(edit.adjust.saturation == -10)
         AdjustFieldOps.setValue(90, for: .frontierHighlights, in: &edit, engine: .frontier)
         #expect(edit.adjust.frontierHighlights == 50)
         AdjustFieldOps.setValue(-90, for: .frontierShadows, in: &edit, engine: .frontier)
@@ -296,7 +296,7 @@ struct FrontierCoreTests {
         #expect(pasted.red == 30)
         #expect(pasted.brightness == 40)
         #expect(pasted.contrast == 20)
-        #expect(pasted.saturation == 5) // clamped from 9 to 5
+        #expect(pasted.saturation == 9) // within Frontier's -10...10 range
         #expect(pasted.lights == 0)
         #expect(pasted.darks == 0)
         #expect(pasted.whites == 0)
@@ -306,13 +306,13 @@ struct FrontierCoreTests {
         #expect(pasted.clahe == 0)
         #expect(pasted.shadowToe == nil)
 
-        roll.nudgeSelectedFrames(field: .saturation, delta: 3)
-        #expect(roll.frameEdits[1].adjust.saturation == 5)
-        roll.nudgeSelectedFrames(field: .saturation, delta: -20)
-        #expect(roll.frameEdits[1].adjust.saturation == -5)
+        roll.nudgeSelectedFrames(field: .saturation, delta: 5)
+        #expect(roll.frameEdits[1].adjust.saturation == 10)
+        roll.nudgeSelectedFrames(field: .saturation, delta: -30)
+        #expect(roll.frameEdits[1].adjust.saturation == -10)
 
-        // pasteGradeToSelection(colourOnly: false) copies orient/skip and clamps negative saturation (-9 -> -5)
-        roll.frameEdits[0].adjust.saturation = -9
+        // pasteGradeToSelection(colourOnly: false) copies orient/skip and clamps negative saturation (-15 -> -10)
+        roll.frameEdits[0].adjust.saturation = -15
         roll.frameEdits[0].orient = Orient(rotate: 180, flipH: true)
         roll.frameEdits[0].skip = true
         roll.selectedFrameIndices = [0]
@@ -321,7 +321,7 @@ struct FrontierCoreTests {
         roll.selectedFrameIndices = [1]
         roll.primarySelectedFrameIndex = 1
         roll.pasteGradeToSelection(colourOnly: false)
-        #expect(roll.frameEdits[1].adjust.saturation == -5)
+        #expect(roll.frameEdits[1].adjust.saturation == -10)
         #expect(roll.frameEdits[1].orient == Orient(rotate: 180, flipH: true))
         #expect(roll.frameEdits[1].skip == true)
     }
@@ -438,7 +438,7 @@ struct FrontierCoreTests {
             blueDelta: 10,
             brightnessDelta: 30,
             contrastDelta: 15,
-            saturationDelta: 9,
+            saturationDelta: 14,
             lightsDelta: 85,
             darksDelta: -60,
             whitesDelta: 45,
@@ -467,7 +467,7 @@ struct FrontierCoreTests {
         #expect(detAdj.blue == 10)
         #expect(detAdj.brightness == 30)
         #expect(detAdj.contrast == 15)
-        #expect(detAdj.saturation == 5)
+        #expect(detAdj.saturation == 10)
         #expect(detAdj.lights == 0)
         #expect(detAdj.darks == 0)
         #expect(detAdj.whites == 0)
@@ -484,7 +484,7 @@ struct FrontierCoreTests {
         // 2. Async Apple Intelligence `directFrame` path
         let asyncClient = MockLabDirectorClient(avail: .available) { _, _ in
             var d = hostileDirective
-            d.saturationDelta = -8
+            d.saturationDelta = -14
             d.usedAppleIntelligence = true
             return d
         }
@@ -499,7 +499,7 @@ struct FrontierCoreTests {
         }
         #expect(finished)
         let asyncAdj = rollAsync.frameEdits[0].adjust
-        #expect(asyncAdj.saturation == -5)
+        #expect(asyncAdj.saturation == -10)
         #expect(asyncAdj.lights == 0)
         #expect(asyncAdj.darks == 0)
         #expect(asyncAdj.whites == 0)
@@ -551,12 +551,12 @@ struct FrontierCoreTests {
 
         // baseAuto delta branch on anchor propagation
         rollDet.autoGrade.lastResults[0] = AutoGrade.Result(red: 10, green: 0, blue: -10, brightness: 5, contrast: 0, saturation: 1)
-        rollDet.frameEdits[0].adjust = Adjust(red: 30, green: 0, blue: -10, brightness: 20, saturation: 5)
-        rollDet.frameEdits[1].adjust = Adjust(red: 5, green: 0, blue: 0, brightness: 0, saturation: 3)
+        rollDet.frameEdits[0].adjust = Adjust(red: 30, green: 0, blue: -10, brightness: 20, saturation: 9)
+        rollDet.frameEdits[1].adjust = Adjust(red: 5, green: 0, blue: 0, brightness: 0, saturation: 4)
         rollDet.propagateAnchorToSession(0)
         #expect(rollDet.frameEdits[1].adjust.red == 25) // 5 + (30 - 10)
         #expect(rollDet.frameEdits[1].adjust.brightness == 15) // 0 + (20 - 5)
-        #expect(rollDet.frameEdits[1].adjust.saturation == 5) // clamped from 3 + (5 - 1) = 7 to 5
+        #expect(rollDet.frameEdits[1].adjust.saturation == 10) // clamped from 4 + (9 - 1) = 12 to 10
     }
 
     @Test("In-flight AutoGrade V2 and Lab Director discard stale completions when engine or frontierSettings change mid-flight")
@@ -606,5 +606,88 @@ struct FrontierCoreTests {
         #expect(!roll2.autoGrade.isAutoGrading)
         #expect(roll2.autoGrade.lastResults.isEmpty)
         _ = roll2.waitForRollJobs(timeout: 2.0)
+    }
+
+    @Test("Live slider scrubbing delivers in-flight single-frame preview while queuing latest edit, while navigation discards stale work")
+    func liveSliderScrubbingDeliveryVsNavigationDiscard() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-live-scrub")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. Continuous slider drag: frame 0 finishes while a newer edit tick is already queued ->
+        // first rendered image MUST still be delivered to adjustImages, then second render follows.
+        let gate1 = AsyncGate()
+        final class AtomicCount: @unchecked Sendable {
+            private let lock = NSLock()
+            private var n = 0
+            func inc() -> Int { lock.lock(); defer { lock.unlock() }; n += 1; return n }
+            func get() -> Int { lock.lock(); defer { lock.unlock() }; return n }
+        }
+        let renderCalls = AtomicCount()
+        let prev = FakeRollPreviewer(gate: { _ in
+            if renderCalls.inc() == 1 {
+                gate1.wait()
+            }
+        })
+        let roll = try makeMockRoll(paths: paths, film: .c41, engine: .frontier, frameCount: 2)
+        roll.previewer = prev
+        roll.adjustViewMode = .one
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.adjustImages = [:]
+
+        // Tick 1: starts render #1 (blocked on gate1)
+        roll.frameEdits[0].adjust.brightness = 10
+        roll.refreshSelectedPreviews(focused: false)
+        let entered1 = await Task.detached { gate1.waitUntilEntered(timeout: 3.0) }.value
+        #expect(entered1)
+
+        // Tick 2 arrives mid-render (advances previewGen, NOT previewDiscardGen)
+        roll.frameEdits[0].adjust.brightness = 20
+        roll.refreshSelectedPreviews(focused: false)
+
+        // Release render #1: it must deliver its CGImage AND immediately kick off render #2 for brightness=20
+        gate1.release()
+        let exited1 = await Task.detached { gate1.waitUntilExited(timeout: 3.0) }.value
+        #expect(exited1)
+
+        let delivered = await waitUntil(timeout: 3.0) {
+            roll.adjustImages[0] != nil
+        }
+        #expect(delivered, "In-flight edit render must still deliver to adjustImages during live scrubbing")
+        let ranFollowup = await waitUntil(timeout: 3.0) {
+            renderCalls.get() >= 2
+        }
+        #expect(ranFollowup, "Queued newer slider tick must still trigger follow-up render")
+
+        // 2. Destructive invalidation (refreshAllPreviews) bumps previewDiscardGen and discards in-flight render
+        let gate2 = AsyncGate()
+        let prev2 = FakeRollPreviewer(gate: { idx in
+            if idx == 0 { gate2.wait() }
+        })
+        let roll2 = try makeMockRoll(paths: paths, film: .c41, engine: .frontier, frameCount: 2)
+        roll2.previewer = prev2
+        roll2.adjustViewMode = .one
+        roll2.selectedFrameIndices = [0]
+        roll2.primarySelectedFrameIndex = 0
+        roll2.adjustImages = [:]
+
+        roll2.frameEdits[0].adjust.red = 15
+        roll2.refreshSelectedPreviews(focused: false)
+        let entered2 = await Task.detached { gate2.waitUntilEntered(timeout: 3.0) }.value
+        #expect(entered2)
+
+        // Switch focus to frame 1 (focused: true bumps previewDiscardGen)
+        roll2.selectedFrameIndices = [1]
+        roll2.primarySelectedFrameIndex = 1
+        roll2.refreshSelectedPreviews(focused: true)
+        gate2.release()
+        let exited2 = await Task.detached { gate2.waitUntilExited(timeout: 3.0) }.value
+        #expect(exited2)
+
+        let deliveredFrame1 = await waitUntil(timeout: 3.0) {
+            roll2.adjustImages[1] != nil
+        }
+        #expect(deliveredFrame1)
+        #expect(roll2.adjustImages[0] == nil, "Stale frame 0 render must be discarded after focused navigation to frame 1")
     }
 }

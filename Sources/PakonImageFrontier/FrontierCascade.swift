@@ -97,10 +97,20 @@ public enum FrontierCascade {
         case end
     }
 
-    fileprivate struct Func {
+    fileprivate struct CompactOp: Sendable {
+        var opc: UInt8
+        var a: UInt8
+        var b: UInt8
+        var c: UInt8
+        var imm: UInt32
+        var aux: UInt32
+    }
+
+    fileprivate struct Func: Sendable {
         var va: UInt32
         var initSlots: [(UInt8, UInt8)]
-        var ops: [F]
+        var compactOps: [CompactOp]
+        var slowOps: [F]
         var md: [MD]
         var errs: [String]
     }
@@ -436,7 +446,80 @@ public enum FrontierCascade {
                 }
             }
         }
-        return Func(va: va, initSlots: initSlots, ops: outOps, md: md, errs: errs)
+        var compactOps = [CompactOp]()
+        compactOps.reserveCapacity(outOps.count)
+        var slowOps = [F]()
+        for op in outOps {
+            switch op {
+            case .movLL(let d, let a):
+                compactOps.append(CompactOp(opc: 0, a: d, b: a, c: 0, imm: 0, aux: 0))
+            case .movLI(let d, let x):
+                compactOps.append(CompactOp(opc: 1, a: d, b: 0, c: 0, imm: x, aux: 0))
+            case .ld4(let d, let mi):
+                compactOps.append(CompactOp(opc: 2, a: d, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .ld2s(let d, let mi):
+                compactOps.append(CompactOp(opc: 3, a: d, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .ld2u(let d, let mi):
+                compactOps.append(CompactOp(opc: 4, a: d, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .ld1s(let d, let mi):
+                compactOps.append(CompactOp(opc: 5, a: d, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .ld1u(let d, let mi):
+                compactOps.append(CompactOp(opc: 6, a: d, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .ldL(let d, let mi):
+                compactOps.append(CompactOp(opc: 7, a: d, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .stL(let mi, let a):
+                compactOps.append(CompactOp(opc: 8, a: a, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .stI(let mi, let x):
+                compactOps.append(CompactOp(opc: 9, a: 0, b: 0, c: 0, imm: UInt32(mi), aux: x))
+            case .movLM(let d, let a, let k):
+                compactOps.append(CompactOp(opc: 10, a: d, b: a, c: 0, imm: k, aux: 0))
+            case .movLSx(let d, let a, let b):
+                compactOps.append(CompactOp(opc: 11, a: d, b: a, c: b, imm: 0, aux: 0))
+            case .stLM(let mi, let a, let k):
+                compactOps.append(CompactOp(opc: 12, a: a, b: 0, c: 0, imm: UInt32(mi), aux: k))
+            case .aluLLL(let k, let d, let a, let b):
+                compactOps.append(CompactOp(opc: 13, a: d, b: a, c: k, imm: UInt32(b), aux: 0))
+            case .mulLLL(let d, let a, let b):
+                compactOps.append(CompactOp(opc: 14, a: d, b: a, c: b, imm: 0, aux: 0))
+            case .sarLLM(let d, let a, let c, let k):
+                compactOps.append(CompactOp(opc: 15, a: d, b: a, c: c, imm: k, aux: 0))
+            case .addLLI(let d, let a, let x):
+                compactOps.append(CompactOp(opc: 16, a: d, b: a, c: 0, imm: x, aux: 0))
+            case .addLLL(let d, let a, let b):
+                compactOps.append(CompactOp(opc: 17, a: d, b: a, c: b, imm: 0, aux: 0))
+            case .subLLL(let d, let a, let b):
+                compactOps.append(CompactOp(opc: 18, a: d, b: a, c: b, imm: 0, aux: 0))
+            case .leaL(let d, let mi):
+                compactOps.append(CompactOp(opc: 19, a: d, b: 0, c: 0, imm: UInt32(mi), aux: 0))
+            case .cmpLL(let a, let b):
+                compactOps.append(CompactOp(opc: 20, a: a, b: b, c: 0, imm: 0, aux: 0))
+            case .cmpLI(let a, let x):
+                compactOps.append(CompactOp(opc: 21, a: a, b: 0, c: 0, imm: x, aux: 0))
+            case .testLL(let a, let b):
+                compactOps.append(CompactOp(opc: 22, a: a, b: b, c: 0, imm: 0, aux: 0))
+            case .cjLL(let c, let a, let b, let t):
+                compactOps.append(CompactOp(opc: 23, a: a, b: b, c: c, imm: t, aux: 0))
+            case .cjLI(let c, let a, let x, let t):
+                compactOps.append(CompactOp(opc: 24, a: a, b: 0, c: c, imm: t, aux: x))
+            case .tjLL(let c, let a, let b, let t):
+                compactOps.append(CompactOp(opc: 25, a: a, b: b, c: c, imm: t, aux: 0))
+            case .j(let t):
+                compactOps.append(CompactOp(opc: 26, a: 0, b: 0, c: 0, imm: t, aux: 0))
+            case .jcc(let c, let t):
+                compactOps.append(CompactOp(opc: 27, a: 0, b: 0, c: c, imm: t, aux: 0))
+            case .ret:
+                compactOps.append(CompactOp(opc: 28, a: 0, b: 0, c: 0, imm: 0, aux: 0))
+            case .nop:
+                compactOps.append(CompactOp(opc: 29, a: 0, b: 0, c: 0, imm: 0, aux: 0))
+            case .end:
+                compactOps.append(CompactOp(opc: 30, a: 0, b: 0, c: 0, imm: 0, aux: 0))
+            case .mov, .lea, .alu, .neg, .sar, .mul, .cmp, .test, .fail:
+                let idx = UInt32(slowOps.count)
+                slowOps.append(op)
+                compactOps.append(CompactOp(opc: 31, a: 0, b: 0, c: 0, imm: idx, aux: 0))
+            }
+        }
+        return Func(va: va, initSlots: initSlots, compactOps: compactOps, slowOps: slowOps, md: md, errs: errs)
     }
 
     /// A memory region: base address, owned bytes (or borrowed pointer inside `Mem`), writable flag.
@@ -477,30 +560,40 @@ public enum FrontierCascade {
     private final class Mem {
         var spans: [RegionSpan]
         var hints: [UInt16]
+        var vRegs: [UInt32]
         var err: String?
 
         init(spans: [RegionSpan], nsites: Int) {
             self.spans = spans
             self.hints = [UInt16](repeating: 0, count: nsites)
+            self.vRegs = [UInt32](repeating: 0, count: nv)
             self.err = nil
         }
 
         @inline(__always)
-        func load(_ a: UInt32, size: UInt8, signed: Bool, site: UInt32) -> UInt32 {
-            let h = Int(site) < hints.count ? Int(hints[Int(site)]) : 0
-            if h < spans.count {
-                let sp = spans[h]
+        func loadRaw(
+            _ a: UInt32,
+            size: UInt8,
+            signed: Bool,
+            site: UInt32,
+            spansPtr: UnsafePointer<RegionSpan>,
+            spansCount: Int,
+            hintsPtr: UnsafeMutablePointer<UInt16>?,
+            hintsCount: Int
+        ) -> UInt32 {
+            let sIdx = Int(site)
+            let h = (sIdx < hintsCount && hintsPtr != nil) ? Int(hintsPtr![sIdx]) : 0
+            if h < spansCount {
+                let sp = spansPtr[h]
                 if a >= sp.base {
-                    let o = Int(a - sp.base)
-                    if o + Int(size) <= sp.length, let ptr = sp.rPtr {
+                    let o = Int(a &- sp.base)
+                    if o &+ Int(size) <= sp.length, let ptr = sp.rPtr {
+                        let raw = UnsafeRawPointer(ptr)
                         switch size {
                         case 4:
-                            return UInt32(ptr[o])
-                                | (UInt32(ptr[o + 1]) << 8)
-                                | (UInt32(ptr[o + 2]) << 16)
-                                | (UInt32(ptr[o + 3]) << 24)
+                            return raw.loadUnaligned(fromByteOffset: o, as: UInt32.self).littleEndian
                         case 2:
-                            let v = UInt16(ptr[o]) | (UInt16(ptr[o + 1]) << 8)
+                            let v = raw.loadUnaligned(fromByteOffset: o, as: UInt16.self).littleEndian
                             return signed ? UInt32(bitPattern: Int32(Int16(bitPattern: v))) : UInt32(v)
                         default:
                             let x = ptr[o]
@@ -509,41 +602,62 @@ public enum FrontierCascade {
                     }
                 }
             }
-            return loadSlow(a, size: size, signed: signed, site: site)
+            return loadSlowRaw(a, size: size, signed: signed, site: site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount)
         }
 
         @inline(__always)
-        func store(_ a: UInt32, size: UInt8, v: UInt32, site: UInt32) {
-            let h = Int(site) < hints.count ? Int(hints[Int(site)]) : 0
-            if h < spans.count {
-                let sp = spans[h]
+        func storeRaw(
+            _ a: UInt32,
+            size: UInt8,
+            v: UInt32,
+            site: UInt32,
+            spansPtr: UnsafePointer<RegionSpan>,
+            spansCount: Int,
+            hintsPtr: UnsafeMutablePointer<UInt16>?,
+            hintsCount: Int
+        ) {
+            let sIdx = Int(site)
+            let h = (sIdx < hintsCount && hintsPtr != nil) ? Int(hintsPtr![sIdx]) : 0
+            if h < spansCount {
+                let sp = spansPtr[h]
                 if sp.writable && a >= sp.base {
-                    let o = Int(a - sp.base)
-                    if o + Int(size) <= sp.length, let ptr = sp.wPtr {
-                        ptr[o] = UInt8(truncatingIfNeeded: v)
-                        if size >= 2 {
-                            ptr[o + 1] = UInt8(truncatingIfNeeded: v >> 8)
-                        }
-                        if size == 4 {
-                            ptr[o + 2] = UInt8(truncatingIfNeeded: v >> 16)
-                            ptr[o + 3] = UInt8(truncatingIfNeeded: v >> 24)
+                    let o = Int(a &- sp.base)
+                    if o &+ Int(size) <= sp.length, let ptr = sp.wPtr {
+                        let raw = UnsafeMutableRawPointer(ptr)
+                        switch size {
+                        case 4:
+                            raw.storeBytes(of: v.littleEndian, toByteOffset: o, as: UInt32.self)
+                        case 2:
+                            raw.storeBytes(of: UInt16(truncatingIfNeeded: v).littleEndian, toByteOffset: o, as: UInt16.self)
+                        default:
+                            ptr[o] = UInt8(truncatingIfNeeded: v)
                         }
                         return
                     }
                 }
             }
-            storeSlow(a, size: size, v: v, site: site)
+            storeSlowRaw(a, size: size, v: v, site: site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount)
         }
 
         @inline(never)
-        private func scan(_ a: UInt32, sz: UInt8, w: Bool, site: UInt32) -> Int? {
+        private func scanRaw(
+            _ a: UInt32,
+            sz: UInt8,
+            w: Bool,
+            site: UInt32,
+            spansPtr: UnsafePointer<RegionSpan>,
+            spansCount: Int,
+            hintsPtr: UnsafeMutablePointer<UInt16>?,
+            hintsCount: Int
+        ) -> Int? {
             let e = UInt64(a) + UInt64(sz)
-            for i in 0..<spans.count {
-                let sp = spans[i]
+            for i in 0..<spansCount {
+                let sp = spansPtr[i]
                 if a >= sp.base && e <= UInt64(sp.base) + UInt64(sp.length) {
                     if w && !sp.writable { break }
-                    if Int(site) < hints.count {
-                        hints[Int(site)] = UInt16(i)
+                    let sIdx = Int(site)
+                    if sIdx < hintsCount, let hp = hintsPtr {
+                        hp[sIdx] = UInt16(i)
                     }
                     return i
                 }
@@ -555,17 +669,35 @@ public enum FrontierCascade {
         }
 
         @inline(never)
-        private func loadSlow(_ a: UInt32, size: UInt8, signed: Bool, site: UInt32) -> UInt32 {
-            if scan(a, sz: size, w: false, site: site) != nil {
-                return load(a, size: size, signed: signed, site: site)
+        private func loadSlowRaw(
+            _ a: UInt32,
+            size: UInt8,
+            signed: Bool,
+            site: UInt32,
+            spansPtr: UnsafePointer<RegionSpan>,
+            spansCount: Int,
+            hintsPtr: UnsafeMutablePointer<UInt16>?,
+            hintsCount: Int
+        ) -> UInt32 {
+            if scanRaw(a, sz: size, w: false, site: site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount) != nil {
+                return loadRaw(a, size: size, signed: signed, site: site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount)
             }
             return 0
         }
 
         @inline(never)
-        private func storeSlow(_ a: UInt32, size: UInt8, v: UInt32, site: UInt32) {
-            if scan(a, sz: size, w: true, site: site) != nil {
-                store(a, size: size, v: v, site: site)
+        private func storeSlowRaw(
+            _ a: UInt32,
+            size: UInt8,
+            v: UInt32,
+            site: UInt32,
+            spansPtr: UnsafePointer<RegionSpan>,
+            spansCount: Int,
+            hintsPtr: UnsafeMutablePointer<UInt16>?,
+            hintsCount: Int
+        ) {
+            if scanRaw(a, sz: size, w: true, site: site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount) != nil {
+                storeRaw(a, size: size, v: v, site: site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount)
             }
         }
     }
@@ -619,223 +751,246 @@ public enum FrontierCascade {
     }
 
     private static func exec(_ f: Func, args: [Int32], m: Mem) throws -> Int32 {
-        var v = [UInt32](repeating: 0, count: nv)
-        for (i, k) in f.initSlots {
-            let arg = Int(k) < args.count ? args[Int(k)] : 0
-            v[Int(i) & (nv - 1)] = UInt32(bitPattern: arg)
-        }
-        let md = f.md
-        let ops = f.ops
+        let opsCount = f.compactOps.count
+        let mdCount = f.md.count
+        let spansCount = m.spans.count
+        let hintsCount = m.hints.count
+        return try m.vRegs.withUnsafeMutableBufferPointer { vBuf in
+            try m.spans.withUnsafeBufferPointer { spansBuf in
+                try m.hints.withUnsafeMutableBufferPointer { hintsBuf in
+                    try f.compactOps.withUnsafeBufferPointer { opsBuf in
+                        try f.md.withUnsafeBufferPointer { mdBuf in
+                            guard let vPtr = vBuf.baseAddress,
+                                  let spansPtr = spansBuf.baseAddress,
+                                  let opsPtr = opsBuf.baseAddress else {
+                                throw FrontierError.runtimeError("kernel \(String(f.va, radix: 16)): empty execution state")
+                            }
+                            let hintsPtr = hintsBuf.baseAddress
+                            let mdPtr = mdBuf.baseAddress
 
-        @inline(__always)
-        func g(_ i: UInt8) -> UInt32 { v[Int(i) & (nv - 1)] }
+                            _ = memset(vPtr, 0, nv * MemoryLayout<UInt32>.stride)
+                            for (i, k) in f.initSlots {
+                                let arg = Int(k) < args.count ? args[Int(k)] : 0
+                                vPtr[Int(i) & (nv - 1)] = UInt32(bitPattern: arg)
+                            }
 
-        @inline(__always)
-        func setG(_ i: UInt8, _ val: UInt32) { v[Int(i) & (nv - 1)] = val }
+                            @inline(__always)
+                            func g(_ i: UInt8) -> UInt32 { vPtr[Int(i) & (nv - 1)] }
 
-        @inline(__always)
-        func ad(_ d: MD) -> UInt32 {
-            d.disp &+ (d.k1 &* g(d.r1)) &+ (d.k2 &* g(d.r2))
-        }
+                            @inline(__always)
+                            func setG(_ i: UInt8, _ val: UInt32) { vPtr[Int(i) & (nv - 1)] = val }
 
-        @inline(__always)
-        func ld(_ mi: UInt16) throws -> UInt32 {
-            let idx = Int(mi)
-            guard idx < md.count else { throw FrontierError.invalidData("memory operand") }
-            let d = md[idx]
-            return m.load(ad(d), size: d.size, signed: d.signed, site: d.site)
-        }
+                            @inline(__always)
+                            func ad(_ d: MD) -> UInt32 {
+                                d.disp &+ (d.k1 &* g(d.r1)) &+ (d.k2 &* g(d.r2))
+                            }
 
-        @inline(__always)
-        func lds(_ mi: UInt16, _ n: UInt8, _ sg: Bool) throws -> UInt32 {
-            let idx = Int(mi)
-            guard idx < md.count else { throw FrontierError.invalidData("memory operand") }
-            let d = md[idx]
-            return m.load(ad(d), size: n, signed: sg, site: d.site)
-        }
+                            @inline(__always)
+                            func ld(_ mi: Int) throws -> UInt32 {
+                                guard mi < mdCount, let mp = mdPtr else { throw FrontierError.invalidData("memory operand") }
+                                let d = mp[mi]
+                                return m.loadRaw(ad(d), size: d.size, signed: d.signed, site: d.site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount)
+                            }
 
-        @inline(__always)
-        func st(_ mi: UInt16, _ x: UInt32) throws {
-            let idx = Int(mi)
-            guard idx < md.count else { throw FrontierError.invalidData("memory operand") }
-            let d = md[idx]
-            m.store(ad(d), size: d.size, v: x, site: d.site)
-        }
+                            @inline(__always)
+                            func lds(_ mi: Int, _ n: UInt8, _ sg: Bool) throws -> UInt32 {
+                                guard mi < mdCount, let mp = mdPtr else { throw FrontierError.invalidData("memory operand") }
+                                let d = mp[mi]
+                                return m.loadRaw(ad(d), size: n, signed: sg, site: d.site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount)
+                            }
 
-        @inline(__always)
-        func rd(_ o: Src) throws -> UInt32 {
-            switch o {
-            case .l(let i): return g(i)
-            case .i(let x): return x
-            case .lm(let i, let k): return g(i) & k
-            case .lSx(let i, let b): return sx(g(i), b)
-            case .m(let mi): return try ld(mi)
-            case .bad: throw FrontierError.invalidData("read of no operand")
-            }
-        }
+                            @inline(__always)
+                            func st(_ mi: Int, _ x: UInt32) throws {
+                                guard mi < mdCount, let mp = mdPtr else { throw FrontierError.invalidData("memory operand") }
+                                let d = mp[mi]
+                                m.storeRaw(ad(d), size: d.size, v: x, site: d.site, spansPtr: spansPtr, spansCount: spansCount, hintsPtr: hintsPtr, hintsCount: hintsCount)
+                            }
 
-        @inline(__always)
-        func wr(_ o: Dst, _ x: UInt32) throws {
-            switch o {
-            case .l(let i): setG(i, x)
-            case .m(let mi): try st(mi, x)
-            case .bad: throw FrontierError.invalidData("write to a non-writable operand")
-            }
-        }
+                            @inline(__always)
+                            func rd(_ o: Src) throws -> UInt32 {
+                                switch o {
+                                case .l(let i): return g(i)
+                                case .i(let x): return x
+                                case .lm(let i, let k): return g(i) & k
+                                case .lSx(let i, let b): return sx(g(i), b)
+                                case .m(let mi): return try ld(Int(mi))
+                                case .bad: throw FrontierError.invalidData("read of no operand")
+                                }
+                            }
 
-        @inline(__always)
-        func chk() throws {
-            if let e = m.err {
-                m.err = nil
-                throw FrontierError.runtimeError(e)
-            }
-        }
+                            @inline(__always)
+                            func wr(_ o: Dst, _ x: UInt32) throws {
+                                switch o {
+                                case .l(let i): setG(i, x)
+                                case .m(let mi): try st(Int(mi), x)
+                                case .bad: throw FrontierError.invalidData("write to a non-writable operand")
+                                }
+                            }
 
-        var fa: Int32 = 0
-        var fb: Int32 = 0
-        var pc = 0
-        while true {
-            guard pc < ops.count else {
-                throw FrontierError.runtimeError("kernel \(String(f.va, radix: 16)): jump out of range")
-            }
-            let op = ops[pc]
-            pc += 1
-            switch op {
-            case .movLL(let d, let a):
-                setG(d, g(a))
-            case .movLI(let d, let x):
-                setG(d, x)
-            case .ldL(let d, let mi):
-                setG(d, try ld(mi))
-            case .ld4(let d, let mi):
-                setG(d, try lds(mi, 4, false))
-            case .ld2s(let d, let mi):
-                setG(d, try lds(mi, 2, true))
-            case .ld2u(let d, let mi):
-                setG(d, try lds(mi, 2, false))
-            case .ld1s(let d, let mi):
-                setG(d, try lds(mi, 1, true))
-            case .ld1u(let d, let mi):
-                setG(d, try lds(mi, 1, false))
-            case .stL(let mi, let a):
-                try st(mi, g(a))
-            case .stI(let mi, let x):
-                try st(mi, x)
-            case .movLM(let d, let a, let k):
-                setG(d, g(a) & k)
-            case .movLSx(let d, let a, let b):
-                setG(d, sx(g(a), b))
-            case .stLM(let mi, let a, let k):
-                try st(mi, g(a) & k)
-            case .aluLLL(let k, let d, let a, let b):
-                let x = g(a)
-                let y = g(b)
-                switch k {
-                case 0: setG(d, x &+ y)
-                case 1: setG(d, x &- y)
-                case 2: setG(d, x ^ y)
-                case 3: setG(d, x & y)
-                default: setG(d, x | y)
+                            @inline(__always)
+                            func chk() throws {
+                                if let e = m.err {
+                                    m.err = nil
+                                    throw FrontierError.runtimeError(e)
+                                }
+                            }
+
+                            var fa: Int32 = 0
+                            var fb: Int32 = 0
+                            var pc = 0
+                            while true {
+                                guard pc < opsCount else {
+                                    throw FrontierError.runtimeError("kernel \(String(f.va, radix: 16)): jump out of range")
+                                }
+                                let op = opsPtr[pc]
+                                pc &+= 1
+                                switch op.opc {
+                                case 0: // movLL
+                                    setG(op.a, g(op.b))
+                                case 1: // movLI
+                                    setG(op.a, op.imm)
+                                case 2: // ld4
+                                    setG(op.a, try lds(Int(op.imm), 4, false))
+                                case 3: // ld2s
+                                    setG(op.a, try lds(Int(op.imm), 2, true))
+                                case 4: // ld2u
+                                    setG(op.a, try lds(Int(op.imm), 2, false))
+                                case 5: // ld1s
+                                    setG(op.a, try lds(Int(op.imm), 1, true))
+                                case 6: // ld1u
+                                    setG(op.a, try lds(Int(op.imm), 1, false))
+                                case 7: // ldL
+                                    setG(op.a, try ld(Int(op.imm)))
+                                case 8: // stL
+                                    try st(Int(op.imm), g(op.a))
+                                case 9: // stI
+                                    try st(Int(op.imm), op.aux)
+                                case 10: // movLM
+                                    setG(op.a, g(op.b) & op.imm)
+                                case 11: // movLSx
+                                    setG(op.a, sx(g(op.b), op.c))
+                                case 12: // stLM
+                                    try st(Int(op.imm), g(op.a) & op.aux)
+                                case 13: // aluLLL
+                                    let x = g(op.b)
+                                    let y = g(UInt8(truncatingIfNeeded: op.imm))
+                                    switch op.c {
+                                    case 0: setG(op.a, x &+ y)
+                                    case 1: setG(op.a, x &- y)
+                                    case 2: setG(op.a, x ^ y)
+                                    case 3: setG(op.a, x & y)
+                                    default: setG(op.a, x | y)
+                                    }
+                                case 14: // mulLLL
+                                    setG(op.a, g(op.b) &* g(op.c))
+                                case 15: // sarLLM
+                                    let shift = Int32(g(op.c) & op.imm & 31)
+                                    setG(op.a, UInt32(bitPattern: Int32(bitPattern: g(op.b)) >> shift))
+                                case 16: // addLLI
+                                    setG(op.a, g(op.b) &+ op.imm)
+                                case 17: // addLLL
+                                    setG(op.a, g(op.b) &+ g(op.c))
+                                case 18: // subLLL
+                                    setG(op.a, g(op.b) &- g(op.c))
+                                case 19: // leaL
+                                    let mi = Int(op.imm)
+                                    guard mi < mdCount, let mp = mdPtr else { throw FrontierError.invalidData("memory operand") }
+                                    setG(op.a, ad(mp[mi]))
+                                case 20: // cmpLL
+                                    fa = Int32(bitPattern: g(op.a))
+                                    fb = Int32(bitPattern: g(op.b))
+                                case 21: // cmpLI
+                                    fa = Int32(bitPattern: g(op.a))
+                                    fb = Int32(bitPattern: op.imm)
+                                case 22: // testLL
+                                    fa = Int32(bitPattern: g(op.a) & g(op.b))
+                                    fb = 0
+                                case 23: // cjLL
+                                    fa = Int32(bitPattern: g(op.a))
+                                    fb = Int32(bitPattern: g(op.b))
+                                    if cond(op.c, fa, fb) {
+                                        pc = Int(op.imm)
+                                        try chk()
+                                    } else {
+                                        pc &+= 1
+                                    }
+                                case 24: // cjLI
+                                    fa = Int32(bitPattern: g(op.a))
+                                    fb = Int32(bitPattern: op.aux)
+                                    if cond(op.c, fa, fb) {
+                                        pc = Int(op.imm)
+                                        try chk()
+                                    } else {
+                                        pc &+= 1
+                                    }
+                                case 25: // tjLL
+                                    fa = Int32(bitPattern: g(op.a) & g(op.b))
+                                    fb = 0
+                                    if cond(op.c, fa, fb) {
+                                        pc = Int(op.imm)
+                                        try chk()
+                                    } else {
+                                        pc &+= 1
+                                    }
+                                case 26: // j
+                                    pc = Int(op.imm)
+                                    try chk()
+                                case 27: // jcc
+                                    if cond(op.c, fa, fb) {
+                                        pc = Int(op.imm)
+                                        try chk()
+                                    }
+                                case 28: // ret
+                                    try chk()
+                                    return Int32(bitPattern: vPtr[0])
+                                case 29: // nop
+                                    break
+                                case 30: // end
+                                    try chk()
+                                    throw FrontierError.runtimeError("kernel \(String(f.va, radix: 16)) runs past its end")
+                                default: // slow
+                                    switch f.slowOps[Int(op.imm)] {
+                                    case .mov(let d, let a):
+                                        try wr(d, try rd(a))
+                                    case .lea(let d, let mi):
+                                        guard Int(mi) < mdCount, let mp = mdPtr else { throw FrontierError.invalidData("memory operand") }
+                                        try wr(d, ad(mp[Int(mi)]))
+                                    case .alu(let k, let d, let a, let b):
+                                        let x = try rd(a)
+                                        let y = try rd(b)
+                                        switch k {
+                                        case 0: try wr(d, x &+ y)
+                                        case 1: try wr(d, x &- y)
+                                        case 2: try wr(d, x ^ y)
+                                        case 3: try wr(d, x & y)
+                                        default: try wr(d, x | y)
+                                        }
+                                    case .neg(let d, let a):
+                                        try wr(d, 0 &- (try rd(a)))
+                                    case .sar(let d, let a, let b):
+                                        let x = try rd(a)
+                                        let c = try rd(b)
+                                        try wr(d, UInt32(bitPattern: Int32(bitPattern: x) >> Int32(c & 31)))
+                                    case .mul(let d, let a, let b):
+                                        try wr(d, (try rd(a)) &* (try rd(b)))
+                                    case .cmp(let a, let b):
+                                        fa = Int32(bitPattern: try rd(a))
+                                        fb = Int32(bitPattern: try rd(b))
+                                    case .test(let a, let b):
+                                        fa = Int32(bitPattern: (try rd(a)) & (try rd(b)))
+                                        fb = 0
+                                    case .fail(let i):
+                                        try chk()
+                                        let msg = Int(i) < f.errs.count ? f.errs[Int(i)] : ""
+                                        throw FrontierError.runtimeError(msg)
+                                    default:
+                                        break
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
-            case .mulLLL(let d, let a, let b):
-                setG(d, g(a) &* g(b))
-            case .sarLLM(let d, let a, let c, let k):
-                let shift = Int32(g(c) & k & 31)
-                setG(d, UInt32(bitPattern: Int32(bitPattern: g(a)) >> shift))
-            case .addLLI(let d, let a, let x):
-                setG(d, g(a) &+ x)
-            case .addLLL(let d, let a, let b):
-                setG(d, g(a) &+ g(b))
-            case .subLLL(let d, let a, let b):
-                setG(d, g(a) &- g(b))
-            case .leaL(let d, let mi):
-                guard Int(mi) < md.count else { throw FrontierError.invalidData("memory operand") }
-                setG(d, ad(md[Int(mi)]))
-            case .cmpLL(let a, let b):
-                fa = Int32(bitPattern: g(a))
-                fb = Int32(bitPattern: g(b))
-            case .cmpLI(let a, let x):
-                fa = Int32(bitPattern: g(a))
-                fb = Int32(bitPattern: x)
-            case .testLL(let a, let b):
-                fa = Int32(bitPattern: g(a) & g(b))
-                fb = 0
-            case .cjLL(let c, let a, let b, let t):
-                fa = Int32(bitPattern: g(a))
-                fb = Int32(bitPattern: g(b))
-                if cond(c, fa, fb) {
-                    pc = Int(t)
-                    try chk()
-                } else {
-                    pc += 1
-                }
-            case .cjLI(let c, let a, let x, let t):
-                fa = Int32(bitPattern: g(a))
-                fb = Int32(bitPattern: x)
-                if cond(c, fa, fb) {
-                    pc = Int(t)
-                    try chk()
-                } else {
-                    pc += 1
-                }
-            case .tjLL(let c, let a, let b, let t):
-                fa = Int32(bitPattern: g(a) & g(b))
-                fb = 0
-                if cond(c, fa, fb) {
-                    pc = Int(t)
-                    try chk()
-                } else {
-                    pc += 1
-                }
-            case .j(let t):
-                pc = Int(t)
-                try chk()
-            case .jcc(let c, let t):
-                if cond(c, fa, fb) {
-                    pc = Int(t)
-                    try chk()
-                }
-            case .ret:
-                try chk()
-                return Int32(bitPattern: v[0])
-            case .mov(let d, let a):
-                try wr(d, try rd(a))
-            case .lea(let d, let mi):
-                guard Int(mi) < md.count else { throw FrontierError.invalidData("memory operand") }
-                try wr(d, ad(md[Int(mi)]))
-            case .alu(let k, let d, let a, let b):
-                let x = try rd(a)
-                let y = try rd(b)
-                switch k {
-                case 0: try wr(d, x &+ y)
-                case 1: try wr(d, x &- y)
-                case 2: try wr(d, x ^ y)
-                case 3: try wr(d, x & y)
-                default: try wr(d, x | y)
-                }
-            case .neg(let d, let a):
-                try wr(d, 0 &- (try rd(a)))
-            case .sar(let d, let a, let b):
-                let x = try rd(a)
-                let c = try rd(b)
-                try wr(d, UInt32(bitPattern: Int32(bitPattern: x) >> Int32(c & 31)))
-            case .mul(let d, let a, let b):
-                try wr(d, (try rd(a)) &* (try rd(b)))
-            case .cmp(let a, let b):
-                fa = Int32(bitPattern: try rd(a))
-                fb = Int32(bitPattern: try rd(b))
-            case .test(let a, let b):
-                fa = Int32(bitPattern: (try rd(a)) & (try rd(b)))
-                fb = 0
-            case .nop:
-                break
-            case .fail(let i):
-                try chk()
-                let msg = Int(i) < f.errs.count ? f.errs[Int(i)] : ""
-                throw FrontierError.runtimeError(msg)
-            case .end:
-                try chk()
-                throw FrontierError.runtimeError("kernel \(String(f.va, radix: 16)) runs past its end")
             }
         }
     }
@@ -916,24 +1071,81 @@ public enum FrontierCascade {
         }
     }
 
-    private static func tableSlice(_ image: [UInt8], va: UInt32, n: Int) throws -> UnsafeBufferPointer<UInt8>? {
-        // Validates bounds cleanly; actual borrowed slice created inside withUnsafeBufferPointer.
-        let o = Int(va - 0x1000_0000)
-        guard o >= 0 && o + n <= image.count else {
-            throw FrontierError.invalidData("table \(String(va, radix: 16)) outside the image")
-        }
-        return nil
-    }
-
     public struct Level: Sendable {
         public var p: [UInt8]
         public var rows: Int
         public var stride: Int
+        public var padded: Bool
 
-        public init(p: [UInt8], rows: Int, stride: Int) {
+        public init(p: [UInt8], rows: Int, stride: Int, padded: Bool = false) {
             self.p = p
             self.rows = rows
             self.stride = stride
+            self.padded = padded
+        }
+
+        public static func makePadded(p: [UInt8], rows: Int, stride: Int) -> Level {
+            var b = [UInt8]()
+            b.reserveCapacity(p.count + 16)
+            b.append(contentsOf: p)
+            b.append(contentsOf: repeatElement(UInt8(0), count: 16))
+            return Level(p: b, rows: rows, stride: stride, padded: true)
+        }
+    }
+
+    /// Precomputed selector kernel-index tables for all 24 `(pose, variant, kind)` combinations,
+    /// eliminating millions of redundant selector VM invocations across a roll.
+    public struct DispatchCache: Sendable {
+        fileprivate let tables: [Int: [Int]]
+
+        @inline(__always)
+        fileprivate static func key(pose: Int32, variant: Int, kind: Int) -> Int {
+            let pIdx: Int = pose == 0 ? 0 : (pose == 30 ? 1 : 2)
+            return (pIdx * 4 + variant) * 2 + kind
+        }
+
+        public init(p: Program, image: [UInt8]) throws {
+            var dict = [Int: [Int]]()
+            dict.reserveCapacity(24)
+            var selMemo = [UInt64: Int]()
+            for pose: Int32 in [0, 30, -30] {
+                let (addrs, counts, wraps) = try poseTables(pose)
+                let stOff = Int(addrs.0 - 0x1000_0000)
+                for variant in 0..<4 {
+                    let sel = wrapSel(wraps[variant])
+                    guard p.selectors[sel] != nil else { continue }
+                    for kind in 0..<2 {
+                        let ns = counts[kind]
+                        guard stOff >= 0 && stOff + 4 * ns <= image.count else { continue }
+                        var kidx = [Int]()
+                        kidx.reserveCapacity(ns)
+                        for i in 0..<ns {
+                            let b0 = image[stOff + 4 * i]
+                            let b1 = image[stOff + 4 * i + 1]
+                            let mKey = (UInt64(sel) << 16) | (UInt64(b0) << 8) | UInt64(b1)
+                            if let f = selMemo[mKey] {
+                                kidx.append(f)
+                            } else {
+                                guard let kv = try selector(p: p, image: image, selVA: sel, b0: Int32(b0), b1: Int32(b1)) else {
+                                    throw FrontierError.runtimeError("selector \(String(sel, radix: 16)) (\(b0), \(b1)) is null")
+                                }
+                                guard let f = p.kernels[kv] else {
+                                    throw FrontierError.runtimeError("no kernel \(String(kv, radix: 16))")
+                                }
+                                selMemo[mKey] = f
+                                kidx.append(f)
+                            }
+                        }
+                        dict[Self.key(pose: pose, variant: variant, kind: kind)] = kidx
+                    }
+                }
+            }
+            self.tables = dict
+        }
+
+        @inline(__always)
+        fileprivate func lookup(pose: Int32, variant: Int, kind: Int) -> [Int]? {
+            tables[Self.key(pose: pose, variant: variant, kind: kind)]
         }
     }
 
@@ -947,7 +1159,8 @@ public enum FrontierCascade {
         lst: [[Int16]],
         variant: Int,
         pose: Int32,
-        kind: Int
+        kind: Int,
+        cache: DispatchCache? = nil
     ) throws -> [[Int16]] {
         let (addrs, counts, wraps) = try poseTables(pose)
         guard (0...1).contains(kind) && (0...3).contains(variant) else {
@@ -975,18 +1188,33 @@ public enum FrontierCascade {
         guard lst[1].count == cnt0 && lst[2].count == cnt0 else {
             throw FrontierError.invalidDimensions("list arrays of different lengths")
         }
-
-        var regs = [Region]()
-        var desc = [(UInt32, Int32, Int32)](repeating: (0, 0, 0), count: first)
-        var base: UInt64 = 0x4000_0000
+        // Validate level sizes even when cnt0 == 0, then short-circuit before allocations/VM exec.
         for l in levels {
-            guard l.p.count == l.rows * l.stride else {
+            let expected = l.rows * l.stride + (l.padded ? 16 : 0)
+            guard l.p.count == expected else {
                 throw FrontierError.invalidDimensions("level size")
             }
-            var b = [UInt8]()
-            b.reserveCapacity(l.p.count + 16)
-            b.append(contentsOf: l.p)
-            b.append(contentsOf: repeatElement(UInt8(0), count: 16))
+        }
+        if cnt0 == 0 {
+            return [[], [], []]
+        }
+
+        var regs = [Region]()
+        regs.reserveCapacity(levels.count + 8)
+        var desc = [(UInt32, Int32, Int32)](repeating: (0, 0, 0), count: first)
+        desc.reserveCapacity(first + levels.count)
+        var base: UInt64 = 0x4000_0000
+        for l in levels {
+            let b: [UInt8]
+            if l.padded {
+                b = l.p
+            } else {
+                var padded = [UInt8]()
+                padded.reserveCapacity(l.p.count + 16)
+                padded.append(contentsOf: l.p)
+                padded.append(contentsOf: repeatElement(UInt8(0), count: 16))
+                b = padded
+            }
             if base + UInt64(b.count) > 0x5f00_0000 {
                 throw FrontierError.invalidDimensions("levels too large for the address map")
             }
@@ -1007,49 +1235,47 @@ public enum FrontierCascade {
 
         let lb: UInt32 = 0x2000_0000
         let cap = max(cnt0, 1) * 2 + 16
-        var ls = [UInt8]()
-        ls.reserveCapacity(16)
-        func appendLE32(_ v: UInt32) {
-            ls.append(UInt8(truncatingIfNeeded: v))
-            ls.append(UInt8(truncatingIfNeeded: v >> 8))
-            ls.append(UInt8(truncatingIfNeeded: v >> 16))
-            ls.append(UInt8(truncatingIfNeeded: v >> 24))
-        }
-        for k in 0..<UInt32(3) {
-            appendLE32(lb + 0x10_0000 * (k + 1))
-        }
-        appendLE32(UInt32(cnt0))
-
-        var colsBytes = [UInt8]()
-        colsBytes.reserveCapacity(cols.count * 4)
-        for c in cols {
-            let u = UInt32(bitPattern: c)
-            colsBytes.append(UInt8(truncatingIfNeeded: u))
-            colsBytes.append(UInt8(truncatingIfNeeded: u >> 8))
-            colsBytes.append(UInt8(truncatingIfNeeded: u >> 16))
-            colsBytes.append(UInt8(truncatingIfNeeded: u >> 24))
-        }
-
-        // Cache kernel function indices first
-        var cache = [UInt16: Int]()
-        var kidx = [Int]()
-        kidx.reserveCapacity(ns)
-        for i in 0..<ns {
-            let b0 = image[stOff + 4 * i]
-            let b1 = image[stOff + 4 * i + 1]
-            let key = (UInt16(b0) << 8) | UInt16(b1)
-            if let f = cache[key] {
-                kidx.append(f)
-            } else {
-                guard let kv = try selector(p: p, image: image, selVA: sel, b0: Int32(b0), b1: Int32(b1)) else {
-                    throw FrontierError.runtimeError("selector \(String(sel, radix: 16)) (\(b0), \(b1)) is null")
-                }
-                guard let f = p.kernels[kv] else {
-                    throw FrontierError.runtimeError("no kernel \(String(kv, radix: 16))")
-                }
-                cache[key] = f
-                kidx.append(f)
+        var ls = [UInt8](repeating: 0, count: 16)
+        ls.withUnsafeMutableBytes { raw in
+            for k in 0..<UInt32(3) {
+                raw.storeBytes(of: (lb + 0x10_0000 * (k + 1)).littleEndian, toByteOffset: Int(k) * 4, as: UInt32.self)
             }
+            raw.storeBytes(of: UInt32(cnt0).littleEndian, toByteOffset: 12, as: UInt32.self)
+        }
+
+        var colsBytes = [UInt8](repeating: 0, count: cols.count * 4)
+        colsBytes.withUnsafeMutableBytes { raw in
+            for (idx, c) in cols.enumerated() {
+                raw.storeBytes(of: UInt32(bitPattern: c).littleEndian, toByteOffset: idx * 4, as: UInt32.self)
+            }
+        }
+
+        // Resolve kernel function indices (O(1) when DispatchCache is provided)
+        let kidx: [Int]
+        if let cached = cache?.lookup(pose: pose, variant: variant, kind: kind), cached.count == ns {
+            kidx = cached
+        } else {
+            var selCache = [UInt16: Int]()
+            var built = [Int]()
+            built.reserveCapacity(ns)
+            for i in 0..<ns {
+                let b0 = image[stOff + 4 * i]
+                let b1 = image[stOff + 4 * i + 1]
+                let key = (UInt16(b0) << 8) | UInt16(b1)
+                if let f = selCache[key] {
+                    built.append(f)
+                } else {
+                    guard let kv = try selector(p: p, image: image, selVA: sel, b0: Int32(b0), b1: Int32(b1)) else {
+                        throw FrontierError.runtimeError("selector \(String(sel, radix: 16)) (\(b0), \(b1)) is null")
+                    }
+                    guard let f = p.kernels[kv] else {
+                        throw FrontierError.runtimeError("no kernel \(String(kv, radix: 16))")
+                    }
+                    selCache[key] = f
+                    built.append(f)
+                }
+            }
+            kidx = built
         }
 
         let lsReg = Region(base: lb, buf: ls, writable: true)
@@ -1058,10 +1284,12 @@ public enum FrontierCascade {
         for k in 0..<3 {
             let src = lst[k]
             var a = [UInt8](repeating: 0, count: cap)
-            for j in 0..<src.count {
-                let u = UInt16(bitPattern: src[j])
-                a[2 * j] = UInt8(truncatingIfNeeded: u)
-                a[2 * j + 1] = UInt8(truncatingIfNeeded: u >> 8)
+            if !src.isEmpty {
+                a.withUnsafeMutableBytes { dst in
+                    src.withUnsafeBytes { srcBytes in
+                        _ = memcpy(dst.baseAddress!, srcBytes.baseAddress!, src.count * 2)
+                    }
+                }
             }
             arrRegs.append(Region(base: lb + 0x10_0000 * UInt32(k + 1), buf: a, writable: true))
         }
@@ -1084,11 +1312,7 @@ public enum FrontierCascade {
                 var a = [Int32](repeating: 0, count: 11)
                 for i in 0..<ns {
                     if let wPtr = m.spans[lsIdx].wPtr {
-                        let u = UInt32(bitPattern: cnt)
-                        wPtr[12] = UInt8(truncatingIfNeeded: u)
-                        wPtr[13] = UInt8(truncatingIfNeeded: u >> 8)
-                        wPtr[14] = UInt8(truncatingIfNeeded: u >> 16)
-                        wPtr[15] = UInt8(truncatingIfNeeded: u >> 24)
+                        UnsafeMutableRawPointer(wPtr).storeBytes(of: UInt32(bitPattern: cnt).littleEndian, toByteOffset: 12, as: UInt32.self)
                     }
                     a[0] = Int32(imgPtr[stOff + 4 * i])
                     a[1] = Int32(i)
@@ -1114,9 +1338,12 @@ public enum FrontierCascade {
         func extractOut(_ k: Int) -> [Int16] {
             let b = arrRegs[k].buf
             var out = [Int16](repeating: 0, count: c)
-            for j in 0..<c {
-                let u = UInt16(b[2 * j]) | (UInt16(b[2 * j + 1]) << 8)
-                out[j] = Int16(bitPattern: u)
+            if c > 0 {
+                out.withUnsafeMutableBytes { dst in
+                    b.withUnsafeBytes { src in
+                        _ = memcpy(dst.baseAddress!, src.baseAddress!, c * 2)
+                    }
+                }
             }
             return out
         }

@@ -111,7 +111,7 @@ public struct ZoneAdjust: Equatable, Sendable {
 
 public struct Adjust: Codable, Hashable, Sendable {
     public static let saturationRange: ClosedRange<Int32> = -10...10
-    public static let frontierSaturationRange: ClosedRange<Int32> = -5...5
+    public static let frontierSaturationRange: ClosedRange<Int32> = -10...10
     public static let frontierHyperToneRange: ClosedRange<Int32> = -50...50
 
     public var red: Int32
