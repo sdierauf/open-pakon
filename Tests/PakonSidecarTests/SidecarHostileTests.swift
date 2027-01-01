@@ -1,6 +1,6 @@
 import Foundation
 import Testing
-import PakonSidecar
+@testable import PakonSidecar
 import PakonTestFixtures
 
 @Suite("Sidecar Hostile Inputs & readAll")
@@ -52,7 +52,7 @@ struct SidecarHostileTests {
             do {
                 try Sidecar.set(rawURL, section: .film, value: "c41")
                 Issue.record("Expected SidecarError.invalidFormat for \(json)")
-            } catch let error as SidecarError {
+            } catch {
                 guard case .invalidFormat = error else {
                     Issue.record("Expected invalidFormat for \(json), got \(error)")
                     continue
@@ -71,7 +71,7 @@ struct SidecarHostileTests {
             do {
                 try Sidecar.set(rawURL, section: .film, value: "c41")
                 Issue.record("Expected SidecarError.newerVersion for \(json)")
-            } catch let error as SidecarError {
+            } catch {
                 guard case .newerVersion(_, let fileVersion, let supported) = error else {
                     Issue.record("Expected newerVersion for \(json), got \(error)")
                     continue
@@ -88,5 +88,29 @@ struct SidecarHostileTests {
         #expect(Sidecar.getString(rawURL, section: .format) == "full")
         let upgraded = try JSONSerialization.jsonObject(with: Data(contentsOf: sidecarURL)) as? [String: Any]
         #expect(upgraded?["version"] as? Int == Int(Sidecar.version))
+    }
+
+    @Test("JSONValue preserves Int64 boundary classification and encodes arrays/objects recursively with sorted keys")
+    func jsonValueInt64BoundaryAndRecursiveEncoding() throws {
+        // Values in [2^63 - 512, 2^63 - 1] round to 2^63 in Double and must stay .integer, never .unsigned.
+        for v: Int64 in [Int64.min, -1, 0, Int64.max - 512, Int64.max - 1, Int64.max] {
+            let parsed = try JSONValue(any: NSNumber(value: v))
+            #expect(parsed == .integer(v))
+            #expect(try parsed.encodeJSONString() == String(v))
+        }
+        // Values >= 2^63 must become .unsigned.
+        for u: UInt64 in [UInt64(Int64.max) + 1, UInt64.max] {
+            let parsed = try JSONValue(any: NSNumber(value: u))
+            #expect(parsed == .unsigned(u))
+            #expect(try parsed.encodeJSONString() == String(u))
+        }
+
+        // Direct recursive compact JSON encoding with sorted keys and escaped key/value strings.
+        let nested: JSONValue = .object([
+            "z/key": .array([.integer(1), .bool(false), .null, .string("a/b\"c")]),
+            "a": .object(["b": .integer(Int64.max), "a": .unsigned(UInt64.max)]),
+        ])
+        let encoded = try nested.encodeJSONString()
+        #expect(encoded == #"{"a":{"a":18446744073709551615,"b":9223372036854775807},"z/key":[1,false,null,"a/b\"c"]}"#)
     }
 }

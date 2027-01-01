@@ -476,7 +476,7 @@ extension FramesView {
                         label: roll.progressStep.isEmpty ? "Working..." : roll.progressStep
                     )
                     HStack {
-                        Text(roll.busyTitle == "PREPARING PREVIEWS"
+                        Text(roll.activityPhase == .preparingPreviews
                              ? "Please wait while OpenPakon prepares frame previews."
                              : "Please wait while OpenPakon prepares the roll strip.")
                             .font(.system(size: 11, design: .monospaced))

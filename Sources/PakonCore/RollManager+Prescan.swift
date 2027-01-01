@@ -18,8 +18,7 @@ extension RollManager {
         let sessionGen = rollSessionGen
         let cancelFlag = AtomicFlag(false)
         prescanCancelFlag = cancelFlag
-        isBusy = true
-        busyTitle = "PRESCAN / PROCESSING"
+        setActivityPhase(.prescanning)
         lastError = nil
         progressStep = "Starting prescan..."
         progressFraction = 0.0
@@ -138,7 +137,7 @@ extension RollManager {
                     self.boxesDirty = false
                     self.selectedBoxID = initialBoxes.first?.id
                     self.restoreEditsAfterPrescan(savedEdits)
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.progressStep = "Ready"
                     self.progressFraction = 1.0
                     onReady?()
@@ -148,7 +147,7 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.progressStep = "Cancelled"
                     self.progressFraction = 0.0
                     self.lastError = nil
@@ -158,7 +157,7 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.lastError = error.localizedDescription
                 }
             }
@@ -182,8 +181,7 @@ extension RollManager {
         let hadPreviewer = (previewer != nil)
         let curFilm = film
         let inset = rollEdgeInset
-        isBusy = true
-        busyTitle = "PRESCAN / PROCESSING"
+        setActivityPhase(.reframing)
         lastError = nil
         progressStep = "Reframing..."
         progressFraction = 0.2
@@ -233,7 +231,7 @@ extension RollManager {
                     self.resetAutoGradeSessionState()
                     self.persistBoxes()
                     self.scheduleSidecarEditsSave()
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.progressStep = "Ready"
                     self.progressFraction = 1.0
                     if hadPreviewer && !newBoxes.isEmpty {
@@ -250,7 +248,7 @@ extension RollManager {
                     if let rawURL {
                         self.sidecarStore.enqueueSection(rawURL, section: .format, value: oldFormat.rawValue)
                     }
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.lastError = error.localizedDescription
                 }
             }
@@ -277,13 +275,9 @@ extension RollManager {
         isRestoringEdits = false
         isApplyingInferredSelection = false
 
-        if newFilm == .bw {
-            useICE = false
-        } else if newFilm == .bwc41 {
-            useICE = true
-        } else if oldFilm.isGrey {
-            useICE = settingsController.settings.lastIce
-        }
+        useICE = newFilm.defaultICE(
+            userPreference: oldFilm.isGrey ? settingsController.settings.lastIce : useICE
+        )
 
         let rawURL = isPlanarRoll ? nil : openedURL
         if let rawURL {
@@ -315,8 +309,7 @@ extension RollManager {
         let env = buildEnv()
         let curFmt = format
         let inset = rollEdgeInset
-        isBusy = true
-        busyTitle = "PRESCAN / PROCESSING"
+        setActivityPhase(.changingFilm)
         lastError = nil
         progressStep = "Updating film preview..."
         progressFraction = 0.2
@@ -367,7 +360,7 @@ extension RollManager {
                     }
                     self.previewer = nil
                     self.previewerSignature = nil
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.progressStep = "Ready"
                     self.progressFraction = 1.0
                 }
@@ -386,7 +379,7 @@ extension RollManager {
                     if let rawURL {
                         self.sidecarStore.enqueueSection(rawURL, section: .film, value: oldFilm.name)
                     }
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.lastError = error.localizedDescription
                 }
             }
@@ -396,8 +389,7 @@ extension RollManager {
     public func autoframeBoxes() {
         guard let m = meta, !isBusy, !export.isExporting else { return }
         let sessionGen = rollSessionGen
-        isBusy = true
-        busyTitle = "PRESCAN / PROCESSING"
+        setActivityPhase(.reframing)
         let curFilm = film
         let curFmt = format
         let inset = rollEdgeInset
@@ -440,13 +432,13 @@ extension RollManager {
                     self.persistBoxes()
                     self.resetEditsToBoxCount()
                     self.scheduleSidecarEditsSave()
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                 }
             } catch {
                 AppLogger.shared.error("autoframe failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
-                    self.isBusy = false
+                    self.setActivityPhase(.idle)
                     self.lastError = error.localizedDescription
                 }
             }

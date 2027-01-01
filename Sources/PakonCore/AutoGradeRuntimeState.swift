@@ -1,26 +1,21 @@
 import Foundation
+import PakonFoundation
 import PakonImage
 import PakonCoreBase
 
-/// Thread-safe monotonically increasing generation counter for cancelling stale async tasks.
-public final class AutoGradeGenCounter: @unchecked Sendable {
-    private let lock = NSLock()
-    private var value: UInt64 = 0
+/// Thread-safe monotonically increasing generation counter backed by `PakonFoundation.AtomicCounter`.
+public struct AutoGradeGenCounter: Sendable {
+    private let counter = AtomicCounter()
 
     public init() {}
 
     @discardableResult
     public func next() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        value &+= 1
-        return value
+        counter.next()
     }
 
     public func current() -> UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return value
+        counter.current
     }
 }
 

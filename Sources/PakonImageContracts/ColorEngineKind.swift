@@ -74,7 +74,6 @@ public protocol ColorEngineProfile: Sendable {
 
     func isAvailable(for film: FilmKind, frontierAssetsPresent: Bool) -> Bool
     func sanitize(_ adjust: inout Adjust)
-    func copyingRelevantFields(from source: Adjust, into destination: Adjust) -> Adjust
 }
 
 public extension ColorEngineProfile {
@@ -82,12 +81,6 @@ public extension ColorEngineProfile {
 
     func isAvailable(for film: FilmKind, frontierAssetsPresent: Bool) -> Bool {
         true
-    }
-
-    func copyingRelevantFields(from source: Adjust, into destination: Adjust) -> Adjust {
-        var copy = source
-        sanitize(&copy)
-        return copy
     }
 }
 

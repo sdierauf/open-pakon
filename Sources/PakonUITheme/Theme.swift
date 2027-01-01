@@ -1318,8 +1318,14 @@ public struct BrutalChromeModifier: ViewModifier {
     }
 }
 
+@MainActor
+private final class HoverCursorState: ObservableObject {
+    var isHovered = false
+}
+
 public struct HoverCursorModifier: ViewModifier {
     public let cursor: NSCursor?
+    @StateObject private var state = HoverCursorState()
 
     public init(cursor: NSCursor?) {
         self.cursor = cursor
@@ -1330,15 +1336,26 @@ public struct HoverCursorModifier: ViewModifier {
             .onContinuousHover { phase in
                 switch phase {
                 case .active:
+                    state.isHovered = true
                     cursor?.set()
                 case .ended:
+                    state.isHovered = false
                     if cursor != nil {
                         NSCursor.arrow.set()
                     }
                 }
             }
-            .onChange(of: cursor != nil) { oldActive, newActive in
-                if oldActive && !newActive {
+            .onChange(of: cursor.map(ObjectIdentifier.init)) { _, _ in
+                guard state.isHovered else { return }
+                if let cursor {
+                    cursor.set()
+                } else {
+                    NSCursor.arrow.set()
+                }
+            }
+            .onDisappear {
+                if state.isHovered {
+                    state.isHovered = false
                     NSCursor.arrow.set()
                 }
             }

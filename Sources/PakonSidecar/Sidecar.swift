@@ -71,10 +71,18 @@ enum JSONValue: Codable, Equatable, Sendable {
                 }
                 if CFNumberIsFloatType(n) {
                     self = .double(d)
-                } else if d >= Double(Int64.max) {
-                    self = .unsigned(n.uint64Value)
                 } else {
-                    self = .integer(n.int64Value)
+                    let twoTo63 = Double(sign: .plus, exponent: 63, significand: 1)
+                    if d >= twoTo63 {
+                        let u = n.uint64Value
+                        if u > UInt64(Int64.max) {
+                            self = .unsigned(u)
+                        } else {
+                            self = .integer(Int64(u))
+                        }
+                    } else {
+                        self = .integer(n.int64Value)
+                    }
                 }
             }
         case let s as String:
@@ -175,36 +183,22 @@ enum JSONValue: Codable, Equatable, Sendable {
                 throw SidecarError.invalidFormat("string JSON encoding produced invalid UTF-8")
             }
             return String(arrStr.dropFirst().dropLast())
-        case .array:
-            let obj = foundationObject
-            guard JSONSerialization.isValidJSONObject(obj) else {
-                throw SidecarError.invalidFormat("array is not a valid JSON object")
+        case .array(let arr):
+            var parts: [String] = []
+            parts.reserveCapacity(arr.count)
+            for item in arr {
+                parts.append(try item.encodeJSONString())
             }
-            let data: Data
-            do {
-                data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])
-            } catch {
-                throw SidecarError.invalidFormat("array JSON encoding failed: \(error.localizedDescription)")
+            return "[" + parts.joined(separator: ",") + "]"
+        case .object(let obj):
+            var parts: [String] = []
+            parts.reserveCapacity(obj.count)
+            for k in obj.keys.sorted() {
+                let keyJSON = try JSONValue.string(k).encodeJSONString()
+                let valJSON = try obj[k]!.encodeJSONString()
+                parts.append("\(keyJSON):\(valJSON)")
             }
-            guard let str = String(data: data, encoding: .utf8) else {
-                throw SidecarError.invalidFormat("array JSON encoding produced invalid UTF-8")
-            }
-            return str
-        case .object:
-            let obj = foundationObject
-            guard JSONSerialization.isValidJSONObject(obj) else {
-                throw SidecarError.invalidFormat("dictionary is not a valid JSON object")
-            }
-            let data: Data
-            do {
-                data = try JSONSerialization.data(withJSONObject: obj, options: [.sortedKeys, .withoutEscapingSlashes])
-            } catch {
-                throw SidecarError.invalidFormat("dictionary JSON encoding failed: \(error.localizedDescription)")
-            }
-            guard let str = String(data: data, encoding: .utf8) else {
-                throw SidecarError.invalidFormat("dictionary JSON encoding produced invalid UTF-8")
-            }
-            return str
+            return "{" + parts.joined(separator: ",") + "}"
         }
     }
 }
@@ -373,7 +367,8 @@ public enum Sidecar {
             guard d.rounded(.towardZero) == d else {
                 throw SidecarError.invalidFormat("\(path): invalid sidecar version (non-integer number)")
             }
-            if d >= Double(UInt64.max) {
+            let twoTo64 = Double(sign: .plus, exponent: 64, significand: 1)
+            if d >= twoTo64 {
                 throw SidecarError.newerVersion(path: path, fileVersion: UInt64.max, supportedVersion: version)
             }
             return UInt64(d)

@@ -1,4 +1,5 @@
 import Foundation
+import Combine
 import CoreGraphics
 import Testing
 @testable import PakonCore
@@ -3500,9 +3501,50 @@ struct CoreModernizationTests {
 
         app.roll.setActivityPhase(.idle)
         #expect(!app.roll.isBusy)
+        #expect(app.roll.busyTitle.isEmpty)
         #expect(app.spaceBarState.rollActivityPhase == .idle)
+        #expect(app.spaceBarState.rollBusyTitle.isEmpty)
         #expect(!app.spaceBarState.isSpaceBusy(.frames))
         #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+
+        // Regression: .preparingPreviews -> .idle -> .prescanning must clear busyTitle and never flash .adjust busy
+        app.roll.setActivityPhase(.preparingPreviews)
+        #expect(app.spaceBarState.isSpaceBusy(.adjust))
+        #expect(app.roll.busyTitle == "PREPARING PREVIEWS")
+
+        app.roll.setActivityPhase(.idle)
+        #expect(app.roll.busyTitle.isEmpty)
+        #expect(app.spaceBarState.rollBusyTitle.isEmpty)
+        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+
+        var observedPhases: [RollActivityPhase] = []
+        let sub = app.spaceBarState.$rollActivityPhase.dropFirst().sink { phase in
+            observedPhases.append(phase)
+        }
+        defer { sub.cancel() }
+
+        app.roll.setActivityPhase(.prescanning)
+        #expect(observedPhases == [.prescanning])
+        #expect(!observedPhases.contains(where: { $0.targetSpace == .adjust }))
+        #expect(app.roll.activityPhase == .prescanning)
+        #expect(app.roll.busyTitle == "PRESCAN / PROCESSING")
+        #expect(app.spaceBarState.rollActivityPhase == .prescanning)
+        #expect(app.spaceBarState.rollBusyTitle == "PRESCAN / PROCESSING")
+        #expect(app.spaceBarState.isSpaceBusy(.frames))
+        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+
+        // Also verify legacy roll.isBusy = true after idle never inherits stale "PREPARING PREVIEWS"
+        app.roll.setActivityPhase(.preparingPreviews)
+        app.roll.setActivityPhase(.idle)
+        observedPhases.removeAll()
+        app.roll.isBusy = true
+        #expect(observedPhases == [.prescanning])
+        #expect(!observedPhases.contains(where: { $0.targetSpace == .adjust }))
+        #expect(app.roll.activityPhase == .prescanning)
+        #expect(app.roll.busyTitle == "PRESCAN / PROCESSING")
+        #expect(app.spaceBarState.isSpaceBusy(.frames))
+        #expect(!app.spaceBarState.isSpaceBusy(.adjust))
+        app.roll.setActivityPhase(.idle)
     }
 
     @Test("AdjustFieldOps KeyPath descriptor table preserves exact ranges, defaults, clamping, and diffs for all 23 fields")

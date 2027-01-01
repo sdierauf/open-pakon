@@ -134,11 +134,9 @@ public final class SpaceBarState: ObservableObject {
             if rollBusy != busy {
                 rollBusy = busy
             }
-            if busy {
-                let title = rollActivityPhase.defaultTitle
-                if rollBusyTitle != title {
-                    rollBusyTitle = title
-                }
+            let title = rollActivityPhase.defaultTitle
+            if rollBusyTitle != title {
+                rollBusyTitle = title
             }
         }
     }
@@ -150,6 +148,9 @@ public final class SpaceBarState: ObservableObject {
             if !rollBusy {
                 if rollActivityPhase != .idle {
                     rollActivityPhase = .idle
+                }
+                if !rollBusyTitle.isEmpty {
+                    rollBusyTitle = ""
                 }
             } else {
                 let inferred: RollActivityPhase = rollBusyTitle.localizedCaseInsensitiveContains("preview")
@@ -342,14 +343,6 @@ public final class AppState: ObservableObject {
             .removeDuplicates()
             .sink { [weak self] phase in
                 self?.spaceBarState.rollActivityPhase = phase
-            }
-            .store(in: &cancellables)
-        roll.$busyTitle
-            .removeDuplicates()
-            .sink { [weak self] title in
-                if self?.spaceBarState.rollBusyTitle != title {
-                    self?.spaceBarState.rollBusyTitle = title
-                }
             }
             .store(in: &cancellables)
         roll.autoGrade.$isAutoGrading

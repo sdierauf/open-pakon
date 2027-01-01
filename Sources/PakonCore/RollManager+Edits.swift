@@ -224,9 +224,9 @@ extension RollManager {
 
     public func pasteGradeToSelection(colourOnly: Bool = false) {
         guard let clip = copiedGrade, !selectedFrameIndices.isEmpty else { return }
-        let profile = engine.profile
+        let activeEngine = engine
         applyEditToSelection { edit in
-            edit.adjust = profile.copyingRelevantFields(from: clip.adjust, into: edit.adjust)
+            edit.adjust = clip.adjust.sanitized(for: activeEngine)
             if !colourOnly {
                 edit.orient = clip.orient
                 edit.skip = clip.skip

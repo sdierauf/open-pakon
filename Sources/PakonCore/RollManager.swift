@@ -380,17 +380,7 @@ public enum RollActivityPhase: Equatable, Sendable {
     }
 }
 
-final class PreviewGenCounter: Sendable {
-    private let value = Atomic<UInt64>(0)
-
-    func next() -> UInt64 {
-        value.wrappingAdd(1, ordering: .acquiringAndReleasing).newValue
-    }
-
-    func current() -> UInt64 {
-        value.load(ordering: .acquiring)
-    }
-}
+typealias PreviewGenCounter = AutoGradeGenCounter
 
 final class WorkIndexCounter: Sendable {
     private let nextIndex = Atomic<Int>(0)
@@ -631,11 +621,9 @@ public final class RollManager: ObservableObject {
             if isBusy != busy {
                 isBusy = busy
             }
-            if busy {
-                let title = activityPhase.defaultTitle
-                if busyTitle != title {
-                    busyTitle = title
-                }
+            let title = activityPhase.defaultTitle
+            if busyTitle != title {
+                busyTitle = title
             }
         }
     }
@@ -648,12 +636,20 @@ public final class RollManager: ObservableObject {
                 if activityPhase != .idle {
                     activityPhase = .idle
                 }
+                if !busyTitle.isEmpty {
+                    busyTitle = ""
+                }
             } else if activityPhase == .idle {
-                activityPhase = (busyTitle == RollActivityPhase.preparingPreviews.defaultTitle) ? .preparingPreviews : .prescanning
+                let inferred: RollActivityPhase = (busyTitle == RollActivityPhase.preparingPreviews.defaultTitle) ? .preparingPreviews : .prescanning
+                activityPhase = inferred
+                let title = inferred.defaultTitle
+                if busyTitle != title {
+                    busyTitle = title
+                }
             }
         }
     }
-    @Published public internal(set) var busyTitle: String = "PRESCAN / PROCESSING" {
+    @Published public internal(set) var busyTitle: String = "" {
         didSet {
             guard !isSyncingActivityPhase, isBusy else { return }
             isSyncingActivityPhase = true
@@ -1074,8 +1070,7 @@ public final class RollManager: ObservableObject {
         frontierSettings = FrontierRollSettings()
         engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
         isApplyingInferredSelection = false
-        isBusy = false
-        busyTitle = "PRESCAN / PROCESSING"
+        setActivityPhase(.idle)
         lastError = nil
         openedURL = url
         isPlanarRoll = false
@@ -1241,8 +1236,7 @@ public final class RollManager: ObservableObject {
         frontierSettings = FrontierRollSettings()
         engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
         isApplyingInferredSelection = false
-        isBusy = false
-        busyTitle = "PRESCAN / PROCESSING"
+        setActivityPhase(.idle)
         openedURL = dir
         isPlanarRoll = true
         inferredFilm = nil

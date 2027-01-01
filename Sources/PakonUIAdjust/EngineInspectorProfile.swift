@@ -5,10 +5,9 @@ import PakonProto
 import PakonUITheme
 
 /// Declarative UI specification for a single adjustment slider in the inspector.
-public struct AdjustFieldSpec: Identifiable, @unchecked Sendable {
+public struct AdjustFieldSpec: Identifiable, Sendable {
     public let id: String
     public let field: AdjustField
-    public let keyPath: WritableKeyPath<Adjust, Int32>
     public let title: String
     public let shortcut: String?
     public let range: ClosedRange<Double>
@@ -20,7 +19,6 @@ public struct AdjustFieldSpec: Identifiable, @unchecked Sendable {
 
     public init(
         field: AdjustField,
-        keyPath: WritableKeyPath<Adjust, Int32>,
         title: String,
         shortcut: String? = nil,
         range: ClosedRange<Double>,
@@ -32,7 +30,6 @@ public struct AdjustFieldSpec: Identifiable, @unchecked Sendable {
     ) {
         self.id = field.rawValue
         self.field = field
-        self.keyPath = keyPath
         self.title = title
         self.shortcut = shortcut
         self.range = range
@@ -96,7 +93,6 @@ public extension EngineInspectorProfile {
         return [
             AdjustFieldSpec(
                 field: fields.cyan,
-                keyPath: AdjustFieldOps.descriptor(for: fields.cyan).keyPath,
                 title: "CYAN – RED",
                 shortcut: "a/q",
                 range: -50...50,
@@ -110,7 +106,6 @@ public extension EngineInspectorProfile {
             ),
             AdjustFieldSpec(
                 field: fields.magenta,
-                keyPath: AdjustFieldOps.descriptor(for: fields.magenta).keyPath,
                 title: "MAGENTA – GREEN",
                 shortcut: "s/w",
                 range: -50...50,
@@ -124,7 +119,6 @@ public extension EngineInspectorProfile {
             ),
             AdjustFieldSpec(
                 field: fields.yellow,
-                keyPath: AdjustFieldOps.descriptor(for: fields.yellow).keyPath,
                 title: "YELLOW – BLUE",
                 shortcut: "d/e",
                 range: -50...50,
@@ -143,7 +137,6 @@ public extension EngineInspectorProfile {
 private enum SharedInspectorSpecs {
     static let density = AdjustFieldSpec(
         field: .density,
-        keyPath: \.brightness,
         title: "DENSITY",
         shortcut: "f/r",
         range: -50...50,
@@ -164,7 +157,6 @@ private enum SharedInspectorSpecs {
 
     static let contrast = AdjustFieldSpec(
         field: .contrast,
-        keyPath: \.contrast,
         title: "CONTRAST",
         shortcut: "g/t",
         range: -50...50,
@@ -177,7 +169,6 @@ private enum SharedInspectorSpecs {
 
     static let saturation = AdjustFieldSpec(
         field: .saturation,
-        keyPath: \.saturation,
         title: "SATURATION",
         shortcut: "h/y",
         range: -10...10,
@@ -199,7 +190,6 @@ public struct PSIInspectorProfile: EngineInspectorProfile, Sendable {
     public func adjustmentSections(for film: FilmKind) -> [InspectorSectionSpec] {
         let lights = AdjustFieldSpec(
             field: .lights,
-            keyPath: \.lights,
             title: "LIGHTS",
             range: -50...50,
             step: 0.5,
@@ -215,7 +205,6 @@ public struct PSIInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let darks = AdjustFieldSpec(
             field: .darks,
-            keyPath: \.darks,
             title: "DARKS",
             range: -50...50,
             step: 0.5,
@@ -234,7 +223,6 @@ public struct PSIInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let whites = AdjustFieldSpec(
             field: .whites,
-            keyPath: \.whites,
             title: "WHITES",
             range: -50...50,
             step: 0.5,
@@ -250,7 +238,6 @@ public struct PSIInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let blacks = AdjustFieldSpec(
             field: .blacks,
-            keyPath: \.blacks,
             title: "BLACKS",
             range: -50...50,
             step: 0.5,
@@ -269,7 +256,6 @@ public struct PSIInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let clahe = AdjustFieldSpec(
             field: .clahe,
-            keyPath: \.clahe,
             title: "LOCAL CONTRAST",
             range: 0...100,
             step: 1,
@@ -280,7 +266,6 @@ public struct PSIInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let sharpness = AdjustFieldSpec(
             field: .sharpness,
-            keyPath: \.sharpness,
             title: "SHARPNESS",
             range: 0...100,
             step: 0.5,
@@ -319,7 +304,6 @@ public struct FrontierInspectorProfile: EngineInspectorProfile, Sendable {
     public func adjustmentSections(for film: FilmKind) -> [InspectorSectionSpec] {
         let hyperHighlights = AdjustFieldSpec(
             field: .frontierHighlights,
-            keyPath: \.frontierHighlights,
             title: "HIGHLIGHTS",
             range: -25...25,
             step: 0.5,
@@ -330,7 +314,6 @@ public struct FrontierInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let hyperShadows = AdjustFieldSpec(
             field: .frontierShadows,
-            keyPath: \.frontierShadows,
             title: "SHADOWS",
             range: -25...25,
             step: 0.5,
@@ -341,7 +324,6 @@ public struct FrontierInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let highlightSlope = AdjustFieldSpec(
             field: .frontierHighlightSlope,
-            keyPath: \.frontierHighlightSlope,
             title: "HIGHLIGHT SLOPE",
             range: -10...10,
             step: 0.5,
@@ -352,7 +334,6 @@ public struct FrontierInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let midtoneSlope = AdjustFieldSpec(
             field: .frontierMidtoneSlope,
-            keyPath: \.frontierMidtoneSlope,
             title: "MIDTONE SLOPE",
             range: -10...10,
             step: 0.5,
@@ -363,7 +344,6 @@ public struct FrontierInspectorProfile: EngineInspectorProfile, Sendable {
         )
         let shadowSlope = AdjustFieldSpec(
             field: .frontierShadowSlope,
-            keyPath: \.frontierShadowSlope,
             title: "SHADOW SLOPE",
             range: -10...10,
             step: 0.5,

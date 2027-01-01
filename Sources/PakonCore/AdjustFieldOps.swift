@@ -2,39 +2,43 @@ import Foundation
 import PakonImage
 
 /// Declarative descriptor tying an `AdjustField` to its `Adjust` storage keyPath, default, and engine-aware range.
-public struct AdjustAxisDescriptor: @unchecked Sendable {
-    public let keyPath: WritableKeyPath<Adjust, Int32>
+public struct AdjustAxisDescriptor: Sendable {
+    private enum RangeSpec: Sendable {
+        case fixed(ClosedRange<Int32>)
+        case perEngine(@Sendable (ColorEngineKind) -> ClosedRange<Int32>)
+    }
+
+    public let keyPath: WritableKeyPath<Adjust, Int32> & Sendable
     public let defaultValue: Int32
-    private let fixedRange: ClosedRange<Int32>?
-    private let rangeResolver: (@Sendable (ColorEngineKind) -> ClosedRange<Int32>)?
+    private let rangeSpec: RangeSpec
 
     public init(
-        keyPath: WritableKeyPath<Adjust, Int32>,
+        keyPath: WritableKeyPath<Adjust, Int32> & Sendable,
         range: ClosedRange<Int32>,
         defaultValue: Int32 = 0
     ) {
         self.keyPath = keyPath
         self.defaultValue = defaultValue
-        self.fixedRange = range
-        self.rangeResolver = nil
+        self.rangeSpec = .fixed(range)
     }
 
     public init(
-        keyPath: WritableKeyPath<Adjust, Int32>,
+        keyPath: WritableKeyPath<Adjust, Int32> & Sendable,
         defaultValue: Int32 = 0,
         rangeForEngine: @escaping @Sendable (ColorEngineKind) -> ClosedRange<Int32>
     ) {
         self.keyPath = keyPath
         self.defaultValue = defaultValue
-        self.fixedRange = nil
-        self.rangeResolver = rangeForEngine
+        self.rangeSpec = .perEngine(rangeForEngine)
     }
 
     public func range(for engine: ColorEngineKind) -> ClosedRange<Int32> {
-        if let rangeResolver {
-            return rangeResolver(engine)
+        switch rangeSpec {
+        case .fixed(let r):
+            return r
+        case .perEngine(let resolve):
+            return resolve(engine)
         }
-        return fixedRange ?? (-500...500)
     }
 }
 
