@@ -14,22 +14,21 @@ public struct OemData {
 }
 
 final class RollRenderer {
-    private struct MutableState: Sendable {
+    struct SettingsSnapshot: Sendable, Equatable {
         var colourLocked: Bool
         var filmISO: UInt32?
         var printLut: PrintLutKind
         var frontierSettings: FrontierRollSettings
     }
 
-    enum FilmISOSelection {
+    enum SettingOverride<Value> {
         case rendererDefault
-        case explicit(UInt32?)
+        case explicit(Value)
     }
 
-    enum PrintLutSelection {
-        case rendererDefault
-        case explicit(PrintLutKind)
-    }
+    typealias FilmISOSelection = SettingOverride<UInt32?>
+    typealias PrintLutSelection = SettingOverride<PrintLutKind>
+    typealias ColourLockSelection = SettingOverride<Bool>
 
     let engine: ColorEngineKind
     let film: FilmKind
@@ -37,7 +36,7 @@ final class RollRenderer {
     let rollBoxes: [[Int]]
     let backend: any ColorRenderBackend
     private let tableCache: RenderTableCache
-    private let state: Mutex<MutableState>
+    private let state: Mutex<SettingsSnapshot>
 
     // MARK: - Capability & Inspection Forwarding
 
@@ -97,7 +96,7 @@ final class RollRenderer {
             progress: progress
         )
         self.backend = builtBackend
-        self.state = Mutex(MutableState(
+        self.state = Mutex(SettingsSnapshot(
             colourLocked: initialColourLocked,
             filmISO: resolvedISO,
             printLut: req.printLut,
@@ -162,13 +161,13 @@ final class RollRenderer {
             if dec.decodable { eepromDecoded = dec }
         }
 
-        let engineTable = try ResourceTableCache.shared.table(named: req.engine.rpdTableResource, n: 52)
-
         if req.film == .slide {
             let posMat = eepromDecoded?.posMatrix ?? Colour.posMatrixDefault()
             let sp = try? SlidePath.load(posMatrix: posMat, profilesDir: env.profilesDir)
             return (SlideRenderBackend(postConfig: postConfig, slidePath: sp, flare: slideFlare), false)
         }
+
+        let engineTable = try ResourceTableCache.shared.table(named: req.engine.rpdTableResource, n: 52)
 
         let scaleC41 = (req.film == .c41 && redDensityScale > 1.0)
         let oemData: OemData?
@@ -344,6 +343,10 @@ final class RollRenderer {
 
     // MARK: - Mutable Settings
 
+    func snapshotSettings() -> SettingsSnapshot {
+        state.withLock { $0 }
+    }
+
     func setColourLock(_ on: Bool) {
         state.withLock { $0.colourLocked = on }
     }
@@ -383,6 +386,13 @@ final class RollRenderer {
 
     // MARK: - Backend Delegation
 
+    private func resolveColourLocked(_ selection: SettingOverride<Bool>) -> Bool {
+        switch selection {
+        case .rendererDefault: isColourLocked()
+        case .explicit(let locked): locked
+        }
+    }
+
     private func makeContext(
         film: FilmKind,
         adj: Adjust?,
@@ -390,18 +400,29 @@ final class RollRenderer {
         isPreview: Bool,
         filmISO: FilmISOSelection,
         printLut: PrintLutSelection,
+        colourLocked: ColourLockSelection = .rendererDefault,
         decisions: HqParams? = nil,
         partHash: UInt64 = 0,
         frontierSettings explicitFrontierSettings: FrontierRollSettings? = nil
     ) -> RenderContext {
-        let snap = state.withLock { $0 }
+        let needsSnap: Bool = {
+            if case .rendererDefault = filmISO { return true }
+            if case .rendererDefault = printLut { return true }
+            if case .rendererDefault = colourLocked { return true }
+            return explicitFrontierSettings == nil
+        }()
+        let snap: SettingsSnapshot? = needsSnap ? state.withLock { $0 } : nil
         let activeISO: UInt32? = switch filmISO {
-        case .rendererDefault: snap.filmISO
+        case .rendererDefault: snap!.filmISO
         case .explicit(let iso): iso.flatMap { $0 > 0 ? $0 : nil }
         }
         let activeLut: PrintLutKind = switch printLut {
-        case .rendererDefault: snap.printLut
+        case .rendererDefault: snap!.printLut
         case .explicit(let lut): lut
+        }
+        let activeColourLocked: Bool = switch colourLocked {
+        case .rendererDefault: snap!.colourLocked
+        case .explicit(let locked): locked
         }
         return RenderContext(
             film: film,
@@ -410,42 +431,24 @@ final class RollRenderer {
             isPreview: isPreview,
             filmISO: activeISO,
             printLut: activeLut,
-            colourLocked: snap.colourLocked,
-            frontierSettings: explicitFrontierSettings ?? snap.frontierSettings,
+            colourLocked: activeColourLocked,
+            frontierSettings: explicitFrontierSettings ?? snap!.frontierSettings,
             decisions: decisions,
             partHash: partHash,
             tableCache: tableCache
         )
     }
 
-    func sbaColorDelta(frameIndex i: Int) -> SIMD3<Float>? {
-        backend.sbaState?.sbaColorDelta(frameIndex: i, colourLocked: isColourLocked())
+    func sbaColorDelta(frameIndex i: Int, colourLocked: ColourLockSelection = .rendererDefault) -> SIMD3<Float>? {
+        backend.sbaState?.sbaColorDelta(frameIndex: i, colourLocked: resolveColourLocked(colourLocked))
     }
 
-    func balanceOf(frameIndex i: Int) -> Balance? {
-        backend.sbaState?.balanceOf(frameIndex: i, colourLocked: isColourLocked())
-    }
-
-    func field(frameIndex i: Int, part: ImageU16, adj: Adjust?) -> [Float]? {
-        backend.rpdField(frameIndex: i, part: part, adj: adj, colourLocked: isColourLocked())
+    func field(frameIndex i: Int, part: ImageU16, adj: Adjust?, colourLocked: ColourLockSelection = .rendererDefault) -> [Float]? {
+        backend.rpdField(frameIndex: i, part: part, adj: adj, colourLocked: resolveColourLocked(colourLocked))
     }
 
     func decisionsFrom(baseField: [Float], width: Int, height: Int, adj: Adjust?) -> HqParams? {
         backend.decisionsFrom(baseField: baseField, width: width, height: height, adj: adj)
-    }
-
-    func tableFor(
-        base: Table3D,
-        profileURL: URL,
-        adj: Adjust,
-        tableIdentity: String? = nil,
-        isRpd: Bool? = nil
-    ) throws -> Table3D {
-        try tableCache.tableFor(base: base, profileURL: profileURL, adj: adj, tableIdentity: tableIdentity, isRpd: isRpd)
-    }
-
-    func srgbTableFor(adj: Adjust) throws -> Table3D {
-        try tableCache.srgbTableFor(adj: adj)
     }
 
     func render(
@@ -459,6 +462,7 @@ final class RollRenderer {
         partHash: UInt64 = 0,
         filmISO: FilmISOSelection = .rendererDefault,
         printLut: PrintLutSelection = .rendererDefault,
+        colourLocked: ColourLockSelection = .rendererDefault,
         frontierSettings: FrontierRollSettings? = nil
     ) throws -> (Picture16, ImageU8) {
         let ctx = makeContext(
@@ -468,6 +472,7 @@ final class RollRenderer {
             isPreview: isPreview,
             filmISO: filmISO,
             printLut: printLut,
+            colourLocked: colourLocked,
             decisions: decisions,
             partHash: partHash,
             frontierSettings: frontierSettings
@@ -487,6 +492,7 @@ final class RollRenderer {
         needU8: Bool,
         filmISO: FilmISOSelection,
         printLut: PrintLutSelection,
+        colourLocked: ColourLockSelection = .rendererDefault,
         frontierSettings: FrontierRollSettings
     ) throws -> (pic: Picture16, u8: ImageU8, alreadyOriented: Bool) {
         if backend.requiresPreOrientedInput {
@@ -500,6 +506,7 @@ final class RollRenderer {
                 isPreview: false,
                 filmISO: filmISO,
                 printLut: printLut,
+                colourLocked: colourLocked,
                 frontierSettings: frontierSettings
             )
             return (pic, u8, true)
@@ -513,6 +520,7 @@ final class RollRenderer {
                 isPreview: false,
                 filmISO: filmISO,
                 printLut: printLut,
+                colourLocked: colourLocked,
                 frontierSettings: frontierSettings
             )
             return (pic, u8, false)
@@ -523,12 +531,12 @@ final class RollRenderer {
         backend.computePostNraBase(rgb: rgb)
     }
 
-    func computePostPfdBase(frameIndex i: Int, rgb: ImageU16) -> [Float] {
-        backend.computePostPfdBase(frameIndex: i, rgb: rgb, colourLocked: isColourLocked())
+    func computePostPfdBase(frameIndex i: Int, rgb: ImageU16, colourLocked: ColourLockSelection = .rendererDefault) -> [Float] {
+        backend.computePostPfdBase(frameIndex: i, rgb: rgb, colourLocked: resolveColourLocked(colourLocked))
     }
 
-    func computePostPfdBase(frameIndex i: Int, base: [UInt16], rows: Int, cols: Int) -> [Float] {
-        backend.computePostPfdBase(frameIndex: i, base: base, rows: rows, cols: cols, colourLocked: isColourLocked())
+    func computePostPfdBase(frameIndex i: Int, base: [UInt16], rows: Int, cols: Int, colourLocked: ColourLockSelection = .rendererDefault) -> [Float] {
+        backend.computePostPfdBase(frameIndex: i, base: base, rows: rows, cols: cols, colourLocked: resolveColourLocked(colourLocked))
     }
 
     func renderFromPostPfdBase(
@@ -539,7 +547,8 @@ final class RollRenderer {
         film: FilmKind,
         needU8: Bool = true,
         filmISO: FilmISOSelection = .rendererDefault,
-        printLut: PrintLutSelection = .rendererDefault
+        printLut: PrintLutSelection = .rendererDefault,
+        colourLocked: ColourLockSelection = .rendererDefault
     ) throws -> (Picture16, ImageU8) {
         let ctx = makeContext(
             film: film,
@@ -547,9 +556,13 @@ final class RollRenderer {
             needU8: needU8,
             isPreview: true,
             filmISO: filmISO,
-            printLut: printLut
+            printLut: printLut,
+            colourLocked: colourLocked
         )
-        return try backend.renderFromPostPfdBase(postPfd: postPfd, rows: rows, cols: cols, context: ctx)
+        guard let rendered = try backend.renderFromPostPfdBase(postPfd: postPfd, rows: rows, cols: cols, context: ctx) else {
+            throw PakonImageError.message("renderFromPostPfdBase is not supported by \(type(of: backend))")
+        }
+        return rendered
     }
 
     func renderFromPostNraBase(
@@ -561,7 +574,8 @@ final class RollRenderer {
         film: FilmKind,
         needU8: Bool = true,
         filmISO: FilmISOSelection = .rendererDefault,
-        printLut: PrintLutSelection = .rendererDefault
+        printLut: PrintLutSelection = .rendererDefault,
+        colourLocked: ColourLockSelection = .rendererDefault
     ) throws -> (Picture16, ImageU8) {
         let ctx = makeContext(
             film: film,
@@ -569,8 +583,12 @@ final class RollRenderer {
             needU8: needU8,
             isPreview: true,
             filmISO: filmISO,
-            printLut: printLut
+            printLut: printLut,
+            colourLocked: colourLocked
         )
-        return try backend.renderFromPostNraBase(frameIndex: i, base: base, rows: rows, cols: cols, context: ctx)
+        guard let rendered = try backend.renderFromPostNraBase(frameIndex: i, base: base, rows: rows, cols: cols, context: ctx) else {
+            throw PakonImageError.message("renderFromPostNraBase is not supported by \(type(of: backend))")
+        }
+        return rendered
     }
 }

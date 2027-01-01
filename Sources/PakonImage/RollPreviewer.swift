@@ -202,13 +202,14 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let preOriented = renderer.usesPreOrientedInput
         let rollIdx = preOriented ? (crop.rollFrameIndex ?? i) : i
 
+        let snap = renderer.snapshotSettings()
         let variant: EngineCacheVariant = if preOriented {
-            .preOriented(orient: crop.orient, frontierSettings: renderer.currentFrontierSettings())
+            .preOriented(orient: crop.orient, frontierSettings: snap.frontierSettings)
         } else {
             .standard(
-                colourLocked: renderer.isColourLocked(),
-                filmISO: cleanedAdj == nil ? nil : renderer.currentFilmISO(),
-                printLut: renderer.currentPrintLut()
+                colourLocked: snap.colourLocked,
+                filmISO: cleanedAdj == nil ? nil : snap.filmISO,
+                printLut: snap.printLut
             )
         }
 
@@ -233,7 +234,13 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let unoriented: ImageU8
         switch variant {
         case .preOriented(_, let frontierSettings):
-            let part = try loadRawOrCleanedPart(index: i, crop: crop, isBig: isBig, effectiveICE: effectiveICE)
+            let part = try loadRawOrCleanedPart(
+                index: i,
+                crop: crop,
+                isBig: isBig,
+                effectiveICE: effectiveICE,
+                colourLocked: snap.colourLocked
+            )
             let orientedPart = crop.orient.apply(part, baseK: baseK)
             let partHash = Self.frontierPartHash(isBig: isBig, effectiveICE: effectiveICE, crop: crop)
             let (_, rendered) = try renderer.render(
@@ -244,6 +251,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 needU8: true,
                 isPreview: true,
                 partHash: partHash,
+                filmISO: .explicit(snap.filmISO),
+                printLut: .explicit(snap.printLut),
+                colourLocked: .explicit(snap.colourLocked),
                 frontierSettings: frontierSettings
             )
             unoriented = rendered
@@ -264,7 +274,8 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                     adj: cleanedAdj,
                     film: film,
                     filmISO: .explicit(filmISO),
-                    printLut: .explicit(printLut)
+                    printLut: .explicit(printLut),
+                    colourLocked: .explicit(colourLocked)
                 )
                 unoriented = rendered
             } else {
@@ -284,7 +295,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                     film: film,
                     isPreview: true,
                     filmISO: .explicit(filmISO),
-                    printLut: .explicit(printLut)
+                    printLut: .explicit(printLut),
+                    colourLocked: .explicit(colourLocked),
+                    frontierSettings: snap.frontierSettings
                 )
                 unoriented = rendered
             }
@@ -300,12 +313,18 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         try frameImageU8(index: i, size: "big", crop: crop, original: false, icePreview: icePreview)
     }
 
-    private func loadRawOrCleanedPart(index i: Int, crop: FrameCrop, isBig: Bool, effectiveICE: Bool) throws -> ImageU16 {
+    private func loadRawOrCleanedPart(
+        index i: Int,
+        crop: FrameCrop,
+        isBig: Bool,
+        effectiveICE: Bool,
+        colourLocked: Bool
+    ) throws -> ImageU16 {
         if effectiveICE {
             let fullCleaned = try loadCleanedFullCrop(index: i, crop: crop)
             return isBig ? fullCleaned : fullCleaned.shrinkBoxAvg(maxPx: Self.smallPreviewMaxPx)
         }
-        return isBig ? try loadBigPart(index: i, crop: crop).0 : try loadSmallPart(index: i, crop: crop)
+        return isBig ? try loadBigPart(index: i, crop: crop, colourLocked: colourLocked).0 : try loadSmallPart(index: i, crop: crop)
     }
 
     private func loadStandardPartAndDecisions(
@@ -338,7 +357,12 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 if let hit = cachedField {
                     bf = hit
                 } else {
-                    let computed = renderer.field(frameIndex: i, part: part, adj: nil)
+                    let computed = renderer.field(
+                        frameIndex: i,
+                        part: part,
+                        adj: nil,
+                        colourLocked: .explicit(colourLocked)
+                    )
                     if let computed {
                         lock.lock()
                         psi24FieldCache.put(fieldKey, computed, cost: computed.count * MemoryLayout<Float>.stride)
@@ -353,7 +377,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             return (part, decisions)
         }
         if isBig {
-            let (fullPart, origBase) = try loadBigPart(index: i, crop: crop)
+            let (fullPart, origBase) = try loadBigPart(index: i, crop: crop, colourLocked: colourLocked)
             let decisions: HqParams? = if let bf = origBase, renderer.supportsPsi24Decisions {
                 renderer.decisionsFrom(baseField: bf, width: fullPart.cols, height: fullPart.rows, adj: cleanedAdj)
             } else {
@@ -410,7 +434,13 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
             if let hit = cachedBase {
                 entry = hit
             } else {
-                let part = try loadRawOrCleanedPart(index: i, crop: crop, isBig: isBig, effectiveICE: effectiveICE)
+                let part = try loadRawOrCleanedPart(
+                    index: i,
+                    crop: crop,
+                    isBig: isBig,
+                    effectiveICE: effectiveICE,
+                    colourLocked: colourLocked
+                )
                 let base = renderer.computePostNraBase(rgb: part)
                 entry = (base: base, rows: part.rows, cols: part.cols)
                 let cost = entry.base.count * MemoryLayout<UInt16>.stride
@@ -422,12 +452,23 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 frameIndex: i,
                 base: entry.base,
                 rows: entry.rows,
-                cols: entry.cols
+                cols: entry.cols,
+                colourLocked: .explicit(colourLocked)
             )
             pfdEntry = (rpd: rpd, rows: entry.rows, cols: entry.cols)
         } else {
-            let part = try loadRawOrCleanedPart(index: i, crop: crop, isBig: isBig, effectiveICE: effectiveICE)
-            let rpd = renderer.computePostPfdBase(frameIndex: i, rgb: part)
+            let part = try loadRawOrCleanedPart(
+                index: i,
+                crop: crop,
+                isBig: isBig,
+                effectiveICE: effectiveICE,
+                colourLocked: colourLocked
+            )
+            let rpd = renderer.computePostPfdBase(
+                frameIndex: i,
+                rgb: part,
+                colourLocked: .explicit(colourLocked)
+            )
             pfdEntry = (rpd: rpd, rows: part.rows, cols: part.cols)
         }
         let pfdCost = pfdEntry.rpd.count * MemoryLayout<Float>.stride
@@ -443,13 +484,13 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         }
         let isBig = (size == "big" || size == "full")
         let effectiveICE = icePreview && meta.ir && irRibbonURL != nil && film != .bw
-        let colourLocked = renderer.isColourLocked()
+        let snap = renderer.snapshotSettings()
         let entry = try? loadPostPfdEntry(
             index: i,
             crop: crop,
             isBig: isBig,
             effectiveICE: effectiveICE,
-            colourLocked: colourLocked
+            colourLocked: snap.colourLocked
         )
         guard let pfdEntry = entry,
               pfdEntry.rows > 0,
@@ -522,14 +563,14 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         return try rib.shrinkCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1, maxPx: Self.smallPreviewMaxPx)
     }
 
-    private func loadBigPart(index i: Int, crop: FrameCrop) throws -> (ImageU16, [Float]?) {
+    private func loadBigPart(index i: Int, crop: FrameCrop, colourLocked: Bool) throws -> (ImageU16, [Float]?) {
         let key = BigCacheKey(
             index: i,
             r0: crop.r0,
             c0: crop.c0,
             r1: crop.r1,
             c1: crop.c1,
-            colourLocked: renderer.isColourLocked()
+            colourLocked: colourLocked
         )
         lock.lock()
         if let cached = bigCache.get(key) {
@@ -541,7 +582,9 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         // Interactive previews skip dust removal (ICE runs at full resolution during export).
         let rib = try mappedRibbon ?? Npy.mapRead(ribbonURL)
         let resized = try rib.readCropU16(r0: crop.r0, c0: crop.c0, r1: crop.r1, c1: crop.c1)
-        let baseF = renderer.supportsPsi24Decisions ? renderer.field(frameIndex: i, part: resized, adj: nil) : nil
+        let baseF = renderer.supportsPsi24Decisions
+            ? renderer.field(frameIndex: i, part: resized, adj: nil, colourLocked: .explicit(colourLocked))
+            : nil
         let bigCost = resized.data.count * MemoryLayout<UInt16>.stride + (baseF?.count ?? 0) * MemoryLayout<Float>.stride
         lock.lock()
         bigCache.put(key, (resized, baseF), cost: bigCost)

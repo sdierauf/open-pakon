@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import PakonFoundation
 import Synchronization
 
 public enum FrontierProfile: String, Sendable, Equatable, CaseIterable {
@@ -244,29 +245,8 @@ public final class FrontierAssets: Sendable {
     public let codesPerD: Double
     public let uo: FrontierUoAssets?
 
-    private final class LoadInFlight: @unchecked Sendable {
-        private let cond = NSCondition()
-        private var keys = Set<String>()
-
-        func withClaim<T>(_ key: String, _ body: () throws -> T) rethrows -> T {
-            cond.lock()
-            while keys.contains(key) {
-                cond.wait()
-            }
-            keys.insert(key)
-            cond.unlock()
-            defer {
-                cond.lock()
-                keys.remove(key)
-                cond.broadcast()
-                cond.unlock()
-            }
-            return try body()
-        }
-    }
-
     private static let cache = Mutex<[String: FrontierAssets]>([:])
-    private static let inFlight = LoadInFlight()
+    private static let inFlight = SingleFlight<String>()
 
     public init(
         dir: URL,

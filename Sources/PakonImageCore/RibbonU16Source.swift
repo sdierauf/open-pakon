@@ -28,16 +28,23 @@ public extension RibbonU16Source {
         guard h > 0, w > 0, ch > 0 else {
             return ImageU16(rows: h, cols: w, channels: ch)
         }
-        let needBytes = h * w * ch * MemoryLayout<UInt16>.stride
-        var out = ImageU16(uninitializedRows: h, cols: w, channels: ch)
-        withU16PayloadBytes { raw in
-            guard let srcBase = raw.baseAddress, raw.count >= needBytes else { return }
+        let (rowElems, ovRow) = w.multipliedReportingOverflow(by: ch)
+        let (strideBytes, ovStride) = rowElems.multipliedReportingOverflow(by: MemoryLayout<UInt16>.stride)
+        let (needBytes, ovNeed) = h.multipliedReportingOverflow(by: strideBytes)
+        guard !ovRow, !ovStride, !ovNeed else {
+            return ImageU16(rows: 0, cols: 0, channels: ch, data: [])
+        }
+        return withU16PayloadBytes { raw in
+            guard let srcBase = raw.baseAddress, raw.count >= needBytes else {
+                return ImageU16(rows: 0, cols: 0, channels: ch, data: [])
+            }
+            var out = ImageU16(uninitializedRows: h, cols: w, channels: ch)
             out.data.withUnsafeMutableBytes { dst in
                 guard let dstBase = dst.baseAddress else { return }
                 memcpy(dstBase, srcBase, needBytes)
             }
+            return out
         }
-        return out
     }
 
     /// Parallel box-averaging downsample over each `step × step` block, preserving exact integer
@@ -50,20 +57,40 @@ public extension RibbonU16Source {
         let w = cols
         let ch = channels
         guard h > 0, w > 0, ch > 0 else {
-            return ImageU16(rows: 0, cols: 0, channels: max(ch, 0))
+            return ImageU16(rows: 0, cols: 0, channels: max(ch, 0), data: [])
         }
-        let oh = max(1, h / step)
-        let ow = max(1, w / step)
-        let fy = min(step, h)
-        let fx = min(step, w)
+        let effStep = min(step, max(h, w))
+        let oh = max(1, h / effStep)
+        let ow = max(1, w / effStep)
+        let fy = min(effStep, h)
+        let fx = min(effStep, w)
         let area = UInt64(fy) * UInt64(fx)
         let halfArea = area / 2
-        let strideBytes = w * ch * 2
-        let accCount = ow * ch
-        var out = ImageU16(uninitializedRows: oh, cols: ow, channels: ch)
 
-        withU16PayloadBytes { raw in
-            guard let srcBase = raw.baseAddress, raw.count >= h * strideBytes else { return }
+        let (pxBytes, ovPx) = ch.multipliedReportingOverflow(by: MemoryLayout<UInt16>.stride)
+        let (strideBytes, ovStride) = w.multipliedReportingOverflow(by: pxBytes)
+        let (needBytes, ovNeed) = h.multipliedReportingOverflow(by: strideBytes)
+        let (accCount, ovAcc) = ow.multipliedReportingOverflow(by: ch)
+        let (_, ovOutElems) = oh.multipliedReportingOverflow(by: accCount)
+        let blkStrideBytes: Int
+        if ow > 1 {
+            let (b, ovBlk) = effStep.multipliedReportingOverflow(by: pxBytes)
+            guard !ovBlk else {
+                return ImageU16(rows: 0, cols: 0, channels: ch, data: [])
+            }
+            blkStrideBytes = b
+        } else {
+            blkStrideBytes = 0
+        }
+        guard !ovPx, !ovStride, !ovNeed, !ovAcc, !ovOutElems else {
+            return ImageU16(rows: 0, cols: 0, channels: ch, data: [])
+        }
+
+        return withU16PayloadBytes { raw in
+            guard let srcBase = raw.baseAddress, raw.count >= needBytes else {
+                return ImageU16(rows: 0, cols: 0, channels: ch, data: [])
+            }
+            var out = ImageU16(uninitializedRows: oh, cols: ow, channels: ch)
             out.data.withUnsafeMutableBufferPointer { dstBuf in
                 guard let dst = dstBuf.baseAddress else { return }
                 parallelRowRanges(oh) { oyRange in
@@ -72,9 +99,8 @@ public extension RibbonU16Source {
                         guard let accPtr = accBuf.baseAddress else { return }
                         for oy in oyRange {
                             memset(accPtr, 0, accCount * MemoryLayout<UInt64>.stride)
-                            let sy0 = oy * step
+                            let sy0 = oy * effStep
                             if ch == 3 {
-                                let blkStrideBytes = step * 6
                                 for dy in 0..<fy {
                                     let rowPtr = srcBase.advanced(by: (sy0 + dy) * strideBytes)
                                     for ox in 0..<ow {
@@ -96,8 +122,6 @@ public extension RibbonU16Source {
                                     }
                                 }
                             } else {
-                                let pxBytes = ch * 2
-                                let blkStrideBytes = step * pxBytes
                                 for dy in 0..<fy {
                                     let rowPtr = srcBase.advanced(by: (sy0 + dy) * strideBytes)
                                     for ox in 0..<ow {
@@ -120,8 +144,8 @@ public extension RibbonU16Source {
                     }
                 }
             }
+            return out
         }
-        return out
     }
 
     /// Box-averages the ribbon so its longest dimension is at most `maxPx`.
@@ -129,8 +153,9 @@ public extension RibbonU16Source {
         guard rows > 0, cols > 0, channels > 0 else {
             return materializeU16()
         }
+        let longSide = max(rows, cols)
         let targetMax = max(1, maxPx)
-        let step = max(1, (max(rows, cols) + targetMax - 1) / targetMax)
+        let step = targetMax >= longSide ? 1 : ((longSide - 1) / targetMax + 1)
         return downsampleBoxAvg(step: step)
     }
 }

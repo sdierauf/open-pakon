@@ -18,7 +18,7 @@ public struct SceneBalanceResult {
 public enum BalanceEngine {
     public static let oemBalanceStrength: Float = 0.5
 
-    private static func histogramPercentile(_ hist: UnsafePointer<UInt32>, limit: Int, count: Int, pct: Double) -> Float {
+    public static func histogramPercentile(_ hist: UnsafePointer<UInt32>, limit: Int, count: Int, pct: Double) -> Float {
         guard count > 0, limit > 0 else { return .nan }
         let vi = Double(count - 1) * (pct / 100.0)
         let idx = Int(floor(vi))
@@ -85,16 +85,20 @@ public enum BalanceEngine {
         return g >= 0.5 ? hi - d * Float(1.0 - g) : lo + d * Float(g)
     }
 
-    public static func measureDmin(
-        rgb: ImageU16,
+    public static func measureDmin<S: RibbonU16Source>(
+        _ source: S,
         pct: Double = 99.5,
         sat: Float = 63000.0,
         nwin: Int = 12,
         winRows: Int = 1500
     ) -> [Float] {
-        let n = rgb.rows
-        guard n > 0, rgb.cols > 0, nwin > 0 else { return [1, 1, 1] }
-        let w = rgb.cols
+        let n = source.rows
+        let w = source.cols
+        guard n > 0, w > 0, source.channels == 3, nwin > 0 else { return [1, 1, 1] }
+        let (rowStrideBytes, ovRow) = w.multipliedReportingOverflow(by: 6)
+        let (needBytes, ovNeed) = n.multipliedReportingOverflow(by: rowStrideBytes)
+        guard !ovRow, !ovNeed else { return [1, 1, 1] }
+
         let satCut: Int
         if sat <= 0.0 {
             satCut = 0
@@ -105,8 +109,8 @@ public enum BalanceEngine {
         }
 
         var bands = [Float](repeating: 0, count: nwin * 3)
-        rgb.data.withUnsafeBufferPointer { srcBuf in
-            guard let src = srcBuf.baseAddress else { return }
+        source.withU16PayloadBytes { raw in
+            guard let srcBase = raw.baseAddress, raw.count >= needBytes else { return }
             bands.withUnsafeMutableBufferPointer { bandBuf in
                 guard let outBands = bandBuf.baseAddress else { return }
                 parallelRows(nwin, minChunk: 1) { bw in
@@ -122,14 +126,18 @@ public enum BalanceEngine {
                                 let p0 = b0.baseAddress!
                                 let p1 = b1.baseAddress!
                                 let p2 = b2.baseAddress!
-                                let startOff = r0 * w * 3
-                                let endOff = r1 * w * 3
-                                var p = startOff
-                                while p < endOff {
-                                    p0[Int(src[p])] &+= 1
-                                    p1[Int(src[p + 1])] &+= 1
-                                    p2[Int(src[p + 2])] &+= 1
-                                    p += 3
+                                for y in r0..<r1 {
+                                    let rowPtr = srcBase.advanced(by: y * rowStrideBytes)
+                                    var byteOff = 0
+                                    for _ in 0..<w {
+                                        let v0 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)))
+                                        let v1 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self)))
+                                        let v2 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self)))
+                                        p0[v0] &+= 1
+                                        p1[v1] &+= 1
+                                        p2[v2] &+= 1
+                                        byteOff &+= 6
+                                    }
                                 }
                                 let ptrs = (p0, p1, p2)
                                 for c in 0..<3 {
@@ -162,6 +170,16 @@ public enum BalanceEngine {
             }
             return max(Stats.median(&col), 1.0)
         }
+    }
+
+    public static func measureDmin(
+        rgb: ImageU16,
+        pct: Double = 99.5,
+        sat: Float = 63000.0,
+        nwin: Int = 12,
+        winRows: Int = 1500
+    ) -> [Float] {
+        measureDmin(rgb, pct: pct, sat: sat, nwin: nwin, winRows: winRows)
     }
 
     public static func dmin(rgb: ImageU16) -> [Float] {

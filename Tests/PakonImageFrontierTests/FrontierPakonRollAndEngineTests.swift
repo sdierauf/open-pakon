@@ -1,5 +1,7 @@
 import Foundation
+import Synchronization
 import Testing
+import PakonFoundation
 @testable import PakonImageFrontier
 import PakonImageContracts
 import PakonImageCore
@@ -1263,6 +1265,106 @@ struct FrontierEnvironmentTests {
                 let rBad = try FrontierRoll(assets: assets, frames: [frame], matrix: m, leader: leader, dutyRatio: [0.0, 2.0, 5.0])
                 let outBad = try rBad.renderExport(frameIndex: 0, orientedPart: frame, controls: c, needU8: false).0
                 #expect(outBad == outNoDuty)
+            }
+        }
+    }
+
+    @Test("SingleFlight deduplicates concurrent work and wakes waiters cleanly on thrown errors")
+    func singleFlightConcurrentDeduplicationAndErrorWakeup() throws {
+        let sf = SingleFlight<String>()
+        let cached = Mutex<[String: Int]>([:])
+        let computeCount = Atomic<Int>(0)
+        let activeCount = Atomic<Int>(0)
+        let maxConcurrent = Atomic<Int>(0)
+
+        let workerCount = 8
+        let results = Mutex<[Int]>([])
+        DispatchQueue.concurrentPerform(iterations: workerCount) { _ in
+            let value = sf.withClaim("shared-key") {
+                if let hit = cached.withLock({ $0["shared-key"] }) {
+                    return hit
+                }
+                let (_, cur) = activeCount.wrappingAdd(1, ordering: .acquiringAndReleasing)
+                while true {
+                    let prevMax = maxConcurrent.load(ordering: .relaxed)
+                    if cur <= prevMax { break }
+                    if maxConcurrent.compareExchange(expected: prevMax, desired: cur, ordering: .relaxed).exchanged {
+                        break
+                    }
+                }
+                usleep(10_000)
+                _ = computeCount.wrappingAdd(1, ordering: .relaxed)
+                cached.withLock { $0["shared-key"] = 777 }
+                _ = activeCount.wrappingSubtract(1, ordering: .acquiringAndReleasing)
+                return 777
+            }
+            results.withLock { $0.append(value) }
+        }
+
+        #expect(computeCount.load(ordering: .relaxed) == 1)
+        #expect(maxConcurrent.load(ordering: .relaxed) == 1)
+        #expect(results.withLock { $0 } == [Int](repeating: 777, count: workerCount))
+
+        // Error wakeup & retry: a failing first claimant must release the key so peers wake up and succeed.
+        struct TransientError: Error {}
+        let attempts = Atomic<Int>(0)
+        let successes = Atomic<Int>(0)
+        let failures = Atomic<Int>(0)
+        DispatchQueue.concurrentPerform(iterations: 4) { _ in
+            do {
+                let v: Int = try sf.withClaim("flaky-key") {
+                    let (prev, _) = attempts.wrappingAdd(1, ordering: .acquiringAndReleasing)
+                    if prev == 0 {
+                        usleep(5_000)
+                        throw TransientError()
+                    }
+                    return 42
+                }
+                if v == 42 {
+                    _ = successes.wrappingAdd(1, ordering: .relaxed)
+                }
+            } catch is TransientError {
+                _ = failures.wrappingAdd(1, ordering: .relaxed)
+            } catch {
+                Issue.record("Unexpected error: \(error)")
+            }
+        }
+        #expect(failures.load(ordering: .relaxed) == 1)
+        #expect(successes.load(ordering: .relaxed) == 3)
+    }
+
+    @Test("FrontierAssets.shared deduplicates concurrent loads and recovers cleanly on invalid directory")
+    func frontierAssetsSharedConcurrentAndErrorRecovery() {
+        FrontierTestHelpers.withEnv(["PAKON_FDIA_DIR": nil]) {
+            let invalidRoot = FileManager.default.temporaryDirectory
+                .appendingPathComponent("pakon-fdia-invalid-\(UUID().uuidString)")
+            let failCount = Atomic<Int>(0)
+            DispatchQueue.concurrentPerform(iterations: 6) { _ in
+                do {
+                    _ = try FrontierAssets.shared(repoRoot: invalidRoot)
+                    Issue.record("Expected FrontierAssets.shared to fail for nonexistent directory")
+                } catch {
+                    _ = failCount.wrappingAdd(1, ordering: .relaxed)
+                }
+            }
+            #expect(failCount.load(ordering: .relaxed) == 6)
+
+            // Retry after concurrent failures must also fail promptly (no stuck in-flight key)
+            #expect(throws: Error.self) {
+                _ = try FrontierAssets.shared(repoRoot: invalidRoot)
+            }
+
+            // Concurrent valid loads return the exact same cached FrontierAssets instance
+            if FrontierTestHelpers.assetsAvailable {
+                let loaded = Mutex<[ObjectIdentifier]>([])
+                DispatchQueue.concurrentPerform(iterations: 8) { _ in
+                    if let assets = try? FrontierAssets.shared(repoRoot: TestFixtures.repoRoot) {
+                        loaded.withLock { $0.append(ObjectIdentifier(assets)) }
+                    }
+                }
+                let ids = loaded.withLock { $0 }
+                #expect(ids.count == 8)
+                #expect(Set(ids).count == 1)
             }
         }
     }

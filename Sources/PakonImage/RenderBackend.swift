@@ -239,6 +239,8 @@ struct RenderContext {
     let tableCache: RenderTableCache
 }
 
+typealias RenderedFrame = (Picture16, ImageU8)
+
 /// Unified color rendering backend contract. Each conformer holds only its own
 /// non-optional engine state and inherits the shared film post-processing tail mixin.
 protocol ColorRenderBackend: AnyObject {
@@ -253,14 +255,14 @@ protocol ColorRenderBackend: AnyObject {
     var sbaState: RollSbaState? { get }
 
     func releaseKept()
-    func render(frameIndex: Int, part: ImageU16, context: RenderContext) throws -> (Picture16, ImageU8)
+    func render(frameIndex: Int, part: ImageU16, context: RenderContext) throws -> RenderedFrame
     func rpdField(frameIndex: Int, part: ImageU16, adj: Adjust?, colourLocked: Bool) -> [Float]?
     func decisionsFrom(baseField: [Float], width: Int, height: Int, adj: Adjust?) -> HqParams?
     func computePostNraBase(rgb: ImageU16) -> [UInt16]
     func computePostPfdBase(frameIndex: Int, rgb: ImageU16, colourLocked: Bool) -> [Float]
     func computePostPfdBase(frameIndex: Int, base: [UInt16], rows: Int, cols: Int, colourLocked: Bool) -> [Float]
-    func renderFromPostPfdBase(postPfd: [Float], rows: Int, cols: Int, context: RenderContext) throws -> (Picture16, ImageU8)
-    func renderFromPostNraBase(frameIndex: Int, base: [UInt16], rows: Int, cols: Int, context: RenderContext) throws -> (Picture16, ImageU8)
+    func renderFromPostPfdBase(postPfd: [Float], rows: Int, cols: Int, context: RenderContext) throws -> RenderedFrame?
+    func renderFromPostNraBase(frameIndex: Int, base: [UInt16], rows: Int, cols: Int, context: RenderContext) throws -> RenderedFrame?
 }
 
 extension ColorRenderBackend {
@@ -295,12 +297,12 @@ extension ColorRenderBackend {
         []
     }
 
-    func renderFromPostPfdBase(postPfd: [Float], rows: Int, cols: Int, context: RenderContext) throws -> (Picture16, ImageU8) {
-        (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), ImageU8(rows: 0, cols: 0, channels: 3))
+    func renderFromPostPfdBase(postPfd: [Float], rows: Int, cols: Int, context: RenderContext) throws -> RenderedFrame? {
+        nil
     }
 
-    func renderFromPostNraBase(frameIndex: Int, base: [UInt16], rows: Int, cols: Int, context: RenderContext) throws -> (Picture16, ImageU8) {
-        (.rgb(ImageU16(rows: rows, cols: cols, channels: 3)), ImageU8(rows: 0, cols: 0, channels: 3))
+    func renderFromPostNraBase(frameIndex: Int, base: [UInt16], rows: Int, cols: Int, context: RenderContext) throws -> RenderedFrame? {
+        nil
     }
 
     // MARK: - Shared Post-Processing Mixin
@@ -537,25 +539,32 @@ final class PSI24RenderBackend: ColorRenderBackend {
         )
     }
 
-    func decisionsFrom(baseField: [Float], width: Int, height: Int, adj: Adjust?) -> HqParams? {
-        if postConfig.measureInset > 0.0 {
-            let dy = Output.insetPx(height, inset: postConfig.measureInset)
-            let dx = Output.insetPx(width, inset: postConfig.measureInset)
-            if (dy > 0 || dx > 0) && height > 2 * dy && width > 2 * dx {
-                let iw = width - 2 * dx, ih = height - 2 * dy
-                var insetF = [Float](repeating: 0, count: ih * iw * 3)
-                for y in 0..<ih {
-                    let sOff = ((y + dy) * width + dx) * 3
-                    let dOff = y * iw * 3
-                    insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: baseField[sOff..<(sOff + iw * 3)])
-                }
-                return PSI24.hqDecisionsShifted(base: insetF, width: iw, height: ih, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
-            }
+    private func insetField(_ field: [Float], width: Int, height: Int) -> (field: [Float], width: Int, height: Int) {
+        guard postConfig.measureInset > 0.0 else {
+            return (field, width, height)
         }
-        return PSI24.hqDecisionsShifted(base: baseField, width: width, height: height, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
+        let dy = Output.insetPx(height, inset: postConfig.measureInset)
+        let dx = Output.insetPx(width, inset: postConfig.measureInset)
+        guard (dy > 0 || dx > 0), height > 2 * dy, width > 2 * dx else {
+            return (field, width, height)
+        }
+        let iw = width - 2 * dx
+        let ih = height - 2 * dy
+        var insetF = [Float](repeating: 0, count: ih * iw * 3)
+        for y in 0..<ih {
+            let sOff = ((y + dy) * width + dx) * 3
+            let dOff = y * iw * 3
+            insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: field[sOff..<(sOff + iw * 3)])
+        }
+        return (insetF, iw, ih)
     }
 
-    func render(frameIndex i: Int, part: ImageU16, context: RenderContext) throws -> (Picture16, ImageU8) {
+    func decisionsFrom(baseField: [Float], width: Int, height: Int, adj: Adjust?) -> HqParams? {
+        let (f, iw, ih) = insetField(baseField, width: width, height: height)
+        return PSI24.hqDecisionsShifted(base: f, width: iw, height: ih, off: adj?.offsets, gamma: .auto(cap: PSI24.gammaCap))
+    }
+
+    func render(frameIndex i: Int, part: ImageU16, context: RenderContext) throws -> RenderedFrame {
         let cleanedAdj = context.adj?.cleaned
         let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let f = rpdField(frameIndex: i, part: part, adj: preLutAdj, colourLocked: context.colourLocked) ?? []
@@ -572,28 +581,9 @@ final class PSI24RenderBackend: ColorRenderBackend {
             } else {
                 df = rpdField(frameIndex: i, part: part, adj: decisionAdj, colourLocked: context.colourLocked) ?? f
             }
-            let params: HqParams
-            if postConfig.measureInset > 0.0 {
-                let dy = Output.insetPx(h, inset: postConfig.measureInset)
-                let dx = Output.insetPx(w, inset: postConfig.measureInset)
-                if (dy > 0 || dx > 0) && h > 2 * dy && w > 2 * dx {
-                    let iw = w - 2 * dx, ih = h - 2 * dy
-                    var insetF = [Float](repeating: 0, count: ih * iw * 3)
-                    for y in 0..<ih {
-                        let sOff = ((y + dy) * w + dx) * 3
-                        let dOff = y * iw * 3
-                        insetF.replaceSubrange(dOff..<(dOff + iw * 3), with: df[sOff..<(sOff + iw * 3)])
-                    }
-                    var q = PSI24.preEbp(rpd: insetF, width: iw, height: ih)
-                    params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
-                } else {
-                    var q = PSI24.preEbp(rpd: df, width: w, height: h)
-                    params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
-                }
-            } else {
-                var q = PSI24.preEbp(rpd: df, width: w, height: h)
-                params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
-            }
+            let (insetDF, iw, ih) = insetField(df, width: w, height: h)
+            var q = PSI24.preEbp(rpd: insetDF, width: iw, height: ih)
+            let params = EBP.hqParams(&q, gamma: .auto(cap: PSI24.gammaCap))
             img = PSI24.renderHqGiven(rpd: f, width: w, height: h, params: params, opts: opts)
         }
 
@@ -729,7 +719,7 @@ final class OemRpdRenderBackend: ColorRenderBackend {
         return finishOem(out, cleanedAdj: cleanedAdj, film: context.film, needU8: context.needU8, filmISO: context.filmISO)
     }
 
-    func renderFromPostPfdBase(postPfd: [Float], rows: Int, cols: Int, context: RenderContext) throws -> (Picture16, ImageU8) {
+    func renderFromPostPfdBase(postPfd: [Float], rows: Int, cols: Int, context: RenderContext) throws -> RenderedFrame? {
         let cleanedAdj = context.adj?.cleaned
         let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let tbl = try context.tableCache.resolveOemTable(for: engine, printLut: context.printLut, adj: cleanedAdj)
@@ -745,7 +735,7 @@ final class OemRpdRenderBackend: ColorRenderBackend {
         return finishOem(out, cleanedAdj: cleanedAdj, film: context.film, needU8: context.needU8, filmISO: context.filmISO)
     }
 
-    func renderFromPostNraBase(frameIndex i: Int, base: [UInt16], rows: Int, cols: Int, context: RenderContext) throws -> (Picture16, ImageU8) {
+    func renderFromPostNraBase(frameIndex i: Int, base: [UInt16], rows: Int, cols: Int, context: RenderContext) throws -> RenderedFrame? {
         let cleanedAdj = context.adj?.cleaned
         let preLutAdj = Self.preLutAdjust(cleanedAdj)
         let tbl = try context.tableCache.resolveOemTable(for: engine, printLut: context.printLut, adj: cleanedAdj)

@@ -432,32 +432,11 @@ public final class FrontierRoll: @unchecked Sendable {
 
     // MARK: - Internal caches & InFlight lock order: Uo -> FfAndHt -> FaceRoll / ClsOff
 
-    private enum CacheKey: Hashable {
+    private enum CacheKey: Hashable, Sendable {
         case clsOff
         case faceRoll
         case ffAndHt(Bool)
         case uo(UInt8, UInt8, Bool)
-    }
-
-    private final class InFlight: @unchecked Sendable {
-        private let cond = NSCondition()
-        private var keys = Set<CacheKey>()
-
-        func withClaim<T>(_ key: CacheKey, _ body: () throws -> T) rethrows -> T {
-            cond.lock()
-            while keys.contains(key) {
-                cond.wait()
-            }
-            keys.insert(key)
-            cond.unlock()
-            defer {
-                cond.lock()
-                keys.remove(key)
-                cond.broadcast()
-                cond.unlock()
-            }
-            return try body()
-        }
     }
 
     private typealias FfAndHt = (ff: [FrontierFrameFinal], htInfos: [FrontierHtBlock.Info?])
@@ -541,7 +520,7 @@ public final class FrontierRoll: @unchecked Sendable {
     private let an0: FrontierAnalysisResult
 
     private let cache = Mutex(RollCache())
-    private let inFlight = InFlight()
+    private let inFlight = SingleFlight<CacheKey>()
 
     public var workers: Int = 1
     public var analysisWorkers: Int = 3
@@ -1582,13 +1561,16 @@ public final class FrontierRoll: @unchecked Sendable {
     }
 
     private func ribbonDensityLut() -> [[Double]] {
-        cache.withLock { c in
-            if let lut = c.densityLut {
-                return lut
-            }
-            let lut = FrontierInputCodes.densityLut(white: light.white, toLin: Self.linFromRibbon)
-            c.densityLut = lut
+        if let lut = cache.withLock({ $0.densityLut }) {
             return lut
+        }
+        let computed = FrontierInputCodes.densityLut(white: light.white, toLin: Self.linFromRibbon)
+        return cache.withLock { c in
+            if let existing = c.densityLut {
+                return existing
+            }
+            c.densityLut = computed
+            return computed
         }
     }
 

@@ -146,7 +146,7 @@ public final class MetalEngine: @unchecked Sendable {
         return h
     }
 
-    internal static func bytesEqual<T>(_ a: [T], _ b: [T]) -> Bool {
+    internal static func bytesEqual<T: BitwiseCopyable>(_ a: [T], _ b: [T]) -> Bool {
         guard a.count == b.count else { return false }
         let n = a.count * MemoryLayout<T>.stride
         guard n > 0 else { return true }
@@ -240,8 +240,10 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func makeCommandBuffer() -> MTLCommandBuffer? {
-        queue.makeCommandBuffer()
+    public func withIceSlot<R>(_ body: () throws -> R) rethrows -> R {
+        iceSemaphore.wait()
+        defer { iceSemaphore.signal() }
+        return try body()
     }
 
     public func iceSemaphoreWait() {
@@ -319,7 +321,7 @@ public final class MetalEngine: @unchecked Sendable {
         return MetalBufferLease(engine: self, buffer: buf, privateStorage: privateStorage)
     }
 
-    public func leaseSharedBuffer<T>(uploading values: [T]) -> MetalBufferLease? {
+    public func leaseSharedBuffer<T: BitwiseCopyable>(uploading values: [T]) -> MetalBufferLease? {
         let byteLen = values.count * MemoryLayout<T>.stride
         guard let lease = leaseBuffer(minLength: byteLen, privateStorage: false) else {
             return nil
@@ -351,7 +353,7 @@ public final class MetalEngine: @unchecked Sendable {
         }
     }
 
-    public func makeBuffer<T>(_ array: [T]) -> MTLBuffer? {
+    public func makeBuffer<T: BitwiseCopyable>(_ array: [T]) -> MTLBuffer? {
         guard !array.isEmpty else { return nil }
         return array.withUnsafeBytes { raw in
             device.makeBuffer(bytes: raw.baseAddress!, length: raw.count, options: .storageModeShared)
@@ -644,15 +646,28 @@ public final class MetalEngine: @unchecked Sendable {
         return (flatMat, isLinear)
     }
 
-    private struct OptionalBufferLease: ~Copyable {
-        let lease: MetalBufferLease?
-        let buffer: MTLBuffer
-        var isPresent: Bool { lease.hasLease }
+    private enum OptionalBufferLease: ~Copyable {
+        case dummy(MTLBuffer)
+        case leased(MetalBufferLease)
+
+        var buffer: MTLBuffer {
+            switch self {
+            case .dummy(let buf): buf
+            case .leased(let lease): lease.buffer
+            }
+        }
+
+        var isPresent: Bool {
+            switch self {
+            case .dummy: false
+            case .leased: true
+            }
+        }
     }
 
     private func leaseScpBuffer(_ bakedScp: [[Float]]?) -> OptionalBufferLease? {
         guard let scp = bakedScp, scp.count == 3, scp[0].count >= 4096, scp[1].count >= 4096, scp[2].count >= 4096 else {
-            return OptionalBufferLease(lease: nil, buffer: dummyBuf)
+            return .dummy(dummyBuf)
         }
         guard let lease = leaseBuffer(minLength: 3 * 4096 * 4, privateStorage: false) else { return nil }
         let dst = lease.buffer.contents().bindMemory(to: Float.self, capacity: 3 * 4096)
@@ -661,17 +676,15 @@ public final class MetalEngine: @unchecked Sendable {
                 _ = memcpy(dst.advanced(by: c * 4096), src.baseAddress!, 4096 * 4)
             }
         }
-        let buf = lease.buffer
-        return OptionalBufferLease(lease: lease, buffer: buf)
+        return .leased(lease)
     }
 
     private func leaseOptionalFloatBuffer(_ values: [Float]?, minCount: Int = 1) -> OptionalBufferLease? {
         guard let values, values.count >= minCount else {
-            return OptionalBufferLease(lease: nil, buffer: dummyBuf)
+            return .dummy(dummyBuf)
         }
         guard let lease = leaseSharedBuffer(uploading: values) else { return nil }
-        let buf = lease.buffer
-        return OptionalBufferLease(lease: lease, buffer: buf)
+        return .leased(lease)
     }
 
     private struct NraStageHandles {

@@ -21,7 +21,7 @@ public struct MetalBufferLease: ~Copyable {
 
     /// Copies all elements of `source` into this shared-storage buffer.
     @discardableResult
-    public func upload<T>(_ source: [T]) -> Int {
+    public func upload<T: BitwiseCopyable>(_ source: [T]) -> Int {
         let byteCount = source.count * MemoryLayout<T>.stride
         precondition(!privateStorage, "Cannot upload directly to a private-storage MTLBuffer")
         precondition(byteCount <= buffer.length, "Upload byte count \(byteCount) exceeds buffer length \(buffer.length)")
@@ -35,7 +35,7 @@ public struct MetalBufferLease: ~Copyable {
     }
 
     /// Copies `destination.count` elements from this shared-storage buffer into `destination`.
-    public func download<T>(into destination: inout [T]) {
+    public func download<T: BitwiseCopyable>(into destination: inout [T]) {
         let byteCount = destination.count * MemoryLayout<T>.stride
         precondition(!privateStorage, "Cannot download directly from a private-storage MTLBuffer")
         precondition(byteCount <= buffer.length, "Download byte count \(byteCount) exceeds buffer length \(buffer.length)")
@@ -48,7 +48,7 @@ public struct MetalBufferLease: ~Copyable {
     }
 
     /// Allocates an array of `count` elements populated via `memcpy` from this shared-storage buffer.
-    public func downloadArray<T>(count: Int, as _: T.Type = T.self) -> [T] {
+    public func downloadArray<T: BitwiseCopyable>(count: Int, as _: T.Type = T.self) -> [T] {
         let byteCount = count * MemoryLayout<T>.stride
         precondition(!privateStorage, "Cannot download directly from a private-storage MTLBuffer")
         precondition(byteCount <= buffer.length, "Download byte count \(byteCount) exceeds buffer length \(buffer.length)")
@@ -84,7 +84,7 @@ public extension Optional where Wrapped == MetalBufferLease {
     }
 
     /// Downloads an array from the leased shared buffer without consuming the optional lease.
-    func downloadArray<T>(count: Int, as type: T.Type = T.self) -> [T]? {
+    func downloadArray<T: BitwiseCopyable>(count: Int, as type: T.Type = T.self) -> [T]? {
         switch self {
         case .some(let lease):
             return lease.downloadArray(count: count, as: type)
@@ -151,7 +151,7 @@ internal final class MetalResourceCache<Key: Equatable, Value>: @unchecked Senda
 }
 
 /// Content-verified byte-array key (`digest` fast path + `memcmp` exact check).
-internal struct MetalBytesCacheKey<Element>: Equatable {
+internal struct MetalBytesCacheKey<Element: BitwiseCopyable>: Equatable {
     let digest: UInt64
     let storage: [Element]
 

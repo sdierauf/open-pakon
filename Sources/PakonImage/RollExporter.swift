@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Synchronization
 import PakonProto
 import PakonSidecar
 import PakonImageFrontier
@@ -105,140 +106,8 @@ public enum RollEngine {
         ImageTransform.flipVerticalU8(a)
     }
 
-    private static func histogramPercentile(_ hist: UnsafePointer<UInt32>, limit: Int, count: Int, pct: Double) -> Float {
-        guard count > 0, limit > 0 else { return .nan }
-        let vi = Double(count - 1) * (pct / 100.0)
-        let idx = Int(floor(vi))
-        let g = vi - Double(idx)
-        let needHi = idx + 1 < count
-
-        var loVal = 0
-        var hiVal = 0
-
-        if idx >= count / 2 {
-            let targetHi = needHi ? (count - (idx + 1)) : 0
-            let targetLo = count - idx
-            var acc = 0
-            var gotHi = !needHi
-            var v = limit - 1
-            while v >= 0 {
-                let c = Int(hist[v])
-                if c > 0 {
-                    acc += c
-                    if !gotHi && acc >= targetHi {
-                        hiVal = v
-                        gotHi = true
-                    }
-                    if acc >= targetLo {
-                        loVal = v
-                        if !needHi { hiVal = v }
-                        break
-                    }
-                }
-                v -= 1
-            }
-        } else {
-            let targetLo = idx + 1
-            let targetHi = needHi ? (idx + 2) : targetLo
-            var acc = 0
-            var gotLo = false
-            var v = 0
-            while v < limit {
-                let c = Int(hist[v])
-                if c > 0 {
-                    acc += c
-                    if !gotLo && acc >= targetLo {
-                        loVal = v
-                        gotLo = true
-                        if !needHi {
-                            hiVal = v
-                            break
-                        }
-                    }
-                    if gotLo && acc >= targetHi {
-                        hiVal = v
-                        break
-                    }
-                }
-                v += 1
-            }
-        }
-
-        let lo = Float(loVal)
-        let hi = Float(hiVal)
-        let d = hi - lo
-        return g >= 0.5 ? hi - d * Float(1.0 - g) : lo + d * Float(g)
-    }
-
     internal static func dmin<S: RibbonU16Source>(_ source: S) -> [Float] {
-        let n = source.rows, w = source.cols
-        guard n > 0, w > 0, source.channels == 3 else { return [1, 1, 1] }
-        let nwin = 12
-        let winRows = 1500
-        let satCut = 63000
-        let pct = 99.5
-        let rowStrideBytes = w * 6
-
-        var bands = [Float](repeating: 0, count: nwin * 3)
-        source.withU16PayloadBytes { raw in
-            guard let srcBase = raw.baseAddress, raw.count >= n * rowStrideBytes else { return }
-            bands.withUnsafeMutableBufferPointer { bandBuf in
-                guard let outBands = bandBuf.baseAddress else { return }
-                parallelRows(nwin, minChunk: 1) { bw in
-                    let r0 = min(n - 1, Int((Double(bw) + 0.5) / Double(nwin) * Double(n)))
-                    let r1 = min(n, r0 + winRows)
-                    let total = (r1 - r0) * w
-                    var h0 = [UInt32](repeating: 0, count: 65536)
-                    var h1 = [UInt32](repeating: 0, count: 65536)
-                    var h2 = [UInt32](repeating: 0, count: 65536)
-                    h0.withUnsafeMutableBufferPointer { b0 in
-                        h1.withUnsafeMutableBufferPointer { b1 in
-                            h2.withUnsafeMutableBufferPointer { b2 in
-                                let p0 = b0.baseAddress!
-                                let p1 = b1.baseAddress!
-                                let p2 = b2.baseAddress!
-                                for y in r0..<r1 {
-                                    let rowPtr = srcBase.advanced(by: y * rowStrideBytes)
-                                    var byteOff = 0
-                                    for _ in 0..<w {
-                                        let v0 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self)))
-                                        let v1 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self)))
-                                        let v2 = Int(UInt16(littleEndian: rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self)))
-                                        p0[v0] &+= 1
-                                        p1[v1] &+= 1
-                                        p2[v2] &+= 1
-                                        byteOff &+= 6
-                                    }
-                                }
-                                let ptrs = (p0, p1, p2)
-                                for c in 0..<3 {
-                                    let hp = c == 0 ? ptrs.0 : (c == 1 ? ptrs.1 : ptrs.2)
-                                    var above = 0
-                                    var v = satCut
-                                    while v < 65536 {
-                                        above += Int(hp[v])
-                                        v += 1
-                                    }
-                                    let belowCount = total - above
-                                    if belowCount > 0 {
-                                        outBands[bw * 3 + c] = histogramPercentile(hp, limit: satCut, count: belowCount, pct: pct)
-                                    } else {
-                                        outBands[bw * 3 + c] = histogramPercentile(hp, limit: 65536, count: total, pct: pct)
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        return (0..<3).map { c in
-            var col = [Float](unsafeUninitializedCapacity: nwin) { buf, initializedCount in
-                for bw in 0..<nwin { buf[bw] = bands[bw * 3 + c] }
-                initializedCount = nwin
-            }
-            return max(Stats.median(&col), 1.0)
-        }
+        BalanceEngine.measureDmin(source)
     }
 
     internal static func dmin(mapped: NpyArray) -> [Float] {
@@ -433,11 +302,10 @@ public enum RollEngine {
         return Output.toU8(.rgb(small))
     }
 
-    private final class PrescanWriteTask {
+    private final class PrescanWriteTask: @unchecked Sendable {
         private let group = DispatchGroup()
-        private let lock = NSLock()
-        private var error: Error?
-        private var waited = false
+        private let errorState = Mutex<Error?>(nil)
+        private let waitedState = Mutex<Bool>(false)
 
         func run(_ work: @escaping () throws -> Void) {
             group.enter()
@@ -446,25 +314,29 @@ public enum RollEngine {
                 do {
                     try work()
                 } catch {
-                    self.lock.lock()
-                    if self.error == nil { self.error = error }
-                    self.lock.unlock()
+                    self.errorState.withLock { err in
+                        if err == nil { err = error }
+                    }
                 }
             }
         }
 
         func waitIgnoringError() {
-            guard !waited else { return }
-            waited = true
-            group.wait()
+            let shouldWait = waitedState.withLock { waited -> Bool in
+                guard !waited else { return false }
+                waited = true
+                return true
+            }
+            if shouldWait {
+                group.wait()
+            }
         }
 
         func waitAndThrow() throws {
             waitIgnoringError()
-            lock.lock()
-            let err = error
-            lock.unlock()
-            if let err { throw err }
+            if let err = errorState.withLock({ $0 }) {
+                throw err
+            }
         }
     }
 
@@ -845,9 +717,9 @@ public enum RollEngine {
                             }
                         }
                         return [
-                            Double(histogramPercentile(p0, limit: 65536, count: total, pct: 99.9)),
-                            Double(histogramPercentile(p1, limit: 65536, count: total, pct: 99.9)),
-                            Double(histogramPercentile(p2, limit: 65536, count: total, pct: 99.9))
+                            Double(BalanceEngine.histogramPercentile(p0, limit: 65536, count: total, pct: 99.9)),
+                            Double(BalanceEngine.histogramPercentile(p1, limit: 65536, count: total, pct: 99.9)),
+                            Double(BalanceEngine.histogramPercentile(p2, limit: 65536, count: total, pct: 99.9))
                         ]
                     }
                 }

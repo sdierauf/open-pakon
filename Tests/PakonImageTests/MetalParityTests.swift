@@ -542,4 +542,106 @@ struct MetalParityTests {
         #expect(maxUnmaskedDiff == 0, "Expected bit-exact F32 unmasked parity, got \(maxUnmaskedDiff)")
         #expect(maxMaskedDiff <= 2.0, "Expected strict F32 masked parity on wide scratch, got \(maxMaskedDiff)")
     }
+
+    @Test("MetalBufferLease RAII returns pooled buffers on normal/early exit and supports Optional borrowing helpers")
+    func metalBufferLeaseRaiiAndOptionalBorrowing() throws {
+        let metal = try #require(MetalEngine.shared)
+        let testLen = 3 * 1024 * 1024
+
+        // 1. Normal scope exit returns shared buffer to pool for immediate reuse
+        var leasedId: ObjectIdentifier?
+        do {
+            guard let lease = metal.leaseBuffer(minLength: testLen, privateStorage: false) else {
+                Issue.record("Failed to lease shared buffer")
+                return
+            }
+            leasedId = ObjectIdentifier(lease.buffer)
+            let payload: [UInt16] = [11, 22, 33, 44, 65535]
+            let uploadedBytes = lease.upload(payload)
+            #expect(uploadedBytes == payload.count * MemoryLayout<UInt16>.stride)
+            var downloaded = [UInt16](repeating: 0, count: payload.count)
+            lease.download(into: &downloaded)
+            #expect(downloaded == payload)
+            #expect(lease.downloadArray(count: payload.count, as: UInt16.self) == payload)
+        }
+        guard let reacquired = metal.leaseBuffer(minLength: testLen, privateStorage: false) else {
+            Issue.record("Failed to reacquire shared buffer")
+            return
+        }
+        #expect(ObjectIdentifier(reacquired.buffer) == leasedId)
+        _ = consume reacquired
+
+        // 2. Early exit via thrown error still returns private buffer to pool via deinit
+        struct EarlyExitError: Error {}
+        var privId: ObjectIdentifier?
+        do {
+            guard let privLease = metal.leaseBuffer(minLength: testLen, privateStorage: true) else {
+                Issue.record("Failed to lease private buffer")
+                return
+            }
+            privId = ObjectIdentifier(privLease.buffer)
+            throw EarlyExitError()
+        } catch is EarlyExitError {
+            // Expected early exit
+        }
+        guard let reacquiredPriv = metal.leaseBuffer(minLength: testLen, privateStorage: true) else {
+            Issue.record("Failed to reacquire private buffer")
+            return
+        }
+        #expect(ObjectIdentifier(reacquiredPriv.buffer) == privId)
+        _ = consume reacquiredPriv
+
+        // 3. Optional<MetalBufferLease> borrowing helpers (.none and .some)
+        let emptyOpt: MetalBufferLease? = nil
+        let emptyHasLease = emptyOpt.hasLease
+        let emptyBuf = emptyOpt.borrowedBuffer
+        let emptyDownload: [Float]? = emptyOpt.downloadArray(count: 4, as: Float.self)
+        #expect(!emptyHasLease)
+        #expect(emptyBuf == nil)
+        #expect(emptyDownload == nil)
+
+        var optId: ObjectIdentifier?
+        let optFloatCount = 1_250_000 // ~5 MB, above other tests' scratch sizes so pool reuse is deterministic
+        do {
+            var sample = [Float](repeating: 0, count: optFloatCount)
+            sample[0] = 1.25
+            sample[1] = -2.5
+            sample[2] = 3.75
+            sample[3] = 42.0
+            sample[optFloatCount - 1] = 99.5
+            let optLease: MetalBufferLease? = metal.leaseSharedBuffer(uploading: sample)
+            let optHasLease = optLease.hasLease
+            #expect(optHasLease)
+            let optBorrowedBuf = optLease.borrowedBuffer
+            let borrowed = try #require(optBorrowedBuf)
+            optId = ObjectIdentifier(borrowed)
+            // Borrowing helpers must not consume optLease
+            let stillHasLease = optLease.hasLease
+            #expect(stillHasLease)
+            let readBack: [Float]? = optLease.downloadArray(count: sample.count, as: Float.self)
+            #expect(readBack?.count == optFloatCount)
+            #expect(readBack?[0] == 1.25 && readBack?[1] == -2.5 && readBack?[2] == 3.75 && readBack?[3] == 42.0)
+            #expect(readBack?[optFloatCount - 1] == 99.5)
+            let borrowedAgain = optLease.borrowedBuffer
+            #expect(borrowedAgain === borrowed)
+        }
+        // After scope exit, the leased buffer is back in the shared pool
+        if let id = optId {
+            guard let reused = metal.leaseBuffer(minLength: optFloatCount * MemoryLayout<Float>.stride, privateStorage: false) else {
+                Issue.record("Failed to reacquire optional shared buffer")
+                return
+            }
+            #expect(ObjectIdentifier(reused.buffer) == id)
+            _ = consume reused
+        }
+
+        // 4. withIceSlot releases semaphore cleanly on thrown errors (would deadlock on 3rd call if leaked)
+        for _ in 0..<4 {
+            #expect(throws: EarlyExitError.self) {
+                try metal.withIceSlot {
+                    throw EarlyExitError()
+                }
+            }
+        }
+    }
 }

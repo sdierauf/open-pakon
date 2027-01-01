@@ -4180,5 +4180,84 @@ struct ImageTests {
             #expect(psi3R.backend is OemRpdRenderBackend)
             #expect(psi3R.usesPostPfdFastPath && !psi3R.usesPreOrientedInput && !psi3R.supportsPsi24Decisions)
         }
+
+        // 5. Non-supporting backends throw cleanly instead of returning silent all-zero images
+        #expect(throws: PakonImageError.self) {
+            _ = try slideR.renderFromPostPfdBase(postPfd: [Float](repeating: 1500, count: 4 * 4 * 3), rows: 4, cols: 4, adj: nil, film: .slide)
+        }
+        #expect(throws: PakonImageError.self) {
+            _ = try fallbackR.renderFromPostNraBase(frameIndex: 0, base: [UInt16](repeating: 1500, count: 4 * 4 * 3), rows: 4, cols: 4, adj: nil, film: .c41)
+        }
+
+        // 6. Atomic snapshotSettings() and explicit colourLocked override ignore live mutation
+        psi24R.setColourLock(false)
+        psi24R.setFilmISO(400)
+        psi24R.setPrintLut(.kodak)
+        let snap = psi24R.snapshotSettings()
+        #expect(snap.colourLocked == false)
+        #expect(snap.filmISO == 400)
+        #expect(snap.printLut == .kodak)
+
+        let fieldUnlocked = try #require(psi24R.field(frameIndex: 0, part: cropImg, adj: nil, colourLocked: .explicit(false)))
+        psi24R.setColourLock(true)
+        let fieldWithExplicitOverride = try #require(psi24R.field(frameIndex: 0, part: cropImg, adj: nil, colourLocked: .explicit(false)))
+        #expect(fieldWithExplicitOverride == fieldUnlocked)
+    }
+
+    @Test("RibbonU16Source rejects short/overflowing payloads safely and handles downsampleBoxAvg(step: Int.max)")
+    func ribbonU16SourceShortPayloadAndStepOverflowSafety() {
+        struct SyntheticRibbonSource: RibbonU16Source {
+            let rows: Int
+            let cols: Int
+            let channels: Int
+            let bytes: [UInt8]
+
+            func withU16PayloadBytes<R>(_ body: (UnsafeRawBufferPointer) throws -> R) rethrows -> R {
+                try bytes.withUnsafeBytes(body)
+            }
+        }
+
+        // Short payload must return an empty image (never allocate/return uninitialized data)
+        let shortSrc = SyntheticRibbonSource(rows: 8, cols: 8, channels: 3, bytes: [UInt8](repeating: 0xAA, count: 12))
+        let matShort = shortSrc.materializeU16()
+        #expect(matShort.rows == 0 && matShort.cols == 0 && matShort.channels == 3 && matShort.data.isEmpty)
+        let dsShort = shortSrc.downsampleBoxAvg(step: 2)
+        #expect(dsShort.rows == 0 && dsShort.cols == 0 && dsShort.channels == 3 && dsShort.data.isEmpty)
+
+        // Overflowing dimensions must fail safely without integer overflow traps
+        let overflowSrc = SyntheticRibbonSource(rows: Int.max / 2, cols: 16, channels: 3, bytes: [0, 0])
+        let matOverflow = overflowSrc.materializeU16()
+        #expect(matOverflow.rows == 0 && matOverflow.cols == 0 && matOverflow.data.isEmpty)
+        let dsOverflow = overflowSrc.downsampleBoxAvg(step: 2)
+        #expect(dsOverflow.rows == 0 && dsOverflow.cols == 0 && dsOverflow.data.isEmpty)
+
+        // Valid image with step == Int.max must clamp safely and compute exact full-image box average
+        let h = 4, w = 6, ch = 3
+        var img = ImageU16(rows: h, cols: w, channels: ch)
+        var sums: [UInt64] = [0, 0, 0]
+        for y in 0..<h {
+            for x in 0..<w {
+                let r = UInt16(1000 + y * 500 + x * 100)
+                let g = UInt16(2000 + y * 300 + x * 200)
+                let b = UInt16(3000 + y * 100 + x * 400)
+                img[y, x, 0] = r
+                img[y, x, 1] = g
+                img[y, x, 2] = b
+                sums[0] += UInt64(r)
+                sums[1] += UInt64(g)
+                sums[2] += UInt64(b)
+            }
+        }
+        let area = UInt64(h * w)
+        let dsMax = img.downsampleBoxAvg(step: Int.max)
+        #expect(dsMax.rows == 1 && dsMax.cols == 1 && dsMax.channels == 3)
+        for c in 0..<3 {
+            let expected = UInt16((sums[c] + area / 2) / area)
+            #expect(dsMax[0, 0, c] == expected)
+        }
+
+        // shrinkBoxAvg(maxPx: Int.max) must not overflow ceiling division
+        let shrunkMax = img.shrinkBoxAvg(maxPx: Int.max)
+        #expect(shrunkMax == img)
     }
 }
