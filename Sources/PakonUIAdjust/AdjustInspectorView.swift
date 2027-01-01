@@ -89,7 +89,7 @@ extension AdjustView {
                     compactInspectorCard("Adjustments") {
                         VStack(alignment: .leading, spacing: 2) {
                             let isFrontier = (roll.engine == .frontier)
-                            let activeZone = isFrontier ? .global : local.colorZone
+                            let activeZone = local.colorZone
                             let zoneFields = activeZone.fields
                             let isZoneScoped = activeZone != .global
                             VStack(alignment: .leading, spacing: 3) {
@@ -98,12 +98,10 @@ extension AdjustView {
                                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                                         .tracking(0.7)
                                         .foregroundColor(palette.muted)
-                                    if !isFrontier {
-                                        Text("(\(AppShortcuts.cycleColorZone))")
-                                            .font(.system(size: 8.5, weight: .medium, design: .monospaced))
-                                            .foregroundColor(palette.muted)
-                                            .help("Cycle Color Balance zone (\(AppShortcuts.cycleColorZone) / ⇧\(AppShortcuts.cycleColorZone))")
-                                    }
+                                    Text("(\(AppShortcuts.cycleColorZone))")
+                                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                        .foregroundColor(palette.muted)
+                                        .help("Cycle Color Balance zone (\(AppShortcuts.cycleColorZone) / ⇧\(AppShortcuts.cycleColorZone))")
                                     Spacer(minLength: 4)
                                     if isZoneScoped {
                                         Text(activeZone.displayName.uppercased())
@@ -133,44 +131,42 @@ extension AdjustView {
                                     }
                                 }
 
-                                if !isFrontier {
-                                    HStack(spacing: 3) {
-                                        ForEach(ColorBalanceZone.allCases) { zone in
-                                            let isSelected = activeZone == zone
-                                            let hasActive = roll.selectionHasActiveColor(in: zone)
-                                            Button {
-                                                local.colorZone = zone
-                                                canvasFocused = true
-                                            } label: {
-                                                HStack(spacing: 3) {
-                                                    Text(zone.displayName)
-                                                        .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
-                                                        .foregroundColor(isSelected ? palette.accentInk : palette.ink)
-                                                        .lineLimit(1)
-                                                    if hasActive {
-                                                        Circle()
-                                                            .fill(isSelected ? palette.accentInk : palette.accent)
-                                                            .frame(width: 5, height: 5)
-                                                    }
+                                HStack(spacing: 3) {
+                                    ForEach(ColorBalanceZone.allCases) { zone in
+                                        let isSelected = activeZone == zone
+                                        let hasActive = roll.selectionHasActiveColor(in: zone)
+                                        Button {
+                                            local.colorZone = zone
+                                            canvasFocused = true
+                                        } label: {
+                                            HStack(spacing: 3) {
+                                                Text(zone.displayName)
+                                                    .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
+                                                    .foregroundColor(isSelected ? palette.accentInk : palette.ink)
+                                                    .lineLimit(1)
+                                                if hasActive {
+                                                    Circle()
+                                                        .fill(isSelected ? palette.accentInk : palette.accent)
+                                                        .frame(width: 5, height: 5)
                                                 }
-                                                .frame(maxWidth: .infinity)
-                                                .padding(.horizontal, 2)
-                                                .padding(.vertical, 2.5)
-                                                .background(isSelected ? palette.accent : palette.surface)
-                                                .overlay(
-                                                    RoundedRectangle(cornerRadius: 2.5)
-                                                        .stroke(isSelected ? palette.border : palette.tab, lineWidth: isSelected ? 1.5 : 1)
-                                                )
-                                                .contentShape(Rectangle())
                                             }
-                                            .buttonStyle(.plain)
-                                            .accessibilityAddTraits(isSelected ? .isSelected : [])
-                                            .transaction { $0.animation = nil }
-                                            .help("Edit \(zone.displayName) color balance")
+                                            .frame(maxWidth: .infinity)
+                                            .padding(.horizontal, 2)
+                                            .padding(.vertical, 2.5)
+                                            .background(isSelected ? palette.accent : palette.surface)
+                                            .overlay(
+                                                RoundedRectangle(cornerRadius: 2.5)
+                                                    .stroke(isSelected ? palette.border : palette.tab, lineWidth: isSelected ? 1.5 : 1)
+                                            )
+                                            .contentShape(Rectangle())
                                         }
+                                        .buttonStyle(.plain)
+                                        .accessibilityAddTraits(isSelected ? .isSelected : [])
+                                        .transaction { $0.animation = nil }
+                                        .help("Edit \(zone.displayName) color balance")
                                     }
-                                    .padding(.bottom, 1)
                                 }
+                                .padding(.bottom, 1)
 
                                 bipolarFieldSlider(
                                     title: "CYAN – RED",
@@ -249,6 +245,55 @@ extension AdjustView {
                                     step: 0.5,
                                     scaleToInternal: 2,
                                     nudgeInternalDelta: 2,
+                                    isBipolar: true,
+                                    tint: palette.ink,
+                                    negativeTint: palette.muted
+                                )
+
+                                HStack(spacing: 6) {
+                                    Text("PRO-DI GRADATION")
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .tracking(0.7)
+                                        .foregroundColor(palette.muted)
+                                    Rectangle()
+                                        .fill(palette.tab.opacity(0.65))
+                                        .frame(height: 1)
+                                }
+                                .padding(.top, 5)
+                                .padding(.bottom, 1)
+
+                                bipolarFieldSlider(
+                                    title: "HIGHLIGHT SLOPE",
+                                    shortcut: nil,
+                                    field: .frontierHighlightSlope,
+                                    range: -10...10,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 5,
+                                    isBipolar: true,
+                                    tint: palette.ink,
+                                    negativeTint: palette.muted
+                                )
+                                bipolarFieldSlider(
+                                    title: "MIDTONE SLOPE",
+                                    shortcut: nil,
+                                    field: .frontierMidtoneSlope,
+                                    range: -10...10,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 5,
+                                    isBipolar: true,
+                                    tint: palette.ink,
+                                    negativeTint: palette.muted
+                                )
+                                bipolarFieldSlider(
+                                    title: "SHADOW SLOPE",
+                                    shortcut: nil,
+                                    field: .frontierShadowSlope,
+                                    range: -10...10,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 5,
                                     isBipolar: true,
                                     tint: palette.ink,
                                     negativeTint: palette.muted
@@ -632,6 +677,38 @@ extension AdjustView {
                 }
 
                 if roll.engine == .frontier && roll.film == .c41 {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("FRONTIER LOOK")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.muted)
+
+                        Menu {
+                            ForEach(FrontierLook.allCases, id: \.self) { look in
+                                Button {
+                                    defer { canvasFocused = true }
+                                    guard roll.frontierSettings.look != look else { return }
+                                    var next = roll.frontierSettings
+                                    next.look = look
+                                    roll.setFrontierSettings(next)
+                                } label: {
+                                    HStack {
+                                        Text(look.displayName)
+                                        if roll.frontierSettings.look == look {
+                                            Image(systemName: "checkmark")
+                                        }
+                                    }
+                                }
+                            }
+                        } label: {
+                            rollDropdownTrigger(roll.frontierSettings.look.displayName, disabled: false)
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .accessibilityLabel("Frontier Look")
+                        .accessibilityValue(roll.frontierSettings.look.displayName)
+                        .help("\(roll.frontierSettings.look.displayName) — \(roll.frontierSettings.look.about)")
+                    }
+
                     HStack(spacing: 6) {
                         Text("FACE DETECTOR")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))

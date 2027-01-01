@@ -25,24 +25,66 @@ public enum FrontierUnderOverLevel: String, Codable, CaseIterable, Sendable, Has
     }
 }
 
+public enum FrontierLook: String, Codable, CaseIterable, Sendable, Hashable {
+    case standard
+    case soft
+    case hard
+    case portrait
+    case vivid
+    case highKey
+    case lowKey
+
+    public var displayName: String {
+        switch self {
+        case .standard: return "Standard"
+        case .soft: return "Soft"
+        case .hard: return "Hard"
+        case .portrait: return "Portrait"
+        case .vivid: return "Vivid"
+        case .highKey: return "High-Key"
+        case .lowKey: return "Low-Key"
+        }
+    }
+
+    public var about: String {
+        switch self {
+        case .standard: return "Default Fuji Frontier C-41 rendering."
+        case .soft: return "Gentler shadow, midtone, and highlight slopes via Fuji Pro-DI gradation."
+        case .hard: return "Steeper Pro-DI S-curve contrast across shadows, midtones, and highlights."
+        case .portrait: return "Softer highlights, smooth skin-friendly midtone slope, and gentle highlight protection."
+        case .vivid: return "Punchy Frontier pop with richer chroma, deeper shadows, and crisp midtones."
+        case .highKey: return "Open lifted shadows, bright airy midtones, and gentle highlight roll-off."
+        case .lowKey: return "Deeper shadows, richer blacks, and restrained highlights."
+        }
+    }
+}
+
 public struct FrontierRollSettings: Codable, Equatable, Hashable, Sendable {
     public var faceDetector: Bool
     public var underOver: FrontierUnderOverLevel
+    public var look: FrontierLook
 
-    public init(faceDetector: Bool = true, underOver: FrontierUnderOverLevel = .normal) {
+    public init(
+        faceDetector: Bool = true,
+        underOver: FrontierUnderOverLevel = .normal,
+        look: FrontierLook = .standard
+    ) {
         self.faceDetector = faceDetector
         self.underOver = underOver
+        self.look = look
     }
 
     private enum CodingKeys: String, CodingKey {
         case faceDetector
         case underOver
+        case look
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.faceDetector = (try? c.decodeIfPresent(Bool.self, forKey: .faceDetector)) ?? true
         self.underOver = (try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .underOver)) ?? .normal
+        self.look = (try? c.decodeIfPresent(FrontierLook.self, forKey: .look)) ?? .standard
     }
 }
 
@@ -113,6 +155,7 @@ public struct Adjust: Codable, Hashable, Sendable {
     public static let saturationRange: ClosedRange<Int32> = -10...10
     public static let frontierSaturationRange: ClosedRange<Int32> = -10...10
     public static let frontierHyperToneRange: ClosedRange<Int32> = -50...50
+    public static let frontierSlopeRange: ClosedRange<Int32> = -100...100
 
     public var red: Int32
     public var green: Int32
@@ -136,6 +179,9 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var shadowToe: ShadowToe?
     public var frontierHighlights: Int32
     public var frontierShadows: Int32
+    public var frontierShadowSlope: Int32
+    public var frontierMidtoneSlope: Int32
+    public var frontierHighlightSlope: Int32
 
     public init(
         red: Int32 = 0,
@@ -159,7 +205,10 @@ public struct Adjust: Codable, Hashable, Sendable {
         shadowBlue: Int32 = 0,
         shadowToe: ShadowToe? = nil,
         frontierHighlights: Int32 = 0,
-        frontierShadows: Int32 = 0
+        frontierShadows: Int32 = 0,
+        frontierShadowSlope: Int32 = 0,
+        frontierMidtoneSlope: Int32 = 0,
+        frontierHighlightSlope: Int32 = 0
     ) {
         self.red = red
         self.green = green
@@ -183,6 +232,9 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.shadowToe = shadowToe
         self.frontierHighlights = frontierHighlights
         self.frontierShadows = frontierShadows
+        self.frontierShadowSlope = frontierShadowSlope
+        self.frontierMidtoneSlope = frontierMidtoneSlope
+        self.frontierHighlightSlope = frontierHighlightSlope
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -192,6 +244,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         case shadowRed, shadowGreen, shadowBlue
         case shadowToe
         case frontierHighlights, frontierShadows
+        case frontierShadowSlope, frontierMidtoneSlope, frontierHighlightSlope
     }
 
     public init(from decoder: Decoder) throws {
@@ -218,11 +271,15 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.shadowToe = try? c.decodeIfPresent(ShadowToe.self, forKey: .shadowToe)
         self.frontierHighlights = (try? c.decodeIfPresent(Int32.self, forKey: .frontierHighlights)) ?? 0
         self.frontierShadows = (try? c.decodeIfPresent(Int32.self, forKey: .frontierShadows)) ?? 0
+        self.frontierShadowSlope = (try? c.decodeIfPresent(Int32.self, forKey: .frontierShadowSlope)) ?? 0
+        self.frontierMidtoneSlope = (try? c.decodeIfPresent(Int32.self, forKey: .frontierMidtoneSlope)) ?? 0
+        self.frontierHighlightSlope = (try? c.decodeIfPresent(Int32.self, forKey: .frontierHighlightSlope)) ?? 0
     }
 
     public var cleaned: Adjust? {
         func c(_ v: Int32) -> Int32 { min(max(v, -1000), 1000) }
         func ht(_ v: Int32) -> Int32 { min(max(v, Self.frontierHyperToneRange.lowerBound), Self.frontierHyperToneRange.upperBound) }
+        func sl(_ v: Int32) -> Int32 { min(max(v, Self.frontierSlopeRange.lowerBound), Self.frontierSlopeRange.upperBound) }
         let a = Adjust(
             red: c(red),
             green: c(green),
@@ -252,7 +309,10 @@ public struct Adjust: Codable, Hashable, Sendable {
                 return cleaned.lift > 0 && cleaned.ceiling > cleaned.floor ? cleaned : nil
             },
             frontierHighlights: ht(frontierHighlights),
-            frontierShadows: ht(frontierShadows)
+            frontierShadows: ht(frontierShadows),
+            frontierShadowSlope: sl(frontierShadowSlope),
+            frontierMidtoneSlope: sl(frontierMidtoneSlope),
+            frontierHighlightSlope: sl(frontierHighlightSlope)
         )
         return a == Adjust() ? nil : a
     }

@@ -222,6 +222,12 @@ struct FrontierUITests {
         #expect(inspectorSrc.contains("(1, \"Low\", 67)"))
         #expect(inspectorSrc.contains("(2, \"Med\", 133)"))
         #expect(inspectorSrc.contains("(3, \"High\", 200)"))
+        #expect(inspectorSrc.contains("FRONTIER LOOK"))
+        #expect(inspectorSrc.contains("FrontierLook.allCases"))
+        #expect(inspectorSrc.contains("PRO-DI GRADATION"))
+        #expect(inspectorSrc.contains("field: .frontierHighlightSlope"))
+        #expect(inspectorSrc.contains("field: .frontierMidtoneSlope"))
+        #expect(inspectorSrc.contains("field: .frontierShadowSlope"))
         #expect(inspectorSrc.contains("if isMixed {\n                    Text(\"Mixed\")"))
         #expect(inspectorSrc.contains("range: -10...10"))
         #expect(!inspectorSrc.contains("Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled."))
@@ -230,7 +236,7 @@ struct FrontierUITests {
         #expect(inspectorSrc.contains("roll.switchColorEngine(to: kind)"))
     }
 
-    @Test("AdjustShortcut saturation clamping, Tab colorZone lock, and activeLoupeKey on Frontier")
+    @Test("AdjustShortcut saturation clamping, Tab colorZone cycling, and activeLoupeKey on Frontier")
     func frontierShortcutsTabLockAndLoupeKey() throws {
         // 1. AdjustShortcut.applyKey clamps saturation to -10...10 on Frontier
         var edit = FrameEdit()
@@ -243,11 +249,11 @@ struct FrontierUITests {
         }
         #expect(edit.adjust.saturation == -10)
 
-        // 2. Behavioral Tab colorZone lock & AdjustView source contract
+        // 2. Behavioral Tab colorZone cycling on Frontier (Pro-DI Highlights/Shadows) & AdjustView source contract
         let (tabRoot, tabApp) = try makeFrontierApp(film: .c41, engine: .frontier, frameCount: 1)
         defer { try? FileManager.default.removeItem(at: tabRoot) }
         let local = AdjustLocalState()
-        local.colorZone = .highlights
+        local.colorZone = .global
         let adjustView = AdjustView(app: tabApp)
         let tabEvent = try #require(NSEvent.keyEvent(
             with: .keyDown,
@@ -261,10 +267,9 @@ struct FrontierUITests {
             isARepeat: false,
             keyCode: 48
         ))
-        // If a key+main window is active, exercise handleKeyDownEvent directly
         if NSApp.keyWindow?.isMainWindow == true {
             _ = adjustView.handleKeyDownEvent(tabEvent, app: tabApp, roll: tabApp.roll, autoGrade: tabApp.roll.autoGrade, local: local)
-            #expect(local.colorZone == .global)
+            #expect(local.colorZone == .highlights)
         }
 
         let adjustSrc = try String(
@@ -272,12 +277,15 @@ struct FrontierUITests {
             encoding: .utf8
         )
         #expect(adjustSrc.contains("case 48:"))
-        #expect(adjustSrc.contains("if roll.engine == .frontier {\n                local.colorZone = .global\n                return nil\n            }"))
-        #expect(adjustSrc.contains("if newEngine == .frontier && local.colorZone != .global {\n                    local.colorZone = .global\n                }"))
+        #expect(!adjustSrc.contains("if roll.engine == .frontier {\n                local.colorZone = .global"))
         #expect(adjustSrc.contains("roll.frontierSettings.faceDetector"))
         #expect(adjustSrc.contains("roll.frontierSettings.underOver.rawValue"))
+        #expect(adjustSrc.contains("roll.frontierSettings.look.rawValue"))
         #expect(adjustSrc.contains("edit.adjust.frontierHighlights"))
         #expect(adjustSrc.contains("edit.adjust.frontierShadows"))
+        #expect(adjustSrc.contains("edit.adjust.frontierShadowSlope"))
+        #expect(adjustSrc.contains("edit.adjust.frontierMidtoneSlope"))
+        #expect(adjustSrc.contains("edit.adjust.frontierHighlightSlope"))
 
         // 3. RollManager frontierSettings + Frontier sliders mutate export signature and field states
         let (root, app) = try makeFrontierApp(film: .c41, engine: .frontier, frameCount: 2)
@@ -291,9 +299,12 @@ struct FrontierUITests {
         roll.applyEditToSelection { $0.adjust.frontierShadows = -5 }
         let sig2 = roll.currentExportSignature()
         #expect(sig2 != sig1)
-        roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underOver: .strong))
+        roll.applyEditToSelection { $0.adjust.frontierMidtoneSlope = 20 }
+        let sig2b = roll.currentExportSignature()
+        #expect(sig2b != sig2)
+        roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underOver: .strong, look: .portrait))
         let sig3 = roll.currentExportSignature()
-        #expect(sig3 != sig2)
+        #expect(sig3 != sig2b)
 
         if case .uniform(let hiVal) = roll.selectionFieldState(for: .frontierHighlights) {
             #expect(hiVal == 3)

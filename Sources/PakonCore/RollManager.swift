@@ -100,6 +100,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public var autoOrientedFrames: [Bool]?
     public var frontierFaceDetector: Bool?
     public var frontierUnderOver: String?
+    public var frontierLook: String?
 
     public init(
         colorEngine: String = ColorEngineKind.psi3.rawValue,
@@ -109,7 +110,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         frames: [FrameEdit] = [],
         autoOrientedFrames: [Bool]? = nil,
         frontierFaceDetector: Bool? = nil,
-        frontierUnderOver: String? = nil
+        frontierUnderOver: String? = nil,
+        frontierLook: String? = nil
     ) {
         self.colorEngine = colorEngine
         self.printLut = printLut
@@ -119,6 +121,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.autoOrientedFrames = autoOrientedFrames
         self.frontierFaceDetector = frontierFaceDetector
         self.frontierUnderOver = frontierUnderOver
+        self.frontierLook = frontierLook
     }
 
     public init(from decoder: Decoder) throws {
@@ -129,6 +132,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.dxIsoOverride = (try? c.decodeIfPresent(String.self, forKey: .dxIsoOverride)) ?? nil
         self.frontierFaceDetector = try? c.decodeIfPresent(Bool.self, forKey: .frontierFaceDetector)
         self.frontierUnderOver = try? c.decodeIfPresent(String.self, forKey: .frontierUnderOver)
+        self.frontierLook = try? c.decodeIfPresent(String.self, forKey: .frontierLook)
         if c.contains(.frames), (try? c.decodeNil(forKey: .frames)) != true {
             if var arr = try? c.nestedUnkeyedContainer(forKey: .frames) {
                 var decodedFrames: [FrameEdit] = []
@@ -277,6 +281,9 @@ public enum AdjustField: String, CaseIterable, Sendable {
     case sharpness
     case frontierHighlights
     case frontierShadows
+    case frontierShadowSlope
+    case frontierMidtoneSlope
+    case frontierHighlightSlope
 }
 
 public enum ColorBalanceZone: String, CaseIterable, Identifiable, Sendable {
@@ -928,7 +935,8 @@ public final class RollManager: ObservableObject {
             frames: frameEdits,
             autoOrientedFrames: autoOrientedFlags,
             frontierFaceDetector: frontierSettings.faceDetector,
-            frontierUnderOver: frontierSettings.underOver.rawValue
+            frontierUnderOver: frontierSettings.underOver.rawValue,
+            frontierLook: frontierSettings.look.rawValue
         )
         sidecarStore.scheduleEdits(url: url, payload: payload, debounceSeconds: 0.3)
     }
@@ -1139,7 +1147,8 @@ public final class RollManager: ObservableObject {
             }
             self.frontierSettings = FrontierRollSettings(
                 faceDetector: savedEdits.frontierFaceDetector ?? true,
-                underOver: savedEdits.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal
+                underOver: savedEdits.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
+                look: savedEdits.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
             )
             self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
             self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
@@ -1270,6 +1279,7 @@ public final class RollManager: ObservableObject {
         hasher.combine(printLut.rawValue)
         hasher.combine(frontierSettings.faceDetector)
         hasher.combine(frontierSettings.underOver.rawValue)
+        hasher.combine(frontierSettings.look.rawValue)
         hasher.combine(useICE)
         hasher.combine(dxFilmOverride)
         hasher.combine(dxIsoOverride)
@@ -1291,6 +1301,7 @@ public final class RollManager: ObservableObject {
             hasher.combine(e.adjust.highlightRed); hasher.combine(e.adjust.highlightGreen); hasher.combine(e.adjust.highlightBlue)
             hasher.combine(e.adjust.shadowRed); hasher.combine(e.adjust.shadowGreen); hasher.combine(e.adjust.shadowBlue)
             hasher.combine(e.adjust.frontierHighlights); hasher.combine(e.adjust.frontierShadows)
+            hasher.combine(e.adjust.frontierShadowSlope); hasher.combine(e.adjust.frontierMidtoneSlope); hasher.combine(e.adjust.frontierHighlightSlope)
         }
         return hasher.finalize()
     }
@@ -1467,7 +1478,8 @@ public final class RollManager: ObservableObject {
             }
             frontierSettings = FrontierRollSettings(
                 faceDetector: saved.frontierFaceDetector ?? true,
-                underOver: saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal
+                underOver: saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
+                look: saved.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
             )
             dxFilmOverride = saved.dxFilmOverride ?? ""
             dxIsoOverride = saved.dxIsoOverride ?? ""
@@ -1547,6 +1559,9 @@ public final class RollManager: ObservableObject {
                 next.adjust.shadowToe = nil
                 next.adjust.frontierHighlights = 0
                 next.adjust.frontierShadows = 0
+                next.adjust.frontierShadowSlope = 0
+                next.adjust.frontierMidtoneSlope = 0
+                next.adjust.frontierHighlightSlope = 0
             } else {
                 next.adjust.lights = min(max(grade.lights, -500), 500)
                 next.adjust.darks = min(max(grade.darks, -500), 500)

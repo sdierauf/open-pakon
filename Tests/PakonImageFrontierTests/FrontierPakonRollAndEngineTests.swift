@@ -484,9 +484,11 @@ struct FrontierPakonRollAndEngineTests {
                 let b = (r * w + c) * 3
                 let t = Double(c) / Double(w - 1)
                 let band = Double(r) / Double(h - 1)
-                let baseR = 4500.0 + t * 28000.0 + (band - 0.5) * 3000.0
-                let baseG = 4500.0 + t * 26000.0 - (band - 0.5) * 2000.0
-                let baseB = 4500.0 + t * 24000.0 + sin(t * 6.0) * 2500.0
+                // Span realistic C-41 negative densities: dense highlights (3500) to thin shadows (54000)
+                let ramp = 3500.0 + t * t * 50500.0
+                let baseR = ramp + (band - 0.5) * 2500.0
+                let baseG = ramp - (band - 0.5) * 1800.0
+                let baseB = ramp + sin(t * 6.0) * 2000.0
                 raw[b]     = UInt16(min(max(baseR, 500.0), 60000.0))
                 raw[b + 1] = UInt16(min(max(baseG, 500.0), 60000.0))
                 raw[b + 2] = UInt16(min(max(baseB, 500.0), 60000.0))
@@ -595,6 +597,86 @@ struct FrontierPakonRollAndEngineTests {
         let refMono = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(ht: .auto, sat: -9, facesOn: false, uo: 0), preferGPU: true)
         #expect(satM10 == refMono, "saturation -10 must match exact monochrome CHROMA matrix")
         #expect(cm10 < c0 * 0.35 && cm10 < 6.0, "saturation -10 should strongly desaturate toward Fuji paper neutral (\(cm10) vs \(c0))")
+
+        // 4. FrontierLook presets (all 7) + Metal GPU vs CPU parity + directional behavior
+        let allLooks = FrontierLook.allCases
+        #expect(allLooks == [.standard, .soft, .hard, .portrait, .vivid, .highKey, .lowKey])
+        var lookImgs: [FrontierLook: ImageU8] = [:]
+        for look in allLooks {
+            let s = FrontierRollSettings(faceDetector: false, underOver: .off, look: look)
+            let ctrl = FrontierControls(adjust: nil, settings: s)
+            let cpuL = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: ctrl, workers: 1, preferGPU: false)
+            let gpuL = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: ctrl, workers: 1, preferGPU: true)
+            var maxD = 0
+            for i in 0..<cpuL.data.count {
+                let d = abs(Int(cpuL.data[i]) - Int(gpuL.data[i]))
+                if d > maxD { maxD = d }
+            }
+            #expect(maxD <= 1, "FrontierLook.\(look.rawValue) Metal vs CPU maxD=\(maxD)")
+            lookImgs[look] = gpuL
+        }
+        #expect(lookImgs[.standard] == baseImg, "Standard look must match default Frontier baseline")
+        for look in allLooks where look != .standard {
+            #expect(lookImgs[look] != baseImg, "FrontierLook.\(look.rawValue) must visually differ from Standard")
+        }
+        #expect(meanChromaSpread(lookImgs[.vivid]!) > c0 * 1.10, "Vivid look should boost chroma over Standard")
+        #expect(meanLuma(lookImgs[.highKey]!, cols: 0..<w) > meanLuma(baseImg, cols: 0..<w) + 3.0, "High-Key look should be brighter than Standard")
+        #expect(meanLuma(lookImgs[.lowKey]!, cols: 0..<w) < meanLuma(baseImg, cols: 0..<w) - 3.0, "Low-Key look should be darker than Standard")
+
+        // 5. Pro-DI Highlights & Shadows Color Balance + 3-zone Slopes (GPU parity + exact color direction)
+        let proAdj = Adjust(
+            highlightRed: 250,
+            shadowBlue: 250,
+            frontierShadowSlope: 30,
+            frontierMidtoneSlope: -20,
+            frontierHighlightSlope: 25
+        )
+        let proCtrl = FrontierControls(adjust: proAdj, settings: FrontierRollSettings(faceDetector: false, underOver: .off, look: .soft))
+        let proCpu = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: proCtrl, workers: 1, preferGPU: false)
+        let proGpu = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: proCtrl, workers: 1, preferGPU: true)
+        var maxProD = 0
+        for i in 0..<proCpu.data.count {
+            let d = abs(Int(proCpu.data[i]) - Int(proGpu.data[i]))
+            if d > maxProD { maxProD = d }
+        }
+        #expect(maxProD <= 1, "Pro-DI regamma Metal vs CPU maxD=\(maxProD)")
+
+        func meanChannelDiff(_ u8: ImageU8, cols: Range<Int>, chA: Int, chB: Int) -> Double {
+            var sum = 0.0
+            var cnt = 0
+            for r in 0..<u8.rows {
+                for c in cols {
+                    let b = (r * u8.cols + c) * 3
+                    sum += Double(u8.data[b + chA]) - Double(u8.data[b + chB])
+                    cnt += 1
+                }
+            }
+            return sum / Double(max(cnt, 1))
+        }
+        let hiRedImg = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(highlightRed: 400), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let shRedImg = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(shadowRed: 400), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        let shBlueImg = try roll.renderPreviewU8(frameIndex: 0, orientedPart: img, partHash: 2, controls: FrontierControls(adjust: Adjust(shadowBlue: 400), settings: FrontierRollSettings(faceDetector: false, underOver: .off)), preferGPU: true)
+        if let bMin = brightCols.min(), let bMax = brightCols.max() {
+            let baseRG = meanChannelDiff(baseImg, cols: bMin..<(bMax + 1), chA: 0, chB: 1)
+            let hiRG = meanChannelDiff(hiRedImg, cols: bMin..<(bMax + 1), chA: 0, chB: 1)
+            #expect(hiRG > baseRG + 2.0, "+highlightRed must make highlights redder (\(hiRG) vs \(baseRG))")
+        }
+        // Check shadow Pro-DI color balance across deep-shadow pixels (below STDTONE knot a5=339 -> 8-bit luma ~10..40)
+        var baseShR = 0.0, shRedR = 0.0, baseShB = 0.0, shBlueB = 0.0, shCnt = 0
+        for i in 0..<(h * w) {
+            let r = Int(baseImg.data[i * 3]), g = Int(baseImg.data[i * 3 + 1]), b = Int(baseImg.data[i * 3 + 2])
+            let luma = (r + g + b) / 3
+            if luma >= 10 && luma <= 40 {
+                baseShR += Double(r - g)
+                shRedR += Double(Int(shRedImg.data[i * 3]) - Int(shRedImg.data[i * 3 + 1]))
+                baseShB += Double(b - g)
+                shBlueB += Double(Int(shBlueImg.data[i * 3 + 2]) - Int(shBlueImg.data[i * 3 + 1]))
+                shCnt += 1
+            }
+        }
+        #expect(shCnt > 0, "Synthetic ramp must contain deep-shadow pixels")
+        #expect(shRedR / Double(shCnt) > baseShR / Double(shCnt) + 1.0, "+shadowRed must make shadows redder")
+        #expect(shBlueB / Double(shCnt) > baseShB / Double(shCnt) + 0.3, "+shadowBlue must make shadows bluer")
     }
 
     @Test("engine: matrix_for falls back to section A backup")

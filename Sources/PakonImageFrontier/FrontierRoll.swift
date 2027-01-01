@@ -24,6 +24,11 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
     /// When `nil`, `FrontierUnits.chromaMatrix(sat)` is used directly.
     public var satGain: Double?
     public var sharp: Int64
+    public var ps: Double
+    public var pm: Double
+    public var ph: Double
+    public var bs: [Double]
+    public var bh: [Double]
     public var facesOn: Bool
     public var uo: UInt8
     public var uoUnder: UInt8?
@@ -41,6 +46,11 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
         sat: Int64 = 0,
         satGain: Double? = nil,
         sharp: Int64 = 0,
+        ps: Double = 0.0,
+        pm: Double = 0.0,
+        ph: Double = 0.0,
+        bs: [Double] = [0.0, 0.0, 0.0],
+        bh: [Double] = [0.0, 0.0, 0.0],
         facesOn: Bool = true,
         uo: UInt8 = 0,
         uoUnder: UInt8? = nil,
@@ -57,37 +67,111 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
         self.sat = sat
         self.satGain = satGain
         self.sharp = sharp
+        self.ps = ps
+        self.pm = pm
+        self.ph = ph
+        self.bs = bs.count == 3 ? bs : [0.0, 0.0, 0.0]
+        self.bh = bh.count == 3 ? bh : [0.0, 0.0, 0.0]
         self.facesOn = facesOn
         self.uo = uo
         self.uoUnder = uoUnder
         self.uoOver = uoOver
     }
 
+    private struct LookRecipe {
+        var d: Double = 0.0
+        var mhtH: Int64 = 0
+        var mhtS: Int64 = 0
+        var satBoost: Double = 0.0
+        var ps: Double = 0.0
+        var pm: Double = 0.0
+        var ph: Double = 0.0
+        var bs: [Double] = [0.0, 0.0, 0.0]
+        var bh: [Double] = [0.0, 0.0, 0.0]
+    }
+
+    private static func recipe(for look: FrontierLook) -> LookRecipe {
+        switch look {
+        case .standard:
+            return LookRecipe()
+        case .soft:
+            return LookRecipe(ps: -2.0, pm: -2.0, ph: -2.5)
+        case .hard:
+            return LookRecipe(ps: 2.5, pm: 2.5, ph: 2.0)
+        case .portrait:
+            return LookRecipe(mhtH: -8, mhtS: -4, ps: -0.5, pm: -1.5, ph: -3.0, bh: [-0.8, 0.0, 0.6])
+        case .vivid:
+            return LookRecipe(satBoost: 0.28, ps: 2.0, pm: 2.0, ph: 1.0)
+        case .highKey:
+            return LookRecipe(d: -0.55, mhtS: -16, ps: -2.0, pm: -1.0, ph: -2.5)
+        case .lowKey:
+            return LookRecipe(d: 0.55, mhtS: 16, ps: 2.5, pm: 1.5, ph: -1.5)
+        }
+    }
+
     public init(adjust: Adjust?, settings: FrontierRollSettings) {
         let a = adjust ?? Adjust()
+        let look = Self.recipe(for: settings.look)
         self.ht = .auto
         // In Fuji's manual Hyper-Tone curve (`mht.i64`), `mhtH > 0` brightens highlights while
         // `mhtS > 0` hardens (darkens) shadows. Negate `frontierShadows` so `+` lifts/brightens
         // shadows and `-` deepens/darkens shadows, matching Pakon's `DARKS` control.
-        self.mhtH = Int64(min(max(a.frontierHighlights, -50), 50))
-        self.mhtS = -Int64(min(max(a.frontierShadows, -50), 50))
-        self.d = -(Double(a.brightness) / 25.0) * (0.0256 / 0.0682)
+        let userHtH = Int64(min(max(a.frontierHighlights, -50), 50))
+        let userHtS = -Int64(min(max(a.frontierShadows, -50), 50))
+        self.mhtH = min(max(userHtH + look.mhtH, -50), 50)
+        self.mhtS = min(max(userHtS + look.mhtS, -50), 50)
+        self.d = -(Double(a.brightness) / 25.0) * (0.0256 / 0.0682) + look.d
         self.c = -(Double(a.red) / 25.0) * (0.0256 / 0.0364)
         self.m = -(Double(a.green) / 25.0) * (0.0256 / 0.0364)
         self.y = -(Double(a.blue) / 25.0) * (0.0256 / 0.0364)
         self.ck = Double(a.contrast) / 20.0
         let clampedSat = Int64(min(max(a.saturation, Adjust.frontierSaturationRange.lowerBound), Adjust.frontierSaturationRange.upperBound))
         self.sat = clampedSat
-        if clampedSat == 0 {
+        if clampedSat == 0 && look.satBoost == 0.0 {
             self.satGain = nil
-        } else if clampedSat > 0 {
+        } else if clampedSat >= 0 {
             // +14% chroma per step: +5 -> 1.70x (punchy Frontier pop), +10 -> 2.40x.
-            self.satGain = 1.0 + 0.14 * Double(clampedSat)
+            self.satGain = 1.0 + 0.14 * Double(clampedSat) + look.satBoost
         } else {
             // Smooth desaturation from 0.90x at -1 down to exact monochrome (0.0x) at -10.
-            self.satGain = max(0.0, 1.0 + 0.10 * Double(clampedSat))
+            let baseScale = max(0.0, 1.0 + 0.10 * Double(clampedSat))
+            self.satGain = baseScale * (1.0 + look.satBoost)
         }
         self.sharp = Int64(min(max((max(0, Int(a.sharpness)) + 33) / 67, 0), 5))
+        // Fuji Pro-DI re-gamma slopes (`ps`, `pm`, `ph`) clamped to [-10, 10], and colour balance
+        // (`bs`, `bh`) clamped against the active zone slope so effective STDTONE slope stays
+        // strictly monotonic in [0.15, 2.20]. Negate highlight/shadow RGB into `bh`/`bs` so
+        // +Red/+Green/+Blue adds that colour in the zone.
+        func clampSlope(_ v: Double) -> Double { min(max(v, -10.0), 10.0) }
+        func clampBs(_ raw: Double, ps: Double) -> Double {
+            let base = 1.0 + 0.05 * ps
+            let lo = (0.15 - base) / 0.02
+            let hi = (2.20 - base) / 0.02
+            return min(max(raw, lo), hi)
+        }
+        func clampBh(_ raw: Double, ph: Double) -> Double {
+            let base = 1.0 + 0.05 * ph
+            // c = base - 0.02 * bh => bh in [(base - 2.20)/0.02, (base - 0.15)/0.02]
+            let lo = (base - 2.20) / 0.02
+            let hi = (base - 0.15) / 0.02
+            return min(max(raw, lo), hi)
+        }
+        let psVal = clampSlope(look.ps + Double(a.frontierShadowSlope) / 10.0)
+        let pmVal = clampSlope(look.pm + Double(a.frontierMidtoneSlope) / 10.0)
+        let phVal = clampSlope(look.ph + Double(a.frontierHighlightSlope) / 10.0)
+        self.ps = psVal
+        self.pm = pmVal
+        self.ph = phVal
+        self.bs = [
+            clampBs(look.bs[0] - Double(a.shadowRed) / 14.0, ps: psVal),
+            clampBs(look.bs[1] - Double(a.shadowGreen) / 14.0, ps: psVal),
+            clampBs(look.bs[2] - Double(a.shadowBlue) / 14.0, ps: psVal),
+        ]
+        self.bh = [
+            clampBh(look.bh[0] - Double(a.highlightRed) / 20.0, ph: phVal),
+            clampBh(look.bh[1] - Double(a.highlightGreen) / 20.0, ph: phVal),
+            clampBh(look.bh[2] - Double(a.highlightBlue) / 20.0, ph: phVal),
+        ]
         self.facesOn = settings.faceDetector
         self.uo = settings.underOver.level
         self.uoUnder = nil
@@ -1616,11 +1700,11 @@ public final class FrontierRoll: @unchecked Sendable {
             tone: nil,
             sat: c.sat,
             satGain: c.satGain,
-            ps: 0.0,
-            pm: 0.0,
-            ph: 0.0,
-            bs: [0.0, 0.0, 0.0],
-            bh: [0.0, 0.0, 0.0],
+            ps: c.ps,
+            pm: c.pm,
+            ph: c.ph,
+            bs: c.bs,
+            bh: c.bh,
             ci: 0.0,
             stdtone: assets.stdtone,
             c3d: assets.c3dF,

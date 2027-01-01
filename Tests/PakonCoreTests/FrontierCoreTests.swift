@@ -183,7 +183,7 @@ struct FrontierCoreTests {
         roll.previewer = fakePrev
         roll.resetUndoHistory()
 
-        let updated = FrontierRollSettings(faceDetector: false, underOver: .weak)
+        let updated = FrontierRollSettings(faceDetector: false, underOver: .weak, look: .vivid)
         roll.setFrontierSettings(updated)
         #expect(roll.previewer === fakePrev) // no previewer rebuild
         #expect(fakePrev.setFrontierSettingsCalls == [updated])
@@ -215,6 +215,7 @@ struct FrontierCoreTests {
         #expect(persisted.colorEngine == ColorEngineKind.frontier.rawValue)
         #expect(persisted.frontierFaceDetector == false)
         #expect(persisted.frontierUnderOver == FrontierUnderOverLevel.weak.rawValue)
+        #expect(persisted.frontierLook == FrontierLook.vivid.rawValue)
 
         // Restore into a fresh RollManager
         let restoredRoll = RollManager(paths: paths, settingsStore: SettingsStore(paths: paths))
@@ -224,21 +225,23 @@ struct FrontierCoreTests {
         #expect(restoredRoll.engine == .frontier)
         #expect(restoredRoll.frontierSettings == updated)
 
-        // Invalid frontierUnderOver falls back to .normal
+        // Invalid frontierUnderOver / frontierLook fall back to .normal / .standard
         let invalidUO = PersistedRollEdits(
             colorEngine: ColorEngineKind.frontier.rawValue,
             frames: [FrameEdit()],
             frontierFaceDetector: false,
-            frontierUnderOver: "bogus-level"
+            frontierUnderOver: "bogus-level",
+            frontierLook: "bogus-look"
         )
         restoredRoll.restoreEditsAfterPrescan(invalidUO)
-        #expect(restoredRoll.frontierSettings == FrontierRollSettings(faceDetector: false, underOver: .normal))
+        #expect(restoredRoll.frontierSettings == FrontierRollSettings(faceDetector: false, underOver: .normal, look: .standard))
 
         // Backwards-compatible decoding without Frontier fields
         let legacyJson = #"{"colorEngine":"frontier","frames":[]}"#
         let legacy = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(legacyJson.utf8))
         #expect(legacy.frontierFaceDetector == nil)
         #expect(legacy.frontierUnderOver == nil)
+        #expect(legacy.frontierLook == nil)
     }
 
     @Test("AdjustFieldOps and RollManager callers enforce Frontier saturation and Hyper-Tone clamping")
@@ -248,6 +251,9 @@ struct FrontierCoreTests {
         #expect(AdjustFieldOps.range(for: .saturation, engine: .psi3) == -10...10)
         #expect(AdjustFieldOps.range(for: .frontierHighlights, engine: .frontier) == -50...50)
         #expect(AdjustFieldOps.range(for: .frontierShadows, engine: .frontier) == -50...50)
+        #expect(AdjustFieldOps.range(for: .frontierShadowSlope, engine: .frontier) == -100...100)
+        #expect(AdjustFieldOps.range(for: .frontierMidtoneSlope, engine: .frontier) == -100...100)
+        #expect(AdjustFieldOps.range(for: .frontierHighlightSlope, engine: .frontier) == -100...100)
 
         var edit = FrameEdit()
         AdjustFieldOps.setValue(15, for: .saturation, in: &edit, engine: .frontier)
@@ -258,6 +264,10 @@ struct FrontierCoreTests {
         #expect(edit.adjust.frontierHighlights == 50)
         AdjustFieldOps.setValue(-90, for: .frontierShadows, in: &edit, engine: .frontier)
         #expect(edit.adjust.frontierShadows == -50)
+        AdjustFieldOps.setValue(250, for: .frontierHighlightSlope, in: &edit, engine: .frontier)
+        #expect(edit.adjust.frontierHighlightSlope == 100)
+        AdjustFieldOps.setValue(-250, for: .frontierShadowSlope, in: &edit, engine: .frontier)
+        #expect(edit.adjust.frontierShadowSlope == -100)
 
         var baseline = FrameEdit()
         baseline.adjust.frontierHighlights = 10
@@ -301,8 +311,9 @@ struct FrontierCoreTests {
         #expect(pasted.darks == 0)
         #expect(pasted.whites == 0)
         #expect(pasted.blacks == 0)
-        #expect(pasted.highlightRed == 0)
-        #expect(pasted.shadowBlue == 0)
+        // Frontier supports Highlights & Shadows color balance via Fuji Pro-DI regamma
+        #expect(pasted.highlightRed == 25)
+        #expect(pasted.shadowBlue == -35)
         #expect(pasted.clahe == 0)
         #expect(pasted.shadowToe == nil)
 
@@ -324,6 +335,25 @@ struct FrontierCoreTests {
         #expect(roll.frameEdits[1].adjust.saturation == -10)
         #expect(roll.frameEdits[1].orient == Orient(rotate: 180, flipH: true))
         #expect(roll.frameEdits[1].skip == true)
+
+        // Pasting a Frontier grade onto a non-Frontier roll strips invisible Frontier-only fields
+        roll.frameEdits[0].adjust.frontierHighlights = 20
+        roll.frameEdits[0].adjust.frontierShadows = -15
+        roll.frameEdits[0].adjust.frontierHighlightSlope = 35
+        roll.frameEdits[0].adjust.frontierMidtoneSlope = -25
+        roll.frameEdits[0].adjust.frontierShadowSlope = 40
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+        roll.copyGradeFromSelection()
+        roll.switchColorEngine(to: .psi3)
+        roll.selectedFrameIndices = [1]
+        roll.primarySelectedFrameIndex = 1
+        roll.pasteGradeToSelection(colourOnly: true)
+        #expect(roll.frameEdits[1].adjust.frontierHighlights == 0)
+        #expect(roll.frameEdits[1].adjust.frontierShadows == 0)
+        #expect(roll.frameEdits[1].adjust.frontierHighlightSlope == 0)
+        #expect(roll.frameEdits[1].adjust.frontierMidtoneSlope == 0)
+        #expect(roll.frameEdits[1].adjust.frontierShadowSlope == 0)
     }
 
     @Test("Non-C-41 rolls and missing oem/fdia sanitize Frontier engine across openRaw, changeFilmKind, and sidecar restore")
@@ -472,14 +502,15 @@ struct FrontierCoreTests {
         #expect(detAdj.darks == 0)
         #expect(detAdj.whites == 0)
         #expect(detAdj.blacks == 0)
-        #expect(detAdj.highlightRed == 0)
-        #expect(detAdj.highlightGreen == 0)
-        #expect(detAdj.highlightBlue == 0)
-        #expect(detAdj.shadowRed == 0)
-        #expect(detAdj.shadowGreen == 0)
-        #expect(detAdj.shadowBlue == 0)
+        // Frontier supports Pro-DI Highlights & Shadows color balance via FrontierRegamma
+        #expect(detAdj.highlightRed == 25)
+        #expect(detAdj.highlightGreen == -10)
+        #expect(detAdj.highlightBlue == 15)
+        #expect(detAdj.shadowRed == -20)
+        #expect(detAdj.shadowGreen == 15)
+        #expect(detAdj.shadowBlue == -30)
         let detBadges = rollDet.autoGrade.lastLabDirectorNote?.appliedDeltaBadges ?? []
-        #expect(!detBadges.contains { $0.contains("Lights") || $0.contains("Darks") || $0.contains("Whites") || $0.contains("Blacks") || $0.contains("Hi ") || $0.contains("Sh ") })
+        #expect(!detBadges.contains { $0.contains("Lights") || $0.contains("Darks") || $0.contains("Whites") || $0.contains("Blacks") })
 
         // 2. Async Apple Intelligence `directFrame` path
         let asyncClient = MockLabDirectorClient(avail: .available) { _, _ in
@@ -504,20 +535,18 @@ struct FrontierCoreTests {
         #expect(asyncAdj.darks == 0)
         #expect(asyncAdj.whites == 0)
         #expect(asyncAdj.blacks == 0)
-        #expect(asyncAdj.highlightRed == 0)
-        #expect(asyncAdj.shadowBlue == 0)
+        #expect(asyncAdj.highlightRed == 25)
+        #expect(asyncAdj.shadowBlue == -30)
         let asyncBadges = rollAsync.autoGrade.lastLabDirectorNote?.appliedDeltaBadges ?? []
-        #expect(!asyncBadges.contains { $0.contains("Lights") || $0.contains("Darks") || $0.contains("Whites") || $0.contains("Blacks") || $0.contains("Hi ") || $0.contains("Sh ") })
+        #expect(!asyncBadges.contains { $0.contains("Lights") || $0.contains("Darks") || $0.contains("Whites") || $0.contains("Blacks") })
 
-        // 3. Zone-only hostile directive on Frontier -> no mutation and no undo pushed
+        // 3. Tone-zone-only hostile directive on Frontier -> no mutation and no undo pushed
         let zoneOnlyClient = MockLabDirectorClient(
             avail: .unavailable(reason: "offline"),
             directive: AutoGrade.DirectorRollDirective(
-                summary: "Zones only",
+                summary: "Tone zones only",
                 lightsDelta: 40,
                 blacksDelta: -25,
-                highlightRedDelta: 15,
-                shadowBlueDelta: -15,
                 usedAppleIntelligence: false,
                 confidence: 0.9
             )
@@ -535,7 +564,9 @@ struct FrontierCoreTests {
         rollDet.frameEdits[0].adjust = Adjust(
             red: 25, brightness: 15, saturation: 5,
             lights: 40, darks: -30, whites: 20, blacks: -15,
-            highlightRed: 10, shadowBlue: -10
+            highlightRed: 10, shadowBlue: -10,
+            frontierHighlights: 12, frontierShadows: -8,
+            frontierShadowSlope: 25, frontierMidtoneSlope: -15, frontierHighlightSlope: 30
         )
         rollDet.propagateAnchorToSession(0)
         let propAdj = rollDet.frameEdits[1].adjust
@@ -546,8 +577,13 @@ struct FrontierCoreTests {
         #expect(propAdj.darks == 0)
         #expect(propAdj.whites == 0)
         #expect(propAdj.blacks == 0)
-        #expect(propAdj.highlightRed == 0)
-        #expect(propAdj.shadowBlue == 0)
+        #expect(propAdj.highlightRed == 10)
+        #expect(propAdj.shadowBlue == -10)
+        #expect(propAdj.frontierHighlights == 12)
+        #expect(propAdj.frontierShadows == -8)
+        #expect(propAdj.frontierShadowSlope == 25)
+        #expect(propAdj.frontierMidtoneSlope == -15)
+        #expect(propAdj.frontierHighlightSlope == 30)
 
         // baseAuto delta branch on anchor propagation
         rollDet.autoGrade.lastResults[0] = AutoGrade.Result(red: 10, green: 0, blue: -10, brightness: 5, contrast: 0, saturation: 1)

@@ -18,6 +18,8 @@ public enum AdjustFieldOps {
             return 0...200
         case .frontierHighlights, .frontierShadows:
             return Adjust.frontierHyperToneRange
+        case .frontierShadowSlope, .frontierMidtoneSlope, .frontierHighlightSlope:
+            return Adjust.frontierSlopeRange
         }
     }
 
@@ -56,6 +58,9 @@ public enum AdjustFieldOps {
         case .sharpness: return Int(edit.adjust.sharpness)
         case .frontierHighlights: return Int(edit.adjust.frontierHighlights)
         case .frontierShadows: return Int(edit.adjust.frontierShadows)
+        case .frontierShadowSlope: return Int(edit.adjust.frontierShadowSlope)
+        case .frontierMidtoneSlope: return Int(edit.adjust.frontierMidtoneSlope)
+        case .frontierHighlightSlope: return Int(edit.adjust.frontierHighlightSlope)
         }
     }
 
@@ -82,6 +87,9 @@ public enum AdjustFieldOps {
         case .sharpness: edit.adjust.sharpness = clamped
         case .frontierHighlights: edit.adjust.frontierHighlights = clamped
         case .frontierShadows: edit.adjust.frontierShadows = clamped
+        case .frontierShadowSlope: edit.adjust.frontierShadowSlope = clamped
+        case .frontierMidtoneSlope: edit.adjust.frontierMidtoneSlope = clamped
+        case .frontierHighlightSlope: edit.adjust.frontierHighlightSlope = clamped
         }
     }
 

@@ -261,18 +261,38 @@ extension RollManager {
                 adj.darks = 0
                 adj.whites = 0
                 adj.blacks = 0
-                adj.highlightRed = 0
-                adj.highlightGreen = 0
-                adj.highlightBlue = 0
-                adj.shadowRed = 0
-                adj.shadowGreen = 0
-                adj.shadowBlue = 0
                 adj.clahe = 0
                 adj.shadowToe = nil
                 adj.saturation = min(
                     max(adj.saturation, Adjust.frontierSaturationRange.lowerBound),
                     Adjust.frontierSaturationRange.upperBound
                 )
+                adj.frontierHighlights = min(
+                    max(adj.frontierHighlights, Adjust.frontierHyperToneRange.lowerBound),
+                    Adjust.frontierHyperToneRange.upperBound
+                )
+                adj.frontierShadows = min(
+                    max(adj.frontierShadows, Adjust.frontierHyperToneRange.lowerBound),
+                    Adjust.frontierHyperToneRange.upperBound
+                )
+                adj.frontierShadowSlope = min(
+                    max(adj.frontierShadowSlope, Adjust.frontierSlopeRange.lowerBound),
+                    Adjust.frontierSlopeRange.upperBound
+                )
+                adj.frontierMidtoneSlope = min(
+                    max(adj.frontierMidtoneSlope, Adjust.frontierSlopeRange.lowerBound),
+                    Adjust.frontierSlopeRange.upperBound
+                )
+                adj.frontierHighlightSlope = min(
+                    max(adj.frontierHighlightSlope, Adjust.frontierSlopeRange.lowerBound),
+                    Adjust.frontierSlopeRange.upperBound
+                )
+            } else {
+                adj.frontierHighlights = 0
+                adj.frontierShadows = 0
+                adj.frontierShadowSlope = 0
+                adj.frontierMidtoneSlope = 0
+                adj.frontierHighlightSlope = 0
             }
             edit.adjust = adj
             if !colourOnly {

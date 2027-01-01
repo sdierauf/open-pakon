@@ -466,18 +466,24 @@ extension RollManager {
                     next.adjust.green = Self.clamp500(next.adjust.green + dG)
                     next.adjust.blue = Self.clamp500(next.adjust.blue + dB)
                     next.adjust.saturation = Self.clampSat(next.adjust.saturation + dS, isFrontier: isFrontier)
-                    if !isFrontier {
-                        next.adjust.highlightRed = Self.clamp500(next.adjust.highlightRed + dHR)
-                        next.adjust.highlightGreen = Self.clamp500(next.adjust.highlightGreen + dHG)
-                        next.adjust.highlightBlue = Self.clamp500(next.adjust.highlightBlue + dHB)
-                        next.adjust.shadowRed = Self.clamp500(next.adjust.shadowRed + dSR)
-                        next.adjust.shadowGreen = Self.clamp500(next.adjust.shadowGreen + dSG)
-                        next.adjust.shadowBlue = Self.clamp500(next.adjust.shadowBlue + dSB)
-                    }
+                    next.adjust.highlightRed = Self.clamp500(next.adjust.highlightRed + dHR)
+                    next.adjust.highlightGreen = Self.clamp500(next.adjust.highlightGreen + dHG)
+                    next.adjust.highlightBlue = Self.clamp500(next.adjust.highlightBlue + dHB)
+                    next.adjust.shadowRed = Self.clamp500(next.adjust.shadowRed + dSR)
+                    next.adjust.shadowGreen = Self.clamp500(next.adjust.shadowGreen + dSG)
+                    next.adjust.shadowBlue = Self.clamp500(next.adjust.shadowBlue + dSB)
                 }
                 next.adjust.brightness = Self.clamp500(next.adjust.brightness + dBr)
                 next.adjust.contrast = Self.clamp500(next.adjust.contrast + dC)
-                if !isFrontier {
+                if isFrontier {
+                    let htR = Adjust.frontierHyperToneRange
+                    let slR = Adjust.frontierSlopeRange
+                    next.adjust.frontierHighlights = min(max(anchorAdj.frontierHighlights, htR.lowerBound), htR.upperBound)
+                    next.adjust.frontierShadows = min(max(anchorAdj.frontierShadows, htR.lowerBound), htR.upperBound)
+                    next.adjust.frontierShadowSlope = min(max(anchorAdj.frontierShadowSlope, slR.lowerBound), slR.upperBound)
+                    next.adjust.frontierMidtoneSlope = min(max(anchorAdj.frontierMidtoneSlope, slR.lowerBound), slR.upperBound)
+                    next.adjust.frontierHighlightSlope = min(max(anchorAdj.frontierHighlightSlope, slR.lowerBound), slR.upperBound)
+                } else {
                     next.adjust.lights = Self.clamp500(next.adjust.lights + dL)
                     next.adjust.darks = Self.clamp500(next.adjust.darks + dD)
                     next.adjust.whites = Self.clamp500(next.adjust.whites + dW)
@@ -490,18 +496,24 @@ extension RollManager {
                     next.adjust.green = Self.clamp500(anchorAdj.green)
                     next.adjust.blue = Self.clamp500(anchorAdj.blue)
                     next.adjust.saturation = Self.clampSat(anchorAdj.saturation, isFrontier: isFrontier)
-                    if !isFrontier {
-                        next.adjust.highlightRed = Self.clamp500(anchorAdj.highlightRed)
-                        next.adjust.highlightGreen = Self.clamp500(anchorAdj.highlightGreen)
-                        next.adjust.highlightBlue = Self.clamp500(anchorAdj.highlightBlue)
-                        next.adjust.shadowRed = Self.clamp500(anchorAdj.shadowRed)
-                        next.adjust.shadowGreen = Self.clamp500(anchorAdj.shadowGreen)
-                        next.adjust.shadowBlue = Self.clamp500(anchorAdj.shadowBlue)
-                    }
+                    next.adjust.highlightRed = Self.clamp500(anchorAdj.highlightRed)
+                    next.adjust.highlightGreen = Self.clamp500(anchorAdj.highlightGreen)
+                    next.adjust.highlightBlue = Self.clamp500(anchorAdj.highlightBlue)
+                    next.adjust.shadowRed = Self.clamp500(anchorAdj.shadowRed)
+                    next.adjust.shadowGreen = Self.clamp500(anchorAdj.shadowGreen)
+                    next.adjust.shadowBlue = Self.clamp500(anchorAdj.shadowBlue)
                 }
                 next.adjust.brightness = Self.clamp500(anchorAdj.brightness)
                 next.adjust.contrast = Self.clamp500(anchorAdj.contrast)
-                if !isFrontier {
+                if isFrontier {
+                    let htR = Adjust.frontierHyperToneRange
+                    let slR = Adjust.frontierSlopeRange
+                    next.adjust.frontierHighlights = min(max(anchorAdj.frontierHighlights, htR.lowerBound), htR.upperBound)
+                    next.adjust.frontierShadows = min(max(anchorAdj.frontierShadows, htR.lowerBound), htR.upperBound)
+                    next.adjust.frontierShadowSlope = min(max(anchorAdj.frontierShadowSlope, slR.lowerBound), slR.upperBound)
+                    next.adjust.frontierMidtoneSlope = min(max(anchorAdj.frontierMidtoneSlope, slR.lowerBound), slR.upperBound)
+                    next.adjust.frontierHighlightSlope = min(max(anchorAdj.frontierHighlightSlope, slR.lowerBound), slR.upperBound)
+                } else {
                     next.adjust.lights = Self.clamp500(anchorAdj.lights)
                     next.adjust.darks = Self.clamp500(anchorAdj.darks)
                     next.adjust.whites = Self.clamp500(anchorAdj.whites)
@@ -2107,8 +2119,17 @@ extension RollManager {
                 next.adjust.saturation = Self.clampSat(grade.saturation, isFrontier: isFrontier)
                 if isFrontier {
                     next.adjust = Self.sanitizeAdjustForFrontier(next.adjust)
+                    next.adjust.highlightRed = 0
+                    next.adjust.highlightGreen = 0
+                    next.adjust.highlightBlue = 0
+                    next.adjust.shadowRed = 0
+                    next.adjust.shadowGreen = 0
+                    next.adjust.shadowBlue = 0
                     next.adjust.frontierHighlights = 0
                     next.adjust.frontierShadows = 0
+                    next.adjust.frontierShadowSlope = 0
+                    next.adjust.frontierMidtoneSlope = 0
+                    next.adjust.frontierHighlightSlope = 0
                 } else {
                     next.adjust.lights = Self.clamp500(grade.lights)
                     next.adjust.darks = Self.clamp500(grade.darks)
@@ -2140,8 +2161,17 @@ extension RollManager {
                 next.adjust.contrast = Self.clamp500(grade.contrast)
                 if isFrontier {
                     next.adjust = Self.sanitizeAdjustForFrontier(next.adjust)
+                    next.adjust.highlightRed = 0
+                    next.adjust.highlightGreen = 0
+                    next.adjust.highlightBlue = 0
+                    next.adjust.shadowRed = 0
+                    next.adjust.shadowGreen = 0
+                    next.adjust.shadowBlue = 0
                     next.adjust.frontierHighlights = 0
                     next.adjust.frontierShadows = 0
+                    next.adjust.frontierShadowSlope = 0
+                    next.adjust.frontierMidtoneSlope = 0
+                    next.adjust.frontierHighlightSlope = 0
                 } else {
                     next.adjust.lights = Self.clamp500(grade.lights)
                     next.adjust.darks = Self.clamp500(grade.darks)
@@ -2238,12 +2268,6 @@ extension RollManager {
         out.darksDelta = 0
         out.whitesDelta = 0
         out.blacksDelta = 0
-        out.highlightRedDelta = 0
-        out.highlightGreenDelta = 0
-        out.highlightBlueDelta = 0
-        out.shadowRedDelta = 0
-        out.shadowGreenDelta = 0
-        out.shadowBlueDelta = 0
         out.saturationDelta = min(
             max(out.saturationDelta, Int(Adjust.frontierSaturationRange.lowerBound)),
             Int(Adjust.frontierSaturationRange.upperBound)
@@ -2257,12 +2281,6 @@ extension RollManager {
         out.darks = 0
         out.whites = 0
         out.blacks = 0
-        out.highlightRed = 0
-        out.highlightGreen = 0
-        out.highlightBlue = 0
-        out.shadowRed = 0
-        out.shadowGreen = 0
-        out.shadowBlue = 0
         out.clahe = 0
         out.shadowToe = nil
         out.saturation = clampSat(out.saturation, isFrontier: true)

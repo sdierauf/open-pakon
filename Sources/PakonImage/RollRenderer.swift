@@ -407,12 +407,13 @@ final class RollRenderer {
         adj: Adjust?,
         needU8: Bool,
         isPreview: Bool,
-        partHash: UInt64 = 0
+        partHash: UInt64 = 0,
+        frontierSettings explicitFrontierSettings: FrontierRollSettings? = nil
     ) throws -> (Picture16, ImageU8) {
         guard let fr = frontierRoll else {
             throw PakonImageError.message("Frontier renderer requested without initialized FrontierRoll")
         }
-        let settings = currentFrontierSettings()
+        let settings = explicitFrontierSettings ?? currentFrontierSettings()
         let controls = FrontierControls(adjust: adj?.cleaned, settings: settings)
         let workers = ParallelContext.isInOuterParallelism ? 1 : 4
         if isPreview {

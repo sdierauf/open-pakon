@@ -246,7 +246,8 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
                 adj: cleanedAdj,
                 needU8: true,
                 isPreview: true,
-                partHash: partHash
+                partHash: partHash,
+                frontierSettings: frontierSettings
             )
             unoriented = rendered
         } else if renderer.usesPostPfdFastPath {

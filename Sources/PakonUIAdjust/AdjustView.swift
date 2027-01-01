@@ -244,7 +244,8 @@ public struct AdjustView: View {
             "\(roll.printLut.rawValue)",
             "\(roll.frontierSettings.faceDetector)",
             "\(roll.frontierSettings.underOver.rawValue)",
-            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.whites),\(edit.adjust.blacks),\(edit.adjust.contrast),\(edit.adjust.clahe),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.frontierHighlights),\(edit.adjust.frontierShadows),\(edit.adjust.tone.rawValue)",
+            "\(roll.frontierSettings.look.rawValue)",
+            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.whites),\(edit.adjust.blacks),\(edit.adjust.contrast),\(edit.adjust.clahe),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.frontierHighlights),\(edit.adjust.frontierShadows),\(edit.adjust.frontierShadowSlope),\(edit.adjust.frontierMidtoneSlope),\(edit.adjust.frontierHighlightSlope),\(edit.adjust.tone.rawValue)",
             "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)"
         ].joined(separator: "|")
     }
@@ -486,10 +487,6 @@ public struct AdjustView: View {
             }
             return event
         case 48: // Tab / Shift+Tab -> Cycle Color Balance zone
-            if roll.engine == .frontier {
-                local.colorZone = .global
-                return nil
-            }
             if mods.isEmpty {
                 local.colorZone = local.colorZone.next
                 return nil
@@ -547,8 +544,7 @@ public struct AdjustView: View {
         // Bare = normal (±2.5 / ±1), ⇧ = coarse (±5.0 / ±2), ⌥ = fine (±0.5 / ±1)
         if mods.isSubset(of: [.shift, .option]) {
             let step: AdjustNudgeStep = mods.contains(.option) ? .fine : (mods.contains(.shift) ? .coarse : .normal)
-            let activeZone = roll.engine == .frontier ? .global : local.colorZone
-            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: activeZone, step: step) {
+            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: local.colorZone, step: step) {
                 guard !roll.selectedFrameIndices.isEmpty else { return event }
                 roll.nudgeSelectedFrames(field: fd.field, delta: fd.delta)
                 return nil
@@ -592,7 +588,7 @@ public struct AdjustView: View {
             return nil
         case "[", "]", "m", "v":
             guard !roll.selectedFrameIndices.isEmpty else { return event }
-            let activeZone = roll.engine == .frontier ? .global : local.colorZone
+            let activeZone = local.colorZone
             let activeEngine = roll.engine
             roll.applyEditToSelection { edit in
                 _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone, engine: activeEngine)
@@ -844,10 +840,7 @@ private struct AdjustObserversModifier: ViewModifier {
                     roll.ensureOriginalPreviewsLoaded()
                 }
             }
-            .onChange(of: roll.engine) { _, newEngine in
-                if newEngine == .frontier && local.colorZone != .global {
-                    local.colorZone = .global
-                }
+            .onChange(of: roll.engine) { _, _ in
                 roll.ensurePreviewerReady()
             }
             .onChange(of: local.toolMode) { _, mode in

@@ -1778,7 +1778,8 @@ public enum RollEngine {
                                 orientedPart: oriented,
                                 adj: crop.adj,
                                 needU8: needsU8,
-                                isPreview: false
+                                isPreview: false,
+                                frontierSettings: req.frontierSettings
                             )
                             alreadyOriented = true
                         } else {
