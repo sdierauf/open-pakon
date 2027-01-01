@@ -236,23 +236,29 @@ public enum PlanarFolder {
         progress?("Building preview", 0.70)
 
         let previewFile = env.tempDir.appendingPathComponent("preview.jpg")
-        let previewScale = max(totalRows / 3000, targetWidth / 400, 1)
-        let small = try RollEngine.downsampleBoxAvg(mapped: mapped, step: previewScale)
-        let previewRGB: ImageU8
-        if film.isGrey {
-            let greyLut = Colour.cachedC41Lut
-            let m = Colour.psi24NegMatrixDefault()
-            let t = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
-            let pos = Colour.renderOem(rgb: small, matrix: m, lut: greyLut, table: t, grey: true)
-            previewRGB = Output.toU8(.rgb(pos))
-        } else if film == .slide {
-            previewRGB = try RollEngine.renderPreviewStripImage(env: env, small: small, dmin: dmin, film: .slide)
-        } else {
-            let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
-            let rpd = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
-            previewRGB = Fallback.renderJpeg(rgb: inv, rpdTable: rpd)
-        }
-        try Output.writeJpeg(url: previewFile, img: Output.previewStrip(previewRGB), quality: 85, film: nil)
+        let previewScale = RollEngine.previewStripScale(rows: totalRows, cols: targetWidth)
+        let (previewRows, previewCols): (Int, Int) = try {
+            let previewRGB: ImageU8 = try {
+                let small = try RollEngine.downsampleBoxAvg(mapped: mapped, step: previewScale)
+                if film.isGrey {
+                    let greyLut = Colour.cachedC41Lut
+                    let m = Colour.psi24NegMatrixDefault()
+                    let t = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+                    return RollEngine.renderPreviewStripRowsInChunks(small) { chunk in
+                        Colour.renderOemScp(rgb: chunk, matrix: m, lut: greyLut, table: t, grey: true, preferGPU: env.preferGPU)
+                    }
+                } else if film == .slide {
+                    return try RollEngine.renderPreviewStripImage(env: env, small: small, dmin: dmin, film: .slide)
+                } else {
+                    let rpd = try ResourceTableCache.shared.table(named: "rpd.srgb52.u8", n: 52)
+                    let inv = Fallback.invertC41(rgb: small, base: dmin, lut: Colour.cachedC41Lut)
+                    return Fallback.renderJpeg(rgb: inv, rpdTable: rpd)
+                }
+            }()
+            let dims = (previewRGB.rows, previewRGB.cols)
+            try Output.writeJpeg(url: previewFile, img: Output.previewStrip(previewRGB), quality: RollEngine.previewStripJpegQuality, film: nil)
+            return dims
+        }()
 
         progress?("Done", 1.0)
         return RollMeta(
@@ -263,8 +269,8 @@ public enum PlanarFolder {
             rows: totalRows,
             cols: targetWidth,
             previewScale: previewScale,
-            previewRows: previewRGB.rows,
-            previewCols: previewRGB.cols,
+            previewRows: previewRows,
+            previewCols: previewCols,
             dmin: dmin.map(Double.init),
             strips: [],
             boxes: boxes,

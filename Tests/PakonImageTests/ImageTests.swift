@@ -1251,6 +1251,61 @@ struct ImageTests {
         #expect(mappedOut == out)
     }
 
+    @Test func previewStripScaleTargetsHighResolutionWithinJpegLimits() {
+        // Base 16 rolls (cols = 2000) get step = 2 (1000 px strip height) up to 128,000 rows.
+        #expect(RollEngine.previewStripScale(rows: 16_000, cols: 2000) == 2)
+        #expect(RollEngine.previewStripScale(rows: 125_000, cols: 2000) == 2)
+        #expect(RollEngine.previewStripScale(rows: 128_000, cols: 2000) == 2)
+        // Past 128,000 rows, ceiling division steps up to 3 so rotated width stays <= 64,000 px.
+        #expect(RollEngine.previewStripScale(rows: 128_001, cols: 2000) == 3)
+        #expect(RollEngine.previewStripScale(rows: 135_000, cols: 2000) == 3)
+        // 1500-col IR rolls and 1001..1999-col planar rolls use ceiling division on cols -> step = 2.
+        #expect(RollEngine.previewStripScale(rows: 60_000, cols: 1500) == 2)
+        #expect(RollEngine.previewStripScale(rows: 95_569, cols: 1500) == 2)
+        #expect(RollEngine.previewStripScale(rows: 60_000, cols: 1999) == 2)
+        // Base 8 and Base 4 rolls render at 1:1 native sensor resolution.
+        #expect(RollEngine.previewStripScale(rows: 62_000, cols: 1000) == 1)
+        #expect(RollEngine.previewStripScale(rows: 31_000, cols: 500) == 1)
+        // Extreme length always stays strictly within JPEG's 65,535 px limit and <= 1000 px short axis.
+        let extremeStep = RollEngine.previewStripScale(rows: 500_000, cols: 2000)
+        #expect(500_000 / extremeStep <= RollEngine.previewStripMaxLongAxis)
+        #expect(500_000 / extremeStep < 65_535)
+        #expect(2000 / extremeStep <= RollEngine.previewStripTargetHeight)
+        // Degenerate dimensions return 1 safely.
+        #expect(RollEngine.previewStripScale(rows: 0, cols: 2000) == 1)
+        #expect(RollEngine.previewStripScale(rows: 100, cols: 0) == 1)
+    }
+
+    @Test func renderPreviewStripRowsInChunksMatchesSinglePass() {
+        let rows = 37
+        let cols = 19
+        var img = ImageU16(rows: rows, cols: cols, channels: 3)
+        for y in 0..<rows {
+            for x in 0..<cols {
+                img[y, x, 0] = UInt16((y * 1024 + x * 37) & 0xFFFF)
+                img[y, x, 1] = UInt16((y * 713 + x * 193) & 0xFFFF)
+                img[y, x, 2] = UInt16((y * 317 + x * 911) & 0xFFFF)
+            }
+        }
+        let transform: (ImageU16) -> ImageU16 = { src in
+            var dst = ImageU16(uninitializedRows: src.rows, cols: src.cols, channels: 3)
+            for i in 0..<src.data.count {
+                dst.data[i] = src.data[i] ^ 0x5A3C
+            }
+            return dst
+        }
+        let expected = Output.toU8(.rgb(transform(img)))
+        let chunked = RollEngine.renderPreviewStripRowsInChunks(img, maxChunkPixels: 100, renderChunk: transform)
+        #expect(chunked == expected)
+
+        let singleChunk = RollEngine.renderPreviewStripRowsInChunks(img, maxChunkPixels: 100_000, renderChunk: transform)
+        #expect(singleChunk == expected)
+
+        let empty = ImageU16(rows: 0, cols: 0, channels: 3)
+        let emptyOut = RollEngine.renderPreviewStripRowsInChunks(empty, maxChunkPixels: 100, renderChunk: transform)
+        #expect(emptyOut.rows == 0 && emptyOut.cols == 0)
+    }
+
     @Test func liveStripIncrementalMatchesFreshRender() throws {
         let width = 200
         let rowSamples = width * 3
