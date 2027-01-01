@@ -3,6 +3,7 @@ import Testing
 import PakonTestFixtures
 @testable import PakonImage
 @testable import PakonImageAutoGrade
+@testable import PakonImageColour
 @testable import PakonImageMetal
 
 @Suite("B&W Zone System, Slide CP & Metal Auto Batch")

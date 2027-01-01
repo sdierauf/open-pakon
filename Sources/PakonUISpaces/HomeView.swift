@@ -22,7 +22,7 @@ public struct HomeView: View {
     private let scanner: ScannerManager
     private let roll: RollManager
     private let export: RollExportStore
-    @ViewState private var local = HomeLocalState()
+    @LazyViewState private var local = HomeLocalState()
 
     public init(app: AppState) {
         self.app = app
@@ -733,7 +733,7 @@ private struct ContactSheetThumbView: View {
     let url: URL?
     let modified: Date
     var isFolder: Bool = true
-    @ViewState private var loader = ContactSheetThumbLoader()
+    @LazyViewState private var loader = ContactSheetThumbLoader()
 
     var body: some View {
         Group {

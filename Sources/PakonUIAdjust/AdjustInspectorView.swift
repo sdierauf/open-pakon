@@ -226,7 +226,7 @@ struct AdjustInspectorSidebarView: View {
 
                             BrutalDivider(thickness: 1, subtle: true)
 
-                            let resetDisabled = noSelection || !selectionHasEdits
+                            let resetDisabled = noSelection || !roll.hasSelectedEditsToReset
                             Button {
                                 guard confirmResetIfNeeded() else { return }
                                 roll.resetSelectedEdits()
@@ -265,13 +265,6 @@ struct AdjustInspectorSidebarView: View {
             }
             .padding(.horizontal, 12)
             .padding(.vertical, 8)
-        }
-    }
-
-    private var selectionHasEdits: Bool {
-        let def = FrameEdit()
-        return roll.selectedFrameIndices.contains { idx in
-            idx < roll.frameEdits.count && roll.frameEdits[idx] != def
         }
     }
 
@@ -318,10 +311,7 @@ struct AdjustInspectorSidebarView: View {
     }
 
     private func confirmResetIfNeeded() -> Bool {
-        let editedCount = roll.selectedFrameIndices.filter { idx in
-            idx < roll.frameEdits.count && roll.frameEdits[idx] != FrameEdit()
-        }.count
-        return confirmationDialogs.confirmResetEditedFramesIfNeeded(editedCount: editedCount)
+        confirmationDialogs.confirmResetEditedFramesIfNeeded(editedCount: roll.editedSelectedFrameCount)
     }
 
     private var printLutUnavailableReason: String? {

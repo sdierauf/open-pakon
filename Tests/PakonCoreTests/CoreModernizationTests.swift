@@ -3875,4 +3875,81 @@ struct CoreModernizationTests {
         app.space = .adjust
         #expect(spaceInvalidated.value)
     }
+
+    @MainActor
+    @Test("60fps isolation: mutating edited frameEdits and boxes does not invalidate isSpaceAvailable or commandMenuState")
+    func highFrequencyEditAndBoxMutationIsolation() throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-60fps-iso")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let roll = app.roll
+
+        var edited = FrameEdit()
+        edited.adjust.brightness = 10
+        roll.applyMockState(
+            openedURL: root.appendingPathComponent("roll.raw"),
+            meta: RollMeta(
+                ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+                ir: false,
+                rows: 1000,
+                cols: 2000,
+                previewScale: 1,
+                previewRows: 1000,
+                previewCols: 2000,
+                dmin: [1, 1, 1],
+                boxes: [[0, 0, 500, 2000]],
+                oem: false,
+                preview: paths.tempDir.appendingPathComponent("preview.jpg")
+            ),
+            previewStripImage: nil,
+            boxes: [FrameBox(r0: 0, c0: 0, r1: 500, c1: 2000)],
+            frameEdits: [edited],
+            adjustImages: [:]
+        )
+        app.space = .adjust
+
+        #expect(roll.hasBoxes)
+        #expect(roll.hasFrameEdits)
+        #expect(roll.editedSelectedFrameCount == 1)
+        #expect(roll.hasSelectedEditsToReset)
+
+        let spaceAvailInvalidated = AtomicFlag(false)
+        let menuStateInvalidated = AtomicFlag(false)
+
+        withObservationTracking {
+            _ = app.isSpaceAvailable(.adjust)
+            _ = app.isSpaceAvailable(.export)
+        } onChange: {
+            spaceAvailInvalidated.value = true
+        }
+
+        withObservationTracking {
+            _ = app.commandMenuState
+        } onChange: {
+            menuStateInvalidated.value = true
+        }
+
+        // High-frequency 60fps slider scrubbing (already-edited frame) and crop-box dragging
+        // must NOT invalidate SpaceBarView (isSpaceAvailable) or PakonCommands (commandMenuState).
+        roll.frameEdits[0].adjust.brightness = 25
+        roll.frameEdits[0].adjust.contrast = -15
+        roll.boxes[0].r0 = 12
+        roll.boxes[0].r1 = 512
+
+        #expect(!spaceAvailInvalidated.value)
+        #expect(!menuStateInvalidated.value)
+
+        // Resetting back to default edit DOES invalidate commandMenuState (hasSelectedEditsToReset -> false)
+        // while keeping isSpaceAvailable isolated.
+        roll.frameEdits[0] = FrameEdit()
+        #expect(roll.editedSelectedFrameCount == 0)
+        #expect(!roll.hasSelectedEditsToReset)
+        #expect(menuStateInvalidated.value)
+        #expect(!spaceAvailInvalidated.value)
+
+        // Clearing boxes DOES invalidate isSpaceAvailable (hasBoxes -> false).
+        roll.boxes = []
+        #expect(!roll.hasBoxes)
+        #expect(spaceAvailInvalidated.value)
+    }
 }

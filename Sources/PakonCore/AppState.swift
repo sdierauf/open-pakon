@@ -284,7 +284,7 @@ public final class AppState {
             #endif
             let fm = FileManager.default
             let pi = ProcessInfo.processInfo
-            let metalName = MetalEngine.shared?.device.name ?? "CPU fallback (Metal unavailable)"
+            let metalName = RollEngine.metalDeviceName ?? "CPU fallback (Metal unavailable)"
             let ldrExists = fm.fileExists(atPath: paths.firmwareURL("PknLdr.hex").path)
             let mainExists = fm.fileExists(atPath: paths.firmwareURL("Pakon7.hex").path)
             let archives = RollEnv.archives(in: paths.eepromDir).count
@@ -403,14 +403,10 @@ public final class AppState {
     }
 
     public func commandMenuState(isEditingText: Bool) -> CommandMenuState {
-        let def = FrameEdit()
-        let hasSelectedEditsToReset = roll.selectedFrameIndices.contains { idx in
-            idx < roll.frameEdits.count && roll.frameEdits[idx] != def
-        }
         let canAutoGradeRoll = !roll.autoGrade.isAutoGrading
             && !roll.isBusy
             && roll.hasPreviewer
-            && !roll.boxes.isEmpty
+            && roll.hasBoxes
         return CommandMenuState(
             space: space,
             isEditingText: isEditingText,
@@ -420,10 +416,10 @@ public final class AppState {
             canUndoAdjust: roll.canUndoAdjust,
             canRedoAdjust: roll.canRedoAdjust,
             canAutoGradeRoll: canAutoGradeRoll,
-            hasBoxes: !roll.boxes.isEmpty,
+            hasBoxes: roll.hasBoxes,
             hasSelectedFrames: !roll.selectedFrameIndices.isEmpty,
-            hasFrameEdits: !roll.frameEdits.isEmpty,
-            hasSelectedEditsToReset: hasSelectedEditsToReset,
+            hasFrameEdits: roll.hasFrameEdits,
+            hasSelectedEditsToReset: roll.hasSelectedEditsToReset,
             hasCopiedGrade: roll.hasCopiedGrade,
             hasOpenedRoll: roll.rollSource != nil
         )
@@ -651,7 +647,7 @@ public final class AppState {
         case .home, .scan, .frames, .settings:
             return true
         case .adjust, .export:
-            return roll.meta != nil && !roll.boxes.isEmpty
+            return roll.meta != nil && roll.hasBoxes
         }
     }
 }

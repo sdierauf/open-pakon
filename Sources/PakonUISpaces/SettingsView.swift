@@ -196,7 +196,7 @@ public struct SettingsView: View {
     @Environment(\.confirmationDialogs) private var confirmationDialogs
     let app: AppState
     let autoGrade: AutoGradeStore
-    @ViewState private var local = SettingsLocalState()
+    @LazyViewState private var local = SettingsLocalState()
 
     public init(app: AppState) {
         self.app = app

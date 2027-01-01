@@ -4,6 +4,8 @@ import Synchronization
 import PakonProto
 import PakonSidecar
 import PakonImageContracts
+import PakonImageColour
+import PakonImageClean
 import PakonImageFrontier
 
 package struct OemData {

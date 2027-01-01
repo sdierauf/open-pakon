@@ -645,7 +645,15 @@ public final class RollManager {
 
     public internal(set) var meta: RollMeta?
     public internal(set) var previewStripImage: CGImage?
-    public var boxes: [FrameBox] = []
+    public var boxes: [FrameBox] = [] {
+        didSet {
+            let nonEmpty = !boxes.isEmpty
+            if hasBoxes != nonEmpty {
+                hasBoxes = nonEmpty
+            }
+        }
+    }
+    public private(set) var hasBoxes: Bool = false
     public var selectedBoxID: UUID?
 
     public var selectedBoxIndex: Int? {
@@ -661,14 +669,40 @@ public final class RollManager {
         }
     }
 
+    private static let defaultFrameEdit = FrameEdit()
+
     public var frameEdits: [FrameEdit] = [] {
         didSet {
+            let nonEmpty = !frameEdits.isEmpty
+            if hasFrameEdits != nonEmpty {
+                hasFrameEdits = nonEmpty
+            }
+            syncEditedSelectedFrameCount()
             if !isRestoringEdits {
                 scheduleSidecarEditsSave()
             }
         }
     }
-    public var selectedFrameIndices: Set<Int> = []
+    public private(set) var hasFrameEdits: Bool = false
+    public var selectedFrameIndices: Set<Int> = [] {
+        didSet {
+            syncEditedSelectedFrameCount()
+        }
+    }
+    public private(set) var editedSelectedFrameCount: Int = 0
+    public var hasSelectedEditsToReset: Bool { editedSelectedFrameCount > 0 }
+
+    private func syncEditedSelectedFrameCount() {
+        var count = 0
+        for idx in selectedFrameIndices where idx >= 0 && idx < frameEdits.count {
+            if frameEdits[idx] != Self.defaultFrameEdit {
+                count += 1
+            }
+        }
+        if editedSelectedFrameCount != count {
+            editedSelectedFrameCount = count
+        }
+    }
     public var primarySelectedFrameIndex: Int?
     public internal(set) var adjustImages: [Int: CGImage] = [:] {
         didSet {
@@ -730,7 +764,7 @@ public final class RollManager {
     public internal(set) var hasPreviewer: Bool = false
 
     public var canAutoGrade: Bool {
-        !autoGrade.isAutoGrading && !isBusy && hasPreviewer && !boxes.isEmpty && !selectedFrameIndices.isEmpty
+        !autoGrade.isAutoGrading && !isBusy && hasPreviewer && hasBoxes && !selectedFrameIndices.isEmpty
     }
 
 

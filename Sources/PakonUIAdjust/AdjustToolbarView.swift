@@ -45,6 +45,7 @@ struct AdjustTopBarView: View {
     let local: AdjustLocalState
     let onStepSelection: (Int) -> Void
     let onToggleLoupe: () -> Void
+    let onToggleEyedropper: () -> Void
     let onToggleTapToBalance: () -> Void
     let onFocusCanvas: () -> Void
 
@@ -174,17 +175,11 @@ struct AdjustTopBarView: View {
                     .help("Inspect full-resolution 100% preview (1-Up mode, Z)")
 
                     AdjustCompactToolButton(title: "WB Dropper (I)", active: local.isEyedropperMode, disabled: frameCount == 0 || !supportsColorWB, onFocusCanvas: onFocusCanvas) {
-                        if !local.isEyedropperMode && roll.showOriginal {
-                            roll.setShowOriginal(false)
-                        }
-                        local.isEyedropperMode.toggle()
+                        onToggleEyedropper()
                     }
                     .help(!supportsColorWB ? "WB Dropper is disabled for B&W film" : "Click a neutral area to balance color (1-Up mode, I)")
 
                     AdjustCompactToolButton(title: "Region WB (B)", active: local.isTapToBalanceArmed, disabled: frameCount == 0 || roll.isBusy || !supportsColorWB, onFocusCanvas: onFocusCanvas) {
-                        if !local.isTapToBalanceArmed && roll.showOriginal {
-                            roll.setShowOriginal(false)
-                        }
                         onToggleTapToBalance()
                     }
                     .help(!supportsColorWB ? "Region WB is disabled for B&W film" : "Click a neutral object or surface to segment the region and balance color (1-Up mode, B)")

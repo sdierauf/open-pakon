@@ -26,7 +26,7 @@ public struct ExportView: View {
     let app: AppState
     private let roll: RollManager
     private let export: RollExportStore
-    @ViewState private var local = ExportLocalState()
+    @LazyViewState private var local = ExportLocalState()
     private let confirmOverwrite: (@MainActor (ExportDestinationPreview) -> ExportOverwriteChoice)?
 
     public init(

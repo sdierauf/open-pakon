@@ -121,7 +121,7 @@ struct ShortcutContractTests {
         #expect(pakonAppSrc.contains("keyboardShortcut(\"v\", modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"v\", modifiers: [.command, .option, .shift])"))
         #expect(pakonAppSrc.contains("Button(\"Toggle Skip on Export\")"))
-        #expect(pakonAppSrc.contains(".disabled(!canToggleSkip)"))
+        #expect(pakonAppSrc.contains(".disabled(!state.canToggleSkip)"))
         #expect(pakonAppSrc.contains("keyboardShortcut(.delete, modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"w\", modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"/\", modifiers: .command)"))

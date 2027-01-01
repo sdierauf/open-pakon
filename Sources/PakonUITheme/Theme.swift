@@ -15,6 +15,29 @@ public struct ViewState<Value>: DynamicProperty {
     public var projectedValue: Binding<Value> { storage.projectedValue }
 }
 
+/// Lazy `DynamicProperty` wrapper for reference-type view state (`@Observable` stores, AppKit holders, etc.).
+/// Evaluates its `@autoclosure` factory once per view identity via `StateObject` while declaring zero
+/// `@Published` properties so `@Observable` preserves fine-grained property tracking with zero throwaway
+/// heap allocations on parent re-renders.
+@MainActor
+@propertyWrapper
+public struct LazyViewState<Value: AnyObject>: DynamicProperty {
+    private final class Box: ObservableObject {
+        let value: Value
+        init(_ value: Value) { self.value = value }
+    }
+
+    @StateObject private var box: Box
+
+    public init(wrappedValue thunk: @autoclosure @escaping () -> Value) {
+        self._box = StateObject(wrappedValue: Box(thunk()))
+    }
+
+    public var wrappedValue: Value {
+        box.value
+    }
+}
+
 public struct ThemePalette: Equatable, Sendable {
     public let paper: Color
     public let surface: Color
@@ -1395,7 +1418,7 @@ private final class HoverCursorState {
 
 public struct HoverCursorModifier: ViewModifier {
     public let cursor: NSCursor?
-    @ViewState private var state = HoverCursorState()
+    @LazyViewState private var state = HoverCursorState()
 
     public init(cursor: NSCursor?) {
         self.cursor = cursor
@@ -1468,7 +1491,7 @@ private final class LocalKeyMonitorHolder {
 }
 
 public struct LocalKeyMonitorModifier: ViewModifier {
-    @ViewState private var holder = LocalKeyMonitorHolder()
+    @LazyViewState private var holder = LocalKeyMonitorHolder()
     public let matching: NSEvent.EventTypeMask
     public let handler: (NSEvent) -> NSEvent?
 

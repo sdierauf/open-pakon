@@ -245,7 +245,7 @@ public struct AdjustView: View {
     let app: AppState
     let roll: RollManager
     let autoGrade: AutoGradeStore
-    @ViewState var local = AdjustLocalState()
+    @LazyViewState var local = AdjustLocalState()
     @FocusState var canvasFocused: Bool
 
     public init(app: AppState) {
@@ -255,10 +255,6 @@ public struct AdjustView: View {
     }
 
     var frameCount: Int { roll.boxes.count }
-
-    var isEditingText: Bool {
-        NSApp.keyWindow?.firstResponder is NSTextView
-    }
 
     @MainActor
     static func activeFrameIndex(for roll: RollManager) -> Int? {
@@ -275,13 +271,6 @@ public struct AdjustView: View {
 
     var activeFrameIndex: Int? {
         Self.activeFrameIndex(for: roll)
-    }
-
-    var primaryEdit: FrameEdit {
-        if let idx = roll.primarySelectedFrameIndex, idx < roll.frameEdits.count {
-            return roll.frameEdits[idx]
-        }
-        return roll.frameEdits.first ?? FrameEdit()
     }
 
     @MainActor
@@ -395,19 +384,14 @@ public struct AdjustView: View {
     }
 
     public var body: some View {
-        let appRef = app
-        let rollRef = roll
-        let autoGradeRef = autoGrade
-        let localRef = local
         mainLayout
-            .localKeyDownMonitor { [weak appRef, weak rollRef, weak autoGradeRef, weak localRef] event in
-                guard let appRef, let rollRef, let autoGradeRef, let localRef else { return event }
-                return handleKeyDownEvent(
+            .localKeyDownMonitor { event in
+                handleKeyDownEvent(
                     event,
-                    app: appRef,
-                    roll: rollRef,
-                    autoGrade: autoGradeRef,
-                    local: localRef
+                    app: app,
+                    roll: roll,
+                    autoGrade: autoGrade,
+                    local: local
                 )
             }
             .modifier(AdjustObserversModifier(
@@ -440,6 +424,7 @@ public struct AdjustView: View {
                     local: local,
                     onStepSelection: { stepPrimarySelection(delta: $0) },
                     onToggleLoupe: toggleLoupeMode,
+                    onToggleEyedropper: toggleEyedropperMode,
                     onToggleTapToBalance: toggleTapToBalance,
                     onFocusCanvas: { canvasFocused = true }
                 )
@@ -660,16 +645,10 @@ public struct AdjustView: View {
             return nil
         case "i":
             guard roll.adjustViewMode == .one, frameCount > 0, roll.film.supportsColorWBTools else { return event }
-            if !local.isEyedropperMode && roll.showOriginal {
-                roll.setShowOriginal(false)
-            }
-            local.isEyedropperMode.toggle()
+            toggleEyedropperMode()
             return nil
         case "b":
             guard roll.adjustViewMode == .one, frameCount > 0, !roll.isBusy, roll.film.supportsColorWBTools else { return event }
-            if !local.isTapToBalanceArmed && roll.showOriginal {
-                roll.setShowOriginal(false)
-            }
             toggleTapToBalance()
             return nil
         case "[", "]", "m", "v":
@@ -736,30 +715,6 @@ public struct AdjustView: View {
         case .one: return "1-Up"
         case .roll: return "Roll"
         }
-    }
-
-    var visibleIndices: [Int] {
-        guard frameCount > 0 else { return [] }
-        switch roll.adjustViewMode {
-        case .roll:
-            return Array(0..<frameCount)
-        case .one:
-            let idx = min(max(0, roll.primarySelectedFrameIndex ?? roll.adjustPageStart), frameCount - 1)
-            return [idx]
-        }
-    }
-
-    func currentMedianAspect(for indices: [Int]) -> CGFloat {
-        let baseK = roll.meta?.baseK ?? 1
-        let aspects: [CGFloat] = indices.compactMap { idx in
-            if let cg = roll.displayImage(for: idx), cg.width > 0, cg.height > 0 {
-                return CGFloat(cg.width) / CGFloat(cg.height)
-            }
-            guard idx < roll.boxes.count else { return nil }
-            let orient = idx < roll.frameEdits.count ? roll.frameEdits[idx].orient : Orient()
-            return Self.frameDisplayAspect(box: roll.boxes[idx], orient: orient, baseK: baseK)
-        }
-        return Self.medianAspectRatio(of: aspects)
     }
 
     static func visualsComputationPlan(
@@ -898,11 +853,22 @@ public struct AdjustView: View {
         }
         snapPageStart(to: candidate)
     }
+    func toggleEyedropperMode() {
+        guard roll.adjustViewMode == .one, frameCount > 0, roll.film.supportsColorWBTools else { return }
+        if !local.isEyedropperMode && roll.showOriginal {
+            roll.setShowOriginal(false)
+        }
+        local.isEyedropperMode.toggle()
+    }
+
     func toggleTapToBalance() {
         guard frameCount > 0, !roll.isBusy else { return }
         if local.isTapToBalanceArmed {
             local.isTapToBalanceArmed = false
             return
+        }
+        if roll.showOriginal {
+            roll.setShowOriginal(false)
         }
         if roll.adjustViewMode != .one, let idx = activeFrameIndex {
             roll.selectFrame(index: idx, shift: false, command: false)

@@ -433,6 +433,11 @@ struct ExportViewClickTests {
 
         // 3. Overwrite: replaces sentinel in place inside 000004
         harness.nextChoice = .overwrite
+        let ctaRestored = await TestWindowCapture.waitUntil(timeout: 2.0) {
+            hosting.layoutSubtreeIfNeeded()
+            return Self.findButtonView(in: hosting, identifier: "export-cta-button") != nil
+        }
+        #expect(ctaRestored)
         let btn3 = try #require(Self.findButtonView(in: hosting, identifier: "export-cta-button"))
         let r3 = btn3.convert(btn3.bounds, to: nil)
         await Self.sendClick(windowPoint: NSPoint(x: r3.midX, y: r3.midY), in: window)

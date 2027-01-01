@@ -186,7 +186,7 @@ private struct AppKitAudioCuePlayer: AudioCuePlaying {
 @main
 struct PakonApp: App {
     @NSApplicationDelegateAdaptor(PakonAppDelegate.self) private var delegate
-    @ViewState private var app = AppState(audioCuePlayer: AppKitAudioCuePlayer())
+    @LazyViewState private var app = AppState(audioCuePlayer: AppKitAudioCuePlayer())
 
     var body: some Scene {
         Window("OpenPakon", id: "main") {
@@ -235,22 +235,13 @@ private struct PakonCommands: Commands {
     private var autoGrade: AutoGradeStore { app.roll.autoGrade }
 
     private var isEditingText: Bool {
-        (NSApp.keyWindow?.firstResponder is NSTextView) || app.isEditingText
+        let tracked = app.isEditingText
+        return tracked || (NSApp.keyWindow?.firstResponder is NSTextView)
     }
 
     private var menuState: CommandMenuState {
         app.commandMenuState(isEditingText: isEditingText)
     }
-
-    private var canUndo: Bool { menuState.canUndo }
-    private var canRedo: Bool { menuState.canRedo }
-    private var canAutoGrade: Bool { menuState.canAutoGrade }
-    private var canToggleLabDirector: Bool { menuState.canToggleLabDirector }
-    private var canAutoOrient: Bool { menuState.canAutoOrient }
-    private var canResetSelection: Bool { menuState.canResetSelection }
-    private var canCopyGrade: Bool { menuState.canCopyGrade }
-    private var canPasteGrade: Bool { menuState.canPasteGrade }
-    private var canToggleSkip: Bool { menuState.canToggleSkip }
 
     private func switchSpace(_ space: AppSpace) {
         if app.isSpaceAvailable(space) {
@@ -259,6 +250,8 @@ private struct PakonCommands: Commands {
     }
 
     var body: some Commands {
+        let state = menuState
+
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") {
                 app.space = .settings
@@ -289,7 +282,7 @@ private struct PakonCommands: Commands {
                 app.closeActiveRoll()
             }
             .keyboardShortcut("w", modifiers: [.command, .shift])
-            .disabled(!menuState.hasOpenedRoll || menuState.isBusy || roll.export.isExporting)
+            .disabled(!state.hasOpenedRoll || state.isBusy || roll.export.isExporting)
 
             Divider()
 
@@ -330,7 +323,7 @@ private struct PakonCommands: Commands {
                 app.refreshWorkDirListingsAsync()
             }
             .keyboardShortcut("r", modifiers: .command)
-            .disabled(!menuState.canRefreshWorkFolder)
+            .disabled(!state.canRefreshWorkFolder)
         }
 
         CommandGroup(replacing: .undoRedo) {
@@ -346,7 +339,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("z", modifiers: .command)
-            .disabled(!canUndo)
+            .disabled(!state.canUndo)
 
             Button("Redo") {
                 if NSApp.keyWindow?.firstResponder is NSTextView {
@@ -360,7 +353,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("z", modifiers: [.command, .shift])
-            .disabled(!canRedo)
+            .disabled(!state.canRedo)
         }
 
         CommandMenu("Roll") {
@@ -371,7 +364,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("a", modifiers: [.command, .shift])
-            .disabled(!canAutoGrade)
+            .disabled(!state.canAutoGrade)
 
             Button(autoGrade.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
                 if app.space == .adjust {
@@ -379,7 +372,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("l", modifiers: .command)
-            .disabled(!canToggleLabDirector)
+            .disabled(!state.canToggleLabDirector)
 
             Button("Auto-Orient Selected") {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
@@ -388,7 +381,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("o", modifiers: [.command, .option])
-            .disabled(!canAutoOrient)
+            .disabled(!state.canAutoOrient)
 
             Divider()
 
@@ -398,7 +391,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("c", modifiers: [.command, .shift])
-            .disabled(!canCopyGrade)
+            .disabled(!state.canCopyGrade)
 
             Button("Paste Grade") {
                 if app.space == .adjust {
@@ -406,7 +399,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("v", modifiers: [.command, .shift])
-            .disabled(!canPasteGrade)
+            .disabled(!state.canPasteGrade)
 
             Button("Paste Color Only") {
                 if app.space == .adjust {
@@ -414,7 +407,7 @@ private struct PakonCommands: Commands {
                 }
             }
             .keyboardShortcut("v", modifiers: [.command, .option, .shift])
-            .disabled(!canPasteGrade)
+            .disabled(!state.canPasteGrade)
 
             Divider()
 
@@ -423,7 +416,7 @@ private struct PakonCommands: Commands {
                 guard app.space == .adjust, !roll.isBusy else { return }
                 roll.toggleSkipForSelection()
             }
-            .disabled(!canToggleSkip)
+            .disabled(!state.canToggleSkip)
 
             Button("Reset Selected Frame(s)") {
                 guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
@@ -431,7 +424,7 @@ private struct PakonCommands: Commands {
                 roll.resetSelectedEdits()
             }
             .keyboardShortcut(.delete, modifiers: [.command, .shift])
-            .disabled(!canResetSelection)
+            .disabled(!state.canResetSelection)
         }
 
         CommandGroup(replacing: .help) {
@@ -443,10 +436,6 @@ private struct PakonCommands: Commands {
     }
 
     private func confirmResetSelectionIfNeeded(roll: RollManager) -> Bool {
-        let def = FrameEdit()
-        let editedCount = roll.selectedFrameIndices.filter { idx in
-            idx < roll.frameEdits.count && roll.frameEdits[idx] != def
-        }.count
-        return confirmations.confirmResetEditedFramesIfNeeded(editedCount: editedCount)
+        confirmations.confirmResetEditedFramesIfNeeded(editedCount: roll.editedSelectedFrameCount)
     }
 }

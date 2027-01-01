@@ -19,6 +19,57 @@ private final class MockConfirmationDialogService: ConfirmationDialogService {
     }
 }
 
+@MainActor
+@Observable
+private final class LazyStateTestParentModel {
+    var tick: Int = 0
+}
+
+@MainActor
+@Observable
+private final class LazyStateTestChildState {
+    var label: String = "initial"
+}
+
+@MainActor
+private final class LazyStateTestProbe {
+    var factoryCalls = 0
+    var childBodyCalls = 0
+    var observedIDs: [ObjectIdentifier] = []
+
+    func makeChildState() -> LazyStateTestChildState {
+        factoryCalls += 1
+        return LazyStateTestChildState()
+    }
+}
+
+private struct LazyStateTestChildView: View {
+    let tick: Int
+    let probe: LazyStateTestProbe
+    @LazyViewState private var state: LazyStateTestChildState
+
+    init(tick: Int, probe: LazyStateTestProbe) {
+        self.tick = tick
+        self.probe = probe
+        self._state = LazyViewState(wrappedValue: probe.makeChildState())
+    }
+
+    var body: some View {
+        probe.childBodyCalls += 1
+        probe.observedIDs.append(ObjectIdentifier(state))
+        return Text("\(tick)-\(state.label)")
+    }
+}
+
+private struct LazyStateTestParentView: View {
+    let model: LazyStateTestParentModel
+    let probe: LazyStateTestProbe
+
+    var body: some View {
+        LazyStateTestChildView(tick: model.tick, probe: probe)
+    }
+}
+
 @Suite("UI Chrome, Confirmations & Presentation Mixins")
 struct UIChromeAndMixinsTests {
     @Test("ConfirmationPrompt produces accurate copy and ConfirmationDialogService gates appropriately")
@@ -183,5 +234,44 @@ struct UIChromeAndMixinsTests {
         local.isEyedropperMode = true
         #expect(toolbarInvalidated.value)
         #expect(local.activeToolKind == .eyedropper)
+    }
+
+    @Test("@LazyViewState evaluates its factory closure only once across parent re-renders")
+    @MainActor
+    func lazyViewStateConstructsOnceAcrossParentRerenders() async throws {
+        let nsApp = NSApplication.shared
+        nsApp.setActivationPolicy(.prohibited)
+
+        let model = LazyStateTestParentModel()
+        let probe = LazyStateTestProbe()
+        let hosting = NSHostingView(rootView: LazyStateTestParentView(model: model, probe: probe))
+        hosting.frame = NSRect(origin: .zero, size: CGSize(width: 240, height: 60))
+        let window = NSWindow(
+            contentRect: hosting.frame,
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        defer { window.orderOut(nil) }
+
+        #expect(probe.factoryCalls == 1)
+        let firstID = try #require(probe.observedIDs.first)
+
+        // Force multiple parent re-renders that re-instantiate LazyStateTestChildView structs
+        for nextTick in 1...4 {
+            model.tick = nextTick
+            let updated = await TestWindowCapture.waitUntil(timeout: 2.0) {
+                hosting.layoutSubtreeIfNeeded()
+                return probe.childBodyCalls >= nextTick + 1
+            }
+            #expect(updated)
+        }
+
+        #expect(probe.factoryCalls == 1)
+        #expect(probe.observedIDs.count >= 5)
+        #expect(probe.observedIDs.allSatisfy { $0 == firstID })
     }
 }

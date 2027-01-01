@@ -3,11 +3,17 @@ import CoreGraphics
 import Synchronization
 import PakonProto
 import PakonSidecar
+import PakonImageMetal
+import PakonImageColour
+import PakonImageClean
 import PakonImageFrontier
 
 
 
 public enum RollEngine {
+    public static var metalDeviceName: String? {
+        MetalEngine.shared?.device.name
+    }
     private struct UncheckedBox<Value>: @unchecked Sendable {
         let value: Value
         init(_ value: Value) { self.value = value }
@@ -71,7 +77,7 @@ public enum RollEngine {
     }
 
     /// Parallel box-averaging downsample directly over a memory-mapped 3D `<u2` ribbon.
-    public static func downsampleBoxAvg(mapped: NpyArray, step: Int) throws -> ImageU16 {
+    package static func downsampleBoxAvg(mapped: NpyArray, step: Int) throws -> ImageU16 {
         try MappedRibbonU16(mapped).downsampleBoxAvg(step: step)
     }
 
@@ -726,7 +732,7 @@ public enum RollEngine {
         }
     }
 
-    public static func filmBase(
+    package static func filmBase(
         mapped: NpyArray,
         firstFrame: Int,
         rowsPerMm: Double,
@@ -798,7 +804,7 @@ public enum RollEngine {
         measureInterframeDmin(rgb, frameRows: frameRows)
     }
 
-    public static func measureInterframeDmin(mapped: NpyArray, frameRows: [(Int, Int)]) -> [Double]? {
+    package static func measureInterframeDmin(mapped: NpyArray, frameRows: [(Int, Int)]) -> [Double]? {
         guard let src = try? MappedRibbonU16(mapped) else { return nil }
         return measureInterframeDmin(src, frameRows: frameRows)
     }
@@ -880,7 +886,7 @@ public enum RollEngine {
         measureRollRedDensityScale(rgb, frameRows: frameRows)
     }
 
-    public static func measureRollRedDensityScale(mapped: NpyArray, frameRows: [(Int, Int)]) -> Double {
+    package static func measureRollRedDensityScale(mapped: NpyArray, frameRows: [(Int, Int)]) -> Double {
         guard let src = try? MappedRibbonU16(mapped) else { return 1.0 }
         return measureRollRedDensityScale(src, frameRows: frameRows)
     }
@@ -899,7 +905,7 @@ public enum RollEngine {
         }
     }
 
-    public static func extractCleanedCrop(
+    package static func extractCleanedCrop(
         ribbonArr: NpyArray,
         irArr: NpyArray?,
         irNoise: [Float],

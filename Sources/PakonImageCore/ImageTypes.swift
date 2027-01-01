@@ -415,8 +415,8 @@ public struct Table3D: Equatable, Sendable {
 
     public let n: Int
     public let data: [Float]
-    public let data4: [SIMD4<Float>]
-    public let cacheToken: UInt64
+    package let data4: [SIMD4<Float>]
+    package let cacheToken: UInt64
 
     public static func == (lhs: Table3D, rhs: Table3D) -> Bool {
         lhs.n == rhs.n && lhs.data == rhs.data
@@ -475,7 +475,7 @@ public struct Table3D: Equatable, Sendable {
     }
 
     @inline(__always)
-    public static func lookup4(
+    package static func lookup4(
         ptr p: UnsafePointer<SIMD4<Float>>,
         n: Int,
         _ r01: Float,
@@ -520,7 +520,7 @@ public struct Table3D: Equatable, Sendable {
     }
 
     @inline(__always)
-    public static func lookupTetra4(
+    package static func lookupTetra4(
         ptr p: UnsafePointer<SIMD4<Float>>,
         n: Int,
         _ r01: Float,

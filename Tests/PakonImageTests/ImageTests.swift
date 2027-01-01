@@ -8,6 +8,9 @@ import PakonScan
 import PakonTestFixtures
 @testable import PakonImage
 @testable import PakonImageDecode
+import PakonImageMetal
+import PakonImageColour
+import PakonImageClean
 import PakonImageLive
 @testable import PakonProto
 @testable import PakonSidecar

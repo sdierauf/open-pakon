@@ -1,26 +1,26 @@
 import Foundation
 import Synchronization
 
-public struct NpyArray: Sendable {
-    public let descr: String
-    public let shape: [Int]
-    public let data: Data
-    public let payloadOffset: Int
+package struct NpyArray: Sendable {
+    package let descr: String
+    package let shape: [Int]
+    package let data: Data
+    package let payloadOffset: Int
 
-    public init(descr: String, shape: [Int], data: Data, payloadOffset: Int) {
+    package init(descr: String, shape: [Int], data: Data, payloadOffset: Int) {
         self.descr = descr
         self.shape = shape
         self.data = data
         self.payloadOffset = payloadOffset
     }
 
-    public var payloadCountBytes: Int {
+    package var payloadCountBytes: Int {
         data.count - payloadOffset
     }
 
     /// Directly copies a `(r0..<r1, c0..<c1)` crop from a mapped 3D `<u2` array without allocating
     /// the full ribbon or zero-filling before copy. Uses a single `memcpy` when full-width.
-    public func readCropU16(r0: Int, c0: Int, r1: Int, c1: Int) throws -> ImageU16 {
+    package func readCropU16(r0: Int, c0: Int, r1: Int, c1: Int) throws -> ImageU16 {
         guard descr == "<u2" || descr == "|u2" else {
             throw PakonImageError.message("npy: expected <u2, got \(descr)")
         }
@@ -68,7 +68,7 @@ public struct NpyArray: Sendable {
 
     /// Directly copies a `(r0..<r1, c0..<c1)` crop from a mapped 2D `<u2` array without allocating
     /// the full plane or zero-filling before copy. Uses a single `memcpy` when full-width.
-    public func readCropPlaneU16(r0: Int, c0: Int, r1: Int, c1: Int) throws -> PlaneU16 {
+    package func readCropPlaneU16(r0: Int, c0: Int, r1: Int, c1: Int) throws -> PlaneU16 {
         guard descr == "<u2" || descr == "|u2" else {
             throw PakonImageError.message("npy: expected <u2, got \(descr)")
         }
@@ -116,7 +116,7 @@ public struct NpyArray: Sendable {
 
     /// Reads and block-averages a `(r0..<r1, c0..<c1)` crop directly from a mapped 3D `<u2` array
     /// so the long side is at most `maxPx`, without allocating a full-resolution intermediate buffer.
-    public func shrinkCropU16(r0: Int, c0: Int, r1: Int, c1: Int, maxPx: Int) throws -> ImageU16 {
+    package func shrinkCropU16(r0: Int, c0: Int, r1: Int, c1: Int, maxPx: Int) throws -> ImageU16 {
         guard descr == "<u2" || descr == "|u2" else {
             throw PakonImageError.message("npy: expected <u2, got \(descr)")
         }

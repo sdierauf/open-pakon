@@ -101,7 +101,7 @@ public struct ScanView: View {
     @Environment(\.confirmationDialogs) private var confirmationDialogs
     private let app: AppState
     private let scanner: ScannerManager
-    @ViewState private var local = ScanLocalState()
+    @LazyViewState private var local = ScanLocalState()
 
     public init(app: AppState) {
         self.app = app

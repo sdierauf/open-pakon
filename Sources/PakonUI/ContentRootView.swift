@@ -31,7 +31,7 @@ private final class ContentRootLocalState {
 public struct ContentRootView: View {
     @Environment(\.confirmationDialogs) private var confirmationDialogs
     public let app: AppState
-    @ViewState private var local = ContentRootLocalState()
+    @LazyViewState private var local = ContentRootLocalState()
 
     public init(app: AppState) {
         self.app = app

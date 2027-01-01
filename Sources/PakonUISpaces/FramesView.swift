@@ -85,7 +85,7 @@ public struct FramesView: View {
     let app: AppState
     let roll: RollManager
     let export: RollExportStore
-    @ViewState var local = FramesLocalState()
+    @LazyViewState var local = FramesLocalState()
 
     public init(app: AppState) {
         self.app = app

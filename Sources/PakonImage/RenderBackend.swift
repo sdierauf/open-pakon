@@ -2,6 +2,8 @@ import Foundation
 import Synchronization
 import PakonProto
 import PakonImageContracts
+import PakonImageColour
+import PakonImageClean
 import PakonImageFrontier
 
 /// Immutable post-processing configuration shared across all color render backends.
