@@ -15,14 +15,13 @@ extension MetalEngine {
         let h = rgb.rows, w = rgb.cols
         let count = w * h
         let n3 = count * 3
-        let u16Bytes = n3 * 2
         let f4Bytes = count * 16
         let sharp = adj?.sharpAmount ?? 0
         guard let slidePSO = pso(sharp > 0 ? "renderSlideToF4Kernel" : "renderSlideKernel"),
               w > 0, h > 0, rgb.channels == 3, rgb.data.count == n3,
               densityLut.count >= 65536,
               table.n >= 2, table.data4.count == table.n * table.n * table.n,
-              let imgBuf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
+              let imgLease = leaseSharedBuffer(uploading: rgb.data),
               let dLutBuf = cachedFloatBuffer(densityLut),
               let in0 = cachedDoubleAsFloatBuffer(sp.link.inp[0]),
               let in1 = cachedDoubleAsFloatBuffer(sp.link.inp[1]),
@@ -35,21 +34,14 @@ extension MetalEngine {
             MetalEngine.logFallbackOnce("renderSlide: resource allocation or PSO unavailable")
             return nil
         }
-        defer { releaseBuffer(imgBuf, privateStorage: false) }
 
-        var f4Buf: MTLBuffer?
-        var unsharpPSO: MTLComputePipelineState?
-        if sharp > 0 {
-            guard let uPSO = pso("unsharpAndLutKernel"),
-                  let fBuf = acquireBuffer(minLength: f4Bytes, privateStorage: true) else {
-                MetalEngine.logFallbackOnce("renderSlide: unsharp buffer or PSO unavailable")
-                return nil
-            }
-            unsharpPSO = uPSO
-            f4Buf = fBuf
-        }
-        defer {
-            if let f = f4Buf { releaseBuffer(f, privateStorage: true) }
+        let unsharpPSO: MTLComputePipelineState? = sharp > 0 ? pso("unsharpAndLutKernel") : nil
+        let f4Lease: MetalBufferLease? = (sharp > 0 && unsharpPSO != nil)
+            ? leaseBuffer(minLength: f4Bytes, privateStorage: true)
+            : nil
+        if sharp > 0 && (unsharpPSO == nil || !f4Lease.hasLease) {
+            MetalEngine.logFallbackOnce("renderSlide: unsharp buffer or PSO unavailable")
+            return nil
         }
 
         struct SlideUniforms {
@@ -101,63 +93,48 @@ extension MetalEngine {
             sh0: zone.sh0, sh1: zone.sh1, sh2: zone.sh2
         )
 
-        rgb.data.withUnsafeBytes { raw in
-            _ = memcpy(imgBuf.contents(), raw.baseAddress!, u16Bytes)
-        }
-
-        guard let cb = makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
-            MetalEngine.logFallbackOnce("renderSlide: command buffer/encoder unavailable")
-            return nil
-        }
         let grid2D = MTLSize(width: w, height: h, depth: 1)
         let tg2D = MTLSize(width: 16, height: 16, depth: 1)
-        enc.setComputePipelineState(slidePSO)
-        enc.setBuffer(imgBuf, offset: 0, index: 0)
-        enc.setBuffer(dLutBuf, offset: 0, index: 1)
-        enc.setBuffer(in0, offset: 0, index: 2)
-        enc.setBuffer(in1, offset: 0, index: 3)
-        enc.setBuffer(in2, offset: 0, index: 4)
-        enc.setTexture(clutTex, index: 0)
-        enc.setBuffer(out0, offset: 0, index: 6)
-        enc.setBuffer(out1, offset: 0, index: 7)
-        enc.setBuffer(out2, offset: 0, index: 8)
-        if let fBuf = f4Buf {
-            enc.setBuffer(fBuf, offset: 0, index: 9)
-        } else {
-            enc.setTexture(tblTex, index: 1)
-        }
-        flatMat.withUnsafeBytes { raw in enc.setBytes(raw.baseAddress!, length: raw.count, index: 10) }
-        enc.setBytes(&uni, length: MemoryLayout<SlideUniforms>.stride, index: 11)
-        enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
 
-        if let uPSO = unsharpPSO, let fBuf = f4Buf {
-            var uUni = UnsharpLutUniforms(
-                w: UInt32(w), h: UInt32(h), tableN: UInt32(table.n),
-                grey: 0, sharp: sharp, _pad0: 0, _pad1: 0, _pad2: 0
-            )
-            let tgCount = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
-            enc.setComputePipelineState(uPSO)
-            enc.setBuffer(fBuf, offset: 0, index: 0)
-            enc.setBuffer(imgBuf, offset: 0, index: 1)
-            enc.setTexture(tblTex, index: 0)
-            enc.setBytes(&uUni, length: MemoryLayout<UnsharpLutUniforms>.stride, index: 3)
-            enc.dispatchThreadgroups(tgCount, threadsPerThreadgroup: tg2D)
-        }
+        guard runCompute(label: "renderSlide", { enc in
+            let imgBuf = imgLease.buffer
+            let f4Buf = f4Lease.borrowedBuffer
+            enc.setComputePipelineState(slidePSO)
+            enc.setBuffer(imgBuf, offset: 0, index: 0)
+            enc.setBuffer(dLutBuf, offset: 0, index: 1)
+            enc.setBuffer(in0, offset: 0, index: 2)
+            enc.setBuffer(in1, offset: 0, index: 3)
+            enc.setBuffer(in2, offset: 0, index: 4)
+            enc.setTexture(clutTex, index: 0)
+            enc.setBuffer(out0, offset: 0, index: 6)
+            enc.setBuffer(out1, offset: 0, index: 7)
+            enc.setBuffer(out2, offset: 0, index: 8)
+            if let fBuf = f4Buf {
+                enc.setBuffer(fBuf, offset: 0, index: 9)
+            } else {
+                enc.setTexture(tblTex, index: 1)
+            }
+            flatMat.withUnsafeBytes { raw in enc.setBytes(raw.baseAddress!, length: raw.count, index: 10) }
+            enc.setBytes(&uni, length: MemoryLayout<SlideUniforms>.stride, index: 11)
+            enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
 
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        guard cb.status == .completed else {
-            MetalEngine.logFallbackOnce("renderSlide: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            if let uPSO = unsharpPSO, let fBuf = f4Buf {
+                var uUni = UnsharpLutUniforms(
+                    w: UInt32(w), h: UInt32(h), tableN: UInt32(table.n),
+                    grey: 0, sharp: sharp, _pad0: 0, _pad1: 0, _pad2: 0
+                )
+                let tgCount = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
+                enc.setComputePipelineState(uPSO)
+                enc.setBuffer(fBuf, offset: 0, index: 0)
+                enc.setBuffer(imgBuf, offset: 0, index: 1)
+                enc.setTexture(tblTex, index: 0)
+                enc.setBytes(&uUni, length: MemoryLayout<UnsharpLutUniforms>.stride, index: 3)
+                enc.dispatchThreadgroups(tgCount, threadsPerThreadgroup: tg2D)
+            }
+        }) else {
             return nil
         }
 
-        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
-            let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
-            _ = memcpy(dst.baseAddress!, ptr, u16Bytes)
-            initializedCount = n3
-        }
-        return ImageU16(rows: h, cols: w, channels: 3, data: outData)
+        return ImageU16(rows: h, cols: w, channels: 3, data: imgLease.downloadArray(count: n3, as: UInt16.self))
     }
 }

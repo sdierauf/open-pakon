@@ -162,6 +162,22 @@ public enum FrontierRender16 {
         return out
     }
 
+    private static func postCodesFromDensity(
+        _ codes: [Float],
+        n: Int,
+        params p: Params
+    ) throws -> [Float] {
+        let workers = max(p.workers, 1)
+        let kf = p.k.map { Double($0) / 8192.0 }
+        let parts = try FrontierBanding.parMap(
+            bands: FrontierBanding.bands(n: n, chunk: postChunk, workers: workers),
+            workers: workers
+        ) { s, e in
+            try FrontierChainFloat.postInputF32(Array(codes[(s * 3)..<(e * 3)]), k: kf, gain: p.gain)
+        }
+        return parts.count == 1 ? parts[0] : parts.flatMap { $0 }
+    }
+
     /// Compute the post-NegaInput `Float` codes (`h*w*3`) from the linear scan (`h*w*3` `Double`).
     public static func postCodes(lin: [Double], h: Int, w: Int, params p: Params) throws -> [Float] {
         guard h >= 0, w >= 0 else {
@@ -171,7 +187,6 @@ public enum FrontierRender16 {
         guard lin.count == n * 3 else {
             throw FrontierError.invalidDimensions("render16: lin must be \(h)x\(w)x3, got \(lin.count) values")
         }
-        let workers = max(p.workers, 1)
         let codes = try FrontierInputCodes.densityCodesExact(
             lin: lin,
             w: w,
@@ -180,14 +195,7 @@ public enum FrontierRender16 {
             matrix: p.matrix,
             base: p.base
         )
-        let kf = p.k.map { Double($0) / 8192.0 }
-        let parts = try FrontierBanding.parMap(
-            bands: FrontierBanding.bands(n: n, chunk: postChunk, workers: workers),
-            workers: workers
-        ) { s, e in
-            try FrontierChainFloat.postInputF32(Array(codes[(s * 3)..<(e * 3)]), k: kf, gain: p.gain)
-        }
-        return parts.count == 1 ? parts[0] : parts.flatMap { $0 }
+        return try postCodesFromDensity(codes, n: n, params: p)
     }
 
     /// Compute the post-NegaInput `Float` codes (`h*w*3`) directly from raw `UInt16` RGB samples via `FrontierInputCodes.densityLut`.
@@ -205,7 +213,6 @@ public enum FrontierRender16 {
         guard raw.count == n * 3 else {
             throw FrontierError.invalidDimensions("render16: raw must be \(h)x\(w)x3, got \(raw.count) values")
         }
-        let workers = max(p.workers, 1)
         let codes = try FrontierInputCodes.densityCodesExactFromU16(
             raw: raw,
             w: w,
@@ -214,46 +221,102 @@ public enum FrontierRender16 {
             matrix: p.matrix,
             base: p.base
         )
-        let kf = p.k.map { Double($0) / 8192.0 }
-        let parts = try FrontierBanding.parMap(
-            bands: FrontierBanding.bands(n: n, chunk: postChunk, workers: workers),
-            workers: workers
-        ) { s, e in
-            try FrontierChainFloat.postInputF32(Array(codes[(s * 3)..<(e * 3)]), k: kf, gain: p.gain)
-        }
-        return parts.count == 1 ? parts[0] : parts.flatMap { $0 }
+        return try postCodesFromDensity(codes, n: n, params: p)
     }
 
-    private static func finishStage(
-        x10 initialX10: [Float],
+    private struct PreparedChain {
+        let res: [(Double, Double)]
+        let x23: Double
+        let fe: (matrix: [Double], gain: [Double])?
+        let postM: [Double]?
+        let a: [[Double]]
+        let b: [[Double]]
+        let mid: [Double]?
+    }
+
+    private struct PreparedFinish {
+        let htTa: [Double]?
+        let stf: [[Double]]
+        let cm: [Double]?
+    }
+
+    private struct PreparedRender {
+        let chain: PreparedChain
+        let finish: PreparedFinish
+    }
+
+    private static func prepareChain(
+        post: [Float],
+        cachedMid: [Double]?,
         h: Int,
         w: Int,
-        ta: [Int64]?,
-        mid: [Double]?,
-        params p: Params,
-        workers: Int
-    ) throws -> (out: [Float], mid: [Double]?, htOn: Bool) {
-        let n = h * w
-        var x10 = initialX10
-        let htOn = (ta != nil)
-        if let ta {
-            let hp = FrontierHypertoneFloat.Params(
-                w: [40, 48, 40],
-                n: 3,
-                f1: (0, 0),
-                f2: (96, 512),
-                tb: (0..<1024).map { Double($0) }
+        params p: Params
+    ) throws -> PreparedChain {
+        let (res, x23, fe, postM) = try FrontierFit.renderFit(p.fit)
+        let dc = FrontierUnits.dcmyOffsets(d: p.dcmy[0], c: p.dcmy[1], m: p.dcmy[2], y: p.dcmy[3])
+        let (a, b) = try FrontierFloatTables.floatTables(FrontierFloatTables.Params(
+            tab: p.tab,
+            res: res,
+            units: FrontierFloatTables.unitsOf(off: p.off, coff: p.coff, g: p.g, gb: p.gb, blsl: p.blsl, dcmy: dc, ckey: p.ck),
+            uo: p.uo?.map { ch in ch.map { Double($0) } },
+            bint: nil,
+            smooth: p.smooth,
+            analytic: false
+        ))
+        let mid: [Double]?
+        if x23 != 1.0 {
+            if let cm = cachedMid, cm.count == 3 {
+                mid = cm
+            } else {
+                mid = try FrontierPivot.pivotF32(post: post, h: h, w: w)
+            }
+        } else {
+            mid = nil
+        }
+        return PreparedChain(res: res, x23: x23, fe: fe, postM: postM, a: a, b: b, mid: mid)
+    }
+
+    private static func resolveNonAutoHt(params p: Params, chain: PreparedChain) throws -> [Int64]? {
+        switch p.ht {
+        case .off:
+            return nil
+        case .table(let t):
+            return t
+        case .auto:
+            throw FrontierError.invalidData("render16_from_post: Ht::Auto requires lin; use render16()")
+        case .flags(let tbl, let pd, let on, let preview):
+            guard on else { return nil }
+            let img = try FrontierHtFlags.statImageUo(
+                post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
+                blsl: p.blsl, gb: p.gb, uo: p.uo, res: chain.res, fe: chain.fe, m: chain.postM
             )
+            return try FrontierHtFlags.tableOf(img: img, tbl: tbl, p: pd)
+        case .comp(let tbl, let pd, let preview):
+            let img = try FrontierHtFlags.statImageUo(
+                post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
+                blsl: p.blsl, gb: p.gb, uo: p.uo, res: chain.res, fe: chain.fe, m: chain.postM
+            )
+            guard let resHt = try FrontierHtBlock.make(img, tbl: tbl, p: pd, par6: 0.0, par8: 0.0, force: false) else {
+                throw FrontierError.runtimeError("render16: ht_block found no tail point in the statistics image")
+            }
+            return resHt.active ? resHt.ta : nil
+        }
+    }
+
+    private static func prepareFinish(ta: [Int64]?, params p: Params) throws -> PreparedFinish {
+        let htTa: [Double]?
+        if let ta {
+            guard !ta.isEmpty else {
+                throw FrontierError.invalidData("hypertoneFloat: empty table")
+            }
             let tafRaw = ta.map { Double($0) }
-            let taf = p.smooth ? try FrontierSmooth.dequantize(tafRaw, n: smoothN) : tafRaw
-            x10 = try FrontierHypertoneFloat.hypertoneFloat(x10, h: h, w: w, params: hp, ta: taf)
+            htTa = p.smooth ? try FrontierSmooth.dequantize(tafRaw, n: smoothN) : tafRaw
+        } else {
+            htTa = nil
         }
-        if p.sharp != 0 {
-            x10 = try sharpen(x10, h: h, w: w, level: p.sharp, tables: p.sharpTabs, workers: workers)
-        }
-        if let l = p.tone {
-            let lf = l.map { Double($0) }
-            x10 = try FrontierToneFloat.toneFloatCodes(x10, lf)
+
+        guard p.stdtone.count == 3 && p.stdtone.allSatisfy({ $0.count == 1024 }) else {
+            throw FrontierError.invalidData("finishFloat: STDTONE must be 3x1024")
         }
         let pro = p.ps != 0.0 || p.pm != 0.0 || p.ph != 0.0
             || p.bs.contains(where: { $0 != 0.0 })
@@ -275,6 +338,7 @@ public enum FrontierRender16 {
             let t = st[c].map { Double($0) }
             stf[c] = p.smooth ? try FrontierSmooth.dequantize(t, n: smoothN) : t
         }
+
         let cm: [Double]?
         if let gain = p.satGain {
             if abs(gain - 1.0) > 1e-12 {
@@ -297,11 +361,80 @@ public enum FrontierRender16 {
         } else {
             cm = nil
         }
+
+        return PreparedFinish(htTa: htTa, stf: stf, cm: cm)
+    }
+
+    private static func prepareRender(
+        post: [Float],
+        cachedMid: [Double]?,
+        h: Int,
+        w: Int,
+        params p: Params
+    ) throws -> PreparedRender {
+        let chain = try prepareChain(post: post, cachedMid: cachedMid, h: h, w: w, params: p)
+        let ta = try resolveNonAutoHt(params: p, chain: chain)
+        let finish = try prepareFinish(ta: ta, params: p)
+        return PreparedRender(chain: chain, finish: finish)
+    }
+
+    private static func runChain(
+        post: [Float],
+        n: Int,
+        chain: PreparedChain,
+        workers: Int
+    ) throws -> [Float] {
+        let ch = FrontierChainFloat.Chain(
+            a: chain.a,
+            b: chain.b,
+            mid: chain.mid,
+            x23: (chain.mid != nil) ? chain.x23 : 1.0,
+            fe: chain.fe.map { (m: $0.matrix, g: $0.gain) },
+            m: chain.postM
+        )
+        let parts = try FrontierBanding.parMap(
+            bands: FrontierBanding.bands(n: n, chunk: chainFChunk, workers: workers),
+            workers: workers
+        ) { s, e in
+            try FrontierChainFloat.chainF32(post[(s * 3)..<(e * 3)], ch)
+        }
+        return parts.count == 1 ? parts[0] : parts.flatMap { $0 }
+    }
+
+    private static func finishStage(
+        x10 initialX10: [Float],
+        h: Int,
+        w: Int,
+        finish: PreparedFinish,
+        mid: [Double]?,
+        params p: Params,
+        workers: Int
+    ) throws -> (out: [Float], mid: [Double]?, htOn: Bool) {
+        let n = h * w
+        var x10 = initialX10
+        let htOn = (finish.htTa != nil)
+        if let taf = finish.htTa {
+            let hp = FrontierHypertoneFloat.Params(
+                w: [40, 48, 40],
+                n: 3,
+                f1: (0, 0),
+                f2: (96, 512),
+                tb: (0..<1024).map { Double($0) }
+            )
+            x10 = try FrontierHypertoneFloat.hypertoneFloat(x10, h: h, w: w, params: hp, ta: taf)
+        }
+        if p.sharp != 0 {
+            x10 = try sharpen(x10, h: h, w: w, level: p.sharp, tables: p.sharpTabs, workers: workers)
+        }
+        if let l = p.tone {
+            let lf = l.map { Double($0) }
+            x10 = try FrontierToneFloat.toneFloatCodes(x10, lf)
+        }
         let parts = try FrontierBanding.parMap(
             bands: FrontierBanding.bands(n: n, chunk: finishChunk, workers: workers),
             workers: workers
         ) { s, e in
-            try FrontierFinishFloat.applyF32(x10[(s * 3)..<(e * 3)], st: stf, cm: cm, c3d: p.c3d, out: p.out)
+            try FrontierFinishFloat.applyF32(x10[(s * 3)..<(e * 3)], st: finish.stf, cm: finish.cm, c3d: p.c3d, out: p.out)
         }
         var out = parts.count == 1 ? parts[0] : parts.flatMap { $0 }
         if p.ci != 0.0 {
@@ -338,64 +471,9 @@ public enum FrontierRender16 {
             throw FrontierError.invalidData("render16_from_post: Ht::Auto requires lin; use render16()")
         }
         let workers = max(p.workers, 1)
-        let (res, x23, fe, postM) = try FrontierFit.renderFit(p.fit)
-        let dc = FrontierUnits.dcmyOffsets(d: p.dcmy[0], c: p.dcmy[1], m: p.dcmy[2], y: p.dcmy[3])
-        let (a, b) = try FrontierFloatTables.floatTables(FrontierFloatTables.Params(
-            tab: p.tab,
-            res: res,
-            units: FrontierFloatTables.unitsOf(off: p.off, coff: p.coff, g: p.g, gb: p.gb, blsl: p.blsl, dcmy: dc, ckey: p.ck),
-            uo: p.uo?.map { ch in ch.map { Double($0) } },
-            bint: nil,
-            smooth: p.smooth,
-            analytic: false
-        ))
-        let mid: [Double]? = (x23 != 1.0) ? try FrontierPivot.pivotF32(post: post, h: h, w: w) : nil
-        let ch = FrontierChainFloat.Chain(
-            a: a,
-            b: b,
-            mid: mid,
-            x23: (mid != nil) ? x23 : 1.0,
-            fe: fe.map { (m: $0.matrix, g: $0.gain) },
-            m: postM
-        )
-        let parts = try FrontierBanding.parMap(
-            bands: FrontierBanding.bands(n: n, chunk: chainFChunk, workers: workers),
-            workers: workers
-        ) { s, e in
-            try FrontierChainFloat.chainF32(post[(s * 3)..<(e * 3)], ch)
-        }
-        let x10 = parts.count == 1 ? parts[0] : parts.flatMap { $0 }
-
-        let ta: [Int64]?
-        switch p.ht {
-        case .off:
-            ta = nil
-        case .table(let t):
-            ta = t
-        case .auto:
-            fatalError("unreachable")
-        case .flags(let tbl, let pd, let on, let preview):
-            if !on {
-                ta = nil
-            } else {
-                let img = try FrontierHtFlags.statImageUo(
-                    post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
-                    blsl: p.blsl, gb: p.gb, uo: p.uo, res: res, fe: fe, m: postM
-                )
-                ta = try FrontierHtFlags.tableOf(img: img, tbl: tbl, p: pd)
-            }
-        case .comp(let tbl, let pd, let preview):
-            let img = try FrontierHtFlags.statImageUo(
-                post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
-                blsl: p.blsl, gb: p.gb, uo: p.uo, res: res, fe: fe, m: postM
-            )
-            guard let resHt = try FrontierHtBlock.make(img, tbl: tbl, p: pd, par6: 0.0, par8: 0.0, force: false) else {
-                throw FrontierError.runtimeError("render16: ht_block found no tail point in the statistics image")
-            }
-            ta = resHt.active ? resHt.ta : nil
-        }
-
-        return try finishStage(x10: x10, h: h, w: w, ta: ta, mid: mid, params: p, workers: workers)
+        let prep = try prepareRender(post: post, cachedMid: nil, h: h, w: w, params: p)
+        let x10 = try runChain(post: post, n: n, chain: prep.chain, workers: workers)
+        return try finishStage(x10: x10, h: h, w: w, finish: prep.finish, mid: prep.chain.mid, params: p, workers: workers)
     }
 
     private static func hashU64(_ bytes: UnsafeRawBufferPointer, seed: UInt64 = 0xcbf29ce484222325) -> UInt64 {
@@ -486,8 +564,15 @@ public enum FrontierRender16 {
         needU8: Bool,
         needU16: Bool
     ) throws -> (u8: [UInt8]?, u16: [UInt16]?)? {
-        guard h > 0, w > 0, p.dcmy.count == 4, p.tone == nil, p.ci == 0.0,
-              let metal = MetalEngine.shared else {
+        guard h > 0, w > 0, p.dcmy.count == 4 else {
+            return nil
+        }
+        guard p.tone == nil, p.ci == 0.0 else {
+            MetalEngine.logFallbackOnce("FrontierRender16: GPU path unsupported for tone/ci options")
+            return nil
+        }
+        guard let metal = MetalEngine.shared else {
+            MetalEngine.logFallbackOnce("FrontierRender16: MetalEngine unavailable")
             return nil
         }
         let n = h * w
@@ -498,124 +583,16 @@ public enum FrontierRender16 {
             throw FrontierError.invalidData("render16_from_post_gpu: Ht::Auto requires lin; use render16()")
         }
 
-        let (res, x23, fe, postM) = try FrontierFit.renderFit(p.fit)
-        let dc = FrontierUnits.dcmyOffsets(d: p.dcmy[0], c: p.dcmy[1], m: p.dcmy[2], y: p.dcmy[3])
-        let (a, b) = try FrontierFloatTables.floatTables(FrontierFloatTables.Params(
-            tab: p.tab,
-            res: res,
-            units: FrontierFloatTables.unitsOf(off: p.off, coff: p.coff, g: p.g, gb: p.gb, blsl: p.blsl, dcmy: dc, ckey: p.ck),
-            uo: p.uo?.map { ch in ch.map { Double($0) } },
-            bint: nil,
-            smooth: p.smooth,
-            analytic: false
-        ))
-        let mid: [Double]?
-        if x23 != 1.0 {
-            if let cm = cachedMid, cm.count == 3 {
-                mid = cm
-            } else {
-                mid = try FrontierPivot.pivotF32(post: post, h: h, w: w)
-            }
-        } else {
-            mid = nil
-        }
-
-        let ta: [Int64]?
-        switch p.ht {
-        case .off:
-            ta = nil
-        case .table(let t):
-            ta = t
-        case .auto:
-            return nil
-        case .flags(let tbl, let pd, let on, let preview):
-            if !on {
-                ta = nil
-            } else {
-                let img = try FrontierHtFlags.statImageUo(
-                    post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
-                    blsl: p.blsl, gb: p.gb, uo: p.uo, res: res, fe: fe, m: postM
-                )
-                ta = try FrontierHtFlags.tableOf(img: img, tbl: tbl, p: pd)
-            }
-        case .comp(let tbl, let pd, let preview):
-            let img = try FrontierHtFlags.statImageUo(
-                post: preview, tab: p.tab, off: p.off, coff: p.coff, g: p.g,
-                blsl: p.blsl, gb: p.gb, uo: p.uo, res: res, fe: fe, m: postM
-            )
-            guard let resHt = try FrontierHtBlock.make(img, tbl: tbl, p: pd, par6: 0.0, par8: 0.0, force: false) else {
-                throw FrontierError.runtimeError("render16: ht_block found no tail point in the statistics image")
-            }
-            ta = resHt.active ? resHt.ta : nil
-        }
-
-        let htTaFloat: [Float]?
-        if let ta {
-            guard !ta.isEmpty else {
-                throw FrontierError.invalidData("hypertoneFloat: empty table")
-            }
-            let tafRaw = ta.map { Double($0) }
-            let taf = p.smooth ? try FrontierSmooth.dequantize(tafRaw, n: smoothN) : tafRaw
-            htTaFloat = taf.map { Float($0) }
-        } else {
-            htTaFloat = nil
-        }
-
-        let sharpDesc: MetalFrontierSharpDesc? = (p.sharp != 0 && h > 12 && w > 12)
-            ? try makeSharpDesc(level: p.sharp, tables: p.sharpTabs)
-            : nil
-
-        guard p.stdtone.count == 3 && p.stdtone.allSatisfy({ $0.count == 1024 }) else {
-            throw FrontierError.invalidData("finishFloat: STDTONE must be 3x1024")
-        }
-        let pro = p.ps != 0.0 || p.pm != 0.0 || p.ph != 0.0
-            || p.bs.contains(where: { $0 != 0.0 })
-            || p.bh.contains(where: { $0 != 0.0 })
-        let st: [[Int64]]
-        if pro {
-            let flat = p.stdtone[0] + p.stdtone[1] + p.stdtone[2]
-            let r = try FrontierRegamma.regamma(st: flat, ps: p.ps, pm: p.pm, ph: p.ph, bs: p.bs, bh: p.bh)
-            st = [Array(r[0..<1024]), Array(r[1024..<2048]), Array(r[2048..<3072])]
-        } else {
-            st = p.stdtone
-        }
-        var stFlat = [Float]()
-        stFlat.reserveCapacity(3072)
-        for c in 0..<3 {
-            let t = st[c].map { Double($0) }
-            let sf = p.smooth ? try FrontierSmooth.dequantize(t, n: smoothN) : t
-            for v in sf { stFlat.append(Float(v)) }
-        }
-        let stKey = stFlat.withUnsafeBytes { hashU64($0, seed: p.smooth ? 0x1234_5678_9abc_def0 : 0x0fed_cba9_8765_4321) }
-
-        let cmFloat: [Float]?
-        if let gain = p.satGain {
-            if abs(gain - 1.0) > 1e-12 {
-                let m = FrontierUnits.chromaMatrixForScale(gain)
-                cmFloat = [
-                    Float(m[0][0]), Float(m[0][1]), Float(m[0][2]),
-                    Float(m[1][0]), Float(m[1][1]), Float(m[1][2]),
-                    Float(m[2][0]), Float(m[2][1]), Float(m[2][2]),
-                ]
-            } else {
-                cmFloat = nil
-            }
-        } else if p.sat != 0 {
-            let m = FrontierUnits.chromaMatrix(p.sat)
-            cmFloat = [
-                Float(m[0][0]), Float(m[0][1]), Float(m[0][2]),
-                Float(m[1][0]), Float(m[1][1]), Float(m[1][2]),
-                Float(m[2][0]), Float(m[2][1]), Float(m[2][2]),
-            ]
-        } else {
-            cmFloat = nil
-        }
-
+        let prep = try prepareRender(post: post, cachedMid: cachedMid, h: h, w: w, params: p)
+        let a = prep.chain.a
+        let b = prep.chain.b
         guard a.count == 3, b.count == 3, !a[0].isEmpty, !b[0].isEmpty,
               a[0].count == a[1].count, a[0].count == a[2].count,
               b[0].count == b[1].count, b[0].count == b[2].count else {
+            MetalEngine.logFallbackOnce("FrontierRender16: invalid chain LUT shape")
             return nil
         }
+
         let aLen = a[0].count
         let bLen = b[0].count
         var aFlat = [Float]()
@@ -625,12 +602,22 @@ public enum FrontierRender16 {
         bFlat.reserveCapacity(3 * bLen)
         for c in 0..<3 { for v in b[c] { bFlat.append(Float(v)) } }
 
+        var stFlat = [Float]()
+        stFlat.reserveCapacity(3072)
+        for c in 0..<3 { for v in prep.finish.stf[c] { stFlat.append(Float(v)) } }
+        let stKey = stFlat.withUnsafeBytes { hashU64($0, seed: p.smooth ? 0x1234_5678_9abc_def0 : 0x0fed_cba9_8765_4321) }
+
+        let sharpDesc: MetalFrontierSharpDesc? = (p.sharp != 0 && h > 12 && w > 12)
+            ? try makeSharpDesc(level: p.sharp, tables: p.sharpTabs)
+            : nil
+
         let postBuf: MTLBuffer
         if let existingBuf {
             postBuf = existingBuf
         } else if let created = metal.makeFrontierPostBuffer(post) {
             postBuf = created
         } else {
+            MetalEngine.logFallbackOnce("FrontierRender16: post buffer allocation failed")
             return nil
         }
 
@@ -659,22 +646,26 @@ public enum FrontierRender16 {
             bLut: bFlat,
             aLen: aLen,
             bLen: bLen,
-            mid: mid.map { (Float($0[0]), Float($0[1]), Float($0[2])) },
-            x23: Float(mid != nil ? x23 : 1.0),
-            feM: fe?.matrix.map { Float($0) },
-            feG: fe?.gain.map { Float($0) },
-            postM: postM?.map { Float($0) },
-            htTa: htTaFloat,
+            mid: prep.chain.mid.map { (Float($0[0]), Float($0[1]), Float($0[2])) },
+            x23: Float(prep.chain.mid != nil ? prep.chain.x23 : 1.0),
+            feM: prep.chain.fe?.matrix.map { Float($0) },
+            feG: prep.chain.fe?.gain.map { Float($0) },
+            postM: prep.chain.postM?.map { Float($0) },
+            htTa: prep.finish.htTa?.map { Float($0) },
             sharp: sharpDesc,
             stdtoneKey: stKey,
             stdtoneLut: stFlat,
-            cm: cmFloat,
+            cm: prep.finish.cm?.map { Float($0) },
             c3d: c3dDesc,
             out: outDesc,
             needU8: needU8,
             needU16: needU16
         )
-        return metal.renderFrontier(postBuf: postBuf, params: gpuParams)
+        guard let result = metal.renderFrontier(postBuf: postBuf, params: gpuParams) else {
+            MetalEngine.logFallbackOnce("FrontierRender16: Metal renderFrontier returned nil")
+            return nil
+        }
+        return result
     }
 
     public static func render16(
@@ -689,46 +680,21 @@ public enum FrontierRender16 {
         }
         let n = h * w
         let workers = max(p.workers, 1)
-        let (res, x23, fe, postM) = try FrontierFit.renderFit(p.fit)
-        let dc = FrontierUnits.dcmyOffsets(d: p.dcmy[0], c: p.dcmy[1], m: p.dcmy[2], y: p.dcmy[3])
-        let (a, b) = try FrontierFloatTables.floatTables(FrontierFloatTables.Params(
-            tab: p.tab,
-            res: res,
-            units: FrontierFloatTables.unitsOf(off: p.off, coff: p.coff, g: p.g, gb: p.gb, blsl: p.blsl, dcmy: dc, ckey: p.ck),
-            uo: p.uo?.map { ch in ch.map { Double($0) } },
-            bint: nil,
-            smooth: p.smooth,
-            analytic: false
-        ))
-        let mid: [Double]? = (x23 != 1.0) ? try FrontierPivot.pivotF32(post: post, h: h, w: w) : nil
-        let ch = FrontierChainFloat.Chain(
-            a: a,
-            b: b,
-            mid: mid,
-            x23: (mid != nil) ? x23 : 1.0,
-            fe: fe.map { (m: $0.matrix, g: $0.gain) },
-            m: postM
-        )
-        let parts = try FrontierBanding.parMap(
-            bands: FrontierBanding.bands(n: n, chunk: chainFChunk, workers: workers),
-            workers: workers
-        ) { s, e in
-            try FrontierChainFloat.chainF32(post[(s * 3)..<(e * 3)], ch)
-        }
-        let x10 = parts.count == 1 ? parts[0] : parts.flatMap { $0 }
+        let chain = try prepareChain(post: post, cachedMid: nil, h: h, w: w, params: p)
+        let x10 = try runChain(post: post, n: n, chain: chain, workers: workers)
 
         let ci = try FrontierInputCodes.densityCodes(lin: lin, w: w, white: p.white, codesPerD: 512.0, matrix: p.matrix, base: p.base)
         let pi = try FrontierPostInput.postInput(x: ci, k: p.k, gain: p.gain)
         let (ah, bh) = try FrontierTables.tables(FrontierTablesParams(
             tab: p.tab,
-            res: res,
+            res: chain.res,
             units: FrontierFloatTables.unitsOf(off: p.off, coff: p.coff, g: p.g, gb: p.gb, blsl: p.blsl, dcmy: nil, ckey: 0.0),
             uo: p.uo,
             stat: true
         ))
         let bh32 = bh.map { ch in ch.map { Int32(truncatingIfNeeded: $0) } }
-        let midi: [Double]? = (x23 != 1.0) ? try FrontierPivot.pivot(post: pi, h: h, w: w) : nil
-        let chh = FrontierChainParams(a: ah, b: bh32, mid: midi.map { ($0, x23) }, fe: fe, m: postM)
+        let midi: [Double]? = (chain.x23 != 1.0) ? try FrontierPivot.pivot(post: pi, h: h, w: w) : nil
+        let chh = FrontierChainParams(a: ah, b: bh32, mid: midi.map { ($0, chain.x23) }, fe: chain.fe, m: chain.postM)
         let pi32 = pi.map { Int32($0) }
         let imgParts = try FrontierBanding.parMap(
             bands: FrontierBanding.bands(n: n, chunk: FrontierBanding.chainChunk, workers: workers),
@@ -741,8 +707,8 @@ public enum FrontierRender16 {
             throw FrontierError.runtimeError("render16: ht_block found no tail point in the statistics image")
         }
         let ta: [Int64]? = resHt.active ? resHt.ta : nil
-
-        return try finishStage(x10: x10, h: h, w: w, ta: ta, mid: mid, params: p, workers: workers)
+        let finish = try prepareFinish(ta: ta, params: p)
+        return try finishStage(x10: x10, h: h, w: w, finish: finish, mid: chain.mid, params: p, workers: workers)
     }
 
     private static func sharpen(

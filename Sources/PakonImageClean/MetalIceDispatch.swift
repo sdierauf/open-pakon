@@ -8,8 +8,8 @@ extension MetalEngine {
         w: Int,
         h: Int,
         params p: ICE.IceParams,
-        rgbBuf: MTLBuffer,
-        irBuf: MTLBuffer,
+        rgbLease: borrowing MetalBufferLease,
+        irLease: borrowing MetalBufferLease,
         isU16: Bool,
         needMask: Bool = true
     ) -> [Bool]? {
@@ -17,46 +17,35 @@ extension MetalEngine {
         iceSemaphoreWait()
         defer { iceSemaphoreSignal() }
 
-        guard let scratch = acquireIceScratch(pixelCount: n) else {
+        guard let scratchLease = leaseIceScratch(pixelCount: n) else {
             MetalEngine.logFallbackOnce("ICE: scratch buffer allocation failed")
             return nil
         }
-        defer { releaseIceScratch(scratch) }
 
-        let colExtraBuf: MTLBuffer
-        let hasColExtra: Bool
-        if !p.colExtra.isEmpty {
-            let byteLen = p.colExtra.count * MemoryLayout<Float>.stride
-            guard let cb = acquireBuffer(minLength: byteLen, privateStorage: false) else {
-                MetalEngine.logFallbackOnce("ICE: colExtra buffer allocation failed")
-                return nil
-            }
-            p.colExtra.withUnsafeBytes { raw in
-                _ = memcpy(cb.contents(), raw.baseAddress!, raw.count)
-            }
-            colExtraBuf = cb
-            hasColExtra = true
-        } else {
-            colExtraBuf = dummyBuffer
-            hasColExtra = false
+        let colExtraLease: MetalBufferLease? = !p.colExtra.isEmpty
+            ? leaseSharedBuffer(uploading: p.colExtra)
+            : nil
+        if !p.colExtra.isEmpty && !colExtraLease.hasLease {
+            MetalEngine.logFallbackOnce("ICE: colExtra buffer allocation failed")
+            return nil
         }
-        defer { if hasColExtra { releaseBuffer(colExtraBuf, privateStorage: false) } }
 
-        let doneBuf: MTLBuffer
-        if needMask {
-            guard let db = acquireBuffer(minLength: n, privateStorage: false) else {
-                MetalEngine.logFallbackOnce("ICE: done buffer allocation failed")
-                return nil
-            }
-            doneBuf = db
-        } else {
-            doneBuf = dummyBuffer
+        let doneLease: MetalBufferLease? = needMask
+            ? leaseBuffer(minLength: n, privateStorage: false)
+            : nil
+        if needMask && !doneLease.hasLease {
+            MetalEngine.logFallbackOnce("ICE: done buffer allocation failed")
+            return nil
         }
-        defer { if needMask { releaseBuffer(doneBuf, privateStorage: false) } }
 
-        guard let cb = makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
-            MetalEngine.logFallbackOnce("ICE: command buffer/encoder unavailable")
+        guard let gatePSO = pso(isU16 ? "iceDensityGateU16Kernel" : "iceDensityGateF32Kernel"),
+              let confPSO = pso("iceConfidenceAndWeightKernel"),
+              let maskPSO = pso("iceDecideMaskKernel"),
+              let lv0PSO = pso("iceLevel0Kernel"),
+              let lv1PSO = pso("iceLevel1Kernel"),
+              let lv2PSO = pso("iceLevel2TentKernel"),
+              let rebuildPSO = pso(isU16 ? "iceRebuildU16Kernel" : "iceRebuildF32Kernel") else {
+            MetalEngine.logFallbackOnce("ICE: required PSO unavailable")
             return nil
         }
 
@@ -118,92 +107,84 @@ extension MetalEngine {
         let tg2D = MTLSize(width: 16, height: 16, depth: 1)
         let tgCount2D = MTLSize(width: (w + 15) / 16, height: (h + 15) / 16, depth: 1)
 
-        // 1. Density + Gate -> lvPL3 (float4: g, d0, d1, d2)
-        guard let gatePSO = pso(isU16 ? "iceDensityGateU16Kernel" : "iceDensityGateF32Kernel"),
-              let confPSO = pso("iceConfidenceAndWeightKernel"),
-              let maskPSO = pso("iceDecideMaskKernel"),
-              let lv0PSO = pso("iceLevel0Kernel"),
-              let lv1PSO = pso("iceLevel1Kernel"),
-              let lv2PSO = pso("iceLevel2TentKernel"),
-              let rebuildPSO = pso(isU16 ? "iceRebuildU16Kernel" : "iceRebuildF32Kernel") else {
-            MetalEngine.logFallbackOnce("ICE: required PSO unavailable")
-            return nil
-        }
-        enc.setComputePipelineState(gatePSO)
-        enc.setBuffer(rgbBuf, offset: 0, index: 0)
-        enc.setBuffer(irBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 2)
-        enc.setBytes(&gUni, length: MemoryLayout<IceGateUniforms>.stride, index: 3)
-        let gateTg = min(gatePSO.maxTotalThreadsPerThreadgroup, 256)
-        enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: gateTg, height: 1, depth: 1))
+        guard runCompute(label: "ICE", { enc in
+            let scratch = scratchLease.scratch
+            let rgbBuf = rgbLease.buffer
+            let irBuf = irLease.buffer
+            let colExtraBuf = colExtraLease.borrowedBuffer ?? dummyBuffer
+            let doneBuf = doneLease.borrowedBuffer ?? dummyBuffer
 
-        // 2. Confidence (fused 3x3 min + weight, 18x18 tiled TG memory) + weighted planes (wg, wd0..2)
-        enc.setComputePipelineState(confPSO)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
-        enc.setBuffer(colExtraBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 2)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 3)
-        enc.setBytes(&cUni, length: MemoryLayout<IceConfUniforms>.stride, index: 4)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+            // 1. Density + Gate -> lvPL3 (float4: g, d0, d1, d2)
+            enc.setComputePipelineState(gatePSO)
+            enc.setBuffer(rgbBuf, offset: 0, index: 0)
+            enc.setBuffer(irBuf, offset: 0, index: 1)
+            enc.setBuffer(scratch.lvPL3, offset: 0, index: 2)
+            enc.setBytes(&gUni, length: MemoryLayout<IceGateUniforms>.stride, index: 3)
+            let gateTg = min(gatePSO.maxTotalThreadsPerThreadgroup, 256)
+            enc.dispatchThreads(MTLSize(width: n, height: 1, depth: 1), threadsPerThreadgroup: MTLSize(width: gateTg, height: 1, depth: 1))
 
-        // 3. Decide Mask (24x24 tiled TG memory)
-        enc.setComputePipelineState(maskPSO)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
-        enc.setBytes(&mUni, length: MemoryLayout<IceMaskUniforms>.stride, index: 3)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+            // 2. Confidence (fused 3x3 min + weight, 18x18 tiled TG memory) + weighted planes (wg, wd0..2)
+            enc.setComputePipelineState(confPSO)
+            enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
+            enc.setBuffer(colExtraBuf, offset: 0, index: 1)
+            enc.setBuffer(scratch.wBuf, offset: 0, index: 2)
+            enc.setBuffer(scratch.wPackBuf, offset: 0, index: 3)
+            enc.setBytes(&cUni, length: MemoryLayout<IceConfUniforms>.stride, index: 4)
+            enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
 
-        // 4. Level 0 Octagon (69 taps, 24x24 tiled TG memory) + normalize -> lvPL0
-        enc.setComputePipelineState(lv0PSO)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.lvPL0, offset: 0, index: 2)
-        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 3)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+            // 3. Decide Mask (24x24 tiled TG memory)
+            enc.setComputePipelineState(maskPSO)
+            enc.setBuffer(scratch.lvPL3, offset: 0, index: 0)
+            enc.setBuffer(scratch.wBuf, offset: 0, index: 1)
+            enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
+            enc.setBytes(&mUni, length: MemoryLayout<IceMaskUniforms>.stride, index: 3)
+            enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
 
-        // 5. Level 1 Octagon (21 taps, 20x20 tiled TG memory) + normalize -> c1, lvPL1
-        enc.setComputePipelineState(lv1PSO)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.c1Buf, offset: 0, index: 2)
-        enc.setBuffer(scratch.lvPL1, offset: 0, index: 3)
-        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+            // 4. Level 0 Octagon (69 taps, 24x24 tiled TG memory) + normalize -> lvPL0
+            enc.setComputePipelineState(lv0PSO)
+            enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
+            enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
+            enc.setBuffer(scratch.lvPL0, offset: 0, index: 2)
+            enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 3)
+            enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
 
-        // 6. Level 2 Tent3 (3x3, 18x18 tiled TG memory) + normalize -> c2, lvPL2
-        enc.setComputePipelineState(lv2PSO)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
-        enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.c2Buf, offset: 0, index: 2)
-        enc.setBuffer(scratch.lvPL2, offset: 0, index: 3)
-        enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
-        enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
+            // 5. Level 1 Octagon (21 taps, 20x20 tiled TG memory) + normalize -> c1, lvPL1
+            enc.setComputePipelineState(lv1PSO)
+            enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
+            enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
+            enc.setBuffer(scratch.c1Buf, offset: 0, index: 2)
+            enc.setBuffer(scratch.lvPL1, offset: 0, index: 3)
+            enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
+            enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
 
-        // 7. Rebuild (fused bands + crossMinMax on masked pixels only) -> rgbBuf in-place + doneBuf
-        enc.setComputePipelineState(rebuildPSO)
-        enc.setBuffer(rgbBuf, offset: 0, index: 0)
-        enc.setBuffer(doneBuf, offset: 0, index: 1)
-        enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
-        enc.setBuffer(scratch.c1Buf, offset: 0, index: 3)
-        enc.setBuffer(scratch.c2Buf, offset: 0, index: 4)
-        enc.setBuffer(scratch.wBuf, offset: 0, index: 5)
-        enc.setBuffer(scratch.lvPL0, offset: 0, index: 6)
-        enc.setBuffer(scratch.lvPL1, offset: 0, index: 7)
-        enc.setBuffer(scratch.lvPL2, offset: 0, index: 8)
-        enc.setBuffer(scratch.lvPL3, offset: 0, index: 9)
-        enc.setBytes(&rUni, length: MemoryLayout<IceRebuildUniforms>.stride, index: 10)
-        enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
+            // 6. Level 2 Tent3 (3x3, 18x18 tiled TG memory) + normalize -> c2, lvPL2
+            enc.setComputePipelineState(lv2PSO)
+            enc.setBuffer(scratch.wBuf, offset: 0, index: 0)
+            enc.setBuffer(scratch.wPackBuf, offset: 0, index: 1)
+            enc.setBuffer(scratch.c2Buf, offset: 0, index: 2)
+            enc.setBuffer(scratch.lvPL2, offset: 0, index: 3)
+            enc.setBytes(&dUni, length: MemoryLayout<IceDimUniforms>.stride, index: 4)
+            enc.dispatchThreadgroups(tgCount2D, threadsPerThreadgroup: tg2D)
 
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        guard cb.status == .completed else {
-            MetalEngine.logFallbackOnce("ICE: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            // 7. Rebuild (fused bands + crossMinMax on masked pixels only) -> rgbBuf in-place + doneBuf
+            enc.setComputePipelineState(rebuildPSO)
+            enc.setBuffer(rgbBuf, offset: 0, index: 0)
+            enc.setBuffer(doneBuf, offset: 0, index: 1)
+            enc.setBuffer(scratch.maskBuf, offset: 0, index: 2)
+            enc.setBuffer(scratch.c1Buf, offset: 0, index: 3)
+            enc.setBuffer(scratch.c2Buf, offset: 0, index: 4)
+            enc.setBuffer(scratch.wBuf, offset: 0, index: 5)
+            enc.setBuffer(scratch.lvPL0, offset: 0, index: 6)
+            enc.setBuffer(scratch.lvPL1, offset: 0, index: 7)
+            enc.setBuffer(scratch.lvPL2, offset: 0, index: 8)
+            enc.setBuffer(scratch.lvPL3, offset: 0, index: 9)
+            enc.setBytes(&rUni, length: MemoryLayout<IceRebuildUniforms>.stride, index: 10)
+            enc.dispatchThreads(grid2D, threadsPerThreadgroup: tg2D)
+        }) else {
             return nil
         }
 
-        if !needMask {
+        guard let doneBuf = doneLease.borrowedBuffer else {
             return []
         }
         let donePtr = doneBuf.contents().bindMemory(to: UInt8.self, capacity: n)
@@ -264,22 +245,17 @@ extension MetalEngine {
         }
         let p = ICE.IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
 
-        guard let rgbBuf = makeBuffer(rgb.data),
-              let irBuf = makeBuffer(ir.data) else {
+        guard let rgbLease = leaseSharedBuffer(uploading: rgb.data),
+              let irLease = leaseSharedBuffer(uploading: ir.data) else {
             MetalEngine.logFallbackOnce("cleanICE: input buffer allocation failed")
             return nil
         }
 
-        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: false, needMask: needMask) else {
+        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbLease: rgbLease, irLease: irLease, isU16: false, needMask: needMask) else {
             return nil
         }
 
-        let n3 = n * 3
-        let outData = [Float](unsafeUninitializedCapacity: n3) { dst, initializedCount in
-            let ptr = rgbBuf.contents().bindMemory(to: Float.self, capacity: n3)
-            _ = memcpy(dst.baseAddress!, ptr, n3 * 4)
-            initializedCount = n3
-        }
+        let outData = rgbLease.downloadArray(count: n * 3, as: Float.self)
         return (ImageF32(rows: h, cols: w, channels: 3, data: outData), outDone)
     }
 
@@ -335,30 +311,17 @@ extension MetalEngine {
         }
         let p = ICE.IceParams(cal: cal, dpi: dpi, metering: metering, colNoise: colNoise)
 
-        let n3 = n * 3
-        let rgbBytes = n3 * 2
-        let irBytes = n * 2
-        guard let rgbBuf = acquireBuffer(minLength: rgbBytes, privateStorage: false),
-              let irBuf = acquireBuffer(minLength: irBytes, privateStorage: false) else {
+        guard let rgbLease = leaseSharedBuffer(uploading: raw.data),
+              let irLease = leaseSharedBuffer(uploading: ir.data) else {
             MetalEngine.logFallbackOnce("cleanICEU16: input buffer allocation failed")
             return nil
         }
-        defer {
-            releaseBuffer(rgbBuf, privateStorage: false)
-            releaseBuffer(irBuf, privateStorage: false)
-        }
-        raw.data.withUnsafeBytes { _ = memcpy(rgbBuf.contents(), $0.baseAddress!, rgbBytes) }
-        ir.data.withUnsafeBytes { _ = memcpy(irBuf.contents(), $0.baseAddress!, irBytes) }
 
-        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbBuf: rgbBuf, irBuf: irBuf, isU16: true, needMask: needMask) else {
+        guard let outDone = runICEPipeline(w: w, h: h, params: p, rgbLease: rgbLease, irLease: irLease, isU16: true, needMask: needMask) else {
             return nil
         }
 
-        let outData = [UInt16](unsafeUninitializedCapacity: n3) { dst, initializedCount in
-            let ptr = rgbBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
-            _ = memcpy(dst.baseAddress!, ptr, rgbBytes)
-            initializedCount = n3
-        }
+        let outData = rgbLease.downloadArray(count: n * 3, as: UInt16.self)
         return (ImageU16(rows: h, cols: w, channels: 3, data: outData), outDone)
     }
 }

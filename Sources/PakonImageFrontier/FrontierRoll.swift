@@ -1,8 +1,10 @@
 import Foundation
 import Metal
+import PakonFoundation
 import PakonImageContracts
 import PakonImageCore
 import PakonImageMetal
+import Synchronization
 
 public enum FrontierHtMode: String, Sendable, Equatable, Hashable {
     case flags
@@ -116,10 +118,13 @@ public struct FrontierControls: Sendable, Equatable, Hashable {
         // In Fuji's manual Hyper-Tone curve (`mht.i64`), `mhtH > 0` brightens highlights while
         // `mhtS > 0` hardens (darkens) shadows. Negate `frontierShadows` so `+` lifts/brightens
         // shadows and `-` deepens/darkens shadows, matching Pakon's `DARKS` control.
-        let userHtH = Int64(min(max(a.frontierHighlights, -50), 50))
-        let userHtS = -Int64(min(max(a.frontierShadows, -50), 50))
-        self.mhtH = min(max(userHtH + look.mhtH, -50), 50)
-        self.mhtS = min(max(userHtS + look.mhtS, -50), 50)
+        let htRange = Adjust.frontierHyperToneRange
+        let htLo = Int64(htRange.lowerBound)
+        let htHi = Int64(htRange.upperBound)
+        let userHtH = Int64(min(max(a.frontierHighlights, htRange.lowerBound), htRange.upperBound))
+        let userHtS = -Int64(min(max(a.frontierShadows, htRange.lowerBound), htRange.upperBound))
+        self.mhtH = min(max(userHtH + look.mhtH, htLo), htHi)
+        self.mhtS = min(max(userHtS + look.mhtS, htLo), htHi)
         self.d = -(Double(a.brightness) / 25.0) * (0.0256 / 0.0682) + look.d
         self.c = -(Double(a.red) / 25.0) * (0.0256 / 0.0364)
         self.m = -(Double(a.green) / 25.0) * (0.0256 / 0.0364)
@@ -198,11 +203,7 @@ public final class FrontierRoll: @unchecked Sendable {
         case old
 
         public static func fromEnv() -> Recipe {
-            if let v = ProcessInfo.processInfo.environment["PAKON_FDIA_RECIPE"],
-               v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() == "old" {
-                return .old
-            }
-            return .lib
+            FrontierRoll.envToken("PAKON_FDIA_RECIPE") == "old" ? .old : .lib
         }
     }
 
@@ -247,34 +248,37 @@ public final class FrontierRoll: @unchecked Sendable {
         }
     }
 
-    public static func classStageOn() -> Bool {
-        if let v = ProcessInfo.processInfo.environment["PAKON_FDIA_CLASS"] {
-            let t = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-            if t == "0" || t == "false" || t == "no" || t == "off" {
-                return false
-            }
+    private static func envToken(_ name: String) -> String? {
+        ProcessInfo.processInfo.environment[name]?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+            .lowercased()
+    }
+
+    private static func envBool(_ name: String) -> Bool? {
+        switch envToken(name) {
+        case "1", "true", "yes", "on":
+            return true
+        case "0", "false", "no", "off":
+            return false
+        default:
+            return nil
         }
-        return true
+    }
+
+    public static func classStageOn() -> Bool {
+        envBool("PAKON_FDIA_CLASS") ?? true
     }
 
     public static func baseModeEnv() -> Bool? {
-        guard let v = ProcessInfo.processInfo.environment["PAKON_FDIA_BASE_MODE"] else { return nil }
-        let t = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        if ["1", "true", "yes", "on"].contains(t) { return true }
-        if ["0", "false", "no", "off"].contains(t) { return false }
-        return nil
+        envBool("PAKON_FDIA_BASE_MODE")
     }
 
     public static func leaderOn() -> Bool {
-        guard let v = ProcessInfo.processInfo.environment["PAKON_FDIA_LEADER"] else { return true }
-        let t = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return !(t == "0" || t == "false" || t == "off")
+        envBool("PAKON_FDIA_LEADER") ?? true
     }
 
     public static func openGateOn() -> Bool {
-        guard let v = ProcessInfo.processInfo.environment["PAKON_FDIA_OPEN_GATE"] else { return false }
-        let t = v.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        return t == "1" || t == "true" || t == "yes" || t == "on"
+        envBool("PAKON_FDIA_OPEN_GATE") ?? false
     }
 
     public static func leaderBaseLevel(_ leader: [Double]?, enabled: Bool = leaderOn()) -> [Double]? {
@@ -499,7 +503,6 @@ public final class FrontierRoll: @unchecked Sendable {
     }
 
     private struct CachedPostEntry {
-        let key: PostCacheKey
         let post: [Float]
         let metalBuf: MTLBuffer?
         let mid: [Double]?
@@ -512,7 +515,8 @@ public final class FrontierRoll: @unchecked Sendable {
         var uoByKey: [UoKey: [FrontierUoFrame?]] = [:]
         var htStatImg: [HtStatKey: [Int32]] = [:]
         var htTables: [HtTableKey: [Int64]?] = [:]
-        var post16Cache: [CachedPostEntry] = []
+        let post16Cache = LruCache<PostCacheKey, CachedPostEntry>(capacity: FrontierRoll.postCacheCap)
+        var densityLut: [[Double]]?
     }
 
     // MARK: - Stored roll state
@@ -536,11 +540,8 @@ public final class FrontierRoll: @unchecked Sendable {
     private let anFit: FrontierAnalysisResult
     private let an0: FrontierAnalysisResult
 
-    private let cacheLock = NSLock()
-    private var cache = RollCache()
+    private let cache = Mutex(RollCache())
     private let inFlight = InFlight()
-    private let densityLutLock = NSLock()
-    private var cachedDensityLut: [[Double]]?
 
     public var workers: Int = 1
     public var analysisWorkers: Int = 3
@@ -613,13 +614,14 @@ public final class FrontierRoll: @unchecked Sendable {
         }
 
         let resolvedBase = base ?? BaseOpts.fromEnv(assets)
-        let detLong = assets.uo?.detLong ?? 375
-        let baseLong = assets.uo?.baseLong ?? 1500
         let k = posMod(baseK, 4)
-        let progLock = NSLock()
-        var progDone = 0
-
-        let p1: [P1] = try Self.runBounded(count: boxes.count, maxConcurrent: Self.maxOpenConcurrency) { i in
+        let p1 = try Self.buildP1(
+            count: boxes.count,
+            assets: assets,
+            rotK: k,
+            recipe: recipe,
+            progress: progress
+        ) { i in
             let box = boxes[i]
             guard box.count == 4 else {
                 throw FrontierError.invalidDimensions("FDIA: box \(i) must have 4 coordinates")
@@ -633,48 +635,11 @@ public final class FrontierRoll: @unchecked Sendable {
             guard chH > 0, chW > 0 else {
                 throw FrontierError.invalidDimensions("FDIA: box \(i) is empty")
             }
-            let item: P1
-            switch recipe {
-            case .old:
-                let (lin, h, w) = Self.areaMeanFromNpy(
-                    mapped: mappedRibbon, y0: y0, x0: x0, chH: chH, chW: chW, rotK: k, factor: 1
+            return FrameSource(chH: chH, chW: chW) { factor in
+                Self.areaMeanFromNpy(
+                    mapped: mappedRibbon, y0: y0, x0: x0, chH: chH, chW: chW, rotK: k, factor: factor
                 )
-                let baseLvl = try Self.guardedBaseLevel(lin, pct: assets.basePct)
-                let (sm, sh, sw) = try FrontierInputCodes.prescan(img: lin, h: h, w: w, longSide: assets.prescanLong)
-                let smallBase = try Self.guardedBaseLevel(sm, pct: assets.basePct)
-                let pv = try Self.previewOfBuf(lin, h: h, w: w)
-                item = P1(base: baseLvl, smallBase: smallBase, small: (Self.toF32AndBack(sm), sh, sw), preview: pv)
-
-            case .lib:
-                let oh = (k & 1 == 1) ? chW : chH
-                let ow = (k & 1 == 1) ? chH : chW
-                let long = max(oh, ow)
-                let fb = Self.areaFactor(longSide: long, target: baseLong)
-                let fd = Self.areaFactor(longSide: long, target: detLong)
-                let (bImg, bh, bw) = Self.areaMeanFromNpy(
-                    mapped: mappedRibbon, y0: y0, x0: x0, chH: chH, chW: chW, rotK: k, factor: fb
-                )
-                let baseLvl = try Self.guardedBaseLevel(bImg, pct: assets.basePct)
-                let (sm, sh, sw): ([Double], Int, Int)
-                if fd % fb == 0 {
-                    (sm, sh, sw) = Self.areaMean(bImg, h: bh, w: bw, factor: fd / fb)
-                } else {
-                    (sm, sh, sw) = Self.areaMeanFromNpy(
-                        mapped: mappedRibbon, y0: y0, x0: x0, chH: chH, chW: chW, rotK: k, factor: fd
-                    )
-                }
-                let smallBase = try Self.guardedBaseLevel(sm, pct: assets.basePct)
-                let pv = try Self.previewOfBuf(bImg, h: bh, w: bw)
-                item = P1(base: baseLvl, smallBase: smallBase, small: (Self.toF32AndBack(sm), sh, sw), preview: pv)
             }
-            if let progress {
-                progLock.lock()
-                progDone += 1
-                let d = progDone
-                progLock.unlock()
-                progress("Analysing frame \(d)/\(boxes.count)", Double(d) / Double(max(1, boxes.count)) * 0.5)
-            }
-            return item
         }
 
         try self.init(
@@ -732,13 +697,14 @@ public final class FrontierRoll: @unchecked Sendable {
             throw FrontierError.invalidData("FDIA: empty roll")
         }
         let resolvedBase = base ?? BaseOpts.fromEnv(assets)
-        let detLong = assets.uo?.detLong ?? 375
-        let baseLong = assets.uo?.baseLong ?? 1500
         let k = posMod(baseK, 4)
-        let progLock = NSLock()
-        var progDone = 0
-
-        let p1: [P1] = try Self.runBounded(count: frames.count, maxConcurrent: Self.maxOpenConcurrency) { i in
+        let p1 = try Self.buildP1(
+            count: frames.count,
+            assets: assets,
+            rotK: k,
+            recipe: recipe,
+            progress: progress
+        ) { i in
             let frame = frames[i]
             guard frame.channels == 3 else {
                 throw FrontierError.invalidDimensions("FDIA: frame has \(frame.channels) channels, expected 3")
@@ -746,42 +712,9 @@ public final class FrontierRoll: @unchecked Sendable {
             guard frame.rows > 0, frame.cols > 0 else {
                 throw FrontierError.invalidDimensions("FDIA: frame \(i) is empty")
             }
-            let item: P1
-            switch recipe {
-            case .old:
-                let (lin, h, w) = Self.areaMeanFromU16(frame, rotK: k, factor: 1)
-                let baseLvl = try Self.guardedBaseLevel(lin, pct: assets.basePct)
-                let (sm, sh, sw) = try FrontierInputCodes.prescan(img: lin, h: h, w: w, longSide: assets.prescanLong)
-                let smallBase = try Self.guardedBaseLevel(sm, pct: assets.basePct)
-                let pv = try Self.previewOfBuf(lin, h: h, w: w)
-                item = P1(base: baseLvl, smallBase: smallBase, small: (Self.toF32AndBack(sm), sh, sw), preview: pv)
-
-            case .lib:
-                let oh = (k & 1 == 1) ? frame.cols : frame.rows
-                let ow = (k & 1 == 1) ? frame.rows : frame.cols
-                let long = max(oh, ow)
-                let fb = Self.areaFactor(longSide: long, target: baseLong)
-                let fd = Self.areaFactor(longSide: long, target: detLong)
-                let (bImg, bh, bw) = Self.areaMeanFromU16(frame, rotK: k, factor: fb)
-                let baseLvl = try Self.guardedBaseLevel(bImg, pct: assets.basePct)
-                let (sm, sh, sw): ([Double], Int, Int)
-                if fd % fb == 0 {
-                    (sm, sh, sw) = Self.areaMean(bImg, h: bh, w: bw, factor: fd / fb)
-                } else {
-                    (sm, sh, sw) = Self.areaMeanFromU16(frame, rotK: k, factor: fd)
-                }
-                let smallBase = try Self.guardedBaseLevel(sm, pct: assets.basePct)
-                let pv = try Self.previewOfBuf(bImg, h: bh, w: bw)
-                item = P1(base: baseLvl, smallBase: smallBase, small: (Self.toF32AndBack(sm), sh, sw), preview: pv)
+            return FrameSource(chH: frame.rows, chW: frame.cols) { factor in
+                Self.areaMeanFromU16(frame, rotK: k, factor: factor)
             }
-            if let progress {
-                progLock.lock()
-                progDone += 1
-                let d = progDone
-                progLock.unlock()
-                progress("Analysing frame \(d)/\(frames.count)", Double(d) / Double(max(1, frames.count)) * 0.5)
-            }
-            return item
         }
 
         try self.init(
@@ -795,6 +728,62 @@ public final class FrontierRoll: @unchecked Sendable {
             p1: p1,
             progress: progress
         )
+    }
+
+    private struct FrameSource {
+        let chH: Int
+        let chW: Int
+        let sample: (_ factor: Int) -> (img: [Double], h: Int, w: Int)
+    }
+
+    private static func buildP1(
+        count frameCount: Int,
+        assets: FrontierAssets,
+        rotK k: Int,
+        recipe: Recipe,
+        progress: ((String, Double) -> Void)?,
+        sourceForFrame: (Int) throws -> FrameSource
+    ) throws -> [P1] {
+        let detLong = assets.uo?.detLong ?? 375
+        let baseLong = assets.uo?.baseLong ?? 1500
+        let progDone = Atomic<Int>(0)
+
+        return try Self.runBounded(count: frameCount, maxConcurrent: Self.maxOpenConcurrency) { i in
+            let source = try sourceForFrame(i)
+            let item: P1
+            switch recipe {
+            case .old:
+                let (lin, h, w) = source.sample(1)
+                let baseLvl = try Self.guardedBaseLevel(lin, pct: assets.basePct)
+                let (sm, sh, sw) = try FrontierInputCodes.prescan(img: lin, h: h, w: w, longSide: assets.prescanLong)
+                let smallBase = try Self.guardedBaseLevel(sm, pct: assets.basePct)
+                let pv = try Self.previewOfBuf(lin, h: h, w: w)
+                item = P1(base: baseLvl, smallBase: smallBase, small: (Self.toF32AndBack(sm), sh, sw), preview: pv)
+
+            case .lib:
+                let oh = (k & 1 == 1) ? source.chW : source.chH
+                let ow = (k & 1 == 1) ? source.chH : source.chW
+                let long = max(oh, ow)
+                let fb = Self.areaFactor(longSide: long, target: baseLong)
+                let fd = Self.areaFactor(longSide: long, target: detLong)
+                let (bImg, bh, bw) = source.sample(fb)
+                let baseLvl = try Self.guardedBaseLevel(bImg, pct: assets.basePct)
+                let (sm, sh, sw): ([Double], Int, Int)
+                if fd % fb == 0 {
+                    (sm, sh, sw) = Self.areaMean(bImg, h: bh, w: bw, factor: fd / fb)
+                } else {
+                    (sm, sh, sw) = source.sample(fd)
+                }
+                let smallBase = try Self.guardedBaseLevel(sm, pct: assets.basePct)
+                let pv = try Self.previewOfBuf(bImg, h: bh, w: bw)
+                item = P1(base: baseLvl, smallBase: smallBase, small: (Self.toF32AndBack(sm), sh, sw), preview: pv)
+            }
+            if let progress {
+                let (_, d) = progDone.wrappingAdd(1, ordering: .relaxed)
+                progress("Analysing frame \(d)/\(frameCount)", Double(d) / Double(max(1, frameCount)) * 0.5)
+            }
+            return item
+        }
     }
 
     private struct P1 {
@@ -1198,8 +1187,7 @@ public final class FrontierRoll: @unchecked Sendable {
             return try (0..<count).map(body)
         }
         let sem = DispatchSemaphore(value: maxConcurrent)
-        let lock = NSLock()
-        var slots = [Result<T, Error>?](repeating: nil, count: count)
+        let slots = Mutex([Result<T, Error>?](repeating: nil, count: count))
         withoutActuallyEscaping(body) { escapingBody in
             DispatchQueue.concurrentPerform(iterations: count) { i in
                 sem.wait()
@@ -1212,14 +1200,13 @@ public final class FrontierRoll: @unchecked Sendable {
                 } catch {
                     res = .failure(error)
                 }
-                lock.lock()
-                slots[i] = res
-                lock.unlock()
+                slots.withLock { $0[i] = res }
             }
         }
+        let finished = slots.withLock { $0 }
         var out = [T]()
         out.reserveCapacity(count)
-        for slot in slots {
+        for slot in finished {
             guard let slot else {
                 throw FrontierError.runtimeError("runBounded: missing frame result")
             }
@@ -1231,10 +1218,10 @@ public final class FrontierRoll: @unchecked Sendable {
     // MARK: - Roll analysis & lazy caches
 
     public func releaseKept() {
-        cacheLock.lock()
-        cache.post16Cache.removeAll()
-        cache.htStatImg.removeAll()
-        cacheLock.unlock()
+        cache.withLock { c in
+            c.post16Cache.removeAll()
+            c.htStatImg.removeAll()
+        }
     }
 
     public func warm(under u: UInt8 = 2, over o: UInt8 = 2, progress: ((String, Double) -> Void)? = nil) {
@@ -1292,34 +1279,35 @@ public final class FrontierRoll: @unchecked Sendable {
         return [lat[0][0], lat[0][1], lat[0][2]]
     }
 
+    private func cachedOrCompute<T: Sendable>(
+        claim: CacheKey,
+        read: (RollCache) -> T?,
+        write: (inout RollCache, T) -> Void,
+        compute: () throws -> T
+    ) throws -> T {
+        if let hit = cache.withLock({ read($0) }) {
+            return hit
+        }
+        return try inFlight.withClaim(claim) {
+            if let hit = cache.withLock({ read($0) }) {
+                return hit
+            }
+            let computed = try compute()
+            cache.withLock { write(&$0, computed) }
+            return computed
+        }
+    }
+
     public func clsOff() throws -> [Double]? {
         guard classStage else { return nil }
         guard let uo = assets.uo else {
             throw FrontierError.missingInput("FDIA: UoAssets not loaded")
         }
-        cacheLock.lock()
-        if let v = cache.clsOff {
-            cacheLock.unlock()
-            return v
-        }
-        if let fr = cache.faceRoll {
-            cacheLock.unlock()
-            return fr.off
-        }
-        cacheLock.unlock()
-
-        return try inFlight.withClaim(.clsOff) {
-            cacheLock.lock()
-            if let v = cache.clsOff {
-                cacheLock.unlock()
-                return v
-            }
-            if let fr = cache.faceRoll {
-                cacheLock.unlock()
-                return fr.off
-            }
-            cacheLock.unlock()
-
+        return try cachedOrCompute(
+            claim: .clsOff,
+            read: { $0.clsOff ?? $0.faceRoll?.off },
+            write: { $0.clsOff = $1 }
+        ) {
             let pv = postViews()
             let res = try FrontierFacePath.analyseRoll(
                 d: uo.clsData,
@@ -1331,11 +1319,7 @@ public final class FrontierRoll: @unchecked Sendable {
                 win: 3,
                 workers: effectiveSmallPostWorkers()
             )
-            let off = res.frames.map(\.off)
-            cacheLock.lock()
-            cache.clsOff = off
-            cacheLock.unlock()
-            return off
+            return res.frames.map(\.off)
         }
     }
 
@@ -1344,24 +1328,17 @@ public final class FrontierRoll: @unchecked Sendable {
         guard let uo = assets.uo else {
             throw FrontierError.missingInput("FDIA: UoAssets not loaded")
         }
-        cacheLock.lock()
-        if let fr = cache.faceRoll {
-            cacheLock.unlock()
-            return fr
-        }
-        cacheLock.unlock()
-
-        return try inFlight.withClaim(.faceRoll) {
-            cacheLock.lock()
-            if let fr = cache.faceRoll {
-                cacheLock.unlock()
-                return fr
+        return try cachedOrCompute(
+            claim: .faceRoll,
+            read: { $0.faceRoll },
+            write: {
+                $0.clsOff = $1.off
+                $0.faceRoll = $1
             }
-            cacheLock.unlock()
-
+        ) {
             let pv = postViews()
             let faces = uo.faces()
-            let fr = try FrontierFaceRoll.detectRoll(
+            return try FrontierFaceRoll.detectRoll(
                 d: uo.clsData,
                 lut: uo.convLut,
                 f: faces,
@@ -1369,31 +1346,16 @@ public final class FrontierRoll: @unchecked Sendable {
                 known: nil,
                 workers: effectiveSmallPostWorkers()
             )
-            cacheLock.lock()
-            cache.clsOff = fr.off
-            cache.faceRoll = fr
-            cacheLock.unlock()
-            return fr
         }
     }
 
     private func ffAndHt(facesOn: Bool) throws -> FfAndHt {
         let key = classStage && facesOn
-        cacheLock.lock()
-        if let v = cache.ffByFaces[key] {
-            cacheLock.unlock()
-            return v
-        }
-        cacheLock.unlock()
-
-        return try inFlight.withClaim(.ffAndHt(key)) {
-            cacheLock.lock()
-            if let v = cache.ffByFaces[key] {
-                cacheLock.unlock()
-                return v
-            }
-            cacheLock.unlock()
-
+        return try cachedOrCompute(
+            claim: .ffAndHt(key),
+            read: { $0.ffByFaces[key] },
+            write: { $0.ffByFaces[key] = $1 }
+        ) {
             let emuOff: [Double]?
             if !classStage {
                 emuOff = nil
@@ -1415,11 +1377,7 @@ public final class FrontierRoll: @unchecked Sendable {
             let htInfos = try FrontierBanding.parMap(bands: htBands, workers: aw) { i, _ in
                 try FrontierHtFlags.info(post: posts[i].img, f0: f0[i], blsl: nil, tbl: assets.htTbl)
             }
-            let val: FfAndHt = (ff, htInfos)
-            cacheLock.lock()
-            cache.ffByFaces[key] = val
-            cacheLock.unlock()
-            return val
+            return (ff, htInfos)
         }
     }
 
@@ -1438,29 +1396,18 @@ public final class FrontierRoll: @unchecked Sendable {
             return nil
         }
         let key = UoKey(u: u, o: o, facesOn: facesOn)
-        cacheLock.lock()
-        if let v = cache.uoByKey[key] {
-            cacheLock.unlock()
-            return v
-        }
-        cacheLock.unlock()
-
-        return try inFlight.withClaim(.uo(u, o, facesOn)) {
-            cacheLock.lock()
-            if let v = cache.uoByKey[key] {
-                cacheLock.unlock()
-                return v
-            }
-            cacheLock.unlock()
-
+        return try cachedOrCompute(
+            claim: .uo(u, o, facesOn),
+            read: { $0.uoByKey[key] },
+            write: { $0.uoByKey[key] = $1 }
+        ) {
             let ffHt = try ffAndHt(facesOn: facesOn)
             let fr = facesOn ? try faceRoll() : nil
             let faceRecs = fr?.records
             let pv = postViews()
             let uoData = uoAssets.uoData(rollCount: count)
-            let res: [FrontierUoFrame?]
             if let op = fit.onePassParams() {
-                res = try FrontierUoComp.rollBaseCompOne(
+                return try FrontierUoComp.rollBaseCompOne(
                     d: uoData,
                     lats: lats,
                     dims: dims,
@@ -1477,7 +1424,7 @@ public final class FrontierRoll: @unchecked Sendable {
                     faces: faceRecs
                 )
             } else if baseMode {
-                res = try FrontierUoComp.rollBaseComp(
+                return try FrontierUoComp.rollBaseComp(
                     d: uoData,
                     lats: lats,
                     dims: dims,
@@ -1492,7 +1439,7 @@ public final class FrontierRoll: @unchecked Sendable {
                     faces: faceRecs
                 )
             } else {
-                res = try FrontierUoComp.rollUoComp(
+                return try FrontierUoComp.rollUoComp(
                     d: uoData,
                     lats: lats,
                     dims: dims,
@@ -1507,10 +1454,6 @@ public final class FrontierRoll: @unchecked Sendable {
                     faces: faceRecs
                 )
             }
-            cacheLock.lock()
-            cache.uoByKey[key] = res
-            cacheLock.unlock()
-            return res
         }
     }
 
@@ -1555,12 +1498,9 @@ public final class FrontierRoll: @unchecked Sendable {
     }
 
     private func htStatImg(_ i: Int, _ ft: FrameTables, _ key: HtStatKey, usePivot: Bool) throws -> [Int32] {
-        cacheLock.lock()
-        if let img = cache.htStatImg[key] {
-            cacheLock.unlock()
+        if let img = cache.withLock({ $0.htStatImg[key] }) {
             return img
         }
-        cacheLock.unlock()
 
         let (pv, ph, pw) = previews[i]
         let (res, x23, fe, postM) = try FrontierFit.renderFit(fit.x)
@@ -1577,9 +1517,7 @@ public final class FrontierRoll: @unchecked Sendable {
         let pv32 = pv.map { Int32($0) }
         let img = try FrontierChain.chainCodes(pv32, params: ch)
 
-        cacheLock.lock()
-        cache.htStatImg[key] = img
-        cacheLock.unlock()
+        cache.withLock { $0.htStatImg[key] = img }
         return img
     }
 
@@ -1594,9 +1532,7 @@ public final class FrontierRoll: @unchecked Sendable {
         if c.ht == .off {
             ta = nil
         } else {
-            cacheLock.lock()
-            let cached = cache.htTables[tabKey]
-            cacheLock.unlock()
+            let cached = cache.withLock { $0.htTables[tabKey] }
             if let hit = cached {
                 ta = hit
             } else {
@@ -1624,9 +1560,7 @@ public final class FrontierRoll: @unchecked Sendable {
                     let res = try FrontierHtBlock.make(img, tbl: assets.htTbl, p: pHt, par6: 0.0, par8: 0.0, force: false)
                     computed = (res?.active == true) ? res?.ta : nil
                 }
-                cacheLock.lock()
-                cache.htTables[tabKey] = computed
-                cacheLock.unlock()
+                cache.withLock { $0.htTables[tabKey] = computed }
                 ta = computed
             }
         }
@@ -1648,14 +1582,14 @@ public final class FrontierRoll: @unchecked Sendable {
     }
 
     private func ribbonDensityLut() -> [[Double]] {
-        densityLutLock.lock()
-        defer { densityLutLock.unlock() }
-        if let lut = cachedDensityLut {
+        cache.withLock { c in
+            if let lut = c.densityLut {
+                return lut
+            }
+            let lut = FrontierInputCodes.densityLut(white: light.white, toLin: Self.linFromRibbon)
+            c.densityLut = lut
             return lut
         }
-        let lut = FrontierInputCodes.densityLut(white: light.white, toLin: Self.linFromRibbon)
-        cachedDensityLut = lut
-        return lut
     }
 
     private func makeRenderParams(
@@ -1740,25 +1674,14 @@ public final class FrontierRoll: @unchecked Sendable {
         let p = try makeRenderParams(i, controls, effWorkers)
         let key = PostCacheKey(frame: i, h: h, w: w, partHash: partHash)
 
-        cacheLock.lock()
-        var cachedEntry: CachedPostEntry?
-        if let idx = cache.post16Cache.firstIndex(where: { $0.key == key }) {
-            let entry = cache.post16Cache.remove(at: idx)
-            cache.post16Cache.append(entry)
-            cachedEntry = entry
-        }
-        cacheLock.unlock()
+        let cachedEntry = cache.withLock { $0.post16Cache.get(key) }
 
         let entry: CachedPostEntry
         if let cachedEntry {
             if preferGPU && cachedEntry.metalBuf == nil, let metal = MetalEngine.shared,
                let buf = metal.makeFrontierPostBuffer(cachedEntry.post) {
-                let upgraded = CachedPostEntry(key: key, post: cachedEntry.post, metalBuf: buf, mid: cachedEntry.mid)
-                cacheLock.lock()
-                if let idx = cache.post16Cache.firstIndex(where: { $0.key == key }) {
-                    cache.post16Cache[idx] = upgraded
-                }
-                cacheLock.unlock()
+                let upgraded = CachedPostEntry(post: cachedEntry.post, metalBuf: buf, mid: cachedEntry.mid)
+                cache.withLock { $0.post16Cache.put(key, upgraded) }
                 entry = upgraded
             } else {
                 entry = cachedEntry
@@ -1772,16 +1695,8 @@ public final class FrontierRoll: @unchecked Sendable {
                 ? try FrontierPivot.pivotF32(post: computed, h: h, w: w)
                 : nil
             let metalBuf: MTLBuffer? = preferGPU ? MetalEngine.shared?.makeFrontierPostBuffer(computed) : nil
-            let built = CachedPostEntry(key: key, post: computed, metalBuf: metalBuf, mid: midVal)
-            cacheLock.lock()
-            if let idx = cache.post16Cache.firstIndex(where: { $0.key == key }) {
-                cache.post16Cache.remove(at: idx)
-            }
-            while cache.post16Cache.count >= Self.postCacheCap {
-                cache.post16Cache.removeFirst()
-            }
-            cache.post16Cache.append(built)
-            cacheLock.unlock()
+            let built = CachedPostEntry(post: computed, metalBuf: metalBuf, mid: midVal)
+            cache.withLock { $0.post16Cache.put(key, built) }
             entry = built
         }
 

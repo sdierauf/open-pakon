@@ -164,7 +164,7 @@ extension MetalEngine {
         }
         let (count, ov1) = w.multipliedReportingOverflow(by: h)
         let (n3, ov2) = count.multipliedReportingOverflow(by: 3)
-        let (u16Bytes, ov3) = n3.multipliedReportingOverflow(by: 2)
+        let (_, ov3) = n3.multipliedReportingOverflow(by: 2)
         let (f1Bytes, ov4) = count.multipliedReportingOverflow(by: 4)
         let (f4Bytes, ov5) = count.multipliedReportingOverflow(by: 16)
         guard !ov1, !ov2, !ov3, !ov4, !ov5, img.data.count == n3 else {
@@ -194,34 +194,17 @@ extension MetalEngine {
               let w12Buf = cachedFloatBuffer(w12),
               let wSigBuf = cachedFloatBuffer(wSig),
               let wBinomBuf = cachedFloatBuffer(wBinom),
-              let imgBuf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
-              let linRgbYBuf = acquireBuffer(minLength: f4Bytes, privateStorage: true),
-              let bufA = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let bufB = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let bufC = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let maskBuf = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let loBuf = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let hiBuf = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let uBuf = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let cb = makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
+              let imgLease = leaseSharedBuffer(uploading: img.data),
+              let linRgbYLease = leaseBuffer(minLength: f4Bytes, privateStorage: true),
+              let leaseA = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let leaseB = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let leaseC = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let maskLease = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let loLease = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let hiLease = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let uLease = leaseBuffer(minLength: f1Bytes, privateStorage: true) else {
             Self.logFallbackOnce("applyFilmSharpness: resource allocation or PSO unavailable")
             return false
-        }
-        defer {
-            releaseBuffer(imgBuf, privateStorage: false)
-            releaseBuffer(linRgbYBuf, privateStorage: true)
-            releaseBuffer(bufA, privateStorage: true)
-            releaseBuffer(bufB, privateStorage: true)
-            releaseBuffer(bufC, privateStorage: true)
-            releaseBuffer(maskBuf, privateStorage: true)
-            releaseBuffer(loBuf, privateStorage: true)
-            releaseBuffer(hiBuf, privateStorage: true)
-            releaseBuffer(uBuf, privateStorage: true)
-        }
-
-        img.data.withUnsafeBytes { raw in
-            _ = memcpy(imgBuf.contents(), raw.baseAddress!, u16Bytes)
         }
 
         let grid = MTLSize(width: w, height: h, depth: 1)
@@ -238,114 +221,117 @@ extension MetalEngine {
             maxOverC: max(maxChromaOvershoot, 0.0)
         )
 
-        // 1. Extract linear RGB + yOrig into linRgbYBuf, sqrtY into bufA
-        enc.setComputePipelineState(extractPSO)
-        enc.setBuffer(imgBuf, offset: 0, index: 0)
-        enc.setBuffer(linRgbYBuf, offset: 0, index: 1)
-        enc.setBuffer(bufA, offset: 0, index: 2)
-        enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
-        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+        guard runCompute(label: "applyFilmSharpness", { enc in
+            let imgBuf = imgLease.buffer
+            let linRgbYBuf = linRgbYLease.buffer
+            let bufA = leaseA.buffer
+            let bufB = leaseB.buffer
+            let bufC = leaseC.buffer
+            let maskBuf = maskLease.buffer
+            let loBuf = loLease.buffer
+            let hiBuf = hiLease.buffer
+            let uBuf = uLease.buffer
 
-        // 2. blurSqrt = G(sqrtY, 1.5) -> bufC (tmp: bufB)
-        encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufA, tmp: bufB, dst: bufC, weightsBuf: w15Buf, w: w, h: h, radius: r15)
-
-        // 3. rawEnergy = abs(sqrtY - blurSqrt) -> bufB
-        enc.setComputePipelineState(absDiffPSO)
-        enc.setBuffer(bufA, offset: 0, index: 0)
-        enc.setBuffer(bufC, offset: 0, index: 1)
-        enc.setBuffer(bufB, offset: 0, index: 2)
-        enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
-        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
-
-        // 4. smoothEnergy = G(rawEnergy, 1.2) -> bufB (tmp: bufC)
-        encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufB, tmp: bufC, dst: bufB, weightsBuf: w12Buf, w: w, h: h, radius: r12)
-
-        // 5. Contrast mask, 5x5 edgeFrac + 3x3 [loBound, hiBound], u = yOrig
-        enc.setComputePipelineState(maskBoundsPSO)
-        enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
-        enc.setBuffer(bufA, offset: 0, index: 1)
-        enc.setBuffer(bufB, offset: 0, index: 2)
-        enc.setBuffer(maskBuf, offset: 0, index: 3)
-        enc.setBuffer(loBuf, offset: 0, index: 4)
-        enc.setBuffer(hiBuf, offset: 0, index: 5)
-        enc.setBuffer(uBuf, offset: 0, index: 6)
-        enc.setBytes(&rlU, length: MemoryLayout<FilmRlUniforms>.stride, index: 7)
-        enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
-
-        // 6. Regularized RL iterations
-        for _ in 0..<iterations {
-            // est = G(u, sigma) -> bufB (tmp: bufA)
-            encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: uBuf, tmp: bufA, dst: bufB, weightsBuf: wSigBuf, w: w, h: h, radius: rSig)
-
-            // ratio = yOrig / max(est, eps) -> bufC
-            enc.setComputePipelineState(ratioPSO)
-            enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
-            enc.setBuffer(bufB, offset: 0, index: 1)
-            enc.setBuffer(bufC, offset: 0, index: 2)
-            enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
-            enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
-
-            // corr = G(ratio, sigma) -> bufB (tmp: bufA)
-            encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufC, tmp: bufA, dst: bufB, weightsBuf: wSigBuf, w: w, h: h, radius: rSig)
-
-            // u = clamp(u * clamp(1 + damping * mask * (corr - 1), 0.5, 1.8), loBound, hiBound)
-            enc.setComputePipelineState(updatePSO)
-            enc.setBuffer(uBuf, offset: 0, index: 0)
-            enc.setBuffer(bufB, offset: 0, index: 1)
-            enc.setBuffer(maskBuf, offset: 0, index: 2)
-            enc.setBuffer(loBuf, offset: 0, index: 3)
-            enc.setBuffer(hiBuf, offset: 0, index: 4)
-            enc.setBytes(&rlU, length: MemoryLayout<FilmRlUniforms>.stride, index: 5)
-            enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
-        }
-
-        if !doChroma {
-            // Write highlight-safe scaled RGB directly back to 16-bit sRGB
-            enc.setComputePipelineState(writeSrgbPSO)
-            enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
-            enc.setBuffer(uBuf, offset: 0, index: 1)
-            enc.setBuffer(imgBuf, offset: 0, index: 2)
-            enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
-            enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
-        } else {
-            // Reconstruct scaled RGB -> Oklab (L -> bufA, a -> bufB, b -> bufC)
-            enc.setComputePipelineState(toOklabPSO)
-            enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
-            enc.setBuffer(uBuf, offset: 0, index: 1)
+            // 1. Extract linear RGB + yOrig into linRgbYBuf, sqrtY into bufA
+            enc.setComputePipelineState(extractPSO)
+            enc.setBuffer(imgBuf, offset: 0, index: 0)
+            enc.setBuffer(linRgbYBuf, offset: 0, index: 1)
             enc.setBuffer(bufA, offset: 0, index: 2)
-            enc.setBuffer(bufB, offset: 0, index: 3)
-            enc.setBuffer(bufC, offset: 0, index: 4)
-            enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 5)
+            enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
             enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
 
-            // Reuse maskBuf, loBuf, hiBuf for aBlur (loBuf), bBlur (hiBuf), temp (maskBuf)
-            encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufB, tmp: maskBuf, dst: loBuf, weightsBuf: wBinomBuf, w: w, h: h, radius: 1)
-            encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufC, tmp: maskBuf, dst: hiBuf, weightsBuf: wBinomBuf, w: w, h: h, radius: 1)
+            // 2. blurSqrt = G(sqrtY, 1.5) -> bufC (tmp: bufB)
+            encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufA, tmp: bufB, dst: bufC, weightsBuf: w15Buf, w: w, h: h, radius: r15)
 
-            // Edge-masked dye-cloud chroma crispness -> gamut-safe 16-bit sRGB
-            enc.setComputePipelineState(dyeChromaPSO)
+            // 3. rawEnergy = abs(sqrtY - blurSqrt) -> bufB
+            enc.setComputePipelineState(absDiffPSO)
             enc.setBuffer(bufA, offset: 0, index: 0)
-            enc.setBuffer(bufB, offset: 0, index: 1)
-            enc.setBuffer(bufC, offset: 0, index: 2)
-            enc.setBuffer(loBuf, offset: 0, index: 3)
-            enc.setBuffer(hiBuf, offset: 0, index: 4)
-            enc.setBuffer(imgBuf, offset: 0, index: 5)
-            enc.setBytes(&rlU, length: MemoryLayout<FilmRlUniforms>.stride, index: 6)
+            enc.setBuffer(bufC, offset: 0, index: 1)
+            enc.setBuffer(bufB, offset: 0, index: 2)
+            enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
             enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
-        }
 
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        guard cb.status == .completed else {
-            Self.logFallbackOnce("applyFilmSharpness: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            // 4. smoothEnergy = G(rawEnergy, 1.2) -> bufB (tmp: bufC)
+            encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufB, tmp: bufC, dst: bufB, weightsBuf: w12Buf, w: w, h: h, radius: r12)
+
+            // 5. Contrast mask, 5x5 edgeFrac + 3x3 [loBound, hiBound], u = yOrig
+            enc.setComputePipelineState(maskBoundsPSO)
+            enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
+            enc.setBuffer(bufA, offset: 0, index: 1)
+            enc.setBuffer(bufB, offset: 0, index: 2)
+            enc.setBuffer(maskBuf, offset: 0, index: 3)
+            enc.setBuffer(loBuf, offset: 0, index: 4)
+            enc.setBuffer(hiBuf, offset: 0, index: 5)
+            enc.setBuffer(uBuf, offset: 0, index: 6)
+            enc.setBytes(&rlU, length: MemoryLayout<FilmRlUniforms>.stride, index: 7)
+            enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+
+            // 6. Regularized RL iterations
+            for _ in 0..<iterations {
+                // est = G(u, sigma) -> bufB (tmp: bufA)
+                encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: uBuf, tmp: bufA, dst: bufB, weightsBuf: wSigBuf, w: w, h: h, radius: rSig)
+
+                // ratio = yOrig / max(est, eps) -> bufC
+                enc.setComputePipelineState(ratioPSO)
+                enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
+                enc.setBuffer(bufB, offset: 0, index: 1)
+                enc.setBuffer(bufC, offset: 0, index: 2)
+                enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
+                enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+
+                // corr = G(ratio, sigma) -> bufB (tmp: bufA)
+                encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufC, tmp: bufA, dst: bufB, weightsBuf: wSigBuf, w: w, h: h, radius: rSig)
+
+                // u = clamp(u * clamp(1 + damping * mask * (corr - 1), 0.5, 1.8), loBound, hiBound)
+                enc.setComputePipelineState(updatePSO)
+                enc.setBuffer(uBuf, offset: 0, index: 0)
+                enc.setBuffer(bufB, offset: 0, index: 1)
+                enc.setBuffer(maskBuf, offset: 0, index: 2)
+                enc.setBuffer(loBuf, offset: 0, index: 3)
+                enc.setBuffer(hiBuf, offset: 0, index: 4)
+                enc.setBytes(&rlU, length: MemoryLayout<FilmRlUniforms>.stride, index: 5)
+                enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+            }
+
+            if !doChroma {
+                // Write highlight-safe scaled RGB directly back to 16-bit sRGB
+                enc.setComputePipelineState(writeSrgbPSO)
+                enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
+                enc.setBuffer(uBuf, offset: 0, index: 1)
+                enc.setBuffer(imgBuf, offset: 0, index: 2)
+                enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
+                enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+            } else {
+                // Reconstruct scaled RGB -> Oklab (L -> bufA, a -> bufB, b -> bufC)
+                enc.setComputePipelineState(toOklabPSO)
+                enc.setBuffer(linRgbYBuf, offset: 0, index: 0)
+                enc.setBuffer(uBuf, offset: 0, index: 1)
+                enc.setBuffer(bufA, offset: 0, index: 2)
+                enc.setBuffer(bufB, offset: 0, index: 3)
+                enc.setBuffer(bufC, offset: 0, index: 4)
+                enc.setBytes(&dimU, length: MemoryLayout<FilmDimUniforms>.stride, index: 5)
+                enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+
+                // Reuse maskBuf, loBuf, hiBuf for aBlur (loBuf), bBlur (hiBuf), temp (maskBuf)
+                encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufB, tmp: maskBuf, dst: loBuf, weightsBuf: wBinomBuf, w: w, h: h, radius: 1)
+                encodeBlur(enc: enc, hPSO: blurHPSO, vPSO: blurVPSO, src: bufC, tmp: maskBuf, dst: hiBuf, weightsBuf: wBinomBuf, w: w, h: h, radius: 1)
+
+                // Edge-masked dye-cloud chroma crispness -> gamut-safe 16-bit sRGB
+                enc.setComputePipelineState(dyeChromaPSO)
+                enc.setBuffer(bufA, offset: 0, index: 0)
+                enc.setBuffer(bufB, offset: 0, index: 1)
+                enc.setBuffer(bufC, offset: 0, index: 2)
+                enc.setBuffer(loBuf, offset: 0, index: 3)
+                enc.setBuffer(hiBuf, offset: 0, index: 4)
+                enc.setBuffer(imgBuf, offset: 0, index: 5)
+                enc.setBytes(&rlU, length: MemoryLayout<FilmRlUniforms>.stride, index: 6)
+                enc.dispatchThreads(grid, threadsPerThreadgroup: tg)
+            }
+        }) else {
             return false
         }
 
-        let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
-        img.data.withUnsafeMutableBufferPointer { dst in
-            _ = memcpy(dst.baseAddress!, ptr, u16Bytes)
-        }
+        imgLease.download(into: &img.data)
         return true
     }
 
@@ -453,7 +439,7 @@ extension MetalEngine {
         }
         let (count, ov1) = w.multipliedReportingOverflow(by: h)
         let (n3, ov2) = count.multipliedReportingOverflow(by: 3)
-        let (u16Bytes, ov3) = n3.multipliedReportingOverflow(by: 2)
+        let (_, ov3) = n3.multipliedReportingOverflow(by: 2)
         let (f1Bytes, ov4) = count.multipliedReportingOverflow(by: 4)
         guard !ov1, !ov2, !ov3, !ov4, img.data.count == n3 else {
             return false
@@ -482,105 +468,60 @@ extension MetalEngine {
               let blendFinePSO = pso("filmLapBlendFineKernel"),
               let pyrAddPSO = pso("filmPyrAddKernel"),
               let toSrgbPSO = pso("filmOklabToSrgbKernel"),
-              let imgBuf = acquireBuffer(minLength: u16Bytes, privateStorage: false),
-              let gaussLBuf = acquireBuffer(minLength: pyrBytes, privateStorage: true),
-              let outLapBuf = acquireBuffer(minLength: pyrBytes, privateStorage: true),
-              let remapPyrBuf = acquireBuffer(minLength: pyrBytes, privateStorage: true),
-              let aBuf = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let bBuf = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let scratch1 = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let scratch2 = acquireBuffer(minLength: f1Bytes, privateStorage: true),
-              let cb = makeCommandBuffer(),
-              let enc = cb.makeComputeCommandEncoder() else {
+              let imgLease = leaseSharedBuffer(uploading: img.data),
+              let gaussLLease = leaseBuffer(minLength: pyrBytes, privateStorage: true),
+              let outLapLease = leaseBuffer(minLength: pyrBytes, privateStorage: true),
+              let remapPyrLease = leaseBuffer(minLength: pyrBytes, privateStorage: true),
+              let aLease = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let bLease = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let scratch1Lease = leaseBuffer(minLength: f1Bytes, privateStorage: true),
+              let scratch2Lease = leaseBuffer(minLength: f1Bytes, privateStorage: true) else {
             Self.logFallbackOnce("applyLocalLaplacian: resource allocation or PSO unavailable")
             return false
-        }
-        defer {
-            releaseBuffer(imgBuf, privateStorage: false)
-            releaseBuffer(gaussLBuf, privateStorage: true)
-            releaseBuffer(outLapBuf, privateStorage: true)
-            releaseBuffer(remapPyrBuf, privateStorage: true)
-            releaseBuffer(aBuf, privateStorage: true)
-            releaseBuffer(bBuf, privateStorage: true)
-            releaseBuffer(scratch1, privateStorage: true)
-            releaseBuffer(scratch2, privateStorage: true)
-        }
-
-        img.data.withUnsafeBytes { raw in
-            _ = memcpy(imgBuf.contents(), raw.baseAddress!, u16Bytes)
         }
 
         let tg = MTLSize(width: 16, height: 16, depth: 1)
         var dim0 = FilmDimUniforms(w: UInt32(w), h: UInt32(h))
 
-        // 1. sRGB U16 -> Oklab (L -> gaussLBuf[0], a -> aBuf, b -> bBuf)
-        enc.setComputePipelineState(toOklabPSO)
-        enc.setBuffer(imgBuf, offset: 0, index: 0)
-        enc.setBuffer(gaussLBuf, offset: 0, index: 1)
-        enc.setBuffer(aBuf, offset: 0, index: 2)
-        enc.setBuffer(bBuf, offset: 0, index: 3)
-        enc.setBytes(&dim0, length: MemoryLayout<FilmDimUniforms>.stride, index: 4)
-        enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: tg)
+        guard runCompute(label: "applyLocalLaplacian", { enc in
+            let imgBuf = imgLease.buffer
+            let gaussLBuf = gaussLLease.buffer
+            let outLapBuf = outLapLease.buffer
+            let remapPyrBuf = remapPyrLease.buffer
+            let aBuf = aLease.buffer
+            let bBuf = bLease.buffer
+            let scratch1 = scratch1Lease.buffer
+            let scratch2 = scratch2Lease.buffer
 
-        // 2. Build Gaussian pyramid of L
-        for l in 0..<(depth - 1) {
-            let cur = levels[l]
-            let nxt = levels[l + 1]
-            encodePyrDown(
-                enc: enc, hPSO: downHPSO, vPSO: downVPSO,
-                srcBuf: gaussLBuf, srcOff: cur.offset,
-                tmpBuf: scratch1,
-                dstBuf: gaussLBuf, dstOff: nxt.offset,
-                sw: cur.w, sh: cur.h, dw: nxt.w, dh: nxt.h
-            )
-        }
-
-        // 3. Remap + Gaussian pyramid + accumulate Laplacian bands across K intensity levels
-        let kScale = Float(K - 1)
-        for k in 0..<K {
-            let gk = Float(k) / kScale
-            var lapU = FilmLapUniforms(
-                w: UInt32(w),
-                h: UInt32(h),
-                k: UInt32(k),
-                numLevels: UInt32(K),
-                strength: strength,
-                invTwoSigmaR2: invTwoSigmaR2,
-                fineWeight: fineW,
-                gk: gk
-            )
-            enc.setComputePipelineState(remapPSO)
-            enc.setBuffer(gaussLBuf, offset: 0, index: 0)
-            enc.setBuffer(remapPyrBuf, offset: 0, index: 1)
-            enc.setBytes(&lapU, length: MemoryLayout<FilmLapUniforms>.stride, index: 2)
+            // 1. sRGB U16 -> Oklab (L -> gaussLBuf[0], a -> aBuf, b -> bBuf)
+            enc.setComputePipelineState(toOklabPSO)
+            enc.setBuffer(imgBuf, offset: 0, index: 0)
+            enc.setBuffer(gaussLBuf, offset: 0, index: 1)
+            enc.setBuffer(aBuf, offset: 0, index: 2)
+            enc.setBuffer(bBuf, offset: 0, index: 3)
+            enc.setBytes(&dim0, length: MemoryLayout<FilmDimUniforms>.stride, index: 4)
             enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: tg)
 
+            // 2. Build Gaussian pyramid of L
             for l in 0..<(depth - 1) {
                 let cur = levels[l]
                 let nxt = levels[l + 1]
                 encodePyrDown(
                     enc: enc, hPSO: downHPSO, vPSO: downVPSO,
-                    srcBuf: remapPyrBuf, srcOff: cur.offset,
+                    srcBuf: gaussLBuf, srcOff: cur.offset,
                     tmpBuf: scratch1,
-                    dstBuf: remapPyrBuf, dstOff: nxt.offset,
+                    dstBuf: gaussLBuf, dstOff: nxt.offset,
                     sw: cur.w, sh: cur.h, dw: nxt.w, dh: nxt.h
                 )
             }
 
-            for l in startLevel..<(depth - 1) {
-                let cur = levels[l]
-                let nxt = levels[l + 1]
-                // Upsample remapPyr[l + 1] -> scratch2
-                encodePyrUp(
-                    enc: enc, hPSO: upHPSO, vPSO: upVPSO,
-                    srcBuf: remapPyrBuf, srcOff: nxt.offset,
-                    tmpBuf: scratch1,
-                    dstBuf: scratch2, dstOff: 0,
-                    sw: nxt.w, sh: nxt.h, dw: cur.w, dh: cur.h
-                )
-                var bandU = FilmLapUniforms(
-                    w: UInt32(cur.w),
-                    h: UInt32(cur.h),
+            // 3. Remap + Gaussian pyramid + accumulate Laplacian bands across K intensity levels
+            let kScale = Float(K - 1)
+            for k in 0..<K {
+                let gk = Float(k) / kScale
+                var lapU = FilmLapUniforms(
+                    w: UInt32(w),
+                    h: UInt32(h),
                     k: UInt32(k),
                     numLevels: UInt32(K),
                     strength: strength,
@@ -588,91 +529,122 @@ extension MetalEngine {
                     fineWeight: fineW,
                     gk: gk
                 )
-                enc.setComputePipelineState(accumPSO)
-                enc.setBuffer(gaussLBuf, offset: cur.offset, index: 0)
-                enc.setBuffer(remapPyrBuf, offset: cur.offset, index: 1)
-                enc.setBuffer(scratch2, offset: 0, index: 2)
-                enc.setBuffer(outLapBuf, offset: cur.offset, index: 3)
-                enc.setBytes(&bandU, length: MemoryLayout<FilmLapUniforms>.stride, index: 4)
-                enc.dispatchThreads(MTLSize(width: cur.w, height: cur.h, depth: 1), threadsPerThreadgroup: tg)
+                enc.setComputePipelineState(remapPSO)
+                enc.setBuffer(gaussLBuf, offset: 0, index: 0)
+                enc.setBuffer(remapPyrBuf, offset: 0, index: 1)
+                enc.setBytes(&lapU, length: MemoryLayout<FilmLapUniforms>.stride, index: 2)
+                enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: tg)
+
+                for l in 0..<(depth - 1) {
+                    let cur = levels[l]
+                    let nxt = levels[l + 1]
+                    encodePyrDown(
+                        enc: enc, hPSO: downHPSO, vPSO: downVPSO,
+                        srcBuf: remapPyrBuf, srcOff: cur.offset,
+                        tmpBuf: scratch1,
+                        dstBuf: remapPyrBuf, dstOff: nxt.offset,
+                        sw: cur.w, sh: cur.h, dw: nxt.w, dh: nxt.h
+                    )
+                }
+
+                for l in startLevel..<(depth - 1) {
+                    let cur = levels[l]
+                    let nxt = levels[l + 1]
+                    // Upsample remapPyr[l + 1] -> scratch2
+                    encodePyrUp(
+                        enc: enc, hPSO: upHPSO, vPSO: upVPSO,
+                        srcBuf: remapPyrBuf, srcOff: nxt.offset,
+                        tmpBuf: scratch1,
+                        dstBuf: scratch2, dstOff: 0,
+                        sw: nxt.w, sh: nxt.h, dw: cur.w, dh: cur.h
+                    )
+                    var bandU = FilmLapUniforms(
+                        w: UInt32(cur.w),
+                        h: UInt32(cur.h),
+                        k: UInt32(k),
+                        numLevels: UInt32(K),
+                        strength: strength,
+                        invTwoSigmaR2: invTwoSigmaR2,
+                        fineWeight: fineW,
+                        gk: gk
+                    )
+                    enc.setComputePipelineState(accumPSO)
+                    enc.setBuffer(gaussLBuf, offset: cur.offset, index: 0)
+                    enc.setBuffer(remapPyrBuf, offset: cur.offset, index: 1)
+                    enc.setBuffer(scratch2, offset: 0, index: 2)
+                    enc.setBuffer(outLapBuf, offset: cur.offset, index: 3)
+                    enc.setBytes(&bandU, length: MemoryLayout<FilmLapUniforms>.stride, index: 4)
+                    enc.dispatchThreads(MTLSize(width: cur.w, height: cur.h, depth: 1), threadsPerThreadgroup: tg)
+                }
             }
-        }
 
-        // 4. Blend finest level 0 with original base Laplacian when fineLevelWeight < 1.0
-        if fineW < 1.0 {
-            let l0 = levels[0]
-            let l1 = levels[1]
-            encodePyrUp(
-                enc: enc, hPSO: upHPSO, vPSO: upVPSO,
-                srcBuf: gaussLBuf, srcOff: l1.offset,
-                tmpBuf: scratch1,
-                dstBuf: scratch2, dstOff: 0,
-                sw: l1.w, sh: l1.h, dw: l0.w, dh: l0.h
-            )
-            var fineU = FilmLapUniforms(
-                w: UInt32(l0.w),
-                h: UInt32(l0.h),
-                k: 0,
-                numLevels: UInt32(K),
-                strength: strength,
-                invTwoSigmaR2: invTwoSigmaR2,
-                fineWeight: fineW,
-                gk: 0
-            )
-            enc.setComputePipelineState(blendFinePSO)
-            enc.setBuffer(gaussLBuf, offset: l0.offset, index: 0)
-            enc.setBuffer(scratch2, offset: 0, index: 1)
-            enc.setBuffer(outLapBuf, offset: l0.offset, index: 2)
-            enc.setBytes(&fineU, length: MemoryLayout<FilmLapUniforms>.stride, index: 3)
-            enc.dispatchThreads(MTLSize(width: l0.w, height: l0.h, depth: 1), threadsPerThreadgroup: tg)
-        }
+            // 4. Blend finest level 0 with original base Laplacian when fineLevelWeight < 1.0
+            if fineW < 1.0 {
+                let l0 = levels[0]
+                let l1 = levels[1]
+                encodePyrUp(
+                    enc: enc, hPSO: upHPSO, vPSO: upVPSO,
+                    srcBuf: gaussLBuf, srcOff: l1.offset,
+                    tmpBuf: scratch1,
+                    dstBuf: scratch2, dstOff: 0,
+                    sw: l1.w, sh: l1.h, dw: l0.w, dh: l0.h
+                )
+                var fineU = FilmLapUniforms(
+                    w: UInt32(l0.w),
+                    h: UInt32(l0.h),
+                    k: 0,
+                    numLevels: UInt32(K),
+                    strength: strength,
+                    invTwoSigmaR2: invTwoSigmaR2,
+                    fineWeight: fineW,
+                    gk: 0
+                )
+                enc.setComputePipelineState(blendFinePSO)
+                enc.setBuffer(gaussLBuf, offset: l0.offset, index: 0)
+                enc.setBuffer(scratch2, offset: 0, index: 1)
+                enc.setBuffer(outLapBuf, offset: l0.offset, index: 2)
+                enc.setBytes(&fineU, length: MemoryLayout<FilmLapUniforms>.stride, index: 3)
+                enc.dispatchThreads(MTLSize(width: l0.w, height: l0.h, depth: 1), threadsPerThreadgroup: tg)
+            }
 
-        // 5. Collapse pyramid from coarsest (gaussLBuf[depth - 1]) down to level 0
-        // Ping-pong current collapsed level between remapPyrBuf[l] (src) and remapPyrBuf[l-1] (dst)
-        var curSrcBuf = gaussLBuf
-        var curSrcOff = levels[depth - 1].offset
-        for l in stride(from: depth - 2, through: 0, by: -1) {
-            let dstLev = levels[l]
-            let srcLev = levels[l + 1]
-            encodePyrUp(
-                enc: enc, hPSO: upHPSO, vPSO: upVPSO,
-                srcBuf: curSrcBuf, srcOff: curSrcOff,
-                tmpBuf: scratch1,
-                dstBuf: scratch2, dstOff: 0,
-                sw: srcLev.w, sh: srcLev.h, dw: dstLev.w, dh: dstLev.h
-            )
-            var addU = FilmDimUniforms(w: UInt32(dstLev.w), h: UInt32(dstLev.h))
-            enc.setComputePipelineState(pyrAddPSO)
-            enc.setBuffer(scratch2, offset: 0, index: 0)
-            enc.setBuffer(outLapBuf, offset: dstLev.offset, index: 1)
-            enc.setBuffer(remapPyrBuf, offset: dstLev.offset, index: 2)
-            enc.setBytes(&addU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
-            enc.dispatchThreads(MTLSize(width: dstLev.w, height: dstLev.h, depth: 1), threadsPerThreadgroup: tg)
-            curSrcBuf = remapPyrBuf
-            curSrcOff = dstLev.offset
-        }
+            // 5. Collapse pyramid from coarsest (gaussLBuf[depth - 1]) down to level 0
+            // Ping-pong current collapsed level between remapPyrBuf[l] (src) and remapPyrBuf[l-1] (dst)
+            var curSrcBuf = gaussLBuf
+            var curSrcOff = levels[depth - 1].offset
+            for l in stride(from: depth - 2, through: 0, by: -1) {
+                let dstLev = levels[l]
+                let srcLev = levels[l + 1]
+                encodePyrUp(
+                    enc: enc, hPSO: upHPSO, vPSO: upVPSO,
+                    srcBuf: curSrcBuf, srcOff: curSrcOff,
+                    tmpBuf: scratch1,
+                    dstBuf: scratch2, dstOff: 0,
+                    sw: srcLev.w, sh: srcLev.h, dw: dstLev.w, dh: dstLev.h
+                )
+                var addU = FilmDimUniforms(w: UInt32(dstLev.w), h: UInt32(dstLev.h))
+                enc.setComputePipelineState(pyrAddPSO)
+                enc.setBuffer(scratch2, offset: 0, index: 0)
+                enc.setBuffer(outLapBuf, offset: dstLev.offset, index: 1)
+                enc.setBuffer(remapPyrBuf, offset: dstLev.offset, index: 2)
+                enc.setBytes(&addU, length: MemoryLayout<FilmDimUniforms>.stride, index: 3)
+                enc.dispatchThreads(MTLSize(width: dstLev.w, height: dstLev.h, depth: 1), threadsPerThreadgroup: tg)
+                curSrcBuf = remapPyrBuf
+                curSrcOff = dstLev.offset
+            }
 
-        // 6. Write Oklab (remapPyrBuf[0], aBuf, bBuf) -> gamut-safe 16-bit sRGB
-        enc.setComputePipelineState(toSrgbPSO)
-        enc.setBuffer(remapPyrBuf, offset: 0, index: 0)
-        enc.setBuffer(aBuf, offset: 0, index: 1)
-        enc.setBuffer(bBuf, offset: 0, index: 2)
-        enc.setBuffer(imgBuf, offset: 0, index: 3)
-        enc.setBytes(&dim0, length: MemoryLayout<FilmDimUniforms>.stride, index: 4)
-        enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: tg)
-
-        enc.endEncoding()
-        cb.commit()
-        cb.waitUntilCompleted()
-        guard cb.status == .completed else {
-            Self.logFallbackOnce("applyLocalLaplacian: command buffer failed (\(cb.error?.localizedDescription ?? "status \(cb.status.rawValue)"))")
+            // 6. Write Oklab (remapPyrBuf[0], aBuf, bBuf) -> gamut-safe 16-bit sRGB
+            enc.setComputePipelineState(toSrgbPSO)
+            enc.setBuffer(remapPyrBuf, offset: 0, index: 0)
+            enc.setBuffer(aBuf, offset: 0, index: 1)
+            enc.setBuffer(bBuf, offset: 0, index: 2)
+            enc.setBuffer(imgBuf, offset: 0, index: 3)
+            enc.setBytes(&dim0, length: MemoryLayout<FilmDimUniforms>.stride, index: 4)
+            enc.dispatchThreads(MTLSize(width: w, height: h, depth: 1), threadsPerThreadgroup: tg)
+        }) else {
             return false
         }
 
-        let ptr = imgBuf.contents().bindMemory(to: UInt16.self, capacity: n3)
-        img.data.withUnsafeMutableBufferPointer { dst in
-            _ = memcpy(dst.baseAddress!, ptr, u16Bytes)
-        }
+        imgLease.download(into: &img.data)
         return true
     }
 }

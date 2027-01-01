@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import Synchronization
 
 public enum FrontierProfile: String, Sendable, Equatable, CaseIterable {
     case pakonPcOni = "pakon-pc-oni"
@@ -90,7 +91,7 @@ private struct FitFileJson: Decodable {
     let s_dark: Double?
 }
 
-public final class FrontierUoAssets: @unchecked Sendable {
+public final class FrontierUoAssets: Sendable {
     public let clsData: FrontierClsData
     public let uoShort: FrontierUoData
     public let uoLong: FrontierUoData
@@ -220,7 +221,7 @@ public final class FrontierUoAssets: @unchecked Sendable {
     }
 }
 
-public final class FrontierAssets: @unchecked Sendable {
+public final class FrontierAssets: Sendable {
     public let dir: URL
     public let fdiaPort: String
     public let fuji: FrontierFuji
@@ -243,8 +244,29 @@ public final class FrontierAssets: @unchecked Sendable {
     public let codesPerD: Double
     public let uo: FrontierUoAssets?
 
-    private static let cacheLock = NSLock()
-    private static var cache: [String: FrontierAssets] = [:]
+    private final class LoadInFlight: @unchecked Sendable {
+        private let cond = NSCondition()
+        private var keys = Set<String>()
+
+        func withClaim<T>(_ key: String, _ body: () throws -> T) rethrows -> T {
+            cond.lock()
+            while keys.contains(key) {
+                cond.wait()
+            }
+            keys.insert(key)
+            cond.unlock()
+            defer {
+                cond.lock()
+                keys.remove(key)
+                cond.broadcast()
+                cond.unlock()
+            }
+            return try body()
+        }
+    }
+
+    private static let cache = Mutex<[String: FrontierAssets]>([:])
+    private static let inFlight = LoadInFlight()
 
     public init(
         dir: URL,
@@ -343,22 +365,17 @@ public final class FrontierAssets: @unchecked Sendable {
     public static func shared(repoRoot: URL) throws -> FrontierAssets {
         let dir = defaultDir(repoRoot: repoRoot)
         let key = dir.standardizedFileURL.path
-        cacheLock.lock()
-        if let existing = cache[key] {
-            cacheLock.unlock()
+        if let existing = cache.withLock({ $0[key] }) {
             return existing
         }
-        cacheLock.unlock()
-
-        let loaded = try load(dir: dir)
-        cacheLock.lock()
-        if let existing = cache[key] {
-            cacheLock.unlock()
-            return existing
+        return try inFlight.withClaim(key) {
+            if let existing = cache.withLock({ $0[key] }) {
+                return existing
+            }
+            let loaded = try load(dir: dir)
+            cache.withLock { $0[key] = loaded }
+            return loaded
         }
-        cache[key] = loaded
-        cacheLock.unlock()
-        return loaded
     }
 
     fileprivate static func readVerified(dir: URL, files: [String: ManifestFileEntry], name: String) throws -> [UInt8] {

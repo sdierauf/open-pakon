@@ -1,17 +1,15 @@
-import Foundation
 import Darwin
+import Foundation
+import Synchronization
 
 public struct FrontierFloatCube: Sendable {
-    private static let tokenLock = NSLock()
-    private static var nextToken: UInt64 = 1
+    private static let nextToken = Atomic<UInt64>(1)
 
     private static func allocateCacheKey() -> UInt64 {
-        tokenLock.lock()
-        let key = nextToken
-        nextToken &+= 1
-        if nextToken == 0 { nextToken = 1 }
-        tokenLock.unlock()
-        return key
+        while true {
+            let (old, _) = nextToken.wrappingAdd(1, ordering: .relaxed)
+            if old != 0 { return old }
+        }
     }
 
     public let cacheKey: UInt64

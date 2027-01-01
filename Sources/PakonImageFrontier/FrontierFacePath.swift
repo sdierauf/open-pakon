@@ -2,7 +2,7 @@ import Foundation
 
 public typealias FrontierRect = [Int64] // 5 elements: [cx, cy, w, h, weight]
 
-public final class FrontierClsData: @unchecked Sendable {
+public final class FrontierClsData: Sendable {
     public let f: FrontierFuji
     public let tbl36054: [Int16]
     public let par: [UInt8]

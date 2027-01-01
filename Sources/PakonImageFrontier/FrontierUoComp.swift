@@ -21,7 +21,7 @@ public struct FrontierPost: Sendable {
     }
 }
 
-public final class FrontierUoData: @unchecked Sendable {
+public final class FrontierUoData: Sendable {
     public let f: FrontierFuji
     public let premask: [Int64]
     public let net: FrontierUoPrior.Net

@@ -6,24 +6,15 @@ import PakonImageMetal
 extension MetalEngine {
     public func applyEbpGainGamma(f: inout EbpFPlanes, params p: HqParams, lossModel: Bool) -> Bool {
         let count = f.w * f.h
-        let fBytes = count * 4
         guard let ebpGainGammaPSO = pso("ebpGainGammaKernel"),
               f.w > 0, f.h > 0, f.p.count == 3,
               f.p[0].count == count, f.p[1].count == count, f.p[2].count == count,
-              let rBuf = acquireBuffer(minLength: fBytes, privateStorage: false),
-              let gBuf = acquireBuffer(minLength: fBytes, privateStorage: false),
-              let bBuf = acquireBuffer(minLength: fBytes, privateStorage: false) else {
+              let rLease = leaseSharedBuffer(uploading: f.p[0]),
+              let gLease = leaseSharedBuffer(uploading: f.p[1]),
+              let bLease = leaseSharedBuffer(uploading: f.p[2]) else {
             MetalEngine.logFallbackOnce("applyEbpGainGamma: resource allocation or PSO unavailable")
             return false
         }
-        defer {
-            releaseBuffer(rBuf, privateStorage: false)
-            releaseBuffer(gBuf, privateStorage: false)
-            releaseBuffer(bBuf, privateStorage: false)
-        }
-        f.p[0].withUnsafeBytes { _ = memcpy(rBuf.contents(), $0.baseAddress!, fBytes) }
-        f.p[1].withUnsafeBytes { _ = memcpy(gBuf.contents(), $0.baseAddress!, fBytes) }
-        f.p[2].withUnsafeBytes { _ = memcpy(bBuf.contents(), $0.baseAddress!, fBytes) }
         struct EbpUniforms {
             var count: UInt32
             var hasKnee: UInt32
@@ -45,22 +36,18 @@ extension MetalEngine {
             p: Float(p.gain.p),
             gamma: Float(p.gamma)
         )
-        guard dispatch1D(ebpGainGammaPSO, count: count, encode: { enc in
-            enc.setBuffer(rBuf, offset: 0, index: 0)
-            enc.setBuffer(gBuf, offset: 0, index: 1)
-            enc.setBuffer(bBuf, offset: 0, index: 2)
+        guard dispatch1D(ebpGainGammaPSO, count: count, label: "applyEbpGainGamma", encode: { enc in
+            enc.setBuffer(rLease.buffer, offset: 0, index: 0)
+            enc.setBuffer(gLease.buffer, offset: 0, index: 1)
+            enc.setBuffer(bLease.buffer, offset: 0, index: 2)
             enc.setBytes(&uni, length: MemoryLayout<EbpUniforms>.stride, index: 3)
         }) else {
-            MetalEngine.logFallbackOnce("applyEbpGainGamma: command buffer failed")
             return false
         }
 
-        for (c, buf) in [rBuf, gBuf, bBuf].enumerated() {
-            let ptr = buf.contents().bindMemory(to: Float.self, capacity: count)
-            f.p[c].withUnsafeMutableBufferPointer { dst in
-                _ = memcpy(dst.baseAddress!, ptr, count * 4)
-            }
-        }
+        rLease.download(into: &f.p[0])
+        gLease.download(into: &f.p[1])
+        bLease.download(into: &f.p[2])
         return true
     }
 }

@@ -2,7 +2,7 @@ import Foundation
 
 public typealias FrontierPx = SIMD3<Int64>
 
-public final class FrontierFuji: @unchecked Sendable {
+public final class FrontierFuji: Sendable {
     public let par: [Int64]
     public let ae: [UInt8]
 
