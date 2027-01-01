@@ -30,6 +30,7 @@ let package = Package(
         ),
         .target(
             name: "PakonImageContracts",
+            dependencies: ["PakonProto"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .target(
@@ -139,6 +140,11 @@ let package = Package(
             ]
         ),
         .target(
+            name: "PakonImageFrontier",
+            dependencies: ["PakonFoundation", "PakonImageCore", "PakonImageContracts", "PakonProto"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .target(
             name: "PakonImage",
             dependencies: [
                 "PakonProto",
@@ -151,6 +157,7 @@ let package = Package(
                 "PakonImageOutput",
                 "PakonImageColour",
                 "PakonImageClean",
+                "PakonImageFrontier",
             ],
             swiftSettings: [.swiftLanguageMode(.v5)],
             linkerSettings: [
@@ -276,6 +283,11 @@ let package = Package(
         .testTarget(
             name: "PakonScanTests",
             dependencies: ["PakonProto", "PakonUSB", "PakonScan", "PakonSidecar", "PakonTestFixtures"],
+            swiftSettings: [.swiftLanguageMode(.v5)]
+        ),
+        .testTarget(
+            name: "PakonImageFrontierTests",
+            dependencies: ["PakonImageFrontier", "PakonImageCore", "PakonImageContracts", "PakonProto", "PakonTestFixtures"],
             swiftSettings: [.swiftLanguageMode(.v5)]
         ),
         .testTarget(

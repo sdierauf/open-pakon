@@ -70,7 +70,6 @@ public enum AppShortcuts {
     public static let selectAll = "⌘A"
 
     public static let autoGrade = "⇧⌘A"
-    public static let ringAround = "⇧⌘R"
     public static let labDirector = "⌘L"
     public static let autoOrient = "⌥⌘O"
     public static let copyGrade = "⇧⌘C"
@@ -157,7 +156,6 @@ public enum AppShortcuts {
             title: "Roll & Grade Commands",
             entries: [
                 Entry(id: "auto-grade", keys: autoGrade, label: "Auto Grade Selected"),
-                Entry(id: "ring-around", keys: ringAround, label: "Ring-Around Proofs…"),
                 Entry(id: "lab-director", keys: labDirector, label: "Show / Hide Lab Director"),
                 Entry(id: "auto-orient", keys: autoOrient, label: "Auto-Orient Selected"),
                 Entry(id: "copy-grade", keys: copyGrade, label: "Copy Grade"),
@@ -181,14 +179,10 @@ public enum AppShortcuts {
             ]
         ),
         Section(
-            id: "export-ring",
-            title: "Export & Ring-Around",
+            id: "export",
+            title: "Export",
             entries: [
-                Entry(id: "export-start", keys: exportRun, label: "Start Export", detail: "Export space"),
-                Entry(id: "ring-pick", keys: "1 – 9", label: "Apply Ring-Around Proof", detail: "Ring-Around sheet"),
-                Entry(id: "ring-nav", keys: "← → ↑ ↓", label: "Move Focus in Ring-Around"),
-                Entry(id: "ring-apply", keys: "↩ / ⇧↩", label: "Apply Focused / Apply to Selection", detail: "Ring-Around sheet"),
-                Entry(id: "ring-close", keys: "Esc", label: "Close Sheet")
+                Entry(id: "export-start", keys: exportRun, label: "Start Export", detail: "Export space")
             ]
         )
     ]

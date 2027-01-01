@@ -3,6 +3,7 @@ import CoreGraphics
 import PakonProto
 import PakonSidecar
 import PakonImageContracts
+import PakonImageFrontier
 
 
 
@@ -16,6 +17,7 @@ public struct OemData {
 
 final class RollRenderer {
     let engine: ColorEngineKind
+    let film: FilmKind
     let grey: Bool
     let base: [Float]
     let flare: [Float]?
@@ -23,6 +25,8 @@ final class RollRenderer {
     let profilesDir: URL
     let slide: SlidePath?
     let oem: OemData?
+    let frontierRoll: FrontierRoll?
+    let rollBoxes: [[Int]]
     let lut: [Float]
     let shifts: [[Float]]?
     let rollColour: [Float]?
@@ -30,6 +34,7 @@ final class RollRenderer {
     private var colourLocked: Bool = false
     private var filmISO: UInt32?
     private var printLut: PrintLutKind = .kodak
+    private var frontierSettings: FrontierRollSettings
     let scpLuts: [[UInt16]]?
     let scpSmooth: [[Float]]?
     let tones: [[Float]]?
@@ -46,15 +51,21 @@ final class RollRenderer {
     private let tablesCache = LruCache<String, Table3D>(capacity: 16)
     private let srgbTablesCache = LruCache<String, Table3D>(capacity: 16)
 
+    var usesPreOrientedInput: Bool { frontierRoll != nil }
+    var usesPostPfdFastPath: Bool { oem != nil && engine.usesRpdTable && film != .slide }
+
     init(
         env: RollEnv,
         req: ExportRequest,
         crops: [ImageU16],
         rollFrames: [ImageU16]?,
+        mappedRibbon: NpyArray? = nil,
         slideFlare: [Float]? = nil,
-        redDensityScale: Double = 1.0
+        redDensityScale: Double = 1.0,
+        progress: ((String, Double) -> Void)? = nil
     ) throws {
         self.engine = req.engine
+        self.film = req.film
         self.grey = req.film.isGrey
         self.profilesDir = env.profilesDir
         self.citras = env.useCitras
@@ -64,6 +75,66 @@ final class RollRenderer {
         self.blackPoint = req.blackPoint
         self.measureInset = req.measureInset
         self.preferGPU = env.preferGPU
+        self.frontierSettings = req.frontierSettings
+        self.rollBoxes = req.allRollBoxes ?? req.frames.map { [$0.r0, $0.c0, $0.r1, $0.c1] }
+        self.filmISO = Self.resolveFilmISO(req: req, repoRoot: env.repoRoot)
+        self.printLut = req.printLut
+
+        if req.engine == .frontier && req.film == .c41 {
+            self.lut = []
+            self.slide = nil
+            self.oem = nil
+            self.base = (req.dmin?.count == 3) ? req.dmin!.map(Float.init) : [64000, 64000, 64000]
+            self.flare = nil
+            self.shifts = nil
+            self.scpLuts = nil
+            self.scpSmooth = nil
+            self.tones = nil
+            self.aggr = nil
+            self.rpdBalance = nil
+            self.rollColour = nil
+            self.colourLocked = false
+            self.falloff = nil
+            self.nra = nil
+
+            let assets = try FrontierAssets.shared(repoRoot: env.repoRoot)
+            let sidecarNegMatrix = Self.resolveSidecarNegMatrix(rawURL: req.rawURL)
+            let matrix = FrontierUnitMatrix.resolveNegMatrix(
+                sidecarNegMatrix: sidecarNegMatrix,
+                eepromDir: env.eepromDir,
+                base: assets.profileMatrix(.pakonPcOni),
+                jRef: assets.unitRefJacobian
+            )
+            let fr: FrontierRoll
+            if let mapped = mappedRibbon, !self.rollBoxes.isEmpty {
+                fr = try FrontierRoll(
+                    assets: assets,
+                    mappedRibbon: mapped,
+                    boxes: self.rollBoxes,
+                    baseK: req.baseK,
+                    matrix: matrix,
+                    leader: req.leader,
+                    dutyRatio: req.dutyRatio,
+                    progress: progress
+                )
+            } else {
+                fr = try FrontierRoll(
+                    assets: assets,
+                    frames: crops,
+                    baseK: req.baseK,
+                    matrix: matrix,
+                    leader: req.leader,
+                    dutyRatio: req.dutyRatio,
+                    progress: progress
+                )
+            }
+            let levels = FrontierControls(adjust: nil, settings: req.frontierSettings).uoLevels()
+            fr.warm(under: levels.0, over: levels.1, progress: progress)
+            self.frontierRoll = fr
+            return
+        }
+
+        self.frontierRoll = nil
         self.lut = Colour.cachedC41Lut
 
         var eepromDecoded: Eeprom?
@@ -164,20 +235,38 @@ final class RollRenderer {
             self.colourLocked = false
         }
 
-        if env.useFalloff && req.film.isNegative && (req.engine == .psi3 || req.engine == .psi3premium) {
+        if env.useFalloff && req.film.isNegative && req.engine.usesRpdTable {
             self.falloff = Self.loadFalloff(repoRoot: env.repoRoot)
         } else {
             self.falloff = nil
         }
 
-        if env.useNra && req.film.isNegative && (req.engine == .psi3 || req.engine == .psi3premium) {
+        if env.useNra && req.film.isNegative && req.engine.usesRpdTable {
             self.nra = try? Nra.load(anselDir: env.anselDir)
         } else {
             self.nra = nil
         }
+    }
 
-        self.filmISO = Self.resolveFilmISO(req: req, repoRoot: env.repoRoot)
-        self.printLut = req.printLut
+    private static func resolveSidecarNegMatrix(rawURL: URL?) -> [[Float]]? {
+        guard let url = rawURL,
+              let dict = Sidecar.getDict(url, section: .flat),
+              let rawMat = dict["neg_matrix"] as? [[Any]],
+              rawMat.count == 3,
+              rawMat.allSatisfy({ $0.count == 10 }) else {
+            return nil
+        }
+        let parsed: [[Float]] = rawMat.map { row in
+            row.compactMap { v in
+                if let n = v as? NSNumber, CFGetTypeID(n) == CFBooleanGetTypeID() { return nil }
+                if let d = v as? Double { return Float(d) }
+                if let f = v as? Float { return f }
+                if let n = v as? NSNumber { return n.floatValue }
+                return nil
+            }
+        }
+        guard parsed.allSatisfy({ $0.count == 10 && $0.allSatisfy(\.isFinite) }) else { return nil }
+        return parsed
     }
 
     private static func resolveFilmISO(req: ExportRequest, repoRoot: URL) -> UInt32? {
@@ -293,6 +382,58 @@ final class RollRenderer {
         let v = printLut
         lock.unlock()
         return v
+    }
+
+    func setFrontierSettings(_ settings: FrontierRollSettings) {
+        lock.lock()
+        frontierSettings = settings
+        lock.unlock()
+    }
+
+    func currentFrontierSettings() -> FrontierRollSettings {
+        lock.lock()
+        let v = frontierSettings
+        lock.unlock()
+        return v
+    }
+
+    func releaseKept() {
+        frontierRoll?.releaseKept()
+    }
+
+    func renderFrontier(
+        rollFrameIndex: Int,
+        orientedPart: ImageU16,
+        adj: Adjust?,
+        needU8: Bool,
+        isPreview: Bool,
+        partHash: UInt64 = 0
+    ) throws -> (Picture16, ImageU8) {
+        guard let fr = frontierRoll else {
+            throw PakonImageError.message("Frontier renderer requested without initialized FrontierRoll")
+        }
+        let settings = currentFrontierSettings()
+        let controls = FrontierControls(adjust: adj?.cleaned, settings: settings)
+        let workers = ParallelContext.isInOuterParallelism ? 1 : 4
+        if isPreview {
+            let u8 = try fr.renderPreviewU8(
+                frameIndex: rollFrameIndex,
+                orientedPart: orientedPart,
+                partHash: partHash,
+                controls: controls,
+                workers: workers
+            )
+            return (.rgb(ImageU16(rows: 0, cols: 0, channels: 3)), u8)
+        } else {
+            let (u16, u8) = try fr.renderExport(
+                frameIndex: rollFrameIndex,
+                orientedPart: orientedPart,
+                controls: controls,
+                needU8: needU8,
+                workers: workers
+            )
+            return (.rgb(u16), u8)
+        }
     }
 
     enum FilmISOSelection {

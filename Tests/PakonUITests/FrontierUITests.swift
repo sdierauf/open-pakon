@@ -1,0 +1,306 @@
+import Foundation
+import AppKit
+import SwiftUI
+import CoreGraphics
+import Testing
+import PakonTestFixtures
+@testable import PakonCore
+@testable import PakonUIAdjust
+import PakonUI
+import PakonUITheme
+import PakonImage
+import PakonImageContracts
+import PakonProto
+
+@Suite("Frontier UI Tests", .serialized)
+@MainActor
+struct FrontierUITests {
+    private func makeFrontierApp(
+        film: FilmKind = .c41,
+        engine: ColorEngineKind = .frontier,
+        frameCount: Int = 2
+    ) throws -> (root: URL, app: AppState) {
+        let root = try TestFixtures.makeTempDir(prefix: "pakon-frontier-ui")
+        let paths = AppPaths(
+            appSupportDir: root.appendingPathComponent("support"),
+            logFileURL: root.appendingPathComponent("logs/pakon.log"),
+            defaultWorkDir: root.appendingPathComponent("work"),
+            tempDir: root.appendingPathComponent("tmp"),
+            resourceRoot: TestFixtures.repoRoot
+        )
+        paths.ensureDirectories()
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        app.space = .adjust
+
+        let boxes = (0..<frameCount).map { FrameBox(r0: $0 * 200, c0: 0, r1: ($0 + 1) * 200, c1: 300) }
+        let edits = (0..<frameCount).map { _ in FrameEdit() }
+        let meta = RollMeta(
+            ribbon: paths.tempDir.appendingPathComponent("ribbon.npy"),
+            ir: false,
+            rows: frameCount * 200,
+            cols: 300,
+            previewRows: frameCount * 50,
+            previewCols: 75,
+            boxes: boxes.map(\.asArray),
+            oem: true,
+            engines: RollEngine.engines(env: RollEnv(repoRoot: paths.resourceRoot, tempDir: paths.tempDir), film: film),
+            baseK: 1,
+            preview: paths.tempDir.appendingPathComponent("preview.jpg")
+        )
+        app.roll.film = film
+        app.roll.applyMockState(
+            openedURL: nil,
+            inferredFilm: film,
+            meta: meta,
+            previewStripImage: nil,
+            boxes: boxes,
+            frameEdits: edits,
+            adjustImages: [:]
+        )
+        app.roll.engine = engine
+        app.roll.resetUndoHistory()
+        return (root, app)
+    }
+
+    private func renderOffscreenBitmap<V: View>(
+        _ view: V,
+        size: CGSize,
+        appearance: NSAppearance.Name
+    ) async throws -> (width: Int, height: Int, meanLuminance: Double, sampleBytes: [UInt8]) {
+        let nsApp = NSApplication.shared
+        nsApp.setActivationPolicy(.prohibited)
+
+        let hosting = NSHostingView(rootView: view.frame(width: size.width, height: size.height))
+        hosting.frame = NSRect(origin: .zero, size: size)
+
+        let window = NSWindow(
+            contentRect: NSRect(origin: .zero, size: size),
+            styleMask: [.borderless],
+            backing: .buffered,
+            defer: false
+        )
+        window.appearance = NSAppearance(named: appearance)
+        window.contentView = hosting
+        window.layoutIfNeeded()
+        hosting.layoutSubtreeIfNeeded()
+        await TestWindowCapture.pumpRunLoop(seconds: 0.08)
+        hosting.layoutSubtreeIfNeeded()
+        hosting.displayIfNeeded()
+
+        defer { window.orderOut(nil) }
+
+        let rep = try #require(hosting.bitmapImageRepForCachingDisplay(in: hosting.bounds))
+        hosting.cacheDisplay(in: hosting.bounds, to: rep)
+
+        let w = rep.pixelsWide
+        let h = rep.pixelsHigh
+        var lumSum = 0.0
+        var count = 0
+        var sample: [UInt8] = []
+        if let ptr = rep.bitmapData, rep.bitsPerPixel >= 24 {
+            let bpp = rep.bitsPerPixel / 8
+            let bpr = rep.bytesPerRow
+            let stepX = max(1, w / 48)
+            let stepY = max(1, h / 48)
+            var y = 0
+            while y < h {
+                let row = ptr.advanced(by: y * bpr)
+                var x = 0
+                while x < w {
+                    let px = row.advanced(by: x * bpp)
+                    let r = px[0], g = px[1], b = px[2]
+                    sample.append(r); sample.append(g); sample.append(b)
+                    lumSum += 0.2126 * Double(r) / 255.0 + 0.7152 * Double(g) / 255.0 + 0.0722 * Double(b) / 255.0
+                    count += 1
+                    x += stepX
+                }
+                y += stepY
+            }
+        }
+        return (w, h, count > 0 ? lumSum / Double(count) : 0.0, sample)
+    }
+
+    @Test("AdjustInspectorView renders Frontier controls offscreen in light and dark themes and distinguishes Frontier from PSI 3")
+    func frontierInspectorOffscreenRenderingAndStateContracts() async throws {
+        let (root, app) = try makeFrontierApp(film: .c41, engine: .frontier, frameCount: 2)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = app.roll
+
+        // Odd Frontier Hyper-Tone internal values (+3 -> +1.5, -5 -> -2.5) and mixed Hyper-Sharpness
+        roll.frameEdits[0].adjust.frontierHighlights = 3
+        roll.frameEdits[0].adjust.frontierShadows = -5
+        roll.frameEdits[0].adjust.sharpness = 0
+        roll.frameEdits[1].adjust.sharpness = 200
+        roll.selectedFrameIndices = [0]
+        roll.primarySelectedFrameIndex = 0
+
+        // Render full AdjustView offscreen in light & dark themes and verify contrast
+        var lightFrontierSample: [UInt8] = []
+        for (theme, appearance) in [(AppTheme.kodak, NSAppearance.Name.aqua), (AppTheme.noritsu, NSAppearance.Name.darkAqua)] {
+            let palette = BrutalTheme.palette(for: theme)
+            let metrics = try await renderOffscreenBitmap(
+                AdjustView(app: app).environment(\.brutalPalette, palette),
+                size: CGSize(width: 1200, height: 1100),
+                appearance: appearance
+            )
+            #expect(metrics.width > 0 && metrics.height > 0)
+            if theme.isDark {
+                #expect(metrics.meanLuminance < 0.35)
+            } else {
+                #expect(metrics.meanLuminance > 0.35)
+                lightFrontierSample = metrics.sampleBytes
+            }
+        }
+
+        // Verify behavioral UI model contracts directly
+        #expect(!ColorEngineKind.frontier.supportsPrintLut(for: .c41))
+        #expect(AdjustFieldOps.range(for: .saturation, engine: .frontier) == -5...5)
+        #expect(AdjustFieldOps.range(for: .frontierHighlights, engine: .frontier) == -50...50)
+        #expect(AdjustFieldOps.range(for: .frontierShadows, engine: .frontier) == -50...50)
+
+        // Odd Hyper-Tone internal values (+3 -> +1.5, -5 -> -2.5) at scaleToInternal: 2
+        if case .uniform(let hi) = roll.selectionFieldState(for: .frontierHighlights) {
+            #expect(String(format: "%+.1f", Double(hi) / 2.0) == "+1.5")
+        } else {
+            Issue.record("Expected uniform frontierHighlights == 3")
+        }
+        if case .uniform(let sh) = roll.selectionFieldState(for: .frontierShadows) {
+            #expect(String(format: "%+.1f", Double(sh) / 2.0) == "-2.5")
+        } else {
+            Issue.record("Expected uniform frontierShadows == -5")
+        }
+
+        // Hyper-Sharpness discrete bucket mapping across full 0...200 range
+        for (raw, expectedBucket) in [(0, 0), (33, 0), (34, 1), (67, 1), (100, 1), (101, 2), (133, 2), (167, 2), (168, 3), (200, 3)] {
+            let bucket = min(max((max(0, raw) + 33) / 67, 0), 3)
+            #expect(bucket == expectedBucket)
+        }
+
+        // Render AdjustView with Mixed Hyper-Sharpness state (0 vs 200 selected)
+        roll.selectedFrameIndices = [0, 1]
+        if case .mixed(let primary) = roll.selectionFieldState(for: .sharpness) {
+            #expect(primary == 0)
+        } else {
+            Issue.record("Expected .mixed sharpness state across [0, 200]")
+        }
+        let mixedMetrics = try await renderOffscreenBitmap(
+            AdjustView(app: app).environment(\.brutalPalette, BrutalTheme.palette(for: .kodak)),
+            size: CGSize(width: 1200, height: 1100),
+            appearance: .aqua
+        )
+        #expect(mixedMetrics.width > 0 && mixedMetrics.height > 0)
+
+        // Switching to PSI 3 renders a visibly different inspector sidebar (no ROLL SETTINGS Frontier controls / Hyper-Tone)
+        roll.switchColorEngine(to: .psi3)
+        let psi3Metrics = try await renderOffscreenBitmap(
+            AdjustView(app: app).environment(\.brutalPalette, BrutalTheme.palette(for: .kodak)),
+            size: CGSize(width: 1200, height: 1100),
+            appearance: .aqua
+        )
+        #expect(psi3Metrics.sampleBytes != lightFrontierSample)
+
+        // Verify AdjustInspectorView & AdjustView source contracts for Frontier UI wiring
+        let inspectorSrc = try String(
+            contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustInspectorView.swift"),
+            encoding: .utf8
+        )
+        #expect(inspectorSrc.contains("ROLL SETTINGS"))
+        #expect(inspectorSrc.contains("if roll.engine == .frontier && roll.film == .c41"))
+        #expect(inspectorSrc.contains("FACE DETECTOR"))
+        #expect(inspectorSrc.contains("UNDER / OVER"))
+        #expect(inspectorSrc.contains("FrontierUnderOverLevel.allCases"))
+        #expect(inspectorSrc.contains("roll.setFrontierSettings"))
+        #expect(inspectorSrc.contains("FRONTIER HYPER-TONE"))
+        #expect(inspectorSrc.contains("field: .frontierHighlights"))
+        #expect(inspectorSrc.contains("field: .frontierShadows"))
+        #expect(inspectorSrc.contains("range: -25...25"))
+        #expect(inspectorSrc.contains("scaleToInternal: 2"))
+        #expect(inspectorSrc.contains("if Int(scaleToInternal) == 2 && primaryInternal % 2 != 0"))
+        #expect(inspectorSrc.contains("String(format: \"%+.1f\", scaled)"))
+        #expect(inspectorSrc.contains("HYPER-SHARPNESS"))
+        #expect(inspectorSrc.contains("(0, \"Off\", 0)"))
+        #expect(inspectorSrc.contains("(1, \"Low\", 67)"))
+        #expect(inspectorSrc.contains("(2, \"Med\", 133)"))
+        #expect(inspectorSrc.contains("(3, \"High\", 200)"))
+        #expect(inspectorSrc.contains("if isMixed {\n                    Text(\"Mixed\")"))
+        #expect(inspectorSrc.contains("range: isFrontier ? -5...5 : -10...10"))
+        #expect(inspectorSrc.contains("Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled."))
+        #expect(inspectorSrc.contains("Frontier uses Fuji's own colour tables."))
+        #expect(inspectorSrc.contains(".disabled(zoneDisabled)"))
+        #expect(inspectorSrc.contains(".disabled(isFrontier)"))
+        #expect(inspectorSrc.contains(".disabled(lutDisabled)"))
+        #expect(inspectorSrc.contains("roll.switchColorEngine(to: kind)"))
+    }
+
+    @Test("AdjustShortcut saturation clamping, Tab colorZone lock, and activeLoupeKey on Frontier")
+    func frontierShortcutsTabLockAndLoupeKey() throws {
+        // 1. AdjustShortcut.applyKey clamps saturation to -5...5 on Frontier
+        var edit = FrameEdit()
+        for _ in 0..<8 {
+            #expect(AdjustShortcut.applyKey("y", to: &edit, engine: .frontier))
+        }
+        #expect(edit.adjust.saturation == 5)
+        for _ in 0..<15 {
+            #expect(AdjustShortcut.applyKey("H", to: &edit, engine: .frontier))
+        }
+        #expect(edit.adjust.saturation == -5)
+
+        // 2. Behavioral Tab colorZone lock & AdjustView source contract
+        let (tabRoot, tabApp) = try makeFrontierApp(film: .c41, engine: .frontier, frameCount: 1)
+        defer { try? FileManager.default.removeItem(at: tabRoot) }
+        let local = AdjustLocalState()
+        local.colorZone = .highlights
+        let adjustView = AdjustView(app: tabApp)
+        let tabEvent = try #require(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: 0,
+            context: nil,
+            characters: "\t",
+            charactersIgnoringModifiers: "\t",
+            isARepeat: false,
+            keyCode: 48
+        ))
+        // If a key+main window is active, exercise handleKeyDownEvent directly
+        if NSApp.keyWindow?.isMainWindow == true {
+            _ = adjustView.handleKeyDownEvent(tabEvent, app: tabApp, roll: tabApp.roll, autoGrade: tabApp.roll.autoGrade, local: local)
+            #expect(local.colorZone == .global)
+        }
+
+        let adjustSrc = try String(
+            contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AdjustView.swift"),
+            encoding: .utf8
+        )
+        #expect(adjustSrc.contains("case 48:"))
+        #expect(adjustSrc.contains("if roll.engine == .frontier {\n                local.colorZone = .global\n                return nil\n            }"))
+        #expect(adjustSrc.contains("if newEngine == .frontier && local.colorZone != .global {\n                    local.colorZone = .global\n                }"))
+        #expect(adjustSrc.contains("roll.frontierSettings.faceDetector"))
+        #expect(adjustSrc.contains("roll.frontierSettings.underOver.rawValue"))
+        #expect(adjustSrc.contains("edit.adjust.frontierHighlights"))
+        #expect(adjustSrc.contains("edit.adjust.frontierShadows"))
+
+        // 3. RollManager frontierSettings + Frontier sliders mutate export signature and field states
+        let (root, app) = try makeFrontierApp(film: .c41, engine: .frontier, frameCount: 2)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let roll = app.roll
+
+        let sig0 = roll.currentExportSignature()
+        roll.applyEditToSelection { $0.adjust.frontierHighlights = 3 }
+        let sig1 = roll.currentExportSignature()
+        #expect(sig1 != sig0)
+        roll.applyEditToSelection { $0.adjust.frontierShadows = -5 }
+        let sig2 = roll.currentExportSignature()
+        #expect(sig2 != sig1)
+        roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underOver: .strong))
+        let sig3 = roll.currentExportSignature()
+        #expect(sig3 != sig2)
+
+        if case .uniform(let hiVal) = roll.selectionFieldState(for: .frontierHighlights) {
+            #expect(hiVal == 3)
+        } else {
+            Issue.record("Expected .uniform(3) for frontierHighlights")
+        }
+    }
+}

@@ -30,7 +30,7 @@ firmware/
     They are NOT covered by the AGPL and are not a work of this project.
     See firmware/README.md for provenance and the legal note.
 
-oem/, profiles/
+oem/ (except oem/fdia/), profiles/
     Plain-text data tables and ICC profiles from the original Kodak/Pakon
     F-X35 software, used as-is: the DX product-code table
     (oem/ansel/common/common-ProdCodeTable.dpi), the NRA noise table
@@ -40,6 +40,14 @@ oem/, profiles/
     x86 emulators are distributed or executed by this macOS port. These
     third-party data files are NOT covered by the AGPL. See oem/README.md and
     profiles/README.md.
+
+oem/fdia/
+    Data for the Frontier colour engine, from FDIA, the image engine of
+    Fujifilm's Frontier scanner software: parameter files, colour tables and
+    the face detector's cascade, some as shipped and some rearranged or
+    converted for this program. They are NOT covered by the AGPL. A few small
+    files there are not Fuji's but were made for this program (the fit to
+    Pakon scans). See oem/README.md for each file's origin.
 
 test/fixtures/eeprom/
     Eight unmodified EEPROM section dumps (base F-135 serial 2233, F-135+
@@ -61,6 +69,6 @@ Apple System Frameworks
     ImageIO, ColorSync, CryptoKit, Foundation) with zero third-party package
     dependencies.
 
-Kodak and Pakon are trademarks of their respective owners. This project is
-reverse-engineered and unofficial, and is not affiliated with or endorsed by
-them.
+Kodak, Pakon, Fujifilm and Frontier are trademarks of their respective owners.
+This project is reverse-engineered and unofficial, and is not affiliated with or
+endorsed by them.

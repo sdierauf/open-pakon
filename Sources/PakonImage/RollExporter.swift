@@ -2,16 +2,37 @@ import Foundation
 import CoreGraphics
 import PakonProto
 import PakonSidecar
+import PakonImageFrontier
 
 
 
 public enum RollEngine {
+    public static func isFrontierAvailable(repoRoot: URL) -> Bool {
+        FrontierAssets.isAvailable(repoRoot: repoRoot)
+    }
+
+    public static func prewarmFrontierAssetsIfPresent(repoRoot: URL) {
+        let manifest = FrontierAssets.defaultDir(repoRoot: repoRoot).appendingPathComponent("manifest.json")
+        guard FileManager.default.fileExists(atPath: manifest.path) else { return }
+        DispatchQueue.global(qos: .utility).async {
+            _ = try? FrontierAssets.shared(repoRoot: repoRoot)
+        }
+    }
+
     public static func engines(env: RollEnv, film: FilmKind) -> [EngineInfo] {
         let hasEeprom = env.eepromDir != nil
         return ColorEngineKind.allCases.map { kind in
             let avail: Bool
             let reason: String?
-            if film == .slide {
+            if kind == .frontier {
+                if film != .c41 {
+                    avail = false
+                    reason = "C-41 colour negative rolls only."
+                } else {
+                    avail = FrontierAssets.isAvailable(repoRoot: env.repoRoot)
+                    reason = avail ? nil : "Frontier assets (oem/fdia) missing."
+                }
+            } else if film == .slide {
                 avail = true; reason = nil
             } else if kind == .psi24 {
                 avail = true; reason = nil
@@ -564,6 +585,8 @@ public enum RollEngine {
         let previewScale: Int
         let previewRGB: ImageU8
         let moved: Bool
+        let leaderVals: [Double]?
+        let dutyRatioVals: [Double]?
 
         if !hasStripsSidecar {
             let streamed = try RibbonBuilder.streamBuild(
@@ -591,12 +614,17 @@ public enum RollEngine {
             }
             strips = []
             moved = false
+            dutyRatioVals = computeDutyRatio(flat: streamed.flat)
 
             let mapped = try Npy.mapRead(ribbonFile)
             emit("Framing", 0.65)
             let (starts, length, _) = Strips.frameStrips(mapped: mapped, strips: strips, positive: !film.isNegative, format: format)
             boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
             dminVals = dmin(mapped: mapped)
+            let rowsPerMm = Double(Framing.geometry(width: cols, format: .full).length) / 36.0
+            leaderVals = (film.isNegative ? boxes.first?[0] : nil).flatMap {
+                filmBase(mapped: mapped, firstFrame: $0, rowsPerMm: rowsPerMm)
+            }
 
             if cancel?.value == true { throw PakonImageError.cancelled }
             emit("Rendering preview strip", 0.85)
@@ -616,6 +644,7 @@ public enum RollEngine {
             cols = rib.rgb.cols
             hasIr = allowIR && (rib.ir != nil && rib.flat != nil)
             moved = plan?.moved != nil
+            dutyRatioVals = computeDutyRatio(flat: rib.flat)
             if hasIr {
                 irFile = irCandidate
                 irNoiseFile = irNoiseCandidate
@@ -646,6 +675,10 @@ public enum RollEngine {
                 let (starts, length, _) = Strips.frameStrips(mapped: mapped, strips: strips, positive: !film.isNegative, format: format)
                 boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
                 dminVals = dmin(mapped: mapped)
+                let rowsPerMm = Double(Framing.geometry(width: cols, format: .full).length) / 36.0
+                leaderVals = (film.isNegative ? boxes.first?[0] : nil).flatMap {
+                    filmBase(mapped: mapped, firstFrame: $0, rowsPerMm: rowsPerMm)
+                }
 
                 if cancel?.value == true { throw PakonImageError.cancelled }
                 emit("Rendering preview strip", 0.85)
@@ -702,6 +735,10 @@ public enum RollEngine {
                 let (starts, length, _) = Strips.frameStrips(rgb: rgbSnapshot, strips: strips, positive: !film.isNegative, format: format)
                 boxes = starts.map { [$0, 0, min($0 + length, rows), cols] }
                 dminVals = BalanceEngine.dmin(rgb: rgbSnapshot)
+                let rowsPerMm = Double(Framing.geometry(width: cols, format: .full).length) / 36.0
+                leaderVals = (film.isNegative ? boxes.first?[0] : nil).flatMap {
+                    filmBase(rgb: rgbSnapshot, firstFrame: $0, rowsPerMm: rowsPerMm)
+                }
 
                 if cancel?.value == true { throw PakonImageError.cancelled }
                 emit("Rendering preview strip", 0.85)
@@ -742,8 +779,215 @@ public enum RollEngine {
             dx: dxFilm,
             engines: engines(env: env, film: film),
             baseK: 1,
-            preview: previewURL
+            preview: previewURL,
+            leader: leaderVals,
+            dutyRatio: dutyRatioVals
         )
+    }
+
+    private static func computeDutyRatio(flat: FlatJson?) -> [Double]? {
+        guard let f = flat,
+              f.film != "slide",
+              let cal = f.duties,
+              let scan = f.scan_duties,
+              cal.count >= 3,
+              scan.count >= 3 else {
+            return nil
+        }
+        var ratio = [Double](repeating: 0, count: 3)
+        for c in 0..<3 {
+            guard cal[c] > 0, scan[c] > 0 else { return nil }
+            let r = scan[c] / cal[c]
+            guard r.isFinite && r > 0 else { return nil }
+            ratio[c] = r
+        }
+        return ratio
+    }
+
+    /// Ports `sba::film_base`: per-channel 99.9th percentile over central 3/4 width of clear
+    /// film between film arrival (first row below 90% of open gate) and `firstFrame`.
+    public static func filmBase(
+        mapped: NpyArray,
+        firstFrame: Int,
+        rowsPerMm: Double,
+        marginMm: Double = 1.0,
+        minMm: Double = 2.0
+    ) -> [Double]? {
+        guard mapped.descr == "<u2" || mapped.descr == "|u2", mapped.shape.count == 3 else {
+            return nil
+        }
+        let rows = mapped.shape[0], cols = mapped.shape[1], chs = mapped.shape[2]
+        guard rows > 0, cols > 0, chs == 3 else { return nil }
+        let (rc, ov1) = rows.multipliedReportingOverflow(by: cols)
+        let (elems, ov2) = rc.multipliedReportingOverflow(by: 3)
+        let (bytes, ov3) = elems.multipliedReportingOverflow(by: 2)
+        guard !ov1 && !ov2 && !ov3, mapped.payloadOffset >= 0, bytes <= mapped.data.count - mapped.payloadOffset else {
+            return nil
+        }
+        let c0 = cols / 8
+        let c1 = cols - cols / 8
+        let ff = min(max(firstFrame, 0), rows)
+        guard ff > 0, c0 < c1 else { return nil }
+
+        let rowStrideBytes = cols * 6
+        let spanCols = c1 - c0
+        return mapped.data.withUnsafeBytes { raw -> [Double]? in
+            guard let rawBase = raw.baseAddress else { return nil }
+            let srcBase = rawBase.advanced(by: mapped.payloadOffset)
+
+            @inline(__always) func rowMean(_ r: Int) -> Float {
+                let rowPtr = srcBase.advanced(by: r * rowStrideBytes)
+                var sum = 0.0
+                var byteOff = c0 * 6 + 2 // channel 1 (green)
+                for _ in 0..<spanCols {
+                    sum += Double(rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self).littleEndian)
+                    byteOff &+= 6
+                }
+                return Float(sum / Double(spanCols))
+            }
+
+            let k = min(ff, max(1, Int(2.0 * rowsPerMm)))
+            var head = [Float]()
+            head.reserveCapacity(k)
+            var gate = -Float.infinity
+            for r in 0..<k {
+                let m = rowMean(r)
+                gate = max(gate, m)
+                head.append(m)
+            }
+            let thr = Float(0.9 * Double(gate))
+            var firstOpt = head.firstIndex(where: { $0 < thr })
+            if firstOpt == nil {
+                for r in k..<ff {
+                    if rowMean(r) < thr {
+                        firstOpt = r
+                        break
+                    }
+                }
+            }
+            guard let first = firstOpt else { return nil }
+            let margin = Int(marginMm * rowsPerMm)
+            let r0 = first + margin
+            let r1 = firstFrame - margin
+            guard r0 >= 0, r1 <= rows, r1 > r0, Double(r1 - r0) >= minMm * rowsPerMm else { return nil }
+
+            let total = (r1 - r0) * spanCols
+            var h0 = [UInt32](repeating: 0, count: 65536)
+            var h1 = [UInt32](repeating: 0, count: 65536)
+            var h2 = [UInt32](repeating: 0, count: 65536)
+            return h0.withUnsafeMutableBufferPointer { b0 in
+                h1.withUnsafeMutableBufferPointer { b1 in
+                    h2.withUnsafeMutableBufferPointer { b2 in
+                        let p0 = b0.baseAddress!
+                        let p1 = b1.baseAddress!
+                        let p2 = b2.baseAddress!
+                        for r in r0..<r1 {
+                            let rowPtr = srcBase.advanced(by: r * rowStrideBytes)
+                            var byteOff = c0 * 6
+                            for _ in 0..<spanCols {
+                                let v0 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff, as: UInt16.self).littleEndian)
+                                let v1 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 2, as: UInt16.self).littleEndian)
+                                let v2 = Int(rowPtr.loadUnaligned(fromByteOffset: byteOff &+ 4, as: UInt16.self).littleEndian)
+                                p0[v0] &+= 1
+                                p1[v1] &+= 1
+                                p2[v2] &+= 1
+                                byteOff &+= 6
+                            }
+                        }
+                        return [
+                            Double(histogramPercentile(p0, limit: 65536, count: total, pct: 99.9)),
+                            Double(histogramPercentile(p1, limit: 65536, count: total, pct: 99.9)),
+                            Double(histogramPercentile(p2, limit: 65536, count: total, pct: 99.9))
+                        ]
+                    }
+                }
+            }
+        }
+    }
+
+    public static func filmBase(
+        rgb: ImageU16,
+        firstFrame: Int,
+        rowsPerMm: Double,
+        marginMm: Double = 1.0,
+        minMm: Double = 2.0
+    ) -> [Double]? {
+        let rows = rgb.rows, cols = rgb.cols, chs = rgb.channels
+        guard rows > 0, cols > 0, chs == 3, rgb.data.count >= rows * cols * 3 else { return nil }
+        let c0 = cols / 8
+        let c1 = cols - cols / 8
+        let ff = min(max(firstFrame, 0), rows)
+        guard ff > 0, c0 < c1 else { return nil }
+
+        let rowStride = cols * 3
+        let spanCols = c1 - c0
+        return rgb.data.withUnsafeBufferPointer { buf -> [Double]? in
+            guard let src = buf.baseAddress else { return nil }
+
+            @inline(__always) func rowMean(_ r: Int) -> Float {
+                let rowOff = r * rowStride
+                var sum = 0.0
+                var idx = rowOff + c0 * 3 + 1
+                for _ in 0..<spanCols {
+                    sum += Double(src[idx])
+                    idx &+= 3
+                }
+                return Float(sum / Double(spanCols))
+            }
+
+            let k = min(ff, max(1, Int(2.0 * rowsPerMm)))
+            var head = [Float]()
+            head.reserveCapacity(k)
+            var gate = -Float.infinity
+            for r in 0..<k {
+                let m = rowMean(r)
+                gate = max(gate, m)
+                head.append(m)
+            }
+            let thr = Float(0.9 * Double(gate))
+            var firstOpt = head.firstIndex(where: { $0 < thr })
+            if firstOpt == nil {
+                for r in k..<ff {
+                    if rowMean(r) < thr {
+                        firstOpt = r
+                        break
+                    }
+                }
+            }
+            guard let first = firstOpt else { return nil }
+            let margin = Int(marginMm * rowsPerMm)
+            let r0 = first + margin
+            let r1 = firstFrame - margin
+            guard r0 >= 0, r1 <= rows, r1 > r0, Double(r1 - r0) >= minMm * rowsPerMm else { return nil }
+
+            let total = (r1 - r0) * spanCols
+            var h0 = [UInt32](repeating: 0, count: 65536)
+            var h1 = [UInt32](repeating: 0, count: 65536)
+            var h2 = [UInt32](repeating: 0, count: 65536)
+            return h0.withUnsafeMutableBufferPointer { b0 in
+                h1.withUnsafeMutableBufferPointer { b1 in
+                    h2.withUnsafeMutableBufferPointer { b2 in
+                        let p0 = b0.baseAddress!
+                        let p1 = b1.baseAddress!
+                        let p2 = b2.baseAddress!
+                        for r in r0..<r1 {
+                            var idx = r * rowStride + c0 * 3
+                            for _ in 0..<spanCols {
+                                p0[Int(src[idx])] &+= 1
+                                p1[Int(src[idx + 1])] &+= 1
+                                p2[Int(src[idx + 2])] &+= 1
+                                idx &+= 3
+                            }
+                        }
+                        return [
+                            Double(histogramPercentile(p0, limit: 65536, count: total, pct: 99.9)),
+                            Double(histogramPercentile(p1, limit: 65536, count: total, pct: 99.9)),
+                            Double(histogramPercentile(p2, limit: 65536, count: total, pct: 99.9))
+                        ]
+                    }
+                }
+            }
+        }
     }
 
     public static func autoframe(ribbonURL: URL, film: FilmKind, format: FrameFormat, strips: [StripInfo]) throws -> AutoframeResult {
@@ -1108,7 +1352,7 @@ public enum RollEngine {
         progress?("Balancing roll", 0.6)
         let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
         if cancel?.value == true { throw PakonImageError.cancelled }
-        let redScale = (req.film == .c41)
+        let redScale = (req.film == .c41 && req.engine != .frontier)
             ? measureRollRedDensityScale(mapped: ribArr, frameRows: req.frames.map { ($0.r0, $0.r1) })
             : 1.0
         if cancel?.value == true { throw PakonImageError.cancelled }
@@ -1117,8 +1361,10 @@ public enum RollEngine {
             req: req,
             crops: smallParts,
             rollFrames: smallParts,
+            mappedRibbon: ribArr,
             slideFlare: slideFlare,
-            redDensityScale: redScale
+            redDensityScale: redScale,
+            progress: progress
         )
         let smallBoxes = req.frames.map { ($0.r0, $0.c0, $0.r1, $0.c1) }
         progress?("Ready", 1.0)
@@ -1213,64 +1459,65 @@ public enum RollEngine {
         let needsTurnedRaw = needsRaw || needsNlp || needsRawTiff || needsPlanar
 
         let rowPairs = req.frames.map { ($0.r0, $0.r1) }
-        let needsRedScale = req.film == .c41 && (
+        let isFrontierC41 = (req.engine == .frontier && req.film == .c41)
+        let needsRedScale = req.film == .c41 && !isFrontierC41 && (
             needsRaw ||
             (needsRendered && existingRenderer == nil) ||
             (!needsRendered && needsNlp && existingRenderer?.oem?.negMatrix == nil)
         )
         let redScale = needsRedScale ? measureRollRedDensityScale(mapped: ribArr, frameRows: rowPairs) : 1.0
 
+        previewer?.releaseKept()
+
         let renderer: RollRenderer?
-        let nlpNegMatrix: Matrix3x10?
+        var nlpNegMatrix: Matrix3x10?
         if needsRendered {
             if let existing = existingRenderer {
+                existing.setFrontierSettings(req.frontierSettings)
                 renderer = existing
                 nlpNegMatrix = existing.oem?.negMatrix
             } else {
                 progress?("Balancing roll", 0.05)
-                let cropsForBalance = try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600, cancel: cancel)
+                let cropsForBalance: [ImageU16] = isFrontierC41
+                    ? []
+                    : try shrinkFramesParallel(mapped: ribArr, frames: req.frames, maxPx: 600, cancel: cancel)
                 let slideFlare = (req.film == .slide) ? RollRenderer.computeSlideFlare(mapped: ribArr) : nil
                 let r = try RollRenderer(
                     env: env,
                     req: req,
                     crops: cropsForBalance,
                     rollFrames: cropsForBalance,
+                    mappedRibbon: ribArr,
                     slideFlare: slideFlare,
-                    redDensityScale: redScale
+                    redDensityScale: redScale,
+                    progress: progress
                 )
                 renderer = r
                 nlpNegMatrix = r.oem?.negMatrix
             }
         } else {
             renderer = nil
-            if needsNlp && req.film != .slide {
-                if let existing = existingRenderer, let negMat = existing.oem?.negMatrix {
-                    nlpNegMatrix = negMat
-                } else {
-                    var eepromDecoded: Eeprom?
-                    if let dir = env.eepromDir {
-                        let bins = EepromLayout.loadDir(dir)
-                        let dec = EepromLayout.decode(bins)
-                        if dec.decodable { eepromDecoded = dec }
-                    }
-                    let rawNegMat: Matrix3x10?
-                    if let negMat = eepromDecoded?.negMatrix {
-                        rawNegMat = negMat
-                    } else if req.engine == .psi24 {
-                        rawNegMat = Colour.psi24NegMatrixDefault()
-                    } else {
-                        rawNegMat = nil
-                    }
-                    if let negMat = rawNegMat {
-                        nlpNegMatrix = (req.film == .c41 && redScale > 1.0)
-                            ? scaleNegMatrixRed(negMat, scale: redScale)
-                            : negMat
-                    } else {
-                        nlpNegMatrix = nil
-                    }
-                }
+            nlpNegMatrix = existingRenderer?.oem?.negMatrix
+        }
+        if needsNlp && req.film != .slide && nlpNegMatrix == nil {
+            var eepromDecoded: Eeprom?
+            if let dir = env.eepromDir {
+                let bins = EepromLayout.loadDir(dir)
+                let dec = EepromLayout.decode(bins)
+                if dec.decodable { eepromDecoded = dec }
+            }
+            let rawNegMat: Matrix3x10?
+            if let negMat = eepromDecoded?.negMatrix {
+                rawNegMat = negMat
+            } else if req.engine == .psi24 {
+                rawNegMat = Colour.psi24NegMatrixDefault()
             } else {
-                nlpNegMatrix = nil
+                rawNegMat = nil
+            }
+            if let negMat = rawNegMat {
+                nlpNegMatrix = (req.film == .c41 && !isFrontierC41 && redScale > 1.0)
+                    ? scaleNegMatrixRed(negMat, scale: redScale)
+                    : negMat
             }
         }
         let dxFilm: FilmInfo? = req.dxFilmOverride ?? {
@@ -1309,6 +1556,8 @@ public enum RollEngine {
             try Output.writePakonF135Dcp(url: dcpURL)
         }
 
+        let rollBoxes = renderer?.rollBoxes ?? req.allRollBoxes ?? req.frames.map { [$0.r0, $0.c0, $0.r1, $0.c1] }
+        let rollFrameMap = Self.resolveRollFrameMap(frames: req.frames, rollBoxes: rollBoxes)
         let total = req.frames.count
         let baseSeconds = req.baseCaptureDate.map { floor($0.timeIntervalSince1970) }
             ?? (floor(Date().timeIntervalSince1970) - Double(max(0, total - 1)))
@@ -1321,13 +1570,16 @@ public enum RollEngine {
             .map { Int64(max(0, $0.r1 - $0.r0)) * Int64(max(0, $0.c1 - $0.c0)) }
             .max() ?? Int64(2250 * 1500)
         let thermalState = ProcessInfo.processInfo.thermalState
-        let maxWorkers = exportWorkerLimit(
+        var maxWorkers = exportWorkerLimit(
             processorCount: ProcessInfo.processInfo.activeProcessorCount,
             thermalState: thermalState,
             useICE: effectiveUseICE,
             physicalMemory: Int64(ProcessInfo.processInfo.physicalMemory),
             framePx: maxFramePx
         )
+        if isFrontierC41 {
+            maxWorkers = min(maxWorkers, 3)
+        }
         let suppressNestedParallel = min(total, maxWorkers) > 1
         let sem = DispatchSemaphore(value: maxWorkers)
         let queueQoS: DispatchQoS = (thermalState == .serious || thermalState == .critical) ? .utility : .userInitiated
@@ -1355,10 +1607,11 @@ public enum RollEngine {
                     if cancel?.value == true { throw PakonImageError.cancelled }
                     let numStr = String(format: "frame_%0*d", padWidth, i + 1)
                     let frameDate = baseDate.addingTimeInterval(Double(i))
+                    let rollIdx = rollFrameMap[i]
 
                     let fullOpt: ImageU16?
                     if needsFullCrop {
-                        if effectiveUseICE, let cached = previewer?.cachedCleanedCrop(index: i, crop: crop) {
+                        if effectiveUseICE, let cached = previewer?.cachedCleanedCrop(index: rollIdx, crop: crop) {
                             fullOpt = cached
                         } else {
                             fullOpt = try extractCleanedCrop(
@@ -1379,10 +1632,27 @@ public enum RollEngine {
                     var tiffURL: URL?
                     var contactThumb: CGImage?
                     if needsRendered, let r = renderer, let full = fullOpt {
-                        let (pos16, u8) = try r.render(frameIndex: i, part: full, adj: crop.adj, film: req.film, needU8: needsU8, filmISO: .explicit(exportFilmISO), printLut: .explicit(req.printLut))
+                        let pos16: Picture16
+                        let u8: ImageU8
+                        let alreadyOriented: Bool
+                        if r.usesPreOrientedInput {
+                            let oriented = crop.orient.apply(full, baseK: req.baseK)
+                            (pos16, u8) = try r.renderFrontier(
+                                rollFrameIndex: rollIdx,
+                                orientedPart: oriented,
+                                adj: crop.adj,
+                                needU8: needsU8,
+                                isPreview: false
+                            )
+                            alreadyOriented = true
+                        } else {
+                            let renderIdx = (existingRenderer != nil) ? rollIdx : i
+                            (pos16, u8) = try r.render(frameIndex: renderIdx, part: full, adj: crop.adj, film: req.film, needU8: needsU8, filmISO: .explicit(exportFilmISO), printLut: .explicit(req.printLut))
+                            alreadyOriented = false
+                        }
 
                         if needsU8 {
-                            let turnedU8 = crop.orient.applyU8(u8, baseK: req.baseK)
+                            let turnedU8 = alreadyOriented ? u8 : crop.orient.applyU8(u8, baseK: req.baseK)
                             if req.formats.contains(.jpeg) {
                                 let url = req.outDir.appendingPathComponent("jpeg/\(numStr).jpg")
                                 try Output.writeJpeg(url: url, img: turnedU8, quality: req.jpegQuality, film: dxFilm, captureDate: frameDate)
@@ -1395,9 +1665,13 @@ public enum RollEngine {
 
                         if needsTiff {
                             let turned16: Picture16
-                            switch pos16 {
-                            case .rgb(let im): turned16 = .rgb(crop.orient.apply(im, baseK: req.baseK))
-                            case .grey(let p): turned16 = .grey(crop.orient.applyPlane(p, baseK: req.baseK))
+                            if alreadyOriented {
+                                turned16 = pos16
+                            } else {
+                                switch pos16 {
+                                case .rgb(let im): turned16 = .rgb(crop.orient.apply(im, baseK: req.baseK))
+                                case .grey(let p): turned16 = .grey(crop.orient.applyPlane(p, baseK: req.baseK))
+                                }
                             }
                             let url = req.outDir.appendingPathComponent("tiff/\(numStr).tif")
                             try Output.writeTiff16(url: url, pic: turned16, film: dxFilm, captureDate: frameDate)
@@ -1490,6 +1764,39 @@ public enum RollEngine {
         }
         progress?("Done", 1.0)
         return outFrames
+    }
+
+    private static func matchBoxIndex(_ crop: FrameCrop, in rollBoxes: [[Int]]) -> Int? {
+        if let exact = rollBoxes.firstIndex(where: {
+            $0.count >= 4 && $0[0] == crop.r0 && $0[1] == crop.c0 && $0[2] == crop.r1 && $0[3] == crop.c1
+        }) {
+            return exact
+        }
+        let cropCenter = (crop.r0 + crop.r1) / 2
+        let maxDist = max(1, (crop.r1 - crop.r0) / 2)
+        var bestIdx: Int?
+        var bestDist = Int.max
+        for (j, box) in rollBoxes.enumerated() where box.count >= 3 {
+            let boxCenter = (box[0] + box[2]) / 2
+            let d = abs(cropCenter - boxCenter)
+            if d <= maxDist && d < bestDist {
+                bestDist = d
+                bestIdx = j
+            }
+        }
+        return bestIdx
+    }
+
+    private static func resolveRollFrameMap(frames: [FrameCrop], rollBoxes: [[Int]]) -> [Int] {
+        frames.enumerated().map { i, crop in
+            if let explicit = crop.rollFrameIndex, rollBoxes.indices.contains(explicit) {
+                return explicit
+            }
+            if let matched = matchBoxIndex(crop, in: rollBoxes) {
+                return matched
+            }
+            return i
+        }
     }
 }
 

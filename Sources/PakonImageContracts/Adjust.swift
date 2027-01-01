@@ -1,5 +1,51 @@
 import Foundation
 
+public enum FrontierUnderOverLevel: String, Codable, CaseIterable, Sendable, Hashable {
+    case off
+    case weak
+    case normal
+    case strong
+
+    public var displayName: String {
+        switch self {
+        case .off: return "Off"
+        case .weak: return "Weak"
+        case .normal: return "Normal"
+        case .strong: return "Strong"
+        }
+    }
+
+    public var level: UInt8 {
+        switch self {
+        case .off: return 0
+        case .weak: return 1
+        case .normal: return 2
+        case .strong: return 3
+        }
+    }
+}
+
+public struct FrontierRollSettings: Codable, Equatable, Hashable, Sendable {
+    public var faceDetector: Bool
+    public var underOver: FrontierUnderOverLevel
+
+    public init(faceDetector: Bool = true, underOver: FrontierUnderOverLevel = .normal) {
+        self.faceDetector = faceDetector
+        self.underOver = underOver
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case faceDetector
+        case underOver
+    }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.faceDetector = (try? c.decodeIfPresent(Bool.self, forKey: .faceDetector)) ?? true
+        self.underOver = (try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .underOver)) ?? .normal
+    }
+}
+
 public enum Tone: String, Codable, Hashable, Sendable, CaseIterable {
     case none
     case warm
@@ -65,6 +111,8 @@ public struct ZoneAdjust: Equatable, Sendable {
 
 public struct Adjust: Codable, Hashable, Sendable {
     public static let saturationRange: ClosedRange<Int32> = -10...10
+    public static let frontierSaturationRange: ClosedRange<Int32> = -5...5
+    public static let frontierHyperToneRange: ClosedRange<Int32> = -50...50
 
     public var red: Int32
     public var green: Int32
@@ -86,6 +134,8 @@ public struct Adjust: Codable, Hashable, Sendable {
     public var shadowGreen: Int32
     public var shadowBlue: Int32
     public var shadowToe: ShadowToe?
+    public var frontierHighlights: Int32
+    public var frontierShadows: Int32
 
     public init(
         red: Int32 = 0,
@@ -107,7 +157,9 @@ public struct Adjust: Codable, Hashable, Sendable {
         shadowRed: Int32 = 0,
         shadowGreen: Int32 = 0,
         shadowBlue: Int32 = 0,
-        shadowToe: ShadowToe? = nil
+        shadowToe: ShadowToe? = nil,
+        frontierHighlights: Int32 = 0,
+        frontierShadows: Int32 = 0
     ) {
         self.red = red
         self.green = green
@@ -129,6 +181,8 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.shadowGreen = shadowGreen
         self.shadowBlue = shadowBlue
         self.shadowToe = shadowToe
+        self.frontierHighlights = frontierHighlights
+        self.frontierShadows = frontierShadows
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -137,6 +191,7 @@ public struct Adjust: Codable, Hashable, Sendable {
         case highlightRed, highlightGreen, highlightBlue
         case shadowRed, shadowGreen, shadowBlue
         case shadowToe
+        case frontierHighlights, frontierShadows
     }
 
     public init(from decoder: Decoder) throws {
@@ -161,10 +216,13 @@ public struct Adjust: Codable, Hashable, Sendable {
         self.shadowGreen = (try? c.decodeIfPresent(Int32.self, forKey: .shadowGreen)) ?? 0
         self.shadowBlue = (try? c.decodeIfPresent(Int32.self, forKey: .shadowBlue)) ?? 0
         self.shadowToe = try? c.decodeIfPresent(ShadowToe.self, forKey: .shadowToe)
+        self.frontierHighlights = (try? c.decodeIfPresent(Int32.self, forKey: .frontierHighlights)) ?? 0
+        self.frontierShadows = (try? c.decodeIfPresent(Int32.self, forKey: .frontierShadows)) ?? 0
     }
 
     public var cleaned: Adjust? {
         func c(_ v: Int32) -> Int32 { min(max(v, -1000), 1000) }
+        func ht(_ v: Int32) -> Int32 { min(max(v, Self.frontierHyperToneRange.lowerBound), Self.frontierHyperToneRange.upperBound) }
         let a = Adjust(
             red: c(red),
             green: c(green),
@@ -192,7 +250,9 @@ public struct Adjust: Codable, Hashable, Sendable {
                     lift: min(max(toe.lift, 0), 255)
                 )
                 return cleaned.lift > 0 && cleaned.ceiling > cleaned.floor ? cleaned : nil
-            }
+            },
+            frontierHighlights: ht(frontierHighlights),
+            frontierShadows: ht(frontierShadows)
         )
         return a == Adjust() ? nil : a
     }

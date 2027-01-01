@@ -71,8 +71,12 @@ extension RollManager {
         )
 
         let sessionGen = rollSessionGen
+        let startEngine = engine
         let startPrintLut = printLut
+        let startFrontierSettings = frontierSettings
+        let isFrontier = (startEngine == .frontier && !isGrey && !isSlide)
         prev.setPrintLut(startPrintLut)
+        prev.setFrontierSettings(startFrontierSettings)
         let counter = autoGrade.generation
         let gen = counter.next()
         let items: [(index: Int, crop: FrameCrop, expectedBox: FrameBox)] = indices.map { idx in
@@ -315,7 +319,9 @@ extension RollManager {
                     guard let self, self.rollSessionGen == sessionGen, counter.current() == gen else { return }
                     self.autoGrade.isAutoGrading = false
                     guard self.previewer === prev,
-                          self.printLut == startPrintLut else { return }
+                          self.engine == startEngine,
+                          self.printLut == startPrintLut,
+                          self.frontierSettings == startFrontierSettings else { return }
                     for item in items {
                         guard self.boxes.indices.contains(item.index),
                               self.boxes[item.index] == item.expectedBox else {
@@ -351,6 +357,7 @@ extension RollManager {
                         scope: activeScope,
                         isGrey: isGrey,
                         isSlide: isSlide,
+                        isFrontier: isFrontier,
                         bwGrade: activeBWGrade
                     )
 
@@ -424,6 +431,7 @@ extension RollManager {
         let anchorAdj = frameEdits[index].adjust
         let baseAuto = autoGrade.lastResults[index]
         let isGrey = film.isGrey
+        let isFrontier = (engine == .frontier && !isGrey && film != .slide)
 
         var edits = frameEdits
         var editsChanged = false
@@ -457,40 +465,51 @@ extension RollManager {
                     next.adjust.red = Self.clamp500(next.adjust.red + dR)
                     next.adjust.green = Self.clamp500(next.adjust.green + dG)
                     next.adjust.blue = Self.clamp500(next.adjust.blue + dB)
-                    next.adjust.saturation = Self.clampSat(next.adjust.saturation + dS)
-                    next.adjust.highlightRed = Self.clamp500(next.adjust.highlightRed + dHR)
-                    next.adjust.highlightGreen = Self.clamp500(next.adjust.highlightGreen + dHG)
-                    next.adjust.highlightBlue = Self.clamp500(next.adjust.highlightBlue + dHB)
-                    next.adjust.shadowRed = Self.clamp500(next.adjust.shadowRed + dSR)
-                    next.adjust.shadowGreen = Self.clamp500(next.adjust.shadowGreen + dSG)
-                    next.adjust.shadowBlue = Self.clamp500(next.adjust.shadowBlue + dSB)
+                    next.adjust.saturation = Self.clampSat(next.adjust.saturation + dS, isFrontier: isFrontier)
+                    if !isFrontier {
+                        next.adjust.highlightRed = Self.clamp500(next.adjust.highlightRed + dHR)
+                        next.adjust.highlightGreen = Self.clamp500(next.adjust.highlightGreen + dHG)
+                        next.adjust.highlightBlue = Self.clamp500(next.adjust.highlightBlue + dHB)
+                        next.adjust.shadowRed = Self.clamp500(next.adjust.shadowRed + dSR)
+                        next.adjust.shadowGreen = Self.clamp500(next.adjust.shadowGreen + dSG)
+                        next.adjust.shadowBlue = Self.clamp500(next.adjust.shadowBlue + dSB)
+                    }
                 }
                 next.adjust.brightness = Self.clamp500(next.adjust.brightness + dBr)
                 next.adjust.contrast = Self.clamp500(next.adjust.contrast + dC)
-                next.adjust.lights = Self.clamp500(next.adjust.lights + dL)
-                next.adjust.darks = Self.clamp500(next.adjust.darks + dD)
-                next.adjust.whites = Self.clamp500(next.adjust.whites + dW)
-                next.adjust.blacks = Self.clamp500(next.adjust.blacks + dK)
+                if !isFrontier {
+                    next.adjust.lights = Self.clamp500(next.adjust.lights + dL)
+                    next.adjust.darks = Self.clamp500(next.adjust.darks + dD)
+                    next.adjust.whites = Self.clamp500(next.adjust.whites + dW)
+                    next.adjust.blacks = Self.clamp500(next.adjust.blacks + dK)
+                }
             } else {
                 // No Auto Grade baseline on anchor: copy full anchor color/tone/whites/blacks balance directly.
                 if !isGrey {
                     next.adjust.red = Self.clamp500(anchorAdj.red)
                     next.adjust.green = Self.clamp500(anchorAdj.green)
                     next.adjust.blue = Self.clamp500(anchorAdj.blue)
-                    next.adjust.saturation = Self.clampSat(anchorAdj.saturation)
-                    next.adjust.highlightRed = Self.clamp500(anchorAdj.highlightRed)
-                    next.adjust.highlightGreen = Self.clamp500(anchorAdj.highlightGreen)
-                    next.adjust.highlightBlue = Self.clamp500(anchorAdj.highlightBlue)
-                    next.adjust.shadowRed = Self.clamp500(anchorAdj.shadowRed)
-                    next.adjust.shadowGreen = Self.clamp500(anchorAdj.shadowGreen)
-                    next.adjust.shadowBlue = Self.clamp500(anchorAdj.shadowBlue)
+                    next.adjust.saturation = Self.clampSat(anchorAdj.saturation, isFrontier: isFrontier)
+                    if !isFrontier {
+                        next.adjust.highlightRed = Self.clamp500(anchorAdj.highlightRed)
+                        next.adjust.highlightGreen = Self.clamp500(anchorAdj.highlightGreen)
+                        next.adjust.highlightBlue = Self.clamp500(anchorAdj.highlightBlue)
+                        next.adjust.shadowRed = Self.clamp500(anchorAdj.shadowRed)
+                        next.adjust.shadowGreen = Self.clamp500(anchorAdj.shadowGreen)
+                        next.adjust.shadowBlue = Self.clamp500(anchorAdj.shadowBlue)
+                    }
                 }
                 next.adjust.brightness = Self.clamp500(anchorAdj.brightness)
                 next.adjust.contrast = Self.clamp500(anchorAdj.contrast)
-                next.adjust.lights = Self.clamp500(anchorAdj.lights)
-                next.adjust.darks = Self.clamp500(anchorAdj.darks)
-                next.adjust.whites = Self.clamp500(anchorAdj.whites)
-                next.adjust.blacks = Self.clamp500(anchorAdj.blacks)
+                if !isFrontier {
+                    next.adjust.lights = Self.clamp500(anchorAdj.lights)
+                    next.adjust.darks = Self.clamp500(anchorAdj.darks)
+                    next.adjust.whites = Self.clamp500(anchorAdj.whites)
+                    next.adjust.blacks = Self.clamp500(anchorAdj.blacks)
+                }
+            }
+            if isFrontier {
+                next.adjust = Self.sanitizeAdjustForFrontier(next.adjust)
             }
 
             if next != old {
@@ -513,215 +532,6 @@ extension RollManager {
         } else {
             autoGrade.statusText = "Session frames already match anchor #\(index + 1)"
         }
-    }
-
-    public func openRingAroundSheet(for index: Int? = nil) {
-        let fallbackIdx = primarySelectedFrameIndex ?? selectedFrameIndices.sorted().first ?? 0
-        let targetIdx = index ?? fallbackIdx
-        autoGrade.showRingAroundSheet = true
-        let runtime = autoGrade.runtime
-        runtime.setRingAroundTargetIndex(targetIdx)
-        let gen = runtime.ringAroundGen.next()
-
-        guard boxes.indices.contains(targetIdx), frameEdits.indices.contains(targetIdx) else {
-            autoGrade.ringAroundCandidates = []
-            autoGrade.isGeneratingRingAround = false
-            return
-        }
-
-        let baseEdit = frameEdits[targetIdx]
-        let box = boxes[targetIdx]
-        let isGrey = film.isGrey
-        let isSlide = (film == .slide)
-        let activeMood = autoGrade.moodMode
-        let sessionGen = rollSessionGen
-        let startEngine = engine
-        let startPrintLut = printLut
-        let stock = resolvedStockIdentity()
-        let tasteBias: AutoGrade.TasteBias? = autoGrade.personalTasteEnabled
-            ? tasteStore.tasteBias(for: stock.key)
-            : nil
-
-        guard let prev = previewer else {
-            // No previewer loaded: provide instant metadata-only candidates without hanging.
-            autoGrade.ringAroundCandidates = Self.buildStaticRingAroundCandidates(
-                baseAdjust: baseEdit.adjust,
-                isGrey: isGrey
-            )
-            autoGrade.isGeneratingRingAround = false
-            return
-        }
-
-        prev.setPrintLut(startPrintLut)
-        autoGrade.ringAroundCandidates = []
-        autoGrade.isGeneratingRingAround = true
-
-        previewQueue.async { [weak self] in
-            let unadjCrop = FrameCrop(r0: box.r0, c0: box.c0, r1: box.r1, c1: box.c1, orient: baseEdit.orient, adj: nil)
-            let img = try? prev.frameImageU8(
-                index: targetIdx,
-                size: "small",
-                crop: unadjCrop,
-                original: false,
-                icePreview: false
-            )
-            let rpd = (!isGrey && !isSlide)
-                ? prev.framePostPfdRpd(index: targetIdx, size: "small", crop: unadjCrop, icePreview: false)
-                : nil
-            let stats = img.map(AutoGrade.analyze(image:))
-
-            guard runtime.ringAroundGen.current() == gen else { return }
-
-            let specs = Self.buildRingAroundSpecs(
-                baseAdjust: baseEdit.adjust,
-                image: img,
-                postPfdRpd: rpd,
-                stats: stats,
-                isGrey: isGrey,
-                isSlide: isSlide,
-                engineKind: startEngine,
-                printLut: startPrintLut,
-                activeMood: activeMood,
-                tasteBias: tasteBias
-            )
-
-            DispatchQueue.main.async {
-                MainActor.assumeIsolated {
-                    guard let self,
-                          self.rollSessionGen == sessionGen,
-                          runtime.ringAroundGen.current() == gen else { return }
-                    guard self.previewer === prev, self.printLut == startPrintLut else {
-                        self.autoGrade.isGeneratingRingAround = false
-                        return
-                    }
-                    self.autoGrade.ringAroundCandidates = specs
-                    if specs.isEmpty {
-                        self.autoGrade.isGeneratingRingAround = false
-                    }
-                }
-            }
-
-            var renderedCandidates = specs
-            for i in specs.indices {
-                guard runtime.ringAroundGen.current() == gen else { return }
-                let spec = specs[i]
-                let crop = FrameCrop(
-                    r0: box.r0,
-                    c0: box.c0,
-                    r1: box.r1,
-                    c1: box.c1,
-                    orient: baseEdit.orient,
-                    adj: spec.adjust.cleaned
-                )
-                let cg = try? prev.frameCGImage(
-                    index: targetIdx,
-                    size: "small",
-                    crop: crop,
-                    original: false,
-                    icePreview: false
-                )
-                var candidate = spec
-                candidate.image = cg
-                renderedCandidates[i] = candidate
-                let snapshot = renderedCandidates
-                let isLast = (i == specs.count - 1)
-                DispatchQueue.main.async {
-                    MainActor.assumeIsolated {
-                        guard let self,
-                              self.rollSessionGen == sessionGen,
-                              runtime.ringAroundGen.current() == gen else { return }
-                        guard self.previewer === prev, self.printLut == startPrintLut else {
-                            self.autoGrade.isGeneratingRingAround = false
-                            return
-                        }
-                        self.autoGrade.ringAroundCandidates = snapshot
-                        if isLast {
-                            self.autoGrade.isGeneratingRingAround = false
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    public func dismissRingAroundSheet() {
-        _ = autoGrade.runtime.ringAroundGen.next()
-        autoGrade.showRingAroundSheet = false
-        autoGrade.isGeneratingRingAround = false
-    }
-
-    public func applyRingAroundCandidate(_ candidate: AutoGrade.RingAroundCandidate, applyToSelection: Bool = false) {
-        let targets: [Int]
-        if applyToSelection {
-            targets = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
-        } else if let target = autoGrade.runtime.ringAroundTargetIndex(), frameEdits.indices.contains(target) {
-            targets = [target]
-        } else {
-            targets = selectedFrameIndices.filter { frameEdits.indices.contains($0) }.sorted()
-        }
-
-        guard !targets.isEmpty else {
-            dismissRingAroundSheet()
-            return
-        }
-
-        if let bwGrade = candidate.bwGrade {
-            autoGrade.bwGrade = bwGrade
-        }
-
-        var edits = frameEdits
-        var editsChanged = false
-        var dirtyIndices: Set<Int> = []
-        let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
-        let isGrey = film.isGrey
-        let isSlide = (film == .slide)
-
-        for idx in targets {
-            let old = edits[idx]
-            var next = old
-            next.adjust.red = Self.clamp500(candidate.adjust.red)
-            next.adjust.green = Self.clamp500(candidate.adjust.green)
-            next.adjust.blue = Self.clamp500(candidate.adjust.blue)
-            next.adjust.brightness = Self.clamp500(candidate.adjust.brightness)
-            next.adjust.contrast = Self.clamp500(candidate.adjust.contrast)
-            next.adjust.saturation = Self.clampSat(candidate.adjust.saturation)
-            next.adjust.lights = Self.clamp500(candidate.adjust.lights)
-            next.adjust.darks = Self.clamp500(candidate.adjust.darks)
-            next.adjust.whites = Self.clamp500(candidate.adjust.whites)
-            next.adjust.blacks = Self.clamp500(candidate.adjust.blacks)
-            next.adjust.highlightRed = Self.clamp500(candidate.adjust.highlightRed)
-            next.adjust.highlightGreen = Self.clamp500(candidate.adjust.highlightGreen)
-            next.adjust.highlightBlue = Self.clamp500(candidate.adjust.highlightBlue)
-            next.adjust.shadowRed = Self.clamp500(candidate.adjust.shadowRed)
-            next.adjust.shadowGreen = Self.clamp500(candidate.adjust.shadowGreen)
-            next.adjust.shadowBlue = Self.clamp500(candidate.adjust.shadowBlue)
-            next.adjust.shadowToe = (isGrey || isSlide) ? nil : candidate.adjust.shadowToe
-            if isGrey, let bwGrade = candidate.bwGrade {
-                next.adjust.tone = BWZoneSystem.recommendedTone(for: bwGrade)
-            }
-            if !isGrey && !isSlide {
-                next.adjust.clahe = min(max(candidate.adjust.clahe, 0), 100)
-            }
-            if next != old {
-                edits[idx] = next
-                editsChanged = true
-                dirtyIndices.insert(idx)
-            }
-        }
-
-        if showOriginal {
-            setShowOriginal(false)
-        }
-        if editsChanged {
-            clearLabDirectorCompare()
-            if let preSnapshot {
-                pushAdjustUndo(preSnapshot)
-            }
-            frameEdits = edits
-            refreshEditedPreviews(editedIndices: dirtyIndices)
-        }
-        autoGrade.statusText = "Applied \(candidate.title)"
-        dismissRingAroundSheet()
     }
 
     public func toggleLabDirectorBefore() {
@@ -839,6 +649,10 @@ extension RollManager {
         let sampleImages = Self.evenlySampleImages(from: beforeImgs, targetIndices: targetIndices, maxFrames: 9)
         let basePacket = buildRollContextPacket(targetIndices: targetIndices)
         let isGrey = film.isGrey
+        let isSlide = (film == .slide)
+        let startEngine = engine
+        let startFrontierSettings = frontierSettings
+        let isFrontier = (startEngine == .frontier && !isGrey && !isSlide)
         let sessionGen = rollSessionGen
         let runtime = autoGrade.runtime
         let gen = runtime.labDirectorGen.next()
@@ -878,8 +692,15 @@ extension RollManager {
                     rollContext: enrichedRoll
                 )
                 let framePacket = Self.framePacketForDeterministic(from: fCtx)
-                let directive = labDirectorService.parseDeterministicDirective(prompt: trimmed, context: framePacket)
-                let updatedAdjust = LabDirector.applyDirective(directive, to: fCtx.currentAdjust, isGrey: isGrey)
+                let rawDirective = labDirectorService.parseDeterministicDirective(prompt: trimmed, context: framePacket)
+                let directive = isFrontier ? Self.sanitizeDirectorDirectiveForFrontier(rawDirective) : rawDirective
+                var updatedAdjust = fCtx.currentAdjust
+                if !isFrontier || Self.hasAnyDelta(directive) {
+                    updatedAdjust = LabDirector.applyDirective(directive, to: fCtx.currentAdjust, isGrey: isGrey)
+                    if isFrontier {
+                        updatedAdjust = Self.sanitizeAdjustForFrontier(updatedAdjust)
+                    }
+                }
 
                 let old = edits[idx]
                 var next = old
@@ -1016,7 +837,7 @@ extension RollManager {
                     rollContext: enrichedRoll
                 )
 
-                let result = await labDirectorService.directFrame(
+                let rawResult = await labDirectorService.directFrame(
                     prompt: trimmed,
                     frameContext: fCtx,
                     frameImage: visionImg,
@@ -1024,6 +845,28 @@ extension RollManager {
                 )
 
                 guard runtime.labDirectorGen.current() == gen else { return }
+
+                let sanitizedDelta = isFrontier
+                    ? Self.sanitizeDirectorDirectiveForFrontier(rawResult.appliedDelta)
+                    : rawResult.appliedDelta
+                let result: AutoGrade.DirectorFrameResult = {
+                    if isFrontier {
+                        let recomputed = Self.hasAnyDelta(sanitizedDelta)
+                            ? Self.sanitizeAdjustForFrontier(
+                                LabDirector.applyDirective(sanitizedDelta, to: initialAdj, isGrey: isGrey)
+                            )
+                            : initialAdj
+                        return AutoGrade.DirectorFrameResult(
+                            frameIndex: rawResult.frameIndex,
+                            updatedAdjust: recomputed,
+                            appliedDelta: sanitizedDelta,
+                            summary: rawResult.summary,
+                            usedAppleIntelligence: rawResult.usedAppleIntelligence,
+                            confidence: rawResult.confidence
+                        )
+                    }
+                    return rawResult
+                }()
 
                 let expectedUndoEpoch = batchUndoEpoch
                 let expectedCompareEpoch = batchCompareEpoch
@@ -1033,7 +876,9 @@ extension RollManager {
                     guard let self,
                           self.rollSessionGen == sessionGen,
                           runtime.labDirectorGen.current() == gen,
+                          self.engine == startEngine,
                           self.printLut == startPrintLut,
+                          self.frontierSettings == startFrontierSettings,
                           self.frameEdits.indices.contains(idx) else {
                         return (false, false, false, expectedUndoEpoch, expectedCompareEpoch, false)
                     }
@@ -1050,7 +895,15 @@ extension RollManager {
 
                     let old = self.frameEdits[idx]
                     var next = old
-                    next.adjust = result.updatedAdjust
+                    if isFrontier {
+                        if Self.hasAnyDelta(sanitizedDelta) {
+                            next.adjust = Self.sanitizeAdjustForFrontier(
+                                LabDirector.applyDirective(sanitizedDelta, to: old.adjust, isGrey: isGrey)
+                            )
+                        }
+                    } else {
+                        next.adjust = result.updatedAdjust
+                    }
 
                     var didChange = false
                     var nextUndoEpoch = expectedUndoEpoch
@@ -1137,7 +990,9 @@ extension RollManager {
                     guard let self,
                           self.rollSessionGen == sessionGen,
                           runtime.labDirectorGen.current() == gen,
-                          self.printLut == startPrintLut else { return }
+                          self.engine == startEngine,
+                          self.printLut == startPrintLut,
+                          self.frontierSettings == startFrontierSettings else { return }
                     self.autoGrade.labDirectorCompletedCount = done
                     self.autoGrade.labDirectorActiveFrameNumber = nextActive
                     self.autoGrade.lastLabDirectorNote = progNote
@@ -1153,7 +1008,9 @@ extension RollManager {
                 guard let self,
                       self.rollSessionGen == sessionGen,
                       runtime.labDirectorGen.current() == gen else { return }
-                guard self.printLut == startPrintLut else {
+                guard self.engine == startEngine,
+                      self.printLut == startPrintLut,
+                      self.frontierSettings == startFrontierSettings else {
                     self.autoGrade.isRunningLabDirector = false
                     self.autoGrade.labDirectorActiveFrameNumber = nil
                     return
@@ -2063,7 +1920,11 @@ extension RollManager {
         )
     }
 
-    private func applyLabDirectorDirective(_ directive: AutoGrade.DirectorRollDirective, prompt: String) {
+    private func applyLabDirectorDirective(_ rawDirective: AutoGrade.DirectorRollDirective, prompt: String) {
+        let isGrey = film.isGrey
+        let isFrontier = (engine == .frontier && !isGrey && film != .slide)
+        let directive = isFrontier ? Self.sanitizeDirectorDirectiveForFrontier(rawDirective) : rawDirective
+
         if let bw = directive.suggestedBWGrade {
             autoGrade.bwGrade = bw
         }
@@ -2089,17 +1950,21 @@ extension RollManager {
         var editsChanged = false
         var dirtyIndices: Set<Int> = []
         let preSnapshot = (continuousEditDepth == 0) ? currentAdjustSnapshot() : nil
-        let isGrey = film.isGrey
 
-        for idx in targetIndices {
-            let old = edits[idx]
-            var next = old
-            next.adjust = LabDirector.applyDirective(directive, to: old.adjust, isGrey: isGrey)
+        if !isFrontier || Self.hasAnyDelta(directive) {
+            for idx in targetIndices {
+                let old = edits[idx]
+                var next = old
+                next.adjust = LabDirector.applyDirective(directive, to: old.adjust, isGrey: isGrey)
+                if isFrontier {
+                    next.adjust = Self.sanitizeAdjustForFrontier(next.adjust)
+                }
 
-            if next != old {
-                edits[idx] = next
-                editsChanged = true
-                dirtyIndices.insert(idx)
+                if next != old {
+                    edits[idx] = next
+                    editsChanged = true
+                    dirtyIndices.insert(idx)
+                }
             }
         }
 
@@ -2218,6 +2083,7 @@ extension RollManager {
         scope: AutoGrade.AutoGradeScope,
         isGrey: Bool,
         isSlide: Bool = false,
+        isFrontier: Bool = false,
         bwGrade: BWGrade? = nil
     ) {
         guard !results.isEmpty else { return }
@@ -2238,18 +2104,24 @@ extension RollManager {
                 next.adjust.blue = Self.clamp500(grade.blue)
                 next.adjust.brightness = Self.clamp500(grade.brightness)
                 next.adjust.contrast = Self.clamp500(grade.contrast)
-                next.adjust.saturation = Self.clampSat(grade.saturation)
-                next.adjust.lights = Self.clamp500(grade.lights)
-                next.adjust.darks = Self.clamp500(grade.darks)
-                next.adjust.whites = Self.clamp500(grade.whites)
-                next.adjust.blacks = Self.clamp500(grade.blacks)
-                next.adjust.highlightRed = Self.clamp500(grade.highlightRed)
-                next.adjust.highlightGreen = Self.clamp500(grade.highlightGreen)
-                next.adjust.highlightBlue = Self.clamp500(grade.highlightBlue)
-                next.adjust.shadowRed = Self.clamp500(grade.shadowRed)
-                next.adjust.shadowGreen = Self.clamp500(grade.shadowGreen)
-                next.adjust.shadowBlue = Self.clamp500(grade.shadowBlue)
-                next.adjust.shadowToe = (isGrey || isSlide) ? nil : grade.shadowToe
+                next.adjust.saturation = Self.clampSat(grade.saturation, isFrontier: isFrontier)
+                if isFrontier {
+                    next.adjust = Self.sanitizeAdjustForFrontier(next.adjust)
+                    next.adjust.frontierHighlights = 0
+                    next.adjust.frontierShadows = 0
+                } else {
+                    next.adjust.lights = Self.clamp500(grade.lights)
+                    next.adjust.darks = Self.clamp500(grade.darks)
+                    next.adjust.whites = Self.clamp500(grade.whites)
+                    next.adjust.blacks = Self.clamp500(grade.blacks)
+                    next.adjust.highlightRed = Self.clamp500(grade.highlightRed)
+                    next.adjust.highlightGreen = Self.clamp500(grade.highlightGreen)
+                    next.adjust.highlightBlue = Self.clamp500(grade.highlightBlue)
+                    next.adjust.shadowRed = Self.clamp500(grade.shadowRed)
+                    next.adjust.shadowGreen = Self.clamp500(grade.shadowGreen)
+                    next.adjust.shadowBlue = Self.clamp500(grade.shadowBlue)
+                    next.adjust.shadowToe = (isGrey || isSlide) ? nil : grade.shadowToe
+                }
                 if isGrey, let bwGrade {
                     next.adjust.tone = BWZoneSystem.recommendedTone(for: bwGrade)
                 }
@@ -2258,24 +2130,35 @@ extension RollManager {
                 next.adjust.red = Self.clamp500(grade.red)
                 next.adjust.green = Self.clamp500(grade.green)
                 next.adjust.blue = Self.clamp500(grade.blue)
-                next.adjust.saturation = Self.clampSat(grade.saturation)
+                next.adjust.saturation = Self.clampSat(grade.saturation, isFrontier: isFrontier)
+                if isFrontier {
+                    next.adjust = Self.sanitizeAdjustForFrontier(next.adjust)
+                }
 
             case .toneOnly:
                 next.adjust.brightness = Self.clamp500(grade.brightness)
                 next.adjust.contrast = Self.clamp500(grade.contrast)
-                next.adjust.lights = Self.clamp500(grade.lights)
-                next.adjust.darks = Self.clamp500(grade.darks)
-                next.adjust.whites = Self.clamp500(grade.whites)
-                next.adjust.blacks = Self.clamp500(grade.blacks)
-                next.adjust.shadowToe = (isGrey || isSlide) ? nil : grade.shadowToe
+                if isFrontier {
+                    next.adjust = Self.sanitizeAdjustForFrontier(next.adjust)
+                    next.adjust.frontierHighlights = 0
+                    next.adjust.frontierShadows = 0
+                } else {
+                    next.adjust.lights = Self.clamp500(grade.lights)
+                    next.adjust.darks = Self.clamp500(grade.darks)
+                    next.adjust.whites = Self.clamp500(grade.whites)
+                    next.adjust.blacks = Self.clamp500(grade.blacks)
+                    next.adjust.shadowToe = (isGrey || isSlide) ? nil : grade.shadowToe
+                }
 
             case .crossoverOnly:
-                next.adjust.highlightRed = Self.clamp500(grade.highlightRed)
-                next.adjust.highlightGreen = Self.clamp500(grade.highlightGreen)
-                next.adjust.highlightBlue = Self.clamp500(grade.highlightBlue)
-                next.adjust.shadowRed = Self.clamp500(grade.shadowRed)
-                next.adjust.shadowGreen = Self.clamp500(grade.shadowGreen)
-                next.adjust.shadowBlue = Self.clamp500(grade.shadowBlue)
+                if !isFrontier {
+                    next.adjust.highlightRed = Self.clamp500(grade.highlightRed)
+                    next.adjust.highlightGreen = Self.clamp500(grade.highlightGreen)
+                    next.adjust.highlightBlue = Self.clamp500(grade.highlightBlue)
+                    next.adjust.shadowRed = Self.clamp500(grade.shadowRed)
+                    next.adjust.shadowGreen = Self.clamp500(grade.shadowGreen)
+                    next.adjust.shadowBlue = Self.clamp500(grade.shadowBlue)
+                }
 
             case .wbOnly:
                 next.adjust.red = Self.clamp500(grade.red)
@@ -2302,214 +2185,11 @@ extension RollManager {
         }
     }
 
-    private nonisolated static func darkroomRingAroundVariations(
-        around base: Adjust
-    ) -> [AutoGrade.RingAroundCandidate] {
-        var warmer = base
-        warmer.red = clamp500(base.red + 25)
-        warmer.blue = clamp500(base.blue - 25)
-
-        var cooler = base
-        cooler.red = clamp500(base.red - 25)
-        cooler.blue = clamp500(base.blue + 25)
-
-        var brighter = base
-        brighter.brightness = clamp500(base.brightness + 25)
-
-        var darker = base
-        darker.brightness = clamp500(base.brightness - 25)
-
-        var moreContrast = base
-        moreContrast.contrast = clamp500(base.contrast + 25)
-        moreContrast.blacks = clamp500(base.blacks - 15)
-
-        return [
-            AutoGrade.RingAroundCandidate(
-                title: "Base Auto",
-                subtitle: "Solved Auto Grade",
-                adjust: base
-            ),
-            AutoGrade.RingAroundCandidate(
-                title: "Warmer",
-                subtitle: "+25 R / −25 B",
-                adjust: warmer
-            ),
-            AutoGrade.RingAroundCandidate(
-                title: "Cooler",
-                subtitle: "−25 R / +25 B",
-                adjust: cooler
-            ),
-            AutoGrade.RingAroundCandidate(
-                title: "Brighter",
-                subtitle: "+25 Density",
-                adjust: brighter
-            ),
-            AutoGrade.RingAroundCandidate(
-                title: "Darker",
-                subtitle: "−25 Density",
-                adjust: darker
-            ),
-            AutoGrade.RingAroundCandidate(
-                title: "More Contrast",
-                subtitle: "+25 Contrast / −15 Blacks",
-                adjust: moreContrast
-            )
-        ]
-    }
-
-    private nonisolated static func buildStaticRingAroundCandidates(
-        baseAdjust: Adjust,
-        isGrey: Bool
-    ) -> [AutoGrade.RingAroundCandidate] {
-        var out: [AutoGrade.RingAroundCandidate] = [
-            AutoGrade.RingAroundCandidate(
-                title: "Current",
-                subtitle: "Active frame grade",
-                adjust: baseAdjust,
-                isCurrentBaseline: true
-            )
-        ]
-        if isGrey {
-            let neutralStats = AutoGrade.FrameStats(
-                y01: 12, y02: 18, y05: 30, y10: 48, y25: 82, y50: 128,
-                y75: 172, y90: 210, y95: 228, y98: 238, y99: 244,
-                r50: 128, g50: 128, b50: 128, r98: 238, g98: 238, b98: 238,
-                c50: 0, c85: 0, castR: 0, castG: 0, castB: 0, wbConfidence: 0.9,
-                shadowCastR: 0, shadowCastG: 0, shadowCastB: 0, shadowWbConfidence: 0,
-                highlightCastR: 0, highlightCastG: 0, highlightCastB: 0, highlightWbConfidence: 0
-            )
-            for grade in BWGrade.allCases {
-                let v2 = BWZoneSystem.solve(stats: neutralStats, grade: grade)
-                let tone = BWZoneSystem.recommendedTone(for: grade)
-                out.append(AutoGrade.RingAroundCandidate(
-                    title: grade.displayName,
-                    subtitle: "B&W Zone grade",
-                    bwGrade: grade,
-                    adjust: adjustFromResult(v2.result, preserving: baseAdjust, toneOverride: tone, includeShadowToe: false)
-                ))
-            }
-        } else {
-            out.append(contentsOf: darkroomRingAroundVariations(around: baseAdjust))
-        }
-        return out
-    }
-
-    private nonisolated static func buildRingAroundSpecs(
-        baseAdjust: Adjust,
-        image: ImageU8?,
-        postPfdRpd: ImageF32?,
-        stats: AutoGrade.FrameStats?,
-        isGrey: Bool,
-        isSlide: Bool,
-        engineKind: ColorEngineKind,
-        printLut: PrintLutKind,
-        activeMood: AutoGrade.MoodMode,
-        tasteBias: AutoGrade.TasteBias?
-    ) -> [AutoGrade.RingAroundCandidate] {
-        guard let stats else {
-            return buildStaticRingAroundCandidates(
-                baseAdjust: baseAdjust,
-                isGrey: isGrey
-            )
-        }
-        var out: [AutoGrade.RingAroundCandidate] = [
-            AutoGrade.RingAroundCandidate(
-                title: "Current",
-                subtitle: "Active frame grade",
-                adjust: baseAdjust,
-                isCurrentBaseline: true
-            )
-        ]
-
-        if isGrey {
-            let zoneMetrics = image.map { BWZoneMetrics.compute(from: $0) }
-            for grade in BWGrade.allCases {
-                let v2 = BWZoneSystem.solve(
-                    stats: stats,
-                    grade: grade,
-                    moodMode: activeMood,
-                    scope: .all,
-                    tasteBias: tasteBias,
-                    zoneMetrics: zoneMetrics
-                )
-                let tone = BWZoneSystem.recommendedTone(for: grade)
-                out.append(AutoGrade.RingAroundCandidate(
-                    title: grade.displayName,
-                    subtitle: "B&W Zone grade",
-                    bwGrade: grade,
-                    adjust: adjustFromResult(v2.result, preserving: baseAdjust, toneOverride: tone, includeShadowToe: false)
-                ))
-            }
-        } else if isSlide {
-            let v2 = SlideAutoGrade.solve(
-                stats: stats,
-                moodMode: activeMood,
-                scope: .all,
-                tasteBias: tasteBias
-            )
-            let baseSolved = adjustFromResult(v2.result, preserving: baseAdjust, includeShadowToe: false)
-            out.append(contentsOf: darkroomRingAroundVariations(around: baseSolved))
-        } else {
-            let input = AutoGrade.FrameInputV2(index: 0, stats: stats, image: image, postPfdRpd: postPfdRpd)
-            let solved = AutoGrade.solveV2(
-                frames: [input],
-                options: AutoGrade.SolveOptions(
-                    isGrey: false,
-                    moodMode: activeMood,
-                    useClosedLoop: true,
-                    useSessionGraph: false,
-                    filmPhysics: AutoGrade.FilmPhysicsInput(
-                        isGrey: false,
-                        isSlide: false,
-                        engineKind: engineKind,
-                        printLut: printLut
-                    ),
-                    tasteBias: tasteBias
-                )
-            ).results[0]
-            let res = solved?.result ?? AutoGrade.Result()
-            let baseSolved = adjustFromResult(res, preserving: baseAdjust)
-            out.append(contentsOf: darkroomRingAroundVariations(around: baseSolved))
-        }
-
-        return out
-    }
-
     private nonisolated static func median(_ values: [Double]) -> Double {
         guard !values.isEmpty else { return 0.0 }
         let sorted = values.sorted()
         let mid = sorted.count / 2
         return (sorted.count % 2 == 1) ? sorted[mid] : 0.5 * (sorted[mid - 1] + sorted[mid])
-    }
-
-    private nonisolated static func adjustFromResult(
-        _ grade: AutoGrade.Result,
-        preserving base: Adjust,
-        toneOverride: Tone? = nil,
-        includeShadowToe: Bool = true
-    ) -> Adjust {
-        Adjust(
-            red: clamp500(grade.red),
-            green: clamp500(grade.green),
-            blue: clamp500(grade.blue),
-            brightness: clamp500(grade.brightness),
-            contrast: clamp500(grade.contrast),
-            sharpness: base.sharpness,
-            clahe: base.clahe,
-            saturation: clampSat(grade.saturation),
-            tone: toneOverride ?? base.tone,
-            lights: clamp500(grade.lights),
-            darks: clamp500(grade.darks),
-            whites: clamp500(grade.whites),
-            blacks: clamp500(grade.blacks),
-            highlightRed: clamp500(grade.highlightRed),
-            highlightGreen: clamp500(grade.highlightGreen),
-            highlightBlue: clamp500(grade.highlightBlue),
-            shadowRed: clamp500(grade.shadowRed),
-            shadowGreen: clamp500(grade.shadowGreen),
-            shadowBlue: clamp500(grade.shadowBlue),
-            shadowToe: includeShadowToe ? grade.shadowToe : nil
-        )
     }
 
     private nonisolated static func adjustDiffersFromAutoGrade(_ adj: Adjust, base: AutoGrade.Result) -> Bool {
@@ -2536,7 +2216,56 @@ extension RollManager {
         min(max(v, -500), 500)
     }
 
-    private nonisolated static func clampSat(_ v: Int32) -> Int32 {
-        min(max(v, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
+    private nonisolated static func clampSat(_ v: Int32, isFrontier: Bool = false) -> Int32 {
+        let range = isFrontier ? Adjust.frontierSaturationRange : Adjust.saturationRange
+        return min(max(v, range.lowerBound), range.upperBound)
+    }
+
+    private nonisolated static func hasAnyDelta(_ d: AutoGrade.DirectorRollDirective) -> Bool {
+        d.suggestedBWGrade != nil
+            || d.redDelta != 0 || d.greenDelta != 0 || d.blueDelta != 0
+            || d.brightnessDelta != 0 || d.contrastDelta != 0 || d.saturationDelta != 0
+            || d.lightsDelta != 0 || d.darksDelta != 0 || d.whitesDelta != 0 || d.blacksDelta != 0
+            || d.highlightRedDelta != 0 || d.highlightGreenDelta != 0 || d.highlightBlueDelta != 0
+            || d.shadowRedDelta != 0 || d.shadowGreenDelta != 0 || d.shadowBlueDelta != 0
+    }
+
+    private nonisolated static func sanitizeDirectorDirectiveForFrontier(
+        _ directive: AutoGrade.DirectorRollDirective
+    ) -> AutoGrade.DirectorRollDirective {
+        var out = directive
+        out.lightsDelta = 0
+        out.darksDelta = 0
+        out.whitesDelta = 0
+        out.blacksDelta = 0
+        out.highlightRedDelta = 0
+        out.highlightGreenDelta = 0
+        out.highlightBlueDelta = 0
+        out.shadowRedDelta = 0
+        out.shadowGreenDelta = 0
+        out.shadowBlueDelta = 0
+        out.saturationDelta = min(
+            max(out.saturationDelta, Int(Adjust.frontierSaturationRange.lowerBound)),
+            Int(Adjust.frontierSaturationRange.upperBound)
+        )
+        return out
+    }
+
+    private nonisolated static func sanitizeAdjustForFrontier(_ adj: Adjust) -> Adjust {
+        var out = adj
+        out.lights = 0
+        out.darks = 0
+        out.whites = 0
+        out.blacks = 0
+        out.highlightRed = 0
+        out.highlightGreen = 0
+        out.highlightBlue = 0
+        out.shadowRed = 0
+        out.shadowGreen = 0
+        out.shadowBlue = 0
+        out.clahe = 0
+        out.shadowToe = nil
+        out.saturation = clampSat(out.saturation, isFrontier: true)
+        return out
     }
 }

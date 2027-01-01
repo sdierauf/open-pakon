@@ -33,6 +33,8 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
     private let stateLock = NSLock()
     private var _recordedFilmISOs: [UInt32?] = []
     private var _recordedPrintLuts: [PrintLutKind] = []
+    private var _setFrontierSettingsCalls: [FrontierRollSettings] = []
+    private var _releaseKeptCallCount: Int = 0
     public var recordedFilmISOs: [UInt32?] {
         stateLock.lock()
         defer { stateLock.unlock() }
@@ -42,6 +44,16 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
         stateLock.lock()
         defer { stateLock.unlock() }
         return _recordedPrintLuts
+    }
+    public var setFrontierSettingsCalls: [FrontierRollSettings] {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _setFrontierSettingsCalls
+    }
+    public var releaseKeptCallCount: Int {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return _releaseKeptCallCount
     }
 
     public init(imagesByIndex: [Int: ImageU8] = [:], hasIR: Bool = false, gate: (@Sendable (Int) -> Void)? = nil) {
@@ -59,6 +71,18 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
     public func setPrintLut(_ lut: PrintLutKind) {
         stateLock.lock()
         _recordedPrintLuts.append(lut)
+        stateLock.unlock()
+    }
+
+    public func setFrontierSettings(_ settings: FrontierRollSettings) {
+        stateLock.lock()
+        _setFrontierSettingsCalls.append(settings)
+        stateLock.unlock()
+    }
+
+    public func releaseKept() {
+        stateLock.lock()
+        _releaseKeptCallCount += 1
         stateLock.unlock()
     }
 

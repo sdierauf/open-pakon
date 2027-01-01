@@ -303,6 +303,7 @@ struct PrintLutTests {
         #expect(kodakAdjAgain.data == kodakAdj.data, "Switching back to .kodak must reproduce bit-identical preview")
 
         // 2. Live vs Cold export parity when req.printLut (.modern) differs from live previewer's active LUT (.kodak)
+        let fixedDate = Date(timeIntervalSince1970: 1_700_000_000)
         let liveOutDir = dir.appendingPathComponent("export-live-modern")
         let coldOutDir = dir.appendingPathComponent("export-cold-modern")
         let reqLive = ExportRequest(
@@ -316,7 +317,8 @@ struct PrintLutTests {
             dmin: meta.dmin,
             formats: [.tiff],
             useICE: false,
-            baseK: 1
+            baseK: 1,
+            baseCaptureDate: fixedDate
         )
         let reqCold = ExportRequest(
             ribbonURL: ribURL,
@@ -329,7 +331,8 @@ struct PrintLutTests {
             dmin: meta.dmin,
             formats: [.tiff],
             useICE: false,
-            baseK: 1
+            baseK: 1,
+            baseCaptureDate: fixedDate
         )
 
         let liveFiles = try RollEngine.exportFrames(env: env, req: reqLive, previewer: prev)
@@ -360,7 +363,8 @@ struct PrintLutTests {
             dmin: meta.dmin,
             formats: [.tiff],
             useICE: false,
-            baseK: 1
+            baseK: 1,
+            baseCaptureDate: fixedDate
         )
         let reqColdToned = ExportRequest(
             ribbonURL: ribURL,
@@ -373,7 +377,8 @@ struct PrintLutTests {
             dmin: meta.dmin,
             formats: [.tiff],
             useICE: false,
-            baseK: 1
+            baseK: 1,
+            baseCaptureDate: fixedDate
         )
         let liveTonedFiles = try RollEngine.exportFrames(env: env, req: reqLiveToned, previewer: prev)
         let coldTonedFiles = try RollEngine.exportFrames(env: env, req: reqColdToned, previewer: nil)
@@ -407,7 +412,8 @@ struct PrintLutTests {
             dmin: meta.dmin,
             formats: [.tiff],
             useICE: false,
-            baseK: 1
+            baseK: 1,
+            baseCaptureDate: fixedDate
         )
         let reqPsi24BwCold = ExportRequest(
             ribbonURL: ribURL,
@@ -420,7 +426,8 @@ struct PrintLutTests {
             dmin: meta.dmin,
             formats: [.tiff],
             useICE: false,
-            baseK: 1
+            baseK: 1,
+            baseCaptureDate: fixedDate
         )
         let bwLiveFiles = try RollEngine.exportFrames(env: env, req: reqPsi24BwLive, previewer: prevPsi24Bw)
         let bwColdFiles = try RollEngine.exportFrames(env: env, req: reqPsi24BwCold, previewer: nil)

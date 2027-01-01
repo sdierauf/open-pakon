@@ -34,7 +34,7 @@ install: build
 	@cp -R "$(APP)" /Applications/Pakon.app
 	@echo "Installed /Applications/Pakon.app"
 
-## Run Swift test suite (all 8 targets, debug)
+## Run Swift test suite (all 9 targets, debug)
 test:
 	@swift test --disable-xctest --enable-swift-testing
 
@@ -65,9 +65,9 @@ help:
 	@echo "  make debug         Build unoptimized debug dist/macos/Pakon.app (for agents / debugging)"
 	@echo "  make run           Build and launch Pakon.app"
 	@echo "  make install       Build and copy Pakon.app to /Applications"
-	@echo "  make test          Run all 8 Swift test targets (debug)"
+	@echo "  make test          Run all 9 Swift test targets (debug)"
 	@echo "  make test-unit     Run fast headless unit tests (skips UI & E2E)"
 	@echo "  make test-ui       Run offscreen UI & shortcut contract tests"
 	@echo "  make test-e2e      Run headless virtual-scanner E2E tests"
-	@echo "  make test-release  Run all 8 Swift test targets (release)"
+	@echo "  make test-release  Run all 9 Swift test targets (release)"
 	@echo "  make clean         Remove build output and caches"

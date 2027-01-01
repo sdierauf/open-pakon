@@ -1,0 +1,67 @@
+import Foundation
+
+public enum FrontierBanding {
+    public static let chainChunk: Int = 1 << 16
+    public static let tailChunk: Int = 1 << 15
+    public static let bandHalo: Int = 16
+
+    /// Splits `[0, n)` into `[a, b)` bands matching `par.run_chunks`.
+    public static func bands(n: Int, chunk: Int, workers: Int) -> [(Int, Int)] {
+        if chunk <= 0 || n <= chunk || workers <= 1 {
+            return [(0, n)]
+        }
+        var result = [(Int, Int)]()
+        result.reserveCapacity((n + chunk - 1) / chunk)
+        var a = 0
+        while a < n {
+            result.append((a, min(a + chunk, n)))
+            a += chunk
+        }
+        return result
+    }
+
+    /// Evaluates `body` over each band on up to `workers` threads, returning results in band order.
+    public static func parMap<T>(
+        bands bs: [(Int, Int)],
+        workers: Int,
+        body: (Int, Int) throws -> T
+    ) throws -> [T] {
+        if bs.count <= 1 || workers <= 1 {
+            return try bs.map { try body($0.0, $0.1) }
+        }
+        let nt = min(workers, bs.count)
+        let lock = NSLock()
+        var collected = [Result<T, Error>?](repeating: nil, count: bs.count)
+
+        withoutActuallyEscaping(body) { escapingBody in
+            DispatchQueue.concurrentPerform(iterations: nt) { t in
+                var local: [(Int, Result<T, Error>)] = []
+                var i = t
+                while i < bs.count {
+                    let (a, b) = bs[i]
+                    do {
+                        local.append((i, .success(try escapingBody(a, b))))
+                    } catch {
+                        local.append((i, .failure(error)))
+                    }
+                    i += nt
+                }
+                lock.lock()
+                for (idx, res) in local {
+                    collected[idx] = res
+                }
+                lock.unlock()
+            }
+        }
+
+        var out = [T]()
+        out.reserveCapacity(bs.count)
+        for item in collected {
+            guard let item else {
+                throw FrontierError.runtimeError("parMap: worker missing band result")
+            }
+            out.append(try item.get())
+        }
+        return out
+    }
+}

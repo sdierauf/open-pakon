@@ -34,6 +34,8 @@ public struct RollMeta: Codable, Equatable {
     public var engines: [EngineInfo]
     public var baseK: Int
     public var preview: URL
+    public var leader: [Double]?
+    public var dutyRatio: [Double]?
 
     public init(
         ribbon: URL,
@@ -54,7 +56,9 @@ public struct RollMeta: Codable, Equatable {
         dx: FilmInfo? = nil,
         engines: [EngineInfo] = [],
         baseK: Int = 1,
-        preview: URL
+        preview: URL,
+        leader: [Double]? = nil,
+        dutyRatio: [Double]? = nil
     ) {
         self.ribbon = ribbon
         self.irRibbon = irRibbon
@@ -75,6 +79,8 @@ public struct RollMeta: Codable, Equatable {
         self.engines = engines
         self.baseK = baseK
         self.preview = preview
+        self.leader = leader
+        self.dutyRatio = dutyRatio
     }
 }
 
@@ -159,14 +165,24 @@ public struct FrameCrop: Codable, Equatable, Sendable {
     public var c1: Int
     public var orient: Orient
     public var adj: Adjust?
+    public var rollFrameIndex: Int?
 
-    public init(r0: Int, c0: Int, r1: Int, c1: Int, orient: Orient = Orient(), adj: Adjust? = nil) {
+    public init(
+        r0: Int,
+        c0: Int,
+        r1: Int,
+        c1: Int,
+        orient: Orient = Orient(),
+        adj: Adjust? = nil,
+        rollFrameIndex: Int? = nil
+    ) {
         self.r0 = r0
         self.c0 = c0
         self.r1 = r1
         self.c1 = c1
         self.orient = orient
         self.adj = adj
+        self.rollFrameIndex = rollFrameIndex
     }
 }
 
@@ -193,6 +209,10 @@ public struct ExportRequest {
     public var dxFilmOverride: FilmInfo?
     public var contactHeader: ContactSheetHeader?
     public var baseCaptureDate: Date?
+    public var leader: [Double]?
+    public var dutyRatio: [Double]?
+    public var allRollBoxes: [[Int]]?
+    public var frontierSettings: FrontierRollSettings
 
     public init(
         ribbonURL: URL,
@@ -216,7 +236,11 @@ public struct ExportRequest {
         jpegQuality: Int = 92,
         dxFilmOverride: FilmInfo? = nil,
         contactHeader: ContactSheetHeader? = nil,
-        baseCaptureDate: Date? = nil
+        baseCaptureDate: Date? = nil,
+        leader: [Double]? = nil,
+        dutyRatio: [Double]? = nil,
+        allRollBoxes: [[Int]]? = nil,
+        frontierSettings: FrontierRollSettings = FrontierRollSettings()
     ) {
         self.ribbonURL = ribbonURL
         self.irRibbonURL = irRibbonURL
@@ -240,6 +264,10 @@ public struct ExportRequest {
         self.dxFilmOverride = dxFilmOverride
         self.contactHeader = contactHeader
         self.baseCaptureDate = baseCaptureDate
+        self.leader = leader
+        self.dutyRatio = dutyRatio
+        self.allRollBoxes = allRollBoxes
+        self.frontierSettings = frontierSettings
     }
 }
 

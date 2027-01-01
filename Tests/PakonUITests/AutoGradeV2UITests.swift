@@ -128,26 +128,6 @@ struct AutoGradeV2UITests {
         roll.toggleAnchorFrame(0)
         #expect(!roll.autoGrade.anchorFrames.contains(0))
 
-        // Ring-Around sheet lifecycle + applying candidate
-        #expect(!roll.autoGrade.showRingAroundSheet)
-        roll.openRingAroundSheet(for: 0)
-        #expect(roll.autoGrade.showRingAroundSheet)
-        let candidate = AutoGrade.RingAroundCandidate(
-            title: "ECN-2 Soft",
-            subtitle: "Balanced teal shadows",
-            adjust: Adjust(brightness: 20, sharpness: FrameEdit.defaultSharpness, whites: 15, blacks: -10),
-            isCurrentBaseline: false
-        )
-        roll.applyRingAroundCandidate(candidate, applyToSelection: false)
-        #expect(!roll.autoGrade.showRingAroundSheet)
-        #expect(roll.frameEdits[0].adjust.brightness == 20)
-        #expect(roll.frameEdits[0].adjust.whites == 15)
-        #expect(roll.frameEdits[0].adjust.blacks == -10)
-
-        roll.openRingAroundSheet(for: 0)
-        roll.dismissRingAroundSheet()
-        #expect(!roll.autoGrade.showRingAroundSheet)
-
         // Lab Director bar toggle + prompt submission
         #expect(!roll.autoGrade.labDirectorBarVisible)
         roll.toggleLabDirectorBar()
@@ -201,7 +181,7 @@ struct AutoGradeV2UITests {
         #expect(emptyDiag.skinProtected == false)
     }
 
-    @Test("Offscreen renders AutoGradeControlsView, RingAround, LabDirector, and Settings under light and dark themes")
+    @Test("Offscreen renders AutoGradeControlsView, LabDirector, and Settings under light and dark themes")
     func offscreenRenderAcrossLightAndDarkThemes() throws {
         let (root, app) = try makeTempApp()
         defer {
@@ -222,23 +202,6 @@ struct AutoGradeV2UITests {
             rationale: ["Warmth +8", "Darks +10", "Skin protected"],
             usedAppleIntelligence: true
         )
-        roll.autoGrade.ringAroundCandidates = [
-            AutoGrade.RingAroundCandidate(
-                title: "Current Baseline",
-                subtitle: "Active frame edit",
-                adjust: Adjust(sharpness: FrameEdit.defaultSharpness),
-                image: nil,
-                isCurrentBaseline: true
-            ),
-            AutoGrade.RingAroundCandidate(
-                title: "ECN-2 Cinema",
-                subtitle: "Soft highlight shoulder",
-                bwGrade: .highKey,
-                adjust: Adjust(brightness: 15, contrast: -10, sharpness: FrameEdit.defaultSharpness),
-                image: nil,
-                isCurrentBaseline: false
-            )
-        ]
         roll.autoGrade.learnedTasteSummary = AutoGrade.TasteProfileSummary(
             totalSamples: 12,
             stockCount: 1,
@@ -272,14 +235,6 @@ struct AutoGradeV2UITests {
                 appearance: appearance
             )
             #expect(controls.width > 0 && controls.height > 0)
-
-            let ring = try renderOffscreen(
-                RingAroundSheetView(roll: roll, frameIndex: 0)
-                    .environment(\.brutalPalette, palette),
-                size: CGSize(width: 820, height: 560),
-                appearance: appearance
-            )
-            #expect(ring.width > 0 && ring.height > 0)
 
             let director = try renderOffscreen(
                 LabDirectorBarView(roll: roll)

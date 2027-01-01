@@ -6,7 +6,6 @@ import PakonImage
 import PakonUITheme
 
 public enum AutoGradeUIHelpers {
-    public static let ringAroundShortcutLabel = AppShortcuts.ringAround
     public static let labDirectorShortcutLabel = AppShortcuts.labDirector
     public static let autoGradeShortcutLabel = AppShortcuts.autoGrade
     public static let autoOrientShortcutLabel = AppShortcuts.autoOrient
@@ -120,14 +119,6 @@ public struct AutoGradeControlsView: View {
                 ZStack(alignment: .topTrailing) {
                     Menu {
                         Button {
-                            roll.openRingAroundSheet(for: activeFrameIndex)
-                            onFocusCanvas()
-                        } label: {
-                            Text("Ring-Around… (\(AutoGradeUIHelpers.ringAroundShortcutLabel))")
-                        }
-                        .disabled(!hasActiveFrame || roll.isBusy)
-
-                        Button {
                             roll.toggleLabDirectorBar()
                             onFocusCanvas()
                         } label: {
@@ -215,7 +206,7 @@ public struct AutoGradeControlsView: View {
                     }
                 }
                 .fixedSize()
-                .help("More Auto Grade tools (Ring-Around, Lab Director, Auto-Orient, Anchor)")
+                .help("More Auto Grade tools (Lab Director, Auto-Orient, Anchor)")
             }
 
             // Compact active-mode chip only when a non-default B&W Paper Grade is active

@@ -75,7 +75,8 @@ public enum AdjustShortcut {
         _ key: String,
         to edit: inout FrameEdit,
         colorZone: ColorBalanceZone = .global,
-        step: AdjustNudgeStep? = nil
+        step: AdjustNudgeStep? = nil,
+        engine: ColorEngineKind = .psi3
     ) -> Bool {
         let resolvedStep: AdjustNudgeStep = {
             if let step { return step }
@@ -85,7 +86,7 @@ public enum AdjustShortcut {
             return .normal
         }()
         if let fd = fieldDelta(for: key, colorZone: colorZone, step: resolvedStep) {
-            AdjustFieldOps.nudge(fd.field, by: fd.delta, in: &edit)
+            AdjustFieldOps.nudge(fd.field, by: fd.delta, in: &edit, engine: engine)
             return true
         }
         switch key.lowercased() {
@@ -241,7 +242,9 @@ public struct AdjustView: View {
             "\(roll.effectivePreviewICE)",
             "\(roll.engine.rawValue)",
             "\(roll.printLut.rawValue)",
-            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.whites),\(edit.adjust.blacks),\(edit.adjust.contrast),\(edit.adjust.clahe),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.tone.rawValue)",
+            "\(roll.frontierSettings.faceDetector)",
+            "\(roll.frontierSettings.underOver.rawValue)",
+            "\(edit.adjust.red),\(edit.adjust.green),\(edit.adjust.blue),\(edit.adjust.highlightRed),\(edit.adjust.highlightGreen),\(edit.adjust.highlightBlue),\(edit.adjust.shadowRed),\(edit.adjust.shadowGreen),\(edit.adjust.shadowBlue),\(edit.adjust.brightness),\(edit.adjust.lights),\(edit.adjust.darks),\(edit.adjust.whites),\(edit.adjust.blacks),\(edit.adjust.contrast),\(edit.adjust.clahe),\(edit.adjust.saturation),\(edit.adjust.sharpness),\(edit.adjust.frontierHighlights),\(edit.adjust.frontierShadows),\(edit.adjust.tone.rawValue)",
             "\(edit.orient.rotate),\(edit.orient.flipH),\(edit.orient.flipV)"
         ].joined(separator: "|")
     }
@@ -334,14 +337,6 @@ public struct AdjustView: View {
             .focusable()
             .focused($canvasFocused)
             .focusEffectDisabled()
-            .sheet(isPresented: $autoGrade.showRingAroundSheet, onDismiss: {
-                roll.dismissRingAroundSheet()
-                canvasFocused = true
-            }) {
-                RingAroundSheetView(roll: roll, frameIndex: activeFrameIndex)
-                    .environment(\.brutalPalette, palette)
-                    .preferredColorScheme(palette.isDark ? .dark : .light)
-            }
             .onChange(of: autoGrade.labDirectorBarVisible) { _, visible in
                 if !visible {
                     canvasFocused = true
@@ -462,7 +457,7 @@ public struct AdjustView: View {
     ) -> NSEvent? {
         guard app.space == .adjust else { return event }
         guard NSApp.modalWindow == nil, NSApp.keyWindow?.isMainWindow == true else { return event }
-        guard !app.showShortcutsSheet, !autoGrade.showRingAroundSheet else { return event }
+        guard !app.showShortcutsSheet else { return event }
         if NSApp.keyWindow?.firstResponder is NSTextView {
             return event
         }
@@ -491,6 +486,10 @@ public struct AdjustView: View {
             }
             return event
         case 48: // Tab / Shift+Tab -> Cycle Color Balance zone
+            if roll.engine == .frontier {
+                local.colorZone = .global
+                return nil
+            }
             if mods.isEmpty {
                 local.colorZone = local.colorZone.next
                 return nil
@@ -548,7 +547,8 @@ public struct AdjustView: View {
         // Bare = normal (±2.5 / ±1), ⇧ = coarse (±5.0 / ±2), ⌥ = fine (±0.5 / ±1)
         if mods.isSubset(of: [.shift, .option]) {
             let step: AdjustNudgeStep = mods.contains(.option) ? .fine : (mods.contains(.shift) ? .coarse : .normal)
-            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: local.colorZone, step: step) {
+            let activeZone = roll.engine == .frontier ? .global : local.colorZone
+            if let fd = AdjustShortcut.fieldDelta(for: ch, colorZone: activeZone, step: step) {
                 guard !roll.selectedFrameIndices.isEmpty else { return event }
                 roll.nudgeSelectedFrames(field: fd.field, delta: fd.delta)
                 return nil
@@ -592,9 +592,10 @@ public struct AdjustView: View {
             return nil
         case "[", "]", "m", "v":
             guard !roll.selectedFrameIndices.isEmpty else { return event }
-            let activeZone = local.colorZone
+            let activeZone = roll.engine == .frontier ? .global : local.colorZone
+            let activeEngine = roll.engine
             roll.applyEditToSelection { edit in
-                _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone)
+                _ = AdjustShortcut.applyKey(ch, to: &edit, colorZone: activeZone, engine: activeEngine)
             }
             return nil
         default:
@@ -843,7 +844,10 @@ private struct AdjustObserversModifier: ViewModifier {
                     roll.ensureOriginalPreviewsLoaded()
                 }
             }
-            .onChange(of: roll.engine) { _, _ in
+            .onChange(of: roll.engine) { _, newEngine in
+                if newEngine == .frontier && local.colorZone != .global {
+                    local.colorZone = .global
+                }
                 roll.ensurePreviewerReady()
             }
             .onChange(of: local.toolMode) { _, mode in

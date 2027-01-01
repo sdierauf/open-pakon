@@ -232,7 +232,6 @@ private struct PakonCommands: Commands {
     private var canUndo: Bool { menuState.canUndo }
     private var canRedo: Bool { menuState.canRedo }
     private var canAutoGrade: Bool { menuState.canAutoGrade }
-    private var canOpenRingAround: Bool { menuState.canOpenRingAround }
     private var canToggleLabDirector: Bool { menuState.canToggleLabDirector }
     private var canAutoOrient: Bool { menuState.canAutoOrient }
     private var canResetSelection: Bool { menuState.canResetSelection }
@@ -364,15 +363,6 @@ private struct PakonCommands: Commands {
             .keyboardShortcut("a", modifiers: [.command, .shift])
             .disabled(!canAutoGrade)
 
-            Button("Ring-Around…") {
-                guard !(NSApp.keyWindow?.firstResponder is NSTextView) else { return }
-                if app.space == .adjust && !roll.boxes.isEmpty && !autoGrade.showRingAroundSheet {
-                    roll.openRingAroundSheet(for: roll.primarySelectedFrameIndex)
-                }
-            }
-            .keyboardShortcut("r", modifiers: [.command, .shift])
-            .disabled(!canOpenRingAround)
-
             Button(menu.labDirectorBarVisible ? "Hide Lab Director" : "Show Lab Director") {
                 if app.space == .adjust {
                     roll.toggleLabDirectorBar()
@@ -436,7 +426,6 @@ private struct PakonCommands: Commands {
 
         CommandGroup(replacing: .help) {
             Button("Keyboard Shortcuts…") {
-                guard !autoGrade.showRingAroundSheet else { return }
                 app.showShortcutsSheet.toggle()
             }
             .keyboardShortcut("/", modifiers: .command)

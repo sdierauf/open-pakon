@@ -17,7 +17,6 @@ public struct CommandMenuState: Equatable, Sendable {
     public let hasFrameEdits: Bool
     public let hasSelectedEditsToReset: Bool
     public let hasCopiedGrade: Bool
-    public let showRingAroundSheet: Bool
     public let hasOpenedRoll: Bool
 
     public init(
@@ -34,7 +33,6 @@ public struct CommandMenuState: Equatable, Sendable {
         hasFrameEdits: Bool,
         hasSelectedEditsToReset: Bool = false,
         hasCopiedGrade: Bool,
-        showRingAroundSheet: Bool = false,
         hasOpenedRoll: Bool = false
     ) {
         self.space = space
@@ -50,7 +48,6 @@ public struct CommandMenuState: Equatable, Sendable {
         self.hasFrameEdits = hasFrameEdits
         self.hasSelectedEditsToReset = hasSelectedEditsToReset
         self.hasCopiedGrade = hasCopiedGrade
-        self.showRingAroundSheet = showRingAroundSheet
         self.hasOpenedRoll = hasOpenedRoll
     }
 
@@ -74,10 +71,6 @@ public struct CommandMenuState: Equatable, Sendable {
 
     public var canAutoGrade: Bool {
         !isEditingText && space == .adjust && canAutoGradeRoll && hasSelectedFrames
-    }
-
-    public var canOpenRingAround: Bool {
-        !isEditingText && !showRingAroundSheet && space == .adjust && hasBoxes && !isBusy
     }
 
     public var canToggleLabDirector: Bool {
@@ -128,7 +121,6 @@ public final class CommandMenuStore: ObservableObject {
     @Published public var hasSelectedEditsToReset: Bool = false
     @Published public var hasCopiedGrade: Bool = false
     @Published public var isEditingText: Bool = false
-    @Published public var showRingAroundSheet: Bool = false
     @Published public var hasOpenedRoll: Bool = false
     @Published public var labDirectorBarVisible: Bool = false
     @Published public var canAccessAdjust: Bool = false
@@ -155,7 +147,6 @@ public final class CommandMenuStore: ObservableObject {
             hasFrameEdits: hasFrameEdits,
             hasSelectedEditsToReset: hasSelectedEditsToReset,
             hasCopiedGrade: hasCopiedGrade,
-            showRingAroundSheet: showRingAroundSheet,
             hasOpenedRoll: hasOpenedRoll
         )
     }

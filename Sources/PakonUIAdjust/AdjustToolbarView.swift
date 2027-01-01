@@ -203,7 +203,6 @@ extension AdjustView {
                     }
                     KeyHintChip(AppShortcuts.cycleColorZone, "Zone")
                     KeyHintChip(AppShortcuts.autoGrade, "Auto")
-                    KeyHintChip(AppShortcuts.ringAround, "Ring")
                     KeyHintChip(AppShortcuts.labDirector, "Lab")
                     KeyHintChip(AppShortcuts.clipOverlay, "Clip")
                     KeyHintChip(AppShortcuts.loupe, "100%")
@@ -221,7 +220,6 @@ extension AdjustView {
                     }
                     KeyHintChip(AppShortcuts.cycleColorZone, "Zone")
                     KeyHintChip(AppShortcuts.autoGrade, "Auto")
-                    KeyHintChip(AppShortcuts.ringAround, "Ring")
                     KeyHintChip(AppShortcuts.labDirector, "Lab")
                     KeyHintChip(AppShortcuts.skipFrame, "Skip")
                     KeyHintChip(AppShortcuts.shortcutsSheetQuick, "Keys")

@@ -7,6 +7,8 @@ public protocol RollPreviewing: AnyObject, Sendable {
     var hasIR: Bool { get }
     func setFilmISO(_ iso: UInt32?)
     func setPrintLut(_ lut: PrintLutKind)
+    func setFrontierSettings(_ settings: FrontierRollSettings)
+    func releaseKept()
     func frameImageU8(
         index: Int,
         size: String,
@@ -33,6 +35,8 @@ public protocol RollPreviewing: AnyObject, Sendable {
 public extension RollPreviewing {
     func setFilmISO(_ iso: UInt32?) {}
     func setPrintLut(_ lut: PrintLutKind) {}
+    func setFrontierSettings(_ settings: FrontierRollSettings) {}
+    func releaseKept() {}
 
     func framePostPfdRpd(
         index: Int,

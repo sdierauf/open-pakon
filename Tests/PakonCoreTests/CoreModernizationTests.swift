@@ -33,7 +33,6 @@ struct CoreModernizationTests {
         #expect(editing.canUndo)
         #expect(editing.canRedo)
         #expect(!editing.canAutoGrade)
-        #expect(!editing.canOpenRingAround)
         #expect(!editing.canAutoOrient)
         #expect(!editing.canResetSelection)
         #expect(!editing.canCopyGrade)
@@ -60,7 +59,6 @@ struct CoreModernizationTests {
         #expect(adjustReady.canUndo)
         #expect(!adjustReady.canRedo)
         #expect(adjustReady.canAutoGrade)
-        #expect(adjustReady.canOpenRingAround)
         #expect(adjustReady.canAutoOrient)
         #expect(adjustReady.canResetSelection)
         #expect(adjustReady.canCopyGrade)
@@ -505,12 +503,10 @@ struct CoreModernizationTests {
         app.dismissCompletedScanNotice()
         #expect(app.completedScanNotice == nil)
 
-        // 3. CommandMenuStore guards Ring-Around while open & keeps Undo enabled while editing text
+        // 3. CommandMenuStore keeps Undo/Redo enabled while editing text
         app.commandMenu.space = .adjust
         app.commandMenu.hasBoxes = true
         app.commandMenu.isBusy = false
-        app.commandMenu.showRingAroundSheet = true
-        #expect(!app.commandMenu.state().canOpenRingAround)
         app.commandMenu.isEditingText = true
         #expect(app.commandMenu.state().canUndo)
         #expect(app.commandMenu.state().canRedo)
@@ -3291,7 +3287,7 @@ struct CoreModernizationTests {
     }
 
     @MainActor
-    @Test("setPrintLut cancels in-flight Lab Director, clears Ring-Around/Tap-to-Balance flags, and cancels active visuals")
+    @Test("setPrintLut cancels in-flight Lab Director, clears Tap-to-Balance flags, and cancels active visuals")
     func setPrintLutCancelsInFlightWorkCleanly() async throws {
         let (root, paths) = try makeTempPaths(prefix: "pakon-printlut-cancel")
         defer { try? FileManager.default.removeItem(at: root) }
@@ -3328,14 +3324,9 @@ struct CoreModernizationTests {
         roll.primarySelectedFrameIndex = 0
         roll.previewer = FakeRollPreviewer()
 
-        // Simulate active Tap-to-Balance & Ring-Around UI state plus an in-flight Lab Director batch
+        // Simulate active Tap-to-Balance UI state plus an in-flight Lab Director batch
         roll.autoGrade.isSegmentingTapTarget = true
         roll.autoGrade.tapBalanceOverlayText = "Segmenting neutral region…"
-        roll.autoGrade.showRingAroundSheet = true
-        roll.autoGrade.isGeneratingRingAround = true
-        roll.autoGrade.ringAroundCandidates = [
-            AutoGrade.RingAroundCandidate(title: "Warm", subtitle: "+5", adjust: Adjust(), image: beforeImg)
-        ]
 
         roll.submitLabDirectorPrompt("fix cast")
         let entered = await Task.detached { gate.waitUntilEntered(timeout: 3.0) }.value
@@ -3353,9 +3344,6 @@ struct CoreModernizationTests {
         #expect(!roll.autoGrade.isRunningLabDirector)
         #expect(!roll.autoGrade.isSegmentingTapTarget)
         #expect(roll.autoGrade.tapBalanceOverlayText == nil)
-        #expect(!roll.autoGrade.showRingAroundSheet)
-        #expect(!roll.autoGrade.isGeneratingRingAround)
-        #expect(roll.autoGrade.ringAroundCandidates.isEmpty)
 
         // Release blocked Lab Director worker and confirm it does NOT write stale edits or resurrect compare state
         gate.release()

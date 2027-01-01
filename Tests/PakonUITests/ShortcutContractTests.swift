@@ -107,7 +107,6 @@ struct ShortcutContractTests {
     @Test("UI shortcut labels and PakonCommands match unified AppShortcuts contract with zero bare Option-letter traps")
     func uiShortcutLabels() throws {
         #expect(AutoGradeUIHelpers.autoGradeShortcutLabel == "⇧⌘A")
-        #expect(AutoGradeUIHelpers.ringAroundShortcutLabel == "⇧⌘R")
         #expect(AutoGradeUIHelpers.labDirectorShortcutLabel == "⌘L")
         #expect(AutoGradeUIHelpers.autoOrientShortcutLabel == "⌥⌘O")
         #expect(AutoGradeUIHelpers.debugLogShortcutLabel == "⌥⌘L")
@@ -116,7 +115,6 @@ struct ShortcutContractTests {
 
         let pakonAppSrc = try String(contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonApp/PakonApp.swift"), encoding: .utf8)
         #expect(pakonAppSrc.contains("keyboardShortcut(\"a\", modifiers: [.command, .shift])"))
-        #expect(pakonAppSrc.contains("keyboardShortcut(\"r\", modifiers: [.command, .shift])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"l\", modifiers: .command)"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"o\", modifiers: [.command, .option])"))
         #expect(pakonAppSrc.contains("keyboardShortcut(\"c\", modifiers: [.command, .shift])"))

@@ -56,7 +56,7 @@ extension AutoGrade {
         let effectiveSlide = options.isSlide || physics.emulsionClass == .reversalSlide
         let engineKind = options.filmPhysics?.engineKind ?? .psi3premium
         let printLut = options.filmPhysics?.printLut ?? .kodak
-        let usesModernRpd = (!effectiveGrey && !effectiveSlide && engineKind != .psi24 && printLut == .modern)
+        let usesModernRpd = (!effectiveGrey && !effectiveSlide && engineKind.usesRpdTable && printLut == .modern)
         let ccBaseTable: Table3D? = usesModernRpd
             ? (try? ResourceTableCache.shared.rpdTable(for: engineKind, printLut: .kodak))
             : nil
@@ -101,7 +101,8 @@ extension AutoGrade {
 
         let engineKind = options.filmPhysics?.engineKind ?? .psi3premium
         let printLut = options.filmPhysics?.printLut ?? .kodak
-        let usesModernRpd = (!effectiveGrey && !effectiveSlide && engineKind != .psi24 && printLut == .modern)
+        let isFrontier = (engineKind == .frontier && !effectiveGrey && !effectiveSlide)
+        let usesModernRpd = (!effectiveGrey && !effectiveSlide && engineKind.usesRpdTable && printLut == .modern)
         // Soft-shoulder Modern LUT safely holds a cleaner luminous white point (239) and airy
         // midtone density (142) without blowing out backlit sun flares or hitting Kodak's hard clip wall.
         let p = usesModernRpd
@@ -110,9 +111,9 @@ extension AutoGrade {
                 highlightRolloff: 10.0, whitePoint: 239.0, warmth: 8.0 / 14.0, chroma: 0.190, skinWarmth: 0.10
             )
             : defaultProfile
-        // PSI 2.4 C-41 renders through CMM + EBP (framePostPfdRpd is nil), so only load an RPD table
-        // for PSI 3 / PSI 3 Premium color-negative rolls.
-        let activeRpdTable: Table3D? = (!effectiveGrey && !effectiveSlide && engineKind != .psi24)
+        // PSI 2.4 C-41 renders through CMM + EBP (framePostPfdRpd is nil), and Frontier renders through
+        // Fuji's own FDIA tables, so only load an RPD table for PSI 3 / PSI 3 Premium color-negative rolls.
+        let activeRpdTable: Table3D? = (!effectiveGrey && !effectiveSlide && engineKind.usesRpdTable)
             ? (try? ResourceTableCache.shared.rpdTable(for: engineKind, printLut: printLut))
             : nil
         let activeRpdClipKnee: Float = activeRpdTable.map(PrintLutBuilder.rpdClipKnee(for:)) ?? 2300.0
@@ -228,6 +229,25 @@ extension AutoGrade {
                 warmStart.brightness = snapTo5(Double(warmStart.brightness) + bwMod.brightnessOffset, range: -200...240)
                 warmStart.whites = snapTo5(Double(warmStart.whites) + bwMod.whitesOffset, deadzone: 6.0, range: -200...180)
                 warmStart.blacks = snapTo5(Double(warmStart.blacks) + bwMod.blacksOffset, deadzone: 6.0, range: -200...160)
+            } else if isFrontier {
+                (warmStart.red, warmStart.green, warmStart.blue) = AutoGrade.zeroSumQuantize(
+                    Double(bal.wbRGB.0) / 0.52,
+                    Double(bal.wbRGB.1) / 0.52,
+                    Double(bal.wbRGB.2) / 0.52,
+                    limit: 420,
+                    step: 5
+                )
+                warmStart.brightness = snapTo5((Double(warmStart.brightness) + sessionBias) / 0.52, range: -250...300)
+                warmStart.lights = 0
+                warmStart.darks = 0
+                warmStart.whites = 0
+                warmStart.blacks = 0
+                warmStart.highlightRed = 0
+                warmStart.highlightGreen = 0
+                warmStart.highlightBlue = 0
+                warmStart.shadowRed = 0
+                warmStart.shadowGreen = 0
+                warmStart.shadowBlue = 0
             } else {
                 (warmStart.red, warmStart.green, warmStart.blue) = bal.wbRGB
                 (warmStart.highlightRed, warmStart.highlightGreen, warmStart.highlightBlue) = bal.hiRGB
@@ -251,7 +271,9 @@ extension AutoGrade {
                     whtL = min(max(whtL + Float(bwMod.whiteOffset / 255.0), 0.78), 0.985)
                     blkL = min(max(blkL + Float(bwMod.blackOffset / 255.0), 0.012), 0.25)
                 }
-                var targetGlobalAB = bal.targetGlobalAB, targetHiAB = bal.targetHiAB, targetShAB = bal.targetShAB
+                var targetGlobalAB = bal.targetGlobalAB
+                var targetHiAB: SIMD2<Float> = isFrontier ? .zero : bal.targetHiAB
+                var targetShAB: SIMD2<Float> = isFrontier ? .zero : bal.targetShAB
                 var flavorContrastRange: ClosedRange<Int32> = effectiveGrey ? -60...240 : -60...110
                 var preferredContrast: Int32? = effectiveGrey ? nil : p.midtoneContrast
                 let isTrueFog = s.c85 < 0.14 && s.brightNeutralFrac >= 0.20
@@ -268,14 +290,22 @@ extension AutoGrade {
                     let rawPref = s.c85 > 0.34 ? min(1, styleSat) : (s.c85 > 0.24 ? min(2, styleSat) : styleSat)
                     prefSat = min(max(rawPref + Int32(framePhysics.saturationPriorOffset.rounded()), minSat), maxSat)
                 }
+                if isFrontier {
+                    let satRange = Adjust.frontierSaturationRange
+                    prefSat = min(max(prefSat, satRange.lowerBound), satRange.upperBound)
+                    minSat = min(max(minSat, satRange.lowerBound), satRange.upperBound)
+                    maxSat = min(max(maxSat, satRange.lowerBound), satRange.upperBound)
+                }
 
                 if let tb = options.tasteBias {
                     if scope == .all || scope == .toneOnly {
                         midL = min(max(midL + Float(tb.brightnessOffset / 1200.0), 0.22), 0.88)
-                        hiL = min(max(hiL + Float(tb.lightsOffset / 1400.0), 0.62), 0.96)
-                        shL = min(max(shL + Float(tb.darksOffset / 1400.0), 0.06), 0.55)
-                        whtL = min(max(whtL + Float(tb.whitesOffset / 1600.0), 0.72), 0.98)
-                        blkL = min(max(blkL + Float(tb.blacksOffset / 1600.0), 0.015), s.darkFrac >= 0.22 ? max(blkL, 0.035) : 0.25)
+                        if !isFrontier {
+                            hiL = min(max(hiL + Float(tb.lightsOffset / 1400.0), 0.62), 0.96)
+                            shL = min(max(shL + Float(tb.darksOffset / 1400.0), 0.06), 0.55)
+                            whtL = min(max(whtL + Float(tb.whitesOffset / 1600.0), 0.72), 0.98)
+                            blkL = min(max(blkL + Float(tb.blacksOffset / 1600.0), 0.015), s.darkFrac >= 0.22 ? max(blkL, 0.035) : 0.25)
+                        }
                         if tb.contrastOffset != 0 {
                             let shifted = min(max(Int32((Double(preferredContrast ?? 0) + tb.contrastOffset).rounded()), -180), 260)
                             preferredContrast = shifted
@@ -290,13 +320,14 @@ extension AutoGrade {
                     if !effectiveGrey && (scope == .all || scope == .colorOnly || scope == .wbOnly) {
                         fold(tb.redOffset, tb.greenOffset, tb.blueOffset, scale: 1100.0, base: 0.184, into: &targetGlobalAB)
                     }
-                    if !effectiveGrey && (scope == .all || scope == .colorOnly || scope == .crossoverOnly) {
+                    if !effectiveGrey && !isFrontier && (scope == .all || scope == .colorOnly || scope == .crossoverOnly) {
                         fold(tb.highlightRedOffset, tb.highlightGreenOffset, tb.highlightBlueOffset, scale: 2100.0, base: 0.604, into: &targetHiAB)
                         fold(tb.shadowRedOffset, tb.shadowGreenOffset, tb.shadowBlueOffset, scale: 1860.0, base: 0.0467, into: &targetShAB)
                     }
                     if !effectiveGrey && (scope == .all || scope == .colorOnly) && tb.saturationOffset != 0 {
-                        let satLo = Adjust.saturationRange.lowerBound
-                        let satHi = Adjust.saturationRange.upperBound
+                        let satRange = isFrontier ? Adjust.frontierSaturationRange : Adjust.saturationRange
+                        let satLo = satRange.lowerBound
+                        let satHi = satRange.upperBound
                         let shifted = min(max(Int32((Double(prefSat) + tb.saturationOffset).rounded()), satLo), satHi)
                         prefSat = shifted; minSat = max(satLo, min(minSat, shifted))
                         maxSat = tb.saturationOffset < 0 ? max(satLo, min(maxSat, shifted)) : min(satHi, max(maxSat, shifted))
@@ -327,14 +358,17 @@ extension AutoGrade {
                     whitesRange: effectiveGrey ? -200...180 : (usesModernRpd ? -100...120 : -100...55),
                     blacksRange: effectiveGrey ? -200...160 : (usesModernRpd ? -115...0 : -85...0),
                     shadowCrossLimit: 25, maxShadowGreen: bal.maxShadowGreen,
-                    maxToneDeltaFromInitial: effectiveGrey ? 75 : (usesModernRpd ? 130 : 95),
+                    maxToneDeltaFromInitial: effectiveGrey ? 75 : (isFrontier ? 180 : (usesModernRpd ? 130 : 95)),
                     preferredContrast: preferredContrast,
                     subjectMinL: hasFaces ? 0.42 : 0.0,
                     toeSeparationScale: printTone.toeSeparationScale,
                     shadowSeparationScale: printTone.shadowSeparationScale,
                     targetUpperMidL: printTone.upperMid,
                     rpdTable: activeRpdTable,
-                    rpdClipKnee: activeRpdClipKnee
+                    rpdClipKnee: activeRpdClipKnee,
+                    globalOnly: isFrontier,
+                    rpdGain: isFrontier ? 0.52 : 1.0,
+                    saturationStepScale: isFrontier ? 2.0 : 1.0
                 )
                 let pre = ClosedLoopSolver.solvePreSaturation(samples: samples, initial: warmStart, target: target)
                 pendingCL.append(PendingClosedLoopFrame(
@@ -343,10 +377,12 @@ extension AutoGrade {
                     samples: samples, target: target, preState: pre
                 ))
             } else {
-                var finalResult = ClosedLoopSolver.applyTasteBiasAndClamp(warmStart, bias: options.tasteBias, scope: scope, isGrey: effectiveGrey)
+                var finalResult = ClosedLoopSolver.applyTasteBiasAndClamp(
+                    warmStart, bias: options.tasteBias, scope: scope, isGrey: effectiveGrey, globalOnly: isFrontier
+                )
                 let crossoverCorrected = finalResult.highlightRed != 0 || finalResult.highlightGreen != 0 || finalResult.highlightBlue != 0
                     || finalResult.shadowRed != 0 || finalResult.shadowGreen != 0 || finalResult.shadowBlue != 0
-                if !effectiveGrey && !options.isSlide && mood != .exactMatch
+                if !effectiveGrey && !options.isSlide && !isFrontier && mood != .exactMatch
                     && (scope == .all || scope == .toneOnly), let image = f.image {
                     let requested = shadowOpennessOverride.flatMap { $0.isFinite ? $0 : nil } ?? p.shadowOpenness
                     let openness = min(max(requested, 0), 20)
@@ -402,7 +438,7 @@ extension AutoGrade {
                 var finalResult = sol.result
                 allDeltaEs.append(sol.residualDeltaE)
 
-                if !effectiveGrey && !options.isSlide && mood != .exactMatch
+                if !effectiveGrey && !options.isSlide && !isFrontier && mood != .exactMatch
                     && (scope == .all || scope == .toneOnly), let image = item.frame.image {
                     let requested = shadowOpennessOverride.flatMap { $0.isFinite ? $0 : nil } ?? p.shadowOpenness
                     let openness = min(max(requested, 0), 20)

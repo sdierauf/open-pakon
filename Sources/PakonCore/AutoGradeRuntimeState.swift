@@ -48,30 +48,16 @@ public final class AutoGradeRuntimeState: @unchecked Sendable {
     }
 
     public let tasteStore: TasteProfileStore
-    public let ringAroundGen = AutoGradeGenCounter()
     public let labDirectorGen = AutoGradeGenCounter()
     public let tapSegmentGen = AutoGradeGenCounter()
     public let autoOrientGen = AutoGradeGenCounter()
 
     private let lock = NSLock()
-    private var _ringAroundTargetIndex: Int?
     private var _labDirectorCache: CachedMetrics?
     private var _autoOrientedBoxIDs: Set<UUID> = []
 
     public init(tasteStore: TasteProfileStore) {
         self.tasteStore = tasteStore
-    }
-
-    public func setRingAroundTargetIndex(_ index: Int?) {
-        lock.lock()
-        _ringAroundTargetIndex = index
-        lock.unlock()
-    }
-
-    public func ringAroundTargetIndex() -> Int? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _ringAroundTargetIndex
     }
 
     public func storeLabDirectorMetrics(_ metrics: CachedMetrics) {
@@ -109,12 +95,10 @@ public final class AutoGradeRuntimeState: @unchecked Sendable {
     }
 
     public func resetForNewSession() {
-        _ = ringAroundGen.next()
         _ = labDirectorGen.next()
         _ = tapSegmentGen.next()
         _ = autoOrientGen.next()
         lock.lock()
-        _ringAroundTargetIndex = nil
         _labDirectorCache = nil
         _autoOrientedBoxIDs.removeAll()
         lock.unlock()
@@ -122,9 +106,6 @@ public final class AutoGradeRuntimeState: @unchecked Sendable {
 
     public func remapIndices(_ oldToNew: [Int: Int]) {
         lock.lock()
-        if let target = _ringAroundTargetIndex {
-            _ringAroundTargetIndex = oldToNew[target]
-        }
         _labDirectorCache = nil
         lock.unlock()
     }

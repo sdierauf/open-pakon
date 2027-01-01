@@ -148,7 +148,7 @@ Every edit persists automatically to the `.crops` section of `<raw>.json` (skipp
 ### Right Inspector Sidebar
 - **Histogram:** Live 64-bin RGB + luminance histogram with `LO %` and `HI %` clipping percentages for the active frame.
 - **Adjustments (Bipolar Sliders):** Shows uniform values or `Mixed` across multi-frame selections, with `−` / `+` nudge buttons (`⌥`-click for fine step) and double-click reset on each row or slider. The **Left-Hand Lab Grading Pad** puts the 6 primary sliders on two contiguous rows where **upper (`Q W E R T Y`) increases (`+`)**, **lower (`A S D F G H`) decreases (`−`)**, **`⇧` (Shift)** steps coarse (`±5.0` / `±2`), **`⌥` (Option)** steps fine (`±0.5` / `±1`), and **`Tab` / `⇧Tab`** cycles the active Color Balance zone:
-  - **Auto (`⇧⌘A`):** Click **Auto** in the **Auto Grade** card (or press `⇧⌘A`) to grade selected frames; use **`⇧⌘R`** for **Ring-Around** proofs, **`⌘L`** for **Lab Director**, and **`⌥⌘O`** for **Auto-Orient**.
+  - **Auto (`⇧⌘A`):** Click **Auto** in the **Auto Grade** card (or press `⇧⌘A`) to grade selected frames; use **`⌘L`** for **Lab Director** and **`⌥⌘O`** for **Auto-Orient**.
   - **Color Balance (`Global` | `Highlights` | `Shadows`, `Tab` / `⇧Tab`):** Framed visually above **Tone & Detail** so it is clear that the zone tabs scope only the 3 RGB sliders inside it. A small indicator dot marks zones with active offsets. Keyboard shortcuts `a/q`, `s/w`, `d/e` adjust whichever color zone is currently active:
     - **CYAN – RED** (`a` / `q`)
     - **MAGENTA – GREEN** (`s` / `w`)
@@ -277,7 +277,6 @@ Press **`?`** or **`⌘/`** anytime in OpenPakon to open the interactive **Keybo
 | `\` | Toggle Original before/after (unadjusted scan) |
 | `⇧\` | Toggle Before / After Lab Director (when available) |
 | `⇧⌘A` | Auto-grade selected frame(s) (**Roll → Auto Grade**) |
-| `⇧⌘R` | Open Ring-Around contact proofs (**Roll → Ring-Around…**) |
 | `⌘L` | Show / hide Lab Director (**Roll → Lab Director**) |
 | `⌥⌘O` | Auto-orient selected frame(s) (**Roll → Auto-Orient Selected**) |
 | `⇧⌘⌫` | Reset selected frame(s) to defaults (**Roll → Reset Selected Frame(s)**) |
@@ -296,13 +295,10 @@ Press **`?`** or **`⌘/`** anytime in OpenPakon to open the interactive **Keybo
 | `[` / `]` | Rotate −90° / +90° |
 | `M` / `V` | Flip Horizontal / Flip Vertical |
 
-### Export & Ring-Around
+### Export
 | Shortcut | Action |
 |---|---|
 | `⌘↩` | Start exporting selected formats (Export space) |
-| `1` – `9` | Apply Ring-Around proof 1–9 (Ring-Around sheet) |
-| `←` / `→` / `↑` / `↓` | Move focus in Ring-Around sheet |
-| `↩` / `⇧↩` | Apply focused proof / Apply to entire selection (Ring-Around sheet) |
 | `Esc` | Close active sheet |
 
 ---

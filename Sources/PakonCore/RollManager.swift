@@ -98,6 +98,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public var dxIsoOverride: String?
     public var frames: [FrameEdit]
     public var autoOrientedFrames: [Bool]?
+    public var frontierFaceDetector: Bool?
+    public var frontierUnderOver: String?
 
     public init(
         colorEngine: String = ColorEngineKind.psi3.rawValue,
@@ -105,7 +107,9 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         dxFilmOverride: String? = nil,
         dxIsoOverride: String? = nil,
         frames: [FrameEdit] = [],
-        autoOrientedFrames: [Bool]? = nil
+        autoOrientedFrames: [Bool]? = nil,
+        frontierFaceDetector: Bool? = nil,
+        frontierUnderOver: String? = nil
     ) {
         self.colorEngine = colorEngine
         self.printLut = printLut
@@ -113,6 +117,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.dxIsoOverride = dxIsoOverride
         self.frames = frames
         self.autoOrientedFrames = autoOrientedFrames
+        self.frontierFaceDetector = frontierFaceDetector
+        self.frontierUnderOver = frontierUnderOver
     }
 
     public init(from decoder: Decoder) throws {
@@ -121,6 +127,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.printLut = (try? c.decodeIfPresent(String.self, forKey: .printLut)) ?? nil
         self.dxFilmOverride = (try? c.decodeIfPresent(String.self, forKey: .dxFilmOverride)) ?? nil
         self.dxIsoOverride = (try? c.decodeIfPresent(String.self, forKey: .dxIsoOverride)) ?? nil
+        self.frontierFaceDetector = try? c.decodeIfPresent(Bool.self, forKey: .frontierFaceDetector)
+        self.frontierUnderOver = try? c.decodeIfPresent(String.self, forKey: .frontierUnderOver)
         if c.contains(.frames), (try? c.decodeNil(forKey: .frames)) != true {
             if var arr = try? c.nestedUnkeyedContainer(forKey: .frames) {
                 var decodedFrames: [FrameEdit] = []
@@ -192,15 +200,18 @@ public struct AdjustUndoSnapshot: Equatable, Sendable {
     public var frameEdits: [FrameEdit]
     public var colorEngine: ColorEngineKind
     public var printLut: PrintLutKind
+    public var frontierSettings: FrontierRollSettings
 
     public init(
         frameEdits: [FrameEdit],
         colorEngine: ColorEngineKind,
-        printLut: PrintLutKind = .modern
+        printLut: PrintLutKind = .modern,
+        frontierSettings: FrontierRollSettings = FrontierRollSettings()
     ) {
         self.frameEdits = frameEdits
         self.colorEngine = colorEngine
         self.printLut = printLut
+        self.frontierSettings = frontierSettings
     }
 }
 
@@ -264,6 +275,8 @@ public enum AdjustField: String, CaseIterable, Sendable {
     case clahe
     case saturation
     case sharpness
+    case frontierHighlights
+    case frontierShadows
 }
 
 public enum ColorBalanceZone: String, CaseIterable, Identifiable, Sendable {
@@ -440,7 +453,8 @@ public final class RollManager: ObservableObject {
                     pushAdjustUndo(AdjustUndoSnapshot(
                         frameEdits: frameEdits,
                         colorEngine: oldValue,
-                        printLut: printLut
+                        printLut: printLut,
+                        frontierSettings: frontierSettings
                     ))
                 }
                 scheduleSidecarEditsSave()
@@ -461,12 +475,81 @@ public final class RollManager: ObservableObject {
                     pushAdjustUndo(AdjustUndoSnapshot(
                         frameEdits: frameEdits,
                         colorEngine: engine,
-                        printLut: oldValue
+                        printLut: oldValue,
+                        frontierSettings: frontierSettings
                     ))
                 }
                 scheduleSidecarEditsSave()
             }
         }
+    }
+    @Published public var frontierSettings: FrontierRollSettings = FrontierRollSettings() {
+        didSet {
+            if frontierSettings != oldValue {
+                _ = autoGrade.generation.next()
+                autoGrade.isAutoGrading = false
+            }
+            if frontierSettings != oldValue && !isRestoringEdits && !isApplyingInferredSelection && !isApplyingUndoRedo && meta != nil {
+                if continuousEditDepth == 0 {
+                    pushAdjustUndo(AdjustUndoSnapshot(
+                        frameEdits: frameEdits,
+                        colorEngine: engine,
+                        printLut: printLut,
+                        frontierSettings: oldValue
+                    ))
+                }
+                scheduleSidecarEditsSave()
+            }
+        }
+    }
+
+    nonisolated static func sanitizedEngine(_ candidate: ColorEngineKind, film: FilmKind, repoRoot: URL) -> ColorEngineKind {
+        guard candidate == .frontier else { return candidate }
+        if film == .c41 && RollEngine.isFrontierAvailable(repoRoot: repoRoot) {
+            return .frontier
+        }
+        return .psi3
+    }
+
+    public func switchColorEngine(to newEngine: ColorEngineKind) {
+        let target = Self.sanitizedEngine(newEngine, film: film, repoRoot: paths.resourceRoot)
+        guard engine != target else { return }
+
+        if continuousEditDepth == 0 && meta != nil {
+            pushAdjustUndo(currentAdjustSnapshot())
+        }
+        _ = autoGrade.generation.next()
+        autoGrade.isAutoGrading = false
+        cancelTransientAdjustWork()
+
+        let defaultAdjust = Adjust(sharpness: FrameEdit.defaultSharpness, clahe: FrameEdit.defaultClahe)
+        var resetEdits = frameEdits
+        for i in resetEdits.indices {
+            resetEdits[i].adjust = defaultAdjust
+        }
+
+        isRestoringEdits = true
+        isApplyingInferredSelection = true
+        isApplyingUndoRedo = true
+        userModifiedEngine = true
+        engine = target
+        frontierSettings = FrontierRollSettings()
+        frameEdits = resetEdits
+        isApplyingUndoRedo = false
+        isApplyingInferredSelection = false
+        isRestoringEdits = false
+
+        previewer = nil
+        previewerSignature = nil
+        adjustImages = [:]
+        originalAdjustImages = [:]
+        dirtyPreviewIndices.removeAll()
+        inFlightDirtyIndices.removeAll()
+        focusedPreviewRequest = nil
+        _ = previewGen.next()
+        _ = originalGen.next()
+        scheduleSidecarEditsSave()
+        ensurePreviewerReady()
     }
     @Published public var useICE: Bool = true {
         didSet {
@@ -719,11 +802,12 @@ public final class RollManager: ObservableObject {
         self.isRestoringEdits = true
         self.film = s.filmKind
         self.format = s.frameFormat
-        self.engine = s.colorEngine
+        self.engine = Self.sanitizedEngine(s.colorEngine, film: s.filmKind, repoRoot: paths.resourceRoot)
         self.printLut = s.printLut
         self.useICE = s.lastIce
         self.isApplyingInferredSelection = false
         self.isRestoringEdits = false
+        RollEngine.prewarmFrontierAssetsIfPresent(repoRoot: paths.resourceRoot)
         VisionFeaturePrintProvider.install()
         self.sidecarStore.onWriteError = { [weak self] url, section, error in
             let msg = Self.formatSidecarWriteError(url: url, section: section, error: error)
@@ -839,7 +923,9 @@ public final class RollManager: ObservableObject {
             dxFilmOverride: filmOvr.isEmpty ? nil : filmOvr,
             dxIsoOverride: isoOvr.isEmpty ? nil : isoOvr,
             frames: frameEdits,
-            autoOrientedFrames: autoOrientedFlags
+            autoOrientedFrames: autoOrientedFlags,
+            frontierFaceDetector: frontierSettings.faceDetector,
+            frontierUnderOver: frontierSettings.underOver.rawValue
         )
         sidecarStore.scheduleEdits(url: url, payload: payload, debounceSeconds: 0.3)
     }
@@ -911,11 +997,15 @@ public final class RollManager: ObservableObject {
         rollSessionGen &+= 1
         let sessionGen = rollSessionGen
         isRestoringEdits = true
+        isApplyingInferredSelection = true
         userModifiedFilm = false
         userModifiedFormat = false
         userModifiedEngine = false
         userModifiedPrintLut = false
         printLut = settingsController.settings.printLut
+        frontierSettings = FrontierRollSettings()
+        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
+        isApplyingInferredSelection = false
         isBusy = false
         busyTitle = "PRESCAN / PROCESSING"
         lastError = nil
@@ -1043,9 +1133,14 @@ public final class RollManager: ObservableObject {
             if !skipPrintLut {
                 self.printLut = Self.resolvedPersistedPrintLut(savedEdits.printLut)
             }
+            self.frontierSettings = FrontierRollSettings(
+                faceDetector: savedEdits.frontierFaceDetector ?? true,
+                underOver: savedEdits.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal
+            )
             self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
             self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
         }
+        self.engine = Self.sanitizedEngine(self.engine, film: self.film, repoRoot: paths.resourceRoot)
     }
 
     static func resolvedPersistedPrintLut(_ stored: String?) -> PrintLutKind {
@@ -1073,11 +1168,15 @@ public final class RollManager: ObservableObject {
         exportCancelFlag = nil
         rollSessionGen &+= 1
         isRestoringEdits = true
+        isApplyingInferredSelection = true
         userModifiedFilm = false
         userModifiedFormat = false
         userModifiedEngine = false
         userModifiedPrintLut = false
         printLut = settingsController.settings.printLut
+        frontierSettings = FrontierRollSettings()
+        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
+        isApplyingInferredSelection = false
         isBusy = false
         busyTitle = "PRESCAN / PROCESSING"
         openedURL = dir
@@ -1160,6 +1259,8 @@ public final class RollManager: ObservableObject {
         hasher.combine(film.name)
         hasher.combine(engine.rawValue)
         hasher.combine(printLut.rawValue)
+        hasher.combine(frontierSettings.faceDetector)
+        hasher.combine(frontierSettings.underOver.rawValue)
         hasher.combine(useICE)
         hasher.combine(dxFilmOverride)
         hasher.combine(dxIsoOverride)
@@ -1180,6 +1281,7 @@ public final class RollManager: ObservableObject {
             hasher.combine(e.adjust.clahe)
             hasher.combine(e.adjust.highlightRed); hasher.combine(e.adjust.highlightGreen); hasher.combine(e.adjust.highlightBlue)
             hasher.combine(e.adjust.shadowRed); hasher.combine(e.adjust.shadowGreen); hasher.combine(e.adjust.shadowBlue)
+            hasher.combine(e.adjust.frontierHighlights); hasher.combine(e.adjust.frontierShadows)
         }
         return hasher.finalize()
     }
@@ -1192,11 +1294,15 @@ public final class RollManager: ObservableObject {
         prescanCancelFlag = nil
         rollSessionGen &+= 1
         isRestoringEdits = true
+        isApplyingInferredSelection = true
         userModifiedFilm = false
         userModifiedFormat = false
         userModifiedEngine = false
         userModifiedPrintLut = false
         printLut = settingsController.settings.printLut
+        frontierSettings = FrontierRollSettings()
+        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
+        isApplyingInferredSelection = false
         openedURL = nil
         isPlanarRoll = false
         inferredFilm = nil
@@ -1349,6 +1455,10 @@ public final class RollManager: ObservableObject {
             if !userModifiedPrintLut {
                 printLut = Self.resolvedPersistedPrintLut(saved.printLut)
             }
+            frontierSettings = FrontierRollSettings(
+                faceDetector: saved.frontierFaceDetector ?? true,
+                underOver: saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal
+            )
             dxFilmOverride = saved.dxFilmOverride ?? ""
             dxIsoOverride = saved.dxIsoOverride ?? ""
             frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)
@@ -1372,8 +1482,10 @@ public final class RollManager: ObservableObject {
                 autoGrade.runtime.markAutoOrientedBoxes(orientedBoxIDs)
             }
         } else {
+            frontierSettings = FrontierRollSettings()
             frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
         }
+        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
         selectedFrameIndices = boxes.isEmpty ? [] : [0]
         primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
         originalAdjustImages = [:]
@@ -1394,6 +1506,8 @@ public final class RollManager: ObservableObject {
 
     public func applyAutoGradeResults(_ grades: [Int: AutoGrade.Result]) {
         guard !grades.isEmpty else { return }
+        let isFrontier = (engine == .frontier && !film.isGrey && film != .slide)
+        let satRange = isFrontier ? Adjust.frontierSaturationRange : Adjust.saturationRange
         var edits = frameEdits
         var editsChanged = false
         var dirtyIndices: Set<Int> = []
@@ -1407,18 +1521,35 @@ public final class RollManager: ObservableObject {
             next.adjust.blue = min(max(grade.blue, -500), 500)
             next.adjust.brightness = min(max(grade.brightness, -500), 500)
             next.adjust.contrast = min(max(grade.contrast, -500), 500)
-            next.adjust.saturation = min(max(grade.saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
-            next.adjust.lights = min(max(grade.lights, -500), 500)
-            next.adjust.darks = min(max(grade.darks, -500), 500)
-            next.adjust.whites = min(max(grade.whites, -500), 500)
-            next.adjust.blacks = min(max(grade.blacks, -500), 500)
-            next.adjust.highlightRed = min(max(grade.highlightRed, -500), 500)
-            next.adjust.highlightGreen = min(max(grade.highlightGreen, -500), 500)
-            next.adjust.highlightBlue = min(max(grade.highlightBlue, -500), 500)
-            next.adjust.shadowRed = min(max(grade.shadowRed, -500), 500)
-            next.adjust.shadowGreen = min(max(grade.shadowGreen, -500), 500)
-            next.adjust.shadowBlue = min(max(grade.shadowBlue, -500), 500)
-            next.adjust.shadowToe = grade.shadowToe
+            next.adjust.saturation = min(max(grade.saturation, satRange.lowerBound), satRange.upperBound)
+            if isFrontier {
+                next.adjust.lights = 0
+                next.adjust.darks = 0
+                next.adjust.whites = 0
+                next.adjust.blacks = 0
+                next.adjust.highlightRed = 0
+                next.adjust.highlightGreen = 0
+                next.adjust.highlightBlue = 0
+                next.adjust.shadowRed = 0
+                next.adjust.shadowGreen = 0
+                next.adjust.shadowBlue = 0
+                next.adjust.clahe = 0
+                next.adjust.shadowToe = nil
+                next.adjust.frontierHighlights = 0
+                next.adjust.frontierShadows = 0
+            } else {
+                next.adjust.lights = min(max(grade.lights, -500), 500)
+                next.adjust.darks = min(max(grade.darks, -500), 500)
+                next.adjust.whites = min(max(grade.whites, -500), 500)
+                next.adjust.blacks = min(max(grade.blacks, -500), 500)
+                next.adjust.highlightRed = min(max(grade.highlightRed, -500), 500)
+                next.adjust.highlightGreen = min(max(grade.highlightGreen, -500), 500)
+                next.adjust.highlightBlue = min(max(grade.highlightBlue, -500), 500)
+                next.adjust.shadowRed = min(max(grade.shadowRed, -500), 500)
+                next.adjust.shadowGreen = min(max(grade.shadowGreen, -500), 500)
+                next.adjust.shadowBlue = min(max(grade.shadowBlue, -500), 500)
+                next.adjust.shadowToe = grade.shadowToe
+            }
             // Preserve sharpness, clahe, tone, orient, and skip untouched.
             if next != old {
                 edits[idx] = next

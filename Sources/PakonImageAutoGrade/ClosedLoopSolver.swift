@@ -68,6 +68,13 @@ public enum ClosedLoopSolver {
         /// RPD highlight clip knee for `linOverflow` penalty (default `2300` for Kodak RA-4;
         /// computed dynamically from `rpdTable` so `Modern`'s `~2720` shoulder is not penalized).
         public var rpdClipKnee: Float
+        /// Restrict closed-loop solver & clamps to Frontier's global operators (`red`, `green`,
+        /// `blue`, `brightness`, `contrast`, `saturation` in `-5...5`).
+        public var globalOnly: Bool
+        /// Scale applied to `Adjust.offsets` when predicting RPD shift (0.52 for Frontier).
+        public var rpdGain: Float
+        /// Step multiplier applied to `Adjust.saturation` during Oklab prediction (2.0 for Frontier).
+        public var saturationStepScale: Float
 
         public init(
             targetMidL: Float = 0.57, targetWhiteL: Float = 0.93, targetBlackL: Float = 0.08,
@@ -90,7 +97,10 @@ public enum ClosedLoopSolver {
             toeSeparationScale: Float = 0.90, shadowSeparationScale: Float = 0.90,
             targetUpperMidL: Float? = nil,
             rpdTable: Table3D? = nil,
-            rpdClipKnee: Float = 2300
+            rpdClipKnee: Float = 2300,
+            globalOnly: Bool = false,
+            rpdGain: Float = 1.0,
+            saturationStepScale: Float = 1.0
         ) {
             self.targetMidL = targetMidL; self.targetWhiteL = targetWhiteL; self.targetBlackL = targetBlackL
             self.targetHighL = targetHighL; self.targetShadowL = targetShadowL
@@ -114,6 +124,9 @@ public enum ClosedLoopSolver {
             self.toeSeparationScale = toeSeparationScale; self.shadowSeparationScale = shadowSeparationScale
             self.rpdTable = rpdTable
             self.rpdClipKnee = rpdClipKnee
+            self.globalOnly = globalOnly
+            self.rpdGain = rpdGain
+            self.saturationStepScale = saturationStepScale
         }
     }
 
@@ -289,18 +302,29 @@ public enum ClosedLoopSolver {
     // MARK: - Forward Prediction
 
     @inline(__always)
+    private static func effectiveSaturation(_ sat: Int32, stepScale: Float) -> Int32 {
+        guard sat != 0, stepScale != 1.0 else { return sat }
+        let scaled = Int32((Float(sat) * stepScale).rounded())
+        return min(max(scaled, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
+    }
+
+    @inline(__always)
     public static func predictOklab(_ sample: SamplePixel, adjust: Adjust, rpdTable: Table3D? = nil) -> OklabColor {
         predictOklabDetailed(sample, adjust: adjust, rpdTable: rpdTable).labSat
     }
 
     @inline(__always)
     private static func predictOklabDetailed(
-        _ sample: SamplePixel, adjust: Adjust, rpdTable: Table3D? = nil, rpdClipKnee: Float = 2300
+        _ sample: SamplePixel, adjust: Adjust, rpdTable: Table3D? = nil, rpdClipKnee: Float = 2300,
+        rpdGain: Float = 1.0, saturationStepScale: Float = 1.0
     ) -> (labBase: OklabColor, labSat: OklabColor, linOverflow: Float, newlyClipped: Bool) {
-        let rpdOut = Oklab.applyRpdUser(sample.rpd, contrastSlope: adjust.contrastSlope, offsets: adjust.offsets, zone: adjust.zoneAdjust)
+        let rawOffsets = adjust.offsets
+        let effOffsets = rpdGain == 1.0 ? rawOffsets : (rawOffsets.0 * rpdGain, rawOffsets.1 * rpdGain, rawOffsets.2 * rpdGain)
+        let rpdOut = Oklab.applyRpdUser(sample.rpd, contrastSlope: adjust.contrastSlope, offsets: effOffsets, zone: adjust.zoneAdjust)
         let clampedLin: SIMD3<Float>
         let linOverflow: Float
         let newlyClipped: Bool
+        let effSat = effectiveSaturation(adjust.saturation, stepScale: saturationStepScale)
 
         if sample.hasExactRpd, let tbl = rpdTable ?? cachedRpdTable {
             let rpd01 = (
@@ -318,16 +342,16 @@ public enum ClosedLoopSolver {
 
             let labBase = Oklab.linearToOklab(clampedLin)
             let labSat: OklabColor
-            if adjust.saturation != 0 {
+            if effSat != 0 {
                 let hybSrgb = SaturationModel.applyHybridRpdNode(
                     rpd01: rpd01,
                     baseSrgb: (predSrgb.x, predSrgb.y, predSrgb.z),
                     baseTable: tbl,
-                    saturation: adjust.saturation
+                    saturation: effSat
                 )
                 var ok = Oklab.srgbToOklab(hybSrgb)
                 // Respect external Vision face-mask skin protection if stronger than color-locus weight.
-                if adjust.saturation > 0 && sample.skinWeight > 0.05 {
+                if effSat > 0 && sample.skinWeight > 0.05 {
                     let c0 = labBase.chroma
                     let c1 = ok.chroma
                     if c1 > c0 + 1e-4 {
@@ -356,8 +380,8 @@ public enum ClosedLoopSolver {
         }
 
         let labBase = Oklab.linearToOklab(clampedLin)
-        let labSat = adjust.saturation != 0
-            ? Oklab.applyVibrancePunch(labBase, saturation: adjust.saturation, externalSkinWeight: sample.skinWeight)
+        let labSat = effSat != 0
+            ? Oklab.applyVibrancePunch(labBase, saturation: effSat, externalSkinWeight: sample.skinWeight)
             : labBase
         return (labBase, labSat, linOverflow, newlyClipped)
     }
@@ -397,7 +421,7 @@ public enum ClosedLoopSolver {
         let optTone = includeToneTerm && (target.scope == .all || target.scope == .toneOnly)
         let optWB = includeColorTerms && !target.isGrey && (target.scope == .all || target.scope == .colorOnly || target.scope == .wbOnly)
         let optSat = includeSaturationTerm && includeColorTerms && !target.isGrey && (target.scope == .all || target.scope == .colorOnly)
-        let optCross = includeColorTerms && !target.isGrey && (target.scope == .all || target.scope == .crossoverOnly)
+        let optCross = includeColorTerms && !target.globalOnly && !target.isGrey && (target.scope == .all || target.scope == .crossoverOnly)
         let evalSkin = includeColorTerms && target.protectSkin && !target.isGrey && ref.hasSkin
 
         var lumas: [Float] = [], chromas: [Float] = []
@@ -410,7 +434,10 @@ public enum ClosedLoopSolver {
 
         if optTone || optSat || evalSkin || optWB || optCross {
             for px in samples {
-                let d = predictOklabDetailed(px, adjust: adjust, rpdTable: target.rpdTable, rpdClipKnee: target.rpdClipKnee)
+                let d = predictOklabDetailed(
+                    px, adjust: adjust, rpdTable: target.rpdTable, rpdClipKnee: target.rpdClipKnee,
+                    rpdGain: target.rpdGain, saturationStepScale: target.saturationStepScale
+                )
                 let pred = postSaturation ? d.labSat : d.labBase
                 if optTone {
                     if postSaturation && !Oklab.isInSrgbGamut(Oklab.oklabToLinear(pred), epsilon: 1e-3) { clipPenalty += 0.30 }
@@ -482,7 +509,7 @@ public enum ClosedLoopSolver {
             shadowRed: adjust.shadowRed, shadowGreen: adjust.shadowGreen, shadowBlue: adjust.shadowBlue
         )
         if optWB {
-            let m = predictOklab(neutralMidProbe, adjust: wbAdj, rpdTable: target.rpdTable)
+            let m = predictOklabDetailed(neutralMidProbe, adjust: wbAdj, rpdTable: target.rpdTable, rpdGain: target.rpdGain).labSat
             let dAB = Double(simd_length(SIMD2(m.a, m.b) - target.targetNeutralShiftAB))
             colorErr += 48 * (0.45 + 0.55 * Double(target.wbConfidence)) * dAB * dAB
             deTerms += dAB; deCount += 1
@@ -494,10 +521,12 @@ public enum ClosedLoopSolver {
         }
         var crossErr = 0.0
         if optCross {
-            let hi = predictOklab(neutralHighProbe, adjust: colAdj, rpdTable: target.rpdTable), hiB = predictOklab(neutralHighProbe, adjust: wbAdj, rpdTable: target.rpdTable)
+            let hi = predictOklabDetailed(neutralHighProbe, adjust: colAdj, rpdTable: target.rpdTable, rpdGain: target.rpdGain).labSat
+            let hiB = predictOklabDetailed(neutralHighProbe, adjust: wbAdj, rpdTable: target.rpdTable, rpdGain: target.rpdGain).labSat
             let dHi = Double(simd_length(SIMD2(hi.a - hiB.a, hi.b - hiB.b) - target.targetHighlightShiftAB))
             crossErr += 30 * (0.4 + 0.6 * Double(target.highlightConfidence)) * dHi * dHi
-            let sh = predictOklab(neutralShadowProbe, adjust: colAdj, rpdTable: target.rpdTable), shB = predictOklab(neutralShadowProbe, adjust: wbAdj, rpdTable: target.rpdTable)
+            let sh = predictOklabDetailed(neutralShadowProbe, adjust: colAdj, rpdTable: target.rpdTable, rpdGain: target.rpdGain).labSat
+            let shB = predictOklabDetailed(neutralShadowProbe, adjust: wbAdj, rpdTable: target.rpdTable, rpdGain: target.rpdGain).labSat
             let dSh = Double(simd_length(SIMD2(sh.a - shB.a, sh.b - shB.b) - target.targetShadowShiftAB))
             crossErr += 26 * (0.4 + 0.6 * Double(target.shadowConfidence)) * dSh * dSh
             deTerms += 0.8 * dHi + 0.7 * dSh; deCount += 1.5
@@ -525,11 +554,14 @@ public enum ClosedLoopSolver {
 
     // MARK: - Scope, TasteBias & Safety Clamps
 
-    @inline(__always) private static func scopeFlags(_ s: AutoGrade.AutoGradeScope, isGrey: Bool) -> (wb: Bool, sat: Bool, tone: Bool, cross: Bool) {
+    @inline(__always) private static func scopeFlags(
+        _ s: AutoGrade.AutoGradeScope, isGrey: Bool, globalOnly: Bool = false
+    ) -> (wb: Bool, sat: Bool, tone: Bool, zone: Bool, cross: Bool) {
         (!isGrey && (s == .all || s == .colorOnly || s == .wbOnly),
          !isGrey && (s == .all || s == .colorOnly),
          s == .all || s == .toneOnly,
-         !isGrey && (s == .all || s == .crossoverOnly))
+         !globalOnly && (s == .all || s == .toneOnly),
+         !globalOnly && !isGrey && (s == .all || s == .crossoverOnly))
     }
 
     @inline(__always) private static func clamp500(_ v: Double) -> Int32 { min(max(Int32(v.rounded()), -500), 500) }
@@ -540,37 +572,41 @@ public enum ClosedLoopSolver {
 
     public static func applyTasteBiasAndClamp(
         _ base: AutoGrade.Result, bias: AutoGrade.TasteBias?,
-        scope: AutoGrade.AutoGradeScope, isGrey: Bool
+        scope: AutoGrade.AutoGradeScope, isGrey: Bool, globalOnly: Bool = false
     ) -> AutoGrade.Result {
         var r = base
+        let satRange = globalOnly ? Adjust.frontierSaturationRange : Adjust.saturationRange
         if let b = bias {
-            let a = scopeFlags(scope, isGrey: isGrey)
+            let a = scopeFlags(scope, isGrey: isGrey, globalOnly: globalOnly)
             if a.wb { (r.red, r.green, r.blue) = centeredZeroSum(Double(r.red) + b.redOffset, Double(r.green) + b.greenOffset, Double(r.blue) + b.blueOffset) }
             if a.tone {
                 r.brightness = clamp500(Double(r.brightness) + b.brightnessOffset); r.contrast = clamp500(Double(r.contrast) + b.contrastOffset)
+            }
+            if a.zone {
                 r.lights = clamp500(Double(r.lights) + b.lightsOffset); r.darks = clamp500(Double(r.darks) + b.darksOffset)
                 r.whites = clamp500(Double(r.whites) + b.whitesOffset); r.blacks = clamp500(Double(r.blacks) + b.blacksOffset)
             }
-            if a.sat { r.saturation = min(max(Int32((Double(r.saturation) + b.saturationOffset).rounded()), Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound) }
+            if a.sat { r.saturation = min(max(Int32((Double(r.saturation) + b.saturationOffset).rounded()), satRange.lowerBound), satRange.upperBound) }
             if a.cross {
                 (r.highlightRed, r.highlightGreen, r.highlightBlue) = centeredZeroSum(Double(r.highlightRed) + b.highlightRedOffset, Double(r.highlightGreen) + b.highlightGreenOffset, Double(r.highlightBlue) + b.highlightBlueOffset)
                 (r.shadowRed, r.shadowGreen, r.shadowBlue) = centeredZeroSum(Double(r.shadowRed) + b.shadowRedOffset, Double(r.shadowGreen) + b.shadowGreenOffset, Double(r.shadowBlue) + b.shadowBlueOffset)
             }
         }
-        return clampHardSafety(r, scope: scope, isGrey: isGrey)
+        return clampHardSafety(r, scope: scope, isGrey: isGrey, globalOnly: globalOnly)
     }
 
     public static func clampHardSafety(
-        _ i: AutoGrade.Result, scope: AutoGrade.AutoGradeScope = .all, isGrey: Bool = false
+        _ i: AutoGrade.Result, scope: AutoGrade.AutoGradeScope = .all, isGrey: Bool = false, globalOnly: Bool = false
     ) -> AutoGrade.Result {
         func c(_ v: Int32) -> Int32 { min(max(v, -500), 500) }
-        let a = scopeFlags(scope, isGrey: isGrey)
+        let a = scopeFlags(scope, isGrey: isGrey, globalOnly: globalOnly)
+        let satRange = globalOnly ? Adjust.frontierSaturationRange : Adjust.saturationRange
         return AutoGrade.Result(
             red: a.wb ? c(i.red) : 0, green: a.wb ? c(i.green) : 0, blue: a.wb ? c(i.blue) : 0,
             brightness: a.tone ? c(i.brightness) : 0, contrast: a.tone ? c(i.contrast) : 0,
-            saturation: a.sat ? min(max(i.saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound) : 0,
-            lights: a.tone ? c(i.lights) : 0, darks: a.tone ? c(i.darks) : 0,
-            whites: a.tone ? c(i.whites) : 0, blacks: a.tone ? c(i.blacks) : 0,
+            saturation: a.sat ? min(max(i.saturation, satRange.lowerBound), satRange.upperBound) : 0,
+            lights: a.zone ? c(i.lights) : 0, darks: a.zone ? c(i.darks) : 0,
+            whites: a.zone ? c(i.whites) : 0, blacks: a.zone ? c(i.blacks) : 0,
             highlightRed: a.cross ? c(i.highlightRed) : 0, highlightGreen: a.cross ? c(i.highlightGreen) : 0, highlightBlue: a.cross ? c(i.highlightBlue) : 0,
             shadowRed: a.cross ? c(i.shadowRed) : 0, shadowGreen: a.cross ? c(i.shadowGreen) : 0, shadowBlue: a.cross ? c(i.shadowBlue) : 0
         )
@@ -600,12 +636,15 @@ public enum ClosedLoopSolver {
     private static func prepareSatItems(
         samples: [SamplePixel],
         baseAdjust: Adjust,
-        tbl: Table3D?
+        tbl: Table3D?,
+        rpdGain: Float = 1.0
     ) -> (items: [PreparedSatItem], preC85: Float, nonSkyDenom: Double, skyDenom: Double) {
         var nonSkyCount = 0
+        let rawOffsets = baseAdjust.offsets
+        let effOffsets = rpdGain == 1.0 ? rawOffsets : (rawOffsets.0 * rpdGain, rawOffsets.1 * rpdGain, rawOffsets.2 * rpdGain)
         let items = samples.map { px -> PreparedSatItem in
-            let rpdOut = Oklab.applyRpdUser(px.rpd, contrastSlope: baseAdjust.contrastSlope, offsets: baseAdjust.offsets, zone: baseAdjust.zoneAdjust)
-            let d = predictOklabDetailed(px, adjust: baseAdjust, rpdTable: tbl)
+            let rpdOut = Oklab.applyRpdUser(px.rpd, contrastSlope: baseAdjust.contrastSlope, offsets: effOffsets, zone: baseAdjust.zoneAdjust)
+            let d = predictOklabDetailed(px, adjust: baseAdjust, rpdTable: tbl, rpdGain: rpdGain)
             let rpd01: (Float, Float, Float)? = (px.hasExactRpd && tbl != nil)
                 ? (min(max(rpdOut.0 / 4095, 0), 1), min(max(rpdOut.1 / 4095, 0), 1), min(max(rpdOut.2 / 4095, 0), 1))
                 : nil
@@ -633,31 +672,33 @@ public enum ClosedLoopSolver {
         s: Int32,
         prepared: (items: [PreparedSatItem], preC85: Float, nonSkyDenom: Double, skyDenom: Double),
         targetChroma85: Float,
-        tbl: Table3D?
+        tbl: Table3D?,
+        saturationStepScale: Float = 1.0
     ) -> FrameSatMetrics? {
+        let effSat = effectiveSaturation(s, stepScale: saturationStepScale)
         var chromas: [Float] = []
         chromas.reserveCapacity(prepared.items.count)
         var newClip = 0, sevClip = 0, skyBlow = 0
         for item in prepared.items {
             let sat: OklabColor
-            if s == 0 {
+            if effSat == 0 {
                 sat = item.baseLab
             } else if let rpd01 = item.rpd01, let tbl {
                 let hybSrgb = SaturationModel.applyHybridRpdNode(
-                    rpd01: rpd01, baseSrgb: item.baseSrgb, baseTable: tbl, saturation: s
+                    rpd01: rpd01, baseSrgb: item.baseSrgb, baseTable: tbl, saturation: effSat
                 )
                 sat = Oklab.srgbToOklab(hybSrgb)
             } else {
-                sat = Oklab.applyVibrancePunch(item.baseLab, saturation: s, externalSkinWeight: item.skinW)
+                sat = Oklab.applyVibrancePunch(item.baseLab, saturation: effSat, externalSkinWeight: item.skinW)
             }
             if item.baseChroma != nil { chromas.append(sat.chroma) }
 
             // Measure gamut-compression pressure from the unclamped Oklab target so vivid accents
             // still provide gentle restraint even though the gamut soft knee keeps outputs in [0, 1].
-            if s > 0 {
+            if effSat > 0 {
                 let unclamped = SaturationModel.applyOklabPunch(
                     OklabTriplet(L: item.baseLab.L, a: item.baseLab.a, b: item.baseLab.b),
-                    saturation: s,
+                    saturation: effSat,
                     externalSkinWeight: item.skinW,
                     applyGamutKnee: false
                 )
@@ -676,20 +717,21 @@ public enum ClosedLoopSolver {
         let newF = Double(newClip) / prepared.nonSkyDenom
         let sevF = Double(sevClip) / prepared.nonSkyDenom
         let skyF = Double(skyBlow) / prepared.skyDenom
-        let exceeds = s > 0 && ((newF > 0.14 || sevF > 0.28) || (s >= 4 && (newF > 0.08 || sevF > 0.16)))
+        let exceeds = effSat > 0 && ((newF > 0.14 || sevF > 0.28) || (effSat >= 4 && (newF > 0.08 || sevF > 0.16)))
         return FrameSatMetrics(c85: c85, targetC85: targetChroma85, newF: newF, sevF: sevF, skyF: skyF, exceedsCap: exceeds)
     }
 
     private static func selectOptimalSaturation(
         samples: [SamplePixel], baseAdjust: Adjust, target: TargetSpec, range: ClosedRange<Int32>
     ) -> Int32 {
-        let lo = max(Adjust.saturationRange.lowerBound, min(range.lowerBound, range.upperBound))
-        let hi = min(Adjust.saturationRange.upperBound, max(range.lowerBound, range.upperBound))
+        let satRange = target.globalOnly ? Adjust.frontierSaturationRange : Adjust.saturationRange
+        let lo = max(satRange.lowerBound, min(range.lowerBound, range.upperBound))
+        let hi = min(satRange.upperBound, max(range.lowerBound, range.upperBound))
         let pref = min(max(target.preferredSaturation, lo), hi)
         guard !samples.isEmpty else { return pref }
 
         let tbl = target.rpdTable ?? cachedRpdTable
-        let prepared = prepareSatItems(samples: samples, baseAdjust: baseAdjust, tbl: tbl)
+        let prepared = prepareSatItems(samples: samples, baseAdjust: baseAdjust, tbl: tbl, rpdGain: target.rpdGain)
         let preC85 = prepared.preC85
         let effHi: Int32
         if preC85 > 0.185 {
@@ -706,7 +748,10 @@ public enum ClosedLoopSolver {
         var bestSat: Int32?, bestScore = Double.infinity
         var minClipSat = min(max(0, lo), effHi), minClipFrac = Double.infinity
         for s in lo...effHi {
-            guard let m = evaluateFrameSaturation(s: s, prepared: prepared, targetChroma85: target.targetChroma85, tbl: tbl) else {
+            guard let m = evaluateFrameSaturation(
+                s: s, prepared: prepared, targetChroma85: target.targetChroma85,
+                tbl: tbl, saturationStepScale: target.saturationStepScale
+            ) else {
                 return min(max(0, lo), effHi)
             }
             let eC = Double(m.c85 - m.targetC85)
@@ -763,7 +808,7 @@ public enum ClosedLoopSolver {
         rollFrames.reserveCapacity(frames.count)
         for f in frames where !f.samples.isEmpty {
             let tbl = f.target.rpdTable ?? cachedRpdTable
-            let prep = prepareSatItems(samples: f.samples, baseAdjust: makeAdjust(f.baseResult), tbl: tbl)
+            let prep = prepareSatItems(samples: f.samples, baseAdjust: makeAdjust(f.baseResult), tbl: tbl, rpdGain: f.target.rpdGain)
             // Weight frames by color informativeness: pure fog/grey frames have low weight so they
             // don't distort a colorful roll, while vivid frames carry slightly higher weight so the
             // roll-wide saturation never blows out the roll's richest scenes.
@@ -781,9 +826,10 @@ public enum ClosedLoopSolver {
 
         let allFog = rollFrames.allSatisfy(\.isTrueFog)
         let activeFrames = allFog ? rollFrames : rollFrames.filter { !$0.isTrueFog }
-        let lo = max(Adjust.saturationRange.lowerBound, activeFrames.map(\.target.minSaturation).min() ?? -1)
-        let hi = min(Adjust.saturationRange.upperBound, activeFrames.map(\.target.maxSaturation).max() ?? 5)
-        guard lo <= hi else { return min(max(0, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound) }
+        let satRange = activeFrames.contains(where: { $0.target.globalOnly }) ? Adjust.frontierSaturationRange : Adjust.saturationRange
+        let lo = max(satRange.lowerBound, activeFrames.map(\.target.minSaturation).min() ?? -1)
+        let hi = min(satRange.upperBound, activeFrames.map(\.target.maxSaturation).max() ?? 5)
+        guard lo <= hi else { return min(max(0, satRange.lowerBound), satRange.upperBound) }
 
         let activeC85s = activeFrames.map(\.prepared.preC85).sorted()
         let rollMedC85 = percentile(activeC85s, pct: 50)
@@ -817,7 +863,10 @@ public enum ClosedLoopSolver {
             var clippedFrames = 0
 
             for rf in rollFrames {
-                guard let m = evaluateFrameSaturation(s: s, prepared: rf.prepared, targetChroma85: rf.target.targetChroma85, tbl: rf.rpdTable) else {
+                guard let m = evaluateFrameSaturation(
+                    s: s, prepared: rf.prepared, targetChroma85: rf.target.targetChroma85,
+                    tbl: rf.rpdTable, saturationStepScale: rf.target.saturationStepScale
+                ) else {
                     continue
                 }
                 let eC = Double(m.c85 - m.targetC85)
@@ -846,10 +895,12 @@ public enum ClosedLoopSolver {
             }
 
             let clippedFrac = informativeCount > 0 ? Double(clippedFrames) / Double(informativeCount) : 0.0
-            if s > 0 && (clippedFrac > 0.25 || meanNewF > 0.12 || meanSevF > 0.24) {
+            let effScale = activeFrames.map(\.target.saturationStepScale).max() ?? 1.0
+            let effS = effectiveSaturation(s, stepScale: effScale)
+            if effS > 0 && (clippedFrac > 0.25 || meanNewF > 0.12 || meanSevF > 0.24) {
                 continue
             }
-            if s >= 4 && (clippedFrac > 0.15 || meanNewF > 0.07 || meanSevF > 0.14) {
+            if effS >= 4 && (clippedFrac > 0.15 || meanNewF > 0.07 || meanSevF > 0.14) {
                 continue
             }
 
@@ -887,7 +938,7 @@ public enum ClosedLoopSolver {
         target: TargetSpec, tasteBias: AutoGrade.TasteBias? = nil
     ) -> Solution {
         let pre = solvePreSaturation(samples: samples, initial: initial, target: target)
-        let allow = scopeFlags(target.scope, isGrey: target.isGrey)
+        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly)
         let chosenSat: Int32 = allow.sat
             ? selectOptimalSaturation(
                 samples: samples,
@@ -903,7 +954,7 @@ public enum ClosedLoopSolver {
         samples: [SamplePixel], initial: AutoGrade.Result = AutoGrade.Result(),
         target: TargetSpec
     ) -> PreSaturationState {
-        let allow = scopeFlags(target.scope, isGrey: target.isGrey)
+        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly)
         let ref = buildReferenceStats(samples)
         func bound(_ base: ClosedRange<Int32>, _ center: Int32, _ delta: Int32?) -> ClosedRange<Int32> {
             let c = min(max(center, base.lowerBound), base.upperBound)
@@ -911,8 +962,10 @@ public enum ClosedLoopSolver {
             return max(base.lowerBound, c - delta)...min(base.upperBound, c + delta)
         }
 
-        var best = clampHardSafety(initial, scope: target.scope, isGrey: target.isGrey)
-        let brRange = bound(-260...260, best.brightness, target.maxToneDeltaFromInitial)
+        var best = clampHardSafety(initial, scope: target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly)
+        let maxWB = Int32(min(500.0, (240.0 / max(Double(target.rpdGain), 0.25)).rounded()))
+        let maxBr = Int32(min(500.0, (260.0 / max(Double(target.rpdGain), 0.25)).rounded()))
+        let brRange = bound(-maxBr...maxBr, best.brightness, target.maxToneDeltaFromInitial)
         let ctRange = bound(target.contrastRange, best.contrast, target.maxToneDeltaFromInitial)
         let liRange = bound(target.lightsRange, best.lights, target.maxToneDeltaFromInitial)
         let dkRange = bound(target.darksRange, best.darks, target.maxToneDeltaFromInitial)
@@ -921,6 +974,8 @@ public enum ClosedLoopSolver {
         if allow.tone {
             best.brightness = min(max(best.brightness, brRange.lowerBound), brRange.upperBound)
             best.contrast = min(max(best.contrast, ctRange.lowerBound), ctRange.upperBound)
+        }
+        if allow.zone {
             best.lights = min(max(best.lights, liRange.lowerBound), liRange.upperBound)
             best.darks = min(max(best.darks, dkRange.lowerBound), dkRange.upperBound)
             best.whites = min(max(best.whites, whRange.lowerBound), whRange.upperBound)
@@ -968,7 +1023,7 @@ public enum ClosedLoopSolver {
                     if allow.wb {
                         for d in dirs {
                             let nr = best.red + d.0 * st.wb, ng = best.green + d.1 * st.wb, nb = best.blue + d.2 * st.wb
-                            if abs(nr) <= 240 && abs(ng) <= 240 && abs(nb) <= 240 {
+                            if abs(nr) <= maxWB && abs(ng) <= maxWB && abs(nb) <= maxWB {
                                 var c = best; c.red = nr; c.green = ng; c.blue = nb
                                 if tryColor(c) { improved = true }
                             }
@@ -1017,13 +1072,15 @@ public enum ClosedLoopSolver {
                     }
                     for s: Int32 in [-1, 1] { attempt(\.brightness, brRange, s * st.tone) }
                     for s: Int32 in [-1, 1] { attempt(\.contrast, ctRange, s * st.tone) }
-                    for s: Int32 in [-1, 1] {
-                        attempt(\.lights, liRange, s * st.tone)
-                        attempt(\.darks, dkRange, s * st.tone)
-                    }
-                    for s: Int32 in [-1, 1] {
-                        attempt(\.whites, whRange, s * st.endpt)
-                        attempt(\.blacks, bkRange, s * st.endpt)
+                    if allow.zone {
+                        for s: Int32 in [-1, 1] {
+                            attempt(\.lights, liRange, s * st.tone)
+                            attempt(\.darks, dkRange, s * st.tone)
+                        }
+                        for s: Int32 in [-1, 1] {
+                            attempt(\.whites, whRange, s * st.endpt)
+                            attempt(\.blacks, bkRange, s * st.endpt)
+                        }
                     }
                     if !improved { break }
                 }
@@ -1051,11 +1108,12 @@ public enum ClosedLoopSolver {
         target: TargetSpec,
         tasteBias: AutoGrade.TasteBias? = nil
     ) -> Solution {
-        let allow = scopeFlags(target.scope, isGrey: target.isGrey)
+        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly)
         var best = pre.result
         var iterations = pre.iterations
+        let satRange = target.globalOnly ? Adjust.frontierSaturationRange : Adjust.saturationRange
         best.saturation = allow.sat
-            ? min(max(saturation, Adjust.saturationRange.lowerBound), Adjust.saturationRange.upperBound)
+            ? min(max(saturation, satRange.lowerBound), satRange.upperBound)
             : 0
 
         if allow.sat && allow.tone && target.allowPostSatTonePolish && best.saturation != 0 {
@@ -1076,14 +1134,16 @@ public enum ClosedLoopSolver {
                         if next + 1e-7 < loss { best = c; loss = next; improved = true }
                     }
                     for s: Int32 in [-1, 1] { attempt(\.brightness, pre.brRange, s * st) }
-                    for s: Int32 in [-1, 1] { attempt(\.lights, pre.liRange, s * st) }
+                    if allow.zone {
+                        for s: Int32 in [-1, 1] { attempt(\.lights, pre.liRange, s * st) }
+                    }
                     if !improved { break }
                 }
             }
         }
 
         let bestEval = evaluateInternal(samples: samples, adjust: makeAdjust(best), target: target, ref: pre.ref, includeSaturationTerm: allow.sat)
-        let solved = applyTasteBiasAndClamp(best, bias: tasteBias, scope: target.scope, isGrey: target.isGrey)
+        let solved = applyTasteBiasAndClamp(best, bias: tasteBias, scope: target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly)
         let crossDone = solved.highlightRed != 0 || solved.highlightGreen != 0 || solved.highlightBlue != 0
             || solved.shadowRed != 0 || solved.shadowGreen != 0 || solved.shadowBlue != 0
         return Solution(

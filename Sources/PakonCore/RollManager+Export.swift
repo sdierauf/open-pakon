@@ -124,7 +124,7 @@ extension RollManager {
         for (i, b) in boxes.enumerated() {
             let edit = i < frameEdits.count ? frameEdits[i] : FrameEdit()
             if !forAll && edit.skip { continue }
-            out.append(FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: edit.orient, adj: edit.adjust.cleaned))
+            out.append(FrameCrop(r0: b.r0, c0: b.c0, r1: b.r1, c1: b.c1, orient: edit.orient, adj: edit.adjust.cleaned, rollFrameIndex: i))
         }
         return out
     }
@@ -277,6 +277,8 @@ extension RollManager {
         let filmKind = film
         let engineKind = engine
         let printLutKind = printLut
+        let activeFrontierSettings = frontierSettings
+        let allBoxes = boxes.map(\.asArray)
         let shouldUseICE = useICE && m.ir && filmKind != .bw
         let rawURL = openedURL
         let fmtNames = formats.map(\.rawValue).sorted().joined(separator: ",")
@@ -348,7 +350,11 @@ extension RollManager {
                 baseK: m.baseK,
                 jpegQuality: quality,
                 dxFilmOverride: dxOverride,
-                contactHeader: header
+                contactHeader: header,
+                leader: m.leader,
+                dutyRatio: m.dutyRatio,
+                allRollBoxes: allBoxes,
+                frontierSettings: activeFrontierSettings
             )
             do {
                 let stagedFiles = try RollEngine.exportFrames(

@@ -248,7 +248,6 @@ public struct ContentRootView: View {
         .preferredColorScheme(palette.isDark ? .dark : .light)
         .onAppear {
             local.startShortcutMonitor {
-                guard !app.roll.autoGrade.showRingAroundSheet else { return false }
                 app.showShortcutsSheet.toggle()
                 return true
             }

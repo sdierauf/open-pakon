@@ -258,11 +258,21 @@ extension RollManager {
     public func changeFilmKind(_ newFilm: FilmKind) {
         guard !isBusy, !export.isExporting else { return }
         let oldFilm = film
+        let oldEngine = engine
+        let oldFrontierSettings = frontierSettings
         let oldUseICE = useICE
         guard oldFilm != newFilm else { return }
         let polarityFlipped = oldFilm.isNegative != newFilm.isNegative
         isApplyingInferredSelection = true
+        isRestoringEdits = true
         film = newFilm
+        let sanitized = Self.sanitizedEngine(engine, film: newFilm, repoRoot: paths.resourceRoot)
+        let engineSanitized = (sanitized != oldEngine)
+        if sanitized != engine {
+            engine = sanitized
+            frontierSettings = FrontierRollSettings()
+        }
+        isRestoringEdits = false
         isApplyingInferredSelection = false
 
         if newFilm == .bw {
@@ -349,6 +359,8 @@ extension RollManager {
                         self.resetAutoGradeSessionState()
                         self.persistBoxes()
                         self.scheduleSidecarEditsSave()
+                    } else if engineSanitized {
+                        self.scheduleSidecarEditsSave()
                     }
                     self.previewer = nil
                     self.previewerSignature = nil
@@ -361,7 +373,11 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.isApplyingInferredSelection = true
+                    self.isRestoringEdits = true
                     self.film = oldFilm
+                    self.engine = oldEngine
+                    self.frontierSettings = oldFrontierSettings
+                    self.isRestoringEdits = false
                     self.isApplyingInferredSelection = false
                     self.useICE = oldUseICE
                     if let rawURL {

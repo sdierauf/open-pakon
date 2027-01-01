@@ -88,21 +88,25 @@ extension AdjustView {
 
                     compactInspectorCard("Adjustments") {
                         VStack(alignment: .leading, spacing: 2) {
-                            let zoneFields = local.colorZone.fields
-                            let isZoneScoped = local.colorZone != .global
+                            let isFrontier = (roll.engine == .frontier)
+                            let activeZone = isFrontier ? .global : local.colorZone
+                            let zoneFields = activeZone.fields
+                            let isZoneScoped = activeZone != .global
                             VStack(alignment: .leading, spacing: 3) {
                                 HStack(spacing: 4) {
                                     Text("COLOR BALANCE")
                                         .font(.system(size: 9, weight: .bold, design: .monospaced))
                                         .tracking(0.7)
                                         .foregroundColor(palette.muted)
-                                    Text("(\(AppShortcuts.cycleColorZone))")
+                                    Text(isFrontier ? "(Global only)" : "(\(AppShortcuts.cycleColorZone))")
                                         .font(.system(size: 8.5, weight: .medium, design: .monospaced))
                                         .foregroundColor(palette.muted)
-                                        .help("Cycle Color Balance zone (\(AppShortcuts.cycleColorZone) / ⇧\(AppShortcuts.cycleColorZone))")
+                                        .help(isFrontier
+                                            ? "Frontier uses Fuji colour tables — Highlights and Shadows zones are disabled"
+                                            : "Cycle Color Balance zone (\(AppShortcuts.cycleColorZone) / ⇧\(AppShortcuts.cycleColorZone))")
                                     Spacer(minLength: 4)
                                     if isZoneScoped {
-                                        Text(local.colorZone.displayName.uppercased())
+                                        Text(activeZone.displayName.uppercased())
                                             .font(.system(size: 8, weight: .black, design: .monospaced))
                                             .foregroundColor(palette.accentInk)
                                             .padding(.horizontal, 4)
@@ -113,9 +117,9 @@ extension AdjustView {
                                                     .stroke(palette.border, lineWidth: 1)
                                             )
                                     }
-                                    if roll.selectionHasActiveColor(in: local.colorZone) {
+                                    if roll.selectionHasActiveColor(in: activeZone) {
                                         Button("Reset") {
-                                            roll.resetSelectedColorZone(local.colorZone)
+                                            roll.resetSelectedColorZone(activeZone)
                                             canvasFocused = true
                                         }
                                         .buttonStyle(.plain)
@@ -125,14 +129,15 @@ extension AdjustView {
                                         .padding(.vertical, 1)
                                         .background(palette.surface)
                                         .overlay(RoundedRectangle(cornerRadius: 2).stroke(palette.border, lineWidth: 1))
-                                        .help("Reset \(local.colorZone.displayName) color balance to zero")
+                                        .help("Reset \(activeZone.displayName) color balance to zero")
                                     }
                                 }
 
                                 HStack(spacing: 3) {
                                     ForEach(ColorBalanceZone.allCases) { zone in
-                                        let isSelected = local.colorZone == zone
-                                        let hasActive = roll.selectionHasActiveColor(in: zone)
+                                        let isSelected = activeZone == zone
+                                        let zoneDisabled = isFrontier && zone != .global
+                                        let hasActive = !zoneDisabled && roll.selectionHasActiveColor(in: zone)
                                         Button {
                                             local.colorZone = zone
                                             canvasFocused = true
@@ -140,7 +145,7 @@ extension AdjustView {
                                             HStack(spacing: 3) {
                                                 Text(zone.displayName)
                                                     .font(.system(size: 8.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
-                                                    .foregroundColor(isSelected ? palette.accentInk : palette.ink)
+                                                    .foregroundColor(zoneDisabled ? palette.muted : (isSelected ? palette.accentInk : palette.ink))
                                                     .lineLimit(1)
                                                 if hasActive {
                                                     Circle()
@@ -151,17 +156,21 @@ extension AdjustView {
                                             .frame(maxWidth: .infinity)
                                             .padding(.horizontal, 2)
                                             .padding(.vertical, 2.5)
-                                            .background(isSelected ? palette.accent : palette.surface)
+                                            .background(isSelected ? palette.accent : (zoneDisabled ? palette.surface2 : palette.surface))
                                             .overlay(
                                                 RoundedRectangle(cornerRadius: 2.5)
-                                                    .stroke(isSelected ? palette.border : palette.tab, lineWidth: isSelected ? 1.5 : 1)
+                                                    .stroke(zoneDisabled ? palette.tab.opacity(0.6) : (isSelected ? palette.border : palette.tab), lineWidth: isSelected ? 1.5 : 1)
                                             )
                                             .contentShape(Rectangle())
                                         }
                                         .buttonStyle(.plain)
+                                        .disabled(zoneDisabled)
+                                        .opacity(zoneDisabled ? 0.45 : 1.0)
                                         .accessibilityAddTraits(isSelected ? .isSelected : [])
                                         .transaction { $0.animation = nil }
-                                        .help("Edit \(zone.displayName) color balance")
+                                        .help(zoneDisabled
+                                            ? "Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled."
+                                            : "Edit \(zone.displayName) color balance")
                                     }
                                 }
                                 .padding(.bottom, 1)
@@ -210,6 +219,51 @@ extension AdjustView {
                                     .stroke(isZoneScoped ? palette.border : palette.tab, lineWidth: isZoneScoped ? 1.5 : 1)
                             )
 
+                            if isFrontier {
+                                Text("Frontier uses Fuji Hyper-Tone & colour tables — zone & local contrast sliders are disabled.")
+                                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                                    .foregroundColor(palette.muted)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .padding(.top, 3)
+
+                                HStack(spacing: 6) {
+                                    Text("FRONTIER HYPER-TONE")
+                                        .font(.system(size: 9, weight: .bold, design: .monospaced))
+                                        .tracking(0.7)
+                                        .foregroundColor(palette.muted)
+                                    Rectangle()
+                                        .fill(palette.tab.opacity(0.65))
+                                        .frame(height: 1)
+                                }
+                                .padding(.top, 5)
+                                .padding(.bottom, 1)
+
+                                bipolarFieldSlider(
+                                    title: "HIGHLIGHTS",
+                                    shortcut: nil,
+                                    field: .frontierHighlights,
+                                    range: -25...25,
+                                    step: 0.5,
+                                    scaleToInternal: 2,
+                                    nudgeInternalDelta: 2,
+                                    isBipolar: true,
+                                    tint: palette.ink,
+                                    negativeTint: palette.muted
+                                )
+                                bipolarFieldSlider(
+                                    title: "SHADOWS",
+                                    shortcut: nil,
+                                    field: .frontierShadows,
+                                    range: -25...25,
+                                    step: 0.5,
+                                    scaleToInternal: 2,
+                                    nudgeInternalDelta: 2,
+                                    isBipolar: true,
+                                    tint: palette.ink,
+                                    negativeTint: palette.muted
+                                )
+                            }
+
                             HStack(spacing: 6) {
                                 Text("TONE & DETAIL")
                                     .font(.system(size: 9, weight: .bold, design: .monospaced))
@@ -238,66 +292,70 @@ extension AdjustView {
                                     ? Color(red: 0.36, green: 0.40, blue: 0.48)
                                     : Color(red: 0.18, green: 0.20, blue: 0.24)
                             )
-                            bipolarFieldSlider(
-                                title: "LIGHTS",
-                                shortcut: nil,
-                                field: .lights,
-                                range: -50...50,
-                                step: 0.5,
-                                scaleToInternal: 10,
-                                nudgeInternalDelta: 10,
-                                isBipolar: true,
-                                tint: palette.isDark
-                                    ? Color(red: 0.94, green: 0.92, blue: 0.84)
-                                    : Color(red: 0.86, green: 0.70, blue: 0.22),
-                                negativeTint: palette.muted
-                            )
-                            bipolarFieldSlider(
-                                title: "DARKS",
-                                shortcut: nil,
-                                field: .darks,
-                                range: -50...50,
-                                step: 0.5,
-                                scaleToInternal: 10,
-                                nudgeInternalDelta: 10,
-                                isBipolar: true,
-                                tint: palette.isDark
-                                    ? Color(red: 0.78, green: 0.80, blue: 0.86)
-                                    : Color(red: 0.32, green: 0.34, blue: 0.40),
-                                negativeTint: palette.isDark
-                                    ? Color(red: 0.28, green: 0.30, blue: 0.36)
-                                    : Color(red: 0.12, green: 0.14, blue: 0.18)
-                            )
-                            bipolarFieldSlider(
-                                title: "WHITES",
-                                shortcut: nil,
-                                field: .whites,
-                                range: -50...50,
-                                step: 0.5,
-                                scaleToInternal: 10,
-                                nudgeInternalDelta: 10,
-                                isBipolar: true,
-                                tint: palette.isDark
-                                    ? Color(red: 0.96, green: 0.96, blue: 0.92)
-                                    : Color(red: 0.78, green: 0.64, blue: 0.24),
-                                negativeTint: palette.muted
-                            )
-                            bipolarFieldSlider(
-                                title: "BLACKS",
-                                shortcut: nil,
-                                field: .blacks,
-                                range: -50...50,
-                                step: 0.5,
-                                scaleToInternal: 10,
-                                nudgeInternalDelta: 10,
-                                isBipolar: true,
-                                tint: palette.isDark
-                                    ? Color(red: 0.68, green: 0.70, blue: 0.76)
-                                    : Color(red: 0.26, green: 0.28, blue: 0.34),
-                                negativeTint: palette.isDark
-                                    ? Color(red: 0.20, green: 0.22, blue: 0.28)
-                                    : Color(red: 0.08, green: 0.10, blue: 0.14)
-                            )
+                            Group {
+                                bipolarFieldSlider(
+                                    title: "LIGHTS",
+                                    shortcut: nil,
+                                    field: .lights,
+                                    range: -50...50,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: true,
+                                    tint: palette.isDark
+                                        ? Color(red: 0.94, green: 0.92, blue: 0.84)
+                                        : Color(red: 0.86, green: 0.70, blue: 0.22),
+                                    negativeTint: palette.muted
+                                )
+                                bipolarFieldSlider(
+                                    title: "DARKS",
+                                    shortcut: nil,
+                                    field: .darks,
+                                    range: -50...50,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: true,
+                                    tint: palette.isDark
+                                        ? Color(red: 0.78, green: 0.80, blue: 0.86)
+                                        : Color(red: 0.32, green: 0.34, blue: 0.40),
+                                    negativeTint: palette.isDark
+                                        ? Color(red: 0.28, green: 0.30, blue: 0.36)
+                                        : Color(red: 0.12, green: 0.14, blue: 0.18)
+                                )
+                                bipolarFieldSlider(
+                                    title: "WHITES",
+                                    shortcut: nil,
+                                    field: .whites,
+                                    range: -50...50,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: true,
+                                    tint: palette.isDark
+                                        ? Color(red: 0.96, green: 0.96, blue: 0.92)
+                                        : Color(red: 0.78, green: 0.64, blue: 0.24),
+                                    negativeTint: palette.muted
+                                )
+                                bipolarFieldSlider(
+                                    title: "BLACKS",
+                                    shortcut: nil,
+                                    field: .blacks,
+                                    range: -50...50,
+                                    step: 0.5,
+                                    scaleToInternal: 10,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: true,
+                                    tint: palette.isDark
+                                        ? Color(red: 0.68, green: 0.70, blue: 0.76)
+                                        : Color(red: 0.26, green: 0.28, blue: 0.34),
+                                    negativeTint: palette.isDark
+                                        ? Color(red: 0.20, green: 0.22, blue: 0.28)
+                                        : Color(red: 0.08, green: 0.10, blue: 0.14)
+                                )
+                            }
+                            .disabled(isFrontier)
+                            .opacity(isFrontier ? 0.45 : 1.0)
                             bipolarFieldSlider(
                                 title: "CONTRAST",
                                 shortcut: "g/t",
@@ -321,11 +379,13 @@ extension AdjustView {
                                 isBipolar: false,
                                 tint: palette.ink
                             )
+                            .disabled(isFrontier)
+                            .opacity(isFrontier ? 0.45 : 1.0)
                             bipolarFieldSlider(
                                 title: "SATURATION",
                                 shortcut: "h/y",
                                 field: .saturation,
-                                range: -10...10,
+                                range: isFrontier ? -5...5 : -10...10,
                                 step: 1,
                                 scaleToInternal: 1,
                                 nudgeInternalDelta: 1,
@@ -333,17 +393,21 @@ extension AdjustView {
                                 tint: Color(red: 0.90, green: 0.45, blue: 0.14),
                                 negativeTint: palette.muted
                             )
-                            bipolarFieldSlider(
-                                title: "SHARPNESS",
-                                shortcut: nil,
-                                field: .sharpness,
-                                range: 0...100,
-                                step: 0.5,
-                                scaleToInternal: 2,
-                                nudgeInternalDelta: 10,
-                                isBipolar: false,
-                                tint: palette.ink
-                            )
+                            if isFrontier {
+                                frontierHyperSharpnessControl
+                            } else {
+                                bipolarFieldSlider(
+                                    title: "SHARPNESS",
+                                    shortcut: nil,
+                                    field: .sharpness,
+                                    range: 0...100,
+                                    step: 0.5,
+                                    scaleToInternal: 2,
+                                    nudgeInternalDelta: 10,
+                                    isBipolar: false,
+                                    tint: palette.ink
+                                )
+                            }
 
                             if roll.film.isGrey {
                                 Text("B&W TONE")
@@ -450,6 +514,16 @@ extension AdjustView {
         return count > 1 ? "Reset \(count) Frames" : "Reset Frame"
     }
 
+    private func isEngineAvailable(_ kind: ColorEngineKind) -> Bool {
+        if let info = roll.meta?.engines.first(where: { $0.id == kind.rawValue }) {
+            return info.available
+        }
+        if kind == .frontier {
+            return roll.film == .c41 && RollEngine.isFrontierAvailable(repoRoot: app.paths.resourceRoot)
+        }
+        return true
+    }
+
     private func engineAvailabilityHelp(for kind: ColorEngineKind) -> String {
         if let info = roll.meta?.engines.first(where: { $0.id == kind.rawValue }) {
             if !info.available, let reason = info.reason, !reason.isEmpty {
@@ -477,7 +551,10 @@ extension AdjustView {
     }
 
     private var printLutUnavailableReason: String? {
-        if roll.engine == .psi24 && !roll.film.isGrey {
+        if roll.engine == .frontier {
+            return "Frontier uses Fuji's own colour tables."
+        }
+        if !roll.engine.supportsPrintLut(for: roll.film) {
             return "Print LUT applies to PSI 3 and PSI 3 Premium color engines (and PSI 2.4 B&W). PSI 2.4 C-41 uses its own 65³ color matrix."
         }
         if roll.meta?.oem == false && roll.engine != .psi24 {
@@ -540,13 +617,13 @@ extension AdjustView {
 
                     Menu {
                         ForEach(ColorEngineKind.allCases, id: \.self) { kind in
+                            let available = isEngineAvailable(kind)
                             Button {
                                 defer { canvasFocused = true }
-                                guard roll.engine != kind else { return }
-                                roll.engine = kind
+                                guard available, roll.engine != kind else { return }
                                 app.settings.lastEngine = kind.rawValue
                                 app.saveSettings()
-                                roll.ensurePreviewerReady()
+                                roll.switchColorEngine(to: kind)
                             } label: {
                                 HStack {
                                     Text(kind.displayName)
@@ -555,6 +632,8 @@ extension AdjustView {
                                     }
                                 }
                             }
+                            .disabled(!available)
+                            .help(engineAvailabilityHelp(for: kind))
                         }
                     } label: {
                         rollDropdownTrigger(roll.engine.displayName)
@@ -564,6 +643,49 @@ extension AdjustView {
                     .accessibilityLabel("Color Engine")
                     .accessibilityValue(roll.engine.displayName)
                     .help(engineAvailabilityHelp(for: roll.engine))
+                }
+
+                if roll.engine == .frontier && roll.film == .c41 {
+                    HStack(spacing: 6) {
+                        Text("FACE DETECTOR")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.muted)
+                        Spacer()
+                        Toggle("", isOn: Binding(
+                            get: { roll.frontierSettings.faceDetector },
+                            set: { newVal in
+                                var next = roll.frontierSettings
+                                next.faceDetector = newVal
+                                roll.setFrontierSettings(next)
+                                canvasFocused = true
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .controlSize(.small)
+                        .labelsHidden()
+                        .accessibilityLabel("Face Detector")
+                    }
+                    .padding(.top, 2)
+
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text("UNDER / OVER")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.muted)
+
+                        BrutalSegmentedControl(
+                            options: FrontierUnderOverLevel.allCases.map { ($0, $0.displayName) },
+                            selection: Binding(
+                                get: { roll.frontierSettings.underOver },
+                                set: { newLevel in
+                                    var next = roll.frontierSettings
+                                    next.underOver = newLevel
+                                    roll.setFrontierSettings(next)
+                                    canvasFocused = true
+                                }
+                            ),
+                            compact: true
+                        )
+                    }
                 }
 
                 if roll.film != .slide {
@@ -663,6 +785,71 @@ extension AdjustView {
         .transaction { $0.animation = nil }
     }
 
+    private var frontierHyperSharpnessControl: some View {
+        let state = roll.selectionFieldState(for: .sharpness)
+        let isMixed: Bool
+        let activeBucket: Int?
+        switch state {
+        case .uniform(let v):
+            isMixed = false
+            activeBucket = min(max((max(0, v) + 33) / 67, 0), 3)
+        case .mixed:
+            isMixed = true
+            activeBucket = nil
+        }
+        let buckets: [(idx: Int, label: String, value: Int32)] = [
+            (0, "Off", 0),
+            (1, "Low", 67),
+            (2, "Med", 133),
+            (3, "High", 200),
+        ]
+        return VStack(alignment: .leading, spacing: 3) {
+            HStack(spacing: 4) {
+                Text("HYPER-SHARPNESS")
+                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                    .foregroundColor(palette.muted)
+                    .contentShape(Rectangle())
+                    .onTapGesture(count: 2) {
+                        roll.resetSelectedField(.sharpness)
+                        canvasFocused = true
+                    }
+                    .help("Double-click to reset hyper-sharpness")
+                Spacer()
+                if isMixed {
+                    Text("Mixed")
+                        .font(.system(size: 10, weight: .bold, design: .monospaced))
+                        .foregroundColor(palette.warn)
+                }
+            }
+            HStack(spacing: 3) {
+                ForEach(buckets, id: \.idx) { b in
+                    let isSelected = activeBucket == b.idx
+                    Button {
+                        Self.applyFieldValue(b.value, for: .sharpness, on: roll)
+                        canvasFocused = true
+                    } label: {
+                        Text(b.label)
+                            .font(.system(size: 9.5, weight: isSelected ? .bold : .semibold, design: .monospaced))
+                            .foregroundColor(isSelected ? palette.accentInk : palette.ink)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 3.5)
+                            .background(isSelected ? palette.accent : palette.surface)
+                            .overlay(
+                                RoundedRectangle(cornerRadius: 2.5)
+                                    .stroke(isSelected ? palette.border : palette.tab, lineWidth: isSelected ? 1.5 : 1)
+                            )
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Hyper-Sharpness \(b.label)")
+                    .accessibilityAddTraits(isSelected ? .isSelected : [])
+                    .transaction { $0.animation = nil }
+                }
+            }
+        }
+        .padding(.top, 2)
+    }
+
     func bipolarFieldSlider(
         title: String,
         shortcut: String?,
@@ -698,6 +885,9 @@ extension AdjustView {
             }
             if primaryInternal == 0 { return "0" }
             if Int(scaleToInternal) == 10 && primaryInternal % 10 != 0 {
+                return String(format: "%+.1f", scaled)
+            }
+            if Int(scaleToInternal) == 2 && primaryInternal % 2 != 0 {
                 return String(format: "%+.1f", scaled)
             }
             let rounded = Int(scaled.rounded())
@@ -810,8 +1000,9 @@ extension AdjustView {
     }
 
     private static func applyFieldValue(_ value: Int32, for field: AdjustField, on roll: RollManager) {
+        let activeEngine = roll.engine
         roll.applyEditToSelection { edit in
-            AdjustFieldOps.setValue(value, for: field, in: &edit)
+            AdjustFieldOps.setValue(value, for: field, in: &edit, engine: activeEngine)
         }
     }
 

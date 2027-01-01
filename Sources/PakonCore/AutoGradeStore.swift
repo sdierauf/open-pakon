@@ -134,7 +134,7 @@ public struct AutoGradeServices: Sendable {
 
 // MARK: - Observable Store
 
-/// Narrow `@MainActor` store owning all Auto Grade V2, Ring-Around, Lab Director,
+/// Narrow `@MainActor` store owning all Auto Grade V2, Lab Director,
 /// Tap Balance, and learned taste UI state. Owned by `RollManager` with NO `objectWillChange` relay.
 @MainActor
 public final class AutoGradeStore: ObservableObject {
@@ -150,9 +150,6 @@ public final class AutoGradeStore: ObservableObject {
     @Published public var diagnoses: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
     @Published public var anchorFrames: Set<Int> = []
     @Published public var sessionSummary: AutoGrade.AutoGradeSessionSummary? = nil
-    @Published public var ringAroundCandidates: [AutoGrade.RingAroundCandidate] = []
-    @Published public var showRingAroundSheet: Bool = false
-    @Published public var isGeneratingRingAround: Bool = false
     @Published public var labDirectorBarVisible: Bool = false
     @Published public var labDirectorPrompt: String = ""
     @Published public var isRunningLabDirector: Bool = false
@@ -202,9 +199,6 @@ public final class AutoGradeStore: ObservableObject {
         diagnoses = [:]
         anchorFrames = []
         sessionSummary = nil
-        ringAroundCandidates = []
-        showRingAroundSheet = false
-        isGeneratingRingAround = false
         isRunningLabDirector = false
         labDirectorCompletedCount = 0
         labDirectorTotalCount = 0

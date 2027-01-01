@@ -40,6 +40,7 @@ extension RollManager {
         }
         prev.setFilmISO(resolvedFilmISO())
         prev.setPrintLut(printLut)
+        prev.setFrontierSettings(frontierSettings)
         return prev
     }
 
@@ -80,6 +81,7 @@ extension RollManager {
         let sig = currentPreviewSignature()
         let curFilmISO = resolvedFilmISO(meta: m)
         let curPrintLut = printLut
+        let curFrontierSettings = frontierSettings
         let dxOverride = parsedDxOverride(meta: m)
         let t0 = Date()
         AppLogger.shared.info("preparePreviewer frames=\(crops.count) engine=\(engine.rawValue) lut=\(curPrintLut.rawValue) ice=\(useICE && m.ir)", category: "image")
@@ -99,7 +101,11 @@ extension RollManager {
             colourLock: nil,
             rawURL: openedURL,
             baseK: m.baseK,
-            dxFilmOverride: dxOverride
+            dxFilmOverride: dxOverride,
+            leader: m.leader,
+            dutyRatio: m.dutyRatio,
+            allRollBoxes: boxes.map(\.asArray),
+            frontierSettings: curFrontierSettings
         )
 
         rollJobQueue.async { [weak self] in
@@ -114,6 +120,7 @@ extension RollManager {
                 if cancelFlag.value { throw PakonImageError.cancelled }
                 prev.setFilmISO(curFilmISO)
                 prev.setPrintLut(curPrintLut)
+                prev.setFrontierSettings(curFrontierSettings)
                 let dt = Date().timeIntervalSince(t0)
                 AppLogger.shared.info(String(format: "previewer ready in %.2fs", dt), category: "image")
                 Task { @MainActor [weak self] in
@@ -121,6 +128,7 @@ extension RollManager {
                     self.prescanCancelFlag = nil
                     prev.setFilmISO(self.resolvedFilmISO(meta: m))
                     prev.setPrintLut(self.printLut)
+                    prev.setFrontierSettings(self.frontierSettings)
                     self.previewer = prev
                     self.previewerSignature = sig
                     self.originalAdjustImages = [:]
@@ -566,8 +574,8 @@ extension RollManager {
     }
 
     /// Cancels in-flight adjust-stage background work (Lab Director, loupe, eyedropper,
-    /// tap-to-balance, ring-around, and active histogram/clipping overlays) when roll-wide
-    /// rendering state (`printLut`, `engine`) changes.
+    /// tap-to-balance, and active histogram/clipping overlays) when roll-wide
+    /// rendering state (`printLut`, `engine`, `frontierSettings`) changes.
     func cancelTransientAdjustWork() {
         cancelLabDirector()
         clearLabDirectorCompare()
@@ -578,13 +586,22 @@ extension RollManager {
         if autoGrade.tapBalanceOverlayText == "Segmenting neutral region…" {
             autoGrade.tapBalanceOverlayText = nil
         }
-        if autoGrade.showRingAroundSheet || autoGrade.isGeneratingRingAround || !autoGrade.ringAroundCandidates.isEmpty {
-            dismissRingAroundSheet()
-            autoGrade.ringAroundCandidates = []
-        } else {
-            _ = autoGrade.runtime.ringAroundGen.next()
-        }
         cancelActiveVisuals()
+    }
+
+    public func setFrontierSettings(_ settings: FrontierRollSettings) {
+        guard frontierSettings != settings else { return }
+        frontierSettings = settings
+        _ = autoGrade.generation.next()
+        autoGrade.isAutoGrading = false
+        cancelTransientAdjustWork()
+        previewer?.setFrontierSettings(settings)
+        originalAdjustImages = [:]
+        _ = originalGen.next()
+        refreshAllPreviews()
+        if showOriginal {
+            ensureOriginalPreviewsLoaded()
+        }
     }
 
     /// Switches the active 52^3 print LUT (`Modern` vs `Kodak RA-4`) instantly on the live

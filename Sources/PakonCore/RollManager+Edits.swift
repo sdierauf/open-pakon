@@ -29,7 +29,8 @@ extension RollManager {
         AdjustUndoSnapshot(
             frameEdits: frameEdits,
             colorEngine: engine,
-            printLut: printLut
+            printLut: printLut,
+            frontierSettings: frontierSettings
         )
     }
 
@@ -194,6 +195,7 @@ extension RollManager {
     func applyAdjustSnapshot(_ snap: AdjustUndoSnapshot) {
         let needsRebuild = (engine != snap.colorEngine)
         let lutChanged = (printLut != snap.printLut)
+        let frontierSettingsChanged = (frontierSettings != snap.frontierSettings)
 
         isApplyingUndoRedo = true
         isApplyingInferredSelection = true
@@ -201,13 +203,14 @@ extension RollManager {
         frameEdits = Self.resizedEdits(snap.frameEdits, toCount: boxes.count)
         engine = snap.colorEngine
         printLut = snap.printLut
+        frontierSettings = snap.frontierSettings
         isRestoringEdits = false
         isApplyingInferredSelection = false
         isApplyingUndoRedo = false
 
         originalAdjustImages = [:]
         _ = originalGen.next()
-        if lutChanged || needsRebuild {
+        if frontierSettingsChanged || lutChanged || needsRebuild {
             cancelTransientAdjustWork()
         }
         scheduleSidecarEditsSave()
@@ -220,9 +223,13 @@ extension RollManager {
             inFlightDirtyIndices.removeAll()
             focusedPreviewRequest = nil
             _ = previewGen.next()
+            ensurePreviewerReady()
         } else {
             if lutChanged {
                 previewer?.setPrintLut(printLut)
+            }
+            if frontierSettingsChanged {
+                previewer?.setFrontierSettings(frontierSettings)
             }
             if previewer != nil {
                 refreshAllPreviews()
@@ -244,8 +251,28 @@ extension RollManager {
 
     public func pasteGradeToSelection(colourOnly: Bool = false) {
         guard let clip = copiedGrade, !selectedFrameIndices.isEmpty else { return }
+        let activeEngine = engine
         applyEditToSelection { edit in
-            edit.adjust = clip.adjust
+            var adj = clip.adjust
+            if activeEngine == .frontier {
+                adj.lights = 0
+                adj.darks = 0
+                adj.whites = 0
+                adj.blacks = 0
+                adj.highlightRed = 0
+                adj.highlightGreen = 0
+                adj.highlightBlue = 0
+                adj.shadowRed = 0
+                adj.shadowGreen = 0
+                adj.shadowBlue = 0
+                adj.clahe = 0
+                adj.shadowToe = nil
+                adj.saturation = min(
+                    max(adj.saturation, Adjust.frontierSaturationRange.lowerBound),
+                    Adjust.frontierSaturationRange.upperBound
+                )
+            }
+            edit.adjust = adj
             if !colourOnly {
                 edit.orient = clip.orient
                 edit.skip = clip.skip
@@ -266,6 +293,7 @@ extension RollManager {
 
     public func nudgeSelectedFrames(field: AdjustField, delta: Int) {
         guard delta != 0 else { return }
+        let activeEngine = engine
         let now = Date()
         let selection = selectedFrameIndices
         let shouldCoalesce = !adjustUndoStack.isEmpty
@@ -277,11 +305,11 @@ extension RollManager {
             continuousEditDepth += 1
             defer { continuousEditDepth -= 1 }
             changed = applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
-                AdjustFieldOps.nudge(field, by: delta, in: &edit)
+                AdjustFieldOps.nudge(field, by: delta, in: &edit, engine: activeEngine)
             }
         } else {
             changed = applyEditToSelectionImpl(clearNudgeCoalesce: false) { edit in
-                AdjustFieldOps.nudge(field, by: delta, in: &edit)
+                AdjustFieldOps.nudge(field, by: delta, in: &edit, engine: activeEngine)
             }
         }
         if changed {
@@ -292,8 +320,9 @@ extension RollManager {
     }
 
     public func resetSelectedField(_ field: AdjustField) {
+        let activeEngine = engine
         applyEditToSelection { edit in
-            AdjustFieldOps.reset(field, in: &edit)
+            AdjustFieldOps.reset(field, in: &edit, engine: activeEngine)
         }
     }
 

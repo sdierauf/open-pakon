@@ -3,7 +3,7 @@ import PakonImage
 
 /// Single source of truth for `AdjustField` clamping, defaults, read/write, and diffs.
 public enum AdjustFieldOps {
-    public static func range(for field: AdjustField) -> ClosedRange<Int32> {
+    public static func range(for field: AdjustField, engine: ColorEngineKind = .psi3) -> ClosedRange<Int32> {
         switch field {
         case .cyan, .magenta, .yellow,
              .highlightCyan, .highlightMagenta, .highlightYellow,
@@ -11,11 +11,13 @@ public enum AdjustFieldOps {
              .density, .lights, .darks, .whites, .blacks, .contrast:
             return -500...500
         case .saturation:
-            return Adjust.saturationRange
+            return engine == .frontier ? Adjust.frontierSaturationRange : Adjust.saturationRange
         case .clahe:
             return 0...100
         case .sharpness:
             return 0...200
+        case .frontierHighlights, .frontierShadows:
+            return Adjust.frontierHyperToneRange
         }
     }
 
@@ -27,8 +29,8 @@ public enum AdjustFieldOps {
         }
     }
 
-    public static func clamp(_ value: Int32, for field: AdjustField) -> Int32 {
-        let r = range(for: field)
+    public static func clamp(_ value: Int32, for field: AdjustField, engine: ColorEngineKind = .psi3) -> Int32 {
+        let r = range(for: field, engine: engine)
         return min(max(value, r.lowerBound), r.upperBound)
     }
 
@@ -52,11 +54,13 @@ public enum AdjustFieldOps {
         case .clahe: return Int(edit.adjust.clahe)
         case .saturation: return Int(edit.adjust.saturation)
         case .sharpness: return Int(edit.adjust.sharpness)
+        case .frontierHighlights: return Int(edit.adjust.frontierHighlights)
+        case .frontierShadows: return Int(edit.adjust.frontierShadows)
         }
     }
 
-    public static func setValue(_ val: Int32, for field: AdjustField, in edit: inout FrameEdit) {
-        let clamped = clamp(val, for: field)
+    public static func setValue(_ val: Int32, for field: AdjustField, in edit: inout FrameEdit, engine: ColorEngineKind = .psi3) {
+        let clamped = clamp(val, for: field, engine: engine)
         switch field {
         case .cyan: edit.adjust.red = clamped
         case .magenta: edit.adjust.green = clamped
@@ -76,16 +80,18 @@ public enum AdjustFieldOps {
         case .clahe: edit.adjust.clahe = clamped
         case .saturation: edit.adjust.saturation = clamped
         case .sharpness: edit.adjust.sharpness = clamped
+        case .frontierHighlights: edit.adjust.frontierHighlights = clamped
+        case .frontierShadows: edit.adjust.frontierShadows = clamped
         }
     }
 
-    public static func nudge(_ field: AdjustField, by delta: Int, in edit: inout FrameEdit) {
+    public static func nudge(_ field: AdjustField, by delta: Int, in edit: inout FrameEdit, engine: ColorEngineKind = .psi3) {
         let cur = Int32(value(for: field, in: edit))
-        setValue(cur + Int32(delta), for: field, in: &edit)
+        setValue(cur + Int32(delta), for: field, in: &edit, engine: engine)
     }
 
-    public static func reset(_ field: AdjustField, in edit: inout FrameEdit) {
-        setValue(Int32(defaultValue(for: field)), for: field, in: &edit)
+    public static func reset(_ field: AdjustField, in edit: inout FrameEdit, engine: ColorEngineKind = .psi3) {
+        setValue(Int32(defaultValue(for: field)), for: field, in: &edit, engine: engine)
     }
 
     public static func changedFields(from lhs: FrameEdit, to rhs: FrameEdit) -> [AdjustField] {
