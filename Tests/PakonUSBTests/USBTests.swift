@@ -6,6 +6,10 @@ import CPakonIOKit
 import PakonUSB
 import PakonProto
 
+private struct SendableBytePointer: @unchecked Sendable {
+    let pointer: UnsafeMutablePointer<UInt8>
+}
+
 private final class MockAsyncBulkPipe: AsyncBulkPipe, @unchecked Sendable {
     let maxPacketSize: Int = 512
     private let lock = NSLock()
@@ -14,7 +18,7 @@ private final class MockAsyncBulkPipe: AsyncBulkPipe, @unchecked Sendable {
     private let queue = DispatchQueue(label: "pakon.test.mock-pipe", qos: .userInitiated)
     private var counter = 0
 
-    func startAsync() throws {}
+    func startAsync() throws(USBError) {}
 
     func stopAsync() {
         lock.lock()
@@ -35,7 +39,7 @@ private final class MockAsyncBulkPipe: AsyncBulkPipe, @unchecked Sendable {
         pointer: UnsafeMutablePointer<UInt8>,
         length: Int,
         timeoutMs: UInt32,
-        onComplete: @escaping (AsyncReadCompletion) -> Void
+        onComplete: @escaping @Sendable (AsyncReadCompletion) -> Void
     ) -> USBError? {
         lock.lock()
         if stopFlag {
@@ -47,6 +51,7 @@ private final class MockAsyncBulkPipe: AsyncBulkPipe, @unchecked Sendable {
         pending.append((bufferIndex, pointer, length, onComplete))
         lock.unlock()
 
+        let ptrBox = SendableBytePointer(pointer: pointer)
         queue.async { [weak self] in
             guard let self else { return }
             self.lock.lock()
@@ -55,7 +60,7 @@ private final class MockAsyncBulkPipe: AsyncBulkPipe, @unchecked Sendable {
             self.lock.unlock()
             guard !stopped else { return }
             let fill = UInt8(seq & 0xFF)
-            pointer.update(repeating: fill, count: length)
+            ptrBox.pointer.update(repeating: fill, count: length)
             onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: nil, actualLength: length, cancelledWithPartial: false))
         }
         return nil
@@ -115,12 +120,10 @@ struct USBTests {
             do {
                 try USBDevice.loadFirmwarePakfwFile(url)
                 Issue.record("Expected loadFirmwarePakfwFile to throw for case '\(name)'")
-            } catch let e as USBError {
-                if case .firmware = e {
-                    // Expected: rejected during strict parsing before touching USB.
-                } else {
-                    Issue.record("Expected USBError.firmware for case '\(name)', got \(e)")
-                }
+            } catch .firmware {
+                // Expected: rejected during strict parsing before touching USB.
+            } catch {
+                Issue.record("Expected USBError.firmware for case '\(name)', got \(error)")
             }
         }
     }
@@ -138,7 +141,7 @@ struct USBTests {
             private let lock = NSLock()
             private var stopped = false
             private let queue = DispatchQueue(label: "pakon.test.zlp-pipe")
-            func startAsync() throws {}
+            func startAsync() throws(USBError) {}
             func stopAsync() {
                 lock.lock()
                 stopped = true
@@ -146,7 +149,7 @@ struct USBTests {
             }
             func abortPipe() { stopAsync() }
             func clearHalt() {}
-            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping @Sendable (AsyncReadCompletion) -> Void) -> USBError? {
                 lock.lock()
                 let isStopped = stopped
                 lock.unlock()
@@ -175,11 +178,11 @@ struct USBTests {
             private let lock = NSLock()
             private var submissions = 0
             private let queue = DispatchQueue(label: "pakon.test.fail-resubmit")
-            func startAsync() throws {}
+            func startAsync() throws(USBError) {}
             func stopAsync() {}
             func abortPipe() {}
             func clearHalt() {}
-            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping @Sendable (AsyncReadCompletion) -> Void) -> USBError? {
                 lock.lock()
                 submissions += 1
                 let count = submissions
@@ -209,13 +212,13 @@ struct USBTests {
             let maxPacketSize: Int = 512
             private let lock = NSLock()
             private var submissions = 0
-            private var staleCallback: ((AsyncReadCompletion) -> Void)?
+            private var staleCallback: (@Sendable (AsyncReadCompletion) -> Void)?
             private let queue = DispatchQueue(label: "pakon.test.epoch-pipe")
-            func startAsync() throws {}
+            func startAsync() throws(USBError) {}
             func stopAsync() {}
             func abortPipe() {}
             func clearHalt() {}
-            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping @Sendable (AsyncReadCompletion) -> Void) -> USBError? {
                 lock.lock()
                 submissions += 1
                 let count = submissions
@@ -227,17 +230,18 @@ struct USBTests {
                     }
                     return nil
                 }
+                let ptrBox = SendableBytePointer(pointer: pointer)
                 if count == 2 {
                     // Capture callback and fire it later as a stale pre-drain/old-gen completion
                     staleCallback = onComplete
                     queue.asyncAfter(deadline: .now() + .milliseconds(10)) {
-                        pointer.update(repeating: 0xAA, count: 8)
+                        ptrBox.pointer.update(repeating: 0xAA, count: 8)
                         onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: .stall, actualLength: 0))
                     }
                     return nil
                 }
                 queue.asyncAfter(deadline: .now() + .milliseconds(25)) {
-                    pointer.update(repeating: 0x42, count: 16)
+                    ptrBox.pointer.update(repeating: 0x42, count: 16)
                     onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: nil, actualLength: 16))
                 }
                 return nil
@@ -272,7 +276,7 @@ struct USBTests {
             private var savedPtr: UnsafeMutablePointer<UInt8>?
             private var submissions = 0
             private let queue = DispatchQueue(label: "pakon.test.stall-overwrite")
-            func startAsync() throws {}
+            func startAsync() throws(USBError) {}
             func stopAsync() {}
             func abortPipe() {
                 lock.lock()
@@ -282,7 +286,7 @@ struct USBTests {
                 ptr?.update(repeating: 0xEE, count: 32)
             }
             func clearHalt() {}
-            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError? {
+            func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping @Sendable (AsyncReadCompletion) -> Void) -> USBError? {
                 lock.lock()
                 submissions += 1
                 let count = submissions
@@ -290,7 +294,7 @@ struct USBTests {
                 lock.unlock()
                 if count == 1 {
                     let payload: [UInt8] = Array(10..<30) // 20 bytes
-                    payload.withUnsafeBytes { memcpy(pointer, $0.baseAddress!, payload.count) }
+                    _ = payload.withUnsafeBytes { memcpy(pointer, $0.baseAddress!, payload.count) }
                     queue.async {
                         onComplete(AsyncReadCompletion(bufferIndex: bufferIndex, status: .stall, actualLength: payload.count))
                     }
@@ -402,6 +406,10 @@ struct USBTests {
             (kIOReturnNoDevice, PAKON_USB_DISCONNECTED),
             (kIOReturnError, PAKON_USB_ERROR),
         ]
+        func decodeCString(_ buf: [CChar]) -> String {
+            let len = buf.firstIndex(of: 0) ?? buf.count
+            return String(decoding: buf.prefix(len).map { UInt8(bitPattern: $0) }, as: UTF8.self)
+        }
         for (iokitRet, expectedStatus) in cases {
             var actual: UInt32 = 999
             var errBuf = [CChar](repeating: 0, count: 128)
@@ -409,7 +417,7 @@ struct USBTests {
             let st = pakon_usb_resolve_bulk_read(iokitRet, PakonUSBIDs.epCmdIn, 512, &actual, &errBuf, errBuf.count)
             #expect(st == expectedStatus)
             #expect(actual == 0)
-            #expect(!String(cString: errBuf).isEmpty)
+            #expect(!decodeCString(errBuf).isEmpty)
         }
 
         // Success propagates the reported transferred byte count and clears any stale error text.
@@ -419,7 +427,7 @@ struct USBTests {
         let ok = pakon_usb_resolve_bulk_read(kIOReturnSuccess, PakonUSBIDs.epCmdIn, 4, &actual, &errBuf, errBuf.count)
         #expect(ok == PAKON_USB_OK)
         #expect(actual == 4)
-        #expect(String(cString: errBuf).isEmpty)
+        #expect(decodeCString(errBuf).isEmpty)
 
         // Null-pointer safety for optional out_actual_len / err_buf and nil handle on pakon_usb_bulk_read.
         #expect(pakon_usb_resolve_bulk_read(usbTransactionTimeout, PakonUSBIDs.epCmdIn, 512, nil, nil, 0) == PAKON_USB_TIMEOUT)

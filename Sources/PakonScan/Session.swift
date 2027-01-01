@@ -12,19 +12,36 @@ public struct ScanSession: Equatable, Sendable {
     public var eeprom: Eeprom
     public var st: SetupState
     public var mode: ScanMode
-    public var base: UInt32
+    public var scanBase: ScanBase
+
+    public var base: UInt32 {
+        get { scanBase.rawValue }
+        set {
+            if let parsed = ScanBase(rawValue: newValue) {
+                scanBase = parsed
+            }
+        }
+    }
+
+    public init(eeprom: Eeprom, st: SetupState, mode: ScanMode, base: ScanBase) {
+        self.eeprom = eeprom
+        self.st = st
+        self.mode = mode
+        self.scanBase = base
+    }
 
     public var model: ScannerModel { st.model }
-    public var offset: UInt16 { eeprom.base(EepromBase(base: base)!).offset }
-    public var ir: Bool { (st.reg0 & 0x100) != 0 }
-    public var ledPeriod: UInt16 { Setup.ledPeriod(model: st.model, integration: mode.integration) }
+    public var profile: any ScannerHardwareProfile { st.profile }
+    public var offset: UInt16 { eeprom.base(for: scanBase).offset }
+    public var ir: Bool { st.irOn }
+    public var ledPeriod: UInt16 { profile.ledPeriod(integration: mode.integration) }
 }
 
-public final class TeardownGuard {
+/// Stack-allocated noncopyable RAII guard that tears down an active scanner session on exit.
+public struct TeardownGuard: ~Copyable {
     public let link: PakonLink
     private let st: SetupState
     private let timeoutMs: UInt32
-    private let lock = NSLock()
     private var armed = true
 
     public init(link: PakonLink, st: SetupState, timeoutMs: UInt32) {
@@ -33,21 +50,18 @@ public final class TeardownGuard {
         self.timeoutMs = timeoutMs
     }
 
-    private func disarm() -> Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        guard armed else { return false }
+    public consuming func finish() throws(ScanError) {
+        guard armed else { return }
         armed = false
-        return true
-    }
-
-    public func finish() throws {
-        guard disarm() else { return }
         try SessionOps.teardown(link, st: st, timeoutMs: timeoutMs)
     }
 
+    public consuming func disarm() {
+        armed = false
+    }
+
     deinit {
-        if disarm() {
+        if armed {
             try? SessionOps.teardown(link, st: st, timeoutMs: timeoutMs)
         }
     }
@@ -81,7 +95,7 @@ public enum SessionOps {
                     out("[\(label.padding(toLength: 20, withPad: " ", startingAt: 0))] send\(hex(f.toBytes()))  recv\(hex(got))  (expected 07 02 10 00)  MISMATCH")
                     failures += 1
                 }
-            } catch ScanError.timeout {
+            } catch .timeout {
                 ScanCommand.drainPendingReplies(link, timeoutMs: 25, maxPackets: 4)
                 out("[\(label.padding(toLength: 20, withPad: " ", startingAt: 0))] send\(hex(f.toBytes()))  -> no reply (normal after first open)")
             } catch {
@@ -124,10 +138,11 @@ public enum SessionOps {
             out("\nERROR: PICM boot PIC (0x46) answered — device in firmware-update state, not driving it")
             failures += 1
         }
-        switch model {
-        case .f135Plus: out("\nmodel detected: F-135+ (Plus PICs at 0x40/0x44)")
-        case .f135: out("\nmodel detected: F-135 (PICs at 0x20/0x24)")
-        case nil:
+        if let model {
+            let p = model.profile
+            let qualifier = model == .f135Plus ? "Plus PICs" : "PICs"
+            out(String(format: "\nmodel detected: %@ (%@ at 0x%02x/0x%02x)", p.displayName, qualifier, p.lowAddress.rawValue, p.motorAddress.rawValue))
+        } else {
             out("\nmodel detection FAILED")
             failures += 1
         }
@@ -138,60 +153,48 @@ public enum SessionOps {
     public static func setupSession(
         _ link: PakonLink,
         eeprom: Eeprom,
-        base: UInt32,
+        base: ScanBase,
         ir: Bool,
         timeoutMs: UInt32,
         out: ScanOut
-    ) throws -> ScanSession {
+    ) throws(ScanError) -> ScanSession {
         guard eeprom.decodable else {
-            throw ScanError.param("EEPROM archive is not decodable")
+            throw .param("EEPROM archive is not decodable")
         }
-        guard let eb = EepromBase(base: base) else {
-            throw ScanError.param("--base must be 4, 8 or 16")
-        }
-        out("eeprom: \(eeprom.modelName) serial \(eeprom.serial), Base \(base) Offset \(eeprom.base(eb).offset)")
+        let eepromOffset = eeprom.base(for: base).offset
+        out("eeprom: \(eeprom.modelName) serial \(eeprom.serial), Base \(base.rawValue) Offset \(eepromOffset)")
         ScanCommand.bridgeOpen(link, timeoutMs: timeoutMs)
 
         if ScanCommand.probePic(link, addr: BusAddress.bootPicMPlus.rawValue, timeoutMs: timeoutMs) == .present
             || ScanCommand.probePic(link, addr: BusAddress.bootPicM.rawValue, timeoutMs: timeoutMs) == .present {
-            throw ScanError.proto("PIC bootloader answered — device in firmware-update state, not driving it")
+            throw .proto("PIC bootloader answered — device in firmware-update state, not driving it")
         }
 
         let plus = ScanCommand.probePic(link, addr: BusAddress.picMPlus.rawValue, timeoutMs: timeoutMs)
         let plain = ScanCommand.probePic(link, addr: BusAddress.picM.rawValue, timeoutMs: timeoutMs)
-        let low: UInt8
-        let scn: UInt8
-        let ledPeriod: UInt16
+        let model: ScannerModel
         switch (plus, plain) {
-        case (.present, .absent):
-            out("model: F-135+ -> Base \(base)\(ir ? " + IR" : ", IR off")")
-            low = BusAddress.picLPlus.rawValue
-            scn = BusAddress.picMPlus.rawValue
-            ledPeriod = PakonConstants.ledPeriodF135Plus
-        case (.absent, .present):
-            out("model: F-135 -> Base \(base)\(ir ? " + IR" : ", IR off")")
-            low = BusAddress.picL.rawValue
-            scn = BusAddress.picM.rawValue
-            ledPeriod = PakonConstants.ledPeriodF135
+        case (.present, .absent): model = .f135Plus
+        case (.absent, .present): model = .f135
         default:
-            throw ScanError.proto("model detection failed (plus=\(plus) base=\(plain))")
+            throw .proto("model detection failed (plus=\(plus) base=\(plain))")
         }
 
-        let model: ScannerModel = low == BusAddress.picL.rawValue ? .f135 : .f135Plus
-        let matches = (model == .f135 && eeprom.scannerType == EepromLayout.typeF135)
-            || (model == .f135Plus && eeprom.scannerType == EepromLayout.typeF135Plus)
-        guard matches else {
-            throw ScanError.param("EEPROM archive is for a \(eeprom.modelName), scanner is not")
+        let profile = model.profile
+        out("model: \(profile.displayName) -> Base \(base.rawValue)\(ir ? " + IR" : ", IR off")")
+
+        guard eeprom.scannerModel == model else {
+            throw .param("EEPROM archive is for a \(eeprom.modelName), scanner is not")
         }
 
         let mode: ScanMode
         do {
-            mode = try Setup.scanMode(model: model, base: base, ir: ir, eepromOffset: eeprom.base(eb).offset)
+            mode = try Setup.scanMode(model: model, base: base, ir: ir, eepromOffset: eepromOffset)
         } catch {
-            throw ScanError.param("no Base \(base)\(ir ? " + IR" : "") mode for this model")
+            throw .param("no Base \(base.rawValue)\(ir ? " + IR" : "") mode for this model")
         }
 
-        if model == .f135Plus || base != 16 || !mode.ir {
+        if model == .f135Plus || base != .b16 || !mode.ir {
             let dualStr = mode.dualTap ? ", dual-tap" : ""
             let low89Str = mode.low89 != 0 ? ", LOW 0x89 = 1" : ""
             out(String(format: "mode: trigger %u, integration 0x%03X%@%@, window %u..%u",
@@ -199,11 +202,16 @@ public enum SessionOps {
         }
 
         var seq = FrameSeq()
-        var st = Setup.buildInit(&seq, low: low, scn: scn, ledPeriod: ledPeriod)
+        var st = Setup.buildInit(
+            &seq,
+            low: profile.lowAddress.rawValue,
+            scn: profile.motorAddress.rawValue,
+            ledPeriod: profile.defaultLedPeriod
+        )
         do {
             try Setup.configure(&seq, state: &st, mode: mode)
         } catch {
-            throw ScanError.param("could not build the sequence: \(error.localizedDescription)")
+            throw .param("could not build the sequence: \(error.localizedDescription)")
         }
         out("sending \(seq.count) frames...")
         let t = max(timeoutMs, 2000)
@@ -217,7 +225,24 @@ public enum SessionOps {
         return ScanSession(eeprom: eeprom, st: st, mode: mode, base: base)
     }
 
-    public static func teardown(_ link: PakonLink, st: SetupState, timeoutMs: UInt32) throws {
+    public static func setupSession(
+        _ link: PakonLink,
+        eeprom: Eeprom,
+        base: UInt32,
+        ir: Bool,
+        timeoutMs: UInt32,
+        out: ScanOut
+    ) throws(ScanError) -> ScanSession {
+        guard eeprom.decodable else {
+            throw .param("EEPROM archive is not decodable")
+        }
+        guard let scanBase = ScanBase(rawValue: base) else {
+            throw .param("--base must be 4, 8 or 16")
+        }
+        return try setupSession(link, eeprom: eeprom, base: scanBase, ir: ir, timeoutMs: timeoutMs, out: out)
+    }
+
+    public static func teardown(_ link: PakonLink, st: SetupState, timeoutMs: UInt32) throws(ScanError) {
         var s1 = FrameSeq()
         Setup.acquire(&s1, state: st, on: false)
         var s2 = FrameSeq()
@@ -237,16 +262,17 @@ public enum SessionOps {
             ("motor stop", 0.02, s5),
         ]
 
-        var firstError: Error?
+        let clock = link.clock
+        var firstError: ScanError?
         for step in steps {
             if step.delayBefore > 0 {
-                Thread.sleep(forTimeInterval: step.delayBefore)
+                clock.sleep(seconds: step.delayBefore)
             }
             do {
                 try ScanCommand.runSeq(link, seq: step.seq, timeoutMs: timeoutMs)
-            } catch ScanError.noDevice {
+            } catch .noDevice {
                 ScanLogger.log(0, "teardown step '\(step.label)' failed: scanner disconnected; aborting remaining teardown steps")
-                throw ScanError.noDevice
+                throw .noDevice
             } catch {
                 ScanLogger.log(0, "teardown step '\(step.label)' failed: \(error.localizedDescription); continuing")
                 if firstError == nil {

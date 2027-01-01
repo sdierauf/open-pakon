@@ -57,14 +57,14 @@ public enum FirmwareBuilder {
         v.append(out(0xA0, cpucsFx2, [b]))
     }
 
-    public static func build(stage1: String, mainImage: String) throws -> FirmwareSequence {
+    public static func build(stage1: String, mainImage: String) throws(FirmwareError) -> FirmwareSequence {
         let s1: [HexChunk]
         let main: [HexChunk]
         do {
             s1 = try IntelHex.parse(stage1)
             main = try IntelHex.parse(mainImage)
-        } catch let e as HexError {
-            throw FirmwareError.hex(e.localizedDescription)
+        } catch {
+            throw FirmwareError.hex(error.localizedDescription)
         }
         for c in s1 + main {
             if c.data.count > 16 || c.addr > 0xFFFF {
@@ -95,15 +95,11 @@ public enum FirmwareBuilder {
         rec.count >= 7 && Array(rec[0..<7]) == [0xC0, 0x05, 0x0F, 0x35, 0xF2, 0x07, 0xAA]
     }
 
-    public static func parsePakfwStrict(_ text: String) throws -> FirmwareSequence {
+    public static func parsePakfwStrict(_ text: String) throws(FirmwareError) -> FirmwareSequence {
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n")
             .split(separator: "\n", omittingEmptySubsequences: false)
         var xfers = [ControlXfer]()
         var personalityAt: Int?
-
-        func isAllHex(_ s: Substring) -> Bool {
-            !s.isEmpty && s.allSatisfy { $0.isHexDigit }
-        }
 
         for (idx, rawLine) in lines.enumerated() {
             let lineNo = idx + 1
@@ -115,11 +111,11 @@ public enum FirmwareBuilder {
             guard w.count == 5 || w.count == 6 else {
                 throw FirmwareError.invalidPakfw(lineNo, "expected 5 or 6 tokens, got \(w.count)")
             }
-            guard isAllHex(w[0]), let bm = UInt8(w[0], radix: 16),
-                  isAllHex(w[1]), let rq = UInt8(w[1], radix: 16),
-                  isAllHex(w[2]), let wv = UInt16(w[2], radix: 16),
-                  isAllHex(w[3]), let wi = UInt16(w[3], radix: 16),
-                  isAllHex(w[4]), let wl = UInt16(w[4], radix: 16) else {
+            guard HexCodec.isAllHex(w[0]), let bm = UInt8(w[0], radix: 16),
+                  HexCodec.isAllHex(w[1]), let rq = UInt8(w[1], radix: 16),
+                  HexCodec.isAllHex(w[2]), let wv = UInt16(w[2], radix: 16),
+                  HexCodec.isAllHex(w[3]), let wi = UInt16(w[3], radix: 16),
+                  HexCodec.isAllHex(w[4]), let wl = UInt16(w[4], radix: 16) else {
                 throw FirmwareError.invalidPakfw(lineNo, "invalid header hex field")
             }
 
@@ -138,22 +134,16 @@ public enum FirmwareBuilder {
                         throw FirmwareError.invalidPakfw(lineNo, "missing payload hex for wLength \(wl)")
                     }
                     let hexToken = w[5]
-                    guard isAllHex(hexToken) else {
+                    guard HexCodec.isAllHex(hexToken) else {
                         throw FirmwareError.invalidPakfw(lineNo, "invalid hex character in payload")
                     }
-                    let s = Array(hexToken.utf8)
-                    guard s.count % 2 == 0 else {
+                    guard hexToken.utf8.count % 2 == 0 else {
                         throw FirmwareError.invalidPakfw(lineNo, "odd-length hex payload")
                     }
-                    data.reserveCapacity(s.count / 2)
-                    var i = 0
-                    while i < s.count {
-                        guard let b = UInt8(String(decoding: s[i..<(i + 2)], as: UTF8.self), radix: 16) else {
-                            throw FirmwareError.invalidPakfw(lineNo, "invalid hex byte in payload")
-                        }
-                        data.append(b)
-                        i += 2
+                    guard let decoded = HexCodec.decode(hexToken) else {
+                        throw FirmwareError.invalidPakfw(lineNo, "invalid hex byte in payload")
                     }
+                    data = decoded
                     guard data.count == Int(wl) else {
                         throw FirmwareError.invalidPakfw(lineNo, "payload length \(data.count) does not match wLength \(wl)")
                     }

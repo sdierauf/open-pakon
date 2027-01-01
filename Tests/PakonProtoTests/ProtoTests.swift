@@ -646,4 +646,106 @@ struct ProtoTests {
         let dxAsEvent = try Frame(type: .read, data: [low, 0x80] + [UInt8](repeating: 0x02, count: DX.replyLen))
         #expect(Setup.eventParse(dxAsEvent, addr: low) == nil)
     }
+
+    @Test func scanBaseAndHardwareProfileContracts() throws {
+        #expect(ScanBase.b4.eepromIndex == 0)
+        #expect(ScanBase.b4.dualTap)
+        #expect(ScanBase.b4.low89 == 0)
+        #expect(ScanBase.b4.scanPx == 1000)
+        #expect(ScanBase.b4.pitchRows == 1603)
+        #expect(ScanBase.b4.cacheSuffix == "-base4")
+
+        #expect(ScanBase.b8.eepromIndex == 1)
+        #expect(!ScanBase.b8.dualTap)
+        #expect(ScanBase.b8.low89 == 1)
+        #expect(ScanBase.b8.scanPx == 1500)
+        #expect(ScanBase.b8.pitchRows == 2405)
+        #expect(ScanBase.b8.cacheSuffix == "-base8")
+
+        #expect(ScanBase.b16.eepromIndex == 2)
+        #expect(!ScanBase.b16.dualTap)
+        #expect(ScanBase.b16.low89 == 0)
+        #expect(ScanBase.b16.scanPx == 2000)
+        #expect(ScanBase.b16.pitchRows == 3206)
+        #expect(ScanBase.b16.cacheSuffix == "")
+
+        let dir = URL(fileURLWithPath: "/tmp")
+        #expect(CalCache.path(dir: dir, film: .c41, base: .b16, ir: true) == CalCache.path(dir: dir, film: .c41, base: 16, ir: true))
+        #expect(CalCache.path(dir: dir, film: .bw, base: .b8, ir: false) == CalCache.path(dir: dir, film: .bw, base: 8, ir: false))
+        #expect(CalCache.path(dir: dir, film: .c41, base: 99, ir: true) == nil)
+
+        #expect(ScannerModel(eepromScannerType: EepromLayout.typeF135) == .f135)
+        #expect(ScannerModel(eepromScannerType: EepromLayout.typeF135Plus) == .f135Plus)
+        #expect(ScannerModel(eepromScannerType: 9999) == nil)
+        #expect(ScannerModel(lowAddress: BusAddress.picL.rawValue) == .f135)
+        #expect(ScannerModel(lowAddress: BusAddress.picLPlus.rawValue) == .f135Plus)
+        #expect(ScannerModel(lowAddress: BusAddress.host.rawValue) == nil)
+
+        let p135 = ScannerModel.f135.profile
+        let pPlus = ScannerModel.f135Plus.profile
+        #expect(p135.archiveTag == "F135")
+        #expect(pPlus.archiveTag == "F135plus")
+        #expect(p135.lowAddress == .picL && p135.motorAddress == .picM)
+        #expect(pPlus.lowAddress == .picLPlus && pPlus.motorAddress == .picMPlus)
+        #expect(!p135.enablesAcquireDuringTransport && pPlus.enablesAcquireDuringTransport)
+        #expect(!p135.usesFullTeardownOnTransportStop && pPlus.usesFullTeardownOnTransportStop)
+        #expect(p135.ledPeriod(integration: 0x0C1A) == Setup.ledPeriod(model: .f135, integration: 0x0C1A))
+        #expect(pPlus.ledPeriod(integration: 0x09C2) == Setup.ledPeriod(model: .f135Plus, integration: 0x09C2))
+    }
+
+    @Test func hexCodecAndBinarySpanReader() {
+        let bytes: [UInt8] = [0x00, 0x0A, 0x1F, 0xDE, 0xAD, 0xBE, 0xEF]
+        let encoded = HexCodec.encode(bytes)
+        #expect(encoded == "000a1fdeadbeef")
+        #expect(HexCodec.encode(Data(bytes)) == encoded)
+        #expect(HexCodec.decode(encoded) == bytes)
+        #expect(HexCodec.decode("000A1FDEADBEEF") == bytes)
+        #expect(HexCodec.decode("") == [])
+        #expect(HexCodec.decode("abc") == nil)
+        #expect(HexCodec.decode("zz") == nil)
+        #expect(HexCodec.decodePrefix("deadbeef # comment") == [0xDE, 0xAD, 0xBE, 0xEF])
+        #expect(HexCodec.isAllHex("0123456789abcdefABCDEF"))
+        #expect(!HexCodec.isAllHex(""))
+        #expect(!HexCodec.isAllHex("12g4"))
+
+        var raw = Data()
+        raw.append(contentsOf: Array("TEST".utf8))
+        var u16: UInt16 = UInt16(0x1234).littleEndian
+        withUnsafeBytes(of: &u16) { raw.append(contentsOf: $0) }
+        var f32: UInt32 = Float(3.5).bitPattern.littleEndian
+        withUnsafeBytes(of: &f32) { raw.append(contentsOf: $0) }
+        var d64: UInt64 = Double(-12.25).bitPattern.littleEndian
+        withUnsafeBytes(of: &d64) { raw.append(contentsOf: $0) }
+
+        BinarySpanReader.withBytes(raw) { reader in
+            let magicOk = reader.consumeExact(Array("TEST".utf8))
+            #expect(magicOk)
+            #expect(reader.readLE(UInt16.self) == 0x1234)
+            #expect(reader.readFloatLE() == 3.5)
+            #expect(reader.readDoublesLE(count: 1) == [-12.25])
+            #expect(reader.isAtEnd)
+            #expect(reader.readLE(UInt8.self) == nil)
+            #expect(reader.readDoublesLE(count: Int.max) == nil)
+            #expect(reader.loadLE(UInt16.self, at: 4) == 0x1234)
+            #expect(reader.loadLE(UInt16.self, at: -1) == nil)
+        }
+    }
+
+    @Test func typedPakonCommands() throws {
+        let low = BusAddress.picL.rawValue
+        let senseCmd = SenseReadCommand(low: low)
+        #expect(senseCmd.requestFrame == Setup.senseReadFrame(low: low))
+        let senseReply = try Frame(type: .read, data: [low, 0x00, 180, 190, 200, 210])
+        #expect(senseCmd.parseReply(senseReply) == [180, 190, 200, 210])
+        let wrongAddr = try Frame(type: .read, data: [BusAddress.picLPlus.rawValue, 0x00, 180, 190, 200, 210])
+        #expect(senseCmd.parseReply(wrongAddr) == nil)
+
+        let hostCmd = HostStatusCommand()
+        let hostReply = try Frame(type: .readStatus, data: [BusAddress.host.rawValue, PakonConstants.hostFlagEvent])
+        #expect(hostCmd.parseReply(hostReply) == PakonConstants.hostFlagEvent)
+
+        let probeCmd = PicProbeCommand(address: BusAddress.picM.rawValue)
+        let probeReply = try Frame(type: .response, data: [BusAddress.picM.rawValue, 0x00])
+        #expect(probeCmd.parseReply(probeReply) == 0x00)
+    }
 }

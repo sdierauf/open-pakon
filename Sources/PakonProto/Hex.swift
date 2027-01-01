@@ -47,22 +47,17 @@ public enum IntelHex {
     public static let esaType: UInt8 = 0x02
     public static let elaType: UInt8 = 0x04
 
-    private static func nibble(_ c: UInt8) -> UInt8? {
-        switch c {
-        case 48...57: return c - 48
-        case 65...70: return c - 55
-        case 97...102: return c - 87
-        default: return nil
-        }
-    }
-
-    public static func parseLine(_ line: Substring) throws -> HexRecord {
+    public static func parseLine(_ line: Substring) throws(HexError) -> HexRecord {
         let trimmed = line.drop(while: { $0.isWhitespace })
         guard trimmed.first == ":" else { throw HexError.noColon }
         let s = Array(trimmed.dropFirst().utf8)
         var pos = 0
         func next() -> UInt8? {
-            guard pos + 1 < s.count, let hi = nibble(s[pos]), let lo = nibble(s[pos + 1]) else { return nil }
+            guard pos + 1 < s.count,
+                  let hi = HexCodec.nibble(s[pos]),
+                  let lo = HexCodec.nibble(s[pos + 1]) else {
+                return nil
+            }
             pos += 2
             return (hi << 4) | lo
         }
@@ -87,7 +82,7 @@ public enum IntelHex {
         return HexRecord(addr: (UInt16(ah) << 8) | UInt16(al), ty: ty, data: data)
     }
 
-    public static func parse(_ text: String) throws -> [HexChunk] {
+    public static func parse(_ text: String) throws(HexError) -> [HexChunk] {
         var base: UInt32 = 0
         var out = [HexChunk]()
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
@@ -96,10 +91,10 @@ public enum IntelHex {
             let rec: HexRecord
             do {
                 rec = try parseLine(line)
-            } catch let e as HexError {
-                throw HexError.line(i + 1, e)
+            } catch {
+                throw HexError.line(i + 1, error)
             }
-            func addrWord() throws -> UInt32 {
+            func addrWord() throws(HexError) -> UInt32 {
                 guard rec.data.count == 2 else {
                     throw HexError.line(i + 1, .badAddressRecord)
                 }
@@ -121,7 +116,7 @@ public enum IntelHex {
         throw HexError.noEof
     }
 
-    public static func parseFile(_ url: URL) throws -> [HexChunk] {
+    public static func parseFile(_ url: URL) throws(HexError) -> [HexChunk] {
         let bytes: Data
         do {
             bytes = try Data(contentsOf: url)

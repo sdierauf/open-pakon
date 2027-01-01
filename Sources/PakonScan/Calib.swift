@@ -14,35 +14,22 @@ public enum Calib {
     private static let afeSettleMs: UInt64 = 300
     private static let tableLines = 128
 
-    private static func checkStop(_ stop: AtomicFlag) throws {
-        if stop.value { throw ScanError.proto("stopped") }
+    private static func checkStop(_ stop: AtomicFlag) throws(ScanError) {
+        if stop.value { throw .proto("stopped") }
     }
 
-    private static func sleepStop(ms: UInt64, stop: AtomicFlag, replaying: Bool = false) throws {
-        try checkStop(stop)
-        if replaying { return }
-        var left = ms
-        while left > 0 {
-            try checkStop(stop)
-            let step = min(left, 50)
-            Thread.sleep(forTimeInterval: Double(step) / 1000.0)
-            left -= step
-        }
-        try checkStop(stop)
-    }
-
-    static func leds(_ cur: [UInt32]) throws -> LedValues {
+    static func leds(_ cur: [UInt32]) throws(ScanError) -> LedValues {
         guard cur.count >= 4,
               let r = UInt8(exactly: cur[0]),
               let g = UInt8(exactly: cur[1]),
               let b = UInt8(exactly: cur[2]),
               let ir = UInt8(exactly: cur[3]) else {
-            throw ScanError.param("LED current out of UInt8 range")
+            throw .param("LED current out of UInt8 range")
         }
         return LedValues(r: r, g: g, b: b, ir: ir)
     }
 
-    private static func rearm(_ link: PakonLink, st: SetupState, t: UInt32) throws {
+    private static func rearm(_ link: PakonLink, st: SetupState, t: UInt32) throws(ScanError) {
         var seq = FrameSeq()
         seq.push(.write, [BusAddress.host.rawValue, 0x01, 0x84, 0x02])
         seq.push(.command, [st.low, 0x00, 0x8A])
@@ -50,8 +37,9 @@ public enum Calib {
         try ScanCommand.runSeq(link, seq: seq, timeoutMs: t)
     }
 
-    public static func probeRead(_ link: PakonLink, st: SetupState, timeoutMs: UInt32, stop: AtomicFlag, out: ScanOut) throws -> [UInt16] {
+    public static func probeRead(_ link: PakonLink, st: SetupState, timeoutMs: UInt32, stop: AtomicFlag, out: ScanOut) throws(ScanError) -> [UInt16] {
         let stream = try ImageStreamGuard(link: link, chunk: chunkBytes, depth: streamDepth)
+        let activeLink = stream.link
         var buf = [UInt8](repeating: 0, count: chunkBytes)
         let maxWords = probeChunks * (chunkBytes / 2)
         var s = [UInt16](repeating: 0, count: maxWords)
@@ -63,20 +51,21 @@ public enum Calib {
             let got: Int
             do {
                 let n = try buf.withUnsafeMutableBytes { raw in
-                    try stream.link.recvImage(into: raw, timeoutMs: imgTimeoutMs)
+                    try activeLink.recvImage(into: raw, timeoutMs: imgTimeoutMs)
                 }
                 guard n > 0 else {
                     out("probe: image read \(i): 0 bytes")
                     throw ScanError.timeout
                 }
                 got = n
-            } catch let e {
-                out("probe: image read \(i): \(e.localizedDescription)")
-                throw e
+            } catch {
+                let err = ScanError.normalize(error)
+                out("probe: image read \(i): \(err.localizedDescription)")
+                throw err
             }
 
             var none: DxRoll? = nil
-            if (try? ScanCommand.serviceEvents(stream.link, low: st.low, scn: st.scn, timeoutMs: timeoutMs, roll: &none)) == nil {
+            if (try? ScanCommand.serviceEvents(activeLink, low: st.low, scn: st.scn, timeoutMs: timeoutMs, roll: &none)) == nil {
                 out("probe: event service failed at read \(i)")
             }
 
@@ -135,33 +124,33 @@ public enum Calib {
         return o
     }
 
-    private static func stats(_ s: [UInt16], g: CalResult, out: ScanOut) throws -> (CalStats, CalStats) {
+    private static func stats(_ s: [UInt16], g: CalResult, out: ScanOut) throws(ScanError) -> (CalStats, CalStats) {
         guard let o = origin(s, linePx: g.linePx, blackPx: g.blackPx, ir: g.ir, out: out) else {
             out(g.ir ? "light-cal: no light to align lines on" : "light-cal: no line marker to align on")
-            throw ScanError.proto("no line alignment")
+            throw .proto("no line alignment")
         }
         let orig = o + probeSkipLines * LightCal.blocks(ir: g.ir) * g.linePx
         let act0 = g.px0 > 0 ? g.px0 + 3 : g.blackPx + 20
         guard let black = LightCal.statsRange(s, linePx: g.linePx, ir: g.ir, origin: orig, px0: 0, px1: g.blackPx),
               let active = LightCal.statsRange(s, linePx: g.linePx, ir: g.ir, origin: orig, px0: act0, px1: g.linePx - 10) else {
-            throw ScanError.proto("not enough data")
+            throw .proto("not enough data")
         }
         return (black, active)
     }
 
-    private static func measure(_ link: PakonLink, st: SetupState, t: UInt32, g: CalResult, stop: AtomicFlag, out: ScanOut) throws -> (CalStats, CalStats) {
+    private static func measure(_ link: PakonLink, st: SetupState, t: UInt32, g: CalResult, stop: AtomicFlag, out: ScanOut) throws(ScanError) -> (CalStats, CalStats) {
         try checkStop(stop)
         try rearm(link, st: st, t: t)
         let s = try probeRead(link, st: st, timeoutMs: t, stop: stop, out: out)
         return try stats(s, g: g, out: out)
     }
 
-    static func geometrySet(st: SetupState, ir: Bool, offset: UInt16, lp: Int, res: inout CalResult, out: ScanOut) throws {
+    static func geometrySet(st: SetupState, ir: Bool, offset: UInt16, lp: Int, res: inout CalResult, out: ScanOut) throws(ScanError) {
         let win = Int(st.reg5) - Int(st.reg4)
         let scanWin = Int(st.reg5) - Int(offset)
         guard win > 0, lp > 0, offset < st.reg5, offset >= st.reg4 else {
             out("light-cal: could not measure the line width")
-            throw ScanError.proto("line width")
+            throw .proto("line width")
         }
         let scanPx = (scanWin * lp + win / 2) / win
         res.ir = ir
@@ -172,7 +161,7 @@ public enum Calib {
         out("calibration line: \(lp) px (register window \(win) px); scan \(scanPx) px from pixel \(res.px0), \(res.blackPx) black\(irMsg)")
     }
 
-    private static func geometry(st: SetupState, ir: Bool, offset: UInt16, s: [UInt16], res: inout CalResult, out: ScanOut) throws {
+    private static func geometry(st: SetupState, ir: Bool, offset: UInt16, s: [UInt16], res: inout CalResult, out: ScanOut) throws(ScanError) {
         let win = Int(st.reg5) - Int(st.reg4)
         let lp: Int
         if st.low89 != 0 && ir {
@@ -194,7 +183,7 @@ public enum Calib {
         blackPx: Int,
         stop: AtomicFlag,
         out: ScanOut
-    ) throws -> ([Double], Int) {
+    ) throws(ScanError) -> ([Double], Int) {
         var mean = [Double](repeating: 0.0, count: LightCal.nch * linePx)
         var lines = 0
         for read in 0..<8 {
@@ -206,12 +195,12 @@ public enum Calib {
                 let mx = s.max() ?? 0
                 let avg = s.isEmpty ? 0.0 : s.reduce(0.0) { $0 + Double($1) } / Double(s.count)
                 out(String(format: "light-cal: could not align lines (table read %d: %d samples, mean %.0f, max %u)", read, s.count, avg, mx))
-                throw ScanError.proto("table alignment")
+                throw .proto("table alignment")
             }
             LightCal.columnAccum(s, linePx: linePx, ir: ir, origin: o + probeSkipLines * LightCal.blocks(ir: ir) * linePx, sum: &mean, lines: &lines)
         }
         guard lines >= tableLines else {
-            throw ScanError.proto("too few table lines")
+            throw .proto("too few table lines")
         }
         let dLines = Double(lines)
         for i in 0..<mean.count { mean[i] /= dLines }
@@ -226,7 +215,7 @@ public enum Calib {
         who: String,
         stop: AtomicFlag,
         out: ScanOut
-    ) throws {
+    ) throws(ScanError) {
         do {
             try ScanCommand.waitLampWithStop(link, low: st.low, scn: st.scn, timeoutMs: timeoutMs, limitSeconds: lampWaitSeconds, ignoreFault: ignoreFault, stop: stop) { lamp, ms in
                 if ms < 1000 || (ms / 1000) % 5 == 0 {
@@ -238,12 +227,12 @@ public enum Calib {
             } else {
                 out("lamp: stable")
             }
-        } catch ScanError.lamp(nil) {
+        } catch .lamp(nil) {
             out("\(who): the lamp did not settle in \(Int(lampWaitSeconds)) s; switch the scanner off and on and try again")
-            throw ScanError.lamp(nil)
-        } catch ScanError.lamp(let s) {
+            throw .lamp(nil)
+        } catch .lamp(let s) {
             out("\(who): the scanner reports a lamp fault")
-            throw ScanError.lamp(s)
+            throw .lamp(s)
         } catch {
             out("\(who): lamp check failed (\(error.localizedDescription))")
             throw error
@@ -259,7 +248,7 @@ public enum Calib {
         prior: CalResult?,
         stop: AtomicFlag,
         out: ScanOut
-    ) throws -> CalResult {
+    ) throws(ScanError) -> CalResult {
         defer { SessionOps.panel(link, st: s.st, word: PakonConstants.panelIdle, timeoutMs: timeoutMs, out: out) }
         return try lightCalInner(link, session: s, t: timeoutMs, film: film, withTables: withTables, prior: prior, stop: stop, out: out)
     }
@@ -273,12 +262,13 @@ public enum Calib {
         prior: CalResult?,
         stop: AtomicFlag,
         out: ScanOut
-    ) throws -> CalResult {
+    ) throws(ScanError) -> CalResult {
         try checkStop(stop)
         let st = s.st
         let offset = s.offset
         let period = s.ledPeriod
         let ir = s.ir
+        let clock = link.clock
         let density = film.density
         let nm = ["R", "G", "B", "IR"]
         var res = CalResult()
@@ -292,9 +282,9 @@ public enum Calib {
         let darkDuty: [UInt16] = [0, 0, 0, ir ? (period - 2) / 2 : 0]
         let darkEn: UInt8 = ir ? 0x02 : 0x00
 
-        func runSetup(_ build: (inout FrameSeq) throws -> Void) throws {
+        func runSetup(_ build: (inout FrameSeq) throws -> Void) throws(ScanError) {
             var seq = FrameSeq()
-            do { try build(&seq) } catch { throw ScanError.param(error.localizedDescription) }
+            do { try build(&seq) } catch { throw .param(error.localizedDescription) }
             try ScanCommand.runSeq(link, seq: seq, timeoutMs: t)
         }
 
@@ -311,7 +301,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.afe(&seq, state: st, gain: gain, offset: off)
             }
-            try sleepStop(ms: afeSettleMs, stop: stop, replaying: link.isReplaying)
+            try clock.sleepInterruptible(milliseconds: afeSettleMs, stop: stop)
             let (black, _): (CalStats, CalStats)
             if it == 1 {
                 try rearm(link, st: st, t: t)
@@ -333,7 +323,7 @@ public enum Calib {
         }
         guard darkOk else {
             out("light-cal: dark offsets did not converge")
-            throw ScanError.proto("dark offsets did not converge")
+            throw .proto("dark offsets did not converge")
         }
 
         let nled = ir ? 4 : 3
@@ -342,7 +332,7 @@ public enum Calib {
         var duty = [UInt16](repeating: 0, count: 4)
         var curv: [UInt32] = [1, 1, 1, ir ? 1 : 0]
         var done = [false, false, false, !ir]
-        let ceil = Setup.ledCeiling(model: st.model, irOn: ir)
+        let ceil = st.profile.ledCeiling(irOn: ir)
         let ceilv = [UInt32(ceil.r), UInt32(ceil.g), UInt32(ceil.b), UInt32(ceil.ir)]
         for c in 0..<nled {
             cap[c] = LightCal.dutyCap(period: period, density: density[c])
@@ -362,7 +352,7 @@ public enum Calib {
                 try runSetup { seq in
                     try Setup.leds(&seq, state: st, enable: litEn, current: try leds(curv), duty: duty, period: period)
                 }
-                try sleepStop(ms: 100, stop: stop, replaying: link.isReplaying)
+                try clock.sleepInterruptible(milliseconds: 100, stop: stop)
                 let (_, active) = try measure(link, st: st, t: t, g: res, stop: stop, out: out)
                 out("current \(pass): R\(curv[0]) G\(curv[1]) B\(curv[2]) IR\(curv[3]) -> peaks \(active.peak[0])/\(active.peak[1])/\(active.peak[2])/\(active.peak[3])")
                 var all = true
@@ -389,7 +379,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.leds(&seq, state: st, enable: litEn, current: try leds(curv), duty: duty, period: period)
             }
-            try sleepStop(ms: converged > 0 ? 200 : 100, stop: stop, replaying: link.isReplaying)
+            try clock.sleepInterruptible(milliseconds: converged > 0 ? 200 : 100, stop: stop)
             let (_, active) = try measure(link, st: st, t: t, g: res, stop: stop, out: out)
             out("refine \(it): duties \(duty[0])/\(duty[1])/\(duty[2])/\(duty[3]) -> peaks \(active.peak[0])/\(active.peak[1])/\(active.peak[2])/\(active.peak[3])")
             var ok = true
@@ -406,7 +396,7 @@ public enum Calib {
                         try runSetup { seq in try Setup.afe(&seq, state: st, gain: gain, offset: off) }
                     } else {
                         out("light-cal: insufficient light on \(nm[c])")
-                        throw ScanError.proto("insufficient light")
+                        throw .proto("insufficient light")
                     }
                 }
                 duty[c] = next
@@ -415,7 +405,7 @@ public enum Calib {
         }
         guard converged >= 2 else {
             out("light-cal: duties did not converge")
-            throw ScanError.proto("duties did not converge")
+            throw .proto("duties did not converge")
         }
 
         if withTables {
@@ -424,7 +414,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.leds(&seq, state: st, enable: darkEn, current: irOnly, duty: darkDuty, period: period)
             }
-            try sleepStop(ms: 200, stop: stop, replaying: link.isReplaying)
+            try clock.sleepInterruptible(milliseconds: 200, stop: stop)
             let darkRes: ([Double], Int)
             do {
                 darkRes = try captureColumns(link, st: st, ir: ir, t: t, linePx: linePx, blackPx: res.blackPx, stop: stop, out: out)
@@ -435,7 +425,7 @@ public enum Calib {
             try runSetup { seq in
                 try Setup.leds(&seq, state: st, enable: litEn, current: try leds(curv), duty: duty, period: period)
             }
-            try sleepStop(ms: 200, stop: stop, replaying: link.isReplaying)
+            try clock.sleepInterruptible(milliseconds: 200, stop: stop)
             let brightRes: ([Double], Int)
             do {
                 brightRes = try captureColumns(link, st: st, ir: ir, t: t, linePx: linePx, blackPx: res.blackPx, stop: stop, out: out)
@@ -472,14 +462,14 @@ public enum Calib {
         force: Bool,
         stop: AtomicFlag,
         out: ScanOut
-    ) throws -> CalResult {
+    ) throws(ScanError) -> CalResult {
         try checkStop(stop)
         let st = s.st
         let offset = s.offset
         let period = s.ledPeriod
         let linePx = st.low89 != 0 ? 0 : Int(st.reg5 - st.reg4)
-        let cachePath = CalCache.path(dir: eepromDir, film: film, base: s.base, ir: s.ir)
-        let rec = cachePath.flatMap { CalCache.load(from: $0, serial: s.eeprom.serial, offset: UInt32(offset), film: film, linePx: linePx) }
+        let cachePath = CalCache.path(dir: eepromDir, film: film, base: s.scanBase, ir: s.ir)
+        let rec = CalCache.load(from: cachePath, serial: s.eeprom.serial, offset: UInt32(offset), film: film, linePx: linePx)
         let now = Int64(Date().timeIntervalSince1970)
         var when = rec?.when ?? 0
         var whenFull = rec?.whenFull ?? 0
@@ -498,14 +488,13 @@ public enum Calib {
             var none: DxRoll? = nil
             _ = try? ScanCommand.serviceEvents(link, low: st.low, scn: st.scn, timeoutMs: timeoutMs, roll: &none)
             var reuseApplied = false
-            do {
+            do throws(ScanError) {
                 try geometrySet(st: st, ir: s.ir, offset: offset, lp: res.linePx, res: &res, out: out)
                 var seq = FrameSeq()
+                let ledCur = try leds(res.cur)
                 do {
                     try Setup.afe(&seq, state: st, gain: res.gain, offset: res.off)
-                    try Setup.leds(&seq, state: st, enable: s.ir ? 0x03 : 0x01, current: try leds(res.cur), duty: res.duty, period: period)
-                } catch let e as ScanError {
-                    throw e
+                    try Setup.leds(&seq, state: st, enable: s.ir ? 0x03 : 0x01, current: ledCur, duty: res.duty, period: period)
                 } catch {
                     throw ScanError.param(error.localizedDescription)
                 }
@@ -516,11 +505,11 @@ public enum Calib {
                     throw error
                 }
                 reuseApplied = true
-            } catch ScanError.param(let msg) {
+            } catch .param(let msg) {
                 out("calibration: saved calibration rejected (\(msg)), calibrating from scratch")
             }
             if reuseApplied {
-                try sleepStop(ms: 200, stop: stop, replaying: link.isReplaying)
+                try link.clock.sleepInterruptible(milliseconds: 200, stop: stop)
                 return res
             }
         }
@@ -531,8 +520,8 @@ public enum Calib {
             do {
                 result = try lightCalRunWithStop(link, session: s, timeoutMs: timeoutMs, film: film, withTables: true, prior: prior, stop: stop, out: out)
                 when = now
-            } catch ScanError.noDevice {
-                throw ScanError.noDevice
+            } catch .noDevice {
+                throw .noDevice
             } catch {
                 if stop.value { throw error }
                 out("calibration: refresh failed, calibrating from scratch")
@@ -563,8 +552,8 @@ public enum Calib {
             dark: res.dark,
             bright: res.bright
         )
-        if let p = cachePath, (try? CalCache.save(save, to: p)) == nil {
-            out("scan-code: could not save the calibration to \(p.path)")
+        if (try? CalCache.save(save, to: cachePath)) == nil {
+            out("scan-code: could not save the calibration to \(cachePath.path)")
         }
         return res
     }

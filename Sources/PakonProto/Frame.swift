@@ -140,11 +140,11 @@ public struct Frame: Equatable, Hashable, Sendable, CustomDebugStringConvertible
         data.count >= 2 ? ReplyStatus(wireByte: data[1]) : .none
     }
 
-    public init(type: PacketType, data: [UInt8]) throws {
+    public init(type: PacketType, data: [UInt8]) throws(FrameError) {
         try self.init(rawType: type.rawValue, data: data)
     }
 
-    private init(rawType: UInt8, data: [UInt8]) throws {
+    private init(rawType: UInt8, data: [UInt8]) throws(FrameError) {
         if data.count > pakonDataMax {
             throw FrameError.tooLong(data.count)
         }
@@ -152,7 +152,7 @@ public struct Frame: Equatable, Hashable, Sendable, CustomDebugStringConvertible
         self.data = data
     }
 
-    public static func parse(_ raw: [UInt8]) throws -> Frame {
+    public static func parse(_ raw: [UInt8]) throws(FrameError) -> Frame {
         if raw.count < 2 {
             throw FrameError.truncated(raw.count)
         }
@@ -163,7 +163,7 @@ public struct Frame: Equatable, Hashable, Sendable, CustomDebugStringConvertible
         return try Frame(rawType: raw[0], data: Array(raw[2...]))
     }
 
-    public static func parse(_ raw: Data) throws -> Frame {
+    public static func parse(_ raw: Data) throws(FrameError) -> Frame {
         try parse([UInt8](raw))
     }
 

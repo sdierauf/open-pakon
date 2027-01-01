@@ -27,13 +27,13 @@ public enum EepromBase: Int, CaseIterable, Sendable {
     case b8 = 1
     case b16 = 2
 
+    public init(_ scanBase: ScanBase) {
+        self = scanBase.eepromBase
+    }
+
     public init?(base: UInt32) {
-        switch base {
-        case 4: self = .b4
-        case 8: self = .b8
-        case 16: self = .b16
-        default: return nil
-        }
+        guard let sb = ScanBase(rawValue: base) else { return nil }
+        self = sb.eepromBase
     }
 }
 
@@ -84,6 +84,9 @@ public struct Eeprom: Equatable, Sendable {
 
     public func base(_ b: EepromBase) -> EepromBaseValues { base[b.rawValue] }
     public func adjust(_ b: EepromBase) -> EepromMotorAdjust { adjust[b.rawValue] }
+    public func base(for b: ScanBase) -> EepromBaseValues { base[b.eepromIndex] }
+    public func adjust(for b: ScanBase) -> EepromMotorAdjust { adjust[b.eepromIndex] }
+    public var scannerModel: ScannerModel? { ScannerModel(eepromScannerType: scannerType) }
     public var modelName: String { EepromLayout.modelName(scannerType) }
 }
 
@@ -100,11 +103,7 @@ public enum EepromLayout {
     private static let bUnknownAt = 32
 
     public static func modelName(_ scannerType: UInt32) -> String {
-        switch scannerType {
-        case typeF135: return "F-135"
-        case typeF135Plus: return "F-135+"
-        default: return "unknown"
-        }
+        ScannerModel(eepromScannerType: scannerType)?.name ?? "unknown"
     }
 
     public static func crc32(_ data: ArraySlice<UInt8>) -> UInt32 {
@@ -126,25 +125,21 @@ public enum EepromLayout {
     public static func copyValid(_ which: EepromCopyId, data: [UInt8]) -> Bool {
         let n = which.size
         guard data.count == n else { return false }
-        return Int(le32(data, 0)) == n && le32(data, 4) == crc32(data[8...])
+        return BinarySpanReader.withBytes(data) { reader in
+            guard let len = reader.readLE(UInt32.self),
+                  let expectedCrc = reader.readLE(UInt32.self) else {
+                return false
+            }
+            return Int(len) == n && expectedCrc == crc32(data[8...])
+        }
     }
 
-    private static func le16(_ p: [UInt8], _ at: Int) -> UInt16 {
-        UInt16(p[at]) | (UInt16(p[at + 1]) << 8)
-    }
-
-    private static func le32(_ p: [UInt8], _ at: Int) -> UInt32 {
-        UInt32(p[at])
-            | (UInt32(p[at + 1]) << 8)
-            | (UInt32(p[at + 2]) << 16)
-            | (UInt32(p[at + 3]) << 24)
-    }
-
-    private static func readMatrix(_ p: [UInt8], _ at: Int) -> [[Float]] {
+    private static func readMatrix(_ reader: inout BinarySpanReader, at offset: Int) -> [[Float]] {
         var m = Array(repeating: Array(repeating: Float(0), count: 10), count: 3)
+        guard reader.seek(to: offset) else { return m }
         for r in 0..<3 {
             for c in 0..<10 {
-                m[r][c] = Float(bitPattern: le32(p, at + 4 * (10 * r + c)))
+                m[r][c] = reader.readFloatLE() ?? 0
             }
         }
         return m
@@ -194,22 +189,24 @@ public enum EepromLayout {
         var ok = e.selected[0] != nil && e.selected[1] != nil
 
         if let c = e.selected[0], let a = normalized[c.rawValue] {
-            e.hardwareVersion = le32(a, 0x08)
-            e.scannerType = le32(a, 0x0C)
-            e.serial = le32(a, 0x10)
-            if e.scannerType != typeF135 && e.scannerType != typeF135Plus {
-                e.warnings.append("unknown scanner type \(e.scannerType)")
-                ok = false
+            BinarySpanReader.withBytes(a) { reader in
+                e.hardwareVersion = reader.loadLE(UInt32.self, at: 0x08) ?? 0
+                e.scannerType = reader.loadLE(UInt32.self, at: 0x0C) ?? 0
+                e.serial = reader.loadLE(UInt32.self, at: 0x10) ?? 0
+                if e.scannerModel == nil {
+                    e.warnings.append("unknown scanner type \(e.scannerType)")
+                    ok = false
+                }
+                for (bIdx, at) in aBaseAt.enumerated() {
+                    e.base[bIdx] = EepromBaseValues(
+                        offset: reader.loadLE(UInt16.self, at: at) ?? 0,
+                        motorSpeed: reader.loadLE(UInt16.self, at: at + 2) ?? 0,
+                        motorSpeedIr: reader.loadLE(UInt16.self, at: at + 4) ?? 0
+                    )
+                }
+                e.negMatrix = readMatrix(&reader, at: aNegMatrixAt)
+                e.posMatrix = readMatrix(&reader, at: aPosMatrixAt)
             }
-            for (bIdx, at) in aBaseAt.enumerated() {
-                e.base[bIdx] = EepromBaseValues(
-                    offset: le16(a, at),
-                    motorSpeed: le16(a, at + 2),
-                    motorSpeedIr: le16(a, at + 4)
-                )
-            }
-            e.negMatrix = readMatrix(a, aNegMatrixAt)
-            e.posMatrix = readMatrix(a, aPosMatrixAt)
             let allFinite = (e.negMatrix + e.posMatrix).joined().allSatisfy { $0.isFinite }
             if !allFinite {
                 e.warnings.append("nonfinite matrix coefficients")
@@ -218,15 +215,17 @@ public enum EepromLayout {
         }
 
         if let c = e.selected[1], let b = normalized[c.rawValue] {
-            for (i, at) in bAdjustAt.enumerated() {
-                e.adjust[i] = EepromMotorAdjust(
-                    normal: le16(b, at),
-                    drag: le16(b, at + 2),
-                    ir: le16(b, at + 4),
-                    dragIr: le16(b, at + 6)
-                )
+            BinarySpanReader.withBytes(b) { reader in
+                for (i, at) in bAdjustAt.enumerated() {
+                    e.adjust[i] = EepromMotorAdjust(
+                        normal: reader.loadLE(UInt16.self, at: at) ?? 0,
+                        drag: reader.loadLE(UInt16.self, at: at + 2) ?? 0,
+                        ir: reader.loadLE(UInt16.self, at: at + 4) ?? 0,
+                        dragIr: reader.loadLE(UInt16.self, at: at + 6) ?? 0
+                    )
+                }
+                e.sectionBUnknown = reader.loadLE(UInt32.self, at: bUnknownAt) ?? 0
             }
-            e.sectionBUnknown = le32(b, bUnknownAt)
         }
 
         e.decodable = ok

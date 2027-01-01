@@ -76,15 +76,13 @@ public enum CalCache {
         }
     }
 
-    public static func path(dir: URL, film: FilmKind, base: UInt32, ir: Bool) -> URL? {
-        let basePart: String
-        switch base {
-        case 16: basePart = ""
-        case 4, 8: basePart = "-base\(base)"
-        default: return nil
-        }
+    public static func path(dir: URL, film: FilmKind, base: ScanBase, ir: Bool) -> URL {
         let noir = ir ? "" : "-noir"
-        return dir.appendingPathComponent("calibration-\(film.name)\(basePart)\(noir).bin")
+        return dir.appendingPathComponent("calibration-\(film.name)\(base.cacheSuffix)\(noir).bin")
+    }
+
+    public static func path(dir: URL, film: FilmKind, base: UInt32, ir: Bool) -> URL? {
+        ScanBase(rawValue: base).map { path(dir: dir, film: film, base: $0, ir: ir) }
     }
 
     public static func encode(_ rec: CalRecord) throws -> Data {
@@ -134,83 +132,61 @@ public enum CalCache {
 
     public static func load(from url: URL, serial: UInt32, offset: UInt32, film: FilmKind, linePx: Int) -> CalRecord? {
         guard let data = try? Data(contentsOf: url), data.count >= 120 else { return nil }
-        var pos = 0
-        func readBytes(_ n: Int) -> Data? {
-            guard pos + n <= data.count else { return nil }
-            let sub = data.subdata(in: pos..<(pos + n))
-            pos += n
-            return sub
-        }
-        func readU32() -> UInt32? {
-            guard let b = readBytes(4) else { return nil }
-            return b.withUnsafeBytes { $0.loadUnaligned(as: UInt32.self).littleEndian }
-        }
-        func readI32() -> Int32? {
-            readU32().map { Int32(bitPattern: $0) }
-        }
-        func readI64() -> Int64? {
-            guard let b = readBytes(8) else { return nil }
-            return b.withUnsafeBytes { $0.loadUnaligned(as: Int64.self).littleEndian }
-        }
-        func readDoubles(_ n: Int) -> [Double]? {
-            guard let b = readBytes(8 * n) else { return nil }
-            var out = [Double]()
-            out.reserveCapacity(n)
-            b.withUnsafeBytes { raw in
-                for i in 0..<n {
-                    let bits = raw.loadUnaligned(fromByteOffset: 8 * i, as: UInt64.self).littleEndian
-                    out.append(Double(bitPattern: bits))
-                }
+        return BinarySpanReader.withBytes(data) { reader -> CalRecord? in
+            guard reader.consumeExact(magic), reader.readLE(UInt32.self) == bom else { return nil }
+            guard let rs = reader.readLE(UInt32.self),
+                  let ro = reader.readLE(UInt32.self),
+                  let rf = reader.readLE(Int32.self),
+                  let when = reader.readLE(Int64.self),
+                  let whenFull = reader.readLE(Int64.self) else { return nil }
+
+            var gain = [Int32](repeating: 0, count: 3)
+            var off = [Int32](repeating: 0, count: 3)
+            for c in 0..<3 {
+                guard let g = reader.readLE(Int32.self), let o = reader.readLE(Int32.self),
+                      g >= 0, g <= 0x3E, o >= -255, o <= 255 else { return nil }
+                gain[c] = g
+                off[c] = o
             }
-            return out
-        }
+            var cur = [UInt32](repeating: 0, count: 4)
+            var duty = [UInt16](repeating: 0, count: 4)
+            for c in 0..<4 {
+                guard let cv = reader.readLE(UInt32.self), let dv = reader.readLE(Int32.self),
+                      cv <= 255, dv >= 0, dv <= Int32(UInt16.max) else { return nil }
+                cur[c] = cv
+                duty[c] = UInt16(dv)
+            }
+            guard let lp64 = reader.readLE(Int64.self),
+                  let ld64 = reader.readLE(Int64.self),
+                  let lb64 = reader.readLE(Int64.self),
+                  lp64 > 0, lp64 <= Int64(maxLinePx), ld64 > 0, lb64 > 0,
+                  rf >= 0, let rfilm = FilmKind(rawValue: UInt32(rf)) else { return nil }
 
-        guard let hdr = readBytes(8), Array(hdr) == magic, readU32() == bom else { return nil }
-        guard let rs = readU32(), let ro = readU32(), let rf = readI32(),
-              let when = readI64(), let whenFull = readI64() else { return nil }
-
-        var gain = [Int32](repeating: 0, count: 3)
-        var off = [Int32](repeating: 0, count: 3)
-        for c in 0..<3 {
-            guard let g = readI32(), let o = readI32(),
-                  g >= 0, g <= 0x3E, o >= -255, o <= 255 else { return nil }
-            gain[c] = g
-            off[c] = o
+            let lp = Int(lp64)
+            if rs != serial || ro != offset || rfilm != film || (linePx != 0 && lp != linePx) {
+                return nil
+            }
+            let nt = LightCal.nch * lp
+            guard let dark = reader.readDoublesLE(count: nt),
+                  let bright = reader.readDoublesLE(count: nt),
+                  reader.isAtEnd else { return nil }
+            guard dark.allSatisfy(\.isFinite), bright.allSatisfy(\.isFinite) else { return nil }
+            return CalRecord(
+                serial: rs,
+                offset: ro,
+                film: rfilm,
+                when: when,
+                whenFull: whenFull,
+                gain: gain,
+                off: off,
+                cur: cur,
+                duty: duty,
+                linePx: lp,
+                linesDark: Int(ld64),
+                linesBright: Int(lb64),
+                dark: dark,
+                bright: bright
+            )
         }
-        var cur = [UInt32](repeating: 0, count: 4)
-        var duty = [UInt16](repeating: 0, count: 4)
-        for c in 0..<4 {
-            guard let cv = readU32(), let dv = readI32(),
-                  cv <= 255, dv >= 0, dv <= Int32(UInt16.max) else { return nil }
-            cur[c] = cv
-            duty[c] = UInt16(dv)
-        }
-        guard let lp64 = readI64(), let ld64 = readI64(), let lb64 = readI64(),
-              lp64 > 0, lp64 <= Int64(maxLinePx), ld64 > 0, lb64 > 0,
-              rf >= 0, let rfilm = FilmKind(rawValue: UInt32(rf)) else { return nil }
-
-        let lp = Int(lp64)
-        if rs != serial || ro != offset || rfilm != film || (linePx != 0 && lp != linePx) {
-            return nil
-        }
-        let nt = LightCal.nch * lp
-        guard let dark = readDoubles(nt), let bright = readDoubles(nt), pos == data.count else { return nil }
-        guard dark.allSatisfy(\.isFinite), bright.allSatisfy(\.isFinite) else { return nil }
-        return CalRecord(
-            serial: rs,
-            offset: ro,
-            film: rfilm,
-            when: when,
-            whenFull: whenFull,
-            gain: gain,
-            off: off,
-            cur: cur,
-            duty: duty,
-            linePx: lp,
-            linesDark: Int(ld64),
-            linesBright: Int(lb64),
-            dark: dark,
-            bright: bright
-        )
     }
 }

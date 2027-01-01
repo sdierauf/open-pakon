@@ -5,7 +5,7 @@ import PakonTestFixtures
 @testable import PakonUSB
 @testable import PakonScan
 
-final class MockAsyncPipe: AsyncBulkPipe {
+final class MockAsyncPipe: AsyncBulkPipe, @unchecked Sendable {
     let maxPacketSize: Int
     private let callbackQueue = DispatchQueue(label: "MockAsyncPipe.cb", qos: .userInteractive)
     var started = false
@@ -13,13 +13,13 @@ final class MockAsyncPipe: AsyncBulkPipe {
     var clearedHalt = 0
     var aborted = 0
     var queue: [(status: USBError?, data: [UInt8], partialCancel: Bool)] = []
-    var inFlight: [(idx: Int, ptr: UnsafeMutablePointer<UInt8>, cb: (AsyncReadCompletion) -> Void)] = []
+    var inFlight: [(idx: Int, ptr: UnsafeMutablePointer<UInt8>, cb: @Sendable (AsyncReadCompletion) -> Void)] = []
 
     init(maxPacketSize: Int = 512) {
         self.maxPacketSize = maxPacketSize
     }
 
-    func startAsync() throws { started = true }
+    func startAsync() throws(USBError) { started = true }
     func stopAsync() { stopped = true }
     func abortPipe() {
         aborted += 1
@@ -36,7 +36,7 @@ final class MockAsyncPipe: AsyncBulkPipe {
         pointer: UnsafeMutablePointer<UInt8>,
         length: Int,
         timeoutMs: UInt32,
-        onComplete: @escaping (AsyncReadCompletion) -> Void
+        onComplete: @escaping @Sendable (AsyncReadCompletion) -> Void
     ) -> USBError? {
         if !queue.isEmpty {
             let next = queue.removeFirst()
@@ -1198,12 +1198,10 @@ struct ScanTests {
         do {
             try ScanCommand.runSeq(link, seq: seq, timeoutMs: 100)
             Issue.record("Expected ScanError.proto for mismatched read length")
-        } catch let e as ScanError {
-            if case .proto = e {
-                // expected
-            } else {
-                Issue.record("Expected ScanError.proto, got \(e)")
-            }
+        } catch .proto {
+            // expected
+        } catch {
+            Issue.record("Expected ScanError.proto, got \(error)")
         }
         #expect(link.queue.isEmpty)
         #expect(link.recvCalls == 3) // 1 mismatched reply + 1 drained stale reply + 1 timeout ending drain
@@ -1554,5 +1552,58 @@ struct ScanTests {
         #expect(badReport.model == .f135Plus)
         #expect(badReport.failures == 2)
         #expect(badLines.last == "open handshake: INCOMPLETE")
+    }
+
+    @Test func replayClockAndHardwareGuardContracts() throws {
+        let clock = ReplayScanClock()
+        #expect(clock.now() == 0)
+        clock.sleep(seconds: 0.25)
+        #expect(clock.now() == 0.25)
+
+        let stop = AtomicFlag(false)
+        try clock.sleepInterruptible(milliseconds: 200, stop: stop, stepMs: 50)
+        #expect(abs(clock.now() - 0.45) < 1e-9)
+
+        stop.value = true
+        #expect(throws: ScanError.proto("stopped")) {
+            try clock.sleepInterruptible(milliseconds: 100, stop: stop)
+        }
+
+        // HardwareGuard runs cleanup on deinit when not finished/disarmed
+        var cleanups = 0
+        do {
+            _ = HardwareGuard { cleanups += 1 }
+        }
+        #expect(cleanups == 1)
+
+        // finish() runs cleanup exactly once and prevents deinit cleanup
+        do {
+            let g = HardwareGuard { cleanups += 1 }
+            try g.finish()
+        }
+        #expect(cleanups == 2)
+
+        // disarm() suppresses cleanup completely
+        do {
+            let g = HardwareGuard { cleanups += 1 }
+            g.disarm()
+        }
+        #expect(cleanups == 2)
+    }
+
+    @Test func pakonLinkTypedCommandSend() throws {
+        let sim = SimLink()
+        sim.sensorLevels = [181, 182, 183, 184]
+        sim.lampFlags = PakonConstants.lampStable
+        sim.lampTempSeq = [38.5]
+
+        let levels = try sim.send(SenseReadCommand(low: BusAddress.picL.rawValue), timeoutMs: 100)
+        #expect(levels == [181, 182, 183, 184])
+
+        let flags = try sim.send(LampFlagsCommand(low: BusAddress.picL.rawValue), timeoutMs: 100)
+        #expect(flags == PakonConstants.lampStable)
+
+        let temps = try sim.send(LampTempsCommand(low: BusAddress.picL.rawValue), timeoutMs: 100)
+        #expect(temps.0 == 38.5)
     }
 }

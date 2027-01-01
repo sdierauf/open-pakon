@@ -65,7 +65,7 @@ public enum USBError: Error, LocalizedError, Equatable, Sendable {
 }
 
 public enum USBPolicy {
-    public static func checkRequest(bmRequestType: UInt8, request: UInt8) throws {
+    public static func checkRequest(bmRequestType: UInt8, request: UInt8) throws(USBError) {
         let ty = (bmRequestType >> 5) & 3
         if ty == 3 {
             throw USBError.refused(String(format: "reserved request type 0x%02x", bmRequestType))

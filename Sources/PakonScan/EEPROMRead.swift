@@ -41,12 +41,6 @@ public enum EEPROMReader {
         "eeprom_0x52_\(name).bin"
     }
 
-    private static func isNoDevice(_ error: Error) -> Bool {
-        if case ScanError.noDevice = error { return true }
-        if case USBError.noDevice = error { return true }
-        return false
-    }
-
     private static func readSection(
         _ link: PakonLink,
         offset: UInt16,
@@ -61,7 +55,7 @@ public enum EEPROMReader {
             do {
                 _ = try link.control(select, timeoutMs: timeoutMs)
             } catch {
-                if isNoDevice(error) { sawNoDevice = true }
+                if ScanError.isNoDevice(error) { sawNoDevice = true }
                 return "EEPROM select: \(error.localizedDescription)"
             }
             let read = ControlXfer(
@@ -79,7 +73,7 @@ public enum EEPROMReader {
                     return "short/oversized EEPROM read: expected \(size), got \(d.count)"
                 }
             } catch {
-                if isNoDevice(error) { sawNoDevice = true }
+                if ScanError.isNoDevice(error) { sawNoDevice = true }
                 return "EEPROM read: \(error.localizedDescription)"
             }
         }
@@ -89,7 +83,7 @@ public enum EEPROMReader {
     public static func readSerialAndType(
         _ link: PakonLink,
         timeoutMs: UInt32 = 2000
-    ) throws -> (serial: UInt32, scannerType: UInt16)? {
+    ) throws(ScanError) -> (serial: UInt32, scannerType: UInt16)? {
         for index in 0..<2 {
             let (_, offset, length) = sections[index]
             var received = [UInt8]()
@@ -104,14 +98,14 @@ public enum EEPROMReader {
                 sawNoDevice: &sawNoDevice
             )
             if sawNoDevice {
-                throw ScanError.noDevice
+                throw .noDevice
             }
             guard err == nil, received.count == length else { continue }
             var copies: [[UInt8]?] = [nil, nil, nil, nil]
             copies[index] = received
             let decoded = EepromLayout.decode(copies)
             if decoded.selected[0] != nil,
-               decoded.scannerType == EepromLayout.typeF135 || decoded.scannerType == EepromLayout.typeF135Plus,
+               decoded.scannerModel != nil,
                let st = UInt16(exactly: decoded.scannerType) {
                 return (serial: decoded.serial, scannerType: st)
             }

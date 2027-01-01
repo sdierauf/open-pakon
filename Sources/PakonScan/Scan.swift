@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import PakonProto
 import PakonSidecar
 
@@ -101,6 +102,25 @@ public struct ScanTelemetry: Sendable {
     }
 }
 
+/// Discriminated state machine replacing interacting `inStrip`, `holding`, `waiting`,
+/// and `pendingDark` flags in `Scanner.scanLoopWithTap`.
+enum ScanCapturePhase {
+    case awaitingFirstFilm
+    case releasingLead
+    case capturing(stripStart: Int, filmRow: Int, warnedLong: Bool, trailWhite: UInt32, telemetrySent: Bool)
+    case awaitingNextStrip(since: TimeInterval, pendingDark: Data)
+
+    var isInStrip: Bool {
+        if case .capturing = self { return true }
+        return false
+    }
+
+    var isWaitingNextStrip: Bool {
+        if case .awaitingNextStrip = self { return true }
+        return false
+    }
+}
+
 public enum Scanner {
     public static let whiteThresh: UInt16 = 40000
     public static let whiteFracPct = 60
@@ -113,14 +133,13 @@ public enum Scanner {
     public static let feedWaitSeconds: TimeInterval = 120.0
     public static let filmThresh: UInt16 = 8000
     public static let filmFracPct = 10
-    private static let replayMaxRead = 65536
+
+    public static func pitchRows(base: ScanBase) -> Int {
+        base.pitchRows
+    }
 
     public static func pitchRows(base: UInt32) -> Int {
-        switch base {
-        case 4: return 1603
-        case 8: return 2405
-        default: return 3206
-        }
+        (ScanBase(rawValue: base) ?? .b16).pitchRows
     }
 
     public static func classifyChunk(
@@ -188,45 +207,55 @@ public enum Scanner {
         return count * 100 >= n * filmFracPct
     }
 
-    private final class AsyncChunkWriter: @unchecked Sendable {
+    private final class AsyncChunkWriter: Sendable {
         private static let ringSlots = 4
-        private let fh: FileHandle
+
+        private struct State: Sendable {
+            var writeError: (any Error)?
+            var activeBuffer: Data
+            var freeBuffers: [Data]
+        }
+
+        private struct FileHandleBox: @unchecked Sendable {
+            let handle: FileHandle
+        }
+
+        private let fhBox: FileHandleBox
         private let queue = DispatchQueue(label: "pakon.scan.writer", qos: .utility)
         private let bufferLimit: Int
         private let inFlightSem = DispatchSemaphore(value: ringSlots - 1)
-        private let stateLock = NSLock()
-        private var writeError: Error?
-        private var activeBuffer: Data
-        private var freeBuffers: [Data]
+        private let state: Mutex<State>
 
         init(fileHandle: FileHandle, bufferLimit: Int = 1 << 20) {
-            self.fh = fileHandle
+            self.fhBox = FileHandleBox(handle: fileHandle)
             self.bufferLimit = bufferLimit
-            self.activeBuffer = Data()
-            self.activeBuffer.reserveCapacity(bufferLimit)
-            self.freeBuffers = (0..<(Self.ringSlots - 1)).map { _ in
+            var active = Data()
+            active.reserveCapacity(bufferLimit)
+            let free = (0..<(Self.ringSlots - 1)).map { _ in
                 var d = Data()
                 d.reserveCapacity(bufferLimit)
                 return d
             }
+            self.state = Mutex(State(writeError: nil, activeBuffer: active, freeBuffers: free))
         }
 
-        private func currentError() -> Error? {
-            stateLock.lock()
-            defer { stateLock.unlock() }
-            return writeError
+        private func currentError() -> (any Error)? {
+            state.withLock { $0.writeError }
         }
 
-        private func setErrorIfNil(_ err: Error) {
-            stateLock.lock()
-            if writeError == nil { writeError = err }
-            stateLock.unlock()
+        private func setErrorIfNil(_ err: any Error) {
+            state.withLock { st in
+                if st.writeError == nil { st.writeError = err }
+            }
         }
 
         func write(_ d: Data) throws {
-            if let err = currentError() { throw err }
-            activeBuffer.append(d)
-            if activeBuffer.count >= bufferLimit {
+            let shouldSubmit = try state.withLock { st -> Bool in
+                if let err = st.writeError { throw err }
+                st.activeBuffer.append(d)
+                return st.activeBuffer.count >= bufferLimit
+            }
+            if shouldSubmit {
                 try submitActiveBuffer()
             }
         }
@@ -237,24 +266,24 @@ public enum Scanner {
                 inFlightSem.signal()
                 throw err
             }
-            stateLock.lock()
-            var toWrite = activeBuffer
-            var next = freeBuffers.popLast() ?? Data()
-            next.removeAll(keepingCapacity: true)
-            activeBuffer = next
-            stateLock.unlock()
+            let toWrite: Data = state.withLock { st in
+                let current = st.activeBuffer
+                var next = st.freeBuffers.popLast() ?? Data()
+                next.removeAll(keepingCapacity: true)
+                st.activeBuffer = next
+                return current
+            }
 
             queue.async { [self] in
+                var recycled = toWrite
                 defer {
-                    toWrite.removeAll(keepingCapacity: true)
-                    self.stateLock.lock()
-                    self.freeBuffers.append(toWrite)
-                    self.stateLock.unlock()
+                    recycled.removeAll(keepingCapacity: true)
+                    self.state.withLock { $0.freeBuffers.append(recycled) }
                     self.inFlightSem.signal()
                 }
                 if self.currentError() != nil { return }
                 do {
-                    try self.fh.write(contentsOf: toWrite)
+                    try self.fhBox.handle.write(contentsOf: recycled)
                 } catch {
                     self.setErrorIfNil(error)
                 }
@@ -266,23 +295,24 @@ public enum Scanner {
         }
 
         func flush() throws {
-            var submitErr: Error?
-            if !activeBuffer.isEmpty {
+            var submitErr: (any Error)?
+            let hasPending = state.withLock { !$0.activeBuffer.isEmpty }
+            if hasPending {
                 do {
                     try submitActiveBuffer()
                 } catch {
                     submitErr = error
                 }
             }
-            var syncErr: Error?
-            queue.sync {
+            let syncErr: (any Error)? = queue.sync {
                 if self.currentError() == nil {
                     do {
-                        try self.fh.synchronize()
+                        try self.fhBox.handle.synchronize()
                     } catch {
-                        syncErr = error
+                        return error
                     }
                 }
+                return nil
             }
             if let err = currentError() ?? submitErr ?? syncErr {
                 throw err
@@ -347,34 +377,27 @@ public enum Scanner {
         tap: LiveTap,
         telemetry: ((ScanTelemetry) -> Void)? = nil,
         out: ScanOut
-    ) throws -> LoopStats {
+    ) throws(ScanError) -> LoopStats {
         let stream = try ImageStreamGuard(link: link, chunk: Calib.chunkBytes, depth: Calib.streamDepth)
         let activeLink = stream.link
+        let clock = activeLink.clock
         var s = LoopStats()
         var buf = [UInt8](repeating: 0, count: Calib.chunkBytes)
-        var trailWhite: UInt32 = 0
         var idle: UInt32 = 0
         var nonWhiteRun: UInt32 = 0
         var nonWhiteRow = 0
-        var ioErr: Error? = nil
+        var ioErr: (any Error)? = nil
         var fatalErr: ScanError? = nil
         var consecutiveUsbErrors = 0
-        let started = Date()
+        let started = clock.now()
 
-        var inStrip = false
-        var waiting: Date? = nil
-        var stripStart = 0
-        var filmRow = 0
+        var phase: ScanCapturePhase = .awaitingFirstFilm
         var codeMark = 0
-        var warnedLong = false
         let row = max(rowBytes, 1)
-        var holding = true
         var lead = LeadBuffer(cap: pakonLeadRows * row, row: row)
-        var pendingDark = Data()
         let telemetryIntervalNs: UInt64 = 100_000_000
         var lastTelemetryNs: UInt64 = 0
         var lastTelemetryDx: (UInt8, UInt8)? = nil
-        var scanningTelemetrySent = false
 
         func rowsWritten() -> Int { Int(s.written) / row }
         func newCodes(from mark: Int) -> [UInt8] {
@@ -392,19 +415,19 @@ public enum Scanner {
                 out("  [sm] stop requested -> end of roll (\(s.bytes) bytes\(s.filmSeen ? "" : ", no film seen"))")
                 break
             }
-            if let w = waiting, Date().timeIntervalSince(w) >= StripMode.stripWaitSeconds {
+            if case .awaitingNextStrip(let since, _) = phase, clock.now() - since >= StripMode.stripWaitSeconds {
                 out("  [sm] no new strip within \(Int(StripMode.stripWaitSeconds)) s -> end of roll")
                 break
             }
 
             var got = 0
-            var readErr: Error? = nil
+            var readErr: ScanError? = nil
             do {
                 got = try buf.withUnsafeMutableBytes { raw in
                     try activeLink.recvImage(into: raw, timeoutMs: Calib.imgTimeoutMs)
                 }
             } catch {
-                readErr = error
+                readErr = ScanError.normalize(error)
             }
 
             if got > 0 {
@@ -423,7 +446,9 @@ public enum Scanner {
 
                 if whiteChunk {
                     nonWhiteRun = 0
-                    pendingDark.removeAll(keepingCapacity: true)
+                    if case .awaitingNextStrip(let since, _) = phase {
+                        phase = .awaitingNextStrip(since: since, pendingDark: Data())
+                    }
                 } else {
                     if nonWhiteRun == 0 {
                         nonWhiteRow = rowsWritten()
@@ -431,52 +456,83 @@ public enum Scanner {
                     nonWhiteRun += 1
                 }
 
-                let sustained = nonWhiteRun >= sustainedNonWhite && !inStrip && (strips != nil || !s.filmSeen)
-                let arrived = waiting != nil ? (filmChunk || sustained) : !whiteChunk
+                let sustained = nonWhiteRun >= sustainedNonWhite && !phase.isInStrip && (strips != nil || !s.filmSeen)
+                var pre = rowsWritten()
+                var pendingStripStart = 0
+                var panelAlreadySetForStrip = false
 
-                if holding && arrived {
-                    holding = false
-                    let nextStrip = waiting != nil
-                    waiting = nil
-                    if nextStrip {
-                        stripStart = rowsWritten()
-                    }
-                    do {
-                        try lead.flush(to: writeChunk, stats: &s, tap: tap)
-                    } catch {
-                        out("  [sm] image write error: \(error.localizedDescription)")
-                        ioErr = error
-                        break
-                    }
-                    if nextStrip {
-                        nonWhiteRow = rowsWritten()
-                    }
-                    if !pendingDark.isEmpty {
+                switch phase {
+                case .awaitingFirstFilm:
+                    if !whiteChunk {
                         do {
-                            try writeChunk(pendingDark)
+                            try lead.flush(to: writeChunk, stats: &s, tap: tap)
+                        } catch {
+                            out("  [sm] image write error: \(error.localizedDescription)")
+                            ioErr = error
+                            break
+                        }
+                        pre = rowsWritten()
+                        do {
+                            try writeChunk(chunk)
                         } catch {
                             s.errors += 1
                             out("  [sm] image write error: \(error.localizedDescription)")
                             ioErr = error
                             break
                         }
-                        s.written += UInt64(pendingDark.count)
-                        tap.push(pendingDark)
-                        pendingDark.removeAll(keepingCapacity: true)
-                    }
-                    if nextStrip {
-                        SessionOps.panel(activeLink, st: st, word: PakonConstants.panelScanning, timeoutMs: timeoutMs, out: out)
-                    }
-                }
-
-                let pre = rowsWritten()
-                if holding {
-                    if waiting != nil && !whiteChunk {
-                        pendingDark.append(chunk)
+                        s.written += UInt64(got)
+                        tap.push(chunk)
+                        phase = .releasingLead
                     } else {
                         lead.push(chunk)
                     }
-                } else {
+
+                case .awaitingNextStrip(let since, var pendingDark):
+                    if filmChunk || sustained {
+                        pendingStripStart = rowsWritten()
+                        do {
+                            try lead.flush(to: writeChunk, stats: &s, tap: tap)
+                        } catch {
+                            out("  [sm] image write error: \(error.localizedDescription)")
+                            ioErr = error
+                            break
+                        }
+                        nonWhiteRow = rowsWritten()
+                        if !pendingDark.isEmpty {
+                            do {
+                                try writeChunk(pendingDark)
+                            } catch {
+                                s.errors += 1
+                                out("  [sm] image write error: \(error.localizedDescription)")
+                                ioErr = error
+                                break
+                            }
+                            s.written += UInt64(pendingDark.count)
+                            tap.push(pendingDark)
+                            pendingDark.removeAll(keepingCapacity: true)
+                        }
+                        SessionOps.panel(activeLink, st: st, word: PakonConstants.panelScanning, timeoutMs: timeoutMs, out: out)
+                        panelAlreadySetForStrip = true
+                        pre = rowsWritten()
+                        do {
+                            try writeChunk(chunk)
+                        } catch {
+                            s.errors += 1
+                            out("  [sm] image write error: \(error.localizedDescription)")
+                            ioErr = error
+                            break
+                        }
+                        s.written += UInt64(got)
+                        tap.push(chunk)
+                        phase = .releasingLead
+                    } else if !whiteChunk {
+                        pendingDark.append(chunk)
+                        phase = .awaitingNextStrip(since: since, pendingDark: pendingDark)
+                    } else {
+                        lead.push(chunk)
+                    }
+
+                case .releasingLead, .capturing:
                     do {
                         try writeChunk(chunk)
                     } catch {
@@ -489,6 +545,8 @@ public enum Scanner {
                     tap.push(chunk)
                 }
 
+                if ioErr != nil { break }
+
                 s.cmds += 1
                 var optRoll: DxRoll? = roll
                 do {
@@ -498,7 +556,7 @@ public enum Scanner {
                     if (ev.hostFlags & PakonConstants.hostFlagOverflow) != 0 {
                         s.overflows += 1
                     }
-                } catch ScanError.noDevice {
+                } catch .noDevice {
                     if let updated = optRoll { roll = updated }
                     s.errors += 1
                     out("  [sm] scanner disconnected -> aborting")
@@ -510,11 +568,11 @@ public enum Scanner {
                 }
 
                 if whiteChunk {
-                    if inStrip || (strips == nil && s.filmSeen) {
-                        trailWhite += 1
-                        if trailWhite >= Self.trailWhite {
+                    if case .capturing(let stripStart, let filmRow, let warnedLong, let trailWhite, let telemetrySent) = phase {
+                        let nextTrail = trailWhite + 1
+                        if nextTrail >= Self.trailWhite {
                             guard let m = strips else {
-                                out("  [sm] end-of-roll: \(trailWhite) open-gate chunks after film -> film fully scanned (\(s.bytes) bytes)")
+                                out("  [sm] end-of-roll: \(nextTrail) open-gate chunks after film -> film fully scanned (\(s.bytes) bytes)")
                                 break
                             }
                             let end = rowsWritten()
@@ -523,9 +581,6 @@ public enum Scanner {
                             codeMark = roll.code.count
                             out("  [sm] strip \(n) done: rows \(stripStart)-\(end), \(dxCodes.count) DX codes")
                             s.strips.append(StripRec(start: stripStart, film: filmRow, end: end, dx: dxCodes))
-                            inStrip = false
-                            trailWhite = 0
-                            scanningTelemetrySent = false
                             telemetry?(ScanTelemetry(phase: .stripComplete, bytesWritten: s.written, rowsApprox: end, stripIndex: n - 1, dxFilm: roll.film))
                             if n >= StripMode.maxStrips {
                                 out("  [sm] \(StripMode.maxStrips) strips -> end of roll")
@@ -539,34 +594,35 @@ public enum Scanner {
                             }
                             SessionOps.panel(activeLink, st: st, word: PakonConstants.panelNextStrip, timeoutMs: timeoutMs, out: out)
                             out("  [sm] feed strip \(n + 1)")
-                            waiting = Date()
-                            holding = true
+                            phase = .awaitingNextStrip(since: clock.now(), pendingDark: Data())
                             telemetry?(ScanTelemetry(phase: .waitingForFilm, bytesWritten: s.written, rowsApprox: end, stripIndex: s.strips.count, dxFilm: roll.film))
+                        } else {
+                            phase = .capturing(stripStart: stripStart, filmRow: filmRow, warnedLong: warnedLong, trailWhite: nextTrail, telemetrySent: telemetrySent)
                         }
                     }
                 } else {
-                    if inStrip || s.filmSeen {
-                        trailWhite = 0
-                    }
-                    if filmChunk || sustained {
-                        let entered = !inStrip || !s.filmSeen
-                        if !inStrip && strips != nil {
-                            filmRow = filmChunk ? pre : nonWhiteRow
-                            warnedLong = false
+                    if case .capturing(let stripStart, let filmRow, let warnedLong, _, let telemetrySent) = phase {
+                        phase = .capturing(stripStart: stripStart, filmRow: filmRow, warnedLong: warnedLong, trailWhite: 0, telemetrySent: telemetrySent)
+                    } else if filmChunk || sustained {
+                        let newFilmRow: Int
+                        if strips != nil {
+                            newFilmRow = filmChunk ? pre : nonWhiteRow
                             out("  [sm] film detected · strip \(s.strips.count + 1) at \(s.bytes) bytes")
-                        } else if !s.filmSeen {
-                            out("  [sm] film detected at \(s.bytes) bytes")
+                        } else {
+                            newFilmRow = 0
+                            if !s.filmSeen {
+                                out("  [sm] film detected at \(s.bytes) bytes")
+                            }
                         }
                         s.filmSeen = true
-                        inStrip = true
-                        trailWhite = 0
-                        if entered {
+                        phase = .capturing(stripStart: pendingStripStart, filmRow: newFilmRow, warnedLong: false, trailWhite: 0, telemetrySent: false)
+                        if !panelAlreadySetForStrip {
                             SessionOps.panel(activeLink, st: st, word: PakonConstants.panelScanning, timeoutMs: timeoutMs, out: out)
                         }
                     }
                 }
 
-                if s.filmSeen && !holding && inStrip {
+                if case .capturing(let stripStart, let filmRow, var warnedLong, let trailWhite, var telemetrySent) = phase {
                     let curDx = roll.film
                     let dxChanged: Bool = {
                         switch (lastTelemetryDx, curDx) {
@@ -576,27 +632,27 @@ public enum Scanner {
                         }
                     }()
                     let nowNs = DispatchTime.now().uptimeNanoseconds
-                    if !scanningTelemetrySent || dxChanged || (nowNs &- lastTelemetryNs) >= telemetryIntervalNs {
+                    if !telemetrySent || dxChanged || (nowNs &- lastTelemetryNs) >= telemetryIntervalNs {
                         lastTelemetryNs = nowNs
                         lastTelemetryDx = curDx
-                        scanningTelemetrySent = true
+                        telemetrySent = true
                         telemetry?(ScanTelemetry(phase: .scanning, bytesWritten: s.written, rowsApprox: rowsWritten(), stripIndex: s.strips.count, dxFilm: curDx))
                     }
-                }
-
-                if let m = strips, inStrip {
-                    let len = max(0, rowsWritten() - filmRow)
-                    if !warnedLong && len > m.maxRows {
-                        warnedLong = true
-                        out("  [sm] warning: strip \(s.strips.count + 1) is longer than \(StripMode.maxStripFrames) frames (two strips with no gap?)")
+                    if let m = strips {
+                        let len = max(0, rowsWritten() - filmRow)
+                        if !warnedLong && len > m.maxRows {
+                            warnedLong = true
+                            out("  [sm] warning: strip \(s.strips.count + 1) is longer than \(StripMode.maxStripFrames) frames (two strips with no gap?)")
+                        }
                     }
+                    phase = .capturing(stripStart: stripStart, filmRow: filmRow, warnedLong: warnedLong, trailWhite: trailWhite, telemetrySent: telemetrySent)
                 }
 
                 if maxBytes > 0 && s.written >= maxBytes {
                     out("  [sm] hit safety cap \(maxBytes >> 20) MB -> stopping")
                     break
                 }
-                if !s.filmSeen && Date().timeIntervalSince(started) >= feedWaitSeconds {
+                if !s.filmSeen && (clock.now() - started) >= feedWaitSeconds {
                     out("  [sm] no film fed within \(Int(feedWaitSeconds)) s -> aborting")
                     break
                 }
@@ -606,15 +662,15 @@ public enum Scanner {
             var nonTimeoutErr: ScanError? = nil
             if let err = readErr {
                 switch err {
-                case ScanError.timeout:
+                case .timeout:
                     break
-                case ScanError.noDevice:
+                case .noDevice:
                     s.errors += 1
                     out("  [sm] scanner disconnected -> aborting")
                     fatalErr = .noDevice
                 default:
                     s.errors += 1
-                    nonTimeoutErr = (err as? ScanError) ?? .usb(err.localizedDescription)
+                    nonTimeoutErr = err
                 }
                 if fatalErr != nil { break }
             }
@@ -632,7 +688,7 @@ public enum Scanner {
                 if nonTimeoutErr == nil {
                     consecutiveUsbErrors = 0
                 }
-            } catch ScanError.noDevice {
+            } catch .noDevice {
                 if let updated = optRoll { roll = updated }
                 s.errors += 1
                 out("  [sm] scanner disconnected -> aborting")
@@ -642,11 +698,11 @@ public enum Scanner {
                 if let updated = optRoll { roll = updated }
                 s.errors += 1
                 if nonTimeoutErr == nil {
-                    nonTimeoutErr = (error as? ScanError) ?? .usb(error.localizedDescription)
+                    nonTimeoutErr = error
                 }
             }
 
-            if !s.filmSeen && Date().timeIntervalSince(started) >= feedWaitSeconds {
+            if !s.filmSeen && (clock.now() - started) >= feedWaitSeconds {
                 out("  [sm] no film fed within \(Int(feedWaitSeconds)) s -> aborting")
                 break
             }
@@ -662,7 +718,7 @@ public enum Scanner {
                 out(String(format: "  [sm] waiting for film... (%u/%u, HOST st=0x%02x)", idle, loadWait, hf))
                 continue
             }
-            if waiting != nil {
+            if phase.isWaitingNextStrip {
                 if let err = nonTimeoutErr {
                     consecutiveUsbErrors += 1
                     if consecutiveUsbErrors >= 5 {
@@ -670,9 +726,7 @@ public enum Scanner {
                         fatalErr = err
                         break
                     }
-                    if !activeLink.isReplaying {
-                        Thread.sleep(forTimeInterval: 0.05)
-                    }
+                    clock.sleep(seconds: 0.05)
                 }
                 continue
             }
@@ -690,7 +744,7 @@ public enum Scanner {
                 ioErr = error
             }
         }
-        if strips != nil && inStrip {
+        if strips != nil, case .capturing(let stripStart, let filmRow, _, _, _) = phase {
             let end = rowsWritten()
             let dxCodes = newCodes(from: codeMark)
             out("  [sm] strip \(s.strips.count + 1) ended early: rows \(stripStart)-\(end)")
@@ -710,7 +764,7 @@ public enum Scanner {
             throw fatal
         }
         if let e = ioErr {
-            throw ScanError.usb("image write: \(e.localizedDescription)")
+            throw .usb("image write: \(e.localizedDescription)")
         }
         return s
     }
@@ -761,12 +815,12 @@ public enum Scanner {
         tap: LiveTap,
         telemetry: ((ScanTelemetry) -> Void)? = nil,
         out: ScanOut
-    ) throws -> LoopStats {
+    ) throws(ScanError) -> LoopStats {
         let s = try SessionOps.setupSession(link, eeprom: eeprom, base: opt.base, ir: opt.ir, timeoutMs: opt.timeoutMs, out: out)
         let t = max(opt.timeoutMs, 2000)
         let td = TeardownGuard(link: link, st: s.st, timeoutMs: t)
 
-        var statsResult: Result<LoopStats, Error>
+        var statsResult: Result<LoopStats, ScanError>
         do {
             let st = try scanBody(link, session: s, eepromDir: eepromDir, image: image, opt: opt, stop: stop, tap: tap, telemetry: telemetry, out: out)
             statsResult = .success(st)
@@ -775,9 +829,7 @@ public enum Scanner {
         }
 
         let isDisconnected: Bool = {
-            if case .failure(let err) = statsResult, case ScanError.noDevice = err {
-                return true
-            }
+            if case .failure(.noDevice) = statsResult { return true }
             return false
         }()
 
@@ -798,7 +850,7 @@ public enum Scanner {
 
         let stats = try statsResult.get()
         guard stats.filmSeen else {
-            throw ScanError.proto("no film seen")
+            throw .proto("no film seen")
         }
         return stats
     }
@@ -813,11 +865,10 @@ public enum Scanner {
         tap: LiveTap,
         telemetry: ((ScanTelemetry) -> Void)? = nil,
         out: ScanOut
-    ) throws -> LoopStats {
+    ) throws(ScanError) -> LoopStats {
         let t = max(opt.timeoutMs, 2000)
         let period = s.ledPeriod
         let offset = s.offset
-        let eb = EepromBase(base: opt.base)!
 
         let filmDesc: String
         switch opt.film {
@@ -842,15 +893,15 @@ public enum Scanner {
         let density = opt.film.density
         let scanDuty = (0..<4).map { LightCal.scanDuty(openDuty: res.duty[$0], density: density[$0], period: period) }
         do {
-            try recordSidecarValue(image, section: .flat, value: Calib.flatDict(serial: s.eeprom.serial, offset: offset, base: opt.base, film: opt.film, res: res, scanDuty: scanDuty), out: out)
+            try recordSidecarValue(image, section: .flat, value: Calib.flatDict(serial: s.eeprom.serial, offset: offset, base: s.base, film: opt.film, res: res, scanDuty: scanDuty), out: out)
             try recordSidecarValue(image, section: .film, value: opt.film.name, out: out)
         } catch {
-            throw ScanError.usb(error.localizedDescription)
+            throw .usb(error.localizedDescription)
         }
         out("flat field -> \(Sidecar.path(for: image).path)")
 
-        let b = s.eeprom.base(eb)
-        let a = s.eeprom.adjust(eb)
+        let b = s.eeprom.base(for: s.scanBase)
+        let a = s.eeprom.adjust(for: s.scanBase)
         let speed = s.mode.ir
             ? Setup.motorSpeed(eepromSpeed: b.motorSpeedIr, adjust: a.ir, model: s.model)
             : Setup.motorSpeed(eepromSpeed: b.motorSpeed, adjust: a.normal, model: s.model)
@@ -863,7 +914,7 @@ public enum Scanner {
             fh = try FileHandle(forWritingTo: image)
         } catch {
             out("cannot open image '\(image.path)'")
-            throw ScanError.usb(error.localizedDescription)
+            throw .usb(error.localizedDescription)
         }
         defer { try? fh.close() }
 
@@ -882,7 +933,7 @@ public enum Scanner {
         do {
             try Setup.scanStart(&seq, state: &st, pixelStart: offset, duty: scanDuty, period: period, motorSpeed: speed, trigger: s.mode.trigger)
         } catch {
-            throw ScanError.param(error.localizedDescription)
+            throw .param(error.localizedDescription)
         }
         do {
             try ScanCommand.runSeq(link, seq: seq, timeoutMs: t)
@@ -898,7 +949,7 @@ public enum Scanner {
         var roll = DxRoll()
         let width = res.linePx - res.px0
         let rowSamples = LightCal.blocks(ir: res.ir) * width
-        let stripMode = opt.strips ? StripMode(pitch: pitchRows(base: opt.base), trigger: s.mode.trigger) : nil
+        let stripMode = opt.strips ? StripMode(pitch: s.scanBase.pitchRows, trigger: s.mode.trigger) : nil
         tap.configure(LiveInfo(rowSamples: rowSamples, width: width, ir: res.ir, film: opt.film, cal: res, scanDuty: scanDuty))
 
         let stats = try scanLoopWithTap(
@@ -918,5 +969,4 @@ public enum Scanner {
         out("scan-code: \(stats.reads) image reads, \(stats.written) bytes -> \(image.path) (\(stats.errors) errors)\(stats.filmSeen ? "" : " -- no film seen")")
         return stats
     }
-
 }

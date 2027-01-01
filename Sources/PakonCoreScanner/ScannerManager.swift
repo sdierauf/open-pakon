@@ -1,6 +1,7 @@
 import Foundation
 import CoreGraphics
 import Combine
+import Synchronization
 import PakonProto
 import PakonUSB
 import PakonScan
@@ -150,24 +151,25 @@ public final class LivePreviewState: ObservableObject {
     }
 }
 
-public final class LivePreviewPump: @unchecked Sendable {
+public final class LivePreviewPump: Sendable {
+    private struct State: @unchecked Sendable {
+        var latestSeq: UInt64 = 0
+        var renderedSeq: UInt64 = 0
+        var renderInFlight = false
+        var paceScheduled = false
+        var paceWorkItem: DispatchWorkItem?
+        var lastRenderStartNs: UInt64 = 0
+        var hasStartedRender = false
+        var cancelled = false
+    }
+
     private let renderQueue: DispatchQueue
     private let minFrameIntervalNs: UInt64
     private let render: @Sendable (@escaping @Sendable (UInt64) -> Void) -> Void
-    private let lock = NSLock()
-    private var latestSeq: UInt64 = 0
-    private var _renderedSeq: UInt64 = 0
-    private var renderInFlight = false
-    private var paceScheduled = false
-    private var paceWorkItem: DispatchWorkItem?
-    private var lastRenderStartNs: UInt64 = 0
-    private var hasStartedRender = false
-    private var cancelled = false
+    private let state = Mutex(State())
 
     public var renderedSeq: UInt64 {
-        lock.lock()
-        defer { lock.unlock() }
-        return _renderedSeq
+        state.withLock { $0.renderedSeq }
     }
 
     public init(
@@ -181,72 +183,98 @@ public final class LivePreviewPump: @unchecked Sendable {
     }
 
     public func notify(seq: UInt64) {
-        lock.lock()
-        latestSeq = max(latestSeq, seq)
-        maybeScheduleLocked()
-        lock.unlock()
+        let action: PlannedAction = state.withLock { st in
+            st.latestSeq = max(st.latestSeq, seq)
+            return Self.planNextAction(st: &st, minFrameIntervalNs: minFrameIntervalNs, owner: self)
+        }
+        execute(action)
     }
 
     public func cancel() {
-        lock.lock()
-        cancelled = true
-        paceScheduled = false
-        let work = paceWorkItem
-        paceWorkItem = nil
-        lock.unlock()
+        let work: DispatchWorkItem? = state.withLock { st in
+            st.cancelled = true
+            st.paceScheduled = false
+            let item = st.paceWorkItem
+            st.paceWorkItem = nil
+            return item
+        }
         work?.cancel()
     }
 
     private func completeDelivery(deliveredSeq: UInt64) {
-        lock.lock()
-        renderInFlight = false
-        _renderedSeq = max(_renderedSeq, deliveredSeq)
-        maybeScheduleLocked()
-        lock.unlock()
+        let action = state.withLock { st in
+            st.renderInFlight = false
+            st.renderedSeq = max(st.renderedSeq, deliveredSeq)
+            return Self.planNextAction(st: &st, minFrameIntervalNs: minFrameIntervalNs, owner: self)
+        }
+        execute(action)
     }
 
-    private func maybeScheduleLocked() {
-        guard !cancelled, !renderInFlight, !paceScheduled, latestSeq > _renderedSeq else { return }
+    private enum PlannedAction {
+        case none
+        case renderNow(UInt64)
+        case pace(delayNs: UInt64, item: DispatchWorkItem)
+    }
+
+    private static func planNextAction(
+        st: inout State,
+        minFrameIntervalNs: UInt64,
+        owner: LivePreviewPump
+    ) -> PlannedAction {
+        guard !st.cancelled, !st.renderInFlight, !st.paceScheduled, st.latestSeq > st.renderedSeq else {
+            return .none
+        }
         let now = DispatchTime.now().uptimeNanoseconds
-        let elapsed = hasStartedRender && now >= lastRenderStartNs ? (now - lastRenderStartNs) : minFrameIntervalNs
+        let elapsed = st.hasStartedRender && now >= st.lastRenderStartNs ? (now - st.lastRenderStartNs) : minFrameIntervalNs
         if elapsed >= minFrameIntervalNs {
-            dispatchRenderLocked(now: now)
+            st.renderInFlight = true
+            st.hasStartedRender = true
+            st.lastRenderStartNs = now
+            return .renderNow(st.latestSeq)
         } else {
-            schedulePaceLocked(delayNs: minFrameIntervalNs - elapsed)
+            let delayNs = minFrameIntervalNs - elapsed
+            st.paceScheduled = true
+            let item = DispatchWorkItem { [weak owner] in
+                guard let owner else { return }
+                let attemptedSeq: UInt64? = owner.state.withLock { inner in
+                    inner.paceScheduled = false
+                    inner.paceWorkItem = nil
+                    guard !inner.cancelled, !inner.renderInFlight, inner.latestSeq > inner.renderedSeq else {
+                        return nil
+                    }
+                    inner.renderInFlight = true
+                    inner.hasStartedRender = true
+                    inner.lastRenderStartNs = DispatchTime.now().uptimeNanoseconds
+                    return inner.latestSeq
+                }
+                if let attemptedSeq {
+                    owner.dispatchRender(attemptedSeq: attemptedSeq)
+                }
+            }
+            st.paceWorkItem = item
+            return .pace(delayNs: delayNs, item: item)
         }
     }
 
-    private func dispatchRenderLocked(now: UInt64) {
-        renderInFlight = true
-        hasStartedRender = true
-        lastRenderStartNs = now
-        let attemptedSeq = latestSeq
+    private func execute(_ action: PlannedAction) {
+        switch action {
+        case .none:
+            break
+        case .renderNow(let attemptedSeq):
+            dispatchRender(attemptedSeq: attemptedSeq)
+        case .pace(let delayNs, let item):
+            let clampedDelay = Int(min(delayNs, UInt64(Int.max)))
+            renderQueue.asyncAfter(deadline: .now() + .nanoseconds(clampedDelay), execute: item)
+        }
+    }
+
+    private func dispatchRender(attemptedSeq: UInt64) {
         let renderBlock = render
         renderQueue.async { [weak self] in
             renderBlock { [weak self] deliveredSeq in
                 self?.completeDelivery(deliveredSeq: max(deliveredSeq, attemptedSeq))
             }
         }
-    }
-
-    private func schedulePaceLocked(delayNs: UInt64) {
-        paceScheduled = true
-        let item = DispatchWorkItem { [weak self] in
-            guard let self else { return }
-            self.lock.lock()
-            self.paceScheduled = false
-            self.paceWorkItem = nil
-            guard !self.cancelled, !self.renderInFlight, self.latestSeq > self._renderedSeq else {
-                self.lock.unlock()
-                return
-            }
-            let now = DispatchTime.now().uptimeNanoseconds
-            self.dispatchRenderLocked(now: now)
-            self.lock.unlock()
-        }
-        paceWorkItem = item
-        let clampedDelay = Int(min(delayNs, UInt64(Int.max)))
-        renderQueue.asyncAfter(deadline: .now() + .nanoseconds(clampedDelay), execute: item)
     }
 }
 
@@ -395,8 +423,8 @@ public final class ScannerManager: ObservableObject {
     public let paths: AppPaths
     public let transport: ScannerTransport
     let audioCuePlayer: AudioCuePlaying
-    let audioCuesEnabledProvider: (@MainActor () -> Bool)?
-    let workDirProvider: (@MainActor () -> URL)?
+    let audioCuesEnabledProvider: (@MainActor @Sendable () -> Bool)?
+    let workDirProvider: (@MainActor @Sendable () -> URL)?
     let onFirmwareLoadRecorded: (@Sendable (FirmwareLoadRecord) -> Void)?
 
     let usbQueue = DispatchQueue(label: "pakon.usb.ops", qos: .userInitiated)
@@ -410,112 +438,108 @@ public final class ScannerManager: ObservableObject {
     private var nextLogID: UInt64 = 0
     private var lastDeviceSig: String = "<uninitialized>"
     var playedWaitingCue = false
-    final class OpTracker: @unchecked Sendable {
-        private let lock = NSLock()
+    final class OpTracker: Sendable {
         let group = DispatchGroup()
-        private var activeCount = 0
+        private let activeCount = Atomic<Int>(0)
 
         func enter() {
-            lock.lock()
-            activeCount += 1
+            activeCount.add(1, ordering: .acquiringAndReleasing)
             group.enter()
-            lock.unlock()
         }
 
         func leave() {
-            lock.lock()
-            activeCount = max(0, activeCount - 1)
-            lock.unlock()
+            _ = activeCount.subtract(1, ordering: .acquiringAndReleasing)
             group.leave()
         }
 
         var isActive: Bool {
-            lock.lock()
-            defer { lock.unlock() }
-            return activeCount > 0
+            activeCount.load(ordering: .acquiring) > 0
         }
     }
 
-    private final class PendingLogBuffer: @unchecked Sendable {
-        private let lock = NSLock()
-        private var lines: [String] = []
-        private var latestStatus: String?
-        private var flushScheduled = false
-        private var lastFlushNs: UInt64 = 0
-        private var workItem: DispatchWorkItem?
+    private final class PendingLogBuffer: Sendable {
+        private struct State: @unchecked Sendable {
+            var lines: [String] = []
+            var latestStatus: String?
+            var flushScheduled = false
+            var lastFlushNs: UInt64 = 0
+            var workItem: DispatchWorkItem?
+        }
+
+        private let state = Mutex(State())
         private let intervalNs: UInt64 = 100_000_000
 
         func append(_ line: String, scheduleFlush: @escaping @Sendable () -> Void) {
-            lock.lock()
-            lines.append(line)
-            if lines.count > 400 {
-                lines.removeFirst(lines.count - 400)
+            let scheduled: (delayNs: UInt64, item: DispatchWorkItem)? = state.withLock { st in
+                st.lines.append(line)
+                if st.lines.count > 400 {
+                    st.lines.removeFirst(st.lines.count - 400)
+                }
+                st.latestStatus = line
+                guard !st.flushScheduled else { return nil }
+                st.flushScheduled = true
+                let now = DispatchTime.now().uptimeNanoseconds
+                let elapsed = (st.lastFlushNs > 0 && now >= st.lastFlushNs) ? (now - st.lastFlushNs) : intervalNs
+                let delayNs = elapsed >= intervalNs ? 0 : (intervalNs - elapsed)
+                let item = DispatchWorkItem {
+                    scheduleFlush()
+                }
+                st.workItem = item
+                return (delayNs, item)
             }
-            latestStatus = line
-            guard !flushScheduled else {
-                lock.unlock()
-                return
-            }
-            flushScheduled = true
-            let now = DispatchTime.now().uptimeNanoseconds
-            let elapsed = (lastFlushNs > 0 && now >= lastFlushNs) ? (now - lastFlushNs) : intervalNs
-            let delayNs = elapsed >= intervalNs ? 0 : (intervalNs - elapsed)
-            let item = DispatchWorkItem {
-                scheduleFlush()
-            }
-            workItem = item
-            lock.unlock()
-            if delayNs == 0 {
-                DispatchQueue.main.async(execute: item)
+            guard let scheduled else { return }
+            if scheduled.delayNs == 0 {
+                DispatchQueue.main.async(execute: scheduled.item)
             } else {
                 DispatchQueue.main.asyncAfter(
-                    deadline: .now() + .nanoseconds(Int(min(delayNs, UInt64(Int.max)))),
-                    execute: item
+                    deadline: .now() + .nanoseconds(Int(min(scheduled.delayNs, UInt64(Int.max)))),
+                    execute: scheduled.item
                 )
             }
         }
 
         func drain() -> (lines: [String], latestStatus: String?) {
-            lock.lock()
-            let out = lines
-            let status = latestStatus
-            lines.removeAll(keepingCapacity: true)
-            latestStatus = nil
-            flushScheduled = false
-            lastFlushNs = DispatchTime.now().uptimeNanoseconds
-            let pending = workItem
-            workItem = nil
-            lock.unlock()
+            let (out, status, pending) = state.withLock { st -> ([String], String?, DispatchWorkItem?) in
+                let lines = st.lines
+                let status = st.latestStatus
+                st.lines.removeAll(keepingCapacity: true)
+                st.latestStatus = nil
+                st.flushScheduled = false
+                st.lastFlushNs = DispatchTime.now().uptimeNanoseconds
+                let item = st.workItem
+                st.workItem = nil
+                return (lines, status, item)
+            }
             pending?.cancel()
             return (out, status)
         }
 
         func clear() {
-            lock.lock()
-            lines.removeAll()
-            latestStatus = nil
-            flushScheduled = false
-            let pending = workItem
-            workItem = nil
-            lock.unlock()
+            let pending = state.withLock { st -> DispatchWorkItem? in
+                st.lines.removeAll()
+                st.latestStatus = nil
+                st.flushScheduled = false
+                let item = st.workItem
+                st.workItem = nil
+                return item
+            }
             pending?.cancel()
         }
     }
 
-    private final class ActiveLinkBox: @unchecked Sendable {
-        private let lock = NSLock()
-        private var link: PakonLink?
+    private final class ActiveLinkBox: Sendable {
+        private struct LinkSlot: @unchecked Sendable {
+            var link: PakonLink?
+        }
+
+        private let slot = Mutex(LinkSlot(link: nil))
 
         func set(_ next: PakonLink?) {
-            lock.lock()
-            link = next
-            lock.unlock()
+            slot.withLock { $0.link = next }
         }
 
         func abortStream() {
-            lock.lock()
-            let current = link
-            lock.unlock()
+            let current = slot.withLock { $0.link }
             current?.abortImageStream()
         }
     }
@@ -561,8 +585,8 @@ public final class ScannerManager: ObservableObject {
         initialFilm: FilmKind = .c41,
         initialIr: Bool = true,
         audioCuePlayer: AudioCuePlaying = NoopAudioCuePlayer(),
-        audioCuesEnabledProvider: (@MainActor () -> Bool)? = nil,
-        workDirProvider: (@MainActor () -> URL)? = nil,
+        audioCuesEnabledProvider: (@MainActor @Sendable () -> Bool)? = nil,
+        workDirProvider: (@MainActor @Sendable () -> URL)? = nil,
         onFirmwareLoadRecorded: (@Sendable (FirmwareLoadRecord) -> Void)? = nil,
         loadArchivesSynchronously: Bool = true
     ) {
@@ -882,7 +906,7 @@ public final class ScannerManager: ObservableObject {
                         return
                     }
                     let eep = eepInfo.eep
-                    let model = eep?.scannerType == EepromLayout.typeF135 ? ScannerModel.f135 : (eep != nil ? .f135Plus : nil)
+                    let model = eep?.scannerModel
                     let prevForeign: Bool
                     if case .warm(let b, let a, _, _, let f) = self.presence, b == first.bus, a == first.address {
                         prevForeign = f
@@ -923,6 +947,191 @@ public final class ScannerManager: ObservableObject {
         }
     }
 
+
+    struct ResolvedEepromArchive: Sendable {
+        let directory: URL
+        let eeprom: Eeprom
+    }
+
+    enum EepromArchiveResolution: Sendable {
+        case found(ResolvedEepromArchive)
+        case missing(String)
+    }
+
+    struct EepromLookupSnapshot: Sendable {
+        let eepromDir: URL?
+        let isWarmWithUnknownSerial: Bool
+        let warmSerial: UInt64?
+        let eepromRootPath: String
+
+        func loadArchive(fallbackMessage: String) -> EepromArchiveResolution {
+            if let dir = eepromDir, let eep = SessionOps.loadEepromArchive(dir) {
+                return .found(ResolvedEepromArchive(directory: dir, eeprom: eep))
+            }
+            if isWarmWithUnknownSerial {
+                return .missing("Scanner serial unknown; click Read EEPROM or reconnect scanner")
+            }
+            if let serial = warmSerial {
+                return .missing("No EEPROM archive found for scanner #\(serial); click Read EEPROM or reconnect scanner")
+            }
+            return .missing(fallbackMessage)
+        }
+    }
+
+    struct HardwareOperationSpec {
+        let kind: ScannerOperationKind
+        let initialStatus: String?
+        let initialScanPhase: ScanPhase?
+        let resetStopFlag: Bool
+        let activityReason: String?
+        let clearCheckedWarmKeys: Bool
+
+        init(
+            kind: ScannerOperationKind,
+            initialStatus: String? = nil,
+            initialScanPhase: ScanPhase? = nil,
+            resetStopFlag: Bool = false,
+            activityReason: String? = nil,
+            clearCheckedWarmKeys: Bool = false
+        ) {
+            self.kind = kind
+            self.initialStatus = initialStatus
+            self.initialScanPhase = initialScanPhase
+            self.resetStopFlag = resetStopFlag
+            self.activityReason = activityReason
+            self.clearCheckedWarmKeys = clearCheckedWarmKeys
+        }
+    }
+
+    struct HardwareOperationContext: Sendable {
+        let transport: ScannerTransport
+        let stopFlag: AtomicFlag
+        let paths: AppPaths
+        private let onSetActiveLink: @Sendable (PakonLink?) -> Void
+        private let onAppendLog: @Sendable (String) -> Void
+
+        init(
+            transport: ScannerTransport,
+            stopFlag: AtomicFlag,
+            paths: AppPaths,
+            onSetActiveLink: @escaping @Sendable (PakonLink?) -> Void,
+            onAppendLog: @escaping @Sendable (String) -> Void
+        ) {
+            self.transport = transport
+            self.stopFlag = stopFlag
+            self.paths = paths
+            self.onSetActiveLink = onSetActiveLink
+            self.onAppendLog = onAppendLog
+        }
+
+        func setActiveLink(_ link: PakonLink?) {
+            onSetActiveLink(link)
+        }
+
+        func appendLog(_ line: String) {
+            onAppendLog(line)
+        }
+
+        func withWarmLink<T>(
+            action: LinkSessionAction? = nil,
+            trackActiveLink: Bool = true,
+            _ body: (PakonLink) throws -> (value: T, bytesWritten: UInt64?, rawSha256: String?)
+        ) throws -> T {
+            let dev = try transport.openWarm()
+            defer { dev.close() }
+            let link = dev.link
+            if trackActiveLink { setActiveLink(link) }
+            defer { if trackActiveLink { setActiveLink(nil) } }
+            if let action {
+                transport.recordActionStarted(action)
+            }
+            do {
+                let result = try body(link)
+                if action != nil {
+                    transport.recordActionCompleted(
+                        succeeded: true,
+                        bytesWritten: result.bytesWritten,
+                        rawSha256: result.rawSha256
+                    )
+                }
+                return result.value
+            } catch {
+                if action != nil {
+                    transport.recordActionCompleted(succeeded: false, bytesWritten: nil, rawSha256: nil)
+                }
+                throw error
+            }
+        }
+    }
+
+    func snapshotEepromLookup() -> EepromLookupSnapshot {
+        let isWarmUnknown = presence.isWarm && connectedWarmSerial == nil
+        let serial = connectedWarmSerial
+        let dir: URL? = isWarmUnknown
+            ? nil
+            : RollEnv.findEepromDir(eepromRoot: paths.eepromDir, connectedSerial: serial)
+        return EepromLookupSnapshot(
+            eepromDir: dir,
+            isWarmWithUnknownSerial: isWarmUnknown,
+            warmSerial: serial,
+            eepromRootPath: paths.eepromDir.path
+        )
+    }
+
+    func reportHardwareFailure(prefix: String, errorDescription: String) {
+        setStatusText("\(prefix): \(errorDescription)")
+        appendLog("ERROR: \(errorDescription)")
+        flushPendingLogs()
+    }
+
+    @discardableResult
+    func runHardwareOperation<Outcome: Sendable>(
+        _ spec: HardwareOperationSpec,
+        prepare: (() -> Void)? = nil,
+        work: @escaping @Sendable (HardwareOperationContext) -> (outcome: Outcome, sawNoDevice: Bool),
+        onFinish: @escaping @MainActor (Outcome, Bool) -> Void
+    ) -> Bool {
+        guard operation == .idle else { return false }
+        operation = spec.kind
+        if spec.resetStopFlag {
+            stopFlag = AtomicFlag(false)
+        }
+        if spec.clearCheckedWarmKeys {
+            checkedWarmKeys.removeAll()
+        }
+        if let phase = spec.initialScanPhase {
+            telemetry.setScanPhase(phase)
+        }
+        if let status = spec.initialStatus {
+            setStatusText(status)
+        }
+        prepare?()
+
+        let tracker = opTracker
+        tracker.enter()
+        let context = HardwareOperationContext(
+            transport: transport,
+            stopFlag: stopFlag,
+            paths: paths,
+            onSetActiveLink: { [weak self] link in self?.setActiveLink(link) },
+            onAppendLog: { [weak self] line in self?.appendLog(line) }
+        )
+        let activityReason = spec.activityReason
+
+        usbQueue.async { [weak self, tracker] in
+            let activity = activityReason.map { Self.beginHardwareActivity(reason: $0) }
+            defer {
+                if let activity { Self.endHardwareActivity(activity) }
+            }
+            let (outcome, sawNoDevice) = work(context)
+            tracker.leave()
+            Task { @MainActor [weak self] in
+                guard self != nil else { return }
+                onFinish(outcome, sawNoDevice)
+            }
+        }
+        return true
+    }
 
     public func beginTeardownWait() -> DispatchGroup? {
         flushPendingLogs()

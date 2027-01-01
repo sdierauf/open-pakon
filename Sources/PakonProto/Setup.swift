@@ -26,15 +26,33 @@ public enum PakonConstants {
     public static let lampFault: UInt8 = 0x40
 }
 
-public enum ScannerModel: String, Equatable, Hashable, Sendable {
+public enum ScannerModel: String, CaseIterable, Equatable, Hashable, Sendable {
     case f135
     case f135Plus
 
-    public var name: String {
+    public var profile: any ScannerHardwareProfile {
         switch self {
-        case .f135: return "F-135"
-        case .f135Plus: return "F-135+"
+        case .f135: return F135Profile()
+        case .f135Plus: return F135PlusProfile()
         }
+    }
+
+    public var name: String {
+        profile.displayName
+    }
+
+    public init?(eepromScannerType: UInt32) {
+        guard let matched = Self.allCases.first(where: { $0.profile.eepromScannerType == eepromScannerType }) else {
+            return nil
+        }
+        self = matched
+    }
+
+    public init?(lowAddress: UInt8) {
+        guard let matched = Self.allCases.first(where: { $0.profile.lowAddress.rawValue == lowAddress }) else {
+            return nil
+        }
+        self = matched
     }
 }
 
@@ -79,7 +97,7 @@ public struct FrameSeq: Equatable, Sendable {
         delaysMs[index]
     }
 
-    public func checkSafe() throws {
+    public func checkSafe() throws(SetupError) {
         for (i, f) in frames.enumerated() {
             if !f.isSafeOutbound(allowBootloaderProbe: false) {
                 throw SetupError.unsafe(i)
@@ -142,7 +160,11 @@ public struct SetupState: Equatable, Sendable {
     public var low89: UInt8
 
     public var model: ScannerModel {
-        low == BusAddress.picL.rawValue ? .f135 : .f135Plus
+        ScannerModel(lowAddress: low) ?? .f135Plus
+    }
+
+    public var profile: any ScannerHardwareProfile {
+        model.profile
     }
 
     public var irOn: Bool {
@@ -188,17 +210,16 @@ public enum SensorKind: Equatable, Sendable {
 
 public enum Setup {
     public static let ledCeilingF135: [LedValues] = [
-        LedValues(r: 6, g: 8, b: 8, ir: 0),
-        LedValues(r: 8, g: 8, b: 8, ir: 8),
+        F135Profile().ledCeiling(irOn: false),
+        F135Profile().ledCeiling(irOn: true),
     ]
     public static let ledCeilingF135Plus: [LedValues] = [
-        LedValues(r: 4, g: 20, b: 20, ir: 0),
-        LedValues(r: 8, g: 24, b: 24, ir: 8),
+        F135PlusProfile().ledCeiling(irOn: false),
+        F135PlusProfile().ledCeiling(irOn: true),
     ]
 
     public static func ledCeiling(model: ScannerModel, irOn: Bool) -> LedValues {
-        let idx = irOn ? 1 : 0
-        return model == .f135 ? ledCeilingF135[idx] : ledCeilingF135Plus[idx]
+        model.profile.ledCeiling(irOn: irOn)
     }
 
     public static func pixelWindow(eepromOffset: UInt16, dualTap: Bool) -> (UInt16, UInt16) {
@@ -209,19 +230,9 @@ public enum Setup {
         return (start, end)
     }
 
-    public static func scanMode(model: ScannerModel, base: UInt32, ir: Bool, eepromOffset: UInt16) throws -> ScanMode {
-        let trigger: UInt16
-        let integration: UInt16
-        switch (model, base) {
-        case (.f135Plus, 16): (trigger, integration) = ir ? (0x0031, 0x09C2) : (0x003C, 0x0FFD)
-        case (.f135Plus, 8):  (trigger, integration) = ir ? (0x004D, 0x0850) : (0x0075, 0x0AFD)
-        case (.f135Plus, 4):  (trigger, integration) = ir ? (0x00C5, 0x04E2) : (0x0107, 0x0753)
-        case (.f135, 16):     (trigger, integration) = ir ? (0x0010, 0x0C1A) : (24, 0x0FF0)
-        case (.f135, 8):      (trigger, integration) = ir ? (28, 0x0913) : (38, 0x0D9D)
-        case (.f135, 4):      (trigger, integration) = ir ? (64, 0x060D) : (85, 0x0913)
-        default: throw SetupError.unknownMode(base: base)
-        }
-        let dualTap = (base == 4)
+    public static func scanMode(model: ScannerModel, base: ScanBase, ir: Bool, eepromOffset: UInt16) throws(SetupError) -> ScanMode {
+        let (trigger, integration) = model.profile.triggerAndIntegration(base: base, ir: ir)
+        let dualTap = base.dualTap
         let minStart: UInt16 = dualTap ? 3 : 6
         let height: UInt32 = dualTap ? 1000 : 2000
         let maxEnd: UInt32 = dualTap ? 0x0424 : 0x0848
@@ -231,23 +242,30 @@ public enum Setup {
             throw SetupError.pixelWindow(start: eepromOffset, end: clampedEnd, dualTap: dualTap)
         }
         let (ps, pe) = pixelWindow(eepromOffset: eepromOffset, dualTap: dualTap)
-        return ScanMode(trigger: trigger, ir: ir, dualTap: dualTap, integration: integration, pixelStart: ps, pixelEnd: pe, low89: base == 8 ? 1 : 0)
+        return ScanMode(
+            trigger: trigger,
+            ir: ir,
+            dualTap: dualTap,
+            integration: integration,
+            pixelStart: ps,
+            pixelEnd: pe,
+            low89: base.low89
+        )
+    }
+
+    public static func scanMode(model: ScannerModel, base: UInt32, ir: Bool, eepromOffset: UInt16) throws(SetupError) -> ScanMode {
+        guard let scanBase = ScanBase(rawValue: base) else {
+            throw SetupError.unknownMode(base: base)
+        }
+        return try scanMode(model: model, base: scanBase, ir: ir, eepromOffset: eepromOffset)
     }
 
     public static func scanPx(base: UInt32) -> UInt32 {
-        switch base {
-        case 16: return 2000
-        case 8: return 1500
-        case 4: return 1000
-        default: return 0
-        }
+        ScanBase(rawValue: base)?.scanPx ?? 0
     }
 
     public static func ledPeriod(model: ScannerModel, integration: UInt16) -> UInt16 {
-        switch model {
-        case .f135: return UInt16(UInt32(integration) * 6 / 10)
-        case .f135Plus: return UInt16(UInt32(integration) * 6 / 25)
-        }
+        model.profile.ledPeriod(integration: integration)
     }
 
     public static func buildInit(_ seq: inout FrameSeq, low: UInt8, scn: UInt8, ledPeriod: UInt16) -> SetupState {
@@ -293,7 +311,7 @@ public enum Setup {
         return st
     }
 
-    public static func configure(_ seq: inout FrameSeq, state st: inout SetupState, mode: ScanMode) throws {
+    public static func configure(_ seq: inout FrameSeq, state st: inout SetupState, mode: ScanMode) throws(SetupError) {
         if mode.integration > 0x0FFD {
             throw SetupError.integration(mode.integration)
         }
@@ -356,7 +374,7 @@ public enum Setup {
         UInt16(v.magnitude) | (v < 0 ? 0x100 : 0)
     }
 
-    public static func afe(_ seq: inout FrameSeq, state st: SetupState, gain: [Int32], offset: [Int32]) throws {
+    public static func afe(_ seq: inout FrameSeq, state st: SetupState, gain: [Int32], offset: [Int32]) throws(SetupError) {
         precondition(gain.count == 3 && offset.count == 3)
         if gain.contains(where: { $0 < 0 || $0 > 0x3E }) || offset.contains(where: { $0 < -255 || $0 > 255 }) {
             throw SetupError.afe
@@ -369,7 +387,7 @@ public enum Setup {
         }
     }
 
-    private static func dutyBytes(_ duty: [UInt16], period: UInt16) throws -> [UInt8] {
+    private static func dutyBytes(_ duty: [UInt16], period: UInt16) throws(SetupError) -> [UInt8] {
         precondition(duty.count == 4)
         if period < 2 || duty.contains(where: { $0 > period - 2 }) {
             throw SetupError.duty
@@ -383,11 +401,11 @@ public enum Setup {
         return out
     }
 
-    public static func leds(_ seq: inout FrameSeq, state st: SetupState, enable: UInt8, current: LedValues, duty: [UInt16], period: UInt16) throws {
+    public static func leds(_ seq: inout FrameSeq, state st: SetupState, enable: UInt8, current: LedValues, duty: [UInt16], period: UInt16) throws(SetupError) {
         if (enable & ~0x03) != 0 {
             throw SetupError.enable(enable)
         }
-        let c = ledCeiling(model: st.model, irOn: st.irOn)
+        let c = st.profile.ledCeiling(irOn: st.irOn)
         if current.r > c.r || current.g > c.g || current.b > c.b || current.ir > c.ir {
             throw SetupError.ledCurrent
         }
@@ -397,17 +415,10 @@ public enum Setup {
         seq.writeReg(st.low, 0x82, bytes)
     }
 
-    private static func speedRange(_ model: ScannerModel) -> ClosedRange<UInt16> {
-        switch model {
-        case .f135: return 400...9500
-        case .f135Plus: return 1000...32766
-        }
-    }
-
     public static func motorSpeed(eepromSpeed: UInt16, adjust: UInt16, model: ScannerModel) -> UInt16 {
         let adj = UInt32(min(max(adjust, 900), 1100))
         let v = UInt32(eepromSpeed) * adj / 1000
-        let r = speedRange(model)
+        let r = model.profile.motorSpeedRange
         return UInt16(min(max(v, UInt32(r.lowerBound)), UInt32(r.upperBound)))
     }
 
@@ -419,8 +430,8 @@ public enum Setup {
         period: UInt16,
         motorSpeed: UInt16,
         trigger: UInt16
-    ) throws {
-        if !speedRange(st.model).contains(motorSpeed) {
+    ) throws(SetupError) {
+        if !st.profile.motorSpeedRange.contains(motorSpeed) {
             throw SetupError.motorSpeed(motorSpeed)
         }
         let bytes = try dutyBytes(duty, period: period)
@@ -443,8 +454,8 @@ public enum Setup {
         seq.writeReg(st.low, 0x91, [UInt8(trigger & 0xFF), UInt8(trigger >> 8), 0x01])
     }
 
-    public static func motorRun(_ seq: inout FrameSeq, state st: SetupState, speed: UInt16) throws {
-        if !speedRange(st.model).contains(speed) {
+    public static func motorRun(_ seq: inout FrameSeq, state st: SetupState, speed: UInt16) throws(SetupError) {
+        if !st.profile.motorSpeedRange.contains(speed) {
             throw SetupError.motorSpeed(speed)
         }
         seq.writeReg(st.scn, 0xA5, [UInt8(speed & 0xFF), UInt8(speed >> 8)])
@@ -455,12 +466,8 @@ public enum Setup {
         seq.command(st.scn, 0xA2)
     }
 
-    private static func readFrame(_ addr: UInt8, _ n: UInt8, _ reg: UInt8) -> Frame {
-        try! Frame(type: .read, data: [addr, n, reg])
-    }
-
     public static func senseReadFrame(low: UInt8) -> Frame {
-        readFrame(low, 0x04, 0x93)
+        SenseReadCommand(low: low).requestFrame
     }
 
     public static func senseClear(_ level: [UInt8], sensor: SensorKind) -> Bool {
@@ -470,15 +477,11 @@ public enum Setup {
     }
 
     public static func eventReadFrame(addr: UInt8) -> Frame {
-        readFrame(addr, 0x01, 0x02)
+        EventReadCommand(address: addr).requestFrame
     }
 
     public static func eventParse(_ reply: Frame, addr: UInt8) -> UInt8? {
-        let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count == 3, d[0] == addr, (d[1] & 0x80) != 0 else {
-            return nil
-        }
-        return d[2]
+        EventReadCommand(address: addr).parseReply(reply)
     }
 
     public static func eventFollowup(_ seq: inout FrameSeq, addr: UInt8, status: UInt8, isLow: Bool) {
@@ -493,26 +496,18 @@ public enum Setup {
     }
 
     public static func lampFlagsFrame(low: UInt8) -> Frame {
-        readFrame(low, 0x01, 0x83)
+        LampFlagsCommand(low: low).requestFrame
     }
 
     public static func lampTempsFrame(low: UInt8) -> Frame {
-        readFrame(low, 0x04, 0x88)
+        LampTempsCommand(low: low).requestFrame
     }
 
     public static func lampFlagsParse(_ reply: Frame, low: UInt8) -> UInt8? {
-        let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count == 3, d[0] == low else { return nil }
-        return d[2]
+        LampFlagsCommand(low: low).parseReply(reply)
     }
 
     public static func lampTempsParse(_ reply: Frame, low: UInt8) -> (Double, Double)? {
-        let d = reply.data
-        guard reply.rawType == PacketType.read.rawValue, d.count == 6, d[0] == low else { return nil }
-        func temp(_ i: Int) -> Double {
-            let raw = Int16(bitPattern: UInt16(d[i]) | (UInt16(d[i + 1]) << 8))
-            return Double(raw) / 16.0
-        }
-        return (temp(2), temp(4))
+        LampTempsCommand(low: low).parseReply(reply)
     }
 }

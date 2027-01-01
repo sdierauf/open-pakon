@@ -21,27 +21,7 @@ public struct ScriptError: Error, LocalizedError, Equatable, Sendable {
 }
 
 public enum ScriptParser {
-    private static func hexPrefix(_ s: Substring) -> [UInt8] {
-        let bytes = Array(s.utf8)
-        func nib(_ c: UInt8) -> UInt8? {
-            switch c {
-            case 48...57: return c - 48
-            case 65...70: return c - 55
-            case 97...102: return c - 87
-            default: return nil
-            }
-        }
-        var out = [UInt8]()
-        var i = 0
-        while i + 1 < bytes.count {
-            guard let h = nib(bytes[i]), let l = nib(bytes[i + 1]) else { break }
-            out.append((h << 4) | l)
-            i += 2
-        }
-        return out
-    }
-
-    public static func parse(_ text: String) throws -> [ScriptLine] {
+    public static func parse(_ text: String) throws(ScriptError) -> [ScriptLine] {
         var out = [ScriptLine]()
         let lines = text.replacingOccurrences(of: "\r\n", with: "\n").split(separator: "\n", omittingEmptySubsequences: false)
         for (idx, raw) in lines.enumerated() {
@@ -55,7 +35,7 @@ public enum ScriptParser {
             case "#":
                 continue
             case "O":
-                out.append(.out(hexPrefix(rest)))
+                out.append(.out(HexCodec.decodePrefix(rest)))
             case "M":
                 let tok = rest.split(whereSeparator: { $0.isWhitespace }).first ?? ""
                 guard let n = Int(tok), n >= 0 else {
@@ -71,7 +51,7 @@ public enum ScriptParser {
         return out
     }
 
-    public static func parseFile(_ url: URL) throws -> [ScriptLine] {
+    public static func parseFile(_ url: URL) throws(ScriptError) -> [ScriptLine] {
         let text: String
         do {
             text = try String(contentsOf: url, encoding: .utf8)
@@ -108,13 +88,8 @@ public enum ScriptParser {
               let wl = UInt16(w[4], radix: 16) else { return nil }
         var data = [UInt8]()
         if (bm & 0x80) == 0, w.count >= 6 {
-            let s = Array(w[5].utf8)
-            var i = 0
-            while i + 1 < s.count {
-                guard let b = UInt8(String(decoding: s[i..<(i + 2)], as: UTF8.self), radix: 16) else { return nil }
-                data.append(b)
-                i += 2
-            }
+            guard let decoded = HexCodec.decodePairs(w[5]) else { return nil }
+            data = decoded
         }
         return ControlXfer(requestType: bm, request: rq, value: wv, index: wi, length: wl, data: data)
     }
@@ -126,7 +101,7 @@ public enum ScriptParser {
         return true
     }
 
-    public static func checkScript(_ lines: [ScriptLine]) throws {
+    public static func checkScript(_ lines: [ScriptLine]) throws(ScriptError) {
         for (i, l) in lines.enumerated() {
             switch l {
             case .out(let b):

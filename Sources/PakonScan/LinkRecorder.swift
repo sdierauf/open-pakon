@@ -1,4 +1,5 @@
 import Foundation
+import Synchronization
 import PakonProto
 import PakonUSB
 
@@ -145,51 +146,15 @@ public struct LinkTraceEvent: Codable, Equatable, Sendable {
 
 enum LinkTraceEncoding {
     static func bytesToHex(_ bytes: [UInt8]) -> String {
-        if bytes.isEmpty { return "" }
-        let digits = Array("0123456789abcdef".utf8)
-        var out = [UInt8](repeating: 0, count: bytes.count * 2)
-        for i in 0..<bytes.count {
-            let b = bytes[i]
-            out[2 * i] = digits[Int(b >> 4)]
-            out[2 * i + 1] = digits[Int(b & 0x0F)]
-        }
-        return String(decoding: out, as: UTF8.self)
+        HexCodec.encode(bytes)
     }
 
     static func dataToHex(_ data: Data) -> String {
-        if data.isEmpty { return "" }
-        return data.withUnsafeBytes { raw in
-            let digits = Array("0123456789abcdef".utf8)
-            var out = [UInt8](repeating: 0, count: raw.count * 2)
-            for i in 0..<raw.count {
-                let b = raw[i]
-                out[2 * i] = digits[Int(b >> 4)]
-                out[2 * i + 1] = digits[Int(b & 0x0F)]
-            }
-            return String(decoding: out, as: UTF8.self)
-        }
+        HexCodec.encode(data)
     }
 
     static func hexToData(_ hex: String) -> Data? {
-        if hex.isEmpty { return Data() }
-        let utf8 = Array(hex.utf8)
-        guard utf8.count % 2 == 0 else { return nil }
-        var out = [UInt8](repeating: 0, count: utf8.count / 2)
-        func nibble(_ c: UInt8) -> UInt8? {
-            switch c {
-            case 48...57: return c - 48
-            case 97...102: return c - 87
-            case 65...70: return c - 55
-            default: return nil
-            }
-        }
-        for i in 0..<out.count {
-            guard let hi = nibble(utf8[2 * i]), let lo = nibble(utf8[2 * i + 1]) else {
-                return nil
-            }
-            out[i] = (hi << 4) | lo
-        }
-        return Data(out)
+        HexCodec.decodeData(hex)
     }
 
     static func encodeError(_ error: Error) -> String {
@@ -236,26 +201,25 @@ enum LinkTraceEncoding {
     }
 }
 
-public final class LinkTraceRecorder: @unchecked Sendable {
+public final class LinkTraceRecorder: Sendable {
     public let directory: URL
     public let manifestURL: URL
     public let wireURL: URL
     public let imageURL: URL
     public let maxImageBytes: UInt64?
 
-    private let lock = NSLock()
+    private struct State: @unchecked Sendable {
+        let encoder: JSONEncoder
+        let prettyEncoder: JSONEncoder
+        let wireHandle: FileHandle
+        let imageHandle: FileHandle
+        var imageOffset: UInt64 = 0
+        var manifest: LinkSessionManifest
+        var lastWriteError: String?
+    }
+
     private let startUptime: TimeInterval
-    private let encoder = JSONEncoder()
-    private let prettyEncoder: JSONEncoder = {
-        let enc = JSONEncoder()
-        enc.outputFormatting = [.prettyPrinted, .sortedKeys]
-        return enc
-    }()
-    private let wireHandle: FileHandle
-    private let imageHandle: FileHandle
-    private var imageOffset: UInt64 = 0
-    private var manifest: LinkSessionManifest
-    private var lastWriteError: String?
+    private let state: Mutex<State>
 
     public static func isoTimestamp() -> String {
         let fmt = ISO8601DateFormatter()
@@ -274,7 +238,6 @@ public final class LinkTraceRecorder: @unchecked Sendable {
         self.imageURL = directory.appendingPathComponent("image.bin")
         self.maxImageBytes = maxImageBytes
         self.startUptime = ProcessInfo.processInfo.systemUptime
-        self.manifest = initialManifest
 
         let fm = FileManager.default
         try fm.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -283,17 +246,32 @@ public final class LinkTraceRecorder: @unchecked Sendable {
               fm.createFile(atPath: imageURL.path, contents: Data()) else {
             throw ScanError.usb("failed to initialize trace files in \(directory.path)")
         }
-        self.wireHandle = try FileHandle(forWritingTo: wireURL)
-        self.imageHandle = try FileHandle(forWritingTo: imageURL)
-        self.imageOffset = 0
+        let wireHandle = try FileHandle(forWritingTo: wireURL)
+        let imageHandle = try FileHandle(forWritingTo: imageURL)
+        let prettyEncoder = JSONEncoder()
+        prettyEncoder.outputFormatting = [.prettyPrinted, .sortedKeys]
 
-        try writeManifestLocked()
+        let initialState = State(
+            encoder: JSONEncoder(),
+            prettyEncoder: prettyEncoder,
+            wireHandle: wireHandle,
+            imageHandle: imageHandle,
+            imageOffset: 0,
+            manifest: initialManifest,
+            lastWriteError: nil
+        )
+        self.state = Mutex(initialState)
+        try state.withLock { st in
+            try Self.writeManifestLocked(st, to: manifestURL)
+        }
     }
 
     deinit {
         flush()
-        try? wireHandle.close()
-        try? imageHandle.close()
+        state.withLock { st in
+            try? st.wireHandle.close()
+            try? st.imageHandle.close()
+        }
     }
 
     public func currentTime() -> Double {
@@ -301,44 +279,50 @@ public final class LinkTraceRecorder: @unchecked Sendable {
     }
 
     public func currentManifest() -> LinkSessionManifest {
-        lock.lock()
-        defer { lock.unlock() }
-        return manifest
+        state.withLock { $0.manifest }
     }
 
     public var writeError: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return lastWriteError
+        state.withLock { $0.lastWriteError }
     }
 
     public func updateManifest(_ body: (inout LinkSessionManifest) -> Void) {
-        lock.lock()
-        body(&manifest)
-        do {
-            try writeManifestLocked()
-        } catch {
-            lastWriteError = "manifest write failed: \(error.localizedDescription)"
-            ScanLogger.log(0, "trace recorder: \(lastWriteError!)")
+        let logMsg: String? = state.withLock { st in
+            body(&st.manifest)
+            do {
+                try Self.writeManifestLocked(st, to: manifestURL)
+                return nil
+            } catch {
+                let msg = "manifest write failed: \(error.localizedDescription)"
+                st.lastWriteError = msg
+                return msg
+            }
         }
-        lock.unlock()
+        if let logMsg {
+            ScanLogger.log(0, "trace recorder: \(logMsg)")
+        }
     }
 
-    private func writeManifestLocked() throws {
-        let data = try prettyEncoder.encode(manifest)
-        try data.write(to: manifestURL, options: .atomic)
+    private static func writeManifestLocked(_ st: State, to url: URL) throws {
+        let data = try st.prettyEncoder.encode(st.manifest)
+        try data.write(to: url, options: .atomic)
     }
 
     public func recordEvent(_ event: LinkTraceEvent) {
-        lock.lock()
-        defer { lock.unlock() }
-        guard var data = try? encoder.encode(event) else { return }
-        data.append(0x0A)
-        do {
-            try wireHandle.write(contentsOf: data)
-        } catch {
-            lastWriteError = "wire.jsonl write failed: \(error.localizedDescription)"
-            ScanLogger.log(0, "trace recorder: \(lastWriteError!)")
+        let logMsg: String? = state.withLock { st in
+            guard var data = try? st.encoder.encode(event) else { return nil }
+            data.append(0x0A)
+            do {
+                try st.wireHandle.write(contentsOf: data)
+                return nil
+            } catch {
+                let msg = "wire.jsonl write failed: \(error.localizedDescription)"
+                st.lastWriteError = msg
+                return msg
+            }
+        }
+        if let logMsg {
+            ScanLogger.log(0, "trace recorder: \(logMsg)")
         }
     }
 
@@ -350,71 +334,74 @@ public final class LinkTraceRecorder: @unchecked Sendable {
     }
 
     public func recordImageChunk(_ data: Data) -> ImageChunkWriteResult {
-        lock.lock()
-        defer { lock.unlock() }
-        let off = imageOffset
-        guard !data.isEmpty else {
-            return ImageChunkWriteResult(offset: off, written: 0, truncated: false, error: nil)
-        }
-
-        let slice: Data
-        let truncated: Bool
-        if let cap = maxImageBytes {
-            if imageOffset >= cap {
-                if manifest.imageTruncated != true {
-                    manifest.imageTruncated = true
-                    try? writeManifestLocked()
-                }
-                return ImageChunkWriteResult(offset: off, written: 0, truncated: true, error: nil)
+        let (result, logMsg): (ImageChunkWriteResult, String?) = state.withLock { st in
+            let off = st.imageOffset
+            guard !data.isEmpty else {
+                return (ImageChunkWriteResult(offset: off, written: 0, truncated: false, error: nil), nil)
             }
-            let remaining = Int(min(UInt64(data.count), cap - imageOffset))
-            if remaining < data.count {
-                slice = data.prefix(remaining)
-                truncated = true
+
+            let slice: Data
+            let truncated: Bool
+            if let cap = maxImageBytes {
+                if st.imageOffset >= cap {
+                    if st.manifest.imageTruncated != true {
+                        st.manifest.imageTruncated = true
+                        try? Self.writeManifestLocked(st, to: manifestURL)
+                    }
+                    return (ImageChunkWriteResult(offset: off, written: 0, truncated: true, error: nil), nil)
+                }
+                let remaining = Int(min(UInt64(data.count), cap - st.imageOffset))
+                if remaining < data.count {
+                    slice = data.prefix(remaining)
+                    truncated = true
+                } else {
+                    slice = data
+                    truncated = false
+                }
             } else {
                 slice = data
                 truncated = false
             }
-        } else {
-            slice = data
-            truncated = false
-        }
 
-        do {
-            try imageHandle.write(contentsOf: slice)
-            imageOffset &+= UInt64(slice.count)
-            if truncated && manifest.imageTruncated != true {
-                manifest.imageTruncated = true
-                try? writeManifestLocked()
+            do {
+                try st.imageHandle.write(contentsOf: slice)
+                st.imageOffset &+= UInt64(slice.count)
+                if truncated && st.manifest.imageTruncated != true {
+                    st.manifest.imageTruncated = true
+                    try? Self.writeManifestLocked(st, to: manifestURL)
+                }
+                return (ImageChunkWriteResult(offset: off, written: slice.count, truncated: truncated, error: nil), nil)
+            } catch {
+                let msg = "image.bin write failed: \(error.localizedDescription)"
+                st.lastWriteError = msg
+                if st.manifest.imageTruncated != true {
+                    st.manifest.imageTruncated = true
+                    try? Self.writeManifestLocked(st, to: manifestURL)
+                }
+                return (ImageChunkWriteResult(offset: off, written: 0, truncated: true, error: msg), msg)
             }
-            return ImageChunkWriteResult(offset: off, written: slice.count, truncated: truncated, error: nil)
-        } catch {
-            let msg = "image.bin write failed: \(error.localizedDescription)"
-            lastWriteError = msg
-            ScanLogger.log(0, "trace recorder: \(msg)")
-            if manifest.imageTruncated != true {
-                manifest.imageTruncated = true
-                try? writeManifestLocked()
-            }
-            return ImageChunkWriteResult(offset: off, written: 0, truncated: true, error: msg)
         }
+        if let logMsg {
+            ScanLogger.log(0, "trace recorder: \(logMsg)")
+        }
+        return result
     }
 
     public func flush() {
-        lock.lock()
-        defer { lock.unlock() }
-        try? writeManifestLocked()
-        try? wireHandle.synchronize()
-        try? imageHandle.synchronize()
+        state.withLock { st in
+            try? Self.writeManifestLocked(st, to: manifestURL)
+            try? st.wireHandle.synchronize()
+            try? st.imageHandle.synchronize()
+        }
     }
 }
 
-public final class RecordingPakonLink: PakonLink {
+public final class RecordingPakonLink: PakonLink, @unchecked Sendable {
     public let inner: PakonLink
     public let recorder: LinkTraceRecorder
-    private let streamLock = NSLock()
-    private var streamActive = false
+    private let streamState = Mutex<Bool>(false)
 
+    public var clock: any ScanClock { inner.clock }
     public var isReplaying: Bool { inner.isReplaying }
 
     public init(inner: PakonLink, recorder: LinkTraceRecorder) {
@@ -512,10 +499,10 @@ public final class RecordingPakonLink: PakonLink {
         let t = recorder.currentTime()
         do {
             try inner.startImageStream(chunk: chunk, depth: depth)
-            streamLock.lock()
-            streamActive = true
-            recorder.recordEvent(LinkTraceEvent(t: t, op: "startImageStream", chunk: chunk, depth: depth))
-            streamLock.unlock()
+            streamState.withLock { active in
+                active = true
+                recorder.recordEvent(LinkTraceEvent(t: t, op: "startImageStream", chunk: chunk, depth: depth))
+            }
         } catch {
             recorder.recordEvent(LinkTraceEvent(t: t, op: "startImageStream", chunk: chunk, depth: depth, err: LinkTraceEncoding.encodeError(error)))
             throw error
@@ -524,10 +511,11 @@ public final class RecordingPakonLink: PakonLink {
 
     public func stopImageStream() {
         let t = recorder.currentTime()
-        streamLock.lock()
-        let wasActive = streamActive
-        streamActive = false
-        streamLock.unlock()
+        let wasActive = streamState.withLock { active -> Bool in
+            let prev = active
+            active = false
+            return prev
+        }
 
         inner.stopImageStream()
         if wasActive {
@@ -542,17 +530,20 @@ public final class RecordingPakonLink: PakonLink {
     }
 }
 
-public final class LinkTraceReplayer: @unchecked Sendable {
+public final class LinkTraceReplayer: Sendable {
     public let directory: URL
     public let manifest: LinkSessionManifest
     public let events: [LinkTraceEvent]
     public let hasSessionBoundaries: Bool
 
-    private let lock = NSLock()
-    private let imageHandle: FileHandle?
-    private let imageSize: UInt64
-    private var cursor = 0
-    private var _mismatchError: String?
+    private struct State: @unchecked Sendable {
+        let imageHandle: FileHandle?
+        let imageSize: UInt64
+        var cursor = 0
+        var mismatchError: String?
+    }
+
+    private let state: Mutex<State>
 
     public init(directory: URL) throws {
         self.directory = directory
@@ -574,152 +565,159 @@ public final class LinkTraceReplayer: @unchecked Sendable {
         self.events = parsed
         self.hasSessionBoundaries = parsed.contains { $0.op == "open" || $0.op == "close" }
 
+        let imageHandle: FileHandle?
+        let imageSize: UInt64
         if FileManager.default.fileExists(atPath: imageURL.path) {
             let fh = try FileHandle(forReadingFrom: imageURL)
-            self.imageHandle = fh
-            self.imageSize = fh.seekToEndOfFile()
+            imageHandle = fh
+            imageSize = fh.seekToEndOfFile()
             fh.seek(toFileOffset: 0)
         } else {
-            self.imageHandle = nil
-            self.imageSize = 0
+            imageHandle = nil
+            imageSize = 0
         }
+        self.state = Mutex(State(imageHandle: imageHandle, imageSize: imageSize, cursor: 0, mismatchError: nil))
     }
 
     deinit {
-        try? imageHandle?.close()
+        state.withLock { st in
+            try? st.imageHandle?.close()
+        }
     }
 
     public var currentCursor: Int {
-        lock.lock()
-        defer { lock.unlock() }
-        return cursor
+        state.withLock { $0.cursor }
     }
 
     public var mismatchError: String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return _mismatchError
+        state.withLock { $0.mismatchError }
     }
 
     public var isExhausted: Bool {
-        lock.lock()
-        defer { lock.unlock() }
-        var idx = cursor
-        while idx < events.count, events[idx].op == "close" {
-            idx += 1
+        state.withLock { st in
+            var idx = st.cursor
+            while idx < events.count, events[idx].op == "close" {
+                idx += 1
+            }
+            return idx >= events.count
         }
-        return idx >= events.count
     }
 
     public func reset() {
-        lock.lock()
-        cursor = 0
-        _mismatchError = nil
-        lock.unlock()
+        state.withLock { st in
+            st.cursor = 0
+            st.mismatchError = nil
+        }
     }
 
     func recordMismatch(_ msg: String) {
-        lock.lock()
-        if _mismatchError == nil {
-            _mismatchError = msg
+        state.withLock { st in
+            if st.mismatchError == nil {
+                st.mismatchError = msg
+            }
         }
-        lock.unlock()
         ScanLogger.log(0, "trace replayer mismatch: \(msg)")
     }
 
-    public func expectBoundary(op: String) throws {
-        lock.lock()
-        defer { lock.unlock() }
-        if let err = _mismatchError {
-            throw ScanError.proto(err)
+    public func expectBoundary(op: String) throws(ScanError) {
+        try state.withLock { st throws(ScanError) in
+            if let err = st.mismatchError {
+                throw .proto(err)
+            }
+            guard hasSessionBoundaries else { return }
+            while st.cursor < events.count && events[st.cursor].op == "close" && op != "close" {
+                st.cursor += 1
+            }
+            guard st.cursor < events.count else {
+                let msg = "replay exhausted at cursor \(st.cursor), expected boundary \(op)"
+                st.mismatchError = msg
+                throw .proto(msg)
+            }
+            guard events[st.cursor].op == op else {
+                let msg = "replay boundary mismatch at cursor \(st.cursor): expected \(op), got \(events[st.cursor].op)"
+                st.mismatchError = msg
+                throw .proto(msg)
+            }
+            st.cursor += 1
         }
-        guard hasSessionBoundaries else { return }
-        while cursor < events.count && events[cursor].op == "close" && op != "close" {
-            cursor += 1
-        }
-        guard cursor < events.count else {
-            let msg = "replay exhausted at cursor \(cursor), expected boundary \(op)"
-            _mismatchError = msg
-            throw ScanError.proto(msg)
-        }
-        guard events[cursor].op == op else {
-            let msg = "replay boundary mismatch at cursor \(cursor): expected \(op), got \(events[cursor].op)"
-            _mismatchError = msg
-            throw ScanError.proto(msg)
-        }
-        cursor += 1
     }
 
     public func consumeOptionalBoundary(op: String) {
-        lock.lock()
-        defer { lock.unlock() }
-        if cursor < events.count && events[cursor].op == op {
-            cursor += 1
-        }
-    }
-
-    func nextEvent(expectedOp: String, strictBoundaries: Bool = false) throws -> LinkTraceEvent {
-        lock.lock()
-        defer { lock.unlock() }
-        if let err = _mismatchError {
-            throw ScanError.proto(err)
-        }
-        if !strictBoundaries {
-            // Skip session-level boundary events (open/close/firmware) when advancing wire ops directly.
-            while cursor < events.count {
-                let op = events[cursor].op
-                if op == "open" || op == "close" || op == "firmware" {
-                    cursor += 1
-                    continue
-                }
-                break
+        state.withLock { st in
+            if st.cursor < events.count && events[st.cursor].op == op {
+                st.cursor += 1
             }
         }
-        guard cursor < events.count else {
-            let msg = "replay exhausted at cursor \(cursor), expected \(expectedOp)"
-            _mismatchError = msg
-            throw ScanError.proto(msg)
-        }
-        let ev = events[cursor]
-        guard ev.op == expectedOp else {
-            let msg = "replay mismatch at cursor \(cursor): expected \(expectedOp), got \(ev.op)"
-            _mismatchError = msg
-            throw ScanError.proto(msg)
-        }
-        cursor += 1
-        return ev
     }
 
-    func readImage(offset: UInt64, length: Int) throws -> Data {
+    func nextEvent(expectedOp: String, strictBoundaries: Bool = false) throws(ScanError) -> LinkTraceEvent {
+        try state.withLock { st throws(ScanError) in
+            if let err = st.mismatchError {
+                throw .proto(err)
+            }
+            if !strictBoundaries {
+                // Skip session-level boundary events (open/close/firmware) when advancing wire ops directly.
+                while st.cursor < events.count {
+                    let op = events[st.cursor].op
+                    if op == "open" || op == "close" || op == "firmware" {
+                        st.cursor += 1
+                        continue
+                    }
+                    break
+                }
+            }
+            guard st.cursor < events.count else {
+                let msg = "replay exhausted at cursor \(st.cursor), expected \(expectedOp)"
+                st.mismatchError = msg
+                throw .proto(msg)
+            }
+            let ev = events[st.cursor]
+            guard ev.op == expectedOp else {
+                let msg = "replay mismatch at cursor \(st.cursor): expected \(expectedOp), got \(ev.op)"
+                st.mismatchError = msg
+                throw .proto(msg)
+            }
+            st.cursor += 1
+            return ev
+        }
+    }
+
+    func readImage(offset: UInt64, length: Int) throws(ScanError) -> Data {
         guard length >= 0 else {
-            throw ScanError.proto("replay invalid negative image length \(length)")
+            throw .proto("replay invalid negative image length \(length)")
         }
         guard length > 0 else { return Data() }
-        lock.lock()
-        defer { lock.unlock() }
-        guard let fh = imageHandle else {
-            throw ScanError.usb("replay image.bin missing")
-        }
-        let (end, overflow) = offset.addingReportingOverflow(UInt64(length))
-        guard !overflow, end <= imageSize else {
-            if manifest.imageTruncated == true {
-                throw ScanError.usb("capture image.bin was truncated by PAKON_RECORD_MAX_IMAGE_MB and cannot be replayed (offset \(offset) len \(length), size \(imageSize))")
+        return try state.withLock { st throws(ScanError) in
+            guard let fh = st.imageHandle else {
+                throw .usb("replay image.bin missing")
             }
-            throw ScanError.usb("replay image.bin truncated at offset \(offset) len \(length) (size \(imageSize))")
+            let (end, overflow) = offset.addingReportingOverflow(UInt64(length))
+            guard !overflow, end <= st.imageSize else {
+                if manifest.imageTruncated == true {
+                    throw .usb("capture image.bin was truncated by PAKON_RECORD_MAX_IMAGE_MB and cannot be replayed (offset \(offset) len \(length), size \(st.imageSize))")
+                }
+                throw .usb("replay image.bin truncated at offset \(offset) len \(length) (size \(st.imageSize))")
+            }
+            let data: Data
+            do {
+                try fh.seek(toOffset: offset)
+                data = try fh.read(upToCount: length) ?? Data()
+            } catch {
+                throw .usb(error.localizedDescription)
+            }
+            guard data.count == length else {
+                throw .usb("replay short read from image.bin: expected \(length), got \(data.count)")
+            }
+            return data
         }
-        try fh.seek(toOffset: offset)
-        let data = try fh.read(upToCount: length) ?? Data()
-        guard data.count == length else {
-            throw ScanError.usb("replay short read from image.bin: expected \(length), got \(data.count)")
-        }
-        return data
     }
 }
 
-public final class ReplayingPakonLink: PakonLink {
+public final class ReplayingPakonLink: PakonLink, Sendable {
     public let replayer: LinkTraceReplayer
     public let strictCommandMatch: Bool
     public let strictBoundaries: Bool
+    public let clock: any ScanClock = ReplayScanClock()
 
     public var isReplaying: Bool { true }
 
@@ -745,14 +743,14 @@ public final class ReplayingPakonLink: PakonLink {
         )
     }
 
-    public func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+    public func sendCmd(_ wire: Data, timeoutMs: UInt32) throws(ScanError) -> Int {
         let ev = try replayer.nextEvent(expectedOp: "sendCmd", strictBoundaries: strictBoundaries)
         if strictCommandMatch, let recordedTx = ev.tx {
             let actualTx = LinkTraceEncoding.dataToHex(wire)
             if actualTx != recordedTx {
                 let msg = "replay mismatch sendCmd: expected \(recordedTx), got \(actualTx)"
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
         }
         if let err = ev.err {
@@ -761,7 +759,7 @@ public final class ReplayingPakonLink: PakonLink {
         return ev.n ?? wire.count
     }
 
-    public func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+    public func recvCmd(maxLength: Int, timeoutMs: UInt32) throws(ScanError) -> Data {
         let ev = try replayer.nextEvent(expectedOp: "recvCmd", strictBoundaries: strictBoundaries)
         if let err = ev.err {
             throw LinkTraceEncoding.decodeError(err)
@@ -769,22 +767,22 @@ public final class ReplayingPakonLink: PakonLink {
         guard let rx = ev.rx, let data = LinkTraceEncoding.hexToData(rx) else {
             let msg = "replay invalid recvCmd rx hex"
             replayer.recordMismatch(msg)
-            throw ScanError.proto(msg)
+            throw .proto(msg)
         }
         if data.count > maxLength {
             let msg = "replay recvCmd exceeds maxLength \(maxLength): recorded \(data.count) bytes"
             replayer.recordMismatch(msg)
-            throw ScanError.proto(msg)
+            throw .proto(msg)
         }
         return data
     }
 
-    public func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int {
+    public func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws(ScanError) -> Int {
         let ev = try replayer.nextEvent(expectedOp: "recvImage", strictBoundaries: strictBoundaries)
         if ev.truncated == true {
             let msg = "capture image.bin was truncated during recording (PAKON_RECORD_MAX_IMAGE_MB or write error) and cannot be replayed"
             replayer.recordMismatch(msg)
-            throw ScanError.usb(msg)
+            throw .usb(msg)
         }
         if let err = ev.err {
             throw LinkTraceEncoding.decodeError(err)
@@ -793,18 +791,18 @@ public final class ReplayingPakonLink: PakonLink {
         if len < 0 {
             let msg = "replay invalid negative recvImage len \(len)"
             replayer.recordMismatch(msg)
-            throw ScanError.proto(msg)
+            throw .proto(msg)
         }
         if len == 0 { return 0 }
         guard let offset = ev.offset else {
             let msg = "replay recvImage missing offset"
             replayer.recordMismatch(msg)
-            throw ScanError.proto(msg)
+            throw .proto(msg)
         }
         if len > buffer.count {
             let msg = "replay recvImage buffer too small: recorded \(len) bytes, buffer \(buffer.count)"
             replayer.recordMismatch(msg)
-            throw ScanError.proto(msg)
+            throw .proto(msg)
         }
         let data = try replayer.readImage(offset: offset, length: len)
         if !data.isEmpty, let base = buffer.baseAddress {
@@ -813,39 +811,39 @@ public final class ReplayingPakonLink: PakonLink {
         return data.count
     }
 
-    public func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data {
+    public func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws(ScanError) -> Data {
         let ev = try replayer.nextEvent(expectedOp: "control", strictBoundaries: strictBoundaries)
         if strictCommandMatch {
             if let rt = ev.reqType, rt != xfer.requestType {
                 let msg = String(format: "replay mismatch control reqType: expected 0x%02x, got 0x%02x", rt, xfer.requestType)
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
             if let r = ev.req, r != xfer.request {
                 let msg = String(format: "replay mismatch control req: expected 0x%02x, got 0x%02x", r, xfer.request)
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
             if let v = ev.val, v != xfer.value {
                 let msg = String(format: "replay mismatch control val: expected 0x%04x, got 0x%04x", v, xfer.value)
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
             if let i = ev.idx, i != xfer.index {
                 let msg = String(format: "replay mismatch control idx: expected 0x%04x, got 0x%04x", i, xfer.index)
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
             if let recordedLen = ev.len, recordedLen != Int(xfer.length) {
                 let msg = "replay mismatch control length: expected \(recordedLen), got \(xfer.length)"
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
             let actualTx = xfer.data.isEmpty ? nil : LinkTraceEncoding.bytesToHex(xfer.data)
             if ev.tx != actualTx {
                 let msg = "replay mismatch control tx: expected \(ev.tx ?? "nil"), got \(actualTx ?? "nil")"
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
         }
         if let err = ev.err {
@@ -857,23 +855,23 @@ public final class ReplayingPakonLink: PakonLink {
         guard let data = LinkTraceEncoding.hexToData(rx) else {
             let msg = "replay invalid control rx hex"
             replayer.recordMismatch(msg)
-            throw ScanError.proto(msg)
+            throw .proto(msg)
         }
         return data
     }
 
-    public func startImageStream(chunk: Int, depth: Int) throws {
+    public func startImageStream(chunk: Int, depth: Int) throws(ScanError) {
         let ev = try replayer.nextEvent(expectedOp: "startImageStream", strictBoundaries: strictBoundaries)
         if strictCommandMatch {
             if let recordedChunk = ev.chunk, recordedChunk != chunk {
                 let msg = "replay mismatch startImageStream chunk: expected \(recordedChunk), got \(chunk)"
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
             if let recordedDepth = ev.depth, recordedDepth != depth {
                 let msg = "replay mismatch startImageStream depth: expected \(recordedDepth), got \(depth)"
                 replayer.recordMismatch(msg)
-                throw ScanError.proto(msg)
+                throw .proto(msg)
             }
         }
         if let err = ev.err {

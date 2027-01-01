@@ -95,9 +95,9 @@ public enum SyntheticRawFactory {
     }
 
     public static func makeBase16CalRecord(eeprom: Eeprom, film: FilmKind = .c41, ir: Bool = true) throws -> CalRecord {
-        let model: ScannerModel = (eeprom.scannerType == EepromLayout.typeF135) ? .f135 : .f135Plus
+        let model: ScannerModel = eeprom.scannerModel ?? .f135Plus
         let offset = eeprom.base(.b16).offset
-        let mode = try Setup.scanMode(model: model, base: 16, ir: ir, eepromOffset: offset)
+        let mode = try Setup.scanMode(model: model, base: .b16, ir: ir, eepromOffset: offset)
         let linePx = mode.low89 != 0 ? 0 : Int(mode.pixelEnd - mode.pixelStart)
         let now = Int64(Date().timeIntervalSince1970)
         let nt = LightCal.nch * linePx

@@ -38,7 +38,7 @@ public struct CalResult: Equatable, Sendable {
     }
 }
 
-public struct LiveInfo {
+public struct LiveInfo: Sendable {
     public var rowSamples: Int
     public var width: Int
     public var ir: Bool

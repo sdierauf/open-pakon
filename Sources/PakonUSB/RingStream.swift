@@ -17,11 +17,17 @@ public struct AsyncReadCompletion: Sendable {
 }
 
 /// Abstract pipe backend so RingStream can be driven by IOKit or a unit-test mock.
-public protocol AsyncBulkPipe: AnyObject {
+public protocol AsyncBulkPipe: AnyObject, Sendable {
     var maxPacketSize: Int { get }
-    func startAsync() throws
+    func startAsync() throws(USBError)
     func stopAsync()
-    func submitRead(bufferIndex: Int, pointer: UnsafeMutablePointer<UInt8>, length: Int, timeoutMs: UInt32, onComplete: @escaping (AsyncReadCompletion) -> Void) -> USBError?
+    func submitRead(
+        bufferIndex: Int,
+        pointer: UnsafeMutablePointer<UInt8>,
+        length: Int,
+        timeoutMs: UInt32,
+        onComplete: @escaping @Sendable (AsyncReadCompletion) -> Void
+    ) -> USBError?
     func abortPipe()
     func clearHalt()
 }
@@ -66,7 +72,7 @@ public final class RingStream: @unchecked Sendable {
     private var draining = false
     private var generation: UInt64 = 0
 
-    public init(pipe: AsyncBulkPipe, chunkSize: Int, depth: Int = PakonUSBIDs.defaultRingDepth) throws {
+    public init(pipe: AsyncBulkPipe, chunkSize: Int, depth: Int = PakonUSBIDs.defaultRingDepth) throws(USBError) {
         self.pipe = pipe
         self.alignedChunk = max(USBPolicy.alignChunkSize(chunkSize, maxPacketSize: pipe.maxPacketSize), 1)
         self.depth = max(depth, 1)
@@ -134,7 +140,7 @@ public final class RingStream: @unchecked Sendable {
         return nil
     }
 
-    private func refill(timeoutMs: UInt32) throws {
+    private func refill(timeoutMs: UInt32) throws(USBError) {
         var toSubmit: [Int] = []
         toSubmit.reserveCapacity(depth)
         cond.lock()
@@ -223,7 +229,32 @@ public final class RingStream: @unchecked Sendable {
         pipe.stopAsync()
     }
 
-    public func read(into dst: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int {
+    private func deliverSlot(
+        _ idx: Int,
+        actual: Int,
+        into dst: UnsafeMutableRawBufferPointer,
+        timeoutMs: UInt32
+    ) throws(USBError) -> Int {
+        let take = min(actual, dst.count)
+        if let src = buffers[idx].raw.baseAddress, let dstBase = dst.baseAddress {
+            memcpy(dstBase, src, take)
+        }
+        if take < actual {
+            setLeftover(Leftover(bufferIndex: idx, pos: take, len: actual, pendingErr: nil))
+        } else {
+            releaseSlot(idx)
+            if let err = submitSlot(idx, timeoutMs: timeoutMs) {
+                if take > 0 {
+                    setLeftover(Leftover(bufferIndex: idx, pos: 0, len: 0, pendingErr: err))
+                    return take
+                }
+                throw err
+            }
+        }
+        return take
+    }
+
+    public func read(into dst: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws(USBError) -> Int {
         cond.lock()
         guard started else {
             cond.unlock()
@@ -319,53 +350,20 @@ public final class RingStream: @unchecked Sendable {
             let idx = comp.bufferIndex
             let actual = min(comp.actualLength, alignedChunk)
 
-            if comp.status == nil {
-                if actual == 0 {
-                    // ZLP: resubmit and keep waiting up to deadline
-                    releaseSlot(idx)
-                    if let err = submitSlot(idx, timeoutMs: timeoutMs) { throw err }
-                    if Date() >= deadline {
-                        throw USBError.timeout
-                    }
-                    continue
-                }
-                let take = min(actual, dst.count)
-                if let src = buffers[idx].raw.baseAddress, let dstBase = dst.baseAddress {
-                    memcpy(dstBase, src, take)
-                }
-                if take < actual {
-                    setLeftover(Leftover(bufferIndex: idx, pos: take, len: actual, pendingErr: nil))
-                } else {
-                    releaseSlot(idx)
-                    if let err = submitSlot(idx, timeoutMs: timeoutMs) {
-                        if take > 0 {
-                            setLeftover(Leftover(bufferIndex: idx, pos: 0, len: 0, pendingErr: err))
-                            return take
-                        }
-                        throw err
-                    }
-                }
-                return take
+            if actual > 0 && (comp.status == nil || comp.cancelledWithPartial || comp.status == .timeout) {
+                return try deliverSlot(idx, actual: actual, into: dst, timeoutMs: timeoutMs)
             }
 
-            if comp.cancelledWithPartial && actual > 0 {
-                let take = min(actual, dst.count)
-                if let src = buffers[idx].raw.baseAddress, let dstBase = dst.baseAddress {
-                    memcpy(dstBase, src, take)
+            if comp.status == nil || comp.status == .timeout {
+                // ZLP or empty timeout: resubmit and keep waiting up to deadline
+                releaseSlot(idx)
+                if let err = submitSlot(idx, timeoutMs: timeoutMs) {
+                    throw err
                 }
-                if take < actual {
-                    setLeftover(Leftover(bufferIndex: idx, pos: take, len: actual, pendingErr: nil))
-                } else {
-                    releaseSlot(idx)
-                    if let err = submitSlot(idx, timeoutMs: timeoutMs) {
-                        if take > 0 {
-                            setLeftover(Leftover(bufferIndex: idx, pos: 0, len: 0, pendingErr: err))
-                            return take
-                        }
-                        throw err
-                    }
+                if Date() >= deadline {
+                    throw USBError.timeout
                 }
-                return take
+                continue
             }
 
             if comp.status == .stall {
@@ -386,36 +384,6 @@ public final class RingStream: @unchecked Sendable {
                     return take
                 }
                 throw USBError.stall
-            }
-
-            if comp.status == .timeout {
-                if actual > 0 {
-                    let take = min(actual, dst.count)
-                    if let src = buffers[idx].raw.baseAddress, let dstBase = dst.baseAddress {
-                        memcpy(dstBase, src, take)
-                    }
-                    if take < actual {
-                        setLeftover(Leftover(bufferIndex: idx, pos: take, len: actual, pendingErr: nil))
-                    } else {
-                        releaseSlot(idx)
-                        if let err = submitSlot(idx, timeoutMs: timeoutMs) {
-                            if take > 0 {
-                                setLeftover(Leftover(bufferIndex: idx, pos: 0, len: 0, pendingErr: err))
-                                return take
-                            }
-                            throw err
-                        }
-                    }
-                    return take
-                }
-                releaseSlot(idx)
-                if let err = submitSlot(idx, timeoutMs: timeoutMs) {
-                    throw err
-                }
-                if Date() >= deadline {
-                    throw USBError.timeout
-                }
-                continue
             }
 
             let err = comp.status ?? .usb("unknown async read error")
