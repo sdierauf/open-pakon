@@ -66,17 +66,17 @@ public struct VirtualScannerConfig: Sendable {
     }
 }
 
-public struct VirtualCommandFault: @unchecked Sendable {
+public struct VirtualCommandFault: Sendable {
     public let error: ScanError
     public var remaining: Int?
     public let applyToRecv: Bool
-    public let matches: (Frame, Int) -> Bool
+    public let matches: @Sendable (Frame, Int) -> Bool
 
     public init(
         error: ScanError,
         remaining: Int? = 1,
         applyToRecv: Bool = false,
-        matches: @escaping (Frame, Int) -> Bool
+        matches: @escaping @Sendable (Frame, Int) -> Bool
     ) {
         self.error = error
         self.remaining = remaining
@@ -103,15 +103,15 @@ public enum VirtualControlFaultAction: Sendable {
     case returnData(Data)
 }
 
-public struct VirtualControlFault: @unchecked Sendable {
+public struct VirtualControlFault: Sendable {
     public let action: VirtualControlFaultAction
     public var remaining: Int?
-    public let matches: (ControlXfer, String?, Int) -> Bool
+    public let matches: @Sendable (ControlXfer, String?, Int) -> Bool
 
     public init(
         action: VirtualControlFaultAction,
         remaining: Int? = 1,
-        matches: @escaping (ControlXfer, String?, Int) -> Bool
+        matches: @escaping @Sendable (ControlXfer, String?, Int) -> Bool
     ) {
         self.action = action
         self.remaining = remaining
@@ -119,21 +119,21 @@ public struct VirtualControlFault: @unchecked Sendable {
     }
 }
 
-public struct VirtualScannerFaults: @unchecked Sendable {
+public struct VirtualScannerFaults: Sendable {
     public var commandFaults: [VirtualCommandFault]
     public var imageFaults: [VirtualImageFault]
     public var controlFaults: [VirtualControlFault]
     public var staleReplies: [[UInt8]]
-    public var onRecvImage: ((Int, UnsafeMutableRawBufferPointer) throws -> Int?)?
-    public var onControl: ((ControlXfer, Int) throws -> Data?)?
+    public var onRecvImage: (@Sendable (Int, UnsafeMutableRawBufferPointer) throws -> Int?)?
+    public var onControl: (@Sendable (ControlXfer, Int) throws -> Data?)?
 
     public init(
         commandFaults: [VirtualCommandFault] = [],
         imageFaults: [VirtualImageFault] = [],
         controlFaults: [VirtualControlFault] = [],
         staleReplies: [[UInt8]] = [],
-        onRecvImage: ((Int, UnsafeMutableRawBufferPointer) throws -> Int?)? = nil,
-        onControl: ((ControlXfer, Int) throws -> Data?)? = nil
+        onRecvImage: (@Sendable (Int, UnsafeMutableRawBufferPointer) throws -> Int?)? = nil,
+        onControl: (@Sendable (ControlXfer, Int) throws -> Data?)? = nil
     ) {
         self.commandFaults = commandFaults
         self.imageFaults = imageFaults
@@ -156,8 +156,8 @@ public final class VirtualPakonLink: PakonLink, @unchecked Sendable {
     private var commandFaults: [VirtualCommandFault] = []
     private var imageFaults: [VirtualImageFault] = []
     private var controlFaults: [VirtualControlFault] = []
-    private var onRecvImageHandler: ((Int, UnsafeMutableRawBufferPointer) throws -> Int?)?
-    private var onControlHandler: ((ControlXfer, Int) throws -> Data?)?
+    private var onRecvImageHandler: (@Sendable (Int, UnsafeMutableRawBufferPointer) throws -> Int?)?
+    private var onControlHandler: (@Sendable (ControlXfer, Int) throws -> Data?)?
     private var recordedFrames: [Frame] = []
     private var recordedRawFrames: [Data] = []
     private var _startImageStreamCallCount = 0
@@ -253,7 +253,7 @@ public final class VirtualPakonLink: PakonLink, @unchecked Sendable {
         error: ScanError,
         remaining: Int? = 1,
         applyToRecv: Bool = false,
-        matching predicate: @escaping (Frame, Int) -> Bool
+        matching predicate: @escaping @Sendable (Frame, Int) -> Bool
     ) {
         injectCommandFault(VirtualCommandFault(
             error: error,
@@ -273,7 +273,7 @@ public final class VirtualPakonLink: PakonLink, @unchecked Sendable {
         injectImageFault(VirtualImageFault(afterChunks: afterChunks, error: error, remaining: remaining))
     }
 
-    public func setOnRecvImage(_ handler: ((Int, UnsafeMutableRawBufferPointer) throws -> Int?)?) {
+    public func setOnRecvImage(_ handler: (@Sendable (Int, UnsafeMutableRawBufferPointer) throws -> Int?)?) {
         lock.lock()
         onRecvImageHandler = handler
         lock.unlock()
@@ -298,7 +298,7 @@ public final class VirtualPakonLink: PakonLink, @unchecked Sendable {
         })
     }
 
-    public func setOnControl(_ handler: ((ControlXfer, Int) throws -> Data?)?) {
+    public func setOnControl(_ handler: (@Sendable (ControlXfer, Int) throws -> Data?)?) {
         lock.lock()
         onControlHandler = handler
         lock.unlock()

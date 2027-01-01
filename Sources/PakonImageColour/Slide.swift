@@ -256,14 +256,14 @@ public enum Slide {
         if adj == nil || adj?.sharpness == 0 {
             let rommAdj = adj.map(RommAdjustParams.init)
             let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
-                rgb.data.withUnsafeBufferPointer { srcBuf in
+                let rendered: Bool = rgb.data.withUnsafeBufferPointer { srcBuf in
                     densityExactU16Lut.withUnsafeBufferPointer { dLutBuf in
                         table.data4.withUnsafeBufferPointer { tblBuf in
-                            _ = sp.link.withContiguousPointers { link in
+                            sp.link.withContiguousPointers { link -> Bool in
                                 guard let src = srcBuf.baseAddress,
                                       let dLut = dLutBuf.baseAddress,
                                       let tblPtr = tblBuf.baseAddress,
-                                      let dst = dstBuf.baseAddress else { return }
+                                      let dst = dstBuf.baseAddress else { return false }
                                 parallelRows(h) { y in
                                     let rowOff = y * w * 3
                                     for x in 0..<w {
@@ -285,9 +285,13 @@ public enum Slide {
                                         dst[p + 2] = Colour.toU16(srgb.2)
                                     }
                                 }
-                            }
+                                return true
+                            } ?? false
                         }
                     }
+                }
+                if !rendered {
+                    dstBuf.initialize(repeating: 0)
                 }
                 initializedCount = n3
             }
@@ -298,12 +302,12 @@ public enum Slide {
         let activeAdj = adj!
         let rommAdj = RommAdjustParams(activeAdj)
         let rommData = [Float](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
-            rgb.data.withUnsafeBufferPointer { srcBuf in
+            let rendered: Bool = rgb.data.withUnsafeBufferPointer { srcBuf in
                 densityExactU16Lut.withUnsafeBufferPointer { dLutBuf in
-                    _ = sp.link.withContiguousPointers { link in
+                    sp.link.withContiguousPointers { link -> Bool in
                         guard let src = srcBuf.baseAddress,
                               let dLut = dLutBuf.baseAddress,
-                              let dst = dstBuf.baseAddress else { return }
+                              let dst = dstBuf.baseAddress else { return false }
                         parallelRows(h) { y in
                             let off = y * w * 3
                             for x in 0..<w {
@@ -320,17 +324,21 @@ public enum Slide {
                                 dst[p + 2] = out.2
                             }
                         }
-                    }
+                        return true
+                    } ?? false
                 }
+            }
+            if !rendered {
+                dstBuf.initialize(repeating: 0)
             }
             initializedCount = n3
         }
         var romm = ImageF32(rows: h, cols: w, channels: 3, data: rommData)
         ICC.unsharp(&romm, amount: activeAdj.sharpAmount)
         let outData = [UInt16](unsafeUninitializedCapacity: n3) { dstBuf, initializedCount in
-            romm.data.withUnsafeBufferPointer { srcBuf in
+            let rendered: Bool = romm.data.withUnsafeBufferPointer { srcBuf in
                 table.data4.withUnsafeBufferPointer { tblBuf in
-                    guard let src = srcBuf.baseAddress, let tblPtr = tblBuf.baseAddress, let dst = dstBuf.baseAddress else { return }
+                    guard let src = srcBuf.baseAddress, let tblPtr = tblBuf.baseAddress, let dst = dstBuf.baseAddress else { return false }
                     parallelRows(h) { y in
                         let off = y * w * 3
                         for x in 0..<w {
@@ -341,7 +349,11 @@ public enum Slide {
                             dst[p + 2] = Colour.toU16(srgb.2)
                         }
                     }
+                    return true
                 }
+            }
+            if !rendered {
+                dstBuf.initialize(repeating: 0)
             }
             initializedCount = n3
         }

@@ -728,6 +728,13 @@ struct ProtoTests {
             #expect(reader.readDoublesLE(count: Int.max) == nil)
             #expect(reader.loadLE(UInt16.self, at: 4) == 0x1234)
             #expect(reader.loadLE(UInt16.self, at: -1) == nil)
+            #expect(reader.loadLE(UInt64.self, at: Int.max) == nil)
+            #expect(reader.loadLE(UInt64.self, at: Int.max - 3) == nil)
+            #expect(reader.loadLE(UInt16.self, at: reader.count) == nil)
+            #expect(reader.readDoublesLE(count: Int.max / MemoryLayout<UInt64>.size) == nil)
+            #expect(reader.readDoublesLE(count: -1) == nil)
+            let extraConsumed = reader.consumeExact([0x00])
+            #expect(!extraConsumed)
         }
     }
 

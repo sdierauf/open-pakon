@@ -35,34 +35,11 @@ public enum AtomicFileWriter {
         createParentDirectory: Bool = true,
         sync: Bool = false
     ) throws {
-        let fm = FileManager.default
-        if createParentDirectory {
-            try fm.createDirectory(at: destination.deletingLastPathComponent(), withIntermediateDirectories: true)
-        }
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let tmp = URL(fileURLWithPath: "\(destination.path).tmp.\(pid).\(UUID().uuidString)")
-        do {
-            try data.write(to: tmp, options: [])
-            if sync {
-                let fh = try FileHandle(forUpdating: tmp)
-                fsyncFileDescriptor(fh.fileDescriptor)
-                try fh.close()
-            }
-            if rename(tmp.path, destination.path) != 0 {
-                let code = errno
-                try? fm.removeItem(at: tmp)
-                throw NSError(
-                    domain: NSPOSIXErrorDomain,
-                    code: Int(code),
-                    userInfo: [NSLocalizedDescriptionKey: "\(destination.path): \(String(cString: strerror(code)))"]
-                )
-            }
-            if sync {
-                fsyncDirectory(destination.deletingLastPathComponent())
-            }
-        } catch {
-            try? fm.removeItem(at: tmp)
-            throw error
-        }
+        var stream = try AtomicFileStream(
+            destination: destination,
+            createParentDirectory: createParentDirectory
+        )
+        try stream.write(data)
+        try stream.commit(sync: sync)
     }
 }

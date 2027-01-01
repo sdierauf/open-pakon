@@ -6,11 +6,11 @@ import PakonCoreScanner
 
 private final class VirtualLinkHandle: ScannerLinkHandle, @unchecked Sendable {
     let link: PakonLink
-    private let onClose: (() -> Void)?
+    private let onClose: (@Sendable () -> Void)?
     private var closed = false
     private let lock = NSLock()
 
-    init(link: PakonLink, onClose: (() -> Void)? = nil) {
+    init(link: PakonLink, onClose: (@Sendable () -> Void)? = nil) {
         self.link = link
         self.onClose = onClose
     }
@@ -31,10 +31,10 @@ private final class VirtualLinkHandle: ScannerLinkHandle, @unchecked Sendable {
     }
 }
 
-private final class VirtualHotplugToken: @unchecked Sendable {
-    private let onDeinit: () -> Void
+private final class VirtualHotplugToken: Sendable {
+    private let onDeinit: @Sendable () -> Void
 
-    init(onDeinit: @escaping () -> Void) {
+    init(onDeinit: @escaping @Sendable () -> Void) {
         self.onDeinit = onDeinit
     }
 
@@ -54,7 +54,7 @@ public final class VirtualScannerTransport: ScannerTransport, @unchecked Sendabl
     private var bus: String
     private var address: UInt8
     private var _faults: VirtualScannerFaults?
-    private var _linkFactory: ((VirtualScannerConfig) -> VirtualPakonLink)?
+    private var _linkFactory: (@Sendable (VirtualScannerConfig) -> VirtualPakonLink)?
     private var _openedLinks: [VirtualPakonLink] = []
     private var hotplugHandlers: [UUID: @Sendable () -> Void] = [:]
 
@@ -83,7 +83,7 @@ public final class VirtualScannerTransport: ScannerTransport, @unchecked Sendabl
         address: UInt8 = 1,
         recorder: LinkTraceRecorder? = nil,
         faults: VirtualScannerFaults? = nil,
-        linkFactory: ((VirtualScannerConfig) -> VirtualPakonLink)? = nil
+        linkFactory: (@Sendable (VirtualScannerConfig) -> VirtualPakonLink)? = nil
     ) {
         self._config = config
         self.recorder = recorder
@@ -147,7 +147,7 @@ public final class VirtualScannerTransport: ScannerTransport, @unchecked Sendabl
         lock.unlock()
     }
 
-    public func setLinkFactory(_ factory: ((VirtualScannerConfig) -> VirtualPakonLink)?) {
+    public func setLinkFactory(_ factory: (@Sendable (VirtualScannerConfig) -> VirtualPakonLink)?) {
         lock.lock()
         _linkFactory = factory
         lock.unlock()

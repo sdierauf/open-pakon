@@ -22,7 +22,7 @@ public struct BinarySpanReader {
 
     public mutating func readLE<T: FixedWidthInteger>(_ type: T.Type = T.self) -> T? {
         let size = MemoryLayout<T>.size
-        guard offset + size <= buffer.count else { return nil }
+        guard size <= buffer.count - offset else { return nil }
         let raw = buffer.loadUnaligned(fromByteOffset: offset, as: T.self)
         offset += size
         return T(littleEndian: raw)
@@ -30,7 +30,7 @@ public struct BinarySpanReader {
 
     public func loadLE<T: FixedWidthInteger>(_ type: T.Type = T.self, at byteOffset: Int) -> T? {
         let size = MemoryLayout<T>.size
-        guard byteOffset >= 0 && byteOffset + size <= buffer.count else { return nil }
+        guard byteOffset >= 0, byteOffset <= buffer.count, size <= buffer.count - byteOffset else { return nil }
         return T(littleEndian: buffer.loadUnaligned(fromByteOffset: byteOffset, as: T.self))
     }
 
@@ -49,7 +49,7 @@ public struct BinarySpanReader {
     public mutating func readDoublesLE(count: Int) -> [Double]? {
         guard count >= 0 else { return nil }
         let (byteCount, overflow) = count.multipliedReportingOverflow(by: MemoryLayout<UInt64>.size)
-        guard !overflow, offset + byteCount <= buffer.count else { return nil }
+        guard !overflow, byteCount <= buffer.count - offset else { return nil }
         var out = [Double]()
         out.reserveCapacity(count)
         for i in 0..<count {
@@ -61,7 +61,7 @@ public struct BinarySpanReader {
     }
 
     public mutating func consumeExact(_ expected: [UInt8]) -> Bool {
-        guard offset + expected.count <= buffer.count else { return false }
+        guard expected.count <= buffer.count - offset else { return false }
         for i in 0..<expected.count {
             if buffer[offset + i] != expected[i] { return false }
         }

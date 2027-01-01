@@ -3,6 +3,8 @@ import CoreGraphics
 import ImageIO
 import Synchronization
 import Testing
+import PakonFoundation
+import PakonScan
 import PakonTestFixtures
 @testable import PakonImage
 @testable import PakonImageDecode
@@ -4248,5 +4250,154 @@ struct ImageTests {
         // shrinkBoxAvg(maxPx: Int.max) must not overflow ceiling division
         let shrunkMax = img.shrinkBoxAvg(maxPx: Int.max)
         #expect(shrunkMax == img)
+    }
+
+    @Test("ReplayScanClock exact nanosecond accumulation and non-positive pollInterval safety")
+    func replayScanClockExactMilestoneAndZeroPollInterval() throws {
+        let clock = ReplayScanClock()
+        for _ in 0..<100 {
+            clock.sleep(seconds: 0.05)
+        }
+        #expect(clock.now() == 5.0)
+
+        // Verify Transport.ejectTailWith terminates cleanly with pollInterval <= 0 on ReplayScanClock
+        final class ReplayMotorLink: PakonLink, @unchecked Sendable {
+            let clock: ScanClock = ReplayScanClock()
+            private var lastAddr: UInt8 = 0
+            private var lastType: UInt8 = 0
+            private var lastReg: UInt8 = 0
+            var sensorReads = 0
+
+            func sendCmd(_ wire: Data, timeoutMs: UInt32) throws -> Int {
+                let f = try Frame.parse([UInt8](wire))
+                lastAddr = f.addr
+                lastType = f.rawType
+                lastReg = f.data.count >= 3 ? f.data[2] : 0
+                return wire.count
+            }
+
+            func recvCmd(maxLength: Int, timeoutMs: UInt32) throws -> Data {
+                if lastType == PacketType.readStatus.rawValue {
+                    return Data([PacketType.readStatus.rawValue, 2, lastAddr, 0x00])
+                }
+                if lastType == PacketType.read.rawValue && lastReg == 0x93 {
+                    sensorReads += 1
+                    return Data([PacketType.read.rawValue, 6, lastAddr, 0x00, 40, 40, 40, 40])
+                }
+                return Data([PacketType.response.rawValue, 2, lastAddr, 0x00])
+            }
+
+            func recvImage(into buffer: UnsafeMutableRawBufferPointer, timeoutMs: UInt32) throws -> Int { 0 }
+            func control(_ xfer: ControlXfer, timeoutMs: UInt32) throws -> Data { Data() }
+        }
+
+        let dir2233 = repoRoot().appendingPathComponent("test/fixtures/eeprom/F135-2233")
+        let eeprom = try #require(SessionOps.loadEepromArchive(dir2233))
+        var seq = FrameSeq()
+        let st = Setup.buildInit(&seq, low: BusAddress.picL.rawValue, scn: BusAddress.picM.rawValue, ledPeriod: PakonConstants.ledPeriodF135)
+        let link = ReplayMotorLink()
+        let end = try Transport.ejectTailWith(
+            link,
+            st: st,
+            eeprom: eeprom,
+            timeoutMs: 100,
+            minRun: 0.01,
+            maxRun: 0.02,
+            pollInterval: 0.0,
+            stop: AtomicFlag(false),
+            out: { _ in }
+        )
+        #expect(end == .timeLimit)
+        #expect(link.sensorReads == 20)
+        #expect(link.clock.now() == 0.02)
+    }
+
+    @Test("AtomicFileStream commit, abandon cleanup, and negative count rejection")
+    func atomicFileStreamCommitAbandonAndValidation() throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("pakon-atomic-stream-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let fm = FileManager.default
+
+        // 1. Commit atomically renames temp file into place and leaves no temp sibling behind
+        let dest = dir.appendingPathComponent("committed.bin")
+        do {
+            var stream = try AtomicFileStream(destination: dest)
+            try stream.write(Data("hello ".utf8))
+            let tail: [UInt8] = Array("world".utf8)
+            try tail.withUnsafeBytes { raw in
+                try stream.write(bytes: raw.baseAddress!, count: raw.count)
+            }
+            try stream.commit(sync: true)
+        }
+        #expect(try Data(contentsOf: dest) == Data("hello world".utf8))
+        let filesAfterCommit = try fm.contentsOfDirectory(atPath: dir.path)
+        #expect(filesAfterCommit == ["committed.bin"])
+
+        // 2. Abandoning before commit cleans up temp file and never creates destination
+        let abandoned = dir.appendingPathComponent("abandoned.bin")
+        let tempPath: String
+        do {
+            var stream = try AtomicFileStream(destination: abandoned)
+            tempPath = stream.tempURL.path
+            try stream.write(Data([1, 2, 3, 4]))
+            #expect(fm.fileExists(atPath: tempPath))
+        }
+        #expect(!fm.fileExists(atPath: abandoned.path))
+        #expect(!fm.fileExists(atPath: tempPath))
+
+        // 3. Reject count < 0 explicitly with POSIXError(.EINVAL) and clean up on unwind
+        let invalid = dir.appendingPathComponent("invalid.bin")
+        do {
+            var stream = try AtomicFileStream(destination: invalid)
+            let dummy: UInt8 = 0
+            #expect {
+                try withUnsafeBytes(of: dummy) { raw in
+                    try stream.write(bytes: raw.baseAddress!, count: -1)
+                }
+            } throws: { err in
+                (err as? POSIXError)?.code == .EINVAL
+            }
+        }
+        #expect(!fm.fileExists(atPath: invalid.path))
+
+        // 4. AtomicFileWriter.write delegates cleanly through AtomicFileStream
+        let viaWriter = dir.appendingPathComponent("writer.bin")
+        try AtomicFileWriter.write(Data("via-stream".utf8), to: viaWriter, sync: true)
+        #expect(try Data(contentsOf: viaWriter) == Data("via-stream".utf8))
+    }
+
+    @Test("ParallelWork.mapBounded supports non-throwing and typed-throwing closures across 1 and N workers")
+    func parallelWorkMapBoundedThrowingAndNonThrowing() throws {
+        enum SampleError: Error, Equatable {
+            case boom(Int)
+        }
+
+        let input = Array(0..<64)
+        // Non-throwing (E == Never): compiles without `try`
+        let doubledMulti = ParallelWork.mapBounded(input, maxWorkers: 4) { $0 * 2 }
+        #expect(doubledMulti == input.map { $0 * 2 })
+        let doubledSingle = ParallelWork.mapBounded(input, maxWorkers: 1) { $0 * 2 }
+        #expect(doubledSingle == input.map { $0 * 2 })
+
+        // Typed-throwing success
+        let checked: [Int] = try ParallelWork.mapBounded(input, maxWorkers: 4) { value throws(SampleError) in
+            if value < 0 { throw .boom(value) }
+            return value + 10
+        }
+        #expect(checked == input.map { $0 + 10 })
+
+        // Typed-throwing failure (multi-worker & single-worker)
+        #expect(throws: SampleError.boom(17)) {
+            _ = try ParallelWork.mapBounded(input, maxWorkers: 4) { value throws(SampleError) in
+                if value == 17 { throw .boom(value) }
+                return value
+            }
+        }
+        #expect(throws: SampleError.boom(5)) {
+            _ = try ParallelWork.mapBounded(input, maxWorkers: 1) { value throws(SampleError) in
+                if value == 5 { throw .boom(value) }
+                return value
+            }
+        }
     }
 }

@@ -247,48 +247,49 @@ extension ScannerManager {
                     return (.failed(error.localizedDescription), sawNoDevice)
                 }
             },
-            onFinish: { outcome, sawNoDevice in
-                self.flushPendingLogs()
-                let isCurrentSession = (self.scanSessionID == sessionID)
+            onFinish: { manager, outcome, sawNoDevice in
+                manager.flushPendingLogs()
+                let isCurrentSession = (manager.scanSessionID == sessionID)
                 if isCurrentSession {
-                    self.activeLivePump = nil
-                    self.activeScanURL = nil
-                    self.telemetry.setScanPhase(.idle)
-                    self.operation = .idle
+                    manager.activeLivePump = nil
+                    manager.activeScanURL = nil
+                    manager.telemetry.setScanPhase(.idle)
+                    manager.operation = .idle
                 }
                 switch outcome {
                 case .aborted(let message):
-                    self.setStatusText(message)
+                    manager.setStatusText(message)
                 case .succeeded(let targetURL, let written, let stripCount):
                     if outputURL == nil,
                        !trimmedRollName.isEmpty,
-                       self.scanRollName.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedRollName {
-                        self.scanRollName = ""
+                       manager.scanRollName.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedRollName {
+                        manager.scanRollName = ""
                     }
-                    self.lastScanURL = targetURL
-                    if written > self.telemetry.scanBytesWritten {
-                        self.telemetry.setScanBytesWritten(written)
+                    manager.lastScanURL = targetURL
+                    if written > manager.telemetry.scanBytesWritten {
+                        manager.telemetry.setScanBytesWritten(written)
                     }
-                    if stripCount > self.telemetry.scanStripCount {
-                        self.telemetry.setScanStripCount(stripCount)
+                    if stripCount > manager.telemetry.scanStripCount {
+                        manager.telemetry.setScanStripCount(stripCount)
                     }
-                    self.setStatusText("Scan complete (\(written) bytes)")
-                    self.playCueIfEnabled("Glass")
+                    manager.setStatusText("Scan complete (\(written) bytes)")
+                    manager.playCueIfEnabled("Glass")
                     onComplete?(targetURL)
                 case .failed(let message):
-                    self.reportHardwareFailure(prefix: "Scan failed", errorDescription: message)
+                    manager.reportHardwareFailure(prefix: "Scan failed", errorDescription: message)
                 }
                 if isCurrentSession {
-                    self.refreshCalibrationStatus(film: film, base: effectiveBase.rawValue, ir: ir)
-                    self.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
+                    manager.refreshCalibrationStatus(film: film, base: effectiveBase.rawValue, ir: ir)
+                    manager.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
                 } else if sawNoDevice {
-                    self.finishOperationAndRefreshIfNeeded(forceRefresh: true)
+                    manager.finishOperationAndRefreshIfNeeded(forceRefresh: true)
                 }
             }
         )
     }
 
     public func calibrate(film: FilmKind, base: UInt32 = 16, ir: Bool, ignoreLamp: Bool = false) {
+        guard operation == .idle else { return }
         let effectiveBase: ScanBase = .b16
         _ = base
         let eepromLookup = snapshotEepromLookup()
@@ -350,22 +351,22 @@ extension ScannerManager {
                     return (.failed(prefix: "Calibration failed", message: error.localizedDescription), sawNoDevice)
                 }
             },
-            onFinish: { outcome, sawNoDevice in
+            onFinish: { manager, outcome, sawNoDevice in
                 switch outcome {
                 case .aborted(let message):
-                    self.flushPendingLogs()
-                    self.setStatusText(message)
+                    manager.flushPendingLogs()
+                    manager.setStatusText(message)
                 case .succeeded(let status, let log):
-                    if let log { self.appendLog(log) }
-                    self.flushPendingLogs()
-                    self.setStatusText(status)
+                    if let log { manager.appendLog(log) }
+                    manager.flushPendingLogs()
+                    manager.setStatusText(status)
                 case .failed(let prefix, let message):
-                    self.reportHardwareFailure(prefix: prefix, errorDescription: message)
+                    manager.reportHardwareFailure(prefix: prefix, errorDescription: message)
                 }
-                self.telemetry.setScanPhase(.idle)
-                self.operation = .idle
-                self.refreshCalibrationStatus(film: film, base: effectiveBase.rawValue, ir: ir)
-                self.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
+                manager.telemetry.setScanPhase(.idle)
+                manager.operation = .idle
+                manager.refreshCalibrationStatus(film: film, base: effectiveBase.rawValue, ir: ir)
+                manager.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
             }
         )
     }
@@ -378,6 +379,7 @@ extension ScannerManager {
     }
 
     public func ejectFilm() {
+        guard operation == .idle else { return }
         let eepromLookup = snapshotEepromLookup()
         let t0 = Date()
         AppLogger.shared.info("ejectFilm start", category: "usb")
@@ -416,21 +418,21 @@ extension ScannerManager {
                     return (.failed(prefix: "Eject failed", message: error.localizedDescription), sawNoDevice)
                 }
             },
-            onFinish: { outcome, sawNoDevice in
+            onFinish: { manager, outcome, sawNoDevice in
                 switch outcome {
                 case .aborted(let message):
-                    self.flushPendingLogs()
-                    self.setStatusText(message)
+                    manager.flushPendingLogs()
+                    manager.setStatusText(message)
                 case .succeeded(let status, let log):
-                    if let log { self.appendLog(log) }
-                    self.flushPendingLogs()
-                    self.setStatusText(status)
+                    if let log { manager.appendLog(log) }
+                    manager.flushPendingLogs()
+                    manager.setStatusText(status)
                 case .failed(let prefix, let message):
-                    self.reportHardwareFailure(prefix: prefix, errorDescription: message)
+                    manager.reportHardwareFailure(prefix: prefix, errorDescription: message)
                 }
-                self.telemetry.setScanPhase(.idle)
-                self.operation = .idle
-                self.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
+                manager.telemetry.setScanPhase(.idle)
+                manager.operation = .idle
+                manager.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
             }
         )
     }

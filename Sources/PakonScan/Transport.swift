@@ -52,7 +52,7 @@ public enum Transport {
     private enum SensorPolicy {
         case none
         case fullEject
-        case tailEject(minPolls: UInt32, minRun: TimeInterval, usePollCounts: Bool)
+        case tailEject(minPolls: UInt32)
 
         var readsSensors: Bool {
             if case .none = self { return false }
@@ -107,9 +107,9 @@ public enum Transport {
                 if nothing >= 150 { return .noFilm }
                 return nil
 
-            case .tailEject(let minPolls, let minRun, let usePollCounts):
+            case .tailEject(let minPolls):
                 polls += 1
-                let pastMin = usePollCounts ? (polls >= minPolls) : (elapsed >= minRun)
+                let pastMin = polls >= minPolls
                 if let v = levels {
                     let inClear = Setup.senseClear(v, sensor: .entry)
                     let outClear = Setup.senseClear(v, sensor: .exit)
@@ -179,15 +179,16 @@ public enum Transport {
 
         let clock = link.clock
         let t0 = clock.now()
-        let usePollCounts = pollInterval > 0
-        let maxIters: UInt32 = !usePollCounts
-            ? UInt32.max
-            : (maxRun > 0 ? max(1, UInt32(ceil(maxRun / pollInterval))) : 0)
+        // Clamp non-positive poll intervals to a 1 ms step so deterministic/replay clocks always advance.
+        let effectivePoll = (pollInterval.isFinite && pollInterval > 0) ? pollInterval : 0.001
+        let maxIters: UInt32 = maxRun > 0
+            ? max(1, UInt32(min(ceil(maxRun / effectivePoll), Double(UInt32.max))))
+            : 0
         var tracker = SensorTracker()
         var end = TransportEnd.timeLimit
         var iter: UInt32 = 0
 
-        while usePollCounts ? (iter < maxIters) : ((clock.now() - t0) < maxRun) {
+        while iter < maxIters {
             if stop.value {
                 end = .stopped
                 break
@@ -216,9 +217,7 @@ public enum Transport {
                 }
             }
             iter += 1
-            if pollInterval > 0 {
-                clock.sleep(seconds: pollInterval)
-            }
+            clock.sleep(seconds: effectivePoll)
         }
 
         do {
@@ -291,16 +290,18 @@ public enum Transport {
     ) throws(ScanError) -> TransportEnd {
         let t = max(timeoutMs, 2000)
         SessionOps.panel(link, st: st, word: PakonConstants.panelEjecting, timeoutMs: t, out: out)
-        let usePollCounts = pollInterval > 0
-        let minPolls: UInt32 = (usePollCounts && minRun > 0) ? UInt32(ceil(minRun / pollInterval)) : 0
+        let effectivePoll = (pollInterval.isFinite && pollInterval > 0) ? pollInterval : 0.001
+        let minPolls: UInt32 = minRun > 0
+            ? UInt32(min(ceil(minRun / effectivePoll), Double(UInt32.max)))
+            : 0
         return try runMotorLoop(
             link,
             st: st,
             eeprom: eeprom,
             timeoutMs: timeoutMs,
             maxRun: maxRun,
-            pollInterval: pollInterval,
-            policy: .tailEject(minPolls: minPolls, minRun: minRun, usePollCounts: usePollCounts),
+            pollInterval: effectivePoll,
+            policy: .tailEject(minPolls: minPolls),
             label: "eject-tail",
             startMessage: { speed in
                 "ejecting film tail at speed \(speed)..."

@@ -309,7 +309,7 @@ public enum ScanCommand {
             }
             // Poll lampFlags/lampTemps deterministically every 5 iterations (~1.0 s at 200 ms/iter)
             // so wire traces recorded over real USB replay identically without wall-clock drift.
-            let elapsedMs = UInt64(max(0, (clock.now() - start) * 1000.0))
+            let elapsedMs = UInt64(max(0, ((clock.now() - start) * 1000.0).rounded()))
             if iter % 5 == 0 {
                 let flags = try link.send(LampFlagsCommand(low: low), timeoutMs: timeoutMs)
                 let temps = try? lampTemps(link, low: low, timeoutMs: timeoutMs)

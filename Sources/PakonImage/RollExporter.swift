@@ -977,7 +977,6 @@ public enum RollEngine {
             var done = 0
         }
         let state = Mutex(ShrinkState(out: [ImageU16?](repeating: nil, count: count), firstError: nil))
-        let mappedBox = UncheckedBox(mapped)
         let progressBox = UncheckedBox(progress)
         DispatchQueue.concurrentPerform(iterations: count) { i in
             ParallelContext.withOuterParallelism {
@@ -989,7 +988,7 @@ public enum RollEngine {
                 }
                 let f = frames[i]
                 do {
-                    let shrunk = try mappedBox.value.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
+                    let shrunk = try mapped.shrinkCropU16(r0: f.r0, c0: f.c0, r1: f.r1, c1: f.c1, maxPx: maxPx)
                     if cancel?.value == true { throw PakonImageError.cancelled }
                     let cur = state.withLock { s -> Int in
                         s.out[i] = shrunk
@@ -1288,8 +1287,6 @@ public enum RollEngine {
             contactThumbs: [(index: Int, image: CGImage, turnDeg: Int)?](repeating: nil, count: wantContact ? total : 0),
             firstError: nil
         ))
-        let ribArrBox = UncheckedBox(ribArr)
-        let irArrBox = UncheckedBox(irArr)
         let progressBox = UncheckedBox(progress)
         let frozenInterframeDmin = interframeDmin
         let frozenNlpNegMatrix = nlpNegMatrix
@@ -1320,8 +1317,8 @@ public enum RollEngine {
                             fullOpt = cached
                         } else {
                             fullOpt = try extractCleanedCrop(
-                                ribbonArr: ribArrBox.value,
-                                irArr: irArrBox.value,
+                                ribbonArr: ribArr,
+                                irArr: irArr,
                                 irNoise: irNoise,
                                 dpi: dpi,
                                 crop: crop,

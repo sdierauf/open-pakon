@@ -282,11 +282,15 @@ public final class USBDevice: Sendable {
     }
 
     public func recvImage(into dst: UnsafeMutableRawBufferPointer, timeoutMs: UInt32 = 5000) throws(USBError) -> Int {
-        let activeStream = state.withLock { $0.ringStream }
-        if let stream = activeStream {
-            return try stream.read(into: dst, timeoutMs: timeoutMs)
+        enum ReadDispatch: Sendable {
+            case stream(RingStream)
+            case bytes(Int)
         }
-        return try state.withLock { st throws(USBError) in
+
+        let dispatch: ReadDispatch = try state.withLock { st throws(USBError) in
+            if let stream = st.ringStream {
+                return .stream(stream)
+            }
             guard let h = st.handle else { throw USBError.noDevice }
             guard hasImageEndpoint else { throw USBError.usb("device has no image IN endpoint (0x86)") }
             let mps = Int(pakon_usb_max_packet_size(h, PakonUSBIDs.epImageIn))
@@ -305,7 +309,14 @@ public final class USBDevice: Sendable {
             if let base = dst.baseAddress, actual > 0 {
                 _ = tmp.withUnsafeBytes { memcpy(base, $0.baseAddress!, Int(actual)) }
             }
-            return Int(actual)
+            return .bytes(Int(actual))
+        }
+
+        switch dispatch {
+        case .stream(let stream):
+            return try stream.read(into: dst, timeoutMs: timeoutMs)
+        case .bytes(let count):
+            return count
         }
     }
 

@@ -88,10 +88,6 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let variant: EngineCacheVariant
     }
 
-    private struct MappedNpyBox: @unchecked Sendable {
-        let array: NpyArray
-    }
-
     private struct CacheState: @unchecked Sendable {
         let bigCache = ByteLruCache<BigCacheKey, (ImageU16, [Float]?)>(maxBytes: 128 * 1024 * 1024)
         let postNraCache = ByteLruCache<PostNraKey, (base: [UInt16], rows: Int, cols: Int)>(maxBytes: 128 * 1024 * 1024)
@@ -99,7 +95,7 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         let psi24FieldCache = ByteLruCache<Psi24FieldKey, [Float]>(maxBytes: 96 * 1024 * 1024)
         let unorientedCache = ByteLruCache<UnorientedCacheKey, ImageU8>(maxBytes: 96 * 1024 * 1024)
         let iceCropCache = ByteLruCache<IceCacheKey, ImageU16>(maxBytes: 128 * 1024 * 1024)
-        var mappedIrRibbon: MappedNpyBox?
+        var mappedIrRibbon: NpyArray?
     }
 
     private let caches = Mutex(CacheState())
@@ -495,15 +491,15 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
     private func getIrRibbon() throws -> NpyArray? {
         guard let url = irRibbonURL else { return nil }
         if let cached = caches.withLock({ $0.mappedIrRibbon }) {
-            return cached.array
+            return cached
         }
-        let mapped = MappedNpyBox(array: try Npy.mapRead(url))
-        return caches.withLock { state -> MappedNpyBox? in
+        let mapped = try Npy.mapRead(url)
+        return caches.withLock { state -> NpyArray? in
             if state.mappedIrRibbon == nil {
                 state.mappedIrRibbon = mapped
             }
             return state.mappedIrRibbon
-        }?.array
+        }
     }
 
     private func loadCleanedFullCrop(index i: Int, crop: FrameCrop) throws -> ImageU16 {

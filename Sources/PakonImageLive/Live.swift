@@ -1033,54 +1033,57 @@ public final class LiveStrip: LiveTap, Sendable {
             }
 
             // Consume byte-aligned rows from pending, resyncing if real markers slip.
+            // Scope `pendingSnapshot` so its extra reference is released before mutating `s.pending` in place.
             var cursor = 0
-            let pendingSnapshot = s.pending
-            let totalBytes = pendingSnapshot.count
-            while totalBytes - cursor >= rowBytes {
-                if s.hasRealMarkers {
-                    let word0: UInt16 = pendingSnapshot.withUnsafeBytes { raw in
-                        guard raw.baseAddress != nil else { return 0 }
-                        return raw.loadUnaligned(fromByteOffset: cursor, as: UInt16.self).littleEndian
-                    }
-                    if (word0 & 1) == 1 {
-                        s.markerMissStreak = 0
-                    } else {
-                        s.markerMissStreak += 1
-                        if s.markerMissStreak >= 4 {
-                            let remRows = (totalBytes - cursor) / rowBytes
-                            if remRows < 8 {
-                                break
-                            }
-                            let probeRows = min(remRows, 16)
-                            let probeSamples = probeRows * lw
-                            var probe = [UInt16](unsafeUninitializedCapacity: probeSamples) { _, initializedCount in
-                                initializedCount = probeSamples
-                            }
-                            pendingSnapshot.withUnsafeBytes { raw in
-                                guard let base = raw.baseAddress else { return }
-                                probe.withUnsafeMutableBytes { dst in
-                                    if let dstBase = dst.baseAddress {
-                                        memcpy(dstBase, base.advanced(by: cursor), probeSamples * 2)
+            do {
+                let pendingSnapshot = s.pending
+                let totalBytes = pendingSnapshot.count
+                while totalBytes - cursor >= rowBytes {
+                    if s.hasRealMarkers {
+                        let word0: UInt16 = pendingSnapshot.withUnsafeBytes { raw in
+                            guard raw.baseAddress != nil else { return 0 }
+                            return raw.loadUnaligned(fromByteOffset: cursor, as: UInt16.self).littleEndian
+                        }
+                        if (word0 & 1) == 1 {
+                            s.markerMissStreak = 0
+                        } else {
+                            s.markerMissStreak += 1
+                            if s.markerMissStreak >= 4 {
+                                let remRows = (totalBytes - cursor) / rowBytes
+                                if remRows < 8 {
+                                    break
+                                }
+                                let probeRows = min(remRows, 16)
+                                let probeSamples = probeRows * lw
+                                var probe = [UInt16](unsafeUninitializedCapacity: probeSamples) { _, initializedCount in
+                                    initializedCount = probeSamples
+                                }
+                                pendingSnapshot.withUnsafeBytes { raw in
+                                    guard let base = raw.baseAddress else { return }
+                                    probe.withUnsafeMutableBytes { dst in
+                                        if let dstBase = dst.baseAddress {
+                                            memcpy(dstBase, base.advanced(by: cursor), probeSamples * 2)
+                                        }
                                     }
                                 }
-                            }
-                            if let newMc = probe.withUnsafeBufferPointer({
-                                Decode.markerColumn(samples: $0, lines: probeRows, rowSamples: lw, minFrac: 0.6, sampleRows: probeRows)
-                            }), newMc != 0 {
-                                cursor += newMc * 2
-                                s.histCount = 0
-                                s.resetBoxAccum()
-                                s.markerMissStreak = 0
-                                continue
+                                if let newMc = probe.withUnsafeBufferPointer({
+                                    Decode.markerColumn(samples: $0, lines: probeRows, rowSamples: lw, minFrac: 0.6, sampleRows: probeRows)
+                                }), newMc != 0 {
+                                    cursor += newMc * 2
+                                    s.histCount = 0
+                                    s.resetBoxAccum()
+                                    s.markerMissStreak = 0
+                                    continue
+                                }
                             }
                         }
                     }
+                    pendingSnapshot.withUnsafeBytes { raw in
+                        guard let base = raw.baseAddress else { return }
+                        s.pushRowBytes(base.advanced(by: cursor))
+                    }
+                    cursor += rowBytes
                 }
-                pendingSnapshot.withUnsafeBytes { raw in
-                    guard let base = raw.baseAddress else { return }
-                    s.pushRowBytes(base.advanced(by: cursor))
-                }
-                cursor += rowBytes
             }
             if cursor >= s.pending.count {
                 s.pending.removeAll(keepingCapacity: true)

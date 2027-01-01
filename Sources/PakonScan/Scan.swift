@@ -119,6 +119,35 @@ enum ScanCapturePhase {
         if case .awaitingNextStrip = self { return true }
         return false
     }
+
+    mutating func clearPendingDark() {
+        guard case .awaitingNextStrip = self else { return }
+        var tmp = ScanCapturePhase.awaitingFirstFilm
+        swap(&self, &tmp)
+        if case .awaitingNextStrip(let since, var pendingDark) = consume tmp {
+            pendingDark.removeAll(keepingCapacity: true)
+            self = .awaitingNextStrip(since: since, pendingDark: pendingDark)
+        }
+    }
+
+    mutating func appendPendingDark(_ chunk: Data) {
+        guard case .awaitingNextStrip = self else { return }
+        var tmp = ScanCapturePhase.awaitingFirstFilm
+        swap(&self, &tmp)
+        if case .awaitingNextStrip(let since, var pendingDark) = consume tmp {
+            pendingDark.append(chunk)
+            self = .awaitingNextStrip(since: since, pendingDark: pendingDark)
+        }
+    }
+
+    mutating func takePendingDarkForNextStrip() -> Data {
+        var tmp = ScanCapturePhase.releasingLead
+        swap(&self, &tmp)
+        if case .awaitingNextStrip(_, let pendingDark) = consume tmp {
+            return pendingDark
+        }
+        return Data()
+    }
 }
 
 public enum Scanner {
@@ -404,6 +433,19 @@ public enum Scanner {
             let start = min(mark, roll.code.count)
             return roll.code[start...].map(\.frameRaw)
         }
+        func writeAndTap(_ data: Data) -> Bool {
+            do {
+                try writeChunk(data)
+            } catch {
+                s.errors += 1
+                out("  [sm] image write error: \(error.localizedDescription)")
+                ioErr = error
+                return false
+            }
+            s.written += UInt64(data.count)
+            tap.push(data)
+            return true
+        }
 
         out("  [sm] driven image phase: read 0x86 + event service (no re-arm); stop on \(Self.trailWhite) trailing open-gate chunks, \(maxEmpty) empty windows after film, \(maxBytes >> 20) MB cap, or Stop")
         if strips != nil {
@@ -446,9 +488,7 @@ public enum Scanner {
 
                 if whiteChunk {
                     nonWhiteRun = 0
-                    if case .awaitingNextStrip(let since, _) = phase {
-                        phase = .awaitingNextStrip(since: since, pendingDark: Data())
-                    }
+                    phase.clearPendingDark()
                 } else {
                     if nonWhiteRun == 0 {
                         nonWhiteRow = rowsWritten()
@@ -459,7 +499,6 @@ public enum Scanner {
                 let sustained = nonWhiteRun >= sustainedNonWhite && !phase.isInStrip && (strips != nil || !s.filmSeen)
                 var pre = rowsWritten()
                 var pendingStripStart = 0
-                var panelAlreadySetForStrip = false
 
                 switch phase {
                 case .awaitingFirstFilm:
@@ -472,23 +511,15 @@ public enum Scanner {
                             break
                         }
                         pre = rowsWritten()
-                        do {
-                            try writeChunk(chunk)
-                        } catch {
-                            s.errors += 1
-                            out("  [sm] image write error: \(error.localizedDescription)")
-                            ioErr = error
-                            break
-                        }
-                        s.written += UInt64(got)
-                        tap.push(chunk)
+                        if !writeAndTap(chunk) { break }
                         phase = .releasingLead
                     } else {
                         lead.push(chunk)
                     }
 
-                case .awaitingNextStrip(let since, var pendingDark):
+                case .awaitingNextStrip:
                     if filmChunk || sustained {
+                        let pendingDark = phase.takePendingDarkForNextStrip()
                         pendingStripStart = rowsWritten()
                         do {
                             try lead.flush(to: writeChunk, stats: &s, tap: tap)
@@ -499,50 +530,19 @@ public enum Scanner {
                         }
                         nonWhiteRow = rowsWritten()
                         if !pendingDark.isEmpty {
-                            do {
-                                try writeChunk(pendingDark)
-                            } catch {
-                                s.errors += 1
-                                out("  [sm] image write error: \(error.localizedDescription)")
-                                ioErr = error
-                                break
-                            }
-                            s.written += UInt64(pendingDark.count)
-                            tap.push(pendingDark)
-                            pendingDark.removeAll(keepingCapacity: true)
+                            if !writeAndTap(pendingDark) { break }
                         }
                         SessionOps.panel(activeLink, st: st, word: PakonConstants.panelScanning, timeoutMs: timeoutMs, out: out)
-                        panelAlreadySetForStrip = true
                         pre = rowsWritten()
-                        do {
-                            try writeChunk(chunk)
-                        } catch {
-                            s.errors += 1
-                            out("  [sm] image write error: \(error.localizedDescription)")
-                            ioErr = error
-                            break
-                        }
-                        s.written += UInt64(got)
-                        tap.push(chunk)
-                        phase = .releasingLead
+                        if !writeAndTap(chunk) { break }
                     } else if !whiteChunk {
-                        pendingDark.append(chunk)
-                        phase = .awaitingNextStrip(since: since, pendingDark: pendingDark)
+                        phase.appendPendingDark(chunk)
                     } else {
                         lead.push(chunk)
                     }
 
                 case .releasingLead, .capturing:
-                    do {
-                        try writeChunk(chunk)
-                    } catch {
-                        s.errors += 1
-                        out("  [sm] image write error: \(error.localizedDescription)")
-                        ioErr = error
-                        break
-                    }
-                    s.written += UInt64(got)
-                    tap.push(chunk)
+                    if !writeAndTap(chunk) { break }
                 }
 
                 if ioErr != nil { break }
@@ -616,9 +616,7 @@ public enum Scanner {
                         }
                         s.filmSeen = true
                         phase = .capturing(stripStart: pendingStripStart, filmRow: newFilmRow, warnedLong: false, trailWhite: 0, telemetrySent: false)
-                        if !panelAlreadySetForStrip {
-                            SessionOps.panel(activeLink, st: st, word: PakonConstants.panelScanning, timeoutMs: timeoutMs, out: out)
-                        }
+                        SessionOps.panel(activeLink, st: st, word: PakonConstants.panelScanning, timeoutMs: timeoutMs, out: out)
                     }
                 }
 

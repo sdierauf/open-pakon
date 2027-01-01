@@ -45,16 +45,24 @@ public struct SystemScanClock: ScanClock {
 
 /// Zero-delay deterministic clock used during wire-trace replay.
 public final class ReplayScanClock: ScanClock {
-    private let elapsed = Mutex<TimeInterval>(0)
+    private static let maxRepresentableNs = Double(UInt64.max).nextDown
+    private let elapsedNs = Mutex<UInt64>(0)
 
     public init() {}
 
     public func now() -> TimeInterval {
-        elapsed.withLock { $0 }
+        Double(elapsedNs.withLock { $0 }) / 1_000_000_000.0
     }
 
     public func sleep(seconds: TimeInterval) {
-        guard seconds > 0 else { return }
-        elapsed.withLock { $0 += seconds }
+        guard seconds.isFinite, seconds > 0 else { return }
+        let scaled = (seconds * 1_000_000_000.0).rounded()
+        let deltaNs: UInt64 = scaled >= Self.maxRepresentableNs
+            ? UInt64.max
+            : UInt64(max(0, scaled))
+        elapsedNs.withLock { ns in
+            let (sum, overflow) = ns.addingReportingOverflow(deltaNs)
+            ns = overflow ? UInt64.max : sum
+        }
     }
 }

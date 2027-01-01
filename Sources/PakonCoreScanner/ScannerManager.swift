@@ -1089,7 +1089,7 @@ public final class ScannerManager: ObservableObject {
         _ spec: HardwareOperationSpec,
         prepare: (() -> Void)? = nil,
         work: @escaping @Sendable (HardwareOperationContext) -> (outcome: Outcome, sawNoDevice: Bool),
-        onFinish: @escaping @MainActor (Outcome, Bool) -> Void
+        onFinish: @escaping @MainActor (ScannerManager, Outcome, Bool) -> Void
     ) -> Bool {
         guard operation == .idle else { return false }
         operation = spec.kind
@@ -1126,8 +1126,8 @@ public final class ScannerManager: ObservableObject {
             let (outcome, sawNoDevice) = work(context)
             tracker.leave()
             Task { @MainActor [weak self] in
-                guard self != nil else { return }
-                onFinish(outcome, sawNoDevice)
+                guard let self else { return }
+                onFinish(self, outcome, sawNoDevice)
             }
         }
         return true

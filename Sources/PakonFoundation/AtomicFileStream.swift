@@ -74,6 +74,9 @@ public struct AtomicFileStream: ~Copyable, Sendable {
 
     /// Writes `count` bytes starting at `bytes` to the temporary file.
     public mutating func write(bytes: UnsafeRawPointer, count: Int) throws {
+        guard count >= 0 else {
+            throw POSIXError(.EINVAL)
+        }
         guard count > 0 else { return }
         try write(UnsafeRawBufferPointer(start: bytes, count: count))
     }

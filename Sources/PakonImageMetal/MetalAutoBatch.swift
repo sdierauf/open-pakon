@@ -136,16 +136,15 @@ public final class MetalAutoBatch: @unchecked Sendable {
 
     private final class Metal4Context {
         let device: MTLDevice
-        let queue: AnyObject
-        let allocator: AnyObject
-        let commandBuffer: AnyObject
-        let argTable: AnyObject
-        let residencySet: AnyObject
+        let queue: MTL4CommandQueue
+        let allocator: MTL4CommandAllocator
+        let commandBuffer: MTL4CommandBuffer
+        let argTable: MTL4ArgumentTable
+        let residencySet: MTLResidencySet
         let event: MTLSharedEvent
         let pso: MTLComputePipelineState
         var signalValue: UInt64 = 0
 
-        @available(macOS 26.0, *)
         init?(device: MTLDevice) {
             guard device.supportsFamily(.metal4) else { return nil }
             guard let queue = device.makeMTL4CommandQueue(),
@@ -260,7 +259,7 @@ public final class MetalAutoBatch: @unchecked Sendable {
     public init(forceBackend: ForcedBackend = .auto) {
         if forceBackend != .cpu, let device = MetalEngine.shared?.device ?? MTLCreateSystemDefaultDevice() {
             if (forceBackend == .auto || forceBackend == .metal4),
-               #available(macOS 26.0, *), device.supportsFamily(.metal4), let m4 = Metal4Context(device: device) {
+               device.supportsFamily(.metal4), let m4 = Metal4Context(device: device) {
                 self.backend = .metal4(m4)
                 self.activeBackendName = "Metal 4 (\(device.name))"
                 return
@@ -286,7 +285,7 @@ public final class MetalAutoBatch: @unchecked Sendable {
         var metrics: [MetalBatchFrameMetrics]
         switch backend {
         case .metal4(let ctx):
-            if #available(macOS 26.0, *), let gpu = dispatchMetal4(ctx: ctx, images: images) {
+            if let gpu = dispatchMetal4(ctx: ctx, images: images) {
                 metrics = gpu
             } else {
                 metrics = images.map { analyzeCPU($0, backendLabel: "Accelerate/CPU") }
@@ -409,14 +408,12 @@ public final class MetalAutoBatch: @unchecked Sendable {
 
     // MARK: - Tier 1: Metal 4 Dispatch
 
-    @available(macOS 26.0, *)
     private func dispatchMetal4(ctx: Metal4Context, images: [ImageU8]) -> [MetalBatchFrameMetrics]? {
         scratch.withLock { state in
             dispatchMetal4Locked(ctx: ctx, images: images, scratch: &state)
         }
     }
 
-    @available(macOS 26.0, *)
     private func dispatchMetal4Locked(
         ctx: Metal4Context,
         images: [ImageU8],
@@ -427,11 +424,11 @@ public final class MetalAutoBatch: @unchecked Sendable {
             return images.map { .empty(rows: $0.rows, cols: $0.cols, channels: $0.channels, backendName: activeBackendName) }
         }
 
-        let queue = ctx.queue as! MTL4CommandQueue
-        let allocator = ctx.allocator as! MTL4CommandAllocator
-        let cmdBuf = ctx.commandBuffer as! MTL4CommandBuffer
-        let argTable = ctx.argTable as! MTL4ArgumentTable
-        let residencySet = ctx.residencySet as! MTLResidencySet
+        let queue = ctx.queue
+        let allocator = ctx.allocator
+        let cmdBuf = ctx.commandBuffer
+        let argTable = ctx.argTable
+        let residencySet = ctx.residencySet
 
         let allocations: [MTLAllocation] = [packed.pixelBuf, packed.uniformBuf, packed.histBuf, packed.partialBuf]
         residencySet.addAllocations(allocations)

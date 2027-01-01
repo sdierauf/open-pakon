@@ -79,6 +79,7 @@ extension ScannerManager {
     }
 
     func autoCheckAndArchiveWarmDevice(bus: String, address: UInt8) {
+        guard operation == .idle else { return }
         let key = "\(bus):\(address)"
         let eepromRoot = paths.eepromDir
         AppLogger.shared.info("warm probe + EEPROM check for \(key)", category: "usb")
@@ -202,32 +203,33 @@ extension ScannerManager {
                 }
                 return (outcome, sawNoDevice)
             },
-            onFinish: { outcome, sawNoDevice in
+            onFinish: { manager, outcome, sawNoDevice in
                 if outcome.markCheckedKey {
-                    self.checkedWarmKeys.insert(key)
+                    manager.checkedWarmKeys.insert(key)
                 }
                 for line in outcome.finalLogs {
-                    self.appendLog(line)
+                    manager.appendLog(line)
                 }
-                self.flushPendingLogs()
+                manager.flushPendingLogs()
                 if let updatedPresence = outcome.nextPresence {
-                    self.presence = updatedPresence
+                    manager.presence = updatedPresence
                 }
                 if outcome.shouldReloadArchives {
-                    self.reloadArchives()
+                    manager.reloadArchives()
                 } else if outcome.shouldRefreshCalStatus || outcome.nextPresence != nil {
-                    self.refreshCalibrationStatus()
+                    manager.refreshCalibrationStatus()
                 }
                 if let statusToSet = outcome.finalStatus {
-                    self.setStatusText(statusToSet)
+                    manager.setStatusText(statusToSet)
                 }
-                self.operation = .idle
-                self.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
+                manager.operation = .idle
+                manager.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
             }
         )
     }
 
     public func readEEPROM() {
+        guard operation == .idle else { return }
         let eepromRoot = paths.eepromDir
         AppLogger.shared.info("manual readEEPROM started", category: "usb")
 
@@ -292,9 +294,9 @@ extension ScannerManager {
                     return (outcome, sawNoDevice)
                 }
             },
-            onFinish: { outcome, sawNoDevice in
-                if let identity = outcome.archivedIdentity, case .warm(let bus, let addr, _, _, let foreign) = self.presence {
-                    self.presence = .warm(
+            onFinish: { manager, outcome, sawNoDevice in
+                if let identity = outcome.archivedIdentity, case .warm(let bus, let addr, _, _, let foreign) = manager.presence {
+                    manager.presence = .warm(
                         bus: bus,
                         address: addr,
                         model: identity.model,
@@ -303,22 +305,23 @@ extension ScannerManager {
                     )
                 }
                 if outcome.shouldReloadArchives {
-                    self.reloadArchives()
+                    manager.reloadArchives()
                 }
                 for line in outcome.finalLogs {
-                    self.appendLog(line)
+                    manager.appendLog(line)
                 }
-                self.flushPendingLogs()
+                manager.flushPendingLogs()
                 if let statusToSet = outcome.finalStatus {
-                    self.setStatusText(statusToSet)
+                    manager.setStatusText(statusToSet)
                 }
-                self.operation = .idle
-                self.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
+                manager.operation = .idle
+                manager.finishOperationAndRefreshIfNeeded(forceRefresh: sawNoDevice)
             }
         )
     }
 
     public func loadDefaultFirmware(pakfwURL: URL? = nil, hexPair: (URL, URL)? = nil) {
+        guard operation == .idle else { return }
         let recordFirmware = onFirmwareLoadRecorded
         let usePakfw = pakfwURL
         let useHex = hexPair ?? (
@@ -360,18 +363,18 @@ extension ScannerManager {
                     return (.failed(error.localizedDescription), false)
                 }
             },
-            onFinish: { outcome, _ in
+            onFinish: { manager, outcome, _ in
                 switch outcome {
                 case .succeeded:
-                    self.flushPendingLogs()
-                    self.setStatusText("Firmware loaded — scanner ready")
+                    manager.flushPendingLogs()
+                    manager.setStatusText("Firmware loaded — scanner ready")
                 case .failed(let message):
-                    self.reportHardwareFailure(prefix: "Firmware load failed", errorDescription: message)
+                    manager.reportHardwareFailure(prefix: "Firmware load failed", errorDescription: message)
                 }
-                self.operation = .idle
-                self.checkedWarmKeys.removeAll()
-                self.pendingDeviceRefresh = false
-                self.refreshDevices(verbose: true)
+                manager.operation = .idle
+                manager.checkedWarmKeys.removeAll()
+                manager.pendingDeviceRefresh = false
+                manager.refreshDevices(verbose: true)
             }
         )
     }
