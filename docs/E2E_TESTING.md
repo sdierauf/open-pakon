@@ -104,7 +104,7 @@ swift test --disable-xctest --enable-swift-testing --filter PakonE2ETests
 
 `ScannerE2ETests` (`Tests/PakonE2ETests/ScannerE2ETests.swift`) is strictly headless (no SwiftUI/AppKit screenshots, no Desktop paths) and covers:
 
-1. **`fullAppLifecycleVirtualScannerE2E`** (always runs in CI)
+1. **`fullAppLifecycleVirtualScannerE2E`** (always runs by default)
    - Uses `test/fixtures/eeprom/F135plus-16402`, `test/fixtures/dx/pakon_scan.hex` DX blocks, and a synthetic 2-frame Base-16+IR stream.
    - Records Cold → Firmware → Warm → EEPROM → Scan to `wire.jsonl` + `image.bin`, verifies manifest metadata (model, serial, expected raw byte count & SHA-256) and DX sidecar, **replays** strictly through `ReplayScannerTransport` asserting byte-identical output and full trace exhaustion, then runs Prescan → Autoframe → Preview → Auto Grade + Adjust → Sidecar close/reload round-trip → JPEG + Contact Sheet export.
 2. **`realRecordedScannerSessionE2E`** (opt-in via `PAKON_REAL_CAPTURE_DIR`)
