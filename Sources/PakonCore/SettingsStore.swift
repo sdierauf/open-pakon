@@ -165,17 +165,15 @@ public struct AppSettings: Codable, Equatable, Sendable {
 
 public final class SettingsStore: Sendable {
     public let paths: AppPaths
-    private let lock = Mutex(())
-    // Guarded exclusively by `lock` across all methods.
-    nonisolated(unsafe) private let fm: FileManager
+    private let fm: Mutex<FileManager>
 
-    public init(paths: AppPaths = .live(), fileManager: FileManager = .default) {
+    public init(paths: AppPaths = .live(), fileManager: sending FileManager = FileManager()) {
         self.paths = paths
-        self.fm = fileManager
+        self.fm = Mutex(fileManager)
     }
 
     public func loadSettings() -> AppSettings {
-        lock.withLock { _ in
+        fm.withLock { _ in
             loadSettingsUnlocked()
         }
     }
@@ -195,7 +193,7 @@ public final class SettingsStore: Sendable {
     }
 
     public func saveSettings(_ settings: AppSettings) throws {
-        try lock.withLock { _ in
+        try fm.withLock { fm in
             try fm.createDirectory(at: paths.settingsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
             let enc = JSONEncoder()
             enc.outputFormatting = [.prettyPrinted, .sortedKeys]
@@ -205,7 +203,7 @@ public final class SettingsStore: Sendable {
     }
 
     public func loadFirmwareHistory() -> [FirmwareLoadRecord] {
-        lock.withLock { _ in
+        fm.withLock { _ in
             loadFirmwareHistoryUnlocked()
         }
     }
@@ -218,7 +216,7 @@ public final class SettingsStore: Sendable {
     }
 
     public func appendFirmwareLoad(_ rec: FirmwareLoadRecord) throws {
-        try lock.withLock { _ in
+        try fm.withLock { fm in
             var list = loadFirmwareHistoryUnlocked()
             list.insert(rec, at: 0)
             if list.count > 50 { list.removeLast(list.count - 50) }

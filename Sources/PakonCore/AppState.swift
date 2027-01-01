@@ -144,16 +144,7 @@ public final class SpaceBarState: ObservableObject {
     }
 
     public var rollBusyTitle: String {
-        get { rollActivityPhase.defaultTitle }
-        set {
-            guard rollActivityPhase.isBusy else { return }
-            let inferred: RollActivityPhase = newValue.localizedCaseInsensitiveContains("preview")
-                ? .preparingPreviews
-                : .prescanning
-            if rollActivityPhase != inferred {
-                rollActivityPhase = inferred
-            }
-        }
+        rollActivityPhase.defaultTitle
     }
     @Published public var rollAutoGrading: Bool = false
     @Published public var rollExporting: Bool = false

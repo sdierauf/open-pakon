@@ -1349,7 +1349,12 @@ public struct BrutalChromeModifier: ViewModifier {
 
     public func body(content: Content) -> some View {
         content
-            .background((fill ?? palette.surface).allowsHitTesting(false))
+            .background(
+                RoundedRectangle(cornerRadius: cornerRadius)
+                    .fill(fill ?? palette.surface)
+                    .allowsHitTesting(false)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: cornerRadius))
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius)
                     .stroke(border ?? palette.border, lineWidth: borderWidth)
@@ -1422,9 +1427,11 @@ private final class LocalKeyMonitorHolder: ObservableObject {
     private var activeMask: NSEvent.EventTypeMask?
     var handler: (NSEvent) -> NSEvent? = { $0 }
 
+    var isActive: Bool { monitor != nil }
+
     func start(matching mask: NSEvent.EventTypeMask) {
         if monitor != nil && activeMask == mask { return }
-        stop()
+        removeMonitorOnly()
         activeMask = mask
         monitor = NSEvent.addLocalMonitorForEvents(matching: mask) { [weak self] event in
             guard let self else { return event }
@@ -1432,7 +1439,17 @@ private final class LocalKeyMonitorHolder: ObservableObject {
         }
     }
 
+    func restartIfActive(matching mask: NSEvent.EventTypeMask) {
+        guard monitor != nil else { return }
+        start(matching: mask)
+    }
+
     func stop() {
+        removeMonitorOnly()
+        handler = { $0 }
+    }
+
+    private func removeMonitorOnly() {
         if let m = monitor {
             NSEvent.removeMonitor(m)
             monitor = nil
@@ -1458,14 +1475,16 @@ public struct LocalKeyMonitorModifier: ViewModifier {
     }
 
     public func body(content: Content) -> some View {
-        holder.handler = handler
+        if holder.isActive {
+            holder.handler = handler
+        }
         return content
             .onAppear {
                 holder.handler = handler
                 holder.start(matching: matching)
             }
             .onChange(of: matching.rawValue) { _, _ in
-                holder.start(matching: matching)
+                holder.restartIfActive(matching: matching)
             }
             .onDisappear {
                 holder.stop()

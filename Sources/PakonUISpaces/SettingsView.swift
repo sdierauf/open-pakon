@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import Synchronization
 import PakonCore
 import PakonImage
 import PakonProto
@@ -13,6 +14,42 @@ private final class SettingsLocalState: ObservableObject {
     @Published var firmwareHistoryExpanded: Bool = false
     @Published var diagnosticsExpanded: Bool = false
     @Published var copiedLogPath: Bool = false
+
+    private let firmwareHistoryTask = Mutex<Task<Void, Never>?>(nil)
+    private var firmwareHistoryGen: UInt64 = 0
+
+    deinit {
+        firmwareHistoryTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    func cancelFirmwareHistoryReload() {
+        firmwareHistoryGen &+= 1
+        firmwareHistoryTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    func reloadFirmwareHistory(from store: SettingsStore) {
+        firmwareHistoryGen &+= 1
+        let gen = firmwareHistoryGen
+        let newTask = Task { @MainActor [weak self] in
+            guard !Task.isCancelled else { return }
+            let history = await Task.detached(priority: .utility) {
+                store.loadFirmwareHistory()
+            }.value
+            guard !Task.isCancelled, let self, self.firmwareHistoryGen == gen else { return }
+            self.firmwareHistory = history
+            self.firmwareHistoryTask.withLock { $0 = nil }
+        }
+        firmwareHistoryTask.withLock { task in
+            task?.cancel()
+            task = newTask
+        }
+    }
 }
 
 @MainActor
@@ -137,15 +174,16 @@ private struct ThemeSwatchCard: View {
             }
             .padding(8)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .brutalChrome(
-                fill: isActive ? palette.surface : (hover.isHovered ? palette.surface : palette.surface2),
-                borderWidth: isActive ? 2 : 1.5,
-                shadowOffset: isActive ? 3 : 2
-            )
             .overlay(
                 RoundedRectangle(cornerRadius: BrutalTheme.radius)
                     .inset(by: 1.5)
                     .stroke(isActive ? palette.accent : Color.clear, lineWidth: 2.5)
+                    .allowsHitTesting(false)
+            )
+            .brutalChrome(
+                fill: isActive ? palette.surface : (hover.isHovered ? palette.surface : palette.surface2),
+                borderWidth: isActive ? 2 : 1.5,
+                shadowOffset: isActive ? 3 : 2
             )
             .contentShape(Rectangle())
         }
@@ -473,6 +511,9 @@ public struct SettingsView: View {
             reloadFirmwareHistory()
             reloadLogTail()
         }
+        .onDisappear {
+            local.cancelFirmwareHistoryReload()
+        }
     }
 
     private var autoGradeUnifiedCard: some View {
@@ -658,13 +699,7 @@ public struct SettingsView: View {
     }
 
     private func reloadFirmwareHistory() {
-        let store = app.settingsStore
-        Task {
-            let history = await Task.detached(priority: .utility) {
-                store.loadFirmwareHistory()
-            }.value
-            local.firmwareHistory = history
-        }
+        local.reloadFirmwareHistory(from: app.settingsStore)
     }
 
     private func reloadLogTail() {

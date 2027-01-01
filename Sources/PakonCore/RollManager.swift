@@ -449,26 +449,11 @@ public final class RollManager: ObservableObject {
     @Published public var rollSource: RollSource?
 
     public var openedURL: URL? {
-        get { rollSource?.url }
-        set {
-            if let url = newValue {
-                if case .planarFolder = rollSource {
-                    rollSource = .planarFolder(url)
-                } else {
-                    rollSource = .rawFile(url)
-                }
-            } else {
-                rollSource = nil
-            }
-        }
+        rollSource?.url
     }
 
     public var isPlanarRoll: Bool {
-        get { rollSource?.isPlanar ?? false }
-        set {
-            guard let url = rollSource?.url else { return }
-            rollSource = newValue ? .planarFolder(url) : .rawFile(url)
-        }
+        rollSource?.isPlanar ?? false
     }
     @Published public var film: FilmKind = .c41 {
         didSet {
@@ -646,17 +631,8 @@ public final class RollManager: ObservableObject {
         }
     }
 
-    public internal(set) var busyTitle: String {
-        get { activityPhase.defaultTitle }
-        set {
-            guard activityPhase.isBusy else { return }
-            let inferred: RollActivityPhase = (newValue == RollActivityPhase.preparingPreviews.defaultTitle)
-                ? .preparingPreviews
-                : .prescanning
-            if activityPhase != inferred {
-                activityPhase = inferred
-            }
-        }
+    public var busyTitle: String {
+        activityPhase.defaultTitle
     }
 
     func setActivityPhase(_ phase: RollActivityPhase) {
@@ -787,16 +763,17 @@ public final class RollManager: ObservableObject {
     var userModifiedFormat: Bool = false
     var userModifiedEngine: Bool = false
     var userModifiedPrintLut: Bool = false
-    var isApplyingInferredSelection: Bool = false
-    var isRestoringEdits: Bool = false
-    var isApplyingUndoRedo: Bool = false
+    private(set) var isApplyingInferredSelection: Bool = false
+    private(set) var isRestoringEdits: Bool = false
+    private(set) var isApplyingUndoRedo: Bool = false
 
-    func withoutSideEffects(
+    @discardableResult
+    func withoutSideEffects<T>(
         restoringEdits: Bool = false,
         applyingInferredSelection: Bool = false,
         applyingUndoRedo: Bool = false,
-        _ body: () -> Void
-    ) {
+        _ body: () throws -> T
+    ) rethrows -> T {
         let prevRestoring = isRestoringEdits
         let prevInferred = isApplyingInferredSelection
         let prevUndoRedo = isApplyingUndoRedo
@@ -808,7 +785,7 @@ public final class RollManager: ObservableObject {
             isApplyingInferredSelection = prevInferred
             isApplyingUndoRedo = prevUndoRedo
         }
-        body()
+        return try body()
     }
 
     var frameHistory = UndoHistory<FrameUndoSnapshot>(maxDepth: RollManager.maxUndoDepth)
@@ -869,15 +846,13 @@ public final class RollManager: ObservableObject {
         let resolvedTaste = tasteStore ?? TasteProfileStore(paths: paths)
         self.autoGrade = AutoGradeStore(settings: s, tasteStore: resolvedTaste, services: autoGradeServices)
         self.export = RollExportStore(settings: s)
-        self.isApplyingInferredSelection = true
-        self.isRestoringEdits = true
-        self.film = s.filmKind
-        self.format = s.frameFormat
-        self.engine = Self.sanitizedEngine(s.colorEngine, film: s.filmKind, repoRoot: paths.resourceRoot)
-        self.printLut = s.printLut
-        self.useICE = s.lastIce
-        self.isApplyingInferredSelection = false
-        self.isRestoringEdits = false
+        withoutSideEffects(restoringEdits: true, applyingInferredSelection: true) {
+            self.film = s.filmKind
+            self.format = s.frameFormat
+            self.engine = Self.sanitizedEngine(s.colorEngine, film: s.filmKind, repoRoot: paths.resourceRoot)
+            self.printLut = s.printLut
+            self.useICE = s.lastIce
+        }
         RollEngine.prewarmFrontierAssetsIfPresent(repoRoot: paths.resourceRoot)
         VisionFeaturePrintProvider.install()
         self.sidecarStore.onWriteError = { [weak self] url, section, error in
@@ -1163,42 +1138,38 @@ public final class RollManager: ObservableObject {
         defaultIce: Bool? = nil,
         applyEdits: Bool = true
     ) {
-        isApplyingInferredSelection = true
-        isRestoringEdits = true
-        defer {
-            isApplyingInferredSelection = false
-            isRestoringEdits = false
-        }
-        if let detectedFilm = resolved.detectedFilm {
-            self.inferredFilm = detectedFilm
-        }
-        let skipFilm = self.userModifiedFilm || (respectCapturedFlags && userSetFilm)
-        if !skipFilm, let resolvedFilm = resolved.resolvedFilm {
-            self.film = resolvedFilm
-            self.useICE = resolvedFilm.defaultICE(userPreference: defaultIce ?? self.settingsController.settings.lastIce)
-        }
-        let skipFormat = self.userModifiedFormat || (respectCapturedFlags && userSetFormat)
-        if !skipFormat, let sideFmt = resolved.sideFmt {
-            self.format = sideFmt
-        }
-        if applyEdits, let savedEdits = resolved.savedEdits {
-            let skipEngine = self.userModifiedEngine || (respectCapturedFlags && userSetEngine)
-            if !skipEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
-                self.engine = eng
+        withoutSideEffects(restoringEdits: true, applyingInferredSelection: true) {
+            if let detectedFilm = resolved.detectedFilm {
+                self.inferredFilm = detectedFilm
             }
-            let skipPrintLut = self.userModifiedPrintLut || (respectCapturedFlags && userSetPrintLut)
-            if !skipPrintLut {
-                self.printLut = Self.resolvedPersistedPrintLut(savedEdits.printLut)
+            let skipFilm = self.userModifiedFilm || (respectCapturedFlags && userSetFilm)
+            if !skipFilm, let resolvedFilm = resolved.resolvedFilm {
+                self.film = resolvedFilm
+                self.useICE = resolvedFilm.defaultICE(userPreference: defaultIce ?? self.settingsController.settings.lastIce)
             }
-            self.frontierSettings = FrontierRollSettings(
-                faceDetector: savedEdits.frontierFaceDetector ?? true,
-                underOver: savedEdits.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
-                look: savedEdits.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
-            )
-            self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
-            self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
+            let skipFormat = self.userModifiedFormat || (respectCapturedFlags && userSetFormat)
+            if !skipFormat, let sideFmt = resolved.sideFmt {
+                self.format = sideFmt
+            }
+            if applyEdits, let savedEdits = resolved.savedEdits {
+                let skipEngine = self.userModifiedEngine || (respectCapturedFlags && userSetEngine)
+                if !skipEngine, let eng = ColorEngineKind(rawValue: savedEdits.colorEngine) {
+                    self.engine = eng
+                }
+                let skipPrintLut = self.userModifiedPrintLut || (respectCapturedFlags && userSetPrintLut)
+                if !skipPrintLut {
+                    self.printLut = Self.resolvedPersistedPrintLut(savedEdits.printLut)
+                }
+                self.frontierSettings = FrontierRollSettings(
+                    faceDetector: savedEdits.frontierFaceDetector ?? true,
+                    underOver: savedEdits.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
+                    look: savedEdits.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
+                )
+                self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
+                self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
+            }
+            self.engine = Self.sanitizedEngine(self.engine, film: self.film, repoRoot: paths.resourceRoot)
         }
-        self.engine = Self.sanitizedEngine(self.engine, film: self.film, repoRoot: paths.resourceRoot)
     }
 
     static func resolvedPersistedPrintLut(_ stored: String?) -> PrintLutKind {
@@ -1392,56 +1363,52 @@ public final class RollManager: ObservableObject {
     }
 
     func restoreEditsAfterPrescan(_ savedEdits: PersistedRollEdits?) {
-        isRestoringEdits = true
-        isApplyingInferredSelection = true
-        defer {
-            isRestoringEdits = false
-            isApplyingInferredSelection = false
-        }
-        if let saved = savedEdits {
-            if !userModifiedEngine, let eng = ColorEngineKind(rawValue: saved.colorEngine) {
-                engine = eng
-            }
-            if !userModifiedPrintLut {
-                printLut = Self.resolvedPersistedPrintLut(saved.printLut)
-            }
-            frontierSettings = FrontierRollSettings(
-                faceDetector: saved.frontierFaceDetector ?? true,
-                underOver: saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
-                look: saved.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
-            )
-            dxFilmOverride = saved.dxFilmOverride ?? ""
-            dxIsoOverride = saved.dxIsoOverride ?? ""
-            frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)
-            let restoredCount = min(saved.frames.count, boxes.count)
-            if restoredCount > 0 {
-                let defaultOrient = Orient()
-                let orientedBoxIDs: [UUID]
-                if let savedFlags = saved.autoOrientedFrames {
-                    orientedBoxIDs = (0..<restoredCount).compactMap { idx in
-                        let flagged = idx < savedFlags.count && savedFlags[idx]
-                        let nonDefaultOrient = frameEdits[idx].orient != defaultOrient
-                        return (flagged || nonDefaultOrient) ? boxes[idx].id : nil
-                    }
-                } else {
-                    // Legacy sidecar saved before autoOrientedFrames existed:
-                    // treat all restored frames as already orientation-settled so reloading
-                    // a previously edited scan never re-runs auto-orient and undoes manual
-                    // rotations (including rotations back to 0°).
-                    orientedBoxIDs = (0..<restoredCount).map { boxes[$0].id }
+        withoutSideEffects(restoringEdits: true, applyingInferredSelection: true) {
+            if let saved = savedEdits {
+                if !userModifiedEngine, let eng = ColorEngineKind(rawValue: saved.colorEngine) {
+                    engine = eng
                 }
-                autoGrade.runtime.markAutoOrientedBoxes(orientedBoxIDs)
+                if !userModifiedPrintLut {
+                    printLut = Self.resolvedPersistedPrintLut(saved.printLut)
+                }
+                frontierSettings = FrontierRollSettings(
+                    faceDetector: saved.frontierFaceDetector ?? true,
+                    underOver: saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
+                    look: saved.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
+                )
+                dxFilmOverride = saved.dxFilmOverride ?? ""
+                dxIsoOverride = saved.dxIsoOverride ?? ""
+                frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)
+                let restoredCount = min(saved.frames.count, boxes.count)
+                if restoredCount > 0 {
+                    let defaultOrient = Orient()
+                    let orientedBoxIDs: [UUID]
+                    if let savedFlags = saved.autoOrientedFrames {
+                        orientedBoxIDs = (0..<restoredCount).compactMap { idx in
+                            let flagged = idx < savedFlags.count && savedFlags[idx]
+                            let nonDefaultOrient = frameEdits[idx].orient != defaultOrient
+                            return (flagged || nonDefaultOrient) ? boxes[idx].id : nil
+                        }
+                    } else {
+                        // Legacy sidecar saved before autoOrientedFrames existed:
+                        // treat all restored frames as already orientation-settled so reloading
+                        // a previously edited scan never re-runs auto-orient and undoes manual
+                        // rotations (including rotations back to 0°).
+                        orientedBoxIDs = (0..<restoredCount).map { boxes[$0].id }
+                    }
+                    autoGrade.runtime.markAutoOrientedBoxes(orientedBoxIDs)
+                }
+            } else {
+                frontierSettings = FrontierRollSettings()
+                frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
             }
-        } else {
-            frontierSettings = FrontierRollSettings()
-            frameEdits = (0..<boxes.count).map { _ in FrameEdit() }
+            engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
+            selectedFrameIndices = boxes.isEmpty ? [] : [0]
+            primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
+            originalAdjustImages = [:]
+            _ = cancellationTokens.original.next()
+            resetUndoHistory()
         }
-        engine = Self.sanitizedEngine(engine, film: film, repoRoot: paths.resourceRoot)
-        selectedFrameIndices = boxes.isEmpty ? [] : [0]
-        primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
-        originalAdjustImages = [:]
-        _ = cancellationTokens.original.next()
-        resetUndoHistory()
     }
 
     static func resizedEdits(_ edits: [FrameEdit], toCount count: Int) -> [FrameEdit] {
@@ -1495,6 +1462,7 @@ public final class RollManager: ObservableObject {
 
     public func applyMockState(
         openedURL: URL?,
+        isPlanarRoll: Bool = false,
         inferredFilm: FilmKind? = nil,
         meta: RollMeta?,
         previewStripImage: CGImage?,
@@ -1508,39 +1476,39 @@ public final class RollManager: ObservableObject {
         contactSheetImage: CGImage? = nil,
         lastError: String? = nil
     ) {
-        isRestoringEdits = true
-        self.openedURL = openedURL
-        self.inferredFilm = inferredFilm
-        self.meta = meta
-        self.previewStripImage = previewStripImage
-        self.boxes = boxes
-        self.selectedBoxID = boxes.first?.id
-        self.frameEdits = frameEdits
-        self.selectedFrameIndices = boxes.isEmpty ? [] : [0]
-        self.primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
-        self.adjustImages = adjustImages
-        self.highResOriginalIndices.removeAll()
-        self.originalAdjustImages = originalAdjustImages
-        self.showOriginal = false
-        self.lastError = lastError
-        self.export.exportedFrames = exportedFrames
-        self.export.exportedOrderDir = exportedOrderDir
-        self.export.contactSheetURL = contactSheetURL
-        if let contactSheetImage {
-            self.export.contactSheetImage = contactSheetImage
-        } else if let cs = contactSheetURL,
-                  let src = CGImageSourceCreateWithURL(cs as CFURL, nil) {
-            self.export.contactSheetImage = CGImageSourceCreateImageAtIndex(src, 0, nil)
-        } else {
-            self.export.contactSheetImage = nil
+        withoutSideEffects(restoringEdits: true) {
+            self.rollSource = openedURL.map { isPlanarRoll ? .planarFolder($0) : .rawFile($0) }
+            self.inferredFilm = inferredFilm
+            self.meta = meta
+            self.previewStripImage = previewStripImage
+            self.boxes = boxes
+            self.selectedBoxID = boxes.first?.id
+            self.frameEdits = frameEdits
+            self.selectedFrameIndices = boxes.isEmpty ? [] : [0]
+            self.primarySelectedFrameIndex = boxes.isEmpty ? nil : 0
+            self.adjustImages = adjustImages
+            self.highResOriginalIndices.removeAll()
+            self.originalAdjustImages = originalAdjustImages
+            self.showOriginal = false
+            self.lastError = lastError
+            self.export.exportedFrames = exportedFrames
+            self.export.exportedOrderDir = exportedOrderDir
+            self.export.contactSheetURL = contactSheetURL
+            if let contactSheetImage {
+                self.export.contactSheetImage = contactSheetImage
+            } else if let cs = contactSheetURL,
+                      let src = CGImageSourceCreateWithURL(cs as CFURL, nil) {
+                self.export.contactSheetImage = CGImageSourceCreateImageAtIndex(src, 0, nil)
+            } else {
+                self.export.contactSheetImage = nil
+            }
+            self.previewerSignature = currentPreviewSignature()
+            self.dirtyPreviewIndices.removeAll()
+            self.inFlightDirtyIndices.removeAll()
+            self.focusedPreviewRequest = nil
+            self.pendingVisualsRequest = nil
+            self.cancellationTokens.invalidateAll()
         }
-        self.previewerSignature = currentPreviewSignature()
-        self.dirtyPreviewIndices.removeAll()
-        self.inFlightDirtyIndices.removeAll()
-        self.focusedPreviewRequest = nil
-        self.pendingVisualsRequest = nil
-        self.cancellationTokens.invalidateAll()
-        isRestoringEdits = false
         resetUndoHistory()
     }
 }

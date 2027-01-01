@@ -629,12 +629,7 @@ struct AppTests {
             edit.orient.flipH = true
         }
         app.roll.setSkipForSelection(true)
-        app.roll.flushPendingSidecarSave()
-
-        let flushed = await Self.waitUntil(timeout: 5.0) {
-            Sidecar.getDict(rawURL, section: .edits) != nil
-        }
-        #expect(flushed)
+        #expect(app.roll.flushPendingSidecarWritesAndWait(timeout: 5.0))
         let dict = try #require(Sidecar.getDict(rawURL, section: .edits))
         #expect(dict["colourLock"] == nil)
         #expect(dict["anchorBlackPoint"] == nil)
@@ -2167,7 +2162,7 @@ struct AppTests {
         let app = AppState(paths: paths, configureSharedLogger: false)
         app.roll.film = .slide
         app.roll.format = .half
-        app.roll.openedURL = rawURL
+        app.roll.rollSource = .rawFile(rawURL)
         app.roll.runPrescan()
 
         let done = await Self.waitUntil(timeout: 30.0) {

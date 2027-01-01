@@ -178,7 +178,7 @@ struct FrontierCoreTests {
         try Data(repeating: 0x42, count: 4096).write(to: rawURL)
 
         let roll = try makeMockRoll(paths: paths, film: .c41, engine: .frontier, frameCount: 1)
-        roll.openedURL = rawURL
+        roll.rollSource = .rawFile(rawURL)
         let fakePrev = FakeRollPreviewer()
         roll.previewer = fakePrev
         roll.resetUndoHistory()

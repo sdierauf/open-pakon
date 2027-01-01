@@ -1,4 +1,5 @@
 import SwiftUI
+import Synchronization
 import UniformTypeIdentifiers
 import PakonCore
 import PakonImage
@@ -32,8 +33,23 @@ private final class ScanLocalState: ObservableObject {
     @Published var cachedRequestKey: RequestKey? = nil
     @Published var lastSequentialNumber: String = "000001"
 
-    private var previewTask: Task<Void, Never>?
+    private let previewTask = Mutex<Task<Void, Never>?>(nil)
     private var previewGen: UInt64 = 0
+
+    deinit {
+        previewTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    func cancelDestinationPreviewRefresh() {
+        previewGen &+= 1
+        previewTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
 
     func scheduleDestinationPreviewRefresh(
         workDir: URL,
@@ -48,12 +64,11 @@ private final class ScanLocalState: ObservableObject {
             film: film,
             trimmedRollName: rollName.trimmingCharacters(in: .whitespacesAndNewlines)
         )
-        previewTask?.cancel()
-        previewTask = Task { [weak self] in
+        let newTask = Task { @MainActor [weak self] in
             if debounceSeconds > 0 {
-                try? await Task.sleep(nanoseconds: UInt64(debounceSeconds * 1_000_000_000))
+                try? await Task.sleep(for: .seconds(max(0, debounceSeconds)))
             }
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, let self, self.previewGen == gen else { return }
             let preview = await Task.detached(priority: .utility) {
                 ScannerManager.computeNextScanDestinationPreview(
                     workDir: workDir,
@@ -62,7 +77,7 @@ private final class ScanLocalState: ObservableObject {
                     rollName: rollName
                 )
             }.value
-            guard !Task.isCancelled, let self, self.previewGen == gen else { return }
+            guard !Task.isCancelled, self.previewGen == gen else { return }
             if self.lastSequentialNumber != preview.nextSequentialNumber {
                 self.lastSequentialNumber = preview.nextSequentialNumber
             }
@@ -70,6 +85,11 @@ private final class ScanLocalState: ObservableObject {
                 self.cachedRequestKey = key
                 self.cachedDestinationPreview = preview
             }
+            self.previewTask.withLock { $0 = nil }
+        }
+        previewTask.withLock { task in
+            task?.cancel()
+            task = newTask
         }
     }
 }
@@ -568,6 +588,9 @@ public struct ScanView: View {
                 scanner.refreshCalibrationStatus()
             }
             refreshNextScanDestinationPreview()
+        }
+        .onDisappear {
+            local.cancelDestinationPreviewRefresh()
         }
         .onChange(of: scanner.scanFilm) { _, _ in
             refreshNextScanDestinationPreview()

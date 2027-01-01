@@ -132,9 +132,9 @@ extension RollManager {
     public func reframeForFormat(_ newFormat: FrameFormat) {
         guard !isBusy, !export.isExporting else { return }
         let oldFormat = format
-        isApplyingInferredSelection = true
-        format = newFormat
-        isApplyingInferredSelection = false
+        withoutSideEffects(applyingInferredSelection: true) {
+            format = newFormat
+        }
 
         let rawURL = rollSource?.sidecarRawURL
         if let rawURL {
@@ -174,9 +174,9 @@ extension RollManager {
                         self.pushFrameUndoSnapshot(snap)
                     }
                     self.boxes = newBoxes
-                    self.isRestoringEdits = true
-                    self.frameEdits = Self.resizedEdits(self.frameEdits, toCount: newBoxes.count)
-                    self.isRestoringEdits = false
+                    self.withoutSideEffects(restoringEdits: true) {
+                        self.frameEdits = Self.resizedEdits(self.frameEdits, toCount: newBoxes.count)
+                    }
                     self.selectedBoxID = newBoxes.first?.id
                     self.selectedFrameIndices = newBoxes.isEmpty ? [] : [0]
                     self.primarySelectedFrameIndex = newBoxes.isEmpty ? nil : 0
@@ -203,9 +203,9 @@ extension RollManager {
                 AppLogger.shared.error("reframeForFormat failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
-                    self.isApplyingInferredSelection = true
-                    self.format = oldFormat
-                    self.isApplyingInferredSelection = false
+                    self.withoutSideEffects(applyingInferredSelection: true) {
+                        self.format = oldFormat
+                    }
                     if let rawURL {
                         self.sidecarStore.enqueueSection(rawURL, section: .format, value: oldFormat.rawValue)
                     }
@@ -224,17 +224,15 @@ extension RollManager {
         let oldUseICE = useICE
         guard oldFilm != newFilm else { return }
         let polarityFlipped = oldFilm.isNegative != newFilm.isNegative
-        isApplyingInferredSelection = true
-        isRestoringEdits = true
-        film = newFilm
-        let sanitized = Self.sanitizedEngine(engine, film: newFilm, repoRoot: paths.resourceRoot)
-        let engineSanitized = (sanitized != oldEngine)
-        if sanitized != engine {
-            engine = sanitized
-            frontierSettings = FrontierRollSettings()
+        let engineSanitized: Bool = withoutSideEffects(restoringEdits: true, applyingInferredSelection: true) {
+            film = newFilm
+            let sanitized = Self.sanitizedEngine(engine, film: newFilm, repoRoot: paths.resourceRoot)
+            if sanitized != engine {
+                engine = sanitized
+                frontierSettings = FrontierRollSettings()
+            }
+            return sanitized != oldEngine
         }
-        isRestoringEdits = false
-        isApplyingInferredSelection = false
 
         useICE = newFilm.defaultICE(
             userPreference: oldFilm.isGrey ? settingsController.settings.lastIce : useICE
@@ -303,9 +301,9 @@ extension RollManager {
                             self.pushFrameUndoSnapshot()
                         }
                         self.boxes = newBoxes
-                        self.isRestoringEdits = true
-                        self.frameEdits = Self.resizedEdits(self.frameEdits, toCount: newBoxes.count)
-                        self.isRestoringEdits = false
+                        self.withoutSideEffects(restoringEdits: true) {
+                            self.frameEdits = Self.resizedEdits(self.frameEdits, toCount: newBoxes.count)
+                        }
                         self.selectedBoxID = newBoxes.first?.id
                         self.selectedFrameIndices = newBoxes.isEmpty ? [] : [0]
                         self.primarySelectedFrameIndex = newBoxes.isEmpty ? nil : 0
@@ -325,13 +323,11 @@ extension RollManager {
                 AppLogger.shared.error("changeFilmKind failed: \(error.localizedDescription)", category: "image")
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
-                    self.isApplyingInferredSelection = true
-                    self.isRestoringEdits = true
-                    self.film = oldFilm
-                    self.engine = oldEngine
-                    self.frontierSettings = oldFrontierSettings
-                    self.isRestoringEdits = false
-                    self.isApplyingInferredSelection = false
+                    self.withoutSideEffects(restoringEdits: true, applyingInferredSelection: true) {
+                        self.film = oldFilm
+                        self.engine = oldEngine
+                        self.frontierSettings = oldFrontierSettings
+                    }
                     self.useICE = oldUseICE
                     if let rawURL {
                         self.sidecarStore.enqueueSection(rawURL, section: .film, value: oldFilm.name)
@@ -401,26 +397,27 @@ extension RollManager {
     @discardableResult
     func sortBoxesPreservingEdits(trackingBoxID: UUID? = nil) -> Bool {
         cancelLabDirector()
-        isRestoringEdits = true
-        var syncedEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
-        let indexed = boxes.enumerated().map { (idx: $0.offset, box: $0.element, edit: syncedEdits[$0.offset]) }
-        let sorted = indexed.sorted { a, b in
-            if a.box.r0 != b.box.r0 { return a.box.r0 < b.box.r0 }
-            if a.box.r1 != b.box.r1 { return a.box.r1 < b.box.r1 }
-            return a.idx < b.idx
-        }
+        let (oldToNew, reordered): ([Int: Int], Bool) = withoutSideEffects(restoringEdits: true) {
+            var syncedEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
+            let indexed = boxes.enumerated().map { (idx: $0.offset, box: $0.element, edit: syncedEdits[$0.offset]) }
+            let sorted = indexed.sorted { a, b in
+                if a.box.r0 != b.box.r0 { return a.box.r0 < b.box.r0 }
+                if a.box.r1 != b.box.r1 { return a.box.r1 < b.box.r1 }
+                return a.idx < b.idx
+            }
 
-        var oldToNew: [Int: Int] = [:]
-        oldToNew.reserveCapacity(sorted.count)
-        for (newIdx, item) in sorted.enumerated() {
-            oldToNew[item.idx] = newIdx
-        }
-        let reordered = oldToNew.contains { $0.key != $0.value }
+            var map: [Int: Int] = [:]
+            map.reserveCapacity(sorted.count)
+            for (newIdx, item) in sorted.enumerated() {
+                map[item.idx] = newIdx
+            }
+            let didReorder = map.contains { $0.key != $0.value }
 
-        boxes = sorted.map(\.box)
-        syncedEdits = sorted.map(\.edit)
-        frameEdits = syncedEdits
-        isRestoringEdits = false
+            boxes = sorted.map(\.box)
+            syncedEdits = sorted.map(\.edit)
+            frameEdits = syncedEdits
+            return (map, didReorder)
+        }
 
         var newAdjust: [Int: CGImage] = [:]
         for (oldIdx, img) in adjustImages {
@@ -475,11 +472,11 @@ extension RollManager {
         let minSpan = min(64, m.cols)
         let inset = max(0, min(rollEdgeInset, max(0, (m.cols - minSpan) / 2)))
         let box = FrameBox(r0: start, c0: inset, r1: min(start + len, m.rows), c1: m.cols - inset)
-        isRestoringEdits = true
-        frameEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
-        boxes.append(box)
-        frameEdits.append(FrameEdit())
-        isRestoringEdits = false
+        withoutSideEffects(restoringEdits: true) {
+            frameEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
+            boxes.append(box)
+            frameEdits.append(FrameEdit())
+        }
         sortBoxesPreservingEdits(trackingBoxID: box.id)
         let newIdx = selectedBoxIndex ?? (boxes.count - 1)
         selectedFrameIndices = [newIdx]
@@ -501,11 +498,11 @@ extension RollManager {
         let minSpan = min(64, m.cols)
         let inset = max(0, min(rollEdgeInset, max(0, (m.cols - minSpan) / 2)))
         let box = FrameBox(r0: r0, c0: inset, r1: r1, c1: m.cols - inset)
-        isRestoringEdits = true
-        frameEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
-        boxes.append(box)
-        frameEdits.append(FrameEdit())
-        isRestoringEdits = false
+        withoutSideEffects(restoringEdits: true) {
+            frameEdits = Self.resizedEdits(frameEdits, toCount: boxes.count)
+            boxes.append(box)
+            frameEdits.append(FrameEdit())
+        }
         sortBoxesPreservingEdits(trackingBoxID: box.id)
         if let newIdx = selectedBoxIndex {
             selectedFrameIndices = [newIdx]
@@ -523,13 +520,13 @@ extension RollManager {
         cancelLabDirector()
         pushFrameUndoSnapshot()
         boxes.remove(at: idx)
-        isRestoringEdits = true
-        if idx < frameEdits.count {
-            frameEdits.remove(at: idx)
-        } else if frameEdits.count > boxes.count {
-            frameEdits = Array(frameEdits.prefix(boxes.count))
+        withoutSideEffects(restoringEdits: true) {
+            if idx < frameEdits.count {
+                frameEdits.remove(at: idx)
+            } else if frameEdits.count > boxes.count {
+                frameEdits = Array(frameEdits.prefix(boxes.count))
+            }
         }
-        isRestoringEdits = false
 
         var newAdjust: [Int: CGImage] = [:]
         newAdjust.reserveCapacity(adjustImages.count)

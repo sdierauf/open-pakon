@@ -375,7 +375,6 @@ public struct HomeView: View {
                 .padding(14)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .clipShape(RoundedRectangle(cornerRadius: BrutalTheme.radius))
             .brutalChrome()
         }
     }

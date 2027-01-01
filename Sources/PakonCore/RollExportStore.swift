@@ -1,5 +1,6 @@
 import Foundation
 import CoreGraphics
+import Synchronization
 import PakonImage
 
 /// Narrow `@MainActor` store owning export options, progress, and last export artifacts.
@@ -22,21 +23,34 @@ public final class RollExportStore: ObservableObject {
     @Published public internal(set) var exportedRollSignature: Int?
     @Published public var destinationPreview: ExportDestinationPreview?
 
-    private var previewTask: Task<Void, Never>?
+    private let previewTask = Mutex<Task<Void, Never>?>(nil)
     private var previewGen: UInt64 = 0
 
     public init(settings: AppSettings) {
         self.jpegQuality = settings.jpegQuality
     }
 
+    deinit {
+        previewTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
+
     public func clearExportError() {
         lastExportError = nil
     }
 
-    public func resetForNewRoll(defaultOrderName: String) {
+    public func cancelDestinationPreviewRefresh() {
         previewGen &+= 1
-        previewTask?.cancel()
-        previewTask = nil
+        previewTask.withLock { task in
+            task?.cancel()
+            task = nil
+        }
+    }
+
+    public func resetForNewRoll(defaultOrderName: String) {
+        cancelDestinationPreviewRefresh()
         isExporting = false
         exportProgressStep = ""
         exportProgressFraction = 0.0
@@ -60,10 +74,9 @@ public final class RollExportStore: ObservableObject {
     ) {
         previewGen &+= 1
         let gen = previewGen
-        previewTask?.cancel()
-        previewTask = Task { @MainActor [weak self] in
+        let newTask = Task { @MainActor [weak self] in
             if debounceSeconds > 0 {
-                try? await Task.sleep(for: .seconds(debounceSeconds))
+                try? await Task.sleep(for: .seconds(max(0, debounceSeconds)))
             }
             guard !Task.isCancelled, let self, self.previewGen == gen else { return }
             let preview = await Task.detached(priority: .utility) {
@@ -71,6 +84,11 @@ public final class RollExportStore: ObservableObject {
             }.value
             guard !Task.isCancelled, self.previewGen == gen else { return }
             self.destinationPreview = preview
+            self.previewTask.withLock { $0 = nil }
+        }
+        previewTask.withLock { task in
+            task?.cancel()
+            task = newTask
         }
     }
 }

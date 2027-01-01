@@ -258,11 +258,10 @@ public final class TasteProfileStore: Sendable {
 
     public let fileURL: URL
     private let emaAlpha: Double
-    // Accessed exclusively on the serial `ioQueue`.
-    nonisolated(unsafe) private let fm: FileManager
+    private let fm: Mutex<FileManager>
     private let state = Mutex(StoreState())
 
-    public convenience init(paths: AppPaths = .live(), fileManager: FileManager = .default) {
+    public convenience init(paths: AppPaths = .live(), fileManager: sending FileManager = FileManager()) {
         self.init(
             fileURL: paths.appSupportDir.appendingPathComponent(Self.filename),
             emaAlpha: Self.defaultEMAAlpha,
@@ -270,10 +269,10 @@ public final class TasteProfileStore: Sendable {
         )
     }
 
-    public init(fileURL: URL, emaAlpha: Double = defaultEMAAlpha, fileManager: FileManager = .default) {
+    public init(fileURL: URL, emaAlpha: Double = defaultEMAAlpha, fileManager: sending FileManager = FileManager()) {
         self.fileURL = fileURL
         self.emaAlpha = min(max(emaAlpha, 0.05), 1.0)
-        self.fm = fileManager
+        self.fm = Mutex(fileManager)
         loadAsync()
     }
 
@@ -341,39 +340,7 @@ public final class TasteProfileStore: Sendable {
         autoGrade: AutoGrade.Result,
         finalAdjust: Adjust
     ) {
-        ensureLoaded()
-        let normKey = Self.normalizeStockKey(stockKey)
-        let effectiveKey = normKey.isEmpty ? "unknown" : normKey
-        let trimmedDisplay = displayName.trimmingCharacters(in: .whitespacesAndNewlines)
-        let effectiveDisplay = trimmedDisplay.isEmpty ? effectiveKey : trimmedDisplay
-        let sample = TasteVector.clippedDelta(autoGrade: autoGrade, finalAdjust: finalAdjust)
-        let now = Date()
-
-        let snapshot: ProfileDocument = state.withLock { st in
-            let nextGlobalCount = st.document.globalSampleCount + 1
-            let globalRate = adaptiveAlpha(sampleCount: nextGlobalCount)
-            st.document.global = st.document.global.updatingEMA(with: sample, alpha: globalRate)
-            st.document.globalSampleCount = nextGlobalCount
-
-            var stockRecord = st.document.stocks[effectiveKey] ?? StockTasteRecord(
-                stockKey: effectiveKey,
-                displayName: effectiveDisplay,
-                sampleCount: 0,
-                vector: .zero,
-                updatedAt: now
-            )
-            let nextStockCount = stockRecord.sampleCount + 1
-            let stockRate = adaptiveAlpha(sampleCount: nextStockCount)
-            stockRecord.vector = stockRecord.vector.updatingEMA(with: sample, alpha: stockRate)
-            stockRecord.sampleCount = nextStockCount
-            stockRecord.displayName = effectiveDisplay
-            stockRecord.updatedAt = now
-            st.document.stocks[effectiveKey] = stockRecord
-            st.document.updatedAt = now
-            return st.document
-        }
-
-        schedulePersist(snapshot)
+        recordFeedbackBatch([(stockKey: stockKey, displayName: displayName, autoGrade: autoGrade, finalAdjust: finalAdjust)])
     }
 
     /// Records a batch of user feedback entries with a single lock acquisition and single async disk write.
@@ -496,9 +463,10 @@ public final class TasteProfileStore: Sendable {
             st.hasLoaded = true
         }
         let url = fileURL
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            try? self.fm.removeItem(at: url)
+        ioQueue.async {
+            self.fm.withLock { fm in
+                try? fm.removeItem(at: url)
+            }
         }
     }
 
@@ -582,9 +550,10 @@ public final class TasteProfileStore: Sendable {
 
     private func schedulePersist(_ snapshot: ProfileDocument) {
         let url = fileURL
-        ioQueue.async { [weak self] in
-            guard let self else { return }
-            Self.writeSnapshot(snapshot, to: url, fm: self.fm)
+        ioQueue.async {
+            self.fm.withLock { fm in
+                Self.writeSnapshot(snapshot, to: url, fm: fm)
+            }
         }
     }
 

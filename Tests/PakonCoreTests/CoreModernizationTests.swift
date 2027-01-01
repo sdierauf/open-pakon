@@ -513,11 +513,12 @@ struct CoreModernizationTests {
         #expect(app.commandMenu.state().canRedo)
 
         // 4. SpaceBarState scopes busy indicators by active phase
-        app.spaceBarState.rollBusy = true
-        app.spaceBarState.rollBusyTitle = "PRESCAN / PROCESSING"
+        app.spaceBarState.rollActivityPhase = .prescanning
+        #expect(app.spaceBarState.rollBusyTitle == "PRESCAN / PROCESSING")
         #expect(app.spaceBarState.isSpaceBusy(.frames))
         #expect(!app.spaceBarState.isSpaceBusy(.adjust))
-        app.spaceBarState.rollBusyTitle = "PREPARING PREVIEWS"
+        app.spaceBarState.rollActivityPhase = .preparingPreviews
+        #expect(app.spaceBarState.rollBusyTitle == "PREPARING PREVIEWS")
         #expect(!app.spaceBarState.isSpaceBusy(.frames))
         #expect(app.spaceBarState.isSpaceBusy(.adjust))
 
@@ -1811,16 +1812,16 @@ struct CoreModernizationTests {
 
         // 2. rippleMoveBox that reorders Frame 0 (len 20) past Frame 1 (len 50) via end-of-roll clamping
         //    must also persist reordered .edits + .crops.
-        roll.isRestoringEdits = true
-        roll.boxes = [
-            FrameBox(r0: 0, c0: 0, r1: 20, c1: 120),
-            FrameBox(r0: 150, c0: 0, r1: 200, c1: 120),
-        ]
-        roll.frameEdits = [
-            FrameEdit(adjust: Adjust(red: 40)),
-            FrameEdit(adjust: Adjust(red: -40)),
-        ]
-        roll.isRestoringEdits = false
+        roll.withoutSideEffects(restoringEdits: true) {
+            roll.boxes = [
+                FrameBox(r0: 0, c0: 0, r1: 20, c1: 120),
+                FrameBox(r0: 150, c0: 0, r1: 200, c1: 120),
+            ]
+            roll.frameEdits = [
+                FrameEdit(adjust: Adjust(red: 40)),
+                FrameEdit(adjust: Adjust(red: -40)),
+            ]
+        }
         roll.rippleMoveBox(at: 0, deltaRow: 290)
         // Box 0 (len 20) clamps to r0=280,r1=300; Box 1 (len 50) clamps to r0=250,r1=300 -> reordered!
         #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
@@ -3682,8 +3683,8 @@ struct CoreModernizationTests {
         #expect(app.spaceBarState.activeRollIsPlanar)
         #expect(app.spaceBarState.activeRollName == "planar-set")
 
-        app.roll.openedURL = nil
-        #expect(app.roll.rollSource == nil)
+        app.roll.rollSource = nil
+        #expect(app.roll.openedURL == nil)
         #expect(!app.roll.isPlanarRoll)
         #expect(!app.spaceBarState.rollHasOpenedURL)
     }
@@ -3767,5 +3768,74 @@ struct CoreModernizationTests {
                 return
             }
         }
+    }
+
+    @MainActor
+    @Test("Wave 2 review fixes: TasteProfileStore drains writes/resets after release, applyMockState preserves planar source, and RollExportStore cancels superseded/cleared preview tasks")
+    func wave2CoreReviewFixRegressions() async throws {
+        let (root, paths) = try makeTempPaths(prefix: "pakon-wave2-fixes")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        // 1. TasteProfileStore strong capture on ioQueue ensures queued writes & resets complete even if caller drops the store immediately
+        let tasteURL = root.appendingPathComponent("taste_profile.json")
+        do {
+            let transient = TasteProfileStore(fileURL: tasteURL)
+            transient.recordFeedback(
+                stockKey: "portra_400",
+                displayName: "Kodak Portra 400",
+                autoGrade: AutoGrade.Result(),
+                finalAdjust: Adjust(red: 24, brightness: 12)
+            )
+        }
+        let writeDeadline = Date().addingTimeInterval(3.0)
+        while Date() < writeDeadline && !FileManager.default.fileExists(atPath: tasteURL.path) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(FileManager.default.fileExists(atPath: tasteURL.path))
+        let reloaded = TasteProfileStore(fileURL: tasteURL)
+        #expect(reloaded.summary().totalSamples == 1)
+
+        do {
+            let transientReset = TasteProfileStore(fileURL: tasteURL)
+            transientReset.reset()
+        }
+        let deleteDeadline = Date().addingTimeInterval(3.0)
+        while Date() < deleteDeadline && FileManager.default.fileExists(atPath: tasteURL.path) {
+            try? await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(!FileManager.default.fileExists(atPath: tasteURL.path))
+
+        // 2. RollManager.applyMockState preserves planar vs raw RollSource cleanly
+        let app = AppState(paths: paths, configureSharedLogger: false)
+        let planarDir = root.appendingPathComponent("planar-roll", isDirectory: true)
+        app.roll.applyMockState(
+            openedURL: planarDir,
+            isPlanarRoll: true,
+            meta: nil,
+            previewStripImage: nil,
+            boxes: [],
+            frameEdits: [],
+            adjustImages: [:]
+        )
+        #expect(app.roll.rollSource == .planarFolder(planarDir))
+        #expect(app.roll.openedURL == planarDir)
+        #expect(app.roll.isPlanarRoll)
+
+        // 3. RollExportStore.cancelDestinationPreviewRefresh cancels pending debounced work before compute runs
+        let exportStore = RollExportStore(settings: AppSettings())
+        let computeRan = AtomicFlag(false)
+        exportStore.refreshDestinationPreviewAsync(
+            baseDir: root,
+            customName: "order-a",
+            selectedFormats: [.jpeg],
+            debounceSeconds: 0.25
+        ) { dir, name, _ in
+            computeRan.value = true
+            return ExportDestinationPreview(directory: dir.appendingPathComponent(name), directoryExists: false, label: name)
+        }
+        exportStore.cancelDestinationPreviewRefresh()
+        try? await Task.sleep(for: .milliseconds(320))
+        #expect(!computeRan.value)
+        #expect(exportStore.destinationPreview == nil)
     }
 }
