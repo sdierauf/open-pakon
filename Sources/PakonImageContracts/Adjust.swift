@@ -74,35 +74,99 @@ public enum FrontierLook: String, Codable, CaseIterable, Sendable, Hashable {
     }
 }
 
+public enum FrontierFilmChannel: String, Codable, CaseIterable, Sendable, Hashable {
+    case auto
+    case standard
+    case opticolorNC200
+    case ektar100
+    case lomo800
+    case cinestill800T
+
+    public var isConcrete: Bool {
+        self != .auto
+    }
+
+    public var displayName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .standard: return "Standard C-41"
+        case .opticolorNC200: return "Opticolor / Wolfen NC200"
+        case .ektar100: return "Kodak Ektar 100"
+        case .lomo800: return "Kodak / Lomo 800"
+        case .cinestill800T: return "CineStill 800T"
+        }
+    }
+
+    public var shortName: String {
+        switch self {
+        case .auto: return "Auto"
+        case .standard: return "Standard C-41"
+        case .opticolorNC200: return "Opticolor NC200"
+        case .ektar100: return "Ektar 100"
+        case .lomo800: return "Lomo 800"
+        case .cinestill800T: return "CineStill 800T"
+        }
+    }
+
+    public var about: String {
+        switch self {
+        case .auto:
+            return "Automatically selects the film channel from DX barcode, film leader base density, and roll density span."
+        case .standard:
+            return "Default Fuji Frontier calibration for standard Kodak and Fuji C-41 emulsions (UltraMax, Gold, Portra, Superia)."
+        case .opticolorNC200:
+            return "Restores cyan-dye red contrast and corrects rusty reds and warm-brown shadow lift on ORWO / InovisCoat Wolfen NC200."
+        case .ektar100:
+            return "Balances Kodak Ektar 100's thinner pink mask and vivid dye couplers for cleaner neutrals and shadows."
+        case .lomo800:
+            return "Refines Kodak 800 / Lomography Color Negative 800 red contrast and shadow balance."
+        case .cinestill800T:
+            return "Balances CineStill 800T / Vision3 500T tungsten dye response for cleaner neutrals and darks."
+        }
+    }
+}
+
 public struct FrontierRollSettings: Codable, Equatable, Hashable, Sendable {
     public var faceDetector: Bool
     public var underExposure: FrontierUnderOverLevel
     public var overExposure: FrontierUnderOverLevel
     public var look: FrontierLook
+    public var filmChannel: FrontierFilmChannel
 
     public init(
         faceDetector: Bool = true,
         underExposure: FrontierUnderOverLevel = .normal,
         overExposure: FrontierUnderOverLevel = .normal,
-        look: FrontierLook = .standard
+        look: FrontierLook = .standard,
+        filmChannel: FrontierFilmChannel = .auto
     ) {
         self.faceDetector = faceDetector
         self.underExposure = underExposure
         self.overExposure = overExposure
         self.look = look
+        self.filmChannel = filmChannel
+    }
+
+    /// Returns `true` when transitioning from `self` to `other` alters front-end roll
+    /// analysis state (`matrix`, `fit`, `posts`, `lats`, `faceRoll`, `uoComp`) and requires
+    /// rebuilding the `FrontierRoll` instance.
+    public func requiresRollRebuild(comparedTo other: FrontierRollSettings) -> Bool {
+        filmChannel != other.filmChannel
     }
 
     /// Convenience initializer applying one shared recovery level to both under- and over-exposure.
     public init(
         faceDetector: Bool = true,
         underOver: FrontierUnderOverLevel,
-        look: FrontierLook = .standard
+        look: FrontierLook = .standard,
+        filmChannel: FrontierFilmChannel = .auto
     ) {
         self.init(
             faceDetector: faceDetector,
             underExposure: underOver,
             overExposure: underOver,
-            look: look
+            look: look,
+            filmChannel: filmChannel
         )
     }
 
@@ -112,15 +176,17 @@ public struct FrontierRollSettings: Codable, Equatable, Hashable, Sendable {
         case overExposure
         case underOver
         case look
+        case filmChannel
     }
 
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.faceDetector = (try? c.decodeIfPresent(Bool.self, forKey: .faceDetector)) ?? true
-        let legacy = try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .underOver)
-        self.underExposure = (try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .underExposure)) ?? legacy ?? .normal
-        self.overExposure = (try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .overExposure)) ?? legacy ?? .normal
-        self.look = (try? c.decodeIfPresent(FrontierLook.self, forKey: .look)) ?? .standard
+        let legacy = (try? c.decodeIfPresent(String.self, forKey: .underOver)).flatMap(FrontierUnderOverLevel.init(rawValue:))
+        self.underExposure = (try? c.decodeIfPresent(String.self, forKey: .underExposure)).flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacy ?? .normal
+        self.overExposure = (try? c.decodeIfPresent(String.self, forKey: .overExposure)).flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacy ?? .normal
+        self.look = (try? c.decodeIfPresent(String.self, forKey: .look)).flatMap(FrontierLook.init(rawValue:)) ?? .standard
+        self.filmChannel = (try? c.decodeIfPresent(String.self, forKey: .filmChannel)).flatMap(FrontierFilmChannel.init(rawValue:)) ?? .auto
     }
 
     public func encode(to encoder: Encoder) throws {
@@ -129,6 +195,7 @@ public struct FrontierRollSettings: Codable, Equatable, Hashable, Sendable {
         try c.encode(underExposure, forKey: .underExposure)
         try c.encode(overExposure, forKey: .overExposure)
         try c.encode(look, forKey: .look)
+        try c.encode(filmChannel, forKey: .filmChannel)
     }
 }
 

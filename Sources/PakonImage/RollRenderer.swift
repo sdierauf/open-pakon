@@ -53,6 +53,25 @@ final class RollRenderer: @unchecked Sendable {
     var rollColour: [Float]? { backend.sbaState?.rollColour }
     var preferGPU: Bool { backend.postConfig.preferGPU }
     var profilesDir: URL { backend.postConfig.profilesDir }
+    var resolvedFrontierChannel: FrontierFilmChannel? { backend.resolvedFrontierChannel }
+
+    func supportsReuse(for req: ExportRequest, repoRoot: URL) -> Bool {
+        guard engine == req.engine, film == req.film else { return false }
+        let reqBoxes = req.allRollBoxes ?? req.frames.map { [$0.r0, $0.c0, $0.r1, $0.c1] }
+        guard rollBoxes == reqBoxes else { return false }
+        if engine == .frontier && film == .c41 {
+            guard backend.requestedFrontierChannel == req.frontierSettings.filmChannel else {
+                return false
+            }
+            if req.frontierSettings.filmChannel == .auto {
+                let reqDxName = Self.resolveFilmInfo(req: req, repoRoot: repoRoot).name
+                if backend.frontierDxFilmName != reqDxName {
+                    return false
+                }
+            }
+        }
+        return true
+    }
 
     static func needsRedDensityScale(engine: ColorEngineKind, film: FilmKind) -> Bool {
         film == .c41 && engine != .frontier
@@ -84,7 +103,7 @@ final class RollRenderer: @unchecked Sendable {
             preferGPU: env.preferGPU,
             profilesDir: env.profilesDir
         )
-        let resolvedISO = Self.resolveFilmISO(req: req, repoRoot: env.repoRoot)
+        let resolvedFilm = Self.resolveFilmInfo(req: req, repoRoot: env.repoRoot)
         let (builtBackend, initialColourLocked) = try Self.makeBackend(
             env: env,
             req: req,
@@ -95,12 +114,13 @@ final class RollRenderer: @unchecked Sendable {
             mappedRibbon: mappedRibbon,
             slideFlare: slideFlare,
             redDensityScale: redDensityScale,
+            dxFilmName: resolvedFilm.name,
             progress: progress
         )
         self.backend = builtBackend
         self.state = Mutex(SettingsSnapshot(
             colourLocked: initialColourLocked,
-            filmISO: resolvedISO,
+            filmISO: resolvedFilm.iso,
             printLut: req.printLut,
             frontierSettings: req.frontierSettings
         ))
@@ -116,6 +136,7 @@ final class RollRenderer: @unchecked Sendable {
         mappedRibbon: NpyArray?,
         slideFlare: [Float]?,
         redDensityScale: Double,
+        dxFilmName: String?,
         progress: ((String, Double) -> Void)?
     ) throws -> (backend: any ColorRenderBackend, initialColourLocked: Bool) {
         if req.engine == .frontier && req.film == .c41 {
@@ -127,6 +148,11 @@ final class RollRenderer: @unchecked Sendable {
                 base: assets.profileMatrix(.pakonPcOni),
                 jRef: assets.unitRefJacobian
             )
+            let baseOpts = FrontierRoll.BaseOpts.fromEnv(
+                assets,
+                filmChannel: req.frontierSettings.filmChannel,
+                dxFilmName: dxFilmName
+            )
             let fr: FrontierRoll
             if let mapped = mappedRibbon, !rollBoxes.isEmpty {
                 fr = try FrontierRoll(
@@ -137,6 +163,7 @@ final class RollRenderer: @unchecked Sendable {
                     matrix: matrix,
                     leader: req.leader,
                     dutyRatio: req.dutyRatio,
+                    base: baseOpts,
                     progress: progress
                 )
             } else {
@@ -147,12 +174,13 @@ final class RollRenderer: @unchecked Sendable {
                     matrix: matrix,
                     leader: req.leader,
                     dutyRatio: req.dutyRatio,
+                    base: baseOpts,
                     progress: progress
                 )
             }
             let levels = FrontierControls(adjust: nil, settings: req.frontierSettings).uoLevels()
             fr.warm(under: levels.0, over: levels.1, progress: progress)
-            return (FrontierRenderBackend(postConfig: postConfig, frontierRoll: fr), false)
+            return (FrontierRenderBackend(postConfig: postConfig, frontierRoll: fr, dxFilmName: dxFilmName), false)
         }
 
         let lut = Colour.cachedC41Lut
@@ -273,17 +301,22 @@ final class RollRenderer: @unchecked Sendable {
         return parsed
     }
 
-    private static func resolveFilmISO(req: ExportRequest, repoRoot: URL) -> UInt32? {
-        if let ovIso = req.dxFilmOverride?.iso, ovIso > 0 {
-            return ovIso
+    private static func resolveFilmInfo(req: ExportRequest, repoRoot: URL) -> (name: String?, iso: UInt32?) {
+        let ovName = req.dxFilmOverride?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validOvName = (ovName?.isEmpty == false) ? ovName : nil
+        let validOvIso: UInt32? = (req.dxFilmOverride?.iso ?? 0) > 0 ? req.dxFilmOverride?.iso : nil
+        if validOvName != nil && validOvIso != nil {
+            return (validOvName, validOvIso)
         }
+        var dxInfo: FilmInfo?
         if let rawURL = req.rawURL,
-           let code = FilmMetadata.codeForRaw(rawURL),
-           let dx = ProdTable.read(url: ProdTable.path(repoRoot: repoRoot)).lookup(product: code.0, generation: code.1),
-           dx.iso > 0 {
-            return dx.iso
+           let code = FilmMetadata.codeForRaw(rawURL) {
+            dxInfo = ProdTable.read(url: ProdTable.path(repoRoot: repoRoot)).lookup(product: code.0, generation: code.1)
         }
-        return nil
+        let dxName = dxInfo?.name?.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validDxName = (dxName?.isEmpty == false) ? dxName : nil
+        let validDxIso: UInt32? = (dxInfo?.iso ?? 0) > 0 ? dxInfo?.iso : nil
+        return (validOvName ?? validDxName, validOvIso ?? validDxIso)
     }
 
     static func computeSlideFlare(mapped: NpyArray) -> [Float]? {

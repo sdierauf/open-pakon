@@ -255,6 +255,9 @@ protocol ColorRenderBackend: AnyObject {
     var nraState: Nra? { get }
     var slideFlare: [Float]? { get }
     var sbaState: RollSbaState? { get }
+    var requestedFrontierChannel: FrontierFilmChannel? { get }
+    var resolvedFrontierChannel: FrontierFilmChannel? { get }
+    var frontierDxFilmName: String? { get }
 
     func releaseKept()
     func render(frameIndex: Int, part: ImageU16, context: RenderContext) throws -> RenderedFrame
@@ -276,6 +279,9 @@ extension ColorRenderBackend {
     var nraState: Nra? { nil }
     var slideFlare: [Float]? { nil }
     var sbaState: RollSbaState? { nil }
+    var requestedFrontierChannel: FrontierFilmChannel? { nil }
+    var resolvedFrontierChannel: FrontierFilmChannel? { nil }
+    var frontierDxFilmName: String? { nil }
 
     func releaseKept() {}
 
@@ -412,13 +418,17 @@ extension ColorRenderBackend {
 final class FrontierRenderBackend: ColorRenderBackend {
     let postConfig: RenderPostConfig
     let frontierRoll: FrontierRoll
+    let frontierDxFilmName: String?
 
     var requiresPreOrientedInput: Bool { true }
     var maxExportWorkersCap: Int? { 3 }
+    var requestedFrontierChannel: FrontierFilmChannel? { frontierRoll.requestedChannel }
+    var resolvedFrontierChannel: FrontierFilmChannel? { frontierRoll.resolvedChannel }
 
-    init(postConfig: RenderPostConfig, frontierRoll: FrontierRoll) {
+    init(postConfig: RenderPostConfig, frontierRoll: FrontierRoll, dxFilmName: String?) {
         self.postConfig = postConfig
         self.frontierRoll = frontierRoll
+        self.frontierDxFilmName = dxFilmName
     }
 
     func releaseKept() {

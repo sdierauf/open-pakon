@@ -5,6 +5,7 @@ import CoreGraphics
 /// `RollPreviewStore` can be unit-tested cleanly with an in-memory `FakeRollPreviewer`.
 public protocol RollPreviewing: AnyObject, Sendable {
     var hasIR: Bool { get }
+    var resolvedFrontierChannel: FrontierFilmChannel? { get }
     func setFilmISO(_ iso: UInt32?)
     func setPrintLut(_ lut: PrintLutKind)
     func setFrontierSettings(_ settings: FrontierRollSettings)
@@ -33,6 +34,7 @@ public protocol RollPreviewing: AnyObject, Sendable {
 }
 
 public extension RollPreviewing {
+    var resolvedFrontierChannel: FrontierFilmChannel? { nil }
     func setFilmISO(_ iso: UInt32?) {}
     func setPrintLut(_ lut: PrintLutKind) {}
     func setFrontierSettings(_ settings: FrontierRollSettings) {}

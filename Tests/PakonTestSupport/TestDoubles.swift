@@ -30,6 +30,7 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
     public let imagesByIndex: [Int: ImageU8]
     public var gate: (@Sendable (Int) -> Void)?
     public var hasIR: Bool
+    public var resolvedFrontierChannel: FrontierFilmChannel?
     private let stateLock = NSLock()
     private var _recordedFilmISOs: [UInt32?] = []
     private var _recordedPrintLuts: [PrintLutKind] = []
@@ -56,9 +57,15 @@ public final class FakeRollPreviewer: RollPreviewing, @unchecked Sendable {
         return _releaseKeptCallCount
     }
 
-    public init(imagesByIndex: [Int: ImageU8] = [:], hasIR: Bool = false, gate: (@Sendable (Int) -> Void)? = nil) {
+    public init(
+        imagesByIndex: [Int: ImageU8] = [:],
+        hasIR: Bool = false,
+        resolvedFrontierChannel: FrontierFilmChannel? = nil,
+        gate: (@Sendable (Int) -> Void)? = nil
+    ) {
         self.imagesByIndex = imagesByIndex
         self.hasIR = hasIR
+        self.resolvedFrontierChannel = resolvedFrontierChannel
         self.gate = gate
     }
 

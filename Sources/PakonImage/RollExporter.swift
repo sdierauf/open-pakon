@@ -1156,12 +1156,16 @@ public enum RollEngine {
         let needsFullCrop = needsRendered || needsRaw || needsNlp || needsRawTiff || needsPlanar
         let needsTurnedRaw = needsRaw || needsNlp || needsRawTiff || needsPlanar
 
+        let reusableRenderer: RollRenderer? = existingRenderer.flatMap {
+            $0.supportsReuse(for: req, repoRoot: env.repoRoot) ? $0 : nil
+        }
+
         let rowPairs = req.frames.map { ($0.r0, $0.r1) }
         let wantsRedScaleForEngine = RollRenderer.needsRedDensityScale(engine: req.engine, film: req.film)
         let needsRedScale = wantsRedScaleForEngine && (
             needsRaw ||
-            (needsRendered && existingRenderer == nil) ||
-            (!needsRendered && needsNlp && existingRenderer?.oem?.negMatrix == nil)
+            (needsRendered && reusableRenderer == nil) ||
+            (!needsRendered && needsNlp && reusableRenderer?.oem?.negMatrix == nil)
         )
         let redScale = needsRedScale ? measureRollRedDensityScale(mapped: ribArr, frameRows: rowPairs) : 1.0
 
@@ -1170,7 +1174,7 @@ public enum RollEngine {
         let renderer: RollRenderer?
         var nlpNegMatrix: Matrix3x10?
         if needsRendered {
-            if let existing = existingRenderer {
+            if let existing = reusableRenderer {
                 existing.setFrontierSettings(req.frontierSettings)
                 renderer = existing
                 nlpNegMatrix = existing.oem?.negMatrix
@@ -1195,7 +1199,7 @@ public enum RollEngine {
             }
         } else {
             renderer = nil
-            nlpNegMatrix = existingRenderer?.oem?.negMatrix
+            nlpNegMatrix = reusableRenderer?.oem?.negMatrix
         }
         if needsNlp && req.film != .slide && nlpNegMatrix == nil {
             var eepromDecoded: Eeprom?
@@ -1341,7 +1345,7 @@ public enum RollEngine {
                     var tiffURL: URL?
                     var contactThumb: CGImage?
                     if needsRendered, let r = renderer, let full = fullOpt {
-                        let renderIdx = (existingRenderer != nil) ? rollIdx : i
+                        let renderIdx = (reusableRenderer != nil) ? rollIdx : i
                         let (pos16, u8, alreadyOriented) = try r.renderExportFrame(
                             renderIndex: renderIdx,
                             rollFrameIndex: rollIdx,

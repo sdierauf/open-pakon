@@ -207,26 +207,44 @@ package final class FrontierRoll: @unchecked Sendable {
         package var fit: String?
         package var baseDensity: [Double]?
         package var filmBaseDensity: [Double]?
+        package var filmChannel: FrontierFilmChannel
+        package var dxFilmName: String?
 
         package init(
             profile: FrontierProfile = .pakonPcOni,
             baseMode: Bool = false,
             fit: String? = nil,
             baseDensity: [Double]? = nil,
-            filmBaseDensity: [Double]? = nil
+            filmBaseDensity: [Double]? = nil,
+            filmChannel: FrontierFilmChannel = .standard,
+            dxFilmName: String? = nil
         ) {
             self.profile = profile
             self.baseMode = baseMode
             self.fit = fit
             self.baseDensity = baseDensity
             self.filmBaseDensity = filmBaseDensity
+            self.filmChannel = filmChannel
+            self.dxFilmName = dxFilmName
         }
 
-        package static func fromEnv(_ assets: FrontierAssets) -> BaseOpts {
+        package static func fromEnv(
+            _ assets: FrontierAssets,
+            filmChannel: FrontierFilmChannel = .standard,
+            dxFilmName: String? = nil
+        ) -> BaseOpts {
             let profile = FrontierProfile.pakonPcOni
             _ = assets.hasProfile(profile)
             let baseMode = FrontierRoll.baseModeEnv() ?? profile.defaultBaseMode()
-            return BaseOpts(profile: profile, baseMode: baseMode, fit: nil, baseDensity: nil, filmBaseDensity: nil)
+            return BaseOpts(
+                profile: profile,
+                baseMode: baseMode,
+                fit: nil,
+                baseDensity: nil,
+                filmBaseDensity: nil,
+                filmChannel: filmChannel,
+                dxFilmName: dxFilmName
+            )
         }
     }
 
@@ -381,14 +399,14 @@ package final class FrontierRoll: @unchecked Sendable {
         return try FrontierLight.filmBaseLevel(lin: kept, pct: pct)
     }
 
-    package static func openGateBaseDensity(
+    /// Computes raw open-gate optical density `dOpen[c] = -log10(level[c] / gateLin) + log10(dutyRatio[c])`
+    /// after validating linear film-base level and lamp duty-ratio bounds.
+    package static func openGateOpticalDensity(
         level: [Double],
-        dutyRatio: [Double],
-        matrix: [Double],
-        codesPerD: Double
+        dutyRatio: [Double]
     ) throws -> [Double] {
-        guard level.count == 3, dutyRatio.count == 3, matrix.count == 9 else {
-            throw FrontierError.invalidDimensions("openGateBaseDensity: bad dimensions")
+        guard level.count == 3, dutyRatio.count == 3 else {
+            throw FrontierError.invalidDimensions("openGateOpticalDensity: bad dimensions")
         }
         if level.contains(where: { !$0.isFinite || $0 <= leaderMinLin || $0 >= gateCut }) {
             throw FrontierError.invalidData("film-base level \(level) out of range (\(leaderMinLin)..\(gateCut))")
@@ -401,6 +419,22 @@ package final class FrontierRoll: @unchecked Sendable {
             -log10(level[1] / gateLin) + log10(dutyRatio[1]),
             -log10(level[2] / gateLin) + log10(dutyRatio[2]),
         ]
+        if dOpen.contains(where: { !$0.isFinite }) {
+            throw FrontierError.invalidData("non-finite open-gate optical density \(dOpen)")
+        }
+        return dOpen
+    }
+
+    package static func openGateBaseDensity(
+        level: [Double],
+        dutyRatio: [Double],
+        matrix: [Double],
+        codesPerD: Double
+    ) throws -> [Double] {
+        guard matrix.count == 9 else {
+            throw FrontierError.invalidDimensions("openGateBaseDensity: bad dimensions")
+        }
+        let dOpen = try openGateOpticalDensity(level: level, dutyRatio: dutyRatio)
         var dSp = [0.0, 0.0, 0.0]
         for i in 0..<3 {
             dSp[i] = matrix[i * 3] * dOpen[0] + matrix[i * 3 + 1] * dOpen[1] + matrix[i * 3 + 2] * dOpen[2]
@@ -496,7 +530,10 @@ package final class FrontierRoll: @unchecked Sendable {
 
     package let assets: FrontierAssets
     package let light: FrontierRollLight
+    package let unitMatrix: [Double]
     package let matrix: [Double]
+    package let requestedChannel: FrontierFilmChannel
+    package let resolvedChannel: FrontierFilmChannel
     package let recipe: Recipe
     package let classStage: Bool
     package let baseMode: Bool
@@ -545,6 +582,7 @@ package final class FrontierRoll: @unchecked Sendable {
             matrix: matrix,
             baseLevel: Self.leaderBaseLevel(leader, enabled: Self.leaderOn()),
             dutyRatio: Self.openGateOn() ? dutyRatio : nil,
+            detectionDutyRatio: dutyRatio,
             recipe: recipe,
             classStage: classStage,
             base: base,
@@ -560,6 +598,7 @@ package final class FrontierRoll: @unchecked Sendable {
         matrix: [Double],
         baseLevel: [Double]?,
         dutyRatio: [Double]? = nil,
+        detectionDutyRatio: [Double]? = nil,
         recipe: Recipe = .fromEnv(),
         classStage: Bool = FrontierRoll.classStageOn(),
         base: BaseOpts? = nil,
@@ -620,6 +659,7 @@ package final class FrontierRoll: @unchecked Sendable {
             matrix: matrix,
             baseLevel: baseLevel,
             dutyRatio: dutyRatio,
+            detectionDutyRatio: detectionDutyRatio ?? dutyRatio,
             recipe: recipe,
             classStage: classStage,
             base: resolvedBase,
@@ -647,6 +687,7 @@ package final class FrontierRoll: @unchecked Sendable {
             matrix: matrix,
             baseLevel: Self.leaderBaseLevel(leader, enabled: Self.leaderOn()),
             dutyRatio: Self.openGateOn() ? dutyRatio : nil,
+            detectionDutyRatio: dutyRatio,
             recipe: recipe,
             classStage: classStage,
             base: base,
@@ -661,6 +702,7 @@ package final class FrontierRoll: @unchecked Sendable {
         matrix: [Double],
         baseLevel: [Double]?,
         dutyRatio: [Double]? = nil,
+        detectionDutyRatio: [Double]? = nil,
         recipe: Recipe = .fromEnv(),
         classStage: Bool = FrontierRoll.classStageOn(),
         base: BaseOpts? = nil,
@@ -695,6 +737,7 @@ package final class FrontierRoll: @unchecked Sendable {
             matrix: matrix,
             baseLevel: baseLevel,
             dutyRatio: dutyRatio,
+            detectionDutyRatio: detectionDutyRatio ?? dutyRatio,
             recipe: recipe,
             classStage: classStage,
             base: resolvedBase,
@@ -775,16 +818,17 @@ package final class FrontierRoll: @unchecked Sendable {
 
     private init(
         assets: FrontierAssets,
-        matrix: [Double],
+        matrix unitMatrix: [Double],
         baseLevel: [Double]?,
         dutyRatio: [Double]?,
+        detectionDutyRatio: [Double]?,
         recipe: Recipe,
         classStage requestedClassStage: Bool,
         base: BaseOpts,
         p1: [P1],
         progress: ((String, Double) -> Void)?
     ) throws {
-        guard matrix.count == 9 else {
+        guard unitMatrix.count == 9 else {
             throw FrontierError.invalidDimensions("FDIA: matrix must have 9 entries")
         }
         let missing = assets.profileInputsMissing(base.profile)
@@ -797,6 +841,8 @@ package final class FrontierRoll: @unchecked Sendable {
 
         let effLeader: [Double]? = baseLevel.flatMap { try? Self.validateBaseLevel($0, bases: bases) }
 
+        // Open-gate base density always uses the unit calibration matrix `unitMatrix` (never
+        // multiplied by `M_channel`, which is fitted on differential density `(d - baseD)`).
         let baseDensity: [Double]
         if let supplied = base.filmBaseDensity {
             baseDensity = supplied
@@ -815,7 +861,7 @@ package final class FrontierRoll: @unchecked Sendable {
                 }
                 effLevel = m
             }
-            baseDensity = (try? Self.openGateBaseDensity(level: effLevel, dutyRatio: ratio, matrix: matrix, codesPerD: assets.codesPerD)) ?? assets.c41Base
+            baseDensity = (try? Self.openGateBaseDensity(level: effLevel, dutyRatio: ratio, matrix: unitMatrix, codesPerD: assets.codesPerD)) ?? assets.c41Base
         } else {
             baseDensity = assets.c41Base
         }
@@ -828,11 +874,32 @@ package final class FrontierRoll: @unchecked Sendable {
             picture: smalls
         )
 
+        let resolvedChannel: FrontierFilmChannel
+        if base.filmChannel.isConcrete {
+            resolvedChannel = base.filmChannel
+        } else {
+            let openSig = FrontierChannelAutoDetector.OpenGateBaseSignature(
+                validatedLeaderLevel: effLeader,
+                dutyRatio: detectionDutyRatio ?? dutyRatio
+            )
+            let densitySummary = FrontierChannelAutoDetector.measureDensitySummary(
+                smallFrames: p1.map(\.small)
+            )
+            resolvedChannel = FrontierChannelAutoDetector.detect(
+                dxName: base.dxFilmName,
+                openGateBase: openSig,
+                density: densitySummary
+            )
+        }
+        precondition(resolvedChannel.isConcrete, "FrontierRoll.resolvedChannel must always be concrete")
+        let calibration = FrontierChannelCalibration.forChannel(resolvedChannel)
+        let effectiveMatrix = calibration.effectiveMatrix(unitMatrix: unitMatrix)
+
         let p2: [P2] = try Self.runBounded(count: p1.count, maxConcurrent: Self.maxOpenConcurrency) { i in
             let item = p1[i]
             func postOf(_ img: [Double], _ w: Int) throws -> [UInt16] {
                 let dc = try FrontierInputCodes.densityCodes(
-                    lin: img, w: w, white: lt.white, codesPerD: assets.codesPerD, matrix: matrix, base: lt.baseD
+                    lin: img, w: w, white: lt.white, codesPerD: assets.codesPerD, matrix: effectiveMatrix, base: lt.baseD
                 )
                 return try FrontierPostInput.postInput(x: dc, k: negaK, gain: assets.negaGain)
             }
@@ -867,7 +934,7 @@ package final class FrontierRoll: @unchecked Sendable {
             base.fit ?? base.profile.fitTag(baseMode: on)
         }
         var baseMode = base.baseMode
-        var fit = try assets.fit(tag: fitTag(baseMode))
+        var fit = calibration.apply(to: try assets.fit(tag: fitTag(baseMode)))
         if baseMode {
             let validBase: Bool
             if !clsOk {
@@ -881,7 +948,7 @@ package final class FrontierRoll: @unchecked Sendable {
             }
             if !validBase {
                 baseMode = false
-                fit = try assets.fit(tag: fitTag(false))
+                fit = calibration.apply(to: try assets.fit(tag: fitTag(false)))
             }
         }
 
@@ -891,7 +958,10 @@ package final class FrontierRoll: @unchecked Sendable {
 
         self.assets = assets
         self.light = lt
-        self.matrix = matrix
+        self.unitMatrix = unitMatrix
+        self.matrix = effectiveMatrix
+        self.requestedChannel = base.filmChannel
+        self.resolvedChannel = resolvedChannel
         self.recipe = recipe
         self.classStage = clsOk
         self.baseMode = baseMode

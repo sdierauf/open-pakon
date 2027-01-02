@@ -15,7 +15,16 @@ extension RollManager {
 
     public func currentPreviewSignature() -> String {
         let boxStr = boxes.map { "\($0.r0),\($0.c0),\($0.r1),\($0.c1)" }.joined(separator: ";")
-        return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(boxStr)"
+        let frontierKey: String
+        if engine == .frontier && film == .c41 {
+            let dxKey = frontierSettings.filmChannel == .auto
+                ? dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                : ""
+            frontierKey = "|\(frontierSettings.filmChannel.rawValue)|\(dxKey)"
+        } else {
+            frontierKey = ""
+        }
+        return "\(meta?.ribbon.path ?? "")|\(film.name)|\(engine.rawValue)|\(useICE)|\(boxStr)\(frontierKey)"
     }
 
     func resolvedFilmISO(overrideText: String, meta m: RollMeta? = nil) -> UInt32? {
@@ -132,6 +141,15 @@ extension RollManager {
                 Task { @MainActor [weak self] in
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
+                    guard self.currentPreviewSignature() == sig else {
+                        self.setActivityPhase(.idle)
+                        if self.pendingPreviewerRebuild {
+                            self.pendingPreviewerRebuild = false
+                            self.ensurePreviewerReady()
+                        }
+                        return
+                    }
+                    self.pendingPreviewerRebuild = false
                     prev.setFilmISO(self.resolvedFilmISO(meta: m))
                     prev.setPrintLut(self.printLut)
                     prev.setFrontierSettings(self.frontierSettings)
@@ -141,6 +159,9 @@ extension RollManager {
                     _ = self.cancellationTokens.original.next()
                     self.setActivityPhase(.idle)
                     self.refreshAllPreviews()
+                    if self.showOriginal {
+                        self.ensureOriginalPreviewsLoaded()
+                    }
                     onReady?()
                 }
             } catch PakonImageError.cancelled {
@@ -152,6 +173,10 @@ extension RollManager {
                     self.progressStep = "Cancelled"
                     self.progressFraction = 0.0
                     self.lastError = nil
+                    if self.pendingPreviewerRebuild {
+                        self.pendingPreviewerRebuild = false
+                        self.ensurePreviewerReady()
+                    }
                 }
             } catch {
                 AppLogger.shared.error("preparePreviewer failed: \(error.localizedDescription)", category: "image")
@@ -159,7 +184,13 @@ extension RollManager {
                     guard let self, self.rollSessionGen == sessionGen else { return }
                     self.prescanCancelFlag = nil
                     self.setActivityPhase(.idle)
-                    self.lastError = error.localizedDescription
+                    let shouldRebuild = self.pendingPreviewerRebuild && self.currentPreviewSignature() != sig
+                    self.pendingPreviewerRebuild = false
+                    if shouldRebuild {
+                        self.ensurePreviewerReady()
+                    } else {
+                        self.lastError = error.localizedDescription
+                    }
                 }
             }
         }
@@ -612,15 +643,43 @@ extension RollManager {
         }
     }
 
+    /// Tears down the cached previewer and original/adjusted caches, cancels any in-flight
+    /// previewer build, and optionally schedules a fresh rebuild (queued via
+    /// `pendingPreviewerRebuild` if a previous build is currently cancelling).
+    func invalidatePreviewer(rebuild: Bool) {
+        previewer = nil
+        previewerSignature = nil
+        adjustImages = [:]
+        originalAdjustImages = [:]
+        dirtyPreviewIndices.removeAll()
+        inFlightDirtyIndices.removeAll()
+        focusedPreviewRequest = nil
+        cancellationTokens.invalidatePreviews()
+        if activityPhase == .preparingPreviews {
+            pendingPreviewerRebuild = rebuild
+            prescanCancelFlag?.value = true
+        } else {
+            pendingPreviewerRebuild = false
+            if rebuild {
+                ensurePreviewerReady()
+            }
+        }
+    }
+
     public func setFrontierSettings(_ settings: FrontierRollSettings) {
         guard frontierSettings != settings else { return }
+        let needsRebuild = (engine == .frontier && film == .c41 && frontierSettings.requiresRollRebuild(comparedTo: settings))
         frontierSettings = settings
         _ = autoGrade.generation.next()
         autoGrade.isAutoGrading = false
         cancelTransientAdjustWork()
-        previewer?.setFrontierSettings(settings)
+        if needsRebuild {
+            invalidatePreviewer(rebuild: true)
+            return
+        }
         originalAdjustImages = [:]
         _ = cancellationTokens.original.next()
+        previewer?.setFrontierSettings(settings)
         refreshAllPreviews()
         if showOriginal {
             ensureOriginalPreviewsLoaded()

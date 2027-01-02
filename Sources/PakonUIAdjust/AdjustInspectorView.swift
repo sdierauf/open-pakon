@@ -374,6 +374,38 @@ struct AdjustInspectorSidebarView: View {
 
                 if inspectorProfile.showsFrontierRollSettings && roll.film == .c41 {
                     VStack(alignment: .leading, spacing: 3) {
+                        Text("FILM CHANNEL")
+                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                            .foregroundColor(palette.muted)
+
+                        let selectedChannel = roll.frontierSettings.filmChannel
+                        let resolvedForAuto = (selectedChannel == .auto) ? roll.resolvedFrontierChannel : nil
+                        let channelHelp: String = if let resolved = resolvedForAuto {
+                            "Auto (\(resolved.displayName)) — \(resolved.about)"
+                        } else {
+                            "\(selectedChannel.displayName) — \(selectedChannel.about)"
+                        }
+                        BrutalDropdownMenu(
+                            options: FrontierFilmChannel.allCases,
+                            selection: selectedChannel,
+                            label: { channel in
+                                if channel == .auto, let resolved = resolvedForAuto {
+                                    return "Auto (\(resolved.shortName))"
+                                }
+                                return channel.displayName
+                            },
+                            accessibilityLabel: "Film Channel",
+                            helpText: channelHelp
+                        ) { channel in
+                            defer { onFocusCanvas() }
+                            guard roll.frontierSettings.filmChannel != channel else { return }
+                            var next = roll.frontierSettings
+                            next.filmChannel = channel
+                            roll.setFrontierSettings(next)
+                        }
+                    }
+
+                    VStack(alignment: .leading, spacing: 3) {
                         Text("FRONTIER LOOK")
                             .font(.system(size: 10, weight: .bold, design: .monospaced))
                             .foregroundColor(palette.muted)

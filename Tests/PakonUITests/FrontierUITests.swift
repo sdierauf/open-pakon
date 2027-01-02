@@ -329,6 +329,10 @@ struct FrontierUITests {
         ))
         #expect(baseKey != LoupeRenderKey(
             frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
+            frontierSettings: FrontierRollSettings(filmChannel: .opticolorNC200), adjust: Adjust(), orient: Orient()
+        ))
+        #expect(baseKey != LoupeRenderKey(
+            frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
             frontierSettings: FrontierRollSettings(), adjust: Adjust(frontierHighlights: 4), orient: Orient()
         ))
         #expect(baseKey != LoupeRenderKey(
@@ -373,6 +377,9 @@ struct FrontierUITests {
         roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underExposure: .strong, overExposure: .strong, look: .portrait))
         let sig4 = roll.currentExportSignature()
         #expect(sig4 != sig3)
+        roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underExposure: .strong, overExposure: .strong, look: .portrait, filmChannel: .opticolorNC200))
+        let sig5 = roll.currentExportSignature()
+        #expect(sig5 != sig4)
 
         if case .uniform(let hiVal) = roll.selectionFieldState(for: .frontierHighlights) {
             #expect(hiVal == 3)

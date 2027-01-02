@@ -63,7 +63,8 @@ package enum FrontierUnitMatrix {
         return j
     }
 
-    private static func mul(_ a: [Double], _ b: [Double]) -> [Double] {
+    package static func mul3x3(_ a: [Double], _ b: [Double]) -> [Double] {
+        precondition(a.count == 9 && b.count == 9, "mul3x3 requires 9-element row-major matrices")
         var o = [Double](repeating: 0.0, count: 9)
         for i in 0..<3 {
             for j in 0..<3 {
@@ -107,7 +108,7 @@ package enum FrontierUnitMatrix {
         if j == jRef {
             return base
         }
-        return mul(base, mul(try inv(jRef), j))
+        return mul3x3(base, mul3x3(try inv(jRef), j))
     }
 
     /// Input matrix for a roll: M_U from `neg` when valid, else `base`.

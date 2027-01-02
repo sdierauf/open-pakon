@@ -558,5 +558,34 @@ struct FrontierIntegrationTests {
         let expWithPrev = try RollEngine.exportFrames(env: env, req: reqEeprom, previewer: prev)
         #expect(expWithPrev.count == 4)
         #expect(try Data(contentsOf: try #require(expWithPrev[0].tiffURL)) == eepData0)
+
+        // 5. RollRenderer.supportsReuse gates reuse on filmChannel, Auto dxFilmOverride, and rollBoxes
+        let renderer = prev.cachedRenderer
+        // Auto-detect picks Opticolor NC200 on this severely red-compressed synthetic roll
+        #expect(prev.resolvedFrontierChannel == .opticolorNC200)
+        #expect(renderer.supportsReuse(for: reqEeprom, repoRoot: env.repoRoot))
+
+        var reqLookChanged = reqEeprom
+        reqLookChanged.frontierSettings.look = .vivid
+        #expect(renderer.supportsReuse(for: reqLookChanged, repoRoot: env.repoRoot))
+
+        var reqChannelChanged = reqEeprom
+        reqChannelChanged.frontierSettings.filmChannel = .standard
+        #expect(!renderer.supportsReuse(for: reqChannelChanged, repoRoot: env.repoRoot))
+
+        var reqDxChanged = reqEeprom
+        reqDxChanged.dxFilmOverride = FilmInfo(name: "Kodak Ektar 100", iso: 100, product: 0, generation: 0)
+        #expect(!renderer.supportsReuse(for: reqDxChanged, repoRoot: env.repoRoot))
+
+        var reqBoxesChanged = reqEeprom
+        reqBoxesChanged.allRollBoxes = [[0, 0, 120, cols]]
+        #expect(!renderer.supportsReuse(for: reqBoxesChanged, repoRoot: env.repoRoot))
+
+        // Exporting with a changed filmChannel (.standard vs Auto->.opticolorNC200) ignores mismatched previewer
+        reqChannelChanged.outDir = dir.appendingPathComponent("out-standard-channel")
+        reqChannelChanged.frames = [crops[0]]
+        let stdFiles = try RollEngine.exportFrames(env: env, req: reqChannelChanged, previewer: prev)
+        let stdData0 = try Data(contentsOf: try #require(stdFiles[0].tiffURL))
+        #expect(stdData0 != eepData0)
     }
 }

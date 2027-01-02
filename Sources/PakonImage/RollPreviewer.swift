@@ -153,6 +153,10 @@ public final class RollPreviewer: RollPreviewing, @unchecked Sendable {
         renderer.setPrintLut(lut)
     }
 
+    public var resolvedFrontierChannel: FrontierFilmChannel? {
+        renderer.resolvedFrontierChannel
+    }
+
     public func setFrontierSettings(_ settings: FrontierRollSettings) {
         renderer.setFrontierSettings(settings)
     }

@@ -104,6 +104,20 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public var frontierUnderExposure: String?
     public var frontierOverExposure: String?
     public var frontierLook: String?
+    public var frontierChannel: String?
+
+    public var resolvedFrontierSettings: FrontierRollSettings {
+        let legacyUO = frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:))
+        let under = frontierUnderExposure.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacyUO ?? .normal
+        let over = frontierOverExposure.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacyUO ?? .normal
+        return FrontierRollSettings(
+            faceDetector: frontierFaceDetector ?? true,
+            underExposure: under,
+            overExposure: over,
+            look: frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard,
+            filmChannel: frontierChannel.flatMap(FrontierFilmChannel.init(rawValue:)) ?? .auto
+        )
+    }
 
     public init(
         colorEngine: String = ColorEngineKind.psi3.rawValue,
@@ -116,7 +130,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         frontierUnderOver: String? = nil,
         frontierUnderExposure: String? = nil,
         frontierOverExposure: String? = nil,
-        frontierLook: String? = nil
+        frontierLook: String? = nil,
+        frontierChannel: String? = nil
     ) {
         self.colorEngine = colorEngine
         self.printLut = printLut
@@ -129,6 +144,31 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.frontierUnderExposure = frontierUnderExposure
         self.frontierOverExposure = frontierOverExposure
         self.frontierLook = frontierLook
+        self.frontierChannel = frontierChannel
+    }
+
+    public init(
+        colorEngine: String = ColorEngineKind.psi3.rawValue,
+        printLut: String? = nil,
+        dxFilmOverride: String? = nil,
+        dxIsoOverride: String? = nil,
+        frames: [FrameEdit] = [],
+        autoOrientedFrames: [Bool]? = nil,
+        frontierSettings: FrontierRollSettings
+    ) {
+        self.init(
+            colorEngine: colorEngine,
+            printLut: printLut,
+            dxFilmOverride: dxFilmOverride,
+            dxIsoOverride: dxIsoOverride,
+            frames: frames,
+            autoOrientedFrames: autoOrientedFrames,
+            frontierFaceDetector: frontierSettings.faceDetector,
+            frontierUnderExposure: frontierSettings.underExposure.rawValue,
+            frontierOverExposure: frontierSettings.overExposure.rawValue,
+            frontierLook: frontierSettings.look.rawValue,
+            frontierChannel: frontierSettings.filmChannel.rawValue
+        )
     }
 
     public init(from decoder: Decoder) throws {
@@ -142,6 +182,7 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.frontierUnderExposure = try? c.decodeIfPresent(String.self, forKey: .frontierUnderExposure)
         self.frontierOverExposure = try? c.decodeIfPresent(String.self, forKey: .frontierOverExposure)
         self.frontierLook = try? c.decodeIfPresent(String.self, forKey: .frontierLook)
+        self.frontierChannel = try? c.decodeIfPresent(String.self, forKey: .frontierChannel)
         if c.contains(.frames), (try? c.decodeNil(forKey: .frames)) != true {
             if var arr = try? c.nestedUnkeyedContainer(forKey: .frames) {
                 var decodedFrames: [FrameEdit] = []
@@ -519,7 +560,7 @@ public final class RollManager {
             }
         }
     }
-    public var frontierSettings: FrontierRollSettings = FrontierRollSettings() {
+    public internal(set) var frontierSettings: FrontierRollSettings = FrontierRollSettings() {
         didSet {
             if frontierSettings != oldValue {
                 _ = autoGrade.generation.next()
@@ -538,6 +579,9 @@ public final class RollManager {
             }
         }
     }
+    /// Concrete `FrontierFilmChannel` resolved by the active `FrontierRoll` (useful when
+    /// `frontierSettings.filmChannel == .auto` so the UI displays e.g. `Auto (Opticolor NC200)`).
+    public internal(set) var resolvedFrontierChannel: FrontierFilmChannel? = nil
 
     nonisolated static func sanitizedEngine(_ candidate: ColorEngineKind, film: FilmKind, repoRoot: URL) -> ColorEngineKind {
         let frontierAvailable = (candidate == .frontier) ? RollEngine.isFrontierAvailable(repoRoot: repoRoot) : true
@@ -568,16 +612,8 @@ public final class RollManager {
             frameEdits = resetEdits
         }
 
-        previewer = nil
-        previewerSignature = nil
-        adjustImages = [:]
-        originalAdjustImages = [:]
-        dirtyPreviewIndices.removeAll()
-        inFlightDirtyIndices.removeAll()
-        focusedPreviewRequest = nil
-        cancellationTokens.invalidatePreviews()
         scheduleSidecarEditsSave()
-        ensurePreviewerReady()
+        invalidatePreviewer(rebuild: true)
     }
     public var useICE: Bool = true {
         didSet {
@@ -605,6 +641,17 @@ public final class RollManager {
         didSet {
             if dxFilmOverride != oldValue && !isRestoringEdits {
                 scheduleSidecarEditsSave()
+                let oldTrimmed = oldValue.trimmingCharacters(in: .whitespacesAndNewlines)
+                let newTrimmed = dxFilmOverride.trimmingCharacters(in: .whitespacesAndNewlines)
+                if oldTrimmed != newTrimmed && engine == .frontier && film == .c41 && frontierSettings.filmChannel == .auto {
+                    _ = autoGrade.generation.next()
+                    autoGrade.isAutoGrading = false
+                    cancelTransientAdjustWork()
+                    // Invalidate cached previewer without triggering an eager heavy FrontierRoll
+                    // rebuild on every keystroke while typing in ExportView; AdjustView.onAppear
+                    // rebuilds when needed and `activePreviewerIfMatching` prevents stale reuse.
+                    invalidatePreviewer(rebuild: false)
+                }
             }
         }
     }
@@ -851,6 +898,10 @@ public final class RollManager {
             if hasPreviewer != available {
                 hasPreviewer = available
             }
+            let nextChannel = previewer?.resolvedFrontierChannel
+            if resolvedFrontierChannel != nextChannel {
+                resolvedFrontierChannel = nextChannel
+            }
             if previewer !== oldValue {
                 _ = cancellationTokens.previewDiscard.next()
                 _ = autoGradeGen.next()
@@ -861,6 +912,7 @@ public final class RollManager {
         }
     }
     @ObservationIgnored var previewerSignature: String?
+    @ObservationIgnored var pendingPreviewerRebuild: Bool = false
     public let cancellationTokens = RollCancellationTokens()
     @ObservationIgnored var previewRenderInFlight: Bool = false
     @ObservationIgnored var dirtyPreviewIndices: Set<Int> = []
@@ -995,10 +1047,7 @@ public final class RollManager {
             dxIsoOverride: isoOvr.isEmpty ? nil : isoOvr,
             frames: frameEdits,
             autoOrientedFrames: autoOrientedFlags,
-            frontierFaceDetector: frontierSettings.faceDetector,
-            frontierUnderExposure: frontierSettings.underExposure.rawValue,
-            frontierOverExposure: frontierSettings.overExposure.rawValue,
-            frontierLook: frontierSettings.look.rawValue
+            frontierSettings: frontierSettings
         )
         sidecarStore.scheduleEdits(url: url, payload: payload, debounceSeconds: 0.3)
     }
@@ -1107,6 +1156,7 @@ public final class RollManager {
             showOriginal = false
             previewer = nil
             previewerSignature = nil
+            pendingPreviewerRebuild = false
             previewRenderInFlight = false
             dirtyPreviewIndices.removeAll()
             inFlightDirtyIndices.removeAll()
@@ -1204,7 +1254,7 @@ public final class RollManager {
                 if !skipPrintLut {
                     self.printLut = Self.resolvedPersistedPrintLut(savedEdits.printLut)
                 }
-                self.frontierSettings = Self.resolvedFrontierSettings(from: savedEdits)
+                self.frontierSettings = savedEdits.resolvedFrontierSettings
                 self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
                 self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
             }
@@ -1220,15 +1270,7 @@ public final class RollManager {
     }
 
     static func resolvedFrontierSettings(from saved: PersistedRollEdits) -> FrontierRollSettings {
-        let legacyUO = saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:))
-        let under = saved.frontierUnderExposure.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacyUO ?? .normal
-        let over = saved.frontierOverExposure.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacyUO ?? .normal
-        return FrontierRollSettings(
-            faceDetector: saved.frontierFaceDetector ?? true,
-            underExposure: under,
-            overExposure: over,
-            look: saved.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
-        )
+        saved.resolvedFrontierSettings
     }
 
     public func openPlanarFolder(_ dir: URL) {
@@ -1313,6 +1355,7 @@ public final class RollManager {
     }
 
     public func cancelPrescan() {
+        pendingPreviewerRebuild = false
         prescanCancelFlag?.value = true
         if isBusy {
             progressStep = "Cancelling..."
@@ -1423,7 +1466,7 @@ public final class RollManager {
                 if !userModifiedPrintLut {
                     printLut = Self.resolvedPersistedPrintLut(saved.printLut)
                 }
-                frontierSettings = Self.resolvedFrontierSettings(from: saved)
+                frontierSettings = saved.resolvedFrontierSettings
                 dxFilmOverride = saved.dxFilmOverride ?? ""
                 dxIsoOverride = saved.dxIsoOverride ?? ""
                 frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)

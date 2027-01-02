@@ -250,16 +250,17 @@ struct FrontierCoreTests {
         restoredRoll.restoreEditsAfterPrescan(partialCoexist)
         #expect(restoredRoll.frontierSettings == FrontierRollSettings(faceDetector: true, underExposure: .strong, overExposure: .off, look: .standard))
 
-        // Invalid frontierUnderOver / frontierLook fall back to .normal / .standard
+        // Invalid frontierUnderOver / frontierLook / frontierChannel fall back to .normal / .standard / .auto
         let invalidUO = PersistedRollEdits(
             colorEngine: ColorEngineKind.frontier.rawValue,
             frames: [FrameEdit()],
             frontierFaceDetector: false,
             frontierUnderOver: "bogus-level",
-            frontierLook: "bogus-look"
+            frontierLook: "bogus-look",
+            frontierChannel: "bogus-channel"
         )
         restoredRoll.restoreEditsAfterPrescan(invalidUO)
-        #expect(restoredRoll.frontierSettings == FrontierRollSettings(faceDetector: false, underOver: .normal, look: .standard))
+        #expect(restoredRoll.frontierSettings == FrontierRollSettings(faceDetector: false, underOver: .normal, look: .standard, filmChannel: .auto))
 
         // Backwards-compatible decoding without Frontier fields
         let legacyJson = #"{"colorEngine":"frontier","frames":[]}"#
@@ -269,6 +270,8 @@ struct FrontierCoreTests {
         #expect(legacy.frontierUnderExposure == nil)
         #expect(legacy.frontierOverExposure == nil)
         #expect(legacy.frontierLook == nil)
+        #expect(legacy.frontierChannel == nil)
+        #expect(legacy.resolvedFrontierSettings == FrontierRollSettings())
 
         // AppSettings / AutoGradeStore / TasteProfileStore Frontier Pro-DI tone defaults & persistence
         let settingsStore = SettingsStore(paths: paths)
@@ -298,6 +301,82 @@ struct FrontierCoreTests {
         )
         #expect(!TasteProfileStore.hasLearnableDelta(autoGrade: baseGrade, finalAdjust: manualHtOnly))
         #expect(TasteProfileStore.hasLearnableDelta(autoGrade: baseGrade, finalAdjust: Adjust(frontierShadowSlope: 25, frontierMidtoneSlope: 5, frontierHighlightSlope: -10)))
+    }
+
+    @Test("Frontier filmChannel changes rebuild previewer, update signature, persist, and undo/redo cleanly")
+    func frontierFilmChannelLifecycleAndPersistence() throws {
+        let (root, paths) = try makeTempPaths(prefix: "frontier-channel")
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let rawURL = paths.defaultWorkDir.appendingPathComponent("frontier-channel.raw")
+        try Data(repeating: 0x42, count: 4096).write(to: rawURL)
+
+        let roll = try makeMockRoll(paths: paths, film: .c41, engine: .frontier, frameCount: 1)
+        defer { _ = roll.waitForRollJobs(timeout: 2.0) }
+        roll.rollSource = .rawFile(rawURL)
+        let fakePrev = FakeRollPreviewer(resolvedFrontierChannel: .opticolorNC200)
+        roll.previewer = fakePrev
+        roll.resetUndoHistory()
+
+        let sigAuto = roll.currentPreviewSignature()
+        #expect(roll.frontierSettings.filmChannel == .auto)
+        #expect(roll.resolvedFrontierChannel == .opticolorNC200)
+
+        // Switching filmChannel requires rebuilding FrontierRoll (invalidates previewer & clears resolved channel)
+        let optSettings = FrontierRollSettings(faceDetector: true, underOver: .normal, look: .standard, filmChannel: .opticolorNC200)
+        roll.setFrontierSettings(optSettings)
+        #expect(roll.frontierSettings == optSettings)
+        #expect(roll.previewer == nil) // invalidated for rebuild
+        #expect(roll.resolvedFrontierChannel == nil)
+        #expect(roll.currentPreviewSignature() != sigAuto)
+        #expect(roll.canUndoAdjust)
+
+        // Undo restores .auto and invalidates previewer again for rebuild
+        let secondPrev = FakeRollPreviewer(resolvedFrontierChannel: .opticolorNC200)
+        roll.previewer = secondPrev
+        #expect(roll.resolvedFrontierChannel == .opticolorNC200)
+        roll.undoAdjust()
+        #expect(roll.frontierSettings.filmChannel == .auto)
+        #expect(roll.previewer == nil)
+        #expect(roll.resolvedFrontierChannel == nil)
+        #expect(roll.currentPreviewSignature() == sigAuto)
+
+        // Redo restores .opticolorNC200 and invalidates previewer again
+        let thirdPrev = FakeRollPreviewer(resolvedFrontierChannel: .standard)
+        roll.previewer = thirdPrev
+        roll.redoAdjust()
+        #expect(roll.frontierSettings.filmChannel == .opticolorNC200)
+        #expect(roll.previewer == nil)
+
+        // Sidecar persistence round-trip for filmChannel
+        #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
+        let snap = SidecarStore().readSnapshot(for: rawURL)
+        let persisted = try #require(RollManager.loadPersistedEdits(from: snap))
+        #expect(persisted.frontierChannel == FrontierFilmChannel.opticolorNC200.rawValue)
+        #expect(persisted.resolvedFrontierSettings == optSettings)
+
+        // Changing dxFilmOverride while on Frontier + Auto updates signature and invalidates
+        // cached previewer cleanly without starting an eager keystroke rebuild storm.
+        let autoRoll = try makeMockRoll(paths: paths, film: .c41, engine: .frontier, frameCount: 1)
+        defer { _ = autoRoll.waitForRollJobs(timeout: 2.0) }
+        let dxPrev = FakeRollPreviewer(resolvedFrontierChannel: .standard)
+        autoRoll.previewer = dxPrev
+        let sigBeforeDx = autoRoll.currentPreviewSignature()
+        autoRoll.dxFilmOverride = "Kodak Ektar 100"
+        #expect(autoRoll.currentPreviewSignature() != sigBeforeDx)
+        #expect(autoRoll.previewer == nil)
+        #expect(autoRoll.resolvedFrontierChannel == nil)
+        #expect(!autoRoll.isBusy)
+
+        // Channel change during an in-flight preparingPreviews build cancels it and queues rebuild
+        let busyRoll = try makeMockRoll(paths: paths, film: .c41, engine: .frontier, frameCount: 1)
+        defer { _ = busyRoll.waitForRollJobs(timeout: 2.0) }
+        let cancelFlag = AtomicFlag(false)
+        busyRoll.prescanCancelFlag = cancelFlag
+        busyRoll.setActivityPhase(.preparingPreviews)
+        busyRoll.setFrontierSettings(FrontierRollSettings(filmChannel: .ektar100))
+        #expect(cancelFlag.value)
+        #expect(busyRoll.pendingPreviewerRebuild)
     }
 
     @Test("AdjustFieldOps and RollManager callers enforce Frontier saturation and Hyper-Tone clamping")

@@ -154,6 +154,7 @@ extension RollManager {
 
     func applyAdjustSnapshot(_ snap: AdjustUndoSnapshot) {
         let needsRebuild = (engine != snap.colorEngine)
+            || (snap.colorEngine == .frontier && film == .c41 && frontierSettings.requiresRollRebuild(comparedTo: snap.frontierSettings))
         let lutChanged = (printLut != snap.printLut)
         let frontierSettingsChanged = (frontierSettings != snap.frontierSettings)
 
@@ -172,14 +173,7 @@ extension RollManager {
         scheduleSidecarEditsSave()
 
         if needsRebuild {
-            previewer = nil
-            previewerSignature = nil
-            adjustImages = [:]
-            dirtyPreviewIndices.removeAll()
-            inFlightDirtyIndices.removeAll()
-            focusedPreviewRequest = nil
-            cancellationTokens.invalidatePreviews(includeOriginal: false)
-            ensurePreviewerReady()
+            invalidatePreviewer(rebuild: true)
         } else {
             if lutChanged {
                 previewer?.setPrintLut(printLut)
