@@ -26,6 +26,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
     public var autoGradeUseLabDirector: Bool
     public var autoGradePersonalTasteEnabled: Bool
     public var autoOrientOnAdjust: Bool
+    public var autoGradeFrontierProDITone: Bool
 
     public init(
         workDir: String = "",
@@ -47,7 +48,8 @@ public struct AppSettings: Codable, Equatable, Sendable {
         autoGradeUseVision: Bool = true,
         autoGradeUseLabDirector: Bool = true,
         autoGradePersonalTasteEnabled: Bool = true,
-        autoOrientOnAdjust: Bool = true
+        autoOrientOnAdjust: Bool = true,
+        autoGradeFrontierProDITone: Bool = true
     ) {
         self.workDir = workDir
         self.exportDir = exportDir
@@ -69,6 +71,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoGradeUseLabDirector = autoGradeUseLabDirector
         self.autoGradePersonalTasteEnabled = autoGradePersonalTasteEnabled
         self.autoOrientOnAdjust = autoOrientOnAdjust
+        self.autoGradeFrontierProDITone = autoGradeFrontierProDITone
     }
 
     public init(from decoder: Decoder) throws {
@@ -93,6 +96,7 @@ public struct AppSettings: Codable, Equatable, Sendable {
         self.autoGradeUseLabDirector = try c.decodeIfPresent(Bool.self, forKey: .autoGradeUseLabDirector) ?? true
         self.autoGradePersonalTasteEnabled = try c.decodeIfPresent(Bool.self, forKey: .autoGradePersonalTasteEnabled) ?? true
         self.autoOrientOnAdjust = try c.decodeIfPresent(Bool.self, forKey: .autoOrientOnAdjust) ?? true
+        self.autoGradeFrontierProDITone = try c.decodeIfPresent(Bool.self, forKey: .autoGradeFrontierProDITone) ?? true
     }
 
     public var resolvedAutoGradeMoodMode: AutoGrade.MoodMode {

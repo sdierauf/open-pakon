@@ -147,6 +147,7 @@ public final class AutoGradeStore {
     public var useLabDirector: Bool = true
     public var personalTasteEnabled: Bool = true
     public var autoOrientOnAdjust: Bool = true
+    public var frontierProDITone: Bool = true
     @ObservationIgnored public var pendingAutoOrientOnAdjust: Bool = false
 
     public var diagnoses: [Int: AutoGrade.AutoGradeDiagnosis] = [:]
@@ -191,6 +192,7 @@ public final class AutoGradeStore {
         self.useLabDirector = settings.autoGradeUseLabDirector
         self.personalTasteEnabled = settings.autoGradePersonalTasteEnabled
         self.autoOrientOnAdjust = settings.autoOrientOnAdjust
+        self.frontierProDITone = settings.autoGradeFrontierProDITone
         self.learnedTasteSummary = tasteStore.summary()
     }
 

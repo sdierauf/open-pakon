@@ -414,25 +414,19 @@ struct AdjustInspectorSidebarView: View {
                     }
                     .padding(.top, 2)
 
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text("UNDER / OVER")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundColor(palette.muted)
+                    frontierExposureControl(
+                        title: "UNDEREXPOSURE",
+                        keyPath: \.underExposure,
+                        accessibilityLabel: "Underexposure Recovery",
+                        helpText: "Fuji Frontier underexposure shadow/thin-negative recovery strength"
+                    )
 
-                        BrutalSegmentedControl(
-                            options: FrontierUnderOverLevel.allCases.map { ($0, $0.displayName) },
-                            selection: Binding(
-                                get: { roll.frontierSettings.underOver },
-                                set: { newLevel in
-                                    var next = roll.frontierSettings
-                                    next.underOver = newLevel
-                                    roll.setFrontierSettings(next)
-                                    onFocusCanvas()
-                                }
-                            ),
-                            compact: true
-                        )
-                    }
+                    frontierExposureControl(
+                        title: "OVEREXPOSURE",
+                        keyPath: \.overExposure,
+                        accessibilityLabel: "Overexposure Recovery",
+                        helpText: "Fuji Frontier overexposure highlight/dense-negative recovery strength"
+                    )
                 }
 
                 if roll.film != .slide && inspectorProfile.showsPrintLutControl {
@@ -467,6 +461,35 @@ struct AdjustInspectorSidebarView: View {
         .foregroundColor(palette.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
         .brutalChrome(borderWidth: 2.5)
+    }
+
+    private func frontierExposureControl(
+        title: String,
+        keyPath: WritableKeyPath<FrontierRollSettings, FrontierUnderOverLevel>,
+        accessibilityLabel: String,
+        helpText: String
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(title)
+                .font(.system(size: 10, weight: .bold, design: .monospaced))
+                .foregroundColor(palette.muted)
+
+            BrutalSegmentedControl(
+                options: FrontierUnderOverLevel.allCases.map { ($0, $0.displayName) },
+                selection: Binding(
+                    get: { roll.frontierSettings[keyPath: keyPath] },
+                    set: { newLevel in
+                        var next = roll.frontierSettings
+                        next[keyPath: keyPath] = newLevel
+                        roll.setFrontierSettings(next)
+                        onFocusCanvas()
+                    }
+                ),
+                compact: true
+            )
+            .accessibilityLabel(accessibilityLabel)
+            .help(helpText)
+        }
     }
 
     func orientButton(

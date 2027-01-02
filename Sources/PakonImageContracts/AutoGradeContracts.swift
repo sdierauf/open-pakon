@@ -376,6 +376,9 @@ extension AutoGrade {
         public var shadowRedOffset: Double
         public var shadowGreenOffset: Double
         public var shadowBlueOffset: Double
+        public var frontierShadowSlopeOffset: Double
+        public var frontierMidtoneSlopeOffset: Double
+        public var frontierHighlightSlopeOffset: Double
 
         public static let zero = TasteBias()
 
@@ -395,7 +398,10 @@ extension AutoGrade {
             highlightBlueOffset: Double = 0,
             shadowRedOffset: Double = 0,
             shadowGreenOffset: Double = 0,
-            shadowBlueOffset: Double = 0
+            shadowBlueOffset: Double = 0,
+            frontierShadowSlopeOffset: Double = 0,
+            frontierMidtoneSlopeOffset: Double = 0,
+            frontierHighlightSlopeOffset: Double = 0
         ) {
             self.redOffset = redOffset
             self.greenOffset = greenOffset
@@ -413,6 +419,9 @@ extension AutoGrade {
             self.shadowRedOffset = shadowRedOffset
             self.shadowGreenOffset = shadowGreenOffset
             self.shadowBlueOffset = shadowBlueOffset
+            self.frontierShadowSlopeOffset = frontierShadowSlopeOffset
+            self.frontierMidtoneSlopeOffset = frontierMidtoneSlopeOffset
+            self.frontierHighlightSlopeOffset = frontierHighlightSlopeOffset
         }
 
         public init(from decoder: Decoder) throws {
@@ -433,6 +442,9 @@ extension AutoGrade {
             self.shadowRedOffset = try c.decodeIfPresent(Double.self, forKey: .shadowRedOffset) ?? 0
             self.shadowGreenOffset = try c.decodeIfPresent(Double.self, forKey: .shadowGreenOffset) ?? 0
             self.shadowBlueOffset = try c.decodeIfPresent(Double.self, forKey: .shadowBlueOffset) ?? 0
+            self.frontierShadowSlopeOffset = try c.decodeIfPresent(Double.self, forKey: .frontierShadowSlopeOffset) ?? 0
+            self.frontierMidtoneSlopeOffset = try c.decodeIfPresent(Double.self, forKey: .frontierMidtoneSlopeOffset) ?? 0
+            self.frontierHighlightSlopeOffset = try c.decodeIfPresent(Double.self, forKey: .frontierHighlightSlopeOffset) ?? 0
         }
     }
 
@@ -449,6 +461,8 @@ extension AutoGrade {
         public var filmPhysics: FilmPhysicsInput?
         public var tasteBias: TasteBias?
         public var anchorFrameIndices: [Int]
+        public var frontierProDITone: Bool
+        public var frontierLook: FrontierLook
 
         public init(
             isGrey: Bool = false,
@@ -460,7 +474,9 @@ extension AutoGrade {
             useSessionGraph: Bool = true,
             filmPhysics: FilmPhysicsInput? = nil,
             tasteBias: TasteBias? = nil,
-            anchorFrameIndices: [Int] = []
+            anchorFrameIndices: [Int] = [],
+            frontierProDITone: Bool = true,
+            frontierLook: FrontierLook = .standard
         ) {
             self.isGrey = isGrey
             self.isSlide = isSlide
@@ -472,6 +488,24 @@ extension AutoGrade {
             self.filmPhysics = filmPhysics
             self.tasteBias = tasteBias
             self.anchorFrameIndices = anchorFrameIndices
+            self.frontierProDITone = frontierProDITone
+            self.frontierLook = frontierLook
+        }
+
+        public init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            self.isGrey = try c.decodeIfPresent(Bool.self, forKey: .isGrey) ?? false
+            self.isSlide = try c.decodeIfPresent(Bool.self, forKey: .isSlide) ?? false
+            self.moodMode = try c.decodeIfPresent(MoodMode.self, forKey: .moodMode) ?? .natural
+            self.bwGrade = try c.decodeIfPresent(BWGrade.self, forKey: .bwGrade) ?? .classic25
+            self.scope = try c.decodeIfPresent(AutoGradeScope.self, forKey: .scope) ?? .all
+            self.useClosedLoop = try c.decodeIfPresent(Bool.self, forKey: .useClosedLoop) ?? true
+            self.useSessionGraph = try c.decodeIfPresent(Bool.self, forKey: .useSessionGraph) ?? true
+            self.filmPhysics = try c.decodeIfPresent(FilmPhysicsInput.self, forKey: .filmPhysics)
+            self.tasteBias = try c.decodeIfPresent(TasteBias.self, forKey: .tasteBias)
+            self.anchorFrameIndices = try c.decodeIfPresent([Int].self, forKey: .anchorFrameIndices) ?? []
+            self.frontierProDITone = try c.decodeIfPresent(Bool.self, forKey: .frontierProDITone) ?? true
+            self.frontierLook = try c.decodeIfPresent(FrontierLook.self, forKey: .frontierLook) ?? .standard
         }
     }
 

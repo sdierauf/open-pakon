@@ -235,7 +235,10 @@ struct FrontierUITests {
         )
         #expect(inspectorSrc.contains("ROLL SETTINGS"))
         #expect(inspectorSrc.contains("FACE DETECTOR"))
-        #expect(inspectorSrc.contains("UNDER / OVER"))
+        #expect(inspectorSrc.contains("UNDEREXPOSURE"))
+        #expect(inspectorSrc.contains("OVEREXPOSURE"))
+        #expect(inspectorSrc.contains("keyPath: \\.underExposure"))
+        #expect(inspectorSrc.contains("keyPath: \\.overExposure"))
         #expect(inspectorSrc.contains("FrontierUnderOverLevel.allCases"))
         #expect(inspectorSrc.contains("roll.setFrontierSettings"))
         #expect(inspectorSrc.contains("if Int(scaleToInternal) == 2 && primaryInternal % 2 != 0"))
@@ -250,6 +253,16 @@ struct FrontierUITests {
         #expect(inspectorSrc.contains("if isMixed {\n                    Text(\"Mixed\")"))
         #expect(inspectorSrc.contains("BrutalDropdownMenu"))
         #expect(inspectorSrc.contains("roll.switchColorEngine(to: kind)"))
+
+        // Verify AutoGradeControlsView exposes Frontier Pro-DI Tone Shaping toggle in the 3-dots menu
+        let autoGradeCtrlSrc = try String(
+            contentsOf: TestFixtures.repoRoot.appendingPathComponent("Sources/PakonUIAdjust/AutoGradeControlsView.swift"),
+            encoding: .utf8
+        )
+        #expect(autoGradeCtrlSrc.contains("Pro-DI Tone Shaping"))
+        #expect(autoGradeCtrlSrc.contains("Pro-DI Tone Off"))
+        #expect(autoGradeCtrlSrc.contains("showsFrontierRollSettings"))
+        #expect(!autoGradeCtrlSrc.contains("roll.engine == .frontier"))
     }
 
     @Test("AdjustShortcut saturation clamping, Tab colorZone cycling, and activeLoupeKey on Frontier")
@@ -304,7 +317,11 @@ struct FrontierUITests {
         ))
         #expect(baseKey != LoupeRenderKey(
             frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
-            frontierSettings: FrontierRollSettings(underOver: .strong), adjust: Adjust(), orient: Orient()
+            frontierSettings: FrontierRollSettings(underExposure: .strong, overExposure: .normal), adjust: Adjust(), orient: Orient()
+        ))
+        #expect(baseKey != LoupeRenderKey(
+            frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
+            frontierSettings: FrontierRollSettings(underExposure: .normal, overExposure: .off), adjust: Adjust(), orient: Orient()
         ))
         #expect(baseKey != LoupeRenderKey(
             frameIndex: 0, effectiveICE: false, engine: .frontier, printLut: .modern,
@@ -350,9 +367,12 @@ struct FrontierUITests {
         roll.applyEditToSelection { $0.adjust.frontierMidtoneSlope = 20 }
         let sig2b = roll.currentExportSignature()
         #expect(sig2b != sig2)
-        roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underOver: .strong, look: .portrait))
+        roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underExposure: .weak, overExposure: .strong, look: .portrait))
         let sig3 = roll.currentExportSignature()
         #expect(sig3 != sig2b)
+        roll.setFrontierSettings(FrontierRollSettings(faceDetector: false, underExposure: .strong, overExposure: .strong, look: .portrait))
+        let sig4 = roll.currentExportSignature()
+        #expect(sig4 != sig3)
 
         if case .uniform(let hiVal) = roll.selectionFieldState(for: .frontierHighlights) {
             #expect(hiVal == 3)

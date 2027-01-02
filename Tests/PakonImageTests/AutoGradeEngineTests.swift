@@ -171,6 +171,231 @@ struct AutoGradeEngineTests {
         #expect(!AutoGradeEngines.directiveHasAnyDelta(sanitized))
     }
 
+    @Test("FrontierAutoGradeEngine Pro-DI tone scopes, look headroom bounds, TasteBias, and relative anchor propagation")
+    func frontierProDIToneScopesLookHeadroomAndTaste() {
+        let onEngine = FrontierAutoGradeEngine(proDITone: true, look: .standard)
+        let offEngine = FrontierAutoGradeEngine(proDITone: false, look: .standard)
+        #expect(onEngine.supportsFrontierProDITone)
+        #expect(!offEngine.supportsFrontierProDITone)
+        #expect(offEngine.frontierShadowSlopeRange == 0...0)
+        #expect(offEngine.frontierMidtoneSlopeRange == 0...0)
+        #expect(offEngine.frontierHighlightSlopeRange == 0...0)
+
+        let slopedGrade = AutoGrade.Result(
+            red: -20, green: 5, blue: 15, brightness: 15, contrast: 10, saturation: 2,
+            highlightRed: -25, highlightGreen: 5, highlightBlue: 20,
+            shadowRed: 15, shadowGreen: -5, shadowBlue: -10,
+            frontierShadowSlope: 20, frontierMidtoneSlope: 15, frontierHighlightSlope: -30
+        )
+
+        // 1. proDITone == true applies slopes on .all and .toneOnly while resetting manual Hyper-Tone to 0
+        var adjOn = Adjust(frontierHighlights: 20, frontierShadows: -15)
+        onEngine.apply(grade: slopedGrade, scope: .all, to: &adjOn)
+        #expect(adjOn.frontierShadowSlope == 20 && adjOn.frontierMidtoneSlope == 15 && adjOn.frontierHighlightSlope == -30)
+        #expect(adjOn.frontierHighlights == 0 && adjOn.frontierShadows == 0)
+
+        adjOn.frontierHighlights = 18; adjOn.frontierShadows = -12
+        onEngine.apply(
+            grade: AutoGrade.Result(brightness: 25, contrast: 5, frontierShadowSlope: 10, frontierMidtoneSlope: -5, frontierHighlightSlope: -20),
+            scope: .toneOnly,
+            to: &adjOn
+        )
+        #expect(adjOn.frontierShadowSlope == 10 && adjOn.frontierMidtoneSlope == -5 && adjOn.frontierHighlightSlope == -20)
+        #expect(adjOn.frontierHighlights == 0 && adjOn.frontierShadows == 0)
+        #expect(adjOn.highlightRed == -25 && adjOn.red == -20)
+
+        // 2. .colorOnly, .crossoverOnly, and .wbOnly preserve existing Pro-DI slopes and manual Hyper-Tone
+        adjOn.frontierHighlights = 12; adjOn.frontierShadows = -8
+        for preserveScope in [AutoGrade.AutoGradeScope.colorOnly, .crossoverOnly, .wbOnly] {
+            onEngine.apply(grade: AutoGrade.Result(red: 10, green: -5, blue: -5, highlightRed: 15, highlightBlue: -15), scope: preserveScope, to: &adjOn)
+            #expect(adjOn.frontierShadowSlope == 10 && adjOn.frontierMidtoneSlope == -5 && adjOn.frontierHighlightSlope == -20)
+            #expect(adjOn.frontierHighlights == 12 && adjOn.frontierShadows == -8)
+        }
+
+        // 3. proDITone == false resets slopes to 0 on .all/.toneOnly even if grade contains non-zero slopes,
+        //    and preserves existing slopes on .colorOnly/.crossoverOnly/.wbOnly
+        var adjOff = Adjust(frontierHighlights: 10, frontierShadows: -10, frontierShadowSlope: 25, frontierMidtoneSlope: 15, frontierHighlightSlope: -25)
+        for preserveScope in [AutoGrade.AutoGradeScope.colorOnly, .crossoverOnly, .wbOnly] {
+            offEngine.apply(grade: slopedGrade, scope: preserveScope, to: &adjOff)
+            #expect(adjOff.frontierShadowSlope == 25 && adjOff.frontierMidtoneSlope == 15 && adjOff.frontierHighlightSlope == -25)
+        }
+        offEngine.apply(grade: slopedGrade, scope: .toneOnly, to: &adjOff)
+        #expect(adjOff.frontierShadowSlope == 0 && adjOff.frontierMidtoneSlope == 0 && adjOff.frontierHighlightSlope == 0)
+        #expect(adjOff.frontierHighlights == 0 && adjOff.frontierShadows == 0)
+
+        // 4. FrontierLook headroom clamping prevents double-stacking across all looks
+        let shEnv: ClosedRange<Int32> = -45...60
+        let midEnv: ClosedRange<Int32> = -35...40
+        let hiEnv: ClosedRange<Int32> = -60...35
+        for look in FrontierLook.allCases {
+            let eng = FrontierAutoGradeEngine(proDITone: true, look: look)
+            let bakedS = Int32((look.proDISlopes.shadow * 10.0).rounded())
+            let bakedM = Int32((look.proDISlopes.midtone * 10.0).rounded())
+            let bakedH = Int32((look.proDISlopes.highlight * 10.0).rounded())
+            #expect(eng.frontierShadowSlopeRange.contains(0))
+            #expect(eng.frontierMidtoneSlopeRange.contains(0))
+            #expect(eng.frontierHighlightSlopeRange.contains(0))
+            #expect(shEnv.contains(bakedS + eng.frontierShadowSlopeRange.lowerBound) && shEnv.contains(bakedS + eng.frontierShadowSlopeRange.upperBound))
+            #expect(midEnv.contains(bakedM + eng.frontierMidtoneSlopeRange.lowerBound) && midEnv.contains(bakedM + eng.frontierMidtoneSlopeRange.upperBound))
+            #expect(hiEnv.contains(bakedH + eng.frontierHighlightSlopeRange.lowerBound) && hiEnv.contains(bakedH + eng.frontierHighlightSlopeRange.upperBound))
+        }
+        let hardEng = FrontierAutoGradeEngine(proDITone: true, look: .hard)
+        let stdEng = FrontierAutoGradeEngine(proDITone: true, look: .standard)
+        #expect(hardEng.frontierShadowSlopeRange.upperBound < stdEng.frontierShadowSlopeRange.upperBound)
+        #expect(hardEng.frontierMidtoneSlopeRange.upperBound < stdEng.frontierMidtoneSlopeRange.upperBound)
+        #expect(hardEng.frontierHighlightSlopeRange.upperBound < stdEng.frontierHighlightSlopeRange.upperBound)
+
+        // 5. Relative anchor propagation on Pro-DI slopes when base is present vs direct copy when nil
+        let anchor = Adjust(frontierHighlights: 14, frontierShadows: -8, frontierShadowSlope: 30, frontierMidtoneSlope: 15, frontierHighlightSlope: -25)
+        let baseRes = AutoGrade.Result(frontierShadowSlope: 10, frontierMidtoneSlope: 5, frontierHighlightSlope: -10)
+        var target = Adjust(frontierShadowSlope: 5, frontierMidtoneSlope: 0, frontierHighlightSlope: -15)
+        onEngine.propagateAnchor(from: anchor, relativeTo: baseRes, to: &target)
+        #expect(target.frontierShadowSlope == 25) // 5 + (30 - 10)
+        #expect(target.frontierMidtoneSlope == 10) // 0 + (15 - 5)
+        #expect(target.frontierHighlightSlope == -30) // -15 + (-25 - (-10))
+        #expect(target.frontierHighlights == 14 && target.frontierShadows == -8)
+
+        var targetNoBase = Adjust(frontierShadowSlope: 5, frontierMidtoneSlope: 0, frontierHighlightSlope: -15)
+        onEngine.propagateAnchor(from: anchor, relativeTo: nil, to: &targetNoBase)
+        #expect(targetNoBase.frontierShadowSlope == 30 && targetNoBase.frontierMidtoneSlope == 15 && targetNoBase.frontierHighlightSlope == -25)
+
+        // 6. Closed-loop solver engages Pro-DI slopes on lifted-black / harsh-highlight frames when enabled,
+        //    and leaves all three strictly 0 when disabled
+        let w = 64, h = 64
+        var backlitImg = ImageU8(rows: h, cols: w, channels: 3)
+        for y in 0..<h {
+            for x in 0..<w {
+                let v: UInt8
+                if y < h / 3 {
+                    v = 248 // harsh bright sky
+                } else if y < (2 * h) / 3 {
+                    v = 115 // midtones
+                } else {
+                    v = 28 // lifted milky blacks
+                }
+                let off = (y * w + x) * 3
+                backlitImg.data[off] = v; backlitImg.data[off + 1] = v; backlitImg.data[off + 2] = v
+            }
+        }
+        let input = [AutoGrade.FrameInputV2(index: 0, stats: AutoGrade.analyze(image: backlitImg), image: backlitImg)]
+        let physics = AutoGrade.FilmPhysicsInput(engineKind: .frontier)
+        let solvedOn = onEngine.solveRoll(
+            frames: input,
+            options: AutoGrade.SolveOptions(filmPhysics: physics, frontierProDITone: true, frontierLook: .standard)
+        )
+        let solvedOff = offEngine.solveRoll(
+            frames: input,
+            options: AutoGrade.SolveOptions(filmPhysics: physics, frontierProDITone: false, frontierLook: .standard)
+        )
+        let resOn = solvedOn.results[0]!.result
+        let resOff = solvedOff.results[0]!.result
+        #expect(resOff.frontierShadowSlope == 0 && resOff.frontierMidtoneSlope == 0 && resOff.frontierHighlightSlope == 0)
+        #expect(resOn.frontierShadowSlope != 0 || resOn.frontierMidtoneSlope != 0 || resOn.frontierHighlightSlope != 0)
+        #expect(resOn.frontierHighlightSlope <= 0, "Expected highlight recovery (<= 0) on harsh backlit frame, got \(resOn.frontierHighlightSlope)")
+        #expect(onEngine.frontierShadowSlopeRange.contains(resOn.frontierShadowSlope))
+        #expect(onEngine.frontierMidtoneSlopeRange.contains(resOn.frontierMidtoneSlope))
+        #expect(onEngine.frontierHighlightSlopeRange.contains(resOn.frontierHighlightSlope))
+
+        // 7. TasteBias slope offsets apply in open-loop only when proDITone == true and scope is .all/.toneOnly
+        let bias = AutoGrade.TasteBias(frontierShadowSlopeOffset: 15, frontierMidtoneSlopeOffset: 10, frontierHighlightSlopeOffset: -15)
+        let biasOnAll = ClosedLoopSolver.applyTasteBiasAndClamp(
+            AutoGrade.Result(), bias: bias, scope: .all, isGrey: false, globalOnly: true, allowCrossover: true, allowFrontierProDITone: true
+        )
+        #expect(biasOnAll.frontierShadowSlope == 15 && biasOnAll.frontierMidtoneSlope == 10 && biasOnAll.frontierHighlightSlope == -15)
+        let biasOffAll = ClosedLoopSolver.applyTasteBiasAndClamp(
+            AutoGrade.Result(), bias: bias, scope: .all, isGrey: false, globalOnly: true, allowCrossover: true, allowFrontierProDITone: false
+        )
+        #expect(biasOffAll.frontierShadowSlope == 0 && biasOffAll.frontierMidtoneSlope == 0 && biasOffAll.frontierHighlightSlope == 0)
+        let biasOnColor = ClosedLoopSolver.applyTasteBiasAndClamp(
+            AutoGrade.Result(), bias: bias, scope: .colorOnly, isGrey: false, globalOnly: true, allowCrossover: true, allowFrontierProDITone: true
+        )
+        #expect(biasOnColor.frontierShadowSlope == 0 && biasOnColor.frontierMidtoneSlope == 0 && biasOnColor.frontierHighlightSlope == 0)
+
+        // 8. Concrete FrontierAutoGradeEngine.solveRoll honors self.proDITone and self.look even with default SolveOptions
+        let offDirect = offEngine.solveRoll(frames: input, options: AutoGrade.SolveOptions())
+        let offDirectRes = offDirect.results[0]!.result
+        #expect(offDirectRes.frontierShadowSlope == 0 && offDirectRes.frontierMidtoneSlope == 0 && offDirectRes.frontierHighlightSlope == 0)
+
+        // 9. Open-loop and direct ClosedLoopSolver.solve respect FrontierLook headroom and survive NaN/Inf/huge TasteBias
+        let extremeBias = AutoGrade.TasteBias(
+            frontierShadowSlopeOffset: 20, frontierMidtoneSlopeOffset: 20, frontierHighlightSlopeOffset: 20
+        )
+        let hardOpen = hardEng.solveRoll(
+            frames: input,
+            options: AutoGrade.SolveOptions(useClosedLoop: false, tasteBias: extremeBias)
+        )
+        let hardOpenRes = hardOpen.results[0]!.result
+        #expect(hardEng.frontierShadowSlopeRange.contains(hardOpenRes.frontierShadowSlope))
+        #expect(hardEng.frontierMidtoneSlopeRange.contains(hardOpenRes.frontierMidtoneSlope))
+        #expect(hardEng.frontierHighlightSlopeRange.contains(hardOpenRes.frontierHighlightSlope))
+
+        let nanInfBias = AutoGrade.TasteBias(
+            redOffset: .nan, greenOffset: .infinity, blueOffset: -.infinity,
+            brightnessOffset: .nan, contrastOffset: .infinity, saturationOffset: .infinity,
+            highlightRedOffset: .nan, highlightGreenOffset: 1e15, highlightBlueOffset: -.infinity,
+            frontierShadowSlopeOffset: .nan, frontierMidtoneSlopeOffset: .infinity, frontierHighlightSlopeOffset: 1e15
+        )
+        let safeRes = ClosedLoopSolver.applyTasteBiasAndClamp(
+            AutoGrade.Result(), bias: nanInfBias, scope: .all, isGrey: false, globalOnly: true, allowCrossover: true, allowFrontierProDITone: true
+        )
+        #expect(safeRes.frontierShadowSlope == 0 && safeRes.frontierMidtoneSlope == 0)
+        #expect(Adjust.frontierSlopeRange.contains(safeRes.frontierHighlightSlope))
+        #expect(Adjust.frontierSaturationRange.contains(safeRes.saturation))
+
+        // Full closed-loop solveRoll with NaN/Inf/huge TasteBias must not trap and stays within bounds
+        let safeSolve = hardEng.solveRoll(
+            frames: input,
+            options: AutoGrade.SolveOptions(tasteBias: nanInfBias)
+        )
+        let safeSolvedRes = safeSolve.results[0]!.result
+        #expect(hardEng.frontierShadowSlopeRange.contains(safeSolvedRes.frontierShadowSlope))
+        #expect(hardEng.frontierMidtoneSlopeRange.contains(safeSolvedRes.frontierMidtoneSlope))
+        #expect(hardEng.frontierHighlightSlopeRange.contains(safeSolvedRes.frontierHighlightSlope))
+
+        // Negative highlight slope must NOT erase pre-slope clipping when brightness blows out unclipped pixels
+        let brightSamples = [ClosedLoopSolver.SamplePixel(srgb: SIMD3(0.65, 0.65, 0.65), weight: 1, skinWeight: 0, skyWeight: 0)]
+        let clipTarget = ClosedLoopSolver.TargetSpec(
+            targetMidL: 0.55, targetWhiteL: 0.90, targetBlackL: 0.08, targetHighL: 0.85, targetShadowL: 0.30,
+            globalOnly: true, allowCrossover: true, rpdGain: 0.52, allowFrontierProDITone: true
+        )
+        let blownWithTinyHiSlope = ClosedLoopSolver.evaluate(
+            samples: brightSamples,
+            adjust: Adjust(brightness: 450, frontierHighlightSlope: -5),
+            target: clipTarget
+        )
+        let neutralEval = ClosedLoopSolver.evaluate(
+            samples: brightSamples,
+            adjust: Adjust(),
+            target: clipTarget
+        )
+        #expect(blownWithTinyHiSlope.toneError > neutralEval.toneError + 1.0, "Blown brightness with -0.5 highlight slope must still pay highlight clip penalty")
+
+        let hardDirectTarget = ClosedLoopSolver.TargetSpec(
+            globalOnly: true, allowCrossover: true,
+            allowFrontierProDITone: true,
+            frontierShadowSlopeRange: hardEng.frontierShadowSlopeRange,
+            frontierMidtoneSlopeRange: hardEng.frontierMidtoneSlopeRange,
+            frontierHighlightSlopeRange: hardEng.frontierHighlightSlopeRange
+        )
+        let hardDirectSol = ClosedLoopSolver.solve(
+            samples: ClosedLoopSolver.samplePixels(from: backlitImg),
+            initial: AutoGrade.Result(),
+            target: hardDirectTarget,
+            tasteBias: extremeBias
+        )
+        #expect(hardEng.frontierShadowSlopeRange.contains(hardDirectSol.result.frontierShadowSlope))
+        #expect(hardEng.frontierMidtoneSlopeRange.contains(hardDirectSol.result.frontierMidtoneSlope))
+        #expect(hardEng.frontierHighlightSlopeRange.contains(hardDirectSol.result.frontierHighlightSlope))
+
+        // 10. Anchor propagation with extreme Int32 values clamps overflow-free
+        var extremeTarget = Adjust(frontierShadowSlope: Int32.max, frontierMidtoneSlope: Int32.min)
+        let extremeAnchor = Adjust(frontierShadowSlope: Int32.max, frontierMidtoneSlope: Int32.min)
+        let extremeBase = AutoGrade.Result(frontierShadowSlope: Int32.min, frontierMidtoneSlope: Int32.max)
+        onEngine.propagateAnchor(from: extremeAnchor, relativeTo: extremeBase, to: &extremeTarget)
+        #expect(Adjust.frontierSlopeRange.contains(extremeTarget.frontierShadowSlope))
+        #expect(Adjust.frontierSlopeRange.contains(extremeTarget.frontierMidtoneSlope))
+    }
+
     @Test("projectHighlightCrossoverRGB and projectShadowCrossoverRGB handle NaN, Inf, extreme values, and Int32.max overflow-free")
     func crossoverProjectionEdgeCases() {
         let hiCases: [((Double, Double, Double), Int32)] = [

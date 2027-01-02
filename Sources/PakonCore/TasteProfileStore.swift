@@ -8,7 +8,7 @@ import PakonCoreBase
 /// Thread-safe JSON-backed Personal Lab Tech store persisted at `AppPaths.appSupportDir/taste_profile.json`.
 ///
 /// Learns per-stock and global user tweak priors via outlier-clipped exponential moving average (EMA)
-/// across all 16 Auto Grade controls, including `whites` and `blacks`.
+/// across all 19 Auto Grade controls, including `whites`, `blacks`, and Frontier Pro-DI slopes.
 public final class TasteProfileStore: Sendable {
     public struct TasteVector: Codable, Equatable, Sendable {
         public var red: Double
@@ -27,6 +27,9 @@ public final class TasteProfileStore: Sendable {
         public var shadowRed: Double
         public var shadowGreen: Double
         public var shadowBlue: Double
+        public var frontierShadowSlope: Double
+        public var frontierMidtoneSlope: Double
+        public var frontierHighlightSlope: Double
 
         public static let zero = TasteVector()
 
@@ -46,6 +49,7 @@ public final class TasteProfileStore: Sendable {
             case lights, darks, whites, blacks
             case highlightRed, highlightGreen, highlightBlue
             case shadowRed, shadowGreen, shadowBlue
+            case frontierShadowSlope, frontierMidtoneSlope, frontierHighlightSlope
         }
 
         static let axes: [TasteAxis] = [
@@ -65,6 +69,9 @@ public final class TasteProfileStore: Sendable {
             TasteAxis(vectorKeyPath: \.shadowRed, codingKey: .shadowRed, autoGradeKeyPath: \.shadowRed, adjustKeyPath: \.shadowRed, biasKeyPath: \.shadowRedOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
             TasteAxis(vectorKeyPath: \.shadowGreen, codingKey: .shadowGreen, autoGradeKeyPath: \.shadowGreen, adjustKeyPath: \.shadowGreen, biasKeyPath: \.shadowGreenOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
             TasteAxis(vectorKeyPath: \.shadowBlue, codingKey: .shadowBlue, autoGradeKeyPath: \.shadowBlue, adjustKeyPath: \.shadowBlue, biasKeyPath: \.shadowBlueOffset, feedbackLimit: FeedbackLimits.crossoverRGB, biasCap: BiasCaps.crossoverRGB),
+            TasteAxis(vectorKeyPath: \.frontierShadowSlope, codingKey: .frontierShadowSlope, autoGradeKeyPath: \.frontierShadowSlope, adjustKeyPath: \.frontierShadowSlope, biasKeyPath: \.frontierShadowSlopeOffset, feedbackLimit: FeedbackLimits.frontierSlope, biasCap: BiasCaps.frontierSlope),
+            TasteAxis(vectorKeyPath: \.frontierMidtoneSlope, codingKey: .frontierMidtoneSlope, autoGradeKeyPath: \.frontierMidtoneSlope, adjustKeyPath: \.frontierMidtoneSlope, biasKeyPath: \.frontierMidtoneSlopeOffset, feedbackLimit: FeedbackLimits.frontierSlope, biasCap: BiasCaps.frontierSlope),
+            TasteAxis(vectorKeyPath: \.frontierHighlightSlope, codingKey: .frontierHighlightSlope, autoGradeKeyPath: \.frontierHighlightSlope, adjustKeyPath: \.frontierHighlightSlope, biasKeyPath: \.frontierHighlightSlopeOffset, feedbackLimit: FeedbackLimits.frontierSlope, biasCap: BiasCaps.frontierSlope),
         ]
 
         public init(
@@ -83,7 +90,10 @@ public final class TasteProfileStore: Sendable {
             highlightBlue: Double = 0,
             shadowRed: Double = 0,
             shadowGreen: Double = 0,
-            shadowBlue: Double = 0
+            shadowBlue: Double = 0,
+            frontierShadowSlope: Double = 0,
+            frontierMidtoneSlope: Double = 0,
+            frontierHighlightSlope: Double = 0
         ) {
             self.red = red
             self.green = green
@@ -101,6 +111,9 @@ public final class TasteProfileStore: Sendable {
             self.shadowRed = shadowRed
             self.shadowGreen = shadowGreen
             self.shadowBlue = shadowBlue
+            self.frontierShadowSlope = frontierShadowSlope
+            self.frontierMidtoneSlope = frontierMidtoneSlope
+            self.frontierHighlightSlope = frontierHighlightSlope
         }
 
         public init(from decoder: Decoder) throws {
@@ -237,6 +250,7 @@ public final class TasteProfileStore: Sendable {
         static let saturation: Double = 2.0
         static let zoneTone: Double = 160.0
         static let crossoverRGB: Double = 120.0
+        static let frontierSlope: Double = 40.0
     }
 
     private enum BiasCaps {
@@ -246,6 +260,7 @@ public final class TasteProfileStore: Sendable {
         static let saturation: Double = 1.0
         static let zoneTone: Double = 60.0
         static let crossoverRGB: Double = 40.0
+        static let frontierSlope: Double = 20.0
     }
 
     private struct StoreState {
@@ -330,6 +345,15 @@ public final class TasteProfileStore: Sendable {
         state.withLock { st in
             st.document = loaded
             st.hasLoaded = true
+        }
+    }
+
+    /// Returns `true` iff `finalAdjust` differs from `autoGrade` on at least one learnable taste axis.
+    /// Guarantees exact parity with `TasteVector.axes` so tweaks to unlearned controls (e.g., manual
+    /// Hyper-Tone) never record zero-delta samples that decay real priors toward zero.
+    public static func hasLearnableDelta(autoGrade: AutoGrade.Result, finalAdjust: Adjust) -> Bool {
+        TasteVector.axes.contains { axis in
+            finalAdjust[keyPath: axis.adjustKeyPath] != autoGrade[keyPath: axis.autoGradeKeyPath]
         }
     }
 

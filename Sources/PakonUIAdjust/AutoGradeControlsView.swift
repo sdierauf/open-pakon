@@ -71,8 +71,37 @@ public struct AutoGradeControlsView: View {
         return selCount > 1 ? "Auto (\(selCount))" : "Auto"
     }
 
-    private var hasNonDefaultMode: Bool {
-        roll.film.isGrey && autoGrade.bwGrade != .classic25
+    private enum NonDefaultMode {
+        case bwGrade(BWGrade)
+        case frontierProDIToneOff
+
+        var chipLabel: String {
+            switch self {
+            case .bwGrade(let grade): return grade.displayName
+            case .frontierProDIToneOff: return "Pro-DI Tone Off"
+            }
+        }
+
+        var resetAccessibilityLabel: String {
+            switch self {
+            case .bwGrade: return "Reset B&W paper grade to default"
+            case .frontierProDIToneOff: return "Re-enable Frontier Pro-DI tone shaping"
+            }
+        }
+    }
+
+    private var isFrontierColorRoll: Bool {
+        roll.engine.inspectorProfile.showsFrontierRollSettings && roll.film == .c41
+    }
+
+    private var activeNonDefaultMode: NonDefaultMode? {
+        if roll.film.isGrey && autoGrade.bwGrade != .classic25 {
+            return .bwGrade(autoGrade.bwGrade)
+        }
+        if isFrontierColorRoll && !autoGrade.frontierProDITone {
+            return .frontierProDIToneOff
+        }
+        return nil
     }
 
     public var body: some View {
@@ -148,6 +177,22 @@ public struct AutoGradeControlsView: View {
                             }
                         }
 
+                        if isFrontierColorRoll {
+                            Divider()
+
+                            Button {
+                                roll.setAutoGradeSettings(frontierProDITone: !autoGrade.frontierProDITone)
+                                onFocusCanvas()
+                            } label: {
+                                HStack {
+                                    Text("Pro-DI Tone Shaping")
+                                    if autoGrade.frontierProDITone {
+                                        Image(systemName: "checkmark")
+                                    }
+                                }
+                            }
+                        }
+
                         Divider()
 
                         Button {
@@ -191,7 +236,7 @@ public struct AutoGradeControlsView: View {
                     )
                     .contentShape(Rectangle())
 
-                    if hasNonDefaultMode {
+                    if activeNonDefaultMode != nil {
                         Circle()
                             .fill(palette.accent)
                             .frame(width: 7, height: 7)
@@ -204,15 +249,15 @@ public struct AutoGradeControlsView: View {
                 .help("More Auto Grade tools (Lab Director, Auto-Orient, Anchor)")
             }
 
-            // Compact active-mode chip only when a non-default B&W Paper Grade is active
-            if hasNonDefaultMode {
+            // Compact active-mode chip when a non-default B&W Paper Grade or Frontier Pro-DI toggle is active
+            if let mode = activeNonDefaultMode {
                 HStack(spacing: 4) {
-                    Text(nonDefaultModeLabel)
+                    Text(mode.chipLabel)
                         .font(.system(size: 8.5, weight: .bold, design: .monospaced))
                         .foregroundColor(palette.accentInk)
                         .lineLimit(1)
                     Button {
-                        autoGrade.bwGrade = .classic25
+                        resetNonDefaultMode(mode)
                         onFocusCanvas()
                     } label: {
                         Image(systemName: "xmark")
@@ -222,8 +267,8 @@ public struct AutoGradeControlsView: View {
                             .contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
-                    .accessibilityLabel("Reset B&W paper grade to default")
-                    .help("Reset B&W paper grade back to default")
+                    .accessibilityLabel(mode.resetAccessibilityLabel)
+                    .help(mode.resetAccessibilityLabel)
                 }
                 .padding(.leading, 6)
                 .padding(.trailing, 2)
@@ -246,8 +291,12 @@ public struct AutoGradeControlsView: View {
         .transaction { $0.animation = nil }
     }
 
-    private var nonDefaultModeLabel: String {
-        guard roll.film.isGrey && autoGrade.bwGrade != .classic25 else { return "" }
-        return autoGrade.bwGrade.displayName
+    private func resetNonDefaultMode(_ mode: NonDefaultMode) {
+        switch mode {
+        case .bwGrade:
+            autoGrade.bwGrade = .classic25
+        case .frontierProDIToneOff:
+            roll.setAutoGradeSettings(frontierProDITone: true)
+        }
     }
 }

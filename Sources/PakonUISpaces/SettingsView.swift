@@ -620,6 +620,18 @@ public struct SettingsView: View {
                                     }
                                 )
                             )
+                            BrutalCheckbox(
+                                "Frontier Pro-DI Tone Shaping",
+                                subtitle: "tune shadow, midtone, and highlight gradation slopes during Frontier Auto Grade",
+                                isOn: Binding(
+                                    get: { app.settings.autoGradeFrontierProDITone },
+                                    set: { enabled in
+                                        app.settings.autoGradeFrontierProDITone = enabled
+                                        app.roll.setAutoGradeSettings(frontierProDITone: enabled, persist: false)
+                                        app.saveSettings()
+                                    }
+                                )
+                            )
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

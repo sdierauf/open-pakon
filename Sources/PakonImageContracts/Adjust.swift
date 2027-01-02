@@ -57,25 +57,59 @@ public enum FrontierLook: String, Codable, CaseIterable, Sendable, Hashable {
         case .lowKey: return "Deeper shadows, richer blacks, and restrained highlights."
         }
     }
+
+    /// Baked Fuji Pro-DI gradation slopes `(ps, pm, ph)` in Frontier slope units (`-10...10`,
+    /// where `1.0` corresponds to `10` internal `Adjust` units). Single source of truth shared
+    /// by `FrontierControls` rendering and `FrontierAutoGradeEngine` headroom clamping.
+    public var proDISlopes: (shadow: Double, midtone: Double, highlight: Double) {
+        switch self {
+        case .standard: return (0.0, 0.0, 0.0)
+        case .soft:     return (-2.0, -2.0, -2.5)
+        case .hard:     return (2.5, 2.5, 2.0)
+        case .portrait: return (-0.5, -1.5, -3.0)
+        case .vivid:    return (2.0, 2.0, 1.0)
+        case .highKey:  return (-2.0, -1.0, -2.5)
+        case .lowKey:   return (2.5, 1.5, -1.5)
+        }
+    }
 }
 
 public struct FrontierRollSettings: Codable, Equatable, Hashable, Sendable {
     public var faceDetector: Bool
-    public var underOver: FrontierUnderOverLevel
+    public var underExposure: FrontierUnderOverLevel
+    public var overExposure: FrontierUnderOverLevel
     public var look: FrontierLook
 
     public init(
         faceDetector: Bool = true,
-        underOver: FrontierUnderOverLevel = .normal,
+        underExposure: FrontierUnderOverLevel = .normal,
+        overExposure: FrontierUnderOverLevel = .normal,
         look: FrontierLook = .standard
     ) {
         self.faceDetector = faceDetector
-        self.underOver = underOver
+        self.underExposure = underExposure
+        self.overExposure = overExposure
         self.look = look
+    }
+
+    /// Convenience initializer applying one shared recovery level to both under- and over-exposure.
+    public init(
+        faceDetector: Bool = true,
+        underOver: FrontierUnderOverLevel,
+        look: FrontierLook = .standard
+    ) {
+        self.init(
+            faceDetector: faceDetector,
+            underExposure: underOver,
+            overExposure: underOver,
+            look: look
+        )
     }
 
     private enum CodingKeys: String, CodingKey {
         case faceDetector
+        case underExposure
+        case overExposure
         case underOver
         case look
     }
@@ -83,8 +117,18 @@ public struct FrontierRollSettings: Codable, Equatable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         self.faceDetector = (try? c.decodeIfPresent(Bool.self, forKey: .faceDetector)) ?? true
-        self.underOver = (try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .underOver)) ?? .normal
+        let legacy = try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .underOver)
+        self.underExposure = (try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .underExposure)) ?? legacy ?? .normal
+        self.overExposure = (try? c.decodeIfPresent(FrontierUnderOverLevel.self, forKey: .overExposure)) ?? legacy ?? .normal
         self.look = (try? c.decodeIfPresent(FrontierLook.self, forKey: .look)) ?? .standard
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(faceDetector, forKey: .faceDetector)
+        try c.encode(underExposure, forKey: .underExposure)
+        try c.encode(overExposure, forKey: .overExposure)
+        try c.encode(look, forKey: .look)
     }
 }
 

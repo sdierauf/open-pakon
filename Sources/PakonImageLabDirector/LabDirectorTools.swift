@@ -782,14 +782,30 @@ public enum LabDirectorTools {
     }
 
     public static func formatAdjustState(_ adjust: Adjust) -> String {
-        DirectorControlSpec.all.map { spec in
+        var parts = DirectorControlSpec.all.map { spec in
             let raw = adjust[keyPath: spec.adjustKeyPath]
             let rawStr = raw >= 0 ? "+\(raw)" : "\(raw)"
             guard spec.isStepScaled else { return "\(spec.badgeLabel)=\(rawStr)" }
             let ui = Double(raw) / 10.0
             let uiStr = ui >= 0 ? String(format: "+%.1f", ui) : String(format: "%.1f", ui)
             return "\(spec.badgeLabel)=\(uiStr) (raw \(rawStr))"
-        }.joined(separator: ", ")
+        }
+        if adjust.frontierShadowSlope != 0 || adjust.frontierMidtoneSlope != 0 || adjust.frontierHighlightSlope != 0 {
+            parts.append(String(
+                format: "PRODI(S=%+.1f,M=%+.1f,H=%+.1f)",
+                Double(adjust.frontierShadowSlope) / 10.0,
+                Double(adjust.frontierMidtoneSlope) / 10.0,
+                Double(adjust.frontierHighlightSlope) / 10.0
+            ))
+        }
+        if adjust.frontierHighlights != 0 || adjust.frontierShadows != 0 {
+            parts.append(String(
+                format: "HT(H=%+.1f,S=%+.1f)",
+                Double(adjust.frontierHighlights) / 2.0,
+                Double(adjust.frontierShadows) / 2.0
+            ))
+        }
+        return parts.joined(separator: ", ")
     }
 
     public static func formatAppliedDeltaBadges(_ directive: AutoGrade.DirectorRollDirective) -> [String] {

@@ -49,6 +49,11 @@ extension RollManager {
             ? tasteStore.tasteBias(for: stock.key)
             : .zero
 
+        let startEngine = engine
+        let startPrintLut = printLut
+        let startFrontierSettings = frontierSettings
+        let startFrontierProDITone = autoGrade.frontierProDITone
+
         let options = AutoGrade.SolveOptions(
             isGrey: isGrey,
             isSlide: isSlide,
@@ -64,19 +69,23 @@ extension RollManager {
                 isGrey: isGrey,
                 isSlide: isSlide,
                 isECN2: isECN2,
-                engineKind: engine,
-                printLut: printLut
+                engineKind: startEngine,
+                printLut: startPrintLut
             ),
             tasteBias: personalTasteEnabled ? tasteBias : nil,
-            anchorFrameIndices: activeAnchors
+            anchorFrameIndices: activeAnchors,
+            frontierProDITone: startFrontierProDITone,
+            frontierLook: startFrontierSettings.look
         )
 
         let sessionGen = rollSessionGen
-        let startEngine = engine
-        let startPrintLut = printLut
-        let startFrontierSettings = frontierSettings
-        let autoEngine = AutoGradeEngines.resolve(
-            isGrey: isGrey, isSlide: isSlide, engineKind: startEngine, printLut: startPrintLut
+        let autoEngine = resolveAutoGradeEngine(
+            isGrey: isGrey,
+            isSlide: isSlide,
+            engineKind: startEngine,
+            printLut: startPrintLut,
+            frontierProDITone: startFrontierProDITone,
+            frontierLook: startFrontierSettings.look
         )
         prev.setPrintLut(startPrintLut)
         prev.setFrontierSettings(startFrontierSettings)
@@ -284,7 +293,8 @@ extension RollManager {
                     guard self.previewer === prev,
                           self.engine == startEngine,
                           self.printLut == startPrintLut,
-                          self.frontierSettings == startFrontierSettings else { return }
+                          self.frontierSettings == startFrontierSettings,
+                          self.autoGrade.frontierProDITone == startFrontierProDITone else { return }
                     for item in items {
                         guard self.boxes.indices.contains(item.index),
                               self.boxes[item.index] == item.expectedBox else {
@@ -391,9 +401,7 @@ extension RollManager {
 
         let anchorAdj = frameEdits[index].adjust
         let baseAuto = autoGrade.lastResults[index]
-        let autoEngine = AutoGradeEngines.resolve(
-            isGrey: film.isGrey, isSlide: film == .slide, engineKind: engine, printLut: printLut
-        )
+        let autoEngine = resolveAutoGradeEngine()
 
         var edits = frameEdits
         var editsChanged = false
@@ -546,8 +554,12 @@ extension RollManager {
         let startEngine = engine
         let startPrintLut = printLut
         let startFrontierSettings = frontierSettings
-        let autoEngine = AutoGradeEngines.resolve(
-            isGrey: isGrey, isSlide: isSlide, engineKind: startEngine, printLut: startPrintLut
+        let autoEngine = resolveAutoGradeEngine(
+            isGrey: isGrey,
+            isSlide: isSlide,
+            engineKind: startEngine,
+            printLut: startPrintLut,
+            frontierLook: startFrontierSettings.look
         )
         let sessionGen = rollSessionGen
         let runtime = autoGrade.runtime
@@ -1312,14 +1324,23 @@ extension RollManager {
         useLabDirector: Bool? = nil,
         personalTasteEnabled: Bool? = nil,
         autoOrientOnAdjust: Bool? = nil,
+        frontierProDITone: Bool? = nil,
         persist: Bool = true
     ) {
+        let prevProDITone = autoGrade.frontierProDITone
         if let moodMode { autoGrade.moodMode = moodMode }
         if let bwGrade { autoGrade.bwGrade = bwGrade }
         if let useVision { autoGrade.useVision = useVision }
         if let useLabDirector { autoGrade.useLabDirector = useLabDirector }
         if let personalTasteEnabled { autoGrade.personalTasteEnabled = personalTasteEnabled }
         if let autoOrientOnAdjust { autoGrade.autoOrientOnAdjust = autoOrientOnAdjust }
+        if let frontierProDITone { autoGrade.frontierProDITone = frontierProDITone }
+
+        if autoGrade.frontierProDITone != prevProDITone && autoGrade.isAutoGrading && resolveAutoGradeEngine().supportsProDIToneOption {
+            _ = autoGrade.generation.next()
+            autoGrade.isAutoGrading = false
+            autoGrade.statusText = nil
+        }
 
         if persist {
             settingsController.update(persist: true) { s in
@@ -1329,6 +1350,7 @@ extension RollManager {
                 s.autoGradeUseLabDirector = autoGrade.useLabDirector
                 s.autoGradePersonalTasteEnabled = autoGrade.personalTasteEnabled
                 s.autoOrientOnAdjust = autoGrade.autoOrientOnAdjust
+                s.autoGradeFrontierProDITone = autoGrade.frontierProDITone
             }
         }
 
@@ -1812,9 +1834,7 @@ extension RollManager {
 
     private func applyLabDirectorDirective(_ rawDirective: AutoGrade.DirectorRollDirective, prompt: String) {
         let isGrey = film.isGrey
-        let autoEngine = AutoGradeEngines.resolve(
-            isGrey: isGrey, isSlide: film == .slide, engineKind: engine, printLut: printLut
-        )
+        let autoEngine = resolveAutoGradeEngine(isGrey: isGrey)
         let directive = autoEngine.sanitize(directive: rawDirective)
 
         if let bw = directive.suggestedBWGrade {
@@ -2012,23 +2032,7 @@ extension RollManager {
     }
 
     private nonisolated static func adjustDiffersFromAutoGrade(_ adj: Adjust, base: AutoGrade.Result) -> Bool {
-        adj.red != base.red
-            || adj.green != base.green
-            || adj.blue != base.blue
-            || adj.brightness != base.brightness
-            || adj.contrast != base.contrast
-            || adj.saturation != base.saturation
-            || adj.lights != base.lights
-            || adj.darks != base.darks
-            || adj.whites != base.whites
-            || adj.blacks != base.blacks
-            || adj.highlightRed != base.highlightRed
-            || adj.highlightGreen != base.highlightGreen
-            || adj.highlightBlue != base.highlightBlue
-            || adj.shadowRed != base.shadowRed
-            || adj.shadowGreen != base.shadowGreen
-            || adj.shadowBlue != base.shadowBlue
-            || adj.shadowToe != base.shadowToe
+        TasteProfileStore.hasLearnableDelta(autoGrade: base, finalAdjust: adj)
     }
 
     private nonisolated static func clamp500(_ v: Int32) -> Int32 {

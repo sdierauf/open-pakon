@@ -309,10 +309,10 @@ struct TasteProfileStoreTests {
         #expect(roll.frameEdits[1].orient.rotate == 90)
     }
 
-    @Test("TasteVector KeyPath descriptor table covers all 16 axes with exact clipping, EMA, blending, scaling, and bias caps")
+    @Test("TasteVector KeyPath descriptor table covers all 19 axes with exact clipping, EMA, blending, scaling, and bias caps")
     func tasteVectorKeyPathTableParity() throws {
         typealias TV = TasteProfileStore.TasteVector
-        #expect(TV.axes.count == 16)
+        #expect(TV.axes.count == 19)
 
         // Every axis clips independently in clippedDelta and toCappedTasteBias
         for axis in TV.axes {

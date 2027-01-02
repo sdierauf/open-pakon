@@ -32,9 +32,8 @@ package struct FrontierControls: Sendable, Equatable, Hashable {
     package var bs: [Double]
     package var bh: [Double]
     package var facesOn: Bool
-    package var uo: UInt8
-    package var uoUnder: UInt8?
-    package var uoOver: UInt8?
+    package var uoUnder: UInt8
+    package var uoOver: UInt8
 
     package init(
         ht: FrontierHtMode = .flags,
@@ -75,9 +74,8 @@ package struct FrontierControls: Sendable, Equatable, Hashable {
         self.bs = bs.count == 3 ? bs : [0.0, 0.0, 0.0]
         self.bh = bh.count == 3 ? bh : [0.0, 0.0, 0.0]
         self.facesOn = facesOn
-        self.uo = uo
-        self.uoUnder = uoUnder
-        self.uoOver = uoOver
+        self.uoUnder = min(uoUnder ?? uo, 3)
+        self.uoOver = min(uoOver ?? uo, 3)
     }
 
     private struct LookRecipe {
@@ -93,21 +91,18 @@ package struct FrontierControls: Sendable, Equatable, Hashable {
     }
 
     private static func recipe(for look: FrontierLook) -> LookRecipe {
+        let s = look.proDISlopes
         switch look {
-        case .standard:
-            return LookRecipe()
-        case .soft:
-            return LookRecipe(ps: -2.0, pm: -2.0, ph: -2.5)
-        case .hard:
-            return LookRecipe(ps: 2.5, pm: 2.5, ph: 2.0)
+        case .standard, .soft, .hard:
+            return LookRecipe(ps: s.shadow, pm: s.midtone, ph: s.highlight)
         case .portrait:
-            return LookRecipe(mhtH: -8, mhtS: -4, ps: -0.5, pm: -1.5, ph: -3.0, bh: [-0.8, 0.0, 0.6])
+            return LookRecipe(mhtH: -8, mhtS: -4, ps: s.shadow, pm: s.midtone, ph: s.highlight, bh: [-0.8, 0.0, 0.6])
         case .vivid:
-            return LookRecipe(satBoost: 0.28, ps: 2.0, pm: 2.0, ph: 1.0)
+            return LookRecipe(satBoost: 0.28, ps: s.shadow, pm: s.midtone, ph: s.highlight)
         case .highKey:
-            return LookRecipe(d: -0.55, mhtS: -16, ps: -2.0, pm: -1.0, ph: -2.5)
+            return LookRecipe(d: -0.55, mhtS: -16, ps: s.shadow, pm: s.midtone, ph: s.highlight)
         case .lowKey:
-            return LookRecipe(d: 0.55, mhtS: 16, ps: 2.5, pm: 1.5, ph: -1.5)
+            return LookRecipe(d: 0.55, mhtS: 16, ps: s.shadow, pm: s.midtone, ph: s.highlight)
         }
     }
 
@@ -178,13 +173,12 @@ package struct FrontierControls: Sendable, Equatable, Hashable {
             clampBh(look.bh[2] - Double(a.highlightBlue) / 20.0, ph: phVal),
         ]
         self.facesOn = settings.faceDetector
-        self.uo = settings.underOver.level
-        self.uoUnder = nil
-        self.uoOver = nil
+        self.uoUnder = min(settings.underExposure.level, 3)
+        self.uoOver = min(settings.overExposure.level, 3)
     }
 
     package func uoLevels() -> (UInt8, UInt8) {
-        (min(uoUnder ?? uo, 3), min(uoOver ?? uo, 3))
+        (min(uoUnder, 3), min(uoOver, 3))
     }
 }
 

@@ -94,14 +94,21 @@ extension AutoGrade {
     static func zeroSumQuantize(
         _ r: Double, _ g: Double, _ b: Double, limit: Int32 = 500, step: Int32 = 1
     ) -> (Int32, Int32, Int32) {
-        let s = Double(step), lim = Double(limit)
-        let raw = [min(max(r, -lim), lim), min(max(g, -lim), lim), min(max(b, -lim), lim)]
-        var ints = raw.map { min(max(Int32(($0 / s).rounded()) * step, -limit), limit) }
+        let safeStep = max(step, 1)
+        let safeLimit = max(limit, 0)
+        guard safeLimit > 0 else { return (0, 0, 0) }
+        let s = Double(safeStep), lim = Double(safeLimit)
+        func safeClamp(_ v: Double) -> Double {
+            guard v.isFinite else { return 0 }
+            return min(max(v, -lim), lim)
+        }
+        let raw = [safeClamp(r), safeClamp(g), safeClamp(b)]
+        var ints = raw.map { min(max(Int32(($0 / s).rounded()) * safeStep, -safeLimit), safeLimit) }
         var sum = ints[0] + ints[1] + ints[2]
         for _ in 0..<24 where sum != 0 {
-            let delta: Int32 = sum > 0 ? -step : step
+            let delta: Int32 = sum > 0 ? -safeStep : safeStep
             var bestIdx = -1, bestScore = -Double.infinity
-            for i in 0..<3 where ints[i] + delta >= -limit && ints[i] + delta <= limit {
+            for i in 0..<3 where ints[i] + delta >= -safeLimit && ints[i] + delta <= safeLimit {
                 let res = Double(ints[i]) - raw[i]
                 let score = delta < 0 ? res : -res
                 if score > bestScore { bestScore = score; bestIdx = i }
