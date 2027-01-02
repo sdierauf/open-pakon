@@ -446,19 +446,46 @@ struct FrontierPakonRollAndEngineTests {
     func engineFacesAndUoControls() throws {
         let def = FrontierControls(adjust: nil, settings: FrontierRollSettings())
         #expect(def.facesOn)
-        #expect(def.uo == 2 && def.uoUnder == nil && def.uoOver == nil)
+        #expect(def.uoUnder == 2 && def.uoOver == 2)
         #expect(def.uoLevels() == (2, 2))
 
         for (lvl, expected): (FrontierUnderOverLevel, UInt8) in [(.off, 0), (.weak, 1), (.normal, 2), (.strong, 3)] {
             let c = FrontierControls(adjust: nil, settings: FrontierRollSettings(faceDetector: false, underOver: lvl))
             #expect(!c.facesOn)
-            #expect(c.uo == expected)
+            #expect(c.uoUnder == expected && c.uoOver == expected)
             #expect(c.uoLevels() == (expected, expected))
+            #expect(c == FrontierControls(ht: .auto, facesOn: false, uo: expected))
         }
 
-        // Backwards-compatible FrontierRollSettings decoding defaults
+        // Independent under- and over-exposure levels map directly to (uoUnder, uoOver)
+        let split = FrontierControls(
+            adjust: nil,
+            settings: FrontierRollSettings(faceDetector: true, underExposure: .weak, overExposure: .strong)
+        )
+        #expect(split.uoUnder == 1 && split.uoOver == 3)
+        #expect(split.uoLevels() == (1, 3))
+
+        // Backwards-compatible FrontierRollSettings decoding defaults, legacy underOver migration, and partial coexistence
         let decoded = try JSONDecoder().decode(FrontierRollSettings.self, from: Data("{}".utf8))
-        #expect(decoded == FrontierRollSettings(faceDetector: true, underOver: .normal))
+        #expect(decoded == FrontierRollSettings(faceDetector: true, underExposure: .normal, overExposure: .normal))
+
+        let legacyDecoded = try JSONDecoder().decode(
+            FrontierRollSettings.self,
+            from: Data(#"{"faceDetector":false,"underOver":"strong","look":"vivid"}"#.utf8)
+        )
+        #expect(legacyDecoded == FrontierRollSettings(faceDetector: false, underExposure: .strong, overExposure: .strong, look: .vivid))
+
+        let partialDecoded = try JSONDecoder().decode(
+            FrontierRollSettings.self,
+            from: Data(#"{"underOver":"strong","underExposure":"weak"}"#.utf8)
+        )
+        #expect(partialDecoded == FrontierRollSettings(faceDetector: true, underExposure: .weak, overExposure: .strong, look: .standard))
+
+        let splitDecoded = try JSONDecoder().decode(
+            FrontierRollSettings.self,
+            from: Data(#"{"underExposure":"off","overExposure":"weak"}"#.utf8)
+        )
+        #expect(splitDecoded == FrontierRollSettings(faceDetector: true, underExposure: .off, overExposure: .weak, look: .standard))
     }
 
     @Test("engine: declared control ranges and Adjust defaults")
@@ -783,7 +810,8 @@ struct FrontierPakonRollAndEngineTests {
 
         // Reused preview roll: warm + preview frame 0 + releaseKept() + export subset [1, 3]
         let reusedRoll = try FrontierRoll(assets: assets, frames: frames, matrix: m)
-        reusedRoll.warm(under: c.uo, over: c.uo)
+        let cLevels = c.uoLevels()
+        reusedRoll.warm(under: cLevels.0, over: cLevels.1)
         _ = try reusedRoll.renderPreviewU8(frameIndex: 0, orientedPart: frames[0], partHash: 1, controls: c)
         reusedRoll.releaseKept()
         let sub1 = try reusedRoll.renderExport(frameIndex: 1, orientedPart: frames[1], controls: c, needU8: true, workers: 1)

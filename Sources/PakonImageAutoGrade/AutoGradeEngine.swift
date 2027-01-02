@@ -19,6 +19,7 @@ public protocol AutoGradeEngine: Sendable {
     var supportsShadowToe: Bool { get }
     var supportsZoneTone: Bool { get }
     var supportsCrossover: Bool { get }
+    var supportsProDIToneOption: Bool { get }
     var requiresNonEmptyDirectiveDelta: Bool { get }
 
     /// Solve a roll of frames using this engine's pipeline.
@@ -55,6 +56,7 @@ public extension AutoGradeEngine {
     var supportsShadowToe: Bool { false }
     var supportsZoneTone: Bool { true }
     var supportsCrossover: Bool { true }
+    var supportsProDIToneOption: Bool { false }
     var requiresNonEmptyDirectiveDelta: Bool { false }
 
     @inline(__always)
@@ -224,6 +226,11 @@ protocol ClosedLoopAutoGradePolicy: AutoGradeEngine {
     var whitesRange: ClosedRange<Int32> { get }
     var blacksRange: ClosedRange<Int32> { get }
     var defaultContrastRange: ClosedRange<Int32> { get }
+    var supportsFrontierProDITone: Bool { get }
+    var frontierShadowSlopeRange: ClosedRange<Int32> { get }
+    var frontierMidtoneSlopeRange: ClosedRange<Int32> { get }
+    var frontierHighlightSlopeRange: ClosedRange<Int32> { get }
+    var frontierProDISlopeGain: Float { get }
 
     func darksRange(hasFaces: Bool, darkFrac: Double, maxSafeShadowLift: Int32) -> ClosedRange<Int32>
     func maxShadowGreen(base: Int32) -> Int32
@@ -270,6 +277,31 @@ extension ClosedLoopAutoGradePolicy {
     var whitesRange: ClosedRange<Int32> { -100...55 }
     var blacksRange: ClosedRange<Int32> { -85...0 }
     var defaultContrastRange: ClosedRange<Int32> { -60...110 }
+    var supportsFrontierProDITone: Bool { false }
+    var frontierShadowSlopeRange: ClosedRange<Int32> { 0...0 }
+    var frontierMidtoneSlopeRange: ClosedRange<Int32> { 0...0 }
+    var frontierHighlightSlopeRange: ClosedRange<Int32> { 0...0 }
+    var frontierProDISlopeGain: Float { 1.0 }
+
+    public func solveRoll(
+        frames: [AutoGrade.FrameInputV2],
+        options: AutoGrade.SolveOptions
+    ) -> AutoGrade.SolveOutputV2 {
+        AutoGrade.solveV2(frames: frames, options: options, shadowOpennessOverride: nil, policyOverride: self)
+    }
+
+    func applyTasteBiasToFrontierSlopes(
+        _ tb: AutoGrade.TasteBias,
+        scope: AutoGrade.AutoGradeScope,
+        preferredShadow: inout Int32,
+        preferredMidtone: inout Int32,
+        preferredHighlight: inout Int32
+    ) {
+        guard supportsFrontierProDITone && !isGrey && (scope == .all || scope == .toneOnly) else { return }
+        preferredShadow = ClosedLoopSolver.clampToInt32(tb.frontierShadowSlopeOffset, in: frontierShadowSlopeRange)
+        preferredMidtone = ClosedLoopSolver.clampToInt32(tb.frontierMidtoneSlopeOffset, in: frontierMidtoneSlopeRange)
+        preferredHighlight = ClosedLoopSolver.clampToInt32(tb.frontierHighlightSlopeOffset, in: frontierHighlightSlopeRange)
+    }
 
     func darksRange(hasFaces: Bool, darkFrac: Double, maxSafeShadowLift: Int32) -> ClosedRange<Int32> {
         let darksUpper: Int32 = hasFaces ? 45 : (darkFrac >= 0.22 ? 20 : 30)
@@ -309,23 +341,26 @@ extension ClosedLoopAutoGradePolicy {
     ) {
         let rg = Double(rpdGain)
         let cg = Double(crossoverGain)
+        @inline(__always) func finite(_ v: Double) -> Double { v.isFinite ? v : 0 }
         if scope == .all || scope == .toneOnly {
-            midL = min(max(midL + Float(tb.brightnessOffset / (1200.0 / rg)), 0.22), 0.88)
+            midL = min(max(midL + Float(finite(tb.brightnessOffset) / (1200.0 / rg)), 0.22), 0.88)
             if supportsZoneTone {
-                hiL = min(max(hiL + Float(tb.lightsOffset / 1400.0), 0.62), 0.96)
-                shL = min(max(shL + Float(tb.darksOffset / 1400.0), 0.06), 0.55)
-                whtL = min(max(whtL + Float(tb.whitesOffset / 1600.0), 0.72), 0.98)
-                blkL = min(max(blkL + Float(tb.blacksOffset / 1600.0), 0.015), stats.darkFrac >= 0.22 ? max(blkL, 0.035) : 0.25)
+                hiL = min(max(hiL + Float(finite(tb.lightsOffset) / 1400.0), 0.62), 0.96)
+                shL = min(max(shL + Float(finite(tb.darksOffset) / 1400.0), 0.06), 0.55)
+                whtL = min(max(whtL + Float(finite(tb.whitesOffset) / 1600.0), 0.72), 0.98)
+                blkL = min(max(blkL + Float(finite(tb.blacksOffset) / 1600.0), 0.015), stats.darkFrac >= 0.22 ? max(blkL, 0.035) : 0.25)
             }
-            if tb.contrastOffset != 0 {
-                let shifted = min(max(Int32((Double(preferredContrast ?? 0) + tb.contrastOffset).rounded()), -180), 260)
+            let cOff = finite(tb.contrastOffset)
+            if cOff != 0 {
+                let shifted = ClosedLoopSolver.clampToInt32(Double(preferredContrast ?? 0) + cOff, in: -180...260, fallback: preferredContrast ?? 0)
                 preferredContrast = shifted
                 contrastRange = max(-180, min(contrastRange.lowerBound, shifted))...min(260, max(contrastRange.upperBound, shifted))
             }
         }
         func fold(_ r: Double, _ g: Double, _ b: Double, scale: Double, base: Double, into t: inout SIMD2<Float>) {
-            let m = (r + g + b) / 3.0
-            let v = SIMD3<Double>((r - m) / scale, (g - m) / scale, (b - m) / scale)
+            let fr = finite(r), fg = finite(g), fb = finite(b)
+            let m = (fr + fg + fb) / 3.0
+            let v = SIMD3<Double>((fr - m) / scale, (fg - m) / scale, (fb - m) / scale)
             if simd_length(v) > 1e-9 { t += AutoGrade.logCastToOklabShift(v, base: base) }
         }
         if !isGrey && (scope == .all || scope == .colorOnly || scope == .wbOnly) {
@@ -335,14 +370,15 @@ extension ClosedLoopAutoGradePolicy {
             fold(tb.highlightRedOffset, tb.highlightGreenOffset, tb.highlightBlueOffset, scale: 2100.0 / cg, base: 0.604, into: &targetHiAB)
             fold(tb.shadowRedOffset, tb.shadowGreenOffset, tb.shadowBlueOffset, scale: 1860.0 / cg, base: 0.0467, into: &targetShAB)
         }
-        if !isGrey && (scope == .all || scope == .colorOnly) && tb.saturationOffset != 0 {
+        let satOff = finite(tb.saturationOffset)
+        if !isGrey && (scope == .all || scope == .colorOnly) && satOff != 0 {
             let satLo = saturationRange.lowerBound
             let satHi = saturationRange.upperBound
-            let shifted = min(max(Int32((Double(prefSat) + tb.saturationOffset).rounded()), satLo), satHi)
+            let shifted = ClosedLoopSolver.clampToInt32(Double(prefSat) + satOff, in: satLo...satHi, fallback: prefSat)
             prefSat = shifted
             minSat = max(satLo, min(minSat, shifted))
-            maxSat = tb.saturationOffset < 0 ? max(satLo, min(maxSat, shifted)) : min(satHi, max(maxSat, shifted))
-            baseC85 = min(max(baseC85 + Float(tb.saturationOffset * 0.025), 0.02), 0.32)
+            maxSat = satOff < 0 ? max(satLo, min(maxSat, shifted)) : min(satHi, max(maxSat, shifted))
+            baseC85 = min(max(baseC85 + Float(satOff * 0.025), 0.02), 0.32)
         }
     }
 
@@ -362,6 +398,15 @@ extension ClosedLoopAutoGradePolicy {
                 limit: shadowCrossLimit,
                 maxGreen: maxShadowGreen(base: baseMaxShadowGreen)
             )
+        }
+        if supportsFrontierProDITone && !isGrey && (scope == .all || scope == .toneOnly) {
+            out.frontierShadowSlope = min(max(out.frontierShadowSlope, frontierShadowSlopeRange.lowerBound), frontierShadowSlopeRange.upperBound)
+            out.frontierMidtoneSlope = min(max(out.frontierMidtoneSlope, frontierMidtoneSlopeRange.lowerBound), frontierMidtoneSlopeRange.upperBound)
+            out.frontierHighlightSlope = min(max(out.frontierHighlightSlope, frontierHighlightSlopeRange.lowerBound), frontierHighlightSlopeRange.upperBound)
+        } else {
+            out.frontierShadowSlope = 0
+            out.frontierMidtoneSlope = 0
+            out.frontierHighlightSlope = 0
         }
         return out
     }
@@ -410,13 +455,21 @@ public struct PakonAutoGradeEngine: ClosedLoopAutoGradePolicy {
     }
 }
 
-/// Fuji Frontier (FDIA) C-41 Auto Grade engine with Pro-DI highlight/shadow crossover calibration.
+/// Fuji Frontier (FDIA) C-41 Auto Grade engine with Pro-DI highlight/shadow crossover calibration
+/// and optional Pro-DI Gradation slope shaping (`ps`, `pm`, `ph`, enabled by default).
 public struct FrontierAutoGradeEngine: ClosedLoopAutoGradePolicy {
-    public init() {}
+    public let proDITone: Bool
+    public let look: FrontierLook
+
+    public init(proDITone: Bool = true, look: FrontierLook = .standard) {
+        self.proDITone = proDITone
+        self.look = look
+    }
 
     public var saturationRange: ClosedRange<Int32> { Adjust.frontierSaturationRange }
     public var supportsZoneTone: Bool { false }
     public var supportsCrossover: Bool { true }
+    public var supportsProDIToneOption: Bool { true }
     public var supportsShadowToe: Bool { false }
     public var requiresNonEmptyDirectiveDelta: Bool { true }
 
@@ -428,6 +481,56 @@ public struct FrontierAutoGradeEngine: ClosedLoopAutoGradePolicy {
     public var globalOnlySolver: Bool { true }
     public var allowCrossoverOverride: Bool? { true }
     public var maxToneDeltaFromInitial: Int32 { 180 }
+
+    public var supportsFrontierProDITone: Bool { proDITone }
+    public var frontierProDISlopeGain: Float { 1.0 }
+
+    /// Computes a conservative solver range for one Pro-DI slope axis (internal units, 10 = 1.0 UI)
+    /// that respects the active `FrontierLook`'s baked slope without double-stacking or undoing it.
+    static func lookHeadroomRange(
+        base: ClosedRange<Int32>,
+        lookSlope: Double,
+        totalEnvelope: ClosedRange<Int32>
+    ) -> ClosedRange<Int32> {
+        let baked = Int32((lookSlope * 10.0).rounded())
+        var lo = max(base.lowerBound, totalEnvelope.lowerBound - baked)
+        var hi = min(base.upperBound, totalEnvelope.upperBound - baked)
+        // Restrain counter-look swings so Auto Grade refines rather than negates an intentional look.
+        if baked > 0 {
+            lo = max(lo, -max(10, 35 - baked))
+        } else if baked < 0 {
+            hi = min(hi, max(10, 35 + baked))
+        }
+        guard lo <= hi else { return 0...0 }
+        return min(lo, 0)...max(hi, 0)
+    }
+
+    public var frontierShadowSlopeRange: ClosedRange<Int32> {
+        guard proDITone else { return 0...0 }
+        return Self.lookHeadroomRange(
+            base: -35...55,
+            lookSlope: look.proDISlopes.shadow,
+            totalEnvelope: -45...60
+        )
+    }
+
+    public var frontierMidtoneSlopeRange: ClosedRange<Int32> {
+        guard proDITone else { return 0...0 }
+        return Self.lookHeadroomRange(
+            base: -25...30,
+            lookSlope: look.proDISlopes.midtone,
+            totalEnvelope: -35...40
+        )
+    }
+
+    public var frontierHighlightSlopeRange: ClosedRange<Int32> {
+        guard proDITone else { return 0...0 }
+        return Self.lookHeadroomRange(
+            base: -50...25,
+            lookSlope: look.proDISlopes.highlight,
+            totalEnvelope: -60...35
+        )
+    }
 
     public func maxShadowGreen(base: Int32) -> Int32 {
         min(shadowCrossLimit, Int32((Double(base) / Double(crossoverGain)).rounded()))
@@ -473,15 +576,26 @@ public struct FrontierAutoGradeEngine: ClosedLoopAutoGradePolicy {
         warm.darks = 0
         warm.whites = 0
         warm.blacks = 0
+        warm.frontierShadowSlope = 0
+        warm.frontierMidtoneSlope = 0
+        warm.frontierHighlightSlope = 0
         return warm
     }
 
     public func applyToneExtras(grade: AutoGrade.Result, to adjust: inout Adjust) {
+        // Leave Fuji's automatic Hyper-Tone (`ht = .auto`) undisturbed by manual Hyper-Tone offsets.
         adjust.frontierHighlights = 0
         adjust.frontierShadows = 0
-        adjust.frontierShadowSlope = 0
-        adjust.frontierMidtoneSlope = 0
-        adjust.frontierHighlightSlope = 0
+        if proDITone {
+            let slR = Adjust.frontierSlopeRange
+            adjust.frontierShadowSlope = min(max(grade.frontierShadowSlope, slR.lowerBound), slR.upperBound)
+            adjust.frontierMidtoneSlope = min(max(grade.frontierMidtoneSlope, slR.lowerBound), slR.upperBound)
+            adjust.frontierHighlightSlope = min(max(grade.frontierHighlightSlope, slR.lowerBound), slR.upperBound)
+        } else {
+            adjust.frontierShadowSlope = 0
+            adjust.frontierMidtoneSlope = 0
+            adjust.frontierHighlightSlope = 0
+        }
     }
 
     public func propagateAnchorToneExtras(
@@ -493,9 +607,19 @@ public struct FrontierAutoGradeEngine: ClosedLoopAutoGradePolicy {
         let slR = Adjust.frontierSlopeRange
         adjust.frontierHighlights = min(max(anchor.frontierHighlights, htR.lowerBound), htR.upperBound)
         adjust.frontierShadows = min(max(anchor.frontierShadows, htR.lowerBound), htR.upperBound)
-        adjust.frontierShadowSlope = min(max(anchor.frontierShadowSlope, slR.lowerBound), slR.upperBound)
-        adjust.frontierMidtoneSlope = min(max(anchor.frontierMidtoneSlope, slR.lowerBound), slR.upperBound)
-        adjust.frontierHighlightSlope = min(max(anchor.frontierHighlightSlope, slR.lowerBound), slR.upperBound)
+        if let base {
+            func relClamp(_ target: Int32, _ anchorVal: Int32, _ baseVal: Int32) -> Int32 {
+                let sum = Int64(target) + (Int64(anchorVal) - Int64(baseVal))
+                return Int32(min(max(sum, Int64(slR.lowerBound)), Int64(slR.upperBound)))
+            }
+            adjust.frontierShadowSlope = relClamp(adjust.frontierShadowSlope, anchor.frontierShadowSlope, base.frontierShadowSlope)
+            adjust.frontierMidtoneSlope = relClamp(adjust.frontierMidtoneSlope, anchor.frontierMidtoneSlope, base.frontierMidtoneSlope)
+            adjust.frontierHighlightSlope = relClamp(adjust.frontierHighlightSlope, anchor.frontierHighlightSlope, base.frontierHighlightSlope)
+        } else {
+            adjust.frontierShadowSlope = min(max(anchor.frontierShadowSlope, slR.lowerBound), slR.upperBound)
+            adjust.frontierMidtoneSlope = min(max(anchor.frontierMidtoneSlope, slR.lowerBound), slR.upperBound)
+            adjust.frontierHighlightSlope = min(max(anchor.frontierHighlightSlope, slR.lowerBound), slR.upperBound)
+        }
     }
 
     public func sanitize(_ adjust: inout Adjust) {
@@ -670,11 +794,15 @@ public enum AutoGradeEngines {
         isGrey: Bool,
         isSlide: Bool,
         engineKind: ColorEngineKind,
-        printLut: PrintLutKind = .kodak
+        printLut: PrintLutKind = .kodak,
+        frontierProDITone: Bool = true,
+        frontierLook: FrontierLook = .standard
     ) -> any AutoGradeEngine {
         if isGrey { return BWAutoGradeEngine() }
         if isSlide { return SlideAutoGradeEngine() }
-        if engineKind == .frontier { return FrontierAutoGradeEngine() }
+        if engineKind == .frontier {
+            return FrontierAutoGradeEngine(proDITone: frontierProDITone, look: frontierLook)
+        }
         return PakonAutoGradeEngine(engineKind: engineKind, printLut: printLut)
     }
 
@@ -683,11 +811,15 @@ public enum AutoGradeEngines {
         isGrey: Bool,
         isSlide: Bool,
         engineKind: ColorEngineKind,
-        printLut: PrintLutKind = .kodak
+        printLut: PrintLutKind = .kodak,
+        frontierProDITone: Bool = true,
+        frontierLook: FrontierLook = .standard
     ) -> any ClosedLoopAutoGradePolicy {
         if isGrey { return BWClosedLoopPolicy() }
         if isSlide { return SlideClosedLoopPolicy() }
-        if engineKind == .frontier { return FrontierAutoGradeEngine() }
+        if engineKind == .frontier {
+            return FrontierAutoGradeEngine(proDITone: frontierProDITone, look: frontierLook)
+        }
         return PakonAutoGradeEngine(engineKind: engineKind, printLut: printLut)
     }
 }

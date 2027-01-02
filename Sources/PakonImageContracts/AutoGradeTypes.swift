@@ -82,6 +82,9 @@ public enum AutoGrade {
         public var shadowGreen: Int32
         public var shadowBlue: Int32
         public var shadowToe: ShadowToe?
+        public var frontierShadowSlope: Int32
+        public var frontierMidtoneSlope: Int32
+        public var frontierHighlightSlope: Int32
 
         public init(
             red: Int32 = 0,
@@ -100,7 +103,10 @@ public enum AutoGrade {
             shadowRed: Int32 = 0,
             shadowGreen: Int32 = 0,
             shadowBlue: Int32 = 0,
-            shadowToe: ShadowToe? = nil
+            shadowToe: ShadowToe? = nil,
+            frontierShadowSlope: Int32 = 0,
+            frontierMidtoneSlope: Int32 = 0,
+            frontierHighlightSlope: Int32 = 0
         ) {
             self.red = red
             self.green = green
@@ -119,6 +125,9 @@ public enum AutoGrade {
             self.shadowGreen = shadowGreen
             self.shadowBlue = shadowBlue
             self.shadowToe = shadowToe
+            self.frontierShadowSlope = frontierShadowSlope
+            self.frontierMidtoneSlope = frontierMidtoneSlope
+            self.frontierHighlightSlope = frontierHighlightSlope
         }
     }
 }

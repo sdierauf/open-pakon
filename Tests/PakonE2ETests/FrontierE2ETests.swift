@@ -916,6 +916,7 @@ struct FrontierE2ETests {
         let postSpread = channelSpread(gradedU8)
         #expect(postSpread < 40.0, "Expected graded Frontier render to remain well-balanced (spread=\(postSpread), pre=\(preSpread))")
 
+        let stdFrontier = FrontierAutoGradeEngine(proDITone: true, look: .standard)
         for edit in roll.frameEdits {
             let a = edit.adjust
             #expect(a.lights == 0)
@@ -927,33 +928,34 @@ struct FrontierE2ETests {
             #expect(a.saturation >= Adjust.frontierSaturationRange.lowerBound && a.saturation <= Adjust.frontierSaturationRange.upperBound)
             #expect(a.frontierHighlights == 0)
             #expect(a.frontierShadows == 0)
-            #expect(a.frontierShadowSlope == 0)
-            #expect(a.frontierMidtoneSlope == 0)
-            #expect(a.frontierHighlightSlope == 0)
+            #expect(stdFrontier.frontierShadowSlopeRange.contains(a.frontierShadowSlope))
+            #expect(stdFrontier.frontierMidtoneSlopeRange.contains(a.frontierMidtoneSlope))
+            #expect(stdFrontier.frontierHighlightSlopeRange.contains(a.frontierHighlightSlope))
         }
 
-        // Verify RollManager.applyAutoGradeResults applies crossover & zeroes Pakon-only fields on Frontier
+        // Verify RollManager.applyAutoGradeResults applies crossover + Pro-DI slopes & zeroes Pakon-only fields on Frontier
         roll.applyAutoGradeResults([
             0: AutoGrade.Result(
                 red: -15, green: 5, blue: 10, brightness: 20, contrast: 15, saturation: 2,
                 lights: 50, darks: -40, whites: 30, blacks: -20,
                 highlightRed: -35, highlightGreen: 5, highlightBlue: 30,
-                shadowRed: 20, shadowGreen: -10, shadowBlue: -10
+                shadowRed: 20, shadowGreen: -10, shadowBlue: -10,
+                frontierShadowSlope: 15, frontierMidtoneSlope: 10, frontierHighlightSlope: -20
             )
         ])
         let applied0 = roll.frameEdits[0].adjust
         #expect(applied0.highlightRed == -35 && applied0.highlightGreen == 5 && applied0.highlightBlue == 30)
         #expect(applied0.shadowRed == 20 && applied0.shadowGreen == -10 && applied0.shadowBlue == -10)
+        #expect(applied0.frontierShadowSlope == 15 && applied0.frontierMidtoneSlope == 10 && applied0.frontierHighlightSlope == -20)
         #expect(applied0.lights == 0 && applied0.darks == 0 && applied0.whites == 0 && applied0.blacks == 0 && applied0.clahe == 0)
 
-        // Verify .toneOnly on Frontier preserves existing highlight/shadow color balance
-        roll.autoGradeSelectedFrames(scope: .toneOnly, moodMode: .neutral)
-        let toneDone = await waitUntil(timeout: 30.0) { !roll.autoGrade.isAutoGrading }
-        #expect(toneDone)
-        #expect(roll.frameEdits[0].adjust.highlightRed == -35 && roll.frameEdits[0].adjust.highlightBlue == 30)
-        #expect(roll.frameEdits[0].adjust.shadowRed == 20 && roll.frameEdits[0].adjust.shadowBlue == -10)
+        // Single-step Undo/Redo atomically restores pre-apply Pro-DI slopes
+        roll.undoAdjust()
+        #expect(roll.frameEdits[0].adjust == gradedAdj0)
+        roll.redoAdjust()
+        #expect(roll.frameEdits[0].adjust == applied0)
 
-        // Verify .crossoverOnly on Frontier sanitizes stale Pakon fields (e.g. clahe/lights) while preserving WB
+        // Verify .crossoverOnly on Frontier preserves existing WB and Pro-DI slopes while sanitizing stale Pakon fields
         let savedRed = roll.frameEdits[0].adjust.red
         roll.frameEdits[0].adjust.clahe = 20
         roll.frameEdits[0].adjust.lights = 40
@@ -961,6 +963,25 @@ struct FrontierE2ETests {
         let crossDone = await waitUntil(timeout: 30.0) { !roll.autoGrade.isAutoGrading }
         #expect(crossDone)
         #expect(roll.frameEdits[0].adjust.red == savedRed)
+        #expect(roll.frameEdits[0].adjust.frontierShadowSlope == 15 && roll.frameEdits[0].adjust.frontierMidtoneSlope == 10 && roll.frameEdits[0].adjust.frontierHighlightSlope == -20)
         #expect(roll.frameEdits[0].adjust.clahe == 0 && roll.frameEdits[0].adjust.lights == 0)
+
+        // Verify turning Pro-DI Tone Shaping OFF resets slopes to 0 on .toneOnly while preserving crossover
+        roll.applyEditToSelection { edit in
+            edit.adjust.highlightRed = -35; edit.adjust.highlightGreen = 5; edit.adjust.highlightBlue = 30
+            edit.adjust.shadowRed = 20; edit.adjust.shadowGreen = -10; edit.adjust.shadowBlue = -10
+        }
+        roll.setAutoGradeSettings(frontierProDITone: false)
+        roll.autoGradeSelectedFrames(scope: .toneOnly, moodMode: .neutral)
+        let toneOffDone = await waitUntil(timeout: 30.0) { !roll.autoGrade.isAutoGrading }
+        #expect(toneOffDone)
+        #expect(roll.frameEdits[0].adjust.highlightRed == -35 && roll.frameEdits[0].adjust.highlightBlue == 30)
+        #expect(roll.frameEdits[0].adjust.shadowRed == 20 && roll.frameEdits[0].adjust.shadowBlue == -10)
+        #expect(roll.frameEdits[0].adjust.frontierShadowSlope == 0 && roll.frameEdits[0].adjust.frontierMidtoneSlope == 0 && roll.frameEdits[0].adjust.frontierHighlightSlope == 0)
+
+        // Verify independent Underexposure and Overexposure settings render cleanly
+        roll.setFrontierSettings(FrontierRollSettings(faceDetector: true, underExposure: .weak, overExposure: .strong, look: .standard))
+        let splitU8 = try prev.frameImageU8(index: 0, size: "small", crop: baseCrop, original: false, icePreview: false)
+        #expect(splitU8.rows == baseU8.rows && splitU8.cols == baseU8.cols)
     }
 }

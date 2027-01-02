@@ -101,6 +101,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
     public var autoOrientedFrames: [Bool]?
     public var frontierFaceDetector: Bool?
     public var frontierUnderOver: String?
+    public var frontierUnderExposure: String?
+    public var frontierOverExposure: String?
     public var frontierLook: String?
 
     public init(
@@ -112,6 +114,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         autoOrientedFrames: [Bool]? = nil,
         frontierFaceDetector: Bool? = nil,
         frontierUnderOver: String? = nil,
+        frontierUnderExposure: String? = nil,
+        frontierOverExposure: String? = nil,
         frontierLook: String? = nil
     ) {
         self.colorEngine = colorEngine
@@ -122,6 +126,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.autoOrientedFrames = autoOrientedFrames
         self.frontierFaceDetector = frontierFaceDetector
         self.frontierUnderOver = frontierUnderOver
+        self.frontierUnderExposure = frontierUnderExposure
+        self.frontierOverExposure = frontierOverExposure
         self.frontierLook = frontierLook
     }
 
@@ -133,6 +139,8 @@ public struct PersistedRollEdits: Codable, Equatable, Sendable {
         self.dxIsoOverride = (try? c.decodeIfPresent(String.self, forKey: .dxIsoOverride)) ?? nil
         self.frontierFaceDetector = try? c.decodeIfPresent(Bool.self, forKey: .frontierFaceDetector)
         self.frontierUnderOver = try? c.decodeIfPresent(String.self, forKey: .frontierUnderOver)
+        self.frontierUnderExposure = try? c.decodeIfPresent(String.self, forKey: .frontierUnderExposure)
+        self.frontierOverExposure = try? c.decodeIfPresent(String.self, forKey: .frontierOverExposure)
         self.frontierLook = try? c.decodeIfPresent(String.self, forKey: .frontierLook)
         if c.contains(.frames), (try? c.decodeNil(forKey: .frames)) != true {
             if var arr = try? c.nestedUnkeyedContainer(forKey: .frames) {
@@ -988,7 +996,8 @@ public final class RollManager {
             frames: frameEdits,
             autoOrientedFrames: autoOrientedFlags,
             frontierFaceDetector: frontierSettings.faceDetector,
-            frontierUnderOver: frontierSettings.underOver.rawValue,
+            frontierUnderExposure: frontierSettings.underExposure.rawValue,
+            frontierOverExposure: frontierSettings.overExposure.rawValue,
             frontierLook: frontierSettings.look.rawValue
         )
         sidecarStore.scheduleEdits(url: url, payload: payload, debounceSeconds: 0.3)
@@ -1195,11 +1204,7 @@ public final class RollManager {
                 if !skipPrintLut {
                     self.printLut = Self.resolvedPersistedPrintLut(savedEdits.printLut)
                 }
-                self.frontierSettings = FrontierRollSettings(
-                    faceDetector: savedEdits.frontierFaceDetector ?? true,
-                    underOver: savedEdits.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
-                    look: savedEdits.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
-                )
+                self.frontierSettings = Self.resolvedFrontierSettings(from: savedEdits)
                 self.dxFilmOverride = savedEdits.dxFilmOverride ?? ""
                 self.dxIsoOverride = savedEdits.dxIsoOverride ?? ""
             }
@@ -1212,6 +1217,18 @@ public final class RollManager {
         // Unknown non-nil strings from future versions fall back gracefully to Modern.
         guard let stored else { return .kodak }
         return PrintLutKind(rawValue: stored) ?? .modern
+    }
+
+    static func resolvedFrontierSettings(from saved: PersistedRollEdits) -> FrontierRollSettings {
+        let legacyUO = saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:))
+        let under = saved.frontierUnderExposure.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacyUO ?? .normal
+        let over = saved.frontierOverExposure.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? legacyUO ?? .normal
+        return FrontierRollSettings(
+            faceDetector: saved.frontierFaceDetector ?? true,
+            underExposure: under,
+            overExposure: over,
+            look: saved.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
+        )
     }
 
     public func openPlanarFolder(_ dir: URL) {
@@ -1406,11 +1423,7 @@ public final class RollManager {
                 if !userModifiedPrintLut {
                     printLut = Self.resolvedPersistedPrintLut(saved.printLut)
                 }
-                frontierSettings = FrontierRollSettings(
-                    faceDetector: saved.frontierFaceDetector ?? true,
-                    underOver: saved.frontierUnderOver.flatMap(FrontierUnderOverLevel.init(rawValue:)) ?? .normal,
-                    look: saved.frontierLook.flatMap(FrontierLook.init(rawValue:)) ?? .standard
-                )
+                frontierSettings = Self.resolvedFrontierSettings(from: saved)
                 dxFilmOverride = saved.dxFilmOverride ?? ""
                 dxIsoOverride = saved.dxIsoOverride ?? ""
                 frameEdits = Self.resizedEdits(saved.frames, toCount: boxes.count)
@@ -1457,14 +1470,27 @@ public final class RollManager {
 
     // MARK: - Auto Grade (V2 Pooled + Closed-Loop Analysis)
 
+    func resolveAutoGradeEngine(
+        isGrey: Bool? = nil,
+        isSlide: Bool? = nil,
+        engineKind: ColorEngineKind? = nil,
+        printLut: PrintLutKind? = nil,
+        frontierProDITone: Bool? = nil,
+        frontierLook: FrontierLook? = nil
+    ) -> any AutoGradeEngine {
+        AutoGradeEngines.resolve(
+            isGrey: isGrey ?? film.isGrey,
+            isSlide: isSlide ?? (film == .slide),
+            engineKind: engineKind ?? engine,
+            printLut: printLut ?? self.printLut,
+            frontierProDITone: frontierProDITone ?? autoGrade.frontierProDITone,
+            frontierLook: frontierLook ?? frontierSettings.look
+        )
+    }
+
     public func applyAutoGradeResults(_ grades: [Int: AutoGrade.Result]) {
         guard !grades.isEmpty else { return }
-        let autoEngine = AutoGradeEngines.resolve(
-            isGrey: film.isGrey,
-            isSlide: film == .slide,
-            engineKind: engine,
-            printLut: printLut
-        )
+        let autoEngine = resolveAutoGradeEngine()
         var edits = frameEdits
         var editsChanged = false
         var dirtyIndices: Set<Int> = []

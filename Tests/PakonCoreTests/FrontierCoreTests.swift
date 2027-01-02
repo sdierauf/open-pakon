@@ -183,7 +183,7 @@ struct FrontierCoreTests {
         roll.previewer = fakePrev
         roll.resetUndoHistory()
 
-        let updated = FrontierRollSettings(faceDetector: false, underOver: .weak, look: .vivid)
+        let updated = FrontierRollSettings(faceDetector: false, underExposure: .weak, overExposure: .strong, look: .vivid)
         roll.setFrontierSettings(updated)
         #expect(roll.previewer === fakePrev) // no previewer rebuild
         #expect(fakePrev.setFrontierSettingsCalls == [updated])
@@ -208,13 +208,14 @@ struct FrontierCoreTests {
         fakePrev.releaseKept()
         #expect(fakePrev.releaseKeptCallCount == 1)
 
-        // Sidecar persistence round-trip
+        // Sidecar persistence round-trip with independent under/over levels
         #expect(roll.flushPendingSidecarWritesAndWait(timeout: 2.0))
         let snap = SidecarStore().readSnapshot(for: rawURL)
         let persisted = try #require(RollManager.loadPersistedEdits(from: snap))
         #expect(persisted.colorEngine == ColorEngineKind.frontier.rawValue)
         #expect(persisted.frontierFaceDetector == false)
-        #expect(persisted.frontierUnderOver == FrontierUnderOverLevel.weak.rawValue)
+        #expect(persisted.frontierUnderExposure == FrontierUnderOverLevel.weak.rawValue)
+        #expect(persisted.frontierOverExposure == FrontierUnderOverLevel.strong.rawValue)
         #expect(persisted.frontierLook == FrontierLook.vivid.rawValue)
 
         // Restore into a fresh RollManager
@@ -224,6 +225,30 @@ struct FrontierCoreTests {
         restoredRoll.restoreEditsAfterPrescan(persisted)
         #expect(restoredRoll.engine == .frontier)
         #expect(restoredRoll.frontierSettings == updated)
+
+        // Legacy combined frontierUnderOver restores both underExposure and overExposure
+        let legacyCombined = PersistedRollEdits(
+            colorEngine: ColorEngineKind.frontier.rawValue,
+            frames: [FrameEdit()],
+            frontierFaceDetector: false,
+            frontierUnderOver: FrontierUnderOverLevel.weak.rawValue,
+            frontierLook: FrontierLook.soft.rawValue
+        )
+        restoredRoll.restoreEditsAfterPrescan(legacyCombined)
+        #expect(restoredRoll.frontierSettings == FrontierRollSettings(faceDetector: false, underExposure: .weak, overExposure: .weak, look: .soft))
+
+        // Partial coexistence: valid new key overrides legacy while missing/invalid new key falls back to legacy
+        let partialCoexist = PersistedRollEdits(
+            colorEngine: ColorEngineKind.frontier.rawValue,
+            frames: [FrameEdit()],
+            frontierFaceDetector: true,
+            frontierUnderOver: FrontierUnderOverLevel.strong.rawValue,
+            frontierUnderExposure: "bogus",
+            frontierOverExposure: FrontierUnderOverLevel.off.rawValue,
+            frontierLook: FrontierLook.standard.rawValue
+        )
+        restoredRoll.restoreEditsAfterPrescan(partialCoexist)
+        #expect(restoredRoll.frontierSettings == FrontierRollSettings(faceDetector: true, underExposure: .strong, overExposure: .off, look: .standard))
 
         // Invalid frontierUnderOver / frontierLook fall back to .normal / .standard
         let invalidUO = PersistedRollEdits(
@@ -241,7 +266,38 @@ struct FrontierCoreTests {
         let legacy = try JSONDecoder().decode(PersistedRollEdits.self, from: Data(legacyJson.utf8))
         #expect(legacy.frontierFaceDetector == nil)
         #expect(legacy.frontierUnderOver == nil)
+        #expect(legacy.frontierUnderExposure == nil)
+        #expect(legacy.frontierOverExposure == nil)
         #expect(legacy.frontierLook == nil)
+
+        // AppSettings / AutoGradeStore / TasteProfileStore Frontier Pro-DI tone defaults & persistence
+        let settingsStore = SettingsStore(paths: paths)
+        #expect(roll.autoGrade.frontierProDITone == true)
+        roll.setAutoGradeSettings(frontierProDITone: false)
+        #expect(roll.autoGrade.frontierProDITone == false)
+        let reloadedSettings = settingsStore.loadSettings()
+        #expect(reloadedSettings.autoGradeFrontierProDITone == false)
+        let legacySettings = try JSONDecoder().decode(AppSettings.self, from: Data("{}".utf8))
+        #expect(legacySettings.autoGradeFrontierProDITone == true)
+
+        // TasteProfileStore learns Pro-DI slopes and ignores unlearned manual Hyper-Tone tweaks (no zero-delta decay)
+        let tasteStore = TasteProfileStore(fileURL: root.appendingPathComponent("taste_prodi.json"))
+        let baseGrade = AutoGrade.Result(frontierShadowSlope: 10, frontierMidtoneSlope: 5, frontierHighlightSlope: -10)
+        tasteStore.recordFeedback(
+            stockKey: "kodak_ultramax_400",
+            displayName: "Kodak UltraMax 400",
+            autoGrade: baseGrade,
+            finalAdjust: Adjust(frontierShadowSlope: 30, frontierMidtoneSlope: 15, frontierHighlightSlope: -30)
+        )
+        let bias = tasteStore.tasteBias(for: "kodak_ultramax_400")
+        #expect(bias.frontierShadowSlopeOffset > 0 && bias.frontierMidtoneSlopeOffset > 0 && bias.frontierHighlightSlopeOffset < 0)
+
+        let manualHtOnly = Adjust(
+            frontierHighlights: 20, frontierShadows: -15,
+            frontierShadowSlope: 10, frontierMidtoneSlope: 5, frontierHighlightSlope: -10
+        )
+        #expect(!TasteProfileStore.hasLearnableDelta(autoGrade: baseGrade, finalAdjust: manualHtOnly))
+        #expect(TasteProfileStore.hasLearnableDelta(autoGrade: baseGrade, finalAdjust: Adjust(frontierShadowSlope: 25, frontierMidtoneSlope: 5, frontierHighlightSlope: -10)))
     }
 
     @Test("AdjustFieldOps and RollManager callers enforce Frontier saturation and Hyper-Tone clamping")
@@ -642,6 +698,29 @@ struct FrontierCoreTests {
         #expect(!roll2.autoGrade.isAutoGrading)
         #expect(roll2.autoGrade.lastResults.isEmpty)
         _ = roll2.waitForRollJobs(timeout: 2.0)
+
+        // 3. Mid-flight frontierProDITone toggle cancels/discards stale AutoGrade V2 completion
+        let agGate3 = AsyncGate()
+        let blockingPrev3 = FakeRollPreviewer(gate: { _ in agGate3.wait() })
+        let roll3 = try makeMockRoll(paths: paths, film: .c41, engine: .frontier, frameCount: 1)
+        defer { _ = roll3.waitForRollJobs(timeout: 2.0) }
+        roll3.previewer = blockingPrev3
+        roll3.autoGrade.useVision = false
+        roll3.selectedFrameIndices = [0]
+        roll3.primarySelectedFrameIndex = 0
+        roll3.autoGradeSelectedFrames()
+
+        let enteredAg3 = await Task.detached { agGate3.waitUntilEntered(timeout: 3.0) }.value
+        #expect(enteredAg3)
+        roll3.setAutoGradeSettings(frontierProDITone: false)
+        #expect(!roll3.autoGrade.isAutoGrading)
+        agGate3.release()
+        let exitedAg3 = await Task.detached { agGate3.waitUntilExited(timeout: 3.0) }.value
+        #expect(exitedAg3)
+        try await Task.sleep(nanoseconds: 80_000_000)
+        #expect(!roll3.autoGrade.isAutoGrading)
+        #expect(roll3.autoGrade.lastResults.isEmpty)
+        #expect(roll3.frameEdits[0].adjust.frontierShadowSlope == 0 && roll3.frameEdits[0].adjust.frontierMidtoneSlope == 0 && roll3.frameEdits[0].adjust.frontierHighlightSlope == 0)
     }
 
     @Test("Live slider scrubbing delivers in-flight single-frame preview while queuing latest edit, while navigation discards stale work")

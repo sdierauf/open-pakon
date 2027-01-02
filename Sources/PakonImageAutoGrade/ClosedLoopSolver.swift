@@ -84,6 +84,17 @@ public enum ClosedLoopSolver {
         public var crossoverGain: Float
         /// Step multiplier applied to `Adjust.saturation` during Oklab prediction (default 1.0).
         public var saturationStepScale: Float
+        /// Enable solving Fuji Frontier Pro-DI Gradation slopes (`frontierShadowSlope`,
+        /// `frontierMidtoneSlope`, `frontierHighlightSlope`) during tone refinement.
+        public var allowFrontierProDITone: Bool
+        public var frontierShadowSlopeRange: ClosedRange<Int32>
+        public var frontierMidtoneSlopeRange: ClosedRange<Int32>
+        public var frontierHighlightSlopeRange: ClosedRange<Int32>
+        public var preferredFrontierShadowSlope: Int32
+        public var preferredFrontierMidtoneSlope: Int32
+        public var preferredFrontierHighlightSlope: Int32
+        /// Sensitivity gain matching Frontier's `FrontierRegamma` + `STDTONE -> out` response.
+        public var frontierProDISlopeGain: Float
 
         public init(
             targetMidL: Float = 0.57, targetWhiteL: Float = 0.93, targetBlackL: Float = 0.08,
@@ -112,7 +123,15 @@ public enum ClosedLoopSolver {
             allowCrossover: Bool? = nil,
             rpdGain: Float = 1.0,
             crossoverGain: Float = 1.0,
-            saturationStepScale: Float = 1.0
+            saturationStepScale: Float = 1.0,
+            allowFrontierProDITone: Bool = false,
+            frontierShadowSlopeRange: ClosedRange<Int32> = 0...0,
+            frontierMidtoneSlopeRange: ClosedRange<Int32> = 0...0,
+            frontierHighlightSlopeRange: ClosedRange<Int32> = 0...0,
+            preferredFrontierShadowSlope: Int32 = 0,
+            preferredFrontierMidtoneSlope: Int32 = 0,
+            preferredFrontierHighlightSlope: Int32 = 0,
+            frontierProDISlopeGain: Float = 1.0
         ) {
             self.targetMidL = targetMidL; self.targetWhiteL = targetWhiteL; self.targetBlackL = targetBlackL
             self.targetHighL = targetHighL; self.targetShadowL = targetShadowL
@@ -142,6 +161,14 @@ public enum ClosedLoopSolver {
             self.rpdGain = rpdGain.isFinite ? max(rpdGain, 0.05) : 1.0
             self.crossoverGain = crossoverGain.isFinite ? max(crossoverGain, 0.05) : 1.0
             self.saturationStepScale = saturationStepScale.isFinite ? max(saturationStepScale, 0.05) : 1.0
+            self.allowFrontierProDITone = allowFrontierProDITone
+            self.frontierShadowSlopeRange = frontierShadowSlopeRange
+            self.frontierMidtoneSlopeRange = frontierMidtoneSlopeRange
+            self.frontierHighlightSlopeRange = frontierHighlightSlopeRange
+            self.preferredFrontierShadowSlope = preferredFrontierShadowSlope
+            self.preferredFrontierMidtoneSlope = preferredFrontierMidtoneSlope
+            self.preferredFrontierHighlightSlope = preferredFrontierHighlightSlope
+            self.frontierProDISlopeGain = frontierProDISlopeGain.isFinite ? max(frontierProDISlopeGain, 0.05) : 1.0
         }
     }
 
@@ -168,7 +195,10 @@ public enum ClosedLoopSolver {
             saturation: r.saturation, tone: .none,
             lights: r.lights, darks: r.darks, whites: r.whites, blacks: r.blacks,
             highlightRed: r.highlightRed, highlightGreen: r.highlightGreen, highlightBlue: r.highlightBlue,
-            shadowRed: r.shadowRed, shadowGreen: r.shadowGreen, shadowBlue: r.shadowBlue
+            shadowRed: r.shadowRed, shadowGreen: r.shadowGreen, shadowBlue: r.shadowBlue,
+            frontierShadowSlope: r.frontierShadowSlope,
+            frontierMidtoneSlope: r.frontierMidtoneSlope,
+            frontierHighlightSlope: r.frontierHighlightSlope
         )
     }
 
@@ -394,21 +424,123 @@ public enum ClosedLoopSolver {
         )
     }
 
+    /// Neutral 33-point sRGB transfer curve of Fuji Frontier's `STDTONE -> c3d -> out` finish
+    /// sampled at 10-bit indices `x = 0, 32, 64, ..., 992, 1023`. Enables exact inversion from
+    /// sRGB into 10-bit pre-STDTONE code space, applying `FrontierRegamma`'s exact piecewise-linear
+    /// knots `(a5 = 339, a7 = 450, a6 = 526)`, and mapping back through the real Frontier shoulder.
+    private static let frontierFinishNeutralLut: [Float] = [
+        0.00098, 0.00099, 0.00101, 0.00102, 0.00103, 0.00103, 0.00215, 0.00590,
+        0.01443, 0.03383, 0.06507, 0.08428, 0.11570, 0.19222, 0.27996, 0.38291,
+        0.50391, 0.62009, 0.70831, 0.77922, 0.83708, 0.88443, 0.92201, 0.94646,
+        0.96382, 0.97652, 0.98343, 0.98730, 0.98974, 0.99102, 0.99161, 0.99161,
+        0.99161,
+    ]
+
+    @inline(__always)
+    private static func frontierSrgbToCode10(_ y: Float) -> Float {
+        let lut = frontierFinishNeutralLut
+        let loIdx = 5
+        let hiIdx = 30
+        guard y.isFinite else { return Float(loIdx * 32) }
+        if y <= lut[loIdx] { return Float(loIdx * 32) }
+        if y >= lut[hiIdx] { return Float(hiIdx * 32) }
+        var lo = loIdx
+        var hi = hiIdx
+        while lo + 1 < hi {
+            let mid = (lo + hi) >> 1
+            if lut[mid] <= y { lo = mid } else { hi = mid }
+        }
+        let y0 = lut[lo], y1 = lut[hi]
+        let t = (y1 > y0 + 1e-7) ? (y - y0) / (y1 - y0) : 0
+        return (Float(lo) + t) * 32.0
+    }
+
+    @inline(__always)
+    private static func frontierCode10ToSrgb(_ x: Float) -> Float {
+        let lut = frontierFinishNeutralLut
+        guard x.isFinite else { return lut[0] }
+        let clamped = min(max(x, 0), 1023)
+        let pos = clamped * (1.0 / 32.0)
+        let idx = min(Int(pos), 31)
+        let frac = pos - Float(idx)
+        return lut[idx] + frac * (lut[idx + 1] - lut[idx])
+    }
+
+    @inline(__always)
+    private static func frontierLinearToCode10(_ vLin: Float) -> Float {
+        guard vLin.isFinite, vLin > 0 else { return Float(5 * 32) }
+        if vLin <= 1.0 {
+            let srgb = vLin <= 0.0031308 ? (12.92 * vLin) : (1.055 * powf(vLin, 1.0 / 2.4) - 0.055)
+            return frontierSrgbToCode10(srgb)
+        }
+        // Extend smoothly above the 1.0 linear ceiling (~code 960) at ~160 codes/stop so
+        // pre-slope brightness/contrast clipping remains visible to negative highlight slopes.
+        return 960.0 + 160.0 * log2f(vLin)
+    }
+
+    /// Exact 1D forward model of `FrontierRegamma.regamma` + `STDTONE -> c3d -> out` around Fuji's
+    /// 10-bit knots `(a5 = 339, a7 = 450, a6 = 526)`. Takes unclipped linear RGB and the sample's
+    /// original sRGB max so highlight overflow and newly-clipped status reflect the true post-slope
+    /// curve (neither ignoring pre-slope clip nor falsely latching recovered highlights).
+    @inline(__always)
+    private static func applyFrontierProDISlopes(
+        _ unclippedLinear: SIMD3<Float>,
+        origSrgbMax: Float,
+        shadow: Int32,
+        midtone: Int32,
+        highlight: Int32,
+        gain: Float
+    ) -> (linear: SIMD3<Float>, overflow: Float, newlyClipped: Bool) {
+        let k5: Float = 339.0
+        let k7: Float = 450.0
+        let k6: Float = 526.0
+        let scale: Float = 0.005 * gain // 0.05 * (slope / 10.0) * gain
+        let sa = max(0.15, 1.0 + scale * Float(midtone))
+        let sb = max(0.15, 1.0 + scale * Float(shadow))
+        let sc = max(0.15, 1.0 + scale * Float(highlight))
+        let anchorLo = k7 + (k5 - k7) * sa
+        let anchorHi = k7 + (k6 - k7) * sa
+        @inline(__always) func mapCh(_ vLin: Float) -> (srgb: Float, rawCode: Float) {
+            let x = frontierLinearToCode10(vLin)
+            let nx: Float
+            if x < k5 {
+                nx = anchorLo + (x - k5) * sb
+            } else if x < k6 {
+                nx = k7 + (x - k7) * sa
+            } else {
+                nx = anchorHi + (x - k6) * sc
+            }
+            return (frontierCode10ToSrgb(nx), nx)
+        }
+        let mr = mapCh(unclippedLinear.x), mg = mapCh(unclippedLinear.y), mb = mapCh(unclippedLinear.z)
+        let rawMaxCode = max(mr.rawCode, max(mg.rawCode, mb.rawCode))
+        let origMaxCode = frontierSrgbToCode10(origSrgbMax)
+        let overflow: Float = (rawMaxCode > 920 && origMaxCode < 920) ? (rawMaxCode - 920) / 160.0 : 0
+        let clamped = SIMD3<Float>(
+            min(max(mr.srgb, 0), 1),
+            min(max(mg.srgb, 0), 1),
+            min(max(mb.srgb, 0), 1)
+        )
+        let clipped = (clamped.max() >= 0.990 || rawMaxCode >= 960) && origSrgbMax < 0.985
+        return (Oklab.srgbToLinear(clamped), overflow, clipped)
+    }
+
     @inline(__always)
     private static func predictOklabDetailed(
         _ sample: SamplePixel, adjust: Adjust, rpdTable: Table3D? = nil, rpdClipKnee: Float = 2300,
-        rpdGain: Float = 1.0, crossoverGain: Float = 1.0, saturationStepScale: Float = 1.0
+        rpdGain: Float = 1.0, crossoverGain: Float = 1.0, saturationStepScale: Float = 1.0,
+        frontierProDISlopeGain: Float = 1.0, allowExactRpd: Bool = true
     ) -> (labBase: OklabColor, labSat: OklabColor, linOverflow: Float, newlyClipped: Bool) {
         let rawOffsets = adjust.offsets
         let effOffsets = rpdGain == 1.0 ? rawOffsets : (rawOffsets.0 * rpdGain, rawOffsets.1 * rpdGain, rawOffsets.2 * rpdGain)
         let effZone = scaledZone(adjust.zoneAdjust, crossoverGain: crossoverGain)
         let rpdOut = Oklab.applyRpdUser(sample.rpd, contrastSlope: adjust.contrastSlope, offsets: effOffsets, zone: effZone)
-        let clampedLin: SIMD3<Float>
-        let linOverflow: Float
-        let newlyClipped: Bool
+        var clampedLin: SIMD3<Float>
+        var linOverflow: Float
+        var newlyClipped: Bool
         let effSat = effectiveSaturation(adjust.saturation, stepScale: saturationStepScale)
 
-        if sample.hasExactRpd, let tbl = rpdTable ?? cachedRpdTable {
+        if allowExactRpd, sample.hasExactRpd, let tbl = rpdTable ?? cachedRpdTable {
             let rpd01 = (
                 min(max(rpdOut.0 / 4095, 0), 1),
                 min(max(rpdOut.1 / 4095, 0), 1),
@@ -459,6 +591,20 @@ public enum ClosedLoopSolver {
             linOverflow = (predMax > 0.96 && origMax < 0.96) ? (predMax - 0.96) : 0
             newlyClipped = linOverflow > 0.05
             clampedLin = SIMD3(min(max(linR, 0), 1), min(max(linG, 0), 1), min(max(linB, 0), 1))
+            if adjust.frontierShadowSlope != 0 || adjust.frontierMidtoneSlope != 0 || adjust.frontierHighlightSlope != 0 {
+                let unclippedLin = SIMD3<Float>(max(linR, 0), max(linG, 0), max(linB, 0))
+                let proDI = applyFrontierProDISlopes(
+                    unclippedLin,
+                    origSrgbMax: sample.srgb.max(),
+                    shadow: adjust.frontierShadowSlope,
+                    midtone: adjust.frontierMidtoneSlope,
+                    highlight: adjust.frontierHighlightSlope,
+                    gain: frontierProDISlopeGain
+                )
+                clampedLin = proDI.linear
+                linOverflow = proDI.overflow
+                newlyClipped = proDI.newlyClipped
+            }
         }
 
         let labBase = Oklab.linearToOklab(clampedLin)
@@ -520,7 +666,9 @@ public enum ClosedLoopSolver {
                 let d = predictOklabDetailed(
                     px, adjust: adjust, rpdTable: target.rpdTable, rpdClipKnee: target.rpdClipKnee,
                     rpdGain: target.rpdGain, crossoverGain: target.crossoverGain,
-                    saturationStepScale: target.saturationStepScale
+                    saturationStepScale: target.saturationStepScale,
+                    frontierProDISlopeGain: target.frontierProDISlopeGain,
+                    allowExactRpd: !target.globalOnly
                 )
                 let pred = postSaturation ? d.labSat : d.labBase
                 if optTone {
@@ -628,11 +776,20 @@ public enum ClosedLoopSolver {
             + Double(adjust.highlightRed * adjust.highlightRed + adjust.highlightGreen * adjust.highlightGreen + adjust.highlightBlue * adjust.highlightBlue) * 0.006 * cg2
             + Double(adjust.shadowRed * adjust.shadowRed + adjust.shadowGreen * adjust.shadowGreen + adjust.shadowBlue * adjust.shadowBlue) * 0.006 * cg2
         ) : 0
+        let proDIReg: Double
+        if optTone && target.allowFrontierProDITone {
+            let dS = Double(adjust.frontierShadowSlope - target.preferredFrontierShadowSlope)
+            let dM = Double(adjust.frontierMidtoneSlope - target.preferredFrontierMidtoneSlope)
+            let dH = Double(adjust.frontierHighlightSlope - target.preferredFrontierHighlightSlope)
+            proDIReg = reg * (dS * dS * 0.08 + dM * dM * 0.14 + dH * dH * 0.08)
+        } else {
+            proDIReg = 0
+        }
         let toneReg = includeToneTerm ? reg * (
             Double(adjust.lights * adjust.lights + adjust.darks * adjust.darks) * 0.012
             + Double(adjust.whites * adjust.whites + adjust.blacks * adjust.blacks) * 0.010
             + Double(adjust.contrast * adjust.contrast) * 0.008 + Double(adjust.brightness * adjust.brightness) * 0.005 * rg2
-        ) : 0
+        ) + proDIReg : 0
         return LossBreakdown(total: toneErr + colorErr + crossErr + skinErr + conPrior + colorReg + toneReg,
                              residualDeltaE: deCount > 0 ? deTerms / deCount : 0,
                              toneError: toneErr, colorError: colorErr, crossoverError: crossErr, skinError: skinErr)
@@ -641,32 +798,55 @@ public enum ClosedLoopSolver {
     // MARK: - Scope, TasteBias & Safety Clamps
 
     @inline(__always) private static func scopeFlags(
-        _ s: AutoGrade.AutoGradeScope, isGrey: Bool, globalOnly: Bool = false, allowCrossover: Bool? = nil
-    ) -> (wb: Bool, sat: Bool, tone: Bool, zone: Bool, cross: Bool) {
+        _ s: AutoGrade.AutoGradeScope,
+        isGrey: Bool,
+        globalOnly: Bool = false,
+        allowCrossover: Bool? = nil,
+        allowFrontierProDITone: Bool = false
+    ) -> (wb: Bool, sat: Bool, tone: Bool, zone: Bool, cross: Bool, proDI: Bool) {
         let allowCross = allowCrossover ?? !globalOnly
         return (
             !isGrey && (s == .all || s == .colorOnly || s == .wbOnly),
             !isGrey && (s == .all || s == .colorOnly),
             s == .all || s == .toneOnly,
             !globalOnly && (s == .all || s == .toneOnly),
-            allowCross && !isGrey && (s == .all || s == .crossoverOnly)
+            allowCross && !isGrey && (s == .all || s == .crossoverOnly),
+            allowFrontierProDITone && !isGrey && (s == .all || s == .toneOnly)
         )
     }
 
-    @inline(__always) private static func clamp500(_ v: Double) -> Int32 { min(max(Int32(v.rounded()), -500), 500) }
+    @inline(__always)
+    static func clampToInt32(_ v: Double, in range: ClosedRange<Int32>, fallback: Int32 = 0) -> Int32 {
+        guard v.isFinite else { return fallback }
+        return Int32(min(max(v.rounded(), Double(range.lowerBound)), Double(range.upperBound)))
+    }
+
+    @inline(__always) private static func clamp500(_ v: Double) -> Int32 {
+        clampToInt32(v, in: -500...500)
+    }
+
+    @inline(__always) private static func clampSlope(_ v: Double) -> Int32 {
+        clampToInt32(v, in: Adjust.frontierSlopeRange)
+    }
+
     @inline(__always) private static func centeredZeroSum(_ r: Double, _ g: Double, _ b: Double) -> (Int32, Int32, Int32) {
-        let m = (r + g + b) / 3.0
-        return AutoGrade.zeroSumQuantize(r - m, g - m, b - m, limit: 500, step: 1)
+        let cr = r.isFinite ? r : 0
+        let cg = g.isFinite ? g : 0
+        let cb = b.isFinite ? b : 0
+        let m = cr / 3.0 + cg / 3.0 + cb / 3.0
+        guard m.isFinite else { return (0, 0, 0) }
+        return AutoGrade.zeroSumQuantize(cr - m, cg - m, cb - m, limit: 500, step: 1)
     }
 
     public static func applyTasteBiasAndClamp(
         _ base: AutoGrade.Result, bias: AutoGrade.TasteBias?,
-        scope: AutoGrade.AutoGradeScope, isGrey: Bool, globalOnly: Bool = false, allowCrossover: Bool? = nil
+        scope: AutoGrade.AutoGradeScope, isGrey: Bool, globalOnly: Bool = false, allowCrossover: Bool? = nil,
+        allowFrontierProDITone: Bool = false
     ) -> AutoGrade.Result {
         var r = base
         let satRange = globalOnly ? Adjust.frontierSaturationRange : Adjust.saturationRange
         if let b = bias {
-            let a = scopeFlags(scope, isGrey: isGrey, globalOnly: globalOnly, allowCrossover: allowCrossover)
+            let a = scopeFlags(scope, isGrey: isGrey, globalOnly: globalOnly, allowCrossover: allowCrossover, allowFrontierProDITone: allowFrontierProDITone)
             if a.wb { (r.red, r.green, r.blue) = centeredZeroSum(Double(r.red) + b.redOffset, Double(r.green) + b.greenOffset, Double(r.blue) + b.blueOffset) }
             if a.tone {
                 r.brightness = clamp500(Double(r.brightness) + b.brightnessOffset); r.contrast = clamp500(Double(r.contrast) + b.contrastOffset)
@@ -675,20 +855,30 @@ public enum ClosedLoopSolver {
                 r.lights = clamp500(Double(r.lights) + b.lightsOffset); r.darks = clamp500(Double(r.darks) + b.darksOffset)
                 r.whites = clamp500(Double(r.whites) + b.whitesOffset); r.blacks = clamp500(Double(r.blacks) + b.blacksOffset)
             }
-            if a.sat { r.saturation = min(max(Int32((Double(r.saturation) + b.saturationOffset).rounded()), satRange.lowerBound), satRange.upperBound) }
+            if a.proDI {
+                r.frontierShadowSlope = clampSlope(Double(r.frontierShadowSlope) + b.frontierShadowSlopeOffset)
+                r.frontierMidtoneSlope = clampSlope(Double(r.frontierMidtoneSlope) + b.frontierMidtoneSlopeOffset)
+                r.frontierHighlightSlope = clampSlope(Double(r.frontierHighlightSlope) + b.frontierHighlightSlopeOffset)
+            }
+            if a.sat {
+                r.saturation = clampToInt32(Double(r.saturation) + b.saturationOffset, in: satRange, fallback: r.saturation)
+            }
             if a.cross {
                 (r.highlightRed, r.highlightGreen, r.highlightBlue) = centeredZeroSum(Double(r.highlightRed) + b.highlightRedOffset, Double(r.highlightGreen) + b.highlightGreenOffset, Double(r.highlightBlue) + b.highlightBlueOffset)
                 (r.shadowRed, r.shadowGreen, r.shadowBlue) = centeredZeroSum(Double(r.shadowRed) + b.shadowRedOffset, Double(r.shadowGreen) + b.shadowGreenOffset, Double(r.shadowBlue) + b.shadowBlueOffset)
             }
         }
-        return clampHardSafety(r, scope: scope, isGrey: isGrey, globalOnly: globalOnly, allowCrossover: allowCrossover)
+        return clampHardSafety(r, scope: scope, isGrey: isGrey, globalOnly: globalOnly, allowCrossover: allowCrossover, allowFrontierProDITone: allowFrontierProDITone)
     }
 
     public static func clampHardSafety(
-        _ i: AutoGrade.Result, scope: AutoGrade.AutoGradeScope = .all, isGrey: Bool = false, globalOnly: Bool = false, allowCrossover: Bool? = nil
+        _ i: AutoGrade.Result, scope: AutoGrade.AutoGradeScope = .all, isGrey: Bool = false, globalOnly: Bool = false, allowCrossover: Bool? = nil,
+        allowFrontierProDITone: Bool = false
     ) -> AutoGrade.Result {
         func c(_ v: Int32) -> Int32 { min(max(v, -500), 500) }
-        let a = scopeFlags(scope, isGrey: isGrey, globalOnly: globalOnly, allowCrossover: allowCrossover)
+        let slR = Adjust.frontierSlopeRange
+        func cs(_ v: Int32) -> Int32 { min(max(v, slR.lowerBound), slR.upperBound) }
+        let a = scopeFlags(scope, isGrey: isGrey, globalOnly: globalOnly, allowCrossover: allowCrossover, allowFrontierProDITone: allowFrontierProDITone)
         let satRange = globalOnly ? Adjust.frontierSaturationRange : Adjust.saturationRange
         return AutoGrade.Result(
             red: a.wb ? c(i.red) : 0, green: a.wb ? c(i.green) : 0, blue: a.wb ? c(i.blue) : 0,
@@ -697,7 +887,10 @@ public enum ClosedLoopSolver {
             lights: a.zone ? c(i.lights) : 0, darks: a.zone ? c(i.darks) : 0,
             whites: a.zone ? c(i.whites) : 0, blacks: a.zone ? c(i.blacks) : 0,
             highlightRed: a.cross ? c(i.highlightRed) : 0, highlightGreen: a.cross ? c(i.highlightGreen) : 0, highlightBlue: a.cross ? c(i.highlightBlue) : 0,
-            shadowRed: a.cross ? c(i.shadowRed) : 0, shadowGreen: a.cross ? c(i.shadowGreen) : 0, shadowBlue: a.cross ? c(i.shadowBlue) : 0
+            shadowRed: a.cross ? c(i.shadowRed) : 0, shadowGreen: a.cross ? c(i.shadowGreen) : 0, shadowBlue: a.cross ? c(i.shadowBlue) : 0,
+            frontierShadowSlope: a.proDI ? cs(i.frontierShadowSlope) : 0,
+            frontierMidtoneSlope: a.proDI ? cs(i.frontierMidtoneSlope) : 0,
+            frontierHighlightSlope: a.proDI ? cs(i.frontierHighlightSlope) : 0
         )
     }
 
@@ -727,7 +920,9 @@ public enum ClosedLoopSolver {
         baseAdjust: Adjust,
         tbl: Table3D?,
         rpdGain: Float = 1.0,
-        crossoverGain: Float = 1.0
+        crossoverGain: Float = 1.0,
+        frontierProDISlopeGain: Float = 1.0,
+        allowExactRpd: Bool = true
     ) -> (items: [PreparedSatItem], preC85: Float, nonSkyDenom: Double, skyDenom: Double) {
         var nonSkyCount = 0
         let rawOffsets = baseAdjust.offsets
@@ -735,8 +930,11 @@ public enum ClosedLoopSolver {
         let effZone = scaledZone(baseAdjust.zoneAdjust, crossoverGain: crossoverGain)
         let items = samples.map { px -> PreparedSatItem in
             let rpdOut = Oklab.applyRpdUser(px.rpd, contrastSlope: baseAdjust.contrastSlope, offsets: effOffsets, zone: effZone)
-            let d = predictOklabDetailed(px, adjust: baseAdjust, rpdTable: tbl, rpdGain: rpdGain, crossoverGain: crossoverGain)
-            let rpd01: (Float, Float, Float)? = (px.hasExactRpd && tbl != nil)
+            let d = predictOklabDetailed(
+                px, adjust: baseAdjust, rpdTable: tbl, rpdGain: rpdGain, crossoverGain: crossoverGain,
+                frontierProDISlopeGain: frontierProDISlopeGain, allowExactRpd: allowExactRpd
+            )
+            let rpd01: (Float, Float, Float)? = (allowExactRpd && px.hasExactRpd && tbl != nil)
                 ? (min(max(rpdOut.0 / 4095, 0), 1), min(max(rpdOut.1 / 4095, 0), 1), min(max(rpdOut.2 / 4095, 0), 1))
                 : nil
             let baseSrgbVec = Oklab.linearToSrgb(Oklab.oklabToLinear(d.labBase))
@@ -822,7 +1020,7 @@ public enum ClosedLoopSolver {
         guard !samples.isEmpty else { return pref }
 
         let tbl = target.rpdTable ?? cachedRpdTable
-        let prepared = prepareSatItems(samples: samples, baseAdjust: baseAdjust, tbl: tbl, rpdGain: target.rpdGain, crossoverGain: target.crossoverGain)
+        let prepared = prepareSatItems(samples: samples, baseAdjust: baseAdjust, tbl: tbl, rpdGain: target.rpdGain, crossoverGain: target.crossoverGain, frontierProDISlopeGain: target.frontierProDISlopeGain, allowExactRpd: !target.globalOnly)
         let preC85 = prepared.preC85
         let effHi: Int32
         if preC85 > 0.185 {
@@ -899,7 +1097,7 @@ public enum ClosedLoopSolver {
         rollFrames.reserveCapacity(frames.count)
         for f in frames where !f.samples.isEmpty {
             let tbl = f.target.rpdTable ?? cachedRpdTable
-            let prep = prepareSatItems(samples: f.samples, baseAdjust: makeAdjust(f.baseResult), tbl: tbl, rpdGain: f.target.rpdGain, crossoverGain: f.target.crossoverGain)
+            let prep = prepareSatItems(samples: f.samples, baseAdjust: makeAdjust(f.baseResult), tbl: tbl, rpdGain: f.target.rpdGain, crossoverGain: f.target.crossoverGain, frontierProDISlopeGain: f.target.frontierProDISlopeGain, allowExactRpd: !f.target.globalOnly)
             // Weight frames by color informativeness: pure fog/grey frames have low weight so they
             // don't distort a colorful roll, while vivid frames carry slightly higher weight so the
             // roll-wide saturation never blows out the roll's richest scenes.
@@ -1020,6 +1218,7 @@ public enum ClosedLoopSolver {
         let iterations: Int
         let brRange: ClosedRange<Int32>
         let liRange: ClosedRange<Int32>
+        let proDIHiRange: ClosedRange<Int32>
         let hasSkin: Bool
         fileprivate let ref: ReferenceStats
     }
@@ -1029,7 +1228,7 @@ public enum ClosedLoopSolver {
         target: TargetSpec, tasteBias: AutoGrade.TasteBias? = nil
     ) -> Solution {
         let pre = solvePreSaturation(samples: samples, initial: initial, target: target)
-        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover)
+        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover, allowFrontierProDITone: target.allowFrontierProDITone)
         let chosenSat: Int32 = allow.sat
             ? selectOptimalSaturation(
                 samples: samples,
@@ -1045,7 +1244,7 @@ public enum ClosedLoopSolver {
         samples: [SamplePixel], initial: AutoGrade.Result = AutoGrade.Result(),
         target: TargetSpec
     ) -> PreSaturationState {
-        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover)
+        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover, allowFrontierProDITone: target.allowFrontierProDITone)
         let ref = buildReferenceStats(samples)
         func bound(_ base: ClosedRange<Int32>, _ center: Int32, _ delta: Int32?) -> ClosedRange<Int32> {
             let c = min(max(center, base.lowerBound), base.upperBound)
@@ -1053,7 +1252,7 @@ public enum ClosedLoopSolver {
             return max(base.lowerBound, c - delta)...min(base.upperBound, c + delta)
         }
 
-        var best = clampHardSafety(initial, scope: target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover)
+        var best = clampHardSafety(initial, scope: target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover, allowFrontierProDITone: target.allowFrontierProDITone)
         let maxWB = Int32(min(500.0, (240.0 / max(Double(target.rpdGain), 0.25)).rounded()))
         let maxBr = Int32(min(500.0, (260.0 / max(Double(target.rpdGain), 0.25)).rounded()))
         let maxHiCross = target.highlightCrossLimit ?? Int32(min(320.0, (150.0 / max(Double(target.crossoverGain), 0.35)).rounded()))
@@ -1063,6 +1262,9 @@ public enum ClosedLoopSolver {
         let dkRange = bound(target.darksRange, best.darks, target.maxToneDeltaFromInitial)
         let whRange = bound(target.whitesRange, best.whites, target.maxToneDeltaFromInitial)
         let bkRange = bound(target.blacksRange, best.blacks, target.maxToneDeltaFromInitial)
+        let proDIShRange = target.frontierShadowSlopeRange
+        let proDIMidRange = target.frontierMidtoneSlopeRange
+        let proDIHiRange = target.frontierHighlightSlopeRange
         if allow.tone {
             best.brightness = min(max(best.brightness, brRange.lowerBound), brRange.upperBound)
             best.contrast = min(max(best.contrast, ctRange.lowerBound), ctRange.upperBound)
@@ -1072,6 +1274,11 @@ public enum ClosedLoopSolver {
             best.darks = min(max(best.darks, dkRange.lowerBound), dkRange.upperBound)
             best.whites = min(max(best.whites, whRange.lowerBound), whRange.upperBound)
             best.blacks = min(max(best.blacks, bkRange.lowerBound), bkRange.upperBound)
+        }
+        if allow.proDI {
+            best.frontierShadowSlope = min(max(best.frontierShadowSlope, proDIShRange.lowerBound), proDIShRange.upperBound)
+            best.frontierMidtoneSlope = min(max(best.frontierMidtoneSlope, proDIMidRange.lowerBound), proDIMidRange.upperBound)
+            best.frontierHighlightSlope = min(max(best.frontierHighlightSlope, proDIHiRange.lowerBound), proDIHiRange.upperBound)
         }
         if allow.cross {
             (best.highlightRed, best.highlightGreen, best.highlightBlue) = projectHighlightCrossoverRGB(
@@ -1179,6 +1386,14 @@ public enum ClosedLoopSolver {
                             attempt(\.blacks, bkRange, s * st.endpt)
                         }
                     }
+                    if allow.proDI {
+                        let stSlope = min(st.tone, 15)
+                        for s: Int32 in [-1, 1] {
+                            attempt(\.frontierShadowSlope, proDIShRange, s * stSlope)
+                            attempt(\.frontierHighlightSlope, proDIHiRange, s * stSlope)
+                            attempt(\.frontierMidtoneSlope, proDIMidRange, s * stSlope)
+                        }
+                    }
                     if !improved { break }
                 }
             }
@@ -1191,6 +1406,7 @@ public enum ClosedLoopSolver {
             iterations: iterations,
             brRange: brRange,
             liRange: liRange,
+            proDIHiRange: proDIHiRange,
             hasSkin: ref.hasSkin,
             ref: ref
         )
@@ -1205,7 +1421,7 @@ public enum ClosedLoopSolver {
         target: TargetSpec,
         tasteBias: AutoGrade.TasteBias? = nil
     ) -> Solution {
-        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover)
+        let allow = scopeFlags(target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover, allowFrontierProDITone: target.allowFrontierProDITone)
         var best = pre.result
         var iterations = pre.iterations
         let satRange = target.globalOnly ? Adjust.frontierSaturationRange : Adjust.saturationRange
@@ -1234,13 +1450,22 @@ public enum ClosedLoopSolver {
                     if allow.zone {
                         for s: Int32 in [-1, 1] { attempt(\.lights, pre.liRange, s * st) }
                     }
+                    if allow.proDI {
+                        let stSlope = min(st, 5)
+                        for s: Int32 in [-1, 1] { attempt(\.frontierHighlightSlope, pre.proDIHiRange, s * stSlope) }
+                    }
                     if !improved { break }
                 }
             }
         }
 
         let bestEval = evaluateInternal(samples: samples, adjust: makeAdjust(best), target: target, ref: pre.ref, includeSaturationTerm: allow.sat)
-        let solved = applyTasteBiasAndClamp(best, bias: tasteBias, scope: target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover)
+        var solved = applyTasteBiasAndClamp(best, bias: tasteBias, scope: target.scope, isGrey: target.isGrey, globalOnly: target.globalOnly, allowCrossover: target.allowCrossover, allowFrontierProDITone: target.allowFrontierProDITone)
+        if allow.proDI {
+            solved.frontierShadowSlope = min(max(solved.frontierShadowSlope, target.frontierShadowSlopeRange.lowerBound), target.frontierShadowSlopeRange.upperBound)
+            solved.frontierMidtoneSlope = min(max(solved.frontierMidtoneSlope, target.frontierMidtoneSlopeRange.lowerBound), target.frontierMidtoneSlopeRange.upperBound)
+            solved.frontierHighlightSlope = min(max(solved.frontierHighlightSlope, target.frontierHighlightSlopeRange.lowerBound), target.frontierHighlightSlopeRange.upperBound)
+        }
         let crossDone = solved.highlightRed != 0 || solved.highlightGreen != 0 || solved.highlightBlue != 0
             || solved.shadowRed != 0 || solved.shadowGreen != 0 || solved.shadowBlue != 0
         return Solution(

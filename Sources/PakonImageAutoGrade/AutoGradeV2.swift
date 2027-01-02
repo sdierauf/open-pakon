@@ -56,7 +56,12 @@ extension AutoGrade {
         let engineKind = options.filmPhysics?.engineKind ?? .psi3premium
         let printLut = options.filmPhysics?.printLut ?? .kodak
         let policy = AutoGradeEngines.resolveClosedLoop(
-            isGrey: effectiveGrey, isSlide: effectiveSlide, engineKind: engineKind, printLut: printLut
+            isGrey: effectiveGrey,
+            isSlide: effectiveSlide,
+            engineKind: engineKind,
+            printLut: printLut,
+            frontierProDITone: options.frontierProDITone,
+            frontierLook: options.frontierLook
         )
         let ccBaseTable = policy.loadColorConstancyBaseTable()
         let nodes = frames.map { f in
@@ -81,11 +86,14 @@ extension AutoGrade {
         frames: [FrameInputV2],
         options: SolveOptions = SolveOptions()
     ) -> SolveOutputV2 {
-        solveV2(frames: frames, options: options, shadowOpennessOverride: nil)
+        solveV2(frames: frames, options: options, shadowOpennessOverride: nil, policyOverride: nil)
     }
 
     static func solveV2(
-        frames: [FrameInputV2], options: SolveOptions, shadowOpennessOverride: Double?
+        frames: [FrameInputV2],
+        options: SolveOptions,
+        shadowOpennessOverride: Double?,
+        policyOverride: (any ClosedLoopAutoGradePolicy)? = nil
     ) -> SolveOutputV2 {
         guard !frames.isEmpty else { return SolveOutputV2() }
         let n = frames.count
@@ -94,14 +102,19 @@ extension AutoGrade {
             input: options.filmPhysics, stats: frames[0].stats,
             isGrey: options.isGrey, isSlide: options.isSlide
         )
-        let effectiveGrey = options.isGrey || basePhysics.emulsionClass == .bwNegative
-        let effectiveSlide = options.isSlide || basePhysics.emulsionClass == .reversalSlide
+        let effectiveGrey = policyOverride?.isGrey ?? (options.isGrey || basePhysics.emulsionClass == .bwNegative)
+        let effectiveSlide = policyOverride?.isSlide ?? (options.isSlide || basePhysics.emulsionClass == .reversalSlide)
         let bwMod = bwGradeParameters(options.bwGrade, isGrey: effectiveGrey)
 
         let engineKind = options.filmPhysics?.engineKind ?? .psi3premium
         let printLut = options.filmPhysics?.printLut ?? .kodak
-        let policy = AutoGradeEngines.resolveClosedLoop(
-            isGrey: effectiveGrey, isSlide: effectiveSlide, engineKind: engineKind, printLut: printLut
+        let policy = policyOverride ?? AutoGradeEngines.resolveClosedLoop(
+            isGrey: effectiveGrey,
+            isSlide: effectiveSlide,
+            engineKind: engineKind,
+            printLut: printLut,
+            frontierProDITone: options.frontierProDITone,
+            frontierLook: options.frontierLook
         )
         let p = policy.printProfile
         let activeRpdTable = policy.loadRpdTable()
@@ -250,6 +263,9 @@ extension AutoGrade {
                 minSat = policy.clampSaturation(minSat)
                 maxSat = policy.clampSaturation(maxSat)
 
+                var prefProDIShadow: Int32 = 0
+                var prefProDIMidtone: Int32 = 0
+                var prefProDIHighlight: Int32 = 0
                 if let tb = options.tasteBias {
                     policy.applyTasteBiasToTargets(
                         tb, scope: scope, stats: s,
@@ -257,6 +273,12 @@ extension AutoGrade {
                         preferredContrast: &preferredContrast, contrastRange: &flavorContrastRange,
                         targetGlobalAB: &targetGlobalAB, targetHiAB: &targetHiAB, targetShAB: &targetShAB,
                         prefSat: &prefSat, minSat: &minSat, maxSat: &maxSat, baseC85: &baseC85
+                    )
+                    policy.applyTasteBiasToFrontierSlopes(
+                        tb, scope: scope,
+                        preferredShadow: &prefProDIShadow,
+                        preferredMidtone: &prefProDIMidtone,
+                        preferredHighlight: &prefProDIHighlight
                     )
                 }
                 shL = max(shL, blkL); midL = max(midL, shL); hiL = max(hiL, midL); whtL = max(whtL, hiL)
@@ -295,7 +317,15 @@ extension AutoGrade {
                     allowCrossover: policy.allowCrossoverOverride,
                     rpdGain: policy.rpdGain,
                     crossoverGain: policy.crossoverGain,
-                    saturationStepScale: policy.saturationStepScale
+                    saturationStepScale: policy.saturationStepScale,
+                    allowFrontierProDITone: policy.supportsFrontierProDITone,
+                    frontierShadowSlopeRange: policy.frontierShadowSlopeRange,
+                    frontierMidtoneSlopeRange: policy.frontierMidtoneSlopeRange,
+                    frontierHighlightSlopeRange: policy.frontierHighlightSlopeRange,
+                    preferredFrontierShadowSlope: prefProDIShadow,
+                    preferredFrontierMidtoneSlope: prefProDIMidtone,
+                    preferredFrontierHighlightSlope: prefProDIHighlight,
+                    frontierProDISlopeGain: policy.frontierProDISlopeGain
                 )
                 let pre = ClosedLoopSolver.solvePreSaturation(samples: samples, initial: warmStart, target: target)
                 pendingCL.append(PendingClosedLoopFrame(
@@ -306,7 +336,8 @@ extension AutoGrade {
             } else {
                 var finalResult = ClosedLoopSolver.applyTasteBiasAndClamp(
                     warmStart, bias: options.tasteBias, scope: scope, isGrey: effectiveGrey,
-                    globalOnly: policy.globalOnlySolver, allowCrossover: policy.allowCrossoverOverride
+                    globalOnly: policy.globalOnlySolver, allowCrossover: policy.allowCrossoverOverride,
+                    allowFrontierProDITone: policy.supportsFrontierProDITone
                 )
                 finalResult = policy.clampOpenLoopResult(
                     finalResult, scope: scope, baseMaxShadowGreen: bal.maxShadowGreen
@@ -746,9 +777,19 @@ extension AutoGrade {
         if skinProtected { tags.append("Skin Safe") }
         if physics.agingScore >= 0.35 { tags.append("Aged Base") }
         if crossoverCorrected { tags.append("X-Over") }
+        let hasProDISlopes = result.frontierShadowSlope != 0 || result.frontierMidtoneSlope != 0 || result.frontierHighlightSlope != 0
+        if hasProDISlopes { tags.append("Pro-DI") }
         if residualDeltaE != nil { tags.append("Closed-Loop") }
         var details = ["Scene: \(scene.kind.displayName) · Session S\(sessionID + 1)",
                        "Endpoints: W \(result.whites >= 0 ? "+" : "")\(result.whites) / B \(result.blacks >= 0 ? "+" : "")\(result.blacks)"]
+        if hasProDISlopes {
+            details.append(String(
+                format: "Pro-DI Slopes: S %+.1f / M %+.1f / H %+.1f",
+                Double(result.frontierShadowSlope) / 10.0,
+                Double(result.frontierMidtoneSlope) / 10.0,
+                Double(result.frontierHighlightSlope) / 10.0
+            ))
+        }
         if let de = residualDeltaE { details.append(String(format: "Oklab residual ΔE OK: %.4f (%.1f ΔE×100)", de, de * 100)) }
         if let fog = physics.baseFogNote { details.append(fog) }
         let summary = isGrey ? "B&W \(bwGrade.shortName) · \(String(format: "%+.1f EV", evShift)) · C \(result.contrast)"
