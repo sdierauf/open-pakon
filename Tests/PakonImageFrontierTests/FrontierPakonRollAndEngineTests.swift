@@ -7,10 +7,10 @@ import PakonImageContracts
 import PakonImageCore
 import PakonTestFixtures
 
-@Suite("Frontier Pakon Roll, Engine, and Env", .serialized)
+@Suite("Frontier Pakon Roll, Engine, and Env")
 struct FrontierSuiteContainer {
 
-@Suite("Frontier Pakon Roll, Assets, Unit, and Engine")
+@Suite("Frontier Pakon Roll, Assets, Unit, and Engine", .frontierEnvReader)
 struct FrontierPakonRollAndEngineTests {
 
     // MARK: - assets.rs (5)
@@ -923,17 +923,18 @@ struct FrontierPakonRollAndEngineTests {
     func frontierRollFusedNpyAndAllBaseKRotations() throws {
         guard FrontierTestHelpers.assetsAvailable else { return }
         let assets = try FrontierTestHelpers.loadSharedAssets()
-        // 1600x2400 -> long = 2400: fb = round(2400/1500) = 2, fd = round(2400/375) = 6 (exercises factor > 1 in areaMeanFromNpy)
-        let f0 = FrontierTestHelpers.syntheticU16Frame(rows: 1600, cols: 2400, seed: 11111, lo: 400, span: 35000)
+        // 305x2405 -> long = 2405: fb = round(2405/1500) = 2, fd = round(2405/375) = 6;
+        // odd dimensions exercise remainder truncation in both areaMeanFromNpy(fb) and areaMean(fd/fb) across all 4 baseK rotations.
+        let f0 = FrontierTestHelpers.syntheticU16Frame(rows: 305, cols: 2405, seed: 11111, lo: 400, span: 35000)
         let npy = FrontierTestHelpers.makeNpyArray(from: f0)
-        let boxes = [[0, 0, 1600, 2400]]
+        let boxes = [[0, 0, 305, 2405]]
         let m = assets.profileMatrix(.pakonPcOni)
         let c = FrontierControls(adjust: nil, settings: FrontierRollSettings())
 
-        // Also verify 1800x2600 (fd = 7, fd % fb != 0) on baseK = 1
-        let fOdd = FrontierTestHelpers.syntheticU16Frame(rows: 1800, cols: 2600, seed: 22222, lo: 400, span: 35000)
+        // Also verify 305x2605 (long = 2605 -> fb = 2, fd = 7, fd % fb != 0, non-divisible dims) on baseK = 1
+        let fOdd = FrontierTestHelpers.syntheticU16Frame(rows: 305, cols: 2605, seed: 22222, lo: 400, span: 35000)
         let npyOdd = FrontierTestHelpers.makeNpyArray(from: fOdd)
-        let rOddNpy = try FrontierRoll(assets: assets, mappedRibbon: npyOdd, boxes: [[0, 0, 1800, 2600]], baseK: 1, matrix: m, classStage: false)
+        let rOddNpy = try FrontierRoll(assets: assets, mappedRibbon: npyOdd, boxes: [[0, 0, 305, 2605]], baseK: 1, matrix: m, classStage: false)
         let rOddImg = try FrontierRoll(assets: assets, frames: [FrontierTestHelpers.rotateImageU16(fOdd, rotK: 1)], baseK: 0, matrix: m, classStage: false)
         #expect(rOddNpy.light.white == rOddImg.light.white)
         #expect(rOddNpy.light.baseD == rOddImg.light.baseD)
@@ -1129,7 +1130,7 @@ struct FrontierPakonRollAndEngineTests {
     }
 }
 
-@Suite("Frontier Environment Variable Behavior", .serialized)
+@Suite("Frontier Environment Variable Behavior", .serialized, .frontierEnvWriter)
 struct FrontierEnvironmentTests {
 
     @Test("engine: base_mode_env and profile")

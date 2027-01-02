@@ -278,6 +278,25 @@ public final class AsyncGate: @unchecked Sendable {
         exitedSem.wait(timeout: .now() + timeout) == .success
     }
 
+    /// Non-blocking async variant that waits on a GCD worker thread instead of
+    /// pinning a Swift Concurrency cooperative thread (prevents pool starvation
+    /// under parallel test execution).
+    public func waitUntilEnteredAsync(timeout: TimeInterval = 10.0) async -> Bool {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: self.waitUntilEntered(timeout: timeout))
+            }
+        }
+    }
+
+    public func waitUntilExitedAsync(timeout: TimeInterval = 10.0) async -> Bool {
+        await withCheckedContinuation { cont in
+            DispatchQueue.global(qos: .userInitiated).async {
+                cont.resume(returning: self.waitUntilExited(timeout: timeout))
+            }
+        }
+    }
+
     public func release() {
         sem.signal()
     }

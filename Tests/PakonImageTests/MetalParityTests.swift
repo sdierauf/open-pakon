@@ -1,4 +1,5 @@
 import Foundation
+import Metal
 import Testing
 import PakonImage
 import PakonImageCore
@@ -7,7 +8,7 @@ import PakonImageMetal
 import PakonImageColour
 import PakonTestFixtures
 
-@Suite("Metal Parity & Kernel Integrity", .enabled(if: MetalEngine.shared != nil))
+@Suite("Metal Parity & Kernel Integrity", .enabled(if: MTLCreateSystemDefaultDevice() != nil))
 struct MetalParityTests {
     @Test("Every MSL kernel in MetalEngine.allKernelNames compiles to a non-nil PSO")
     func allKernelsCompileToPSO() throws {

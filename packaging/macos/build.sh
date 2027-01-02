@@ -27,11 +27,18 @@ step() { printf '\n==> %s\n' "$*"; }
     || { echo "version must look like 1.2, 1.2.3 or 1.2.3-beta.1, got '$VERSION'" >&2; exit 1; }
 BUNDLE_VERSION="${VERSION%%-*}"
 
-IDENTITY="${PAKON_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null \
-    | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1 || true)}"
+IDENTITY=""
+if [ -n "${PAKON_SIGN_IDENTITY:-}" ]; then
+    IDENTITY="$PAKON_SIGN_IDENTITY"
+elif [ "$BUILD_CONFIG" = "release" ]; then
+    IDENTITY="$(security find-identity -v -p codesigning 2>/dev/null \
+        | sed -n 's/.*"\(Developer ID Application: .*\)"/\1/p' | head -1 || true)"
+fi
 
 mkdir -p "$CACHE" "$OUT"
-rm -rf "$APP"
+if [ "$BUILD_CONFIG" = "release" ]; then
+    rm -rf "$APP"
+fi
 
 # --- Icon (built-in macOS sips + iconutil) -----------------------------------
 if [ ! -f "$CACHE/AppIcon.icns" ] || [ "$REPO/brand/logo.png" -nt "$CACHE/AppIcon.icns" ]; then
@@ -72,24 +79,28 @@ BIN_EXE="$BIN_DIR/Pakon"
 # --- Assemble .app bundle -----------------------------------------------------
 step "bundle Pakon.app"
 mkdir -p "$APP/Contents/MacOS" "$RES/resources/f135plus" "$RES/firmware"
+# Unlink before copying so Apple Silicon AMFI never sees an in-place overwrite of a signed Mach-O vnode.
+rm -f "$APP/Contents/MacOS/Pakon"
 cp "$BIN_EXE" "$APP/Contents/MacOS/Pakon"
 
-# Copy SwiftPM resource bundle for PakonImageCore
+# Sync SwiftPM resource bundle for PakonImageCore
 if [ ! -d "$BIN_DIR/OpenPakon_PakonImageCore.bundle" ]; then
     echo "ERROR: missing SwiftPM resource bundle at $BIN_DIR/OpenPakon_PakonImageCore.bundle" >&2
     exit 1
 fi
-cp -R "$BIN_DIR/OpenPakon_PakonImageCore.bundle" "$RES/"
+rsync -a --delete "$BIN_DIR/OpenPakon_PakonImageCore.bundle/" "$RES/OpenPakon_PakonImageCore.bundle/"
 
-# Copy runtime data trees expected by AppPaths.discoverResourceRoot
-cp "$REPO"/resources/*.pakscan "$REPO"/resources/*.pakfw "$RES/resources/"
-cp "$REPO"/resources/f135plus/*.pakscan "$RES/resources/f135plus/"
-cp "$REPO"/firmware/*.hex "$REPO/firmware/README.md" "$RES/firmware/" 2>/dev/null || true
-cp -R "$REPO/profiles" "$REPO/oem" "$RES/"
-cp "$REPO/LICENSE" "$REPO/NOTICE" "$RES/"
-cp "$CACHE/AppIcon.icns" "$RES/AppIcon.icns"
+# Sync runtime data trees expected by AppPaths.discoverResourceRoot (using --delete so stale files never linger)
+rsync -a --delete --include='*.pakscan' --include='*.pakfw' --exclude='*' "$REPO/resources/" "$RES/resources/"
+rsync -a --delete --include='*.pakscan' --exclude='*' "$REPO/resources/f135plus/" "$RES/resources/f135plus/"
+rsync -a --delete --include='*.hex' --include='README.md' --exclude='*' "$REPO/firmware/" "$RES/firmware/"
+rsync -a --delete "$REPO/profiles/" "$RES/profiles/"
+rsync -a --delete "$REPO/oem/" "$RES/oem/"
+rsync -a "$REPO/LICENSE" "$REPO/NOTICE" "$CACHE/AppIcon.icns" "$RES/"
 
-cat > "$APP/Contents/Info.plist" <<PLIST
+PLIST_TMP="$(mktemp "${TMPDIR:-/tmp}/pakon-info.XXXXXX")"
+trap 'rm -f "${PLIST_TMP:-}"' EXIT
+cat > "$PLIST_TMP" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -109,20 +120,32 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </dict>
 </plist>
 PLIST
-plutil -lint -s "$APP/Contents/Info.plist"
+plutil -lint -s "$PLIST_TMP"
+chmod 0644 "$PLIST_TMP"
+if [ ! -f "$APP/Contents/Info.plist" ] || ! cmp -s "$PLIST_TMP" "$APP/Contents/Info.plist"; then
+    mv "$PLIST_TMP" "$APP/Contents/Info.plist"
+else
+    rm -f "$PLIST_TMP"
+fi
+PLIST_TMP=""
 
 # --- Codesign & Verify --------------------------------------------------------
 step "codesign"
 if [ -n "$IDENTITY" ]; then
     codesign --force --deep --options runtime --timestamp --entitlements "$HERE/entitlements.plist" --sign "$IDENTITY" "$APP"
     echo "signed with identity: $IDENTITY"
-else
+elif [ "$BUILD_CONFIG" = "release" ]; then
     codesign --force --deep --options runtime --entitlements "$HERE/entitlements.plist" --sign - "$APP"
-    echo "signed ad hoc (local Mac)"
+    echo "signed ad hoc (local Mac, release)"
+else
+    codesign --force --entitlements "$HERE/entitlements.plist" --sign - "$APP"
+    echo "signed ad hoc (local dev, $BUILD_CONFIG)"
 fi
 
-step "verify bundle"
-codesign --verify --deep --strict "$APP"
+if [ "$BUILD_CONFIG" = "release" ] || [ -n "$IDENTITY" ]; then
+    step "verify bundle"
+    codesign --verify --deep --strict "$APP"
+fi
 
 NON_SYS="$(otool -L "$APP/Contents/MacOS/Pakon" | tail -n +2 | awk '{print $1}' | grep -v -E '^(/System/Library/|/usr/lib/|@rpath/)' || true)"
 otool -L "$APP/Contents/MacOS/Pakon"

@@ -12,9 +12,33 @@ import PakonSidecar
 import PakonTestFixtures
 import PakonTestSupport
 
-@Suite("Frontier End-to-End Tests", .serialized)
-@MainActor
+@Suite("Frontier End-to-End Tests")
 struct FrontierE2ETests {
+    enum PrescanBranch: String, CaseIterable, Sendable, CustomTestStringConvertible {
+        case streamed
+        case repacked
+        case nonRepacked = "non-repacked"
+
+        var testDescription: String { rawValue }
+
+        var expectedMoved: Bool? {
+            switch self {
+            case .streamed: return nil
+            case .repacked: return true
+            case .nonRepacked: return false
+            }
+        }
+
+        func stripsEntry(totalRows: Int) -> [String: Any]? {
+            switch self {
+            case .streamed: return nil
+            case .repacked: return ["start": 0, "film": 260, "end": totalRows]
+            case .nonRepacked: return ["start": 0, "end": totalRows]
+            }
+        }
+    }
+
+    @MainActor
     private func waitUntil(timeout: TimeInterval = 30.0, _ predicate: @MainActor () -> Bool) async -> Bool {
         let deadline = Date().addingTimeInterval(timeout)
         while Date() < deadline {
@@ -170,86 +194,77 @@ struct FrontierE2ETests {
         return rgba
     }
 
-    @Test("Synthetic C-41 roll across all 3 prescan branches -> previewer(engine: .frontier) -> exportFrames(engine: .frontier)")
-    func allThreePrescanBranchesToFrontierPreviewAndExport() throws {
-        let root = try TestFixtures.makeTempDir(prefix: "pakon-frontier-e2e-branches")
-        defer { try? FileManager.default.removeItem(at: root) }
+    @Test(
+        "Synthetic C-41 roll across prescan branches -> previewer(engine: .frontier) -> exportFrames(engine: .frontier)",
+        arguments: PrescanBranch.allCases
+    )
+    func allThreePrescanBranchesToFrontierPreviewAndExport(_ branch: PrescanBranch) throws {
+        let bDir = try TestFixtures.makeTempDir(prefix: "pakon-frontier-e2e-\(branch.rawValue)")
+        defer { try? FileManager.default.removeItem(at: bDir) }
         let eep = try TestFixtures.eepromDir("F135-2233")
 
-        for branch in ["streamed", "repacked", "non-repacked"] {
-            let bDir = root.appendingPathComponent(branch)
-            try FileManager.default.createDirectory(at: bDir, withIntermediateDirectories: true)
-            let (rawURL, rowSamples, totalRows) = try writeSyntheticC41RawWithLeader(dir: bDir)
+        let (rawURL, rowSamples, totalRows) = try writeSyntheticC41RawWithLeader(dir: bDir)
 
-            if branch == "repacked" {
-                try Sidecar.set(rawURL, section: .strips, value: [
-                    "version": 1,
-                    "row_samples": rowSamples,
-                    "strips": [["start": 0, "film": 260, "end": totalRows]]
-                ])
-            } else if branch == "non-repacked" {
-                try Sidecar.set(rawURL, section: .strips, value: [
-                    "version": 1,
-                    "row_samples": rowSamples,
-                    "strips": [["start": 0, "end": totalRows]]
-                ])
-            }
+        if let strip = branch.stripsEntry(totalRows: totalRows) {
+            try Sidecar.set(rawURL, section: .strips, value: [
+                "version": 1,
+                "row_samples": rowSamples,
+                "strips": [strip]
+            ])
+        }
 
-            let env = RollEnv(
-                repoRoot: TestFixtures.repoRoot,
-                tempDir: bDir.appendingPathComponent("tmp"),
-                eepromDir: eep,
-                preferGPU: false
-            )
-            let meta = try RollEngine.prescan(env: env, rawURL: rawURL, film: .c41, format: .full)
-            if branch == "repacked" {
-                #expect(meta.moved == true)
-            } else if branch == "non-repacked" {
-                #expect(meta.moved == false)
-            }
-            #expect(meta.boxes.count == 2, "\(branch) expected 2 boxes")
-            #expect(meta.leader?.count == 3, "\(branch) expected leader")
-            #expect(meta.dutyRatio?.count == 3, "\(branch) expected dutyRatio")
+        let env = RollEnv(
+            repoRoot: TestFixtures.repoRoot,
+            tempDir: bDir.appendingPathComponent("tmp"),
+            eepromDir: eep,
+            preferGPU: false
+        )
+        let meta = try RollEngine.prescan(env: env, rawURL: rawURL, film: .c41, format: .full)
+        if let expectedMoved = branch.expectedMoved {
+            #expect(meta.moved == expectedMoved)
+        }
+        #expect(meta.boxes.count == 2, "\(branch.rawValue) expected 2 boxes")
+        #expect(meta.leader?.count == 3, "\(branch.rawValue) expected leader")
+        #expect(meta.dutyRatio?.count == 3, "\(branch.rawValue) expected dutyRatio")
 
-            let crops = meta.boxes.enumerated().map { idx, b in
-                FrameCrop(r0: b[0], c0: b[1], r1: b[2], c1: b[3], orient: Orient(), adj: nil, rollFrameIndex: idx)
-            }
-            let outDir = bDir.appendingPathComponent("export")
-            let req = ExportRequest(
-                ribbonURL: meta.ribbon,
-                irRibbonURL: meta.irRibbon,
-                irNoiseURL: meta.irNoise,
-                outDir: outDir,
-                film: .c41,
-                engine: .frontier,
-                frames: crops,
-                dmin: meta.dmin,
-                formats: [.jpeg, .tiff],
-                useICE: true,
-                rawURL: rawURL,
-                baseK: meta.baseK,
-                leader: meta.leader,
-                dutyRatio: meta.dutyRatio,
-                allRollBoxes: meta.boxes
-            )
+        let crops = meta.boxes.enumerated().map { idx, b in
+            FrameCrop(r0: b[0], c0: b[1], r1: b[2], c1: b[3], orient: Orient(), adj: nil, rollFrameIndex: idx)
+        }
+        let outDir = bDir.appendingPathComponent("export")
+        let req = ExportRequest(
+            ribbonURL: meta.ribbon,
+            irRibbonURL: meta.irRibbon,
+            irNoiseURL: meta.irNoise,
+            outDir: outDir,
+            film: .c41,
+            engine: .frontier,
+            frames: crops,
+            dmin: meta.dmin,
+            formats: [.jpeg, .tiff],
+            useICE: true,
+            rawURL: rawURL,
+            baseK: meta.baseK,
+            leader: meta.leader,
+            dutyRatio: meta.dutyRatio,
+            allRollBoxes: meta.boxes
+        )
 
-            let previewer = try RollEngine.previewer(env: env, req: req, meta: meta)
-            let prev0 = try previewer.frameImageU8(index: 0, size: "small", crop: crops[0], original: false, icePreview: false)
-            #expect(prev0.rows > 0 && prev0.cols > 0 && prev0.channels == 3)
+        let previewer = try RollEngine.previewer(env: env, req: req, meta: meta)
+        let prev0 = try previewer.frameImageU8(index: 0, size: "small", crop: crops[0], original: false, icePreview: false)
+        #expect(prev0.rows > 0 && prev0.cols > 0 && prev0.channels == 3)
 
-            let exported = try RollEngine.exportFrames(env: env, req: req, previewer: previewer)
-            #expect(exported.count == 2)
-            for ff in exported {
-                let jpg = try #require(ff.jpegURL)
-                let tif = try #require(ff.tiffURL)
-                #expect(FileManager.default.fileExists(atPath: jpg.path))
-                #expect(FileManager.default.fileExists(atPath: tif.path))
-                let jpgStats = try decodeMeanRGB(jpg)
-                let tifDim = try decodeImageDimensions(tif)
-                #expect((jpgStats.width, jpgStats.height) == tifDim)
-                #expect(jpgStats.width > 0 && jpgStats.height > 0)
-                #expect(jpgStats.r > 5.0 && jpgStats.g > 5.0 && jpgStats.b > 5.0)
-            }
+        let exported = try RollEngine.exportFrames(env: env, req: req, previewer: previewer)
+        #expect(exported.count == 2)
+        for ff in exported {
+            let jpg = try #require(ff.jpegURL)
+            let tif = try #require(ff.tiffURL)
+            #expect(FileManager.default.fileExists(atPath: jpg.path))
+            #expect(FileManager.default.fileExists(atPath: tif.path))
+            let jpgStats = try decodeMeanRGB(jpg)
+            let tifDim = try decodeImageDimensions(tif)
+            #expect((jpgStats.width, jpgStats.height) == tifDim)
+            #expect(jpgStats.width > 0 && jpgStats.height > 0)
+            #expect(jpgStats.r > 5.0 && jpgStats.g > 5.0 && jpgStats.b > 5.0)
         }
     }
 
@@ -587,6 +602,7 @@ struct FrontierE2ETests {
         #expect(try decodeRGBPixels(try #require(midSkipFiles[1].tiffURL)) == decodeRGBPixels(try #require(fullFiles[2].tiffURL)))
     }
 
+    @MainActor
     @Test("Frontier AutoGrade V2 converges on colour-cast and split-crossover frames with zero unsupported zone-tone/shadowToe fields")
     func frontierAutoGradeV2ConvergenceAndConstraints() async throws {
         let root = try TestFixtures.makeTempDir(prefix: "pakon-frontier-agv2")

@@ -611,12 +611,12 @@ struct FrontierCoreTests {
         roll1.selectedFrameIndices = [0]
         roll1.primarySelectedFrameIndex = 0
         roll1.submitLabDirectorPrompt("warmer")
-        let entered1 = await Task.detached { ldGate1.waitUntilEntered(timeout: 3.0) }.value
+        let entered1 = await ldGate1.waitUntilEnteredAsync(timeout: 10.0)
         #expect(entered1)
 
         roll1.setFrontierSettings(FrontierRollSettings(faceDetector: false, underOver: .off))
         ldGate1.release()
-        let exited1 = await Task.detached { ldGate1.waitUntilExited(timeout: 3.0) }.value
+        let exited1 = await ldGate1.waitUntilExitedAsync(timeout: 10.0)
         #expect(exited1)
         try await Task.sleep(nanoseconds: 80_000_000)
         #expect(roll1.frameEdits[0].adjust.red == 0)
@@ -632,11 +632,11 @@ struct FrontierCoreTests {
         roll2.primarySelectedFrameIndex = 0
         roll2.autoGradeSelectedFrames()
 
-        let enteredAg = await Task.detached { agGate.waitUntilEntered(timeout: 3.0) }.value
+        let enteredAg = await agGate.waitUntilEnteredAsync(timeout: 10.0)
         #expect(enteredAg)
         roll2.switchColorEngine(to: .psi3)
         agGate.release()
-        let exitedAg = await Task.detached { agGate.waitUntilExited(timeout: 3.0) }.value
+        let exitedAg = await agGate.waitUntilExitedAsync(timeout: 10.0)
         #expect(exitedAg)
         try await Task.sleep(nanoseconds: 80_000_000)
         #expect(!roll2.autoGrade.isAutoGrading)
@@ -674,7 +674,7 @@ struct FrontierCoreTests {
         // Tick 1: starts render #1 (blocked on gate1)
         roll.frameEdits[0].adjust.brightness = 10
         roll.refreshSelectedPreviews(focused: false)
-        let entered1 = await Task.detached { gate1.waitUntilEntered(timeout: 3.0) }.value
+        let entered1 = await gate1.waitUntilEnteredAsync(timeout: 10.0)
         #expect(entered1)
 
         // Tick 2 arrives mid-render (advances previewGen, NOT previewDiscardGen)
@@ -683,7 +683,7 @@ struct FrontierCoreTests {
 
         // Release render #1: it must deliver its CGImage AND immediately kick off render #2 for brightness=20
         gate1.release()
-        let exited1 = await Task.detached { gate1.waitUntilExited(timeout: 3.0) }.value
+        let exited1 = await gate1.waitUntilExitedAsync(timeout: 10.0)
         #expect(exited1)
 
         let delivered = await waitUntil(timeout: 3.0) {
@@ -709,7 +709,7 @@ struct FrontierCoreTests {
 
         roll2.frameEdits[0].adjust.red = 15
         roll2.refreshSelectedPreviews(focused: false)
-        let entered2 = await Task.detached { gate2.waitUntilEntered(timeout: 3.0) }.value
+        let entered2 = await gate2.waitUntilEnteredAsync(timeout: 10.0)
         #expect(entered2)
 
         // Switch focus to frame 1 (focused: true bumps previewDiscardGen)
@@ -717,7 +717,7 @@ struct FrontierCoreTests {
         roll2.primarySelectedFrameIndex = 1
         roll2.refreshSelectedPreviews(focused: true)
         gate2.release()
-        let exited2 = await Task.detached { gate2.waitUntilExited(timeout: 3.0) }.value
+        let exited2 = await gate2.waitUntilExitedAsync(timeout: 10.0)
         #expect(exited2)
 
         let deliveredFrame1 = await waitUntil(timeout: 3.0) {

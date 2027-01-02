@@ -224,109 +224,88 @@ struct FrontierIntegrationTests {
         #expect(RollEngine.filmBase(rgb: allGate, firstFrame: 150, rowsPerMm: rowsPerMm) == nil)
     }
 
-    @Test("Prescan extracts leader and dutyRatio across streamed, repacked, and non-repacked branches")
-    func prescanExtractsLeaderAndDutyRatioAcrossAllBranches() throws {
-        let dir = try makeTempDir("prescan-branches")
+    enum PrescanBranchCase: String, CaseIterable, Sendable, CustomTestStringConvertible {
+        case streamed
+        case repacked
+        case nonRepacked = "non-repacked"
+        case badDuty = "bad-duty"
+        case slide
+
+        var testDescription: String { rawValue }
+    }
+
+    @Test(
+        "Prescan extracts leader and dutyRatio across streamed, repacked, non-repacked, bad-duty, and slide branches",
+        arguments: PrescanBranchCase.allCases
+    )
+    func prescanExtractsLeaderAndDutyRatioAcrossAllBranches(_ branch: PrescanBranchCase) throws {
+        let dir = try makeTempDir("prescan-\(branch.rawValue)")
         defer { try? FileManager.default.removeItem(at: dir) }
         let eep = try TestFixtures.eepromDir("F135-2233")
+        let env = RollEnv(repoRoot: TestFixtures.repoRoot, tempDir: dir.appendingPathComponent("tmp"), eepromDir: eep)
 
-        // 1. Streamed branch (no .strips sidecar)
-        let sDir = dir.appendingPathComponent("streamed")
-        try FileManager.default.createDirectory(at: sDir, withIntermediateDirectories: true)
-        let (sRaw, _, _) = try writeSyntheticC41Raw(dir: sDir)
-        let sMeta = try RollEngine.prescan(
-            env: RollEnv(repoRoot: TestFixtures.repoRoot, tempDir: sDir.appendingPathComponent("tmp"), eepromDir: eep),
-            rawURL: sRaw,
-            film: .c41,
-            format: .full
-        )
-        #expect(sMeta.boxes.count == 2)
-        let sLeader = try #require(sMeta.leader)
-        #expect(sLeader.count == 3)
-        #expect(sLeader.allSatisfy { $0 > 10000.0 && $0 < 65000.0 })
-        let sDuty = try #require(sMeta.dutyRatio)
-        #expect(abs(sDuty[0] - (400.0 / 381.0)) < 1e-6)
-        #expect(abs(sDuty[1] - (250.0 / 235.0)) < 1e-6)
-        #expect(abs(sDuty[2] - (85.0 / 79.0)) < 1e-6)
+        func expectStandardDutyRatio(_ meta: RollMeta) throws {
+            let duty = try #require(meta.dutyRatio)
+            #expect(abs(duty[0] - (400.0 / 381.0)) < 1e-6)
+            #expect(abs(duty[1] - (250.0 / 235.0)) < 1e-6)
+            #expect(abs(duty[2] - (85.0 / 79.0)) < 1e-6)
+        }
 
-        // 2. Repacked branch (.strips with film > pakonLeadRows so leading trim triggers repacking)
-        let rDir = dir.appendingPathComponent("repacked")
-        try FileManager.default.createDirectory(at: rDir, withIntermediateDirectories: true)
-        let (rRaw, rSamples, rRows) = try writeSyntheticC41Raw(dir: rDir, openGateRows: 300)
-        try Sidecar.set(rRaw, section: .strips, value: [
-            "version": 1,
-            "row_samples": rSamples,
-            "strips": [
-                ["start": 0, "film": 260, "end": rRows]
-            ]
-        ])
-        let rMeta = try RollEngine.prescan(
-            env: RollEnv(repoRoot: TestFixtures.repoRoot, tempDir: rDir.appendingPathComponent("tmp"), eepromDir: eep),
-            rawURL: rRaw,
-            film: .c41,
-            format: .full
-        )
-        #expect(rMeta.moved == true)
-        #expect(rMeta.boxes.count == 2)
-        let rLeader = try #require(rMeta.leader)
-        #expect(rLeader.count == 3)
-        #expect(abs(rLeader[0] - 42000.0) < 2500.0)
-        #expect(abs(rLeader[1] - 31000.0) < 2500.0)
-        #expect(abs(rLeader[2] - 20000.0) < 2500.0)
-        let rDuty = try #require(rMeta.dutyRatio)
-        #expect(abs(rDuty[0] - (400.0 / 381.0)) < 1e-6)
-        #expect(abs(rDuty[1] - (250.0 / 235.0)) < 1e-6)
-        #expect(abs(rDuty[2] - (85.0 / 79.0)) < 1e-6)
+        switch branch {
+        case .streamed:
+            let (sRaw, _, _) = try writeSyntheticC41Raw(dir: dir)
+            let sMeta = try RollEngine.prescan(env: env, rawURL: sRaw, film: .c41, format: .full)
+            #expect(sMeta.boxes.count == 2)
+            let sLeader = try #require(sMeta.leader)
+            #expect(sLeader.count == 3)
+            #expect(sLeader.allSatisfy { $0 > 10000.0 && $0 < 65000.0 })
+            try expectStandardDutyRatio(sMeta)
 
-        // 3. Non-repacked branch (.strips with single untrimmed strip)
-        let nDir = dir.appendingPathComponent("nonrepacked")
-        try FileManager.default.createDirectory(at: nDir, withIntermediateDirectories: true)
-        let (nRaw, nSamples, nRows) = try writeSyntheticC41Raw(dir: nDir)
-        try Sidecar.set(nRaw, section: .strips, value: [
-            "version": 1,
-            "row_samples": nSamples,
-            "strips": [
-                ["start": 0, "end": nRows]
-            ]
-        ])
-        let nMeta = try RollEngine.prescan(
-            env: RollEnv(repoRoot: TestFixtures.repoRoot, tempDir: nDir.appendingPathComponent("tmp"), eepromDir: eep),
-            rawURL: nRaw,
-            film: .c41,
-            format: .full
-        )
-        #expect(nMeta.moved == false)
-        #expect(nMeta.boxes.count == 2)
-        #expect(nMeta.leader?.count == 3)
-        let nDuty = try #require(nMeta.dutyRatio)
-        #expect(abs(nDuty[0] - (400.0 / 381.0)) < 1e-6)
-        #expect(abs(nDuty[1] - (250.0 / 235.0)) < 1e-6)
-        #expect(abs(nDuty[2] - (85.0 / 79.0)) < 1e-6)
+        case .repacked:
+            let (rRaw, rSamples, rRows) = try writeSyntheticC41Raw(dir: dir, openGateRows: 300)
+            try Sidecar.set(rRaw, section: .strips, value: [
+                "version": 1,
+                "row_samples": rSamples,
+                "strips": [
+                    ["start": 0, "film": 260, "end": rRows]
+                ]
+            ])
+            let rMeta = try RollEngine.prescan(env: env, rawURL: rRaw, film: .c41, format: .full)
+            #expect(rMeta.moved == true)
+            #expect(rMeta.boxes.count == 2)
+            let rLeader = try #require(rMeta.leader)
+            #expect(rLeader.count == 3)
+            #expect(abs(rLeader[0] - 42000.0) < 2500.0)
+            #expect(abs(rLeader[1] - 31000.0) < 2500.0)
+            #expect(abs(rLeader[2] - 20000.0) < 2500.0)
+            try expectStandardDutyRatio(rMeta)
 
-        // Zero / invalid duties -> dutyRatio == nil
-        let badDutyDir = dir.appendingPathComponent("bad-duty")
-        try FileManager.default.createDirectory(at: badDutyDir, withIntermediateDirectories: true)
-        let (badRaw, _, _) = try writeSyntheticC41Raw(dir: badDutyDir, duties: [0.0, 235.0, 79.0, 523.0])
-        let badMeta = try RollEngine.prescan(
-            env: RollEnv(repoRoot: TestFixtures.repoRoot, tempDir: badDutyDir.appendingPathComponent("tmp"), eepromDir: eep),
-            rawURL: badRaw,
-            film: .c41,
-            format: .full
-        )
-        #expect(badMeta.dutyRatio == nil)
+        case .nonRepacked:
+            let (nRaw, nSamples, nRows) = try writeSyntheticC41Raw(dir: dir)
+            try Sidecar.set(nRaw, section: .strips, value: [
+                "version": 1,
+                "row_samples": nSamples,
+                "strips": [
+                    ["start": 0, "end": nRows]
+                ]
+            ])
+            let nMeta = try RollEngine.prescan(env: env, rawURL: nRaw, film: .c41, format: .full)
+            #expect(nMeta.moved == false)
+            #expect(nMeta.boxes.count == 2)
+            #expect(nMeta.leader?.count == 3)
+            try expectStandardDutyRatio(nMeta)
 
-        // Slide film ignores dutyRatio (duties are already baked into flat field)
-        let slDir = dir.appendingPathComponent("slide")
-        try FileManager.default.createDirectory(at: slDir, withIntermediateDirectories: true)
-        let (slRaw, _, _) = try writeSyntheticC41Raw(dir: slDir, flatFilm: "slide")
-        let slMeta = try RollEngine.prescan(
-            env: RollEnv(repoRoot: TestFixtures.repoRoot, tempDir: slDir.appendingPathComponent("tmp"), eepromDir: eep),
-            rawURL: slRaw,
-            film: .slide,
-            format: .full
-        )
-        #expect(slMeta.dutyRatio == nil)
-        #expect(slMeta.leader == nil)
+        case .badDuty:
+            let (badRaw, _, _) = try writeSyntheticC41Raw(dir: dir, duties: [0.0, 235.0, 79.0, 523.0])
+            let badMeta = try RollEngine.prescan(env: env, rawURL: badRaw, film: .c41, format: .full)
+            #expect(badMeta.dutyRatio == nil)
+
+        case .slide:
+            let (slRaw, _, _) = try writeSyntheticC41Raw(dir: dir, flatFilm: "slide")
+            let slMeta = try RollEngine.prescan(env: env, rawURL: slRaw, film: .slide, format: .full)
+            #expect(slMeta.dutyRatio == nil)
+            #expect(slMeta.leader == nil)
+        }
     }
 
     @Test("RollExporter.exportFrames maps skipped-frame rollFrameMap and cachedCleanedCrop indices accurately")

@@ -50,41 +50,11 @@ package struct FrontierFloatCube: Sendable {
         n1: Int,
         outmax: Float
     ) throws -> FrontierFloatCube {
-        func readF32(_ d: Data) throws -> [Float] {
-            guard d.count % 4 == 0 else {
-                throw FrontierError.invalidData("cube float table byte count \(d.count) not divisible by 4")
-            }
-            let count = d.count / 4
-            var out = [Float](repeating: 0, count: count)
-            d.withUnsafeBytes { raw in
-                guard let src = raw.baseAddress else { return }
-                for i in 0..<count {
-                    let bits = src.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self).littleEndian
-                    out[i] = Float(bitPattern: bits)
-                }
-            }
-            return out
-        }
-        func readI32(_ d: Data) throws -> [Int32] {
-            guard d.count % 4 == 0 else {
-                throw FrontierError.invalidData("cube int32 table byte count \(d.count) not divisible by 4")
-            }
-            let count = d.count / 4
-            var out = [Int32](repeating: 0, count: count)
-            d.withUnsafeBytes { raw in
-                guard let src = raw.baseAddress else { return }
-                for i in 0..<count {
-                    let bits = src.loadUnaligned(fromByteOffset: i * 4, as: UInt32.self).littleEndian
-                    out[i] = Int32(bitPattern: bits)
-                }
-            }
-            return out
-        }
         return try FrontierFloatCube(
-            k: try readF32(kData),
-            idx: try readI32(idxData),
-            base: try readF32(baseData),
-            inv: try readF32(invData),
+            k: try FrontierBinaryCodec.decodeArray(kData, as: Float.self, name: "cube float table"),
+            idx: try FrontierBinaryCodec.decodeArray(idxData, as: Int32.self, name: "cube int32 table"),
+            base: try FrontierBinaryCodec.decodeArray(baseData, as: Float.self, name: "cube float table"),
+            inv: try FrontierBinaryCodec.decodeArray(invData, as: Float.self, name: "cube float table"),
             n1: n1,
             outmax: outmax
         )

@@ -28,31 +28,18 @@ package enum FrontierVerify {
             guard b.count == blobLen else {
                 throw FrontierError.invalidData("verify blob: \(b.count) bytes, want \(blobLen)")
             }
-            @inline(__always)
-            func w(_ o: Int) -> Int16 {
-                let lo = UInt16(b[o])
-                let hi = UInt16(b[o + 1]) << 8
-                return Int16(bitPattern: lo | hi)
-            }
-            var o = 0
-            var stage = [Int16](repeating: 0, count: nst * 8)
-            for i in 0..<(nst * 8) {
-                stage[i] = w(o)
-                o += 2
-            }
-            var thr = [Int16](repeating: 0, count: nst * 2)
-            for i in 0..<(nst * 2) {
-                thr[i] = w(o)
-                o += 2
-            }
-            var score = [Int16](repeating: 0, count: nst * 256)
-            for i in 0..<(nst * 256) {
-                score[i] = w(o + 2 * i)
-            }
-            o += nst * 512
-            let lut64 = Array(b[o..<(o + 64)])
-            o += 64
-            let lut256 = Array(b[o..<(o + 256)])
+            let stageBytes = nst * 16
+            let thrBytes = nst * 4
+            let scoreBytes = nst * 512
+            let stage = try FrontierBinaryCodec.decodeArray(b[0..<stageBytes], as: Int16.self, name: "verify stage")
+            let thrStart = stageBytes
+            let thr = try FrontierBinaryCodec.decodeArray(b[thrStart..<(thrStart + thrBytes)], as: Int16.self, name: "verify thr")
+            let scoreStart = thrStart + thrBytes
+            let score = try FrontierBinaryCodec.decodeArray(b[scoreStart..<(scoreStart + scoreBytes)], as: Int16.self, name: "verify score")
+            let lut64Start = scoreStart + scoreBytes
+            let lut64 = Array(b[lut64Start..<(lut64Start + 64)])
+            let lut256Start = lut64Start + 64
+            let lut256 = Array(b[lut256Start..<(lut256Start + 256)])
             for s in 0..<nst {
                 let e0 = stage[s * 8]
                 let e4 = stage[s * 8 + 4]

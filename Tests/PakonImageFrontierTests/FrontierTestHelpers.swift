@@ -156,3 +156,100 @@ enum FrontierTestHelpers {
         try body()
     }
 }
+
+/// Async reader-writer gate allowing pure Frontier test suites to run concurrently
+/// across all cores while guaranteeing mutual exclusion against suites that mutate
+/// process-wide `PAKON_FDIA_*` environment variables.
+///
+/// NOTE: Writer-preferring locks are non-reentrant; `FrontierEnvLockTrait` must keep
+/// `isRecursive == false` and suites holding `.frontierEnvReader` / `.frontierEnvWriter`
+/// must not be nested inside each other.
+actor FrontierEnvRWLock {
+    enum Mode: Sendable {
+        case reader
+        case writer
+    }
+
+    static let shared = FrontierEnvRWLock()
+
+    private var activeReaders = 0
+    private var writerActive = false
+    private var readerWaiters: [CheckedContinuation<Void, Never>] = []
+    private var writerWaiters: [CheckedContinuation<Void, Never>] = []
+
+    func acquire(_ mode: Mode) async {
+        switch mode {
+        case .reader:
+            if !writerActive && writerWaiters.isEmpty {
+                activeReaders += 1
+                return
+            }
+            await withCheckedContinuation { cont in
+                readerWaiters.append(cont)
+            }
+        case .writer:
+            if !writerActive && activeReaders == 0 {
+                writerActive = true
+                return
+            }
+            await withCheckedContinuation { cont in
+                writerWaiters.append(cont)
+            }
+        }
+    }
+
+    func release(_ mode: Mode) {
+        switch mode {
+        case .reader:
+            precondition(activeReaders > 0)
+            activeReaders -= 1
+            if activeReaders == 0, !writerWaiters.isEmpty {
+                writerActive = true
+                let nextWriter = writerWaiters.removeFirst()
+                nextWriter.resume()
+            }
+        case .writer:
+            precondition(writerActive)
+            writerActive = false
+            if !writerWaiters.isEmpty {
+                writerActive = true
+                let nextWriter = writerWaiters.removeFirst()
+                nextWriter.resume()
+            } else if !readerWaiters.isEmpty {
+                let readers = readerWaiters
+                readerWaiters.removeAll(keepingCapacity: true)
+                activeReaders += readers.count
+                for cont in readers {
+                    cont.resume()
+                }
+            }
+        }
+    }
+}
+
+struct FrontierEnvLockTrait: SuiteTrait, TestScoping {
+    let mode: FrontierEnvRWLock.Mode
+
+    // Writer-preferring RWLock is non-reentrant; scope once at the suite boundary.
+    var isRecursive: Bool { false }
+
+    func provideScope(
+        for test: Test,
+        testCase: Test.Case?,
+        performing function: @Sendable () async throws -> Void
+    ) async throws {
+        await FrontierEnvRWLock.shared.acquire(mode)
+        do {
+            try await function()
+        } catch {
+            await FrontierEnvRWLock.shared.release(mode)
+            throw error
+        }
+        await FrontierEnvRWLock.shared.release(mode)
+    }
+}
+
+extension Trait where Self == FrontierEnvLockTrait {
+    static var frontierEnvReader: Self { FrontierEnvLockTrait(mode: .reader) }
+    static var frontierEnvWriter: Self { FrontierEnvLockTrait(mode: .writer) }
+}

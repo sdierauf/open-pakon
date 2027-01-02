@@ -974,7 +974,7 @@ struct CoreModernizationTests {
         roll.adjustImages = [0: before0]
 
         roll.submitLabDirectorPrompt("clean magenta across all frames")
-        let entered = await Task.detached { frame2Gate.waitUntilEntered(timeout: 3.0) }.value
+        let entered = await frame2Gate.waitUntilEnteredAsync(timeout: 10.0)
         #expect(entered)
         #expect(await waitUntil { roll.autoGrade.labDirectorCompletedCount == 1 })
         #expect(roll.frameEdits[0].adjust.green == 40)
@@ -987,7 +987,7 @@ struct CoreModernizationTests {
 
         // Release blocked frame 2 and verify stale result is dropped
         frame2Gate.release()
-        let exited = await Task.detached { frame2Gate.waitUntilExited(timeout: 3.0) }.value
+        let exited = await frame2Gate.waitUntilExitedAsync(timeout: 10.0)
         #expect(exited)
         await Task.yield()
         try? await Task.sleep(nanoseconds: 50_000_000)
@@ -1052,7 +1052,7 @@ struct CoreModernizationTests {
         roll.primarySelectedFrameIndex = 0
 
         roll.submitLabDirectorPrompt("fix all frames")
-        let entered = await Task.detached { frame2Gate.waitUntilEntered(timeout: 3.0) }.value
+        let entered = await frame2Gate.waitUntilEnteredAsync(timeout: 10.0)
         #expect(entered)
         #expect(await waitUntil { roll.autoGrade.labDirectorCompletedCount == 1 })
 
@@ -1062,7 +1062,7 @@ struct CoreModernizationTests {
         roll.applyEditToSelection { $0.adjust.brightness = 77; $0.adjust.green = -12 }
 
         frame2Gate.release()
-        let exited = await Task.detached { frame2Gate.waitUntilExited(timeout: 3.0) }.value
+        let exited = await frame2Gate.waitUntilExitedAsync(timeout: 10.0)
         #expect(exited)
         #expect(await waitUntil { !roll.autoGrade.isRunningLabDirector })
 
@@ -1119,7 +1119,7 @@ struct CoreModernizationTests {
         roll.adjustImages = [0: before0]
 
         roll.submitLabDirectorPrompt("fix all frames")
-        #expect(await Task.detached { frame2Gate.waitUntilEntered(timeout: 3.0) }.value)
+        #expect(await frame2Gate.waitUntilEnteredAsync(timeout: 10.0))
         #expect(await waitUntil { roll.autoGrade.labDirectorCompletedCount == 1 })
         #expect(roll.frameEdits[0].adjust.green == 40)
         #expect(roll.autoGrade.hasLabDirectorCompare)
@@ -1133,7 +1133,7 @@ struct CoreModernizationTests {
 
         // Release blocked frame 2 and confirm stale frames never land or resurrect Before images
         frame2Gate.release()
-        #expect(await Task.detached { frame2Gate.waitUntilExited(timeout: 3.0) }.value)
+        #expect(await frame2Gate.waitUntilExitedAsync(timeout: 10.0))
         try? await Task.sleep(nanoseconds: 50_000_000)
 
         #expect(roll.frameEdits[0].adjust.green == 0)
@@ -1189,7 +1189,7 @@ struct CoreModernizationTests {
         roll.adjustImages = [0: before0, 1: before1, 2: before2]
 
         roll.submitLabDirectorPrompt("fix all frames")
-        #expect(await Task.detached { frame2Gate.waitUntilEntered(timeout: 3.0) }.value)
+        #expect(await frame2Gate.waitUntilEnteredAsync(timeout: 10.0))
         #expect(await waitUntil { roll.autoGrade.labDirectorCompletedCount == 1 })
         #expect(roll.labDirectorBeforeImages[0] === before0)
 
@@ -1201,7 +1201,7 @@ struct CoreModernizationTests {
         #expect(!roll.autoGrade.hasLabDirectorCompare)
 
         frame2Gate.release()
-        #expect(await Task.detached { frame2Gate.waitUntilExited(timeout: 3.0) }.value)
+        #expect(await frame2Gate.waitUntilExitedAsync(timeout: 10.0))
         #expect(await waitUntil { !roll.autoGrade.isRunningLabDirector })
 
         // Cleared before0 must NOT be resurrected; only before2 belongs to the post-edit compare epoch
@@ -1279,7 +1279,7 @@ struct CoreModernizationTests {
         roll2.primarySelectedFrameIndex = 0
         roll2.selectedBoxID = rb1.id
         roll2.submitLabDirectorPrompt("fix all frames")
-        #expect(await Task.detached { gate.waitUntilEntered(timeout: 3.0) }.value)
+        #expect(await gate.waitUntilEnteredAsync(timeout: 10.0))
         #expect(await waitUntil { roll2.autoGrade.labDirectorCompletedCount == 1 })
 
         roll2.deleteSelectedBox()
@@ -1287,7 +1287,7 @@ struct CoreModernizationTests {
         #expect(roll2.boxes.count == 1)
 
         gate.release()
-        #expect(await Task.detached { gate.waitUntilExited(timeout: 3.0) }.value)
+        #expect(await gate.waitUntilExitedAsync(timeout: 10.0))
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(roll2.frameEdits[0].adjust.green == 30)
     }
@@ -1314,7 +1314,7 @@ struct CoreModernizationTests {
         roll.primarySelectedFrameIndex = 0
 
         roll.submitLabDirectorPrompt("warm up")
-        #expect(await Task.detached { gate.waitUntilEntered(timeout: 3.0) }.value)
+        #expect(await gate.waitUntilEnteredAsync(timeout: 10.0))
         #expect(roll.autoGrade.isRunningLabDirector)
 
         // Clear edits so targetIndices becomes empty and submit again
@@ -1326,7 +1326,7 @@ struct CoreModernizationTests {
         // Restore frameEdits before releasing gate; stale result must still be dropped
         roll.frameEdits = [FrameEdit()]
         gate.release()
-        #expect(await Task.detached { gate.waitUntilExited(timeout: 3.0) }.value)
+        #expect(await gate.waitUntilExitedAsync(timeout: 10.0))
         try? await Task.sleep(nanoseconds: 50_000_000)
         #expect(roll.frameEdits[0].adjust.green == 0)
     }
@@ -3332,7 +3332,7 @@ struct CoreModernizationTests {
         roll.autoGrade.tapBalanceOverlayText = "Segmenting neutral region…"
 
         roll.submitLabDirectorPrompt("fix cast")
-        let entered = await Task.detached { gate.waitUntilEntered(timeout: 3.0) }.value
+        let entered = await gate.waitUntilEnteredAsync(timeout: 10.0)
         #expect(entered)
         #expect(roll.autoGrade.isRunningLabDirector)
 
@@ -3350,7 +3350,7 @@ struct CoreModernizationTests {
 
         // Release blocked Lab Director worker and confirm it does NOT write stale edits or resurrect compare state
         gate.release()
-        let exited = await Task.detached { gate.waitUntilExited(timeout: 3.0) }.value
+        let exited = await gate.waitUntilExitedAsync(timeout: 10.0)
         #expect(exited)
         try await Task.sleep(nanoseconds: 100_000_000)
         #expect(!staleVisualsDelivered)

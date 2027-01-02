@@ -1,7 +1,7 @@
 import Testing
 @testable import PakonImageFrontier
 
-@Suite("Frontier Core Analysis (Upstream fdia-core)")
+@Suite("Frontier Core Analysis (Upstream fdia-core)", .frontierEnvReader)
 struct FrontierCoreAnalysisTests {
 
     // MARK: - light.rs (3)

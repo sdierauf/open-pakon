@@ -3,7 +3,7 @@ import Foundation
 import Testing
 @testable import PakonImageFrontier
 
-@Suite("Frontier Float Render & Sharpness")
+@Suite("Frontier Float Render & Sharpness", .frontierEnvReader)
 struct FrontierFloatRenderTests {
 
     // MARK: - float_tables.rs (2)

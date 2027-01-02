@@ -1,4 +1,3 @@
-import CryptoKit
 import Foundation
 import PakonFoundation
 import Synchronization
@@ -369,7 +368,7 @@ package final class FrontierAssets: Sendable {
         } catch {
             throw FrontierError.assetLoadFailed("\(url.path): \(error.localizedDescription)")
         }
-        let hex = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
+        let hex = FrontierBinaryCodec.sha256Hex(data)
         if data.count != entry.size || hex != entry.sha256 {
             throw FrontierError.assetLoadFailed("\(url.path): size or sha256 differs from the manifest")
         }
@@ -377,35 +376,11 @@ package final class FrontierAssets: Sendable {
     }
 
     private static func decodeInt64LE(_ bytes: [UInt8], name: String) throws -> [Int64] {
-        guard bytes.count % 8 == 0 else {
-            throw FrontierError.invalidData("\(name): \(bytes.count) bytes is not a multiple of 8")
-        }
-        var out = [Int64]()
-        out.reserveCapacity(bytes.count / 8)
-        for i in stride(from: 0, to: bytes.count, by: 8) {
-            var v: UInt64 = 0
-            for b in 0..<8 {
-                v |= UInt64(bytes[i + b]) << (b * 8)
-            }
-            out.append(Int64(bitPattern: v))
-        }
-        return out
+        try FrontierBinaryCodec.decodeArray(bytes, as: Int64.self, name: name)
     }
 
     private static func decodeDoubleLE(_ bytes: [UInt8], name: String) throws -> [Double] {
-        guard bytes.count % 8 == 0 else {
-            throw FrontierError.invalidData("\(name): \(bytes.count) bytes is not a multiple of 8")
-        }
-        var out = [Double]()
-        out.reserveCapacity(bytes.count / 8)
-        for i in stride(from: 0, to: bytes.count, by: 8) {
-            var v: UInt64 = 0
-            for b in 0..<8 {
-                v |= UInt64(bytes[i + b]) << (b * 8)
-            }
-            out.append(Double(bitPattern: v))
-        }
-        return out
+        try FrontierBinaryCodec.decodeArray(bytes, as: Double.self, name: name)
     }
 
     private static func checkCount<T>(_ arr: [T], expected: Int, name: String) throws -> [T] {

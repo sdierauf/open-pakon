@@ -126,44 +126,47 @@ package enum FrontierCascade {
         }
 
         package static func decode(_ b: [UInt8]) throws -> Program {
+            let wordCount = b.count / 4
+            let words: [Int32] = b.withUnsafeBytes { raw in
+                FrontierBinaryCodec.decodePrefix(raw, count: wordCount, as: Int32.self)
+            }
             var i = 0
+            @inline(__always)
             func word() throws -> Int32 {
-                let o = i * 4
-                guard o + 4 <= b.count else {
+                guard i < wordCount else {
                     throw FrontierError.invalidData("cascade program truncated")
                 }
+                let v = words[i]
                 i += 1
-                let u = UInt32(b[o])
-                    | (UInt32(b[o + 1]) << 8)
-                    | (UInt32(b[o + 2]) << 16)
-                    | (UInt32(b[o + 3]) << 24)
-                return Int32(bitPattern: u)
+                return v
             }
+            @inline(__always)
             func reg(_ v: Int32) throws -> UInt8 {
                 guard (0..<8).contains(v) else {
                     throw FrontierError.invalidData("register \(v)")
                 }
                 return UInt8(v)
             }
-            func opd(_ w: ArraySlice<Int32>, nslots: Int, sites: inout UInt32) throws -> Opd {
-                let base = w.startIndex
+            @inline(__always)
+            func opd(at base: Int, nslots: Int, sites: inout UInt32) throws -> Opd {
+                @inline(__always)
                 func slot(_ s: Int32) throws -> UInt16 {
                     guard s >= 0 && Int(s) < nslots else {
                         throw FrontierError.invalidData("slot \(s)")
                     }
                     return UInt16(s)
                 }
-                switch w[base] {
+                switch words[base] {
                 case 0: return .none
-                case 1: return .reg(try reg(w[base + 1]))
-                case 2: return .regMask(try reg(w[base + 1]), UInt32(bitPattern: w[base + 2]))
-                case 3: return .imm(UInt32(bitPattern: w[base + 1]))
-                case 4: return .slot(try slot(w[base + 1]))
-                case 5: return .slotMask(try slot(w[base + 1]), UInt32(bitPattern: w[base + 2]))
-                case 6: return .slotSx(try slot(w[base + 1]), UInt8(truncatingIfNeeded: w[base + 2]))
-                case 7: return .subSx(try reg(w[base + 1]), UInt8(truncatingIfNeeded: w[base + 2]))
+                case 1: return .reg(try reg(words[base + 1]))
+                case 2: return .regMask(try reg(words[base + 1]), UInt32(bitPattern: words[base + 2]))
+                case 3: return .imm(UInt32(bitPattern: words[base + 1]))
+                case 4: return .slot(try slot(words[base + 1]))
+                case 5: return .slotMask(try slot(words[base + 1]), UInt32(bitPattern: words[base + 2]))
+                case 6: return .slotSx(try slot(words[base + 1]), UInt8(truncatingIfNeeded: words[base + 2]))
+                case 7: return .subSx(try reg(words[base + 1]), UInt8(truncatingIfNeeded: words[base + 2]))
                 case 8:
-                    let size = UInt8(truncatingIfNeeded: w[base + 1] & 15)
+                    let size = UInt8(truncatingIfNeeded: words[base + 1] & 15)
                     guard size == 1 || size == 2 || size == 4 else {
                         throw FrontierError.invalidData("access size \(size)")
                     }
@@ -174,12 +177,12 @@ package enum FrontierCascade {
                     sites += 1
                     return .mem(
                         size: size,
-                        signed: (w[base + 1] & 16) != 0,
-                        r1: try rr(w[base + 2]),
-                        k1: UInt32(bitPattern: w[base + 3]),
-                        r2: try rr(w[base + 4]),
-                        k2: UInt32(bitPattern: w[base + 5]),
-                        disp: UInt32(bitPattern: w[base + 6]),
+                        signed: (words[base + 1] & 16) != 0,
+                        r1: try rr(words[base + 2]),
+                        k1: UInt32(bitPattern: words[base + 3]),
+                        r2: try rr(words[base + 4]),
+                        k2: UInt32(bitPattern: words[base + 5]),
+                        disp: UInt32(bitPattern: words[base + 6]),
                         site: site
                     )
                 case let k:
@@ -217,25 +220,30 @@ package enum FrontierCascade {
                 guard no >= 0 else {
                     throw FrontierError.invalidData("op count")
                 }
+                let opCount = Int(no)
+                guard opCount <= (wordCount - i) / 24 else {
+                    throw FrontierError.invalidData("cascade program truncated")
+                }
                 var ops = [Op]()
-                ops.reserveCapacity(Int(no))
-                var w = [Int32](repeating: 0, count: 24)
-                for _ in 0..<Int(no) {
-                    for x in 0..<24 { w[x] = try word() }
-                    let opc = w[0]
+                ops.reserveCapacity(opCount)
+                for _ in 0..<opCount {
+                    let opBase = i
+                    i += 24
+                    let opc = words[opBase]
                     guard (0..<12).contains(opc) else {
                         throw FrontierError.invalidData("opcode \(opc)")
                     }
-                    if (opc == 8 || opc == 9) && !(0..<no).contains(w[2]) {
-                        throw FrontierError.invalidData("jump target \(w[2])")
+                    let tgtWord = words[opBase + 2]
+                    if (opc == 8 || opc == 9) && !(0..<no).contains(tgtWord) {
+                        throw FrontierError.invalidData("jump target \(tgtWord)")
                     }
                     ops.append(Op(
                         opc: UInt8(opc),
-                        aux: UInt8(truncatingIfNeeded: w[1]),
-                        tgt: UInt32(bitPattern: max(w[2], 0)),
-                        d: try opd(w[3..<10], nslots: Int(ns), sites: &sites),
-                        a: try opd(w[10..<17], nslots: Int(ns), sites: &sites),
-                        b: try opd(w[17..<24], nslots: Int(ns), sites: &sites)
+                        aux: UInt8(truncatingIfNeeded: words[opBase + 1]),
+                        tgt: UInt32(bitPattern: max(tgtWord, 0)),
+                        d: try opd(at: opBase + 3, nslots: Int(ns), sites: &sites),
+                        a: try opd(at: opBase + 10, nslots: Int(ns), sites: &sites),
+                        b: try opd(at: opBase + 17, nslots: Int(ns), sites: &sites)
                     ))
                 }
                 let fi = funcs.count

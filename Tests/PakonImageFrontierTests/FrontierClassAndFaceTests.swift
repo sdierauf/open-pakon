@@ -3,7 +3,7 @@ import Testing
 @testable import PakonImageFrontier
 import PakonTestFixtures
 
-@Suite("Frontier Class Stage, Face Detector, and Under/Over")
+@Suite("Frontier Class Stage, Face Detector, and Under/Over", .frontierEnvReader)
 struct FrontierClassAndFaceTests {
 
     // MARK: - class_own/class_map.rs (4)

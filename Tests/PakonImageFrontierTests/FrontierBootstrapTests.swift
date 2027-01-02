@@ -1,7 +1,7 @@
 import Testing
 @testable import PakonImageFrontier
 
-@Suite("Frontier Bootstrap")
+@Suite("Frontier Bootstrap", .frontierEnvReader)
 struct FrontierBootstrapTests {
     @Test("FrontierError formats message")
     func errorDescription() {
